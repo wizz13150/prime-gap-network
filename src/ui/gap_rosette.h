@@ -18,6 +18,8 @@ inline constexpr int gapRosetteMeritRole=Qt::UserRole+77;
 // fixed place at the cell's right so ranks line up row after row; a count above 1 is a round badge on its rosette
 // (Material count badge), never a digit column.
 inline constexpr int gapRosetteCountsRole=Qt::UserRole+78;
+// The colour of the ticket's stage, a thin edge at the left of its row (Alex 20 Dec 2026).
+inline constexpr int ticketEdgeRole=Qt::UserRole+79;
 inline QIcon gapRosetteIcon(MeritTier tier,bool referenceImprovement);
 // Gold, Silver, Bronze and Rust, one fixed place per colour from `left`, with the exact amount beside the icon from two on.
 inline constexpr int GapRosetteSlot=27;  // room for a two-digit badge beside the rosette (Robert, 20 Dec 2026)
@@ -58,6 +60,7 @@ public:
         const QIcon goldIcon=opt.icon;opt.icon=QIcon();opt.features&=~QStyleOptionViewItem::HasDecoration;
         const QStyle* style=opt.widget?opt.widget->style():nullptr;
         if(style)style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);else QStyledItemDelegate::paint(p,opt,index);
+        if(const auto edge=index.data(ticketEdgeRole).value<QColor>();edge.isValid())p->fillRect(QRect(option.rect.left(),option.rect.top()+3,3,option.rect.height()-6),edge);
         const auto counts=countsData.toList();
         const QSize icon=option.decorationSize.isValid()&&!option.decorationSize.isEmpty()?option.decorationSize:QSize(17,20);
         const auto slotLeft=[&](int k){return option.rect.right()-6-(4-k)*Slot+1;};

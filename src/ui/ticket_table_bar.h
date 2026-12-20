@@ -1,0 +1,98 @@
+#pragma once
+// Tab 02's ticket table and the bar above it, drawn as one block (Alex, 20 Dec 2026): whose tickets, which stages,
+// and the stage of every row in the same colour.
+#include "ui/audit_status_presentation.h"
+#include <QAbstractItemView>
+#include <QButtonGroup>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QSet>
+#include <QStyledItemDelegate>
+#include <functional>
+
+namespace pgn::ui {
+// The stage of a ticket as a coloured pill, from the item's own text and foreground.
+class TicketStageDelegate final:public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        QStyleOptionViewItem back(option);initStyleOption(&back,index);const QString text=back.text;back.text.clear();back.icon={};
+        const auto* style=option.widget?option.widget->style():QApplication::style();style->drawControl(QStyle::CE_ItemViewItem,&back,p,option.widget);
+        if(text.isEmpty())return;
+        const QColor ink=index.data(Qt::ForegroundRole).value<QBrush>().color();QColor fill=ink,edge=ink;fill.setAlpha(34);edge.setAlpha(110);
+        const double high=std::min(18,option.rect.height()-4);
+        const QRectF pill(option.rect.left()+Margin+.5,option.rect.center().y()-high/2+.5,QFontMetrics(option.font).horizontalAdvance(text)+Inside,high);
+        p->save();p->setRenderHint(QPainter::Antialiasing);p->setFont(option.font);
+        p->setPen(QPen(edge,1));p->setBrush(fill);p->drawRoundedRect(pill,high/2,high/2);
+        p->setPen(Qt::NoPen);p->setBrush(ink);p->drawEllipse(QPointF(pill.left()+11,pill.center().y()),3.2,3.2);
+        p->setPen(ink.lighter(112));p->drawText(pill.adjusted(20,0,0,0),Qt::AlignLeft|Qt::AlignVCenter,text);p->restore();
+    }
+    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        return {QFontMetrics(option.font).horizontalAdvance(index.data().toString())+int(Inside)+2*Margin+2,QFontMetrics(option.font).lineSpacing()+8};
+    }
+private:
+    static constexpr int Margin=6;static constexpr double Inside=30;
+};
+
+// One switch per stage: a click hides or shows its tickets (Alex, 16 Dec 2026). It is also the table's legend.
+class StageSwitches final:public QWidget {
+public:
+    std::function<void(const QString&)> onToggle;
+    explicit StageSwitches(QWidget* parent=nullptr):QWidget(parent){
+        setObjectName("pgn-network-state-legend");
+        show_=new QLabel("Show",this);show_->setStyleSheet("color:#8fb3b6;font:12px 'Segoe UI';background:transparent;");
+        for(const auto& entry:ticketStageLegend()){
+            auto* button=new QPushButton(this);button->setObjectName("pgn-work-stage-"+entry.key);button->setCheckable(true);button->setChecked(true);
+            button->setCursor(Qt::PointingHandCursor);button->setFixedHeight(High);
+            button->setAccessibleName(entry.text);button->setToolTip("Click to hide or show these tickets");
+            const auto tint=[&](int alpha){return QString("rgba(%1,%2,%3,%4)").arg(entry.color.red()).arg(entry.color.green()).arg(entry.color.blue()).arg(alpha);};
+            button->setStyleSheet(QString("QPushButton{min-height:0;min-width:0;border-radius:12px;padding:0 11px;font:12px 'Segoe UI';background:transparent;border:1px solid #1d4046;color:#6f9296;}"
+                "QPushButton:checked{background:%1;border-color:%2;color:%4;} QPushButton:hover{border-color:%3;}").arg(tint(34),tint(120),tint(220),entry.color.lighter(112).name()));
+            connect(button,&QPushButton::clicked,this,[this,key=entry.key]{if(onToggle)onToggle(key);});
+            switches_.append({entry.key,entry.text,button});
+        }
+        present({});
+    }
+    void present(const QSet<QString>& hidden){
+        for(const auto& s:switches_){const bool on=!hidden.contains(s.key);s.button->setChecked(on);s.button->setText((on?QStringLiteral("●  "):QStringLiteral("○  "))+s.text);}
+        arrange();
+    }
+protected:
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);arrange();}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);arrange();}
+private:
+    static constexpr int High=24,Gap=6;
+    struct Switch{QString key,text;QPushButton* button;};
+    QList<Switch> switches_;QLabel* show_{};
+    // As many lines as the width needs: a switch is never cut.
+    void arrange(){
+        show_->adjustSize();show_->move(0,(High-show_->height())/2);int x=show_->width()+Gap+4,y=0;
+        for(const auto& s:switches_){const int wide=s.button->sizeHint().width();
+            if(x>0&&x+wide>width()){x=0;y+=High+Gap;}
+            s.button->setGeometry(x,y,wide,High);x+=wide+Gap;}
+        if(minimumHeight()!=y+High)setFixedHeight(y+High);
+    }
+};
+
+// Every ticket, or only this miner's.
+class TicketScope final:public QWidget {
+public:
+    std::function<void(bool mine)> onScope;
+    explicit TicketScope(QWidget* parent=nullptr):QWidget(parent){
+        setObjectName("pgn-work-scope");setAttribute(Qt::WA_StyledBackground);
+        setStyleSheet("#pgn-work-scope{background:#041418;border:1px solid #123a41;border-radius:8px;}"
+                      "#pgn-work-scope QPushButton{min-height:0;min-width:0;border:1px solid transparent;border-radius:6px;background:transparent;color:#8fb3b6;font:600 12px 'Segoe UI';padding:0 14px;}"
+                      "#pgn-work-scope QPushButton:hover{color:#f1fbf7;} #pgn-work-scope QPushButton:checked{background:#12454e;color:#f1fbf7;border-color:#2b6f78;}");
+        auto* box=new QHBoxLayout(this);box->setContentsMargins(2,2,2,2);box->setSpacing(2);auto* group=new QButtonGroup(this);
+        for(const bool mine:{false,true}){auto* button=new QPushButton(mine?"My tickets":"All tickets");button->setObjectName(mine?"pgn-work-scope-mine":"pgn-work-scope-all");
+            button->setCheckable(true);button->setChecked(!mine);button->setFixedHeight(28);button->setCursor(Qt::PointingHandCursor);group->addButton(button);box->addWidget(button);(mine?mine_:all_)=button;
+            connect(button,&QPushButton::clicked,this,[this,mine]{if(onScope)onScope(mine);});}
+    }
+    void setMine(bool mine){(mine?mine_:all_)->setChecked(true);}
+private:
+    QPushButton *all_{},*mine_{};
+};
+}

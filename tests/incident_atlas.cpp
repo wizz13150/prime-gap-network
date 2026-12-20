@@ -102,7 +102,7 @@ int main(int argc,char** argv){
     auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
     if(!field||!table||table->rowCount()!=1)return 2;
     auto refresh=[&]{
-        for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh work")b->click();
+        for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")b->click();
         Screen::settle();
     };
     auto evidence=[&]{return view.property("pgn_selected_ticket_evidence").toJsonObject();};

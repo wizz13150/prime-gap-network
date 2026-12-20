@@ -13,7 +13,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QJsonArray leases,reports,audits;for(int i=1;i<=100;++i){const auto id=QString::number(i,16).rightJustified(64,'0');leases.append(QJsonObject{{"request",id},{"ticket_number",QString::number(i)},{"start","150000000000000000000"},{"end","150000200000000000000"},{"state","reported"},{"issued",i},{"report_root",QString(64,'c')}});reports.append(QJsonObject{{"request_id",id},{"report_root",QString(64,'c')},{"block",QString(64,'d')},{"height",120}});audits.append(QJsonObject{{"request_id",id},{"jobs",QJsonArray{QJsonObject{{"slot",0},{"attempt",0},{"state","assigned"}}}}});}
  QJsonObject page{{"leases",leases},{"reports",reports},{"audits",audits},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",100}};int pageReads=0,detailReads=0;QString error;
  NetworkWorkView view([&](int,NetworkWorkView::Result consume){++pageReads;consume(page,error);},[&](const QString&,NetworkWorkView::Result consume){++detailReads;consume({},"Unexpected per-ticket RPC");});view.resize(1280,800);view.show();app.processEvents();
- auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh work")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->rowCount()==100,"100 real widget rows");
+ auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->rowCount()==100,"100 real widget rows");
  // Report submission and mining lease times describe different events.
  auto timed=leases[0].toObject();
  const qint64 issuedAt=1796528072, expiresAt=1796531672, reportedAt=1796552755;
@@ -112,7 +112,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  auto* cell=table->item(99,0);auto* evidence=tree->topLevelItem(0);const auto rebuilds=view.property("pgn_ticket_detail_rebuilds").toInt();page.insert("height",151);page.insert("bestblockhash",QString(64,'e'));refresh->click();app.processEvents();
  need(table->item(99,0)==cell&&tree->topLevelItem(0)==evidence,"anchor-only refresh keeps actual row and evidence objects");need(view.property("pgn_ticket_detail_rebuilds").toInt()==rebuilds,"anchor-only refresh does not rebuild detail tree");need(table->currentRow()==99,"selection preserved");need(view.property("pgn_selected_ticket_evidence").toJsonObject().value("height")==151,"anchor metadata still advances");
  for(int n=0;n<3;++n){page.insert("height",152+n);refresh->click();app.processEvents();need(tree->topLevelItem(0)==evidence&&table->item(99,0)==cell,"repeated clock-only refresh stable");}
- auto changedLease=leases[99].toObject();changedLease.insert("audited",true);leases[99]=changedLease;page.insert("leases",leases);auto changed=audits[99].toObject();changed.insert("audited",true);auto jobs=changed.value("jobs").toArray();auto job=jobs[0].toObject();job.insert("state","passed");jobs[0]=job;changed.insert("jobs",jobs);audits[99]=changed;page.insert("audits",audits);page.insert("bestblockhash",QString(64,'f'));refresh->click();app.processEvents();need(table->item(99,0)==cell,"real data delta updates existing row");need(table->item(99,4)->text()=="Assigned audits passed","stage genuinely updated");need(view.property("pgn_ticket_detail_rebuilds").toInt()==rebuilds+1,"real audit delta rebuilds details once");
+ auto changedLease=leases[99].toObject();changedLease.insert("audited",true);leases[99]=changedLease;page.insert("leases",leases);auto changed=audits[99].toObject();changed.insert("audited",true);auto jobs=changed.value("jobs").toArray();auto job=jobs[0].toObject();job.insert("state","passed");jobs[0]=job;changed.insert("jobs",jobs);audits[99]=changed;page.insert("audits",audits);page.insert("bestblockhash",QString(64,'f'));refresh->click();app.processEvents();need(table->item(99,0)==cell,"real data delta updates existing row");need(table->item(99,4)->text()=="Passed","stage genuinely updated");need(view.property("pgn_ticket_detail_rebuilds").toInt()==rebuilds+1,"real audit delta rebuilds details once");
  const auto tableGeometry=table->geometry();const auto treeGeometry=tree->geometry();
  error="Injected Core transport loss";evidence=tree->topLevelItem(0);refresh->click();app.processEvents();need(table->rowCount()==100&&tree->topLevelItem(0)==evidence,"transport failure retains verified content");need(detailReads==0,"no hidden per-row RPC fallback");need(table->geometry()==tableGeometry&&tree->geometry()==treeGeometry,"transport status never shifts table or evidence geometry");auto* status=view.findChild<QLabel*>("pgn-network-work-status");need(status&&!status->isVisible()&&status->toolTip()==error,"duplicate orange status stays hidden while complete failure remains diagnostic");error="A long Core transport failure "+QString(400,'x');refresh->click();app.processEvents();need(table->geometry()==tableGeometry&&tree->geometry()==treeGeometry,"long failure stays in the same fixed command row");
  QJsonObject thin=page;thin.insert("reports",QJsonArray{});thin.insert("audits",QJsonArray{});int thinReads=0;
@@ -137,13 +137,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   staged.resize(1280,800);staged.show();app.processEvents();
   auto* rows=staged.findChild<QTableWidget*>("pgn-network-ticket-table");
   auto* fields=staged.findChild<QTreeWidget*>("pgn-network-ticket-evidence");
-  auto* filter=staged.findChild<QComboBox*>("pgn-network-ticket-filter");
   QPushButton *reload=nullptr,*open=nullptr;
   for(auto* button:staged.findChildren<QPushButton*>()){
-   if(button->text()=="Refresh work")reload=button;
+   if(button->text()=="Refresh")reload=button;
    if(button->text()=="Open block")open=button;
   }
-  need(rows&&fields&&reload&&open&&filter&&rows->rowCount()==1,"staged ticket controls");
+  need(rows&&fields&&reload&&open&&rows->rowCount()==1,"staged ticket controls");
   const auto stage=[&](){return rows->item(0,4)->text();};
   need(stage()=="Awaiting audits","a finished ticket is orange at once: its audits are available");
   for(int col:{2,3})need(rows->item(0,col)->data(Qt::UserRole+2)=="awaiting","a finished ticket's audit dots are orange: available");
@@ -162,9 +161,6 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(field("Immutable report root").remove(QChar(0x200B))==lease.value("report_root").toString(),"staged report root");
   need(field("Report confirmation").isEmpty()&&
        field("Report commitment").isEmpty()&&field("Audit verdict").isEmpty(),"no invented height, confirmation or verdict");
-  filter->setCurrentIndex(2);app.processEvents();need(rows->rowCount()==1,"submitted filter includes staged report");
-  filter->setCurrentIndex(3);app.processEvents();need(!rows->rowCount(),"passed filter excludes staged report");
-  filter->setCurrentIndex(0);app.processEvents();
   const auto show=[&](QJsonObject ticket,QJsonArray observations,QJsonArray jobs=QJsonArray{}){
    local.insert("leases",QJsonArray{ticket});local.insert("reports",observations);local.insert("audits",jobs);
    reload->click();app.processEvents();
@@ -192,10 +188,10 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  auto batch=thin;batch.insert("audits",audits);
  NetworkWorkView batched([&](int,NetworkWorkView::Result done){done(batch,{});},[](const QString&,NetworkWorkView::Result done){done({},"Detail omitted");});
  batched.resize(1280,800);batched.show();app.processEvents();
- auto* batchedTable=batched.findChild<QTableWidget*>("pgn-network-ticket-table");need(batchedTable->item(99,4)->text()=="Assigned audits passed","batched audit state overrides stale submitted lease state without report details");need(batchedTable->item(0,4)->text()=="Audits assigned","batched audit assignment and passed rows remain distinct");
+ auto* batchedTable=batched.findChild<QTableWidget*>("pgn-network-ticket-table");need(batchedTable->item(99,4)->text()=="Passed","batched audit state overrides stale submitted lease state without report details");need(batchedTable->item(0,4)->text()=="Audits assigned","batched audit assignment and passed rows remain distinct");
  need(batchedTable->item(0,4)->foreground().color()==pgn::ui::ticketStagePresentation("audits_assigned").color,"table assignment color equals shared atlas stage color");need(batchedTable->item(0,4)->foreground().color()!=pgn::ui::ticketStagePresentation("assigned").color,"audit assignment is distinct from search-ticket assignment");
  {const auto done=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","committed"}},QJsonObject{{"state","assigned"}}}}});need(done.color==pgn::ui::auditStatusPresentation("committed").color&&done.text=="Audits 1/2 committed","a committed audit is blue, 1/2 (Alex, 10 Dec 2026)");const auto both=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","committed"}},QJsonObject{{"state","committed"}}}}});need(both.text=="Audits 2/2 committed","both audits committed show 2/2");const auto late=pgn::ui::auditReportPresentation(QJsonObject{{"jobs",QJsonArray{QJsonObject{{"state","assigned"},{"expired",true}},QJsonObject{{"state","assigned"},{"expired",true}}}}});need(late.color==pgn::ui::ticketStagePresentation("pending_audits").color,"at E the row returns to orange");}
- const auto legend=batched.findChild<QLabel*>("pgn-network-state-legend");need(legend&&legend->text()==pgn::ui::ticketStageLegendText(),"table legend uses the same palette and stage descriptions");
+ for(const auto& entry:pgn::ui::ticketStageLegend()){const auto* key=batched.findChild<QPushButton*>("pgn-work-stage-"+entry.key);need(key&&key->text().endsWith(entry.text)&&key->isChecked()&&key->styleSheet().contains(entry.color.lighter(112).name()),"table legend uses the same palette and stage descriptions");}
  {// Every legend entry switches the rows of its status off and on again (Alex, 16 Dec 2026).
   const auto id=[](int n){return QString::number(n,16).rightJustified(64,'0');};
   const QString root(64,'c'),miner="0014"+QString(40,'a');
@@ -218,26 +214,27 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   QJsonObject all{{"leases",tickets},{"reports",observed},{"audits",checks},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",7}};
   NetworkWorkView switches([&](int,NetworkWorkView::Result done){done(all,{});},[](const QString&,NetworkWorkView::Result done){done({},"Unavailable");});
   switches.resize(1280,800);switches.show();app.processEvents();
-  auto* rows=switches.findChild<QTableWidget*>("pgn-network-ticket-table");auto* keys=switches.findChild<QLabel*>("pgn-network-state-legend");
+  auto* rows=switches.findChild<QTableWidget*>("pgn-network-ticket-table");auto* keys=switches.findChild<QWidget*>("pgn-network-state-legend");
+  const auto key=[&](const QString& stage){return switches.findChild<QPushButton*>("pgn-work-stage-"+stage);};
   auto* find=switches.findChild<QLineEdit*>("pgn-work-ticket-search");
-  QPushButton* reload=nullptr;for(auto* button:switches.findChildren<QPushButton*>())if(button->text()=="Refresh work")reload=button;
+  QPushButton* reload=nullptr;for(auto* button:switches.findChildren<QPushButton*>())if(button->text()=="Refresh")reload=button;
   need(rows&&keys&&find&&reload&&rows->rowCount()==7,"legend fixture shows its seven statuses");
   const auto shown=[&]{QSet<QString> out;for(int row=0;row<rows->rowCount();++row)out.insert(rows->item(row,0)->text());return out;};
   // One grey only (Alex, 16 Dec 2026): ticket 2, finished with no audit drawn yet, is orange like ticket 3.
   const QStringList stages{"assigned","pending_audits","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"};
-  const QStringList names{"Searching","Awaiting audits","Awaiting audits","Audits assigned","Audits 1/2 committed","Assigned audits passed","Audit failed"};
-  need(!keys->text().contains("Report&nbsp;submitted")&&keys->text().count("href='stage:")==6,"the legend has one grey, Searching");
+  const QStringList names{"Searching","Awaiting audits","Awaiting audits","Audits assigned","Audits 1/2 committed","Passed","Audit failed"};
+  need(keys->findChildren<QPushButton*>().size()==6&&key("assigned")->text().endsWith("Searching"),"the legend has one grey, Searching");
   for(int n=0;n<7;++n){
    bool found=false;for(int row=0;row<7;++row)found|=rows->item(row,0)->text()==QString("Ticket %1").arg(n+1)&&rows->item(row,4)->text()==names[n];
    need(found,qPrintable("fixture row shows its own status: "+names[n]));
-   need(keys->text().contains("href='stage:"+stages[n]+"'"),"each status has its legend entry");
+   need(key(stages[n]),"each status has its legend entry");
    const int same=int(stages.count(stages[n]));
-   emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
+   key(stages[n])->click();app.processEvents();
    need(rows->rowCount()==7-same&&!shown().contains(QString("Ticket %1").arg(n+1)),"one click hides only the rows of that status");
-   need(keys->text()==pgn::ui::ticketStageLegendText({stages[n]})&&keys->text().count("line-through")==1,"the legend entry is greyed");
+   int off=0;for(const auto* b:keys->findChildren<QPushButton*>())off+=!b->isChecked();need(off==1&&!key(stages[n])->isChecked(),"the legend entry is greyed");
    reload->click();app.processEvents();need(rows->rowCount()==7-same,"a refresh keeps the choice");
-   emit keys->linkActivated("stage:"+stages[n]);app.processEvents();
-   need(rows->rowCount()==7&&keys->text()==pgn::ui::ticketStageLegendText(),"a second click brings the rows back");
+   key(stages[n])->click();app.processEvents();
+   need(rows->rowCount()==7&&key(stages[n])->isChecked(),"a second click brings the rows back");
   }
   {// Each audit dot has the colour the legend gives to its state.
    const QHash<QString,QStringList> dots{{"Ticket 2",{"awaiting","awaiting"}},{"Ticket 3",{"awaiting","awaiting"}},{"Ticket 4",{"assigned","assigned"}},{"Ticket 5",{"committed","assigned"}},{"Ticket 6",{"passed","passed"}},{"Ticket 7",{"failed","failed"}}};
@@ -258,31 +255,31 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    rows->selectRow(row);app.processEvents();need(rows->selectedItems().size()>0,"ticket 4 selected");
    const auto subject=[&]{return evidence->property("pgn_evidence_id").toString();};
    const auto before=evidence->topLevelItemCount();
-   emit keys->linkActivated("stage:assigned");app.processEvents();need(rows->selectedItems().size()>0&&evidence->topLevelItemCount()==before,"another status hidden: the selection stays");
-   emit keys->linkActivated("stage:audits_assigned");app.processEvents();need(rows->selectedItems().isEmpty()&&subject().isEmpty()&&!evidence->topLevelItemCount(),"the details of a hidden ticket are gone");
-   emit keys->linkActivated("stage:assigned");emit keys->linkActivated("stage:audits_assigned");app.processEvents();need(rows->rowCount()==7,"all rows back");
+   key("assigned")->click();app.processEvents();need(rows->selectedItems().size()>0&&evidence->topLevelItemCount()==before,"another status hidden: the selection stays");
+   key("audits_assigned")->click();app.processEvents();need(rows->selectedItems().isEmpty()&&subject().isEmpty()&&!evidence->topLevelItemCount(),"the details of a hidden ticket are gone");
+   key("assigned")->click();key("audits_assigned")->click();app.processEvents();need(rows->rowCount()==7,"all rows back");
   }
-  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))key(stage)->click();  // one click per legend entry
   app.processEvents();need(!rows->rowCount(),"every status can be hidden");
   find->setText("3");app.processEvents();need(shown()==QSet<QString>{"Ticket 3"},"a ticket asked for by its number always shows");
   find->clear();app.processEvents();need(!rows->rowCount(),"the choice returns after the search");
-  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))key(stage)->click();  // one click per legend entry
   auto& unknown=all;auto bare=unknown.value("audits").toArray();while(!bare.isEmpty())bare.removeFirst();
   unknown.insert("audits",bare);reload->click();app.processEvents();
-  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))key(stage)->click();  // one click per legend entry
   app.processEvents();need(rows->rowCount()==5&&rows->item(0,4)->text()=="Status unavailable","an unknown status is never hidden");
-  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))emit keys->linkActivated("stage:"+stage);  // one click per legend entry
+  for(const auto& stage:QSet<QString>(stages.begin(),stages.end()))key(stage)->click();  // one click per legend entry
   all.insert("audits",checks);reload->click();app.processEvents();
   // A real click on the first entry, through the label itself.
-  const QPoint first(keys->fontMetrics().horizontalAdvance("● Sea"),keys->height()/2);
+  auto* searching=key("assigned");const QPoint first=searching->rect().center();
   for(const auto type:{QEvent::MouseMove,QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
-   QMouseEvent click(type,first,keys->mapToGlobal(first),type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
-   QApplication::sendEvent(keys,&click);
+   QMouseEvent click(type,first,searching->mapToGlobal(first),type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+   QApplication::sendEvent(searching,&click);
   }
   app.processEvents();need(rows->rowCount()==6&&!shown().contains("Ticket 1"),"a real mouse click on Searching hides it");
   if(argc>1)switches.grab().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("legende-searching-masque.png"));
   for(int width:{700,1000,1280}){switches.resize(width,800);app.processEvents();
-   need(keys->heightForWidth(keys->width())<=keys->height(),"the legend is never cut");}
+   for(const auto* b:keys->findChildren<QPushButton*>())need(keys->rect().contains(b->geometry())&&b->width()>=b->sizeHint().width(),"the legend is never cut");}
  }
  NetworkWorkView partial([&](int,NetworkWorkView::Result consume){consume(thin,{});},[&](const QString& id,NetworkWorkView::Result consume){++thinReads;auto value=page;QJsonArray one;for(const auto& row:leases)if(row.toObject().value("request").toString()==id)one.append(row);value.insert("leases",one);for(const auto* key:{"reports","audits"}){QJsonArray found;for(const auto& row:page.value(key).toArray())if(row.toObject().value("request_id").toString()==id)found.append(row);value.insert(key,found);}consume(value,{});});
  partial.resize(1280,800);partial.show();for(int n=0;n<30;++n)app.processEvents();need(thinReads>=2&&thinReads<=9,"partial page uses bounded visible prefetch, not100detailRPC");
@@ -303,7 +300,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(table->columnCount()==12&&table->horizontalHeader()->visualIndex(8)==2&&table->horizontalHeader()->visualIndex(11)==5&&table->horizontalHeaderItem(1)->text()=="Range start"&&table->horizontalHeaderItem(7)->text()=="Gold merit"&&table->horizontalHeaderItem(2)->text()=="Audit 1"&&table->horizontalHeaderItem(3)->text()=="Audit 2","distinct adjacent audit columns");
  for(int width:{640,900,1400,1920,640,1920}){
   view.resize(width,800);for(int n=0;n<6;++n)app.processEvents();
-  need(table->rowHeight(99)==std::max(22,table->fontMetrics().lineSpacing()+6),"audit indicators retain compact rows");
+  need(table->rowHeight(99)==std::max(24,table->fontMetrics().lineSpacing()+8),"audit indicators retain compact rows");
   for(int col:{0,1,2,3,4,5,6,7})need(table->isColumnHidden(col)||table->columnWidth(col)>=table->sizeHintForIndex(table->model()->index(99,col)).width(),"themed delegate fits complete cell"); // column 7 hidden since the merit sits by the rosette
   need(table->currentRow()==99&&table->selectionModel()->isRowSelected(99,QModelIndex()),"resize retains row selection");
   need(tree->topLevelItem(0)==detailBefore&&view.property("pgn_selected_ticket_evidence")==selectedBefore,"resize preserves exact evidence without rebuilding");
@@ -384,7 +381,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QPushButton* open=nullptr;QPushButton* reread=nullptr;
  for(auto* button:raced.findChildren<QPushButton*>()){
      if(button->text()=="Open block")open=button;
-     if(button->text()=="Refresh work")reread=button;
+     if(button->text()=="Refresh")reread=button;
  }
  need(open&&reread&&open->isEnabled(),"confirmed block is available on the current evidence");
  lease.remove("report_root");thin.insert("leases",QJsonArray{lease});
@@ -423,7 +420,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   const QString captureStates[6][2]{{"passed","passed"},{"passed","committed"},{"assigned",""},{"failed","passed"},{"committed","committed"},{"assigned","assigned"}};
   for(int i=0;i<6;++i){auto lease=leases[i].toObject();lease.insert("audited",i==0);captureLeases.append(lease);captureReports.append(reports[i]);QJsonArray auditJobs;for(int slot=0;slot<2;++slot)if(!captureStates[i][slot].isEmpty())auditJobs.append(QJsonObject{{"slot",slot},{"attempt",0},{"state",captureStates[i][slot]}});captureAudits.append(QJsonObject{{"request_id",lease.value("request")},{"audited",i==0},{"jobs",auditJobs}});}
   const QJsonObject capturePage{{"leases",captureLeases},{"reports",captureReports},{"audits",captureAudits},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'7')},{"height",200},{"active_lease_count",6}};
-  NetworkWorkView captureView([capturePage](int,NetworkWorkView::Result consume){consume(capturePage,{});},[](const QString&,NetworkWorkView::Result consume){consume({},"Capture page is complete");});captureView.show();app.processEvents();auto* captureTable=captureView.findChild<QTableWidget*>("pgn-network-ticket-table");need(captureTable&&captureTable->rowCount()==6&&captureTable->item(0,4)->text()=="Assigned audits passed","capture contains genuine complete passed row");captureTable->setCurrentCell(0,0);captureTable->selectRow(0);captureTable->scrollToItem(captureTable->item(0,0));
+  NetworkWorkView captureView([capturePage](int,NetworkWorkView::Result consume){consume(capturePage,{});},[](const QString&,NetworkWorkView::Result consume){consume({},"Capture page is complete");});captureView.show();app.processEvents();auto* captureTable=captureView.findChild<QTableWidget*>("pgn-network-ticket-table");need(captureTable&&captureTable->rowCount()==6&&captureTable->item(0,4)->text()=="Passed","capture contains genuine complete passed row");captureTable->setCurrentCell(0,0);captureTable->selectRow(0);captureTable->scrollToItem(captureTable->item(0,0));
   QDir().mkpath(captures);captureView.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
   for(int width:{1366,1920}){captureView.resize(width,900);for(int n=0;n<8;++n)app.processEvents();need(captureView.grab().save(QDir(captures).filePath(QString("network-work-%1.png").arg(width))),"real themed widget capture");}
  }
@@ -445,7 +442,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(covLabel->toolTip().contains("150000400000000000000"),"exact range boundary available in tooltip");
  need(!covLabel->text().contains("Consecutive from origin"),"the redundant consecutive count left the summary");
  covFrame.insert("next_unissued_tickets",QJsonArray{"4","7","9"});
- for(auto* b:covered.findChildren<QPushButton*>())if(b->text()=="Refresh work")b->click();
+ for(auto* b:covered.findChildren<QPushButton*>())if(b->text()=="Refresh")b->click();
  app.processEvents();
  need(covLabel->text().contains("Next unissued: 4, 7, 9"),"the summary lists the next unissued tickets");
  need(reportedTickets==11329&&confirmedTickets==11324,"Mining receives the table total and chain-confirmed total from the same page");
@@ -453,7 +450,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   covered.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
   for(int width:{800,1920,1366}){covered.resize(width,900);for(int n=0;n<8;++n)app.processEvents();covered.resize(width,900);for(int n=0;n<8;++n)app.processEvents();const auto image=covered.grab();need(image.width()==width,"capture must have the advertised actual width");need(image.save(QDir(captures).filePath(QString("coverage-%1.png").arg(width))),"qualified coverage widget capture");}
  }
- QPushButton* covRefresh=nullptr;for(auto* button:covered.findChildren<QPushButton*>())if(button->text()=="Refresh work")covRefresh=button;
+ QPushButton* covRefresh=nullptr;for(auto* button:covered.findChildren<QPushButton*>())if(button->text()=="Refresh")covRefresh=button;
  need(covRefresh,"coverage refresh action exists");covFrame.insert("bestblockhash",QString(64,'b'));covRefresh->click();app.processEvents();
  need(covLabel->text()=="Scientific coverage unavailable","new branch never keeps stale coverage or invents zero");
  covFrame.remove("scientific_coverage");covRefresh->click();app.processEvents();
@@ -493,7 +490,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   QPushButton *reload=nullptr,*copy=nullptr;
   auto* next=searchable.findChild<QToolButton*>("pgn-work-page-next");
   for(auto* button:searchable.findChildren<QPushButton*>()){
-   if(button->text()=="Refresh work")reload=button;
+   if(button->text()=="Refresh")reload=button;
    if(button->text()=="Copy evidence")copy=button;
   }
   auto* progress=searchable.findChild<QWidget*>("pgn-work-search-progress");
@@ -553,16 +550,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   atlas->embeddedCommand({{"action","inspect"},{"request",remoteRequest}});
   need(!copy->isEnabled()&&extraDetailReads==readsBeforeClick,
        "Atlas click on the same ticket treated the summary as complete");
-  auto* pendingFilter=searchable.findChild<QComboBox*>("pgn-network-ticket-filter");
-  pendingFilter->setCurrentIndex(1);
-  need(result->rowCount()==0&&!copy->isEnabled(),"passed summary appeared under Assigned");
-  pendingFilter->setCurrentIndex(2);
-  need(result->rowCount()==1&&!copy->isEnabled(),"passed summary disappeared from Report submitted");
-  pendingFilter->setCurrentIndex(3);
-  need(result->rowCount()==1&&!copy->isEnabled(),"passed summary disappeared from Audits passed");
   result->selectRow(0);
   need(!copy->isEnabled(),"selecting a summary exposed evidence controls");
-  pendingFilter->setCurrentIndex(0);
   const auto unrelated=leases[34].toObject();
   holdPageSeek=true;
   atlas->inspect(unrelated.value("request").toString(),unrelated.value("ticket_number").toString());
@@ -579,12 +568,6 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(result->rowCount()==1&&result->item(0,0)->text()=="Ticket 102"&&!progress->isVisible()&&copy->isEnabled()&&
        searchable.property("pgn_selected_ticket_evidence").toJsonObject().value("leases").toArray().first().toObject().value("request")==remoteRequest,
        "fresh assignment and its exact evidence did not replace the negative result");
-  auto* filter=searchable.findChild<QComboBox*>("pgn-network-ticket-filter");
-  filter->setCurrentIndex(1);
-  need(result->rowCount()==0&&!copy->isEnabled()&&searchable.property("pgn_selected_ticket_evidence").toJsonObject().isEmpty(),
-       "filter hid the result without retiring its evidence actions");
-  filter->setCurrentIndex(0);
-  need(result->rowCount()==1&&copy->isEnabled(),"clearing exact filter did not restore matching evidence");
   field->clear();
   field->setText("102");
   need(result->rowCount()==1&&result->item(0,0)->text()=="Ticket 102"&&copy->isEnabled()&&
@@ -713,7 +696,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   NetworkWorkView noGold([keyed](int,NetworkWorkView::Result done){done(keyed,{});},[](const QString&,NetworkWorkView::Result done){done({},"Complete page");});
   noGold.resize(1280,800);noGold.show();app.processEvents();
   auto* noGoldTable=noGold.findChild<QTableWidget*>("pgn-network-ticket-table");
-  need(noGoldTable&&noGoldTable->item(0,4)->text()=="Assigned audits passed","a ticket without a Gold, audited under its own audit key, shows its audits passed");}
+  need(noGoldTable&&noGoldTable->item(0,4)->text()=="Passed","a ticket without a Gold, audited under its own audit key, shows its audits passed");}
 
  // Filtering by the mining identity must retain proof conflicts, including on an unselected row.
  {
@@ -736,12 +719,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   },[&](const QString&,NetworkWorkView::Result done){++reads;done({},"Unexpected detail lookup");});
   mine.setMiningIdentity(genesis,address);
   mine.resize(1280,800);mine.show();app.processEvents();
-  auto* filter=mine.findChild<QComboBox*>("pgn-network-ticket-filter");
+  auto* filter=mine.findChild<QPushButton*>("pgn-work-scope-mine");
   auto* visible=mine.findChild<QTableWidget*>("pgn-network-ticket-table");
   QPushButton* reload=nullptr;
-  for(auto* b:mine.findChildren<QPushButton*>())if(b->text()=="Refresh work")reload=b;
-  need(filter&&visible&&reload&&filter->findText("My tickets")>=0,"my tickets controls");
-  filter->setCurrentIndex(filter->findText("My tickets"));app.processEvents();
+  for(auto* b:mine.findChildren<QPushButton*>())if(b->text()=="Refresh")reload=b;
+  need(filter&&visible&&reload&&filter->text()=="My tickets","my tickets controls");
+  filter->click();app.processEvents();
   const auto evidence=[&](){return mine.property("pgn_selected_ticket_evidence").toJsonObject();};
   const auto refreshMine=[&](){reload->click();app.processEvents();};
   need(visible->rowCount()==2&&!evidence().isEmpty()&&reads==0,"my tickets control evidence");

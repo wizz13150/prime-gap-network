@@ -43,19 +43,12 @@ inline AuditStatusPresentation stagedReportPresentation(){
     result.tooltip="The ticket is finished: its audits are available to the next miners.";
     return result;
 }
-// Every entry is a switch (Alex, 16 Dec 2026): a click hides or shows the rows of that stage.
-inline QString ticketStageLegendText(const QSet<QString>& hidden={}){
-    QStringList entries;
-    for(const auto* state:{"assigned","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"}){
-        const QString key(state);
-        auto status=ticketStagePresentation(key);
-        if(key=="audits_committed")status={"Audits committed","",auditStatusPresentation("committed").color};
-        const bool off=hidden.contains(key);
-        entries.append(QString("<a href='stage:%1' style='color:%2;text-decoration:%3'>%4&nbsp;%5</a>")
-            .arg(key,off?QStringLiteral("#4f686d"):status.color.name(),off?"line-through":"none",off?"○":"●",
-                 QString(status.text).replace(' ',"&nbsp;")));
-    }
-    return entries.join(" &nbsp; ");
+// The six stages of the ticket table, in order, with the colour their rows carry.
+struct TicketStageLegendEntry{QString key,text;QColor color;};
+inline QList<TicketStageLegendEntry> ticketStageLegend(){
+    const auto color=[](const char* state){return ticketStagePresentation(state).color;};
+    return {{"assigned","Searching",color("assigned")},{"pending_audits","Awaiting audits",color("pending_audits")},{"audits_assigned","Audits assigned",color("audits_assigned")},
+            {"audits_committed","Audits committed",auditStatusPresentation("committed").color},{"audits_passed","Passed",color("audits_passed")},{"audit_failed","Failed",color("audit_failed")}};
 }
 
 // THE mapping from an audit report to its ticket stage. The ticket table and

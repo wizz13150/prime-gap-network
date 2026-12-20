@@ -52,7 +52,7 @@ QJsonObject test(bool late, bool mismatch=false)
     auto table = view.findChild<QTableWidget *>("pgn-network-ticket-table");
     auto refresh = view.findChild<QPushButton *>("pgn-network-work-refresh");
     if (!refresh) for (auto *button : view.findChildren<QPushButton *>())
-        if (button->text()=="Refresh work") refresh=button;
+        if (button->text()=="Refresh") refresh=button;
     if (!refresh || !table || table->rowCount()!=20) std::exit(3);
     const auto date=[](qint64 seconds) {
         return QDateTime::fromSecsSinceEpoch(seconds).toString("yyyy-MM-dd HH:mm");
@@ -110,7 +110,7 @@ QJsonObject staleDetail()
     pump();
     auto* refresh=view.findChild<QPushButton *>("pgn-network-work-refresh");
     if(!refresh)for(auto* button:view.findChildren<QPushButton *>())
-        if(button->text()=="Refresh work")refresh=button;
+        if(button->text()=="Refresh")refresh=button;
     if(!refresh)std::exit(4);
     auto selected=[&](){return view.property("pgn_selected_ticket_evidence").toJsonObject()
                              .value("bestblockhash").toString();};

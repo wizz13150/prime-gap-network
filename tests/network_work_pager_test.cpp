@@ -111,7 +111,7 @@ struct Screen
     void refresh()
     {
         for (auto* button : view.findChildren<QPushButton*>())
-            if (button->text() == "Refresh work") click(button);
+            if (button->text() == "Refresh") click(button);
     }
 
     void key(int code, const QString& text = {})
@@ -183,7 +183,7 @@ void coldStart()
     need(offsets.isEmpty() && !table->rowCount(), "no intermediate pages while synchronizing");
     const auto refresh = [&] {
         for (auto* button : view.findChildren<QPushButton*>())
-            if (button->text() == "Refresh work") button->click();
+            if (button->text() == "Refresh") button->click();
         Screen::settle();
     };
     ready = true;
@@ -496,11 +496,10 @@ void ownHistory()
     view.setAttribute(Qt::WA_DontShowOnScreen);
     view.resize(1366,760);view.show();Screen::settle();
     identity(view,genesis,address);
-    auto* filter=view.findChild<QComboBox*>("pgn-network-ticket-filter");
+    auto* filter=view.findChild<QPushButton*>("pgn-work-scope-mine");
     auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
-    const int own=filter->findText("My tickets");
-    need(own>=0,"an owner can find settled tickets beyond the first network page");
-    calls.clear();filter->setCurrentIndex(own);Screen::settle();
+    need(filter&&filter->text()=="My tickets","an owner can find settled tickets beyond the first network page");
+    calls.clear();filter->click();Screen::settle();
     need(calls==QList<int>{0,100,200,300},"four bounded serial page reads");
     need(table->rowCount()==2&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(109)&&
          table->item(1,0)->data(Qt::UserRole)==Ledger::id(238),"my settled rows across pages");
@@ -523,7 +522,7 @@ void ownHistory()
     need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"mixed ticket revisions refused");
     const auto refresh=[&]{
         calls.clear();
-        for(auto* button:view.findChildren<QPushButton*>())if(button->text()=="Refresh work")button->click();
+        for(auto* button:view.findChildren<QPushButton*>())if(button->text()=="Refresh")button->click();
         Screen::settle();
     };
     laterRevision.clear();refresh();
@@ -537,7 +536,7 @@ void ownHistory()
     need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"mixed heads refused");
     identity(view,genesis,"invalid");Screen::settle();
     need(table->rowCount()==0,"no fallback to another owner when my identity is unavailable");
-    fork=false;filter->setCurrentIndex(0);Screen::settle();
+    fork=false;view.findChild<QPushButton*>("pgn-work-scope-all")->click();Screen::settle();
     need(table->rowCount()==100,"network order and page size unchanged");
 }
 

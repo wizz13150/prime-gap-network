@@ -96,7 +96,7 @@ private:
             if(box.width()<13)continue;
             p.setFont(text(10,here||past?QFont::DemiBold:QFont::Normal));p.setPen(QColor(past?"#04211f":here?Bright:"#6f9a9e"));p.drawText(box,Qt::AlignCenter,QString::number(bits));
         }
-        facts(p,x,width,{"Start",c.searchedFrom},{"Now",c.searchedTo},{"Numbers searched",c.searched});
+        facts(p,x,width,{"Start",c.searchedFrom},{"Now",c.searchedTo},{"Consecutive numbers",c.searched});
     }
     void drawRange(QPainter& p,int x,int width)const{
         const auto& c=coverage_;
@@ -109,7 +109,7 @@ private:
             p.fillPath(rounded(done,BarHeight/2.0),light);
         }
         p.setPen(QColor("#1b555c"));p.setBrush(Qt::NoBrush);p.drawPath(shape);
-        facts(p,x,width,{"From",c.rangeFrom},{"Tickets in order",QString("%1 / %2").arg(c.rangeTickets).arg(c.rangeTotal)},{"To",c.rangeTo});
+        facts(p,x,width,{"From",c.rangeFrom},{"Consecutive tickets",QString("%1 / %2").arg(c.rangeTickets).arg(c.rangeTotal)},{"To",c.rangeTo});
     }
 };
 }

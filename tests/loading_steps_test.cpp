@@ -37,7 +37,7 @@ int main(int argc, char** argv)
     view.rosettesExpected = true;
     view.graphStep = [&] { return graph; };
     view.resize(1280, 760);
-    auto* button = [&] { for (auto* b : view.findChildren<QPushButton*>()) if (b->text() == "Refresh work") return b; return static_cast<QPushButton*>(nullptr); }();
+    auto* button = [&] { for (auto* b : view.findChildren<QPushButton*>()) if (b->text() == "Refresh") return b; return static_cast<QPushButton*>(nullptr); }();
     auto* outline = button ? button->findChild<QWidget*>("pgn-loading-outline") : nullptr;
     check(button && outline, "the button carries the loading outline");
     if (!button || !outline) return 1;
@@ -72,12 +72,12 @@ int main(int argc, char** argv)
     check(button->text() == QString::fromUtf8("Opening the graph…") && button->width() >= wide, "then the graph, without the button shrinking in between");
     graph.clear();
     spin(700);
-    check(button->text() == "Refresh work" && !outline->isVisible() && button->minimumWidth() <= ownWidth, "at the end the button is Refresh work again");
+    check(button->text() == "Refresh" && !outline->isVisible() && button->minimumWidth() <= ownWidth, "at the end the button is Refresh again");
     shot("4-done");
     graph = "Reading the graph\u2026";
     view.setRosetteStep(QString::fromUtf8("Reading rosettes · 496 of 496"));
     spin(300);
-    check(button->text() == "Refresh work", "a later silent reading changes nothing");
+    check(button->text() == "Refresh", "a later silent reading changes nothing");
     button->click();
     spin(150);
     check(button->text() == QString::fromUtf8("Reading tickets…") && outline->isVisible(), "a click is shown");
@@ -85,7 +85,7 @@ int main(int argc, char** argv)
     spin(60);
     check(outline->isVisible(), "a fast answer is not a flash");
     spin(700);
-    check(button->text() == "Refresh work" && !outline->isVisible(), "and ends");
+    check(button->text() == "Refresh" && !outline->isVisible(), "and ends");
 
     // The page of the Core alone is read again soon, not at the ordinary refresh; a complete page is left in peace.
     {
