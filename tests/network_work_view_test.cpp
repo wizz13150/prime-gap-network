@@ -305,7 +305,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(pgn::ui::ticketRangeStartText("150184500000000000000")=="1.501845e20"&&pgn::ui::ticketRangeStartText("100000000000000000000")=="1e20"&&pgn::ui::ticketRangeStartText("123456789012345")=="~1.23456789e14"&&pgn::ui::ticketRangeStartText("12345")=="12345","range starts in scientific notation");
  {const auto number=broadLease.value("ticket_number").toString();need(!number.isEmpty(),"broad lease has a ticket number");
   need(broadTable->item(0,7)&&broadTable->item(0,7)->text().isEmpty(),"a range without a Gold keeps an empty merit cell");
-  broad.setGoldMerits({{number,28.0254}});app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");}
+  broad.setGoldMerits({{number,28.0254}});app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");need(broadTable->isColumnHidden(7)&&broadTable->item(0,0)->data(Qt::UserRole+7).toString()=="28.025","the Gold merit sits in the Ticket column, next to its rosette (Alex 20 Dec)");}
  // The blocks a Gold found come from the coinbases (Rewards), never from the report's settling "block"/"height".
  {QJsonArray goldReports;goldReports.append(QJsonObject{{"request_id","r290"},{"gold",true},{"height",120}});goldReports.append(QJsonObject{{"request_id","r301"},{"gold",false}});
   goldReports.append(QJsonObject{{"request_id","r9"},{"gold",true},{"gold_blocks",QJsonArray{9}}});QJsonObject goldPage;goldPage.insert("reports",goldReports);

@@ -47,6 +47,23 @@
 #include <functional>
 #include <utility>
 namespace pgn::ui {
+// Alex 20 Dec 2026: the Gold merit sits in the Ticket column, right before its Gold rosette,
+// not in a last column after the expiry. The merit text is the item's UserRole+7.
+class TicketGoldMeritDelegate final:public GapRosetteDelegate {
+public:
+    using GapRosetteDelegate::GapRosetteDelegate;
+    void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        GapRosetteDelegate::paint(p,option,index);
+        const auto merit=index.data(Qt::UserRole+7).toString();if(merit.isEmpty())return;
+        const int icon=option.decorationSize.width()>0?option.decorationSize.width():18;
+        p->save();p->setPen(QColor("#ffd700"));
+        p->drawText(option.rect.adjusted(0,0,-(icon+10),0),Qt::AlignRight|Qt::AlignVCenter,merit);p->restore();
+    }
+    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        auto size=GapRosetteDelegate::sizeHint(option,index);const auto merit=index.data(Qt::UserRole+7).toString();
+        if(!merit.isEmpty())size.rwidth()+=QFontMetrics(option.font).horizontalAdvance(merit)+14;return size;
+    }
+};
 // Robert (13 Dec 2026): the table shows where a range starts, in scientific notation, rather than the whole interval;
 // the exact interval stays in the tooltip. Every significant digit up to ten is kept, so neighbouring ranges stay apart.
 inline QString ticketRangeStartText(const QString& start){
@@ -213,7 +230,7 @@ private:
         rowLayoutPending_=false;if(!table_||!table_->rowCount())return;
         const auto metrics=table_->fontMetrics();const bool updates=table_->updatesEnabled();table_->setUpdatesEnabled(false);
         int fixed=0,interval=metrics.horizontalAdvance(table_->horizontalHeaderItem(1)->text())+12;
-        for(int col=0;col<table_->columnCount();++col){if(col==1)continue;
+        for(int col=0;col<table_->columnCount();++col){if(col==1||table_->isColumnHidden(col))continue;
             int width=metrics.horizontalAdvance(table_->horizontalHeaderItem(col)->text())+12;
             for(int row=0;row<table_->rowCount();++row)width=std::max(width,table_->sizeHintForIndex(table_->model()->index(row,col)).width()+2);
             table_->setColumnWidth(col,width);fixed+=width;
@@ -578,6 +595,7 @@ private:
             if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
                 const auto merit=goldMerits_.find(ticketNumber);const auto text=merit==goldMerits_.end()?QString():QString::number(*merit,'f',3);
                 if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(text);}
+                if(auto* ticket=table_->item(row,0);ticket&&ticket->data(Qt::UserRole+7).toString()!=text)ticket->setData(Qt::UserRole+7,text);
                 {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             for(int slot=0;slot<2;++slot){
@@ -914,7 +932,7 @@ public:
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
-        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new GapRosetteDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(22);table_->horizontalHeader()->setFixedHeight(24);table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new TicketGoldMeritDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(22);table_->horizontalHeader()->setFixedHeight(24);table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
         table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;selection-background-color:#245f68;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#cfe3e6;background:#0a2830;border:0;border-bottom:1px solid #17434d;padding:2px 6px;} QTableWidget#pgn-network-ticket-table::item{padding:0px 3px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#245f68;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(4);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);top->addWidget(statusSlot_);tableBox->addLayout(top);auto* legend=legend_=new QLabel(ticketStageLegendText());legend->setObjectName("pgn-network-state-legend");legend->setTextFormat(Qt::RichText);legend->setWordWrap(true);legend->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);legend->setToolTip("Click a status to hide or show its tickets in the table");connect(legend,&QLabel::linkActivated,this,[this](const QString& link){toggleStage(link);});legend->setStyleSheet("font:11px 'Segoe UI';color:#a9c6ca;");legend->setMaximumHeight(34);tableBox->addWidget(legend);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
         details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
@@ -955,6 +973,7 @@ public:
         header->setSortIndicator(-1,Qt::AscendingOrder);
         // Robert (13 Dec 2026): where the range starts, and the best merit of the Golds it gave.
         table_->horizontalHeaderItem(1)->setText("Range start");table_->setColumnCount(8);table_->setHorizontalHeaderItem(7,new QTableWidgetItem("Gold merit"));table_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        table_->setColumnHidden(7,true); // shown in the Ticket column, next to the Gold rosette (Alex 20 Dec 2026)
         table_->setSortingEnabled(true);
         for(int col=0;col<table_->columnCount();++col)
             table_->horizontalHeaderItem(col)->setToolTip("Click to sort this page. Cycle again to return to recent work.");
