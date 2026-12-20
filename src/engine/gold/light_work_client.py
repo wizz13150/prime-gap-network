@@ -529,6 +529,11 @@ class LightWorkClient:
         self._audit_paired_batches = {}
         self._local_audit_progress = {}
         self._gold_followup_heads = {}
+        # Told of each new head the status calls see (about 40 a minute already): the audit worker looks for its
+        # audited reports at once, their rosettes leave before the next Gold (banc zero-doublon21, 20 Dec 2026:
+        # posted 32 to 90 s after the block, two Golds had passed). No call is added for it.
+        self.head_watchers = []
+        self._seen_head = None
 
     def _reload_trust(self, used):
         """A fresh trust context when the trust file changed since it was read, else None.
@@ -943,7 +948,19 @@ class LightWorkClient:
             self._audit_paired_batches[gateway] = status.get("compact_audit_paired_batches") is True
             self._local_audit_progress[gateway] = status.get("compact_local_audit_progress") is True
             self._gold_followup_heads[gateway] = status["head_hash"] if status.get("gold_followups") is True else None
+        self._head_seen(status)
         return status, gateway
+
+    def _head_seen(self, status):
+        head = status.get("head_hash") if status.get("ready") is True else None
+        if head is None or head == self._seen_head:
+            return
+        self._seen_head = head
+        for watch in list(self.head_watchers):
+            try:
+                watch(head)
+            except Exception:
+                pass  # a watcher never fails a status call
 
     def confirm_work_head(self, head):
         """Recheck an already validated work plan without rebuilding the status view."""
