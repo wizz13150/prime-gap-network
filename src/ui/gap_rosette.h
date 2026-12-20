@@ -21,7 +21,7 @@ inline QIcon gapRosetteIcon(MeritTier tier,bool referenceImprovement);
 class GapRosetteDelegate final:public QStyledItemDelegate {
 public:
     explicit GapRosetteDelegate(QObject* parent):QStyledItemDelegate(parent){}
-    static constexpr int Slot=24;
+    static constexpr int Slot=27;  // room for a two-digit badge beside the rosette (Robert, 20 Dec 2026)
     void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
         const auto countsData=index.data(gapRosetteCountsRole);
         if(!countsData.isValid()){
@@ -38,7 +38,7 @@ public:
         if(style)style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);else QStyledItemDelegate::paint(p,opt,index);
         const auto counts=countsData.toList();
         const QSize icon=option.decorationSize.isValid()&&!option.decorationSize.isEmpty()?option.decorationSize:QSize(17,20);
-        const auto slotLeft=[&](int k){return option.rect.right()-6-(4-k)*Slot+(Slot-icon.width())/2;};
+        const auto slotLeft=[&](int k){return option.rect.right()-6-(4-k)*Slot+1;};
         const int top=option.rect.center().y()-icon.height()/2;
         p->save();p->setRenderHint(QPainter::Antialiasing);
         const auto merit=index.data(gapRosetteMeritRole).toString();
@@ -52,10 +52,10 @@ public:
             const QRect at(slotLeft(k),top,icon.width(),icon.height());
             gapRosetteIcon(tiers[k],false).paint(p,at);
             if(n<2)continue;
-            const QString text=n<10?QString::number(n):QStringLiteral("9+");
+            const QString text=QString::number(n);  // always the exact amount (Robert, 20 Dec 2026)
             QFont f(option.font);f.setPixelSize(9);f.setBold(true);p->setFont(f);
-            const double d=std::max(13.0,QFontMetricsF(f).horizontalAdvance(text)+6.0);
-            const QRectF badge(at.right()-d/2-1,at.top()-2,d,13);
+            const double d=std::max(13.0,QFontMetricsF(f).horizontalAdvance(text)+5.0);
+            const QRectF badge(at.left()+Slot-2-d,at.top()-2,d,13);
             p->setPen(QPen(QColor("#0b1d22"),1.6));p->setBrush(meritColor(tiers[k]));p->drawRoundedRect(badge,6.5,6.5);
             p->setPen(QColor("#0b1d22"));p->drawText(badge.adjusted(0,.5,0,.5),Qt::AlignCenter,text);
         }

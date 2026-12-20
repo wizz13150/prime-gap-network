@@ -44,6 +44,7 @@ int main(int argc,char** argv){
   if(!bytes.open(QIODevice::WriteOnly)||bytes.write("payload")!=7)return 48;
   bytes.close();
   auto* view=pgn::ui::createDiagnosticCaptureView({},[] {return QJsonObject{};});
+  if(!view->findChild<QPushButton*>("pgn-diagnostics-start")->styleSheet().contains("QPushButton:hover"))throw std::runtime_error("Start recording does not light up under the mouse");
   const QDir fixture(files.path());
   if(!fixture.mkpath("core/testnet/blocks")||!fixture.mkpath("external/testnet/blocks"))return 52;
   QFile settings(fixture.filePath("core/testnet/settings.json"));
@@ -201,7 +202,6 @@ int main(int argc,char** argv){
  pgn::ui::setDiagnosticContextProvider(view,[&]{++contextReads;return QJsonObject{
      {"startup",QJsonArray{QJsonObject{{"stage",1},{"elapsed_ms",0}}}},
      {"local_paths",QJsonObject{{"program",folder.path()}}}};});
- if(!view->findChild<QPushButton*>("pgn-diagnostics-start")->styleSheet().contains("QPushButton:hover"))throw std::runtime_error("Start recording does not light up under the mouse");
  auto* start=view->findChild<QPushButton*>("pgn-diagnostics-start");auto* stop=view->findChild<QPushButton*>("pgn-diagnostics-stop");
  const auto file=folder.filePath("capture.zip");if(!start||!stop||QFile::exists(file)||reads)return 4;
  start->click();start->click();if(reads!=1||view->property("pgn_capture_samples").toInt()!=1)return 5;

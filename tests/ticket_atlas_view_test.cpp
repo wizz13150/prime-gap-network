@@ -86,6 +86,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     need(bounds()==manualEnd,"manual zoom survives live activity");
     view.focusActive();
     need(atlasInteger(bounds())>=newEnd+4*ticketWidth,"active area resumes following live activity");
+    {
+        // Alex 20 Dec 2026: a ticket the table shows past the end moves the end at once, without a new block.
+        const auto genesis=view.property("pgn_ticket_atlas_snapshot").toJsonObject().value("genesis").toString();
+        const auto tableEnd=atlasInteger(bounds())+5*ticketWidth;
+        const auto row=[&](const AtlasInteger& end){return QJsonArray{QJsonObject{{"request",QString(64,'a')},{"stage","assigned"},{"start",coordinate(end-ticketWidth)},{"end",coordinate(end)}}};};
+        view.setTableStages(row(tableEnd),genesis);
+        need(atlasInteger(bounds())>=tableEnd,"the bar ends at the table's newest ticket at once");
+        view.embeddedCommand({{"action","zoom"},{"steps",1}});const auto zoomed=bounds();
+        view.setTableStages(row(tableEnd+9*ticketWidth),genesis);need(bounds()==zoomed,"a manual zoom stays when the table gets a new ticket");
+        view.setTableStages({},{});view.focusActive();
+    }
     settle(400);
     {
         // One bin per ticket, on ticket boundaries, while the viewport keeps its own bounds.

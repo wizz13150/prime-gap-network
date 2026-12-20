@@ -64,6 +64,8 @@ private:
     QPoint pressed_;Int pressedFirst_{},pressedLast_{};bool dragging_{},busy_{},pending_{},autoFocused_{},bitScale_{},pressedBitScale_{},embedded_{};
     bool startupWarm_{},followActive_{true};
     std::optional<std::pair<Int,Int>> activityBounds_;
+    // The tickets the table shows now: a ticket taken since the last block is here before the Core knows it.
+    std::optional<std::pair<Int,Int>> tableBounds_;
     int embeddedPanSequence_{};
     // The stage each ticket of the current table page shows, by request. The
     // rail draws these tickets with that stage, whatever its other sources say.
@@ -117,6 +119,10 @@ private:
     bool fitActiveArea(bool recenter){
         if(snapshot_.isEmpty())return false;
         auto bounds=activityBounds_;
+        if(tableBounds_&&tableStagesApply()){
+            if(bounds)bounds=std::pair{std::min(tableBounds_->first,bounds->first),std::max(tableBounds_->second,bounds->second)};
+            else if(snapshot_.contains("observed_end"))bounds=tableBounds_;
+        }
         if(snapshot_.contains("observed_start")&&snapshot_.contains("observed_end")){
             const Int a=pgn::wallet::atlasInteger(snapshot_.value("observed_start"));
             const Int b=pgn::wallet::atlasInteger(snapshot_.value("observed_end"));
@@ -390,10 +396,14 @@ public:
     void setTableStages(const QJsonArray& rows,const QString& genesis){
         if(rows==tableStages_&&genesis==tableStagesGenesis_)return;
         tableStages_=rows;tableStagesGenesis_=genesis;tableStageOf_.clear();
-        tableCommitted_.clear();
+        tableCommitted_.clear();tableBounds_.reset();
         for(const auto& entry:rows){const auto row=entry.toObject();tableStageOf_.insert(row.value("request").toString(),row.value("stage").toString());
-            if(row.value("shade")=="audits_committed")tableCommitted_.insert(row.value("request").toString());}
+            if(row.value("shade")=="audits_committed")tableCommitted_.insert(row.value("request").toString());
+            if(row.value("start").isString()&&row.value("end").isString()){const Int a=pgn::wallet::atlasInteger(row.value("start")),b=pgn::wallet::atlasInteger(row.value("end"));
+                if(a>0&&b>a)tableBounds_=tableBounds_?std::pair{std::min(a,tableBounds_->first),std::max(b,tableBounds_->second)}:std::pair{a,b};}}
         setProperty("pgn_ticket_atlas_table_stages",rows);update();
+        // Alex 20 Dec 2026: the bar ends at the newest ticket at once, never only at the next block.
+        if(autoFocused_&&followActive_)fitActiveArea(false);
         if(embedded_&&onViewportChanged)onViewportChanged();
     }
     // The colour the rail gives this ticket; invalid when the rail does not draw it.
