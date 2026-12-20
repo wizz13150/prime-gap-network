@@ -573,6 +573,81 @@ class WorkRelayTests(unittest.TestCase):
         relay._take_bodies(sim.clock())
         self.assertEqual(seen, [False, True])
 
+    def _sent_to(self, sim, src, dst, h):
+        text = h.hex()
+        return (sim.net.inv_to[dst, text] > 0
+                or any(text in e["payload"] for e in sim.net.cores[src].exchanges if e["here"] and e["peer"] == dst))
+
+    def test_reports_never_take_the_exchange_a_reservation_needs(self):
+        """Astra (NO-GO of 20 Dec 2026), reproduced: 1 -> 2 -> 3, six reports judged by 2 at 700 ms each while the
+        network moves on; three report announcements took 2's exchanges towards 3 and a reservation accepted
+        meanwhile was still queued 2 s later. The last exchange is kept for lease ends and reservations, and the acks
+        already arrived are taken between two costly pieces."""
+        judged = []
+        reservation = signed(b"reservation-late" + b"r" * 80)
+        rid = piece_id("reservation", reservation)
+        reports = [signed(b"report-%d" % i + b"p" * 80) for i in range(6)]
+
+        def costly(kind, data):
+            if kind == "report":
+                judged.append(self._sent_to(sim, 2, 3, rid))
+                if len(judged) == 3:
+                    relay._bodies.append((1, rid, "reservation", reservation))  # meanwhile, from the offer thread
+                sim.clock.t += 0.7
+                for _ in range(3):  # the network and node 3 go on while node 2 judges
+                    sim.relays[3].step()
+                    sim.net.deliver()
+            return verify(kind, data)
+        sim = Sim([1, 2, 3], line(3), verify_2=costly, max_per_peer=2, max_in_flight=16)  # as NeighbourRelay
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay._bodies.extend((1, piece_id("report", r), "report", r) for r in reports)
+        relay._take_bodies(sim.clock())
+        self.assertEqual(judged, [False, False, False, True, True, True], "sent before the next costly piece")
+
+    def test_an_urgent_piece_is_never_held_behind_a_costly_judgement(self):
+        """Astra (20 Dec 2026): judgements of 700, 50 and 700 ms held the second piece 700 ms, past URGENT_HOLD.
+        What waits leaves before a costly piece is judged."""
+        sent_before = []
+        reports = [signed(b"report-%d" % i + b"q" * 80) for i in range(3)]
+        ids = [piece_id("report", r) for r in reports]
+        times = iter((0.7, 0.05, 0.7))
+
+        def costly(kind, data):
+            if kind == "report":
+                sent_before.append([self._sent_to(sim, 2, 3, h) for h in ids])
+                sim.clock.t += next(times)
+            return verify(kind, data)
+        sim = Sim([1, 2, 3], line(3), verify_2=costly)
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay.ready_reply = None  # no ack taken in this test: only the outbox decides
+        relay._bodies.extend((1, h, "report", r) for h, r in zip(ids, reports))
+        relay._take_bodies(sim.clock())
+        self.assertTrue(sent_before[2][1], "the second report left before the third was judged")
+
+    def test_a_reservation_made_here_during_a_costly_turn_leaves_before_the_next_costly_piece(self):
+        """publish_soon only woke the driver: a reservation made during a long turn waited for its end. The fast
+        lane publishes the node's own lease ends and reservations before the next costly piece."""
+        judged = []
+        reservation = signed(b"reservation-mine" + b"m" * 80)
+        rid = piece_id("reservation", reservation)
+        reports = [signed(b"report-%d" % i + b"s" * 80) for i in range(3)]
+
+        def costly(kind, data):
+            if kind == "report":
+                judged.append(self._sent_to(sim, 2, 3, rid))
+                if len(judged) == 1:
+                    relay.local_soon()  # the miner made its reservation meanwhile
+            return verify(kind, data)
+        sim = Sim([1, 2, 3], line(3), verify_2=costly)
+        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
+        relay = sim.relays[2]
+        relay.local_urgent = lambda: relay.publish("reservation", reservation, flush=False) is not None
+        relay._bodies.extend((1, piece_id("report", r), "report", r) for r in reports)
+        relay._take_bodies(sim.clock())
+        self.assertEqual(judged, [False, True, True])
+
     def test_a_burst_of_local_urgent_pieces_leaves_in_one_frame(self):
         """Astra, NO-GO of 20 Dec 2026, replayed: four local reservations published before any answer, then one
         flush, leave as one inv of four; a flush per publication sent three single-piece frames and kept the fourth."""

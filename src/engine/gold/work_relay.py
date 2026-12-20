@@ -128,14 +128,17 @@ class _Outbox:
             if self.sent_at is None:
                 self.out()
 
-    def due(self):
-        if self.unsent and time.monotonic() - self.sent_at >= URGENT_HOLD:
+    def due(self, kind=None):
+        """Before the next judgement: what waits leaves if it waited URGENT_HOLD, or if the next piece is costly
+        (ranked after reservations), so URGENT_HOLD is a ceiling (Astra, 20 Dec 2026: 700 ms, 50 ms and 700 ms of
+        judgements held the second piece 700 ms)."""
+        if self.unsent and (self.relay.clock() - self.sent_at >= URGENT_HOLD or (kind is not None and _rank(kind) > 1)):
             self.out()
 
     def out(self):
         if self.unsent:
             self.relay.flush()
-            self.unsent, self.sent_at = False, time.monotonic()
+            self.unsent, self.sent_at = False, self.relay.clock()
 
 
 def _tiers(items, kind_of):
@@ -317,6 +320,11 @@ class WorkRelay:
         self._own = _Lru(4096)            # urgent pieces published here: their inv carries them (BIP 152 style)
         self._bodies = deque()            # (peer, hash, kind, bytes) carried by an inv, judged by the driver
         self._fast = threading.Lock()     # held while the fast lane runs: never entered twice, by any thread
+        # The fast lane's other sources (Astra, NO-GO of 20 Dec 2026): replies already arrived (their acks free the
+        # exchanges an urgent piece needs) and the node's own new reservations. A driver may replace both.
+        self.ready_reply = lambda: self.transport.poll(True, 0)  # a reply already there, or None: never waits
+        self.local_urgent = None          # publishes this node's own lease ends and reservations (flush=False)
+        self._local_due = False
         self._woken, self._woke_at = False, float("-inf")
         # Keyed wake (Astra, 20 Dec 2026; as Bitcoin Core's orphanage re-examines only the orphans of a parent that
         # arrived): wake_keys(kind, data) -> (keys the piece waits for, keys it brings). A delivery wakes only the
@@ -336,7 +344,8 @@ class WorkRelay:
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
-            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered", "fast_lane"), 0)
+            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered", "fast_lane",
+            "fast_replies", "deferred"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -486,19 +495,18 @@ class WorkRelay:
                 self._waits.pop(h, None)
         if not entries:
             return
+        outbox = _Outbox(self)  # each piece stored as soon as judged, sent as _judge_bodies sends (Astra, 20 Dec)
         for tier in _tiers(entries, lambda e: e[1][0]):
-            verdicts = []
-            for h, entry in tier:
-                self._fast_lane(entry[0])
-                verdicts.append((h, entry, self._judge(entry[0], entry[1])))
-            delivered, stored = [], []
-            with self._lock:
-                for h, (kind, data, source, tries, _), verdict in verdicts:
+            delivered = []
+            for h, (kind, data, source, tries, _) in tier:
+                self._fast_lane(kind)
+                outbox.due(kind)
+                verdict = self._judge(kind, data)
+                with self._lock:
                     if h in self._store or h in self._seen:
                         continue
                     if verdict is True:
                         self._accept(h, kind, data, source=source)
-                        stored.append((h, kind, data))
                         if source is None:
                             self.stats["published"] += 1
                         else:
@@ -509,16 +517,10 @@ class WorkRelay:
                     else:
                         self._hold(h, kind, data, source, tries + (h not in early), now,
                                    due=entry_due[h] if h in early else None)
-            self._sent_now(stored)
+                if verdict is True:
+                    outbox.stored(kind)
+            outbox.out()
             self._deliver(delivered)
-
-    def _sent_now(self, stored):
-        """The urgent pieces of one rank just stored leave together for the neighbours, in one frame per neighbour,
-        before their deliveries and the next rank's judgements (WIZZ zero-doublon18, 20 Dec 2026: a reservation
-        carried in an inv waited 1.5 to 5 s in the pump behind the other pieces' work). One flush per rank, never
-        one per piece: a burst of single-piece frames used up the control lane (Astra, NO-GO of 20 Dec 2026)."""
-        if any(kind in URGENT_KINDS for _, kind, _ in stored):
-            self.flush()
 
     def _deliver(self, delivered, tries=0):
         """Hand pieces to the application. One it refuses for now (on_piece returns False) is offered again here,
@@ -748,26 +750,51 @@ class WorkRelay:
             bodies, self._bodies = list(self._bodies), deque()
         self._judge_bodies(bodies, now)
 
+    def local_soon(self):
+        """The node made a reservation or a lease end: published by the fast lane, not at the turn's end."""
+        self._local_due = True
+
     def _fast_lane(self, kind=None):
-        """Before a costly piece of a turn (kind ranked after reservations): the lease ends and reservations an inv
-        brought meanwhile are judged, sent and delivered first (WIZZ zero-doublon22, 20 Dec 2026: on the relay's
-        single thread a report took up to 1.7 s to judge and 1.6 s to deliver, and a reservation that came during a
-        turn waited up to 12 s for its end). A reservation now waits one costly piece at most."""
+        """Before a costly piece of a turn (kind ranked after reservations), the urgent work that came meanwhile goes
+        first (WIZZ zero-doublon22, 20 Dec 2026: on the relay's single thread a report took up to 1.7 s to judge and
+        1.6 s to deliver, and a reservation that came during a turn waited up to 12 s for its end): the node's own new
+        reservations are published, replies already arrived are taken (their acks free exchanges; their costly pieces
+        wait for the turn's end), lease ends and reservations an inv brought are judged, and all of it is sent.
+        Same thread, never entered twice. A reservation now waits one costly piece at most (Astra, NO-GO of 20 Dec)."""
         if kind is not None and _rank(kind) <= 1:
             return
-        with self._lock:
-            if not any(_rank(b[2]) <= 1 for b in self._bodies):
-                if any(state.urgent_get and self._urgent_first(state) for state in self._peers.values()):
-                    self.flush()  # an urgent hash announced without its body: asked for now, not at the turn's end
-                return
         if not self._fast.acquire(blocking=False):
             return  # already in the fast lane (this thread or another): never twice
         try:
+            acted = False
+            if self._local_due and self.local_urgent is not None:
+                self._local_due = False
+                try:
+                    acted = bool(self.local_urgent())
+                except Exception:
+                    self.stats["errors"] += 1
+            if self.ready_reply is not None:
+                for _ in range(64):
+                    try:
+                        message = self.ready_reply()
+                    except Exception:
+                        self.stats["errors"] += 1
+                        break
+                    if message is None:
+                        break
+                    self.stats["fast_replies"] += 1
+                    self.handle_reply(message["peer"], message["id"], message["payload"], defer=True)
+                    acted = True
             with self._lock:
                 fast = [b for b in self._bodies if _rank(b[2]) <= 1]
-                self._bodies = deque(b for b in self._bodies if _rank(b[2]) > 1)
-            self.stats["fast_lane"] += len(fast)
-            self._judge_bodies(fast, self.clock())
+                if fast:
+                    self._bodies = deque(b for b in self._bodies if _rank(b[2]) > 1)
+                urgent = any(self._urgent_first(state) for state in self._peers.values())
+            if fast:
+                self.stats["fast_lane"] += len(fast)
+                self._judge_bodies(fast, self.clock())
+            elif acted or urgent:
+                self.flush()
         finally:
             self._fast.release()
 
@@ -776,8 +803,8 @@ class WorkRelay:
         for tier in _tiers(bodies, lambda b: b[2]):
             delivered = []
             for peer, h, kind, data in tier:
-                outbox.due()
                 self._fast_lane(kind)
+                outbox.due(kind)
                 with self._lock:  # a body a data reply already brought costs no second verify (Astra)
                     if h in self._store or h in self._seen or h in self._pending:
                         self.stats["duplicate"] += 1
@@ -868,7 +895,7 @@ class WorkRelay:
                     control = len(state.outstanding) >= limit or in_flight >= self.max_in_flight
                     if control and not (len(state.outstanding) < limit + reserve
                                         and in_flight < self.max_in_flight + reserve_total
-                                        and self._urgent_first(state)):
+                                        and self._control_first(state)):
                         break
                     built = (self._build_get(peer, state, now, urgent_only=control)
                              or self._build_inv(state, urgent_only=control))
@@ -896,6 +923,14 @@ class WorkRelay:
         while state.misses and state.misses[0] <= now - STRIKE_WINDOW:
             state.misses.popleft()
         return len(state.misses) >= MISS_LIMIT
+
+    def _control_first(self, state):
+        """May the reserved exchange go now? Only for a lease end or a reservation, or an urgent hash whose kind is not
+        known yet (Astra, NO-GO of 20 Dec 2026: three reports took a neighbour's three exchanges, a reservation waited)."""
+        return bool(_live(state.urgent_get, state.wanted) or self._control_inv(state))
+
+    def _control_inv(self, state):
+        return [h for h in _live(state.urgent_inv, state.invq) if h in self._store and _rank(self._store[h][0]) <= 1]
 
     def _urgent_first(self, state):
         """Is an urgent piece waiting in this neighbour's queues, wherever it sits (Astra, 20 Dec 2026)?"""
@@ -946,7 +981,7 @@ class WorkRelay:
 
     def _build_inv(self, state, urgent_only=False):
         items = []
-        urgent_queue = _live(state.urgent_inv, state.invq) if urgent_only else None
+        urgent_queue = self._control_inv(state) if urgent_only else None
         while state.invq and len(items) < INV_MAX:
             if urgent_only:  # the control lane carries urgent pieces only, wherever they sit in the queue
                 if not urgent_queue:
@@ -1083,8 +1118,9 @@ class WorkRelay:
         self.stats["data_pieces"] += len(parts)
         return _frame("data", p=parts, r="".join(h.hex() for h in rest), w="".join(h.hex() for h in later))
 
-    def handle_reply(self, peer, xid, payload):
-        """Take the reply to an own offer. Returns False if it does not belong to this relay."""
+    def handle_reply(self, peer, xid, payload, defer=False):
+        """Take the reply to an own offer. Returns False if it does not belong to this relay. Deferred (taken by the
+        fast lane), its costly pieces join the bodies judged at the turn's end; its exchange is freed now."""
         now = self.clock()
         with self._lock:
             state = self._peers.get(peer)
@@ -1137,8 +1173,14 @@ class WorkRelay:
             for tier in _tiers(candidates, lambda c: c[1]):
                 fresh_ones = []
                 for h, piece_kind, data in tier:
-                    outbox.due()
+                    if defer and _rank(piece_kind) > 1:
+                        with self._lock:
+                            self._bodies.append((peer, h, piece_kind, data))
+                        self.stats["deferred"] += 1
+                        done.add(h)
+                        continue
                     self._fast_lane(piece_kind)
+                    outbox.due(piece_kind)
                     verdict = self._judge(piece_kind, data)
                     if verdict is not True:
                         verdicts.append((h, piece_kind, data, verdict))
