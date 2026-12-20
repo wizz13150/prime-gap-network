@@ -6,22 +6,68 @@
 #include <QFontMetrics>
 #include <QPolygonF>
 #include <QStyledItemDelegate>
+#include <QStyle>
+#include <QWidget>
+#include <algorithm>
 
 namespace pgn::ui {
 // A merit drawn right before the rosette, when the item carries one (Alex 20 Dec 2026, tab 02 Gold merit).
 inline constexpr int gapRosetteMeritRole=Qt::UserRole+77;
+// Tab 02 ticket cell (Alex 20 Dec 2026, proposal A): {Gold, Silver, Bronze, Rust} paid to the ticket, each colour in a
+// fixed place at the cell's right so ranks line up row after row; a count above 1 is a round badge on its rosette
+// (Material count badge), never a digit column.
+inline constexpr int gapRosetteCountsRole=Qt::UserRole+78;
+inline QIcon gapRosetteIcon(MeritTier tier,bool referenceImprovement);
 class GapRosetteDelegate final:public QStyledItemDelegate {
 public:
     explicit GapRosetteDelegate(QObject* parent):QStyledItemDelegate(parent){}
+    static constexpr int Slot=24;
     void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
-        QStyledItemDelegate::paint(p,option,index);
-        const auto merit=index.data(gapRosetteMeritRole).toString();if(merit.isEmpty())return;
-        const int icon=option.decorationSize.width()>0?option.decorationSize.width():18;
-        p->save();p->setPen(QColor("#ffd700"));
-        p->drawText(option.rect.adjusted(0,0,-(icon+10),0),Qt::AlignRight|Qt::AlignVCenter,merit);p->restore();
+        const auto countsData=index.data(gapRosetteCountsRole);
+        if(!countsData.isValid()){
+            QStyledItemDelegate::paint(p,option,index);
+            const auto merit=index.data(gapRosetteMeritRole).toString();if(merit.isEmpty())return;
+            const int icon=option.decorationSize.width()>0?option.decorationSize.width():18;
+            p->save();p->setPen(QColor("#ffd700"));
+            p->drawText(option.rect.adjusted(0,0,-(icon+10),0),Qt::AlignRight|Qt::AlignVCenter,merit);p->restore();
+            return;
+        }
+        QStyleOptionViewItem opt(option);initStyleOption(&opt,index);
+        const QIcon goldIcon=opt.icon;opt.icon=QIcon();opt.features&=~QStyleOptionViewItem::HasDecoration;
+        const QStyle* style=opt.widget?opt.widget->style():nullptr;
+        if(style)style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);else QStyledItemDelegate::paint(p,opt,index);
+        const auto counts=countsData.toList();
+        const QSize icon=option.decorationSize.isValid()&&!option.decorationSize.isEmpty()?option.decorationSize:QSize(17,20);
+        const auto slotLeft=[&](int k){return option.rect.right()-6-(4-k)*Slot+(Slot-icon.width())/2;};
+        const int top=option.rect.center().y()-icon.height()/2;
+        p->save();p->setRenderHint(QPainter::Antialiasing);
+        const auto merit=index.data(gapRosetteMeritRole).toString();
+        if(!merit.isEmpty()){p->setPen(QColor("#ffd700"));p->setFont(option.font);
+            p->drawText(QRect(option.rect.left(),option.rect.top(),slotLeft(0)-4-option.rect.left(),option.rect.height()),Qt::AlignRight|Qt::AlignVCenter,merit);}
+        static const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
+        for(int k=0;k<4;++k){
+            int n=k<counts.size()?counts.at(k).toInt():0;
+            if(k==0&&n==0&&!goldIcon.isNull())n=1;  // a Gold known before its coins are read
+            if(n<=0)continue;
+            const QRect at(slotLeft(k),top,icon.width(),icon.height());
+            gapRosetteIcon(tiers[k],false).paint(p,at);
+            if(n<2)continue;
+            const QString text=n<10?QString::number(n):QStringLiteral("9+");
+            QFont f(option.font);f.setPixelSize(9);f.setBold(true);p->setFont(f);
+            const double d=std::max(13.0,QFontMetricsF(f).horizontalAdvance(text)+6.0);
+            const QRectF badge(at.right()-d/2-1,at.top()-2,d,13);
+            p->setPen(QPen(QColor("#0b1d22"),1.6));p->setBrush(meritColor(tiers[k]));p->drawRoundedRect(badge,6.5,6.5);
+            p->setPen(QColor("#0b1d22"));p->drawText(badge.adjusted(0,.5,0,.5),Qt::AlignCenter,text);
+        }
+        p->restore();
     }
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{
         auto size=QStyledItemDelegate::sizeHint(option,index);const auto merit=index.data(gapRosetteMeritRole).toString();
+        if(index.data(gapRosetteCountsRole).isValid()){
+            QStyleOptionViewItem opt(option);initStyleOption(&opt,index);
+            size.setWidth(QFontMetrics(option.font).horizontalAdvance(opt.text)+QFontMetrics(option.font).horizontalAdvance(QStringLiteral("28.888"))+4*Slot+28);
+            return size;
+        }
         if(!merit.isEmpty())size.rwidth()+=QFontMetrics(option.font).horizontalAdvance(merit)+14;return size;
     }
 protected:

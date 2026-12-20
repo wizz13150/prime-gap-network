@@ -583,6 +583,9 @@ private:
                 {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             if(table_->columnCount()>11){const auto found=rosetteCounts_.constFind(ticketNumber);
+                // Alex 20 Dec 2026 (proposal A): the rosettes sit in the Ticket cell, one fixed place per colour.
+                if(auto* ticket=table_->item(row,0)){QVariantList cells;for(int k=0;k<4;++k)cells<<(found==rosetteCounts_.constEnd()||found->size()<4?0:found->at(k));
+                    if(ticket->data(gapRosetteCountsRole).toList()!=cells)ticket->setData(gapRosetteCountsRole,cells);}
                 static const char* names[]{"Gold","Silver","Bronze","Rust"};
                 for(int k=0;k<4;++k){auto* item=table_->item(row,8+k);if(!item){item=new WorkTableItem;table_->setItem(row,8+k,item);item->setTextAlignment(Qt::AlignCenter);}
                     const int n=found==rosetteCounts_.constEnd()||found->size()<4?0:found->at(k);const auto text=n>0?QString::number(n):QString();
@@ -971,7 +974,7 @@ public:
         // Robert 18 + 20 Dec 2026: four rosette columns before Audit 1, the count each ticket was paid (icons as in the explorer).
         table_->setColumnCount(12);{const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* names[]{"Gold","Silver","Bronze","Rust"};
             for(int k=0;k<4;++k){auto* head=new QTableWidgetItem(gapRosetteIcon(tiers[k],false),{});head->setToolTip(QString("%1 rosettes paid to this ticket").arg(names[k]));table_->setHorizontalHeaderItem(8+k,head);
-                header->moveSection(header->visualIndex(8+k),2+k);}}
+                header->moveSection(header->visualIndex(8+k),2+k);table_->setColumnHidden(8+k,true);}} // drawn in the Ticket cell
         table_->setSortingEnabled(true);
         for(int col=0;col<table_->columnCount();++col)
             table_->horizontalHeaderItem(col)->setToolTip("Click to sort this page. Cycle again to return to recent work.");
