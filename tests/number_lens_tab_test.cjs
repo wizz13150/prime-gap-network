@@ -187,6 +187,23 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     check(boxed.zoomed && boxed.x[1] - boxed.x[0] < first.x[1] - first.x[0], "range-atlas: Shift + drag does not zoom into a box");
     await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new MouseEvent("dblclick", {bubbles: true}))`);
     check(!(await view()).zoomed, "range-atlas: double-click does not show the whole range");
+    // Alex, 20 Dec 2026: the wheel zooms with no key held; the only button is Reset view, shown once zoomed.
+    const shown = sel => run(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => getComputedStyle(e).display !== "none").map(e => e.textContent)`);
+    check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === "[]", "range-atlas: zoom buttons are shown while nothing is zoomed");
+    await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); svg.dispatchEvent(new WheelEvent("wheel", {bubbles: true, cancelable: true, deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()`);
+    check((await view()).zoomed, "range-atlas: the wheel alone does not zoom");
+    check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === '["Reset view"]', "range-atlas: once zoomed, Reset view is not the only button: " + JSON.stringify(await shown("#native-range-atlas .svg-tools > *")));
+    await run(`document.querySelector('#native-range-atlas [data-zoom="all"]').click()`);
+    check(!(await view()).zoomed, "range-atlas: Reset view does not bring the whole range back");
+    // The menu folds into a strip and opens again; Lessons opens the list of lessons.
+    const railWidth = () => run(`Math.round(document.getElementById("lens-rail").getBoundingClientRect().width)`), railOpen = await railWidth();
+    await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);
+    const railFolded = await railWidth();
+    check(railFolded < 50 && railOpen > 150 && await run(`getComputedStyle(document.getElementById("lens-rail-list")).display === "none"`), `the menu does not fold (${railOpen} then ${railFolded} px)`);
+    await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);
+    check(await railWidth() === railOpen, "the menu does not open again");
+    await run(`document.querySelector('#lens-rail-list [data-key="lessons"]').click()`);
+    check(await until(`(() => { const c = document.getElementById("lesson-card"); return !!c && !c.hidden && !c.classList.contains("compact") && /From one dot to one gap/.test(c.innerText); })()`, 5000), "Lessons does not open the list of lessons");
     // A click on the highest dot opens its detail, with the rank among the published gaps.
     const top = await run(`(() => { const best = window.pgnScience.store.chain.gaps.reduce((b, g) => !b || g.merit > b.merit ? g : b, null); return {lower: best.lower, merit: best.merit}; })()`);
     await run(`window.pgnPinGap(window.pgnScience.store.chain.gaps.find(g => g.lower === ${JSON.stringify(top.lower)}))`);
