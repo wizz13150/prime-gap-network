@@ -613,6 +613,10 @@ void SocialView::rebuildChainCards(){
         for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)signers.append(QJsonObject{{"script",it.key()},{"id",it.value().first},{"name",it.value().second}});
         const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARD_NAMES_V1"},{"genesis",leaderboardCacheGenesis_},{"signers",signers}}).toJson(QJsonDocument::Compact);
         QDir().mkpath(QFileInfo(namesFile).absolutePath());QSaveFile file(namesFile);if(file.open(QIODevice::WriteOnly)){file.write(bytes);file.commit();}}
+    // A Gold whose miner is still unknown: the ranking is read once, it gives each miner's signing scripts.
+    if(!askedSigners_&&identity_.valid()&&identity_.genesis==leaderboardCacheGenesis_)
+        for(const auto& gold:*chainGolds_)if(!gold.owner.isEmpty()&&!names.contains(gold.owner)){askedSigners_=true;
+            QTimer::singleShot(0,this,[weak=QPointer<SocialView>(this)]{if(weak&&!weak->pages_[3].busy)weak->read(3);});break;}
     auto cards=social::chainCardsFromGolds(*chainGolds_,names);
     if(cards.size()==chainCardsFromChain_.size()&&std::equal(cards.begin(),cards.end(),chainCardsFromChain_.begin(),
         [](const social::ChainCard& a,const social::ChainCard& b){return a.id==b.id&&a.minerName==b.minerName&&a.title==b.title&&a.rosettes==b.rosettes;}))return;

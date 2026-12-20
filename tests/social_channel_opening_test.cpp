@@ -60,6 +60,14 @@ int main(int argc,char** argv){
             if(id=="golds"){int rob=0,wizz=0,unnamed=0;for(int r=0;r<list->count();++r){const auto text=list->item(r)->text();rob+=text.contains("Rob44444uk");wizz+=text.contains("wizz-rtx");unnamed+=text.contains("Miner 0014")||text.contains("Miner a432")||text.contains("Miner ee5f");}
                 need(rob==100&&wizz==100&&unnamed==0,QString("golds cards unnamed: Rob %1, wizz %2, without a name %3").arg(rob).arg(wizz).arg(unnamed).toStdString());}
             std::cout<<"  "<<id.toStdString()<<" : "<<shown<<" rows, at the latest\n";}
+        // A first start, nothing learnt yet: the Golds with an unknown miner make the ranking be read once (it gives the names).
+        {QTemporaryDir fresh;int rankings=0;
+         social::Services counting{[&rankings](social::ReadRequest request,social::Services::Reply reply){if(request.section==social::Section::Miners)++rankings;
+             QTimer::singleShot(0,[request,reply]{social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC";s.observedUtc=QDateTime::currentDateTimeUtc();
+                 if(request.section==social::Section::Chat){s.channel="global";s.channels=social::shippedChannels();}reply(s,{});});}};
+         ui::SocialView first(fresh.path()+"/drafts.json",counting);first.setLeaderboardCacheScope(fresh.path()+"/leaderboard",A().genesis);first.resize(1280,760);first.show();first.setIdentity(A());settle(300);
+         const int before=rankings;first.setChainGolds(golds);settle(300);first.setChainGolds(golds);settle(200);
+         need(rankings==before+1,QString("unnamed Golds asked the ranking %1 times, once expected").arg(rankings-before).toStdString());}
         std::cout<<"PASS "<<checks<<" channel opening checks\n";return 0;
     }catch(const std::exception& e){std::cout<<"FAIL after "<<checks<<": "<<e.what()<<"\n";return 1;}
 }
