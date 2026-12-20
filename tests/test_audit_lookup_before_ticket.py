@@ -161,6 +161,55 @@ class AuditBeforeTicket(unittest.TestCase):
         self.assertGreater(miner.order("audit"), miner.order("ready 1"))
 
 
+class NoAuditTakenAsATicketBegins(unittest.TestCase):
+    """Bench zero-doublon44 (WIZZ, 20 Dec 2026): E01 took three audits as it began a ticket, held them closed to the
+    others, and asked for them a whole ticket later, when others had answered them."""
+
+    def test_a_second_request_never_takes_the_next_ones(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner, takes = Miner(folder), []
+
+            def take(cancelled, limit, prepared, *, expected_head=None):
+                if miner.handoff._take_audits and not getattr(miner.handoff, "_lookup_withdrawn", False):
+                    takes.append(monotonic())
+                    return (SimpleNamespace(expires_at=None),)
+                return ()
+
+            miner.handoff.take_gold_batch = take
+            # A loaded machine: the request made near the end of the search is too old when the ticket ends.
+            with mock.patch.object(cycle, "AUDIT_LOOKUP_WAIT_SECONDS", LEAD / 2), \
+                    mock.patch.object(cycle, "AUDIT_LOOKUP_INTERVAL_SECONDS", 0.0):
+                miner.run()
+        begin, end = miner.at("search 1"), miner.at("ready 2")
+        early = [t for t in takes if begin - 0.05 <= t < end - LEAD - 0.1]
+        self.assertTrue(takes)
+        self.assertEqual(early, [], "audits taken as the ticket began, a whole ticket before their calculation")
+
+    def test_a_look_under_way_takes_nothing_once_the_ticket_has_begun(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            handoff.autonomous = mock.Mock()
+            handoff.autonomous.assignments.return_value = ("audit",)
+            handoff._open_resume = {}
+            for name, value in (("_see_ticket_rosettes", None), ("_archive_candidate", None),
+                                ("_open_audit_reports", {}), ("_apply_open_audit_work", ""),
+                                ("_resume_open_scan", None), ("_save_open_scan", None)):
+                setattr(handoff, name, mock.Mock(return_value=value))
+            work = {"autonomous": ["offer"]}
+            rules = SimpleNamespace(open_audits=True)
+            with mock.patch.object(compact_audit_worker, "rules_for", lambda genesis: rules):
+                handoff.request_lookup()
+                handoff._open_audit_work = lambda head, held: work
+                self.assertEqual(handoff.open_audit_round(HEAD), ("audit",))
+
+                def slow(head, held):
+                    handoff.withdraw_lookup()  # the ticket began while the node was answering
+                    return work
+                handoff._open_audit_work = slow
+                self.assertEqual(handoff.open_audit_round(HEAD), ())
+                self.assertEqual(handoff.autonomous.tell_taken.call_count, 1)
+
+
 class LookupRequest(unittest.TestCase):
     def test_request_wakes_the_sleeping_lookup(self):
         with tempfile.TemporaryDirectory() as folder:
