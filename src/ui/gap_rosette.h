@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QIcon>
 #include <QPainter>
+#include <QPainterPath>
 #include <QFontMetrics>
 #include <QPolygonF>
 #include <QStyledItemDelegate>
@@ -57,7 +58,9 @@ public:
             const double d=std::max(13.0,QFontMetricsF(f).horizontalAdvance(text)+5.0);
             const QRectF badge(at.left()+Slot-2-d,at.top()-2,d,13);
             p->setPen(QPen(QColor("#0b1d22"),1.6));p->setBrush(meritColor(tiers[k]));p->drawRoundedRect(badge,6.5,6.5);
-            p->setPen(QColor("#0b1d22"));p->drawText(badge.adjusted(0,.5,0,.5),Qt::AlignCenter,text);
+            // The digits themselves are centred, not their line box (Alex, 20 Dec 2026).
+            QPainterPath digits;digits.addText(0,0,f,text);digits.translate(badge.center()-digits.boundingRect().center());
+            p->fillPath(digits,QColor("#0b1d22"));
         }
         p->restore();
     }
