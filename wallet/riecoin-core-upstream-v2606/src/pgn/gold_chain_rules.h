@@ -41,6 +41,11 @@ struct GoldAuditDrawRules {
     uint32_t limit{0};            // Ranks never drawn past this.
     uint32_t bootstrap_authors{0}; // Below this many distinct non-miners, any two non-miners answer.
     int32_t solo_from_height{0};   // 0: never. From this claim height, a bootstrap draw also admits the miner.
+    // 0: never. From this claim height, every author but the miner answers, however many authors there are: the
+    // window of two ranked authors (8 Dec 2026, d48963b, never decided by Alex or Robert) is gone (Alex, 20 Dec
+    // 2026: every miner audits every miner). A relaxation: no past block changes, and below bootstrap_authors
+    // distinct authors (every chain so far) nothing changes at all.
+    int32_t free_from_height{0};
     constexpr bool operator==(const GoldAuditDrawRules&) const = default;
 };
 
@@ -214,6 +219,9 @@ inline constexpr int32_t TicketRosettesFrom551f12d3{0};
 // 18 Dec 2026 20:00 UTC (21:00 in Paris): the testers have an hour to update Beta 134. Also in
 // src/engine/gold/gold_chain_rules.py (HOURLY_TENTHS_FROM_551F12D3).
 inline constexpr int64_t HourlyTenthsFrom551f12d3{1797624000};
+// Every miner audits every miner (Alex, 20 Dec 2026), from this claim height on 551f12d3. 0: not delivered yet, the
+// chain keeps its rules bit for bit. The delivery sets the height here, ahead of the tip.
+inline constexpr int32_t FreeAuditorsFrom551f12d3{0};
 inline constexpr GoldChainRules ColourGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = 1;
@@ -221,6 +229,7 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.prior_anchor_reach = PriorAnchorReach;
     rules.ticket_rosettes_from = TicketRosettesFrom551f12d3;
     rules.hourly_tenths_from = HourlyTenthsFrom551f12d3;
+    rules.draw.free_from_height = FreeAuditorsFrom551f12d3;
     return rules;
 }()};
 
