@@ -2,7 +2,10 @@
 
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
+from contextlib import contextmanager
 import re
+from threading import local
+from time import monotonic
 
 from horizon_core_rpc import CoreRpcError
 
@@ -24,6 +27,7 @@ TICKET_PROPOSAL_FIELDS = frozenset({
 REPORT_PROPOSAL_FIELDS = frozenset({
     "genesis", "parent", "request_id", "ticket", "report_root", "report_id", "challenge", "accepted",
 })
+SWEEP_HEAD_SECONDS = 0.5  # see LightGateway.sweep_head
 ENVELOPE = re.compile(r"(?:[0-9a-f]{2}){1,4096}")
 
 
@@ -241,7 +245,32 @@ class LightGateway:
                 raise CoreObservationError(f"Core read {method}{suffix}") from CoreRpcError(exc.code, exc)
             raise CoreObservationError(f"Core read {method}{suffix}") from None
 
+    _sweep = local()  # per thread: the head the relay's announce sweep is opening its lists on
+
+    @contextmanager
+    def sweep_head(self):
+        """The relay lists what each kind of piece announces every two seconds. Each list begins by reading the head:
+        eight readings a sweep, 250 of the 300 a minute a node asked its Core (bench zero-doublon44, 20 Dec 2026).
+        The first reading of a list may be the one another list of this thread made less than SWEEP_HEAD_SECONDS ago.
+        Every later check of that list, and all that is judged or written elsewhere, reads Core as before."""
+        self._sweep.opening = True
+        try:
+            yield
+        finally:
+            self._sweep.opening = False
+
     def _head(self):
+        sweep = self._sweep
+        if not getattr(sweep, "opening", False):
+            return self._read_head()
+        sweep.opening, now = False, monotonic()
+        owner, at, head = getattr(sweep, "known", (None, 0.0, None))
+        if owner is not self or now - at >= SWEEP_HEAD_SECONDS or not head["ready"]:
+            head = self._read_head()
+            sweep.known = self, now, head
+        return dict(head)
+
+    def _read_head(self):
         info = self._call("getblockchaininfo")
         _wire(type(info) is dict, "chain info")
         blocks, headers = info.get("blocks"), info.get("headers")

@@ -21,6 +21,7 @@ audits, Gold candidates, receipts and votes) each come from their own module
 through NeighbourRelay.add_kind.
 """
 
+from contextlib import nullcontext
 from dataclasses import asdict
 import json
 import queue
@@ -134,8 +135,9 @@ class NeighbourRelay:
     current_active() returns the NativeActiveWork of the accepted head, or None
     when this node has no signed Work frontier (it may raise: counted as None)."""
 
-    def __init__(self, rpc, router, current_active, *, relay_options=None, neighbours=None):
+    def __init__(self, rpc, router, current_active, *, relay_options=None, neighbours=None, sweep_head=None):
         self.current_active = current_active
+        self.sweep_head = sweep_head or nullcontext  # around each list of a sweep (LightGateway.sweep_head)
         self.inbox = queue.SimpleQueue()
         self.transport = RoutedTransport(rpc, router, self.inbox.put, neighbours)
         options = dict(max_per_peer=RELAY_SLOTS_PER_PEER, max_in_flight=RELAY_SLOTS_TOTAL)
@@ -234,7 +236,8 @@ class NeighbourRelay:
 
     def publish_tickets(self):
         """Publish every active ticket this node holds; the relay skips those it has already."""
-        active = self.current_active()
+        with self.sweep_head():
+            active = self.current_active()
         if active is None:
             return 0
         count = 0
@@ -253,9 +256,10 @@ class NeighbourRelay:
                 continue
             count = 0
             try:
-                for data in handler.pieces():
-                    if self.relay.publish(name, bytes(data), flush=False) is not None:
-                        count += 1
+                with self.sweep_head():  # a list may be made as it is read
+                    for data in handler.pieces():
+                        if self.relay.publish(name, bytes(data), flush=False) is not None:
+                            count += 1
             except Exception:
                 self.stats["errors"] += 1
             self.stats["%s_held" % name] = count

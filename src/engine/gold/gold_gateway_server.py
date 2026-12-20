@@ -710,7 +710,8 @@ class GoldGatewayServer(_PooledTlsServer):
                 router.start()
                 lights = self._light_peers()
                 self.relay = NeighbourRelay(rpc, router, self.gateway.relay_active_work,
-                                            neighbours=None if lights is None else lights.neighbours)
+                                            neighbours=None if lights is None else lights.neighbours,
+                                            sweep_head=self.gateway.sweep_head)
                 register_report_kinds(self.relay, self.gateway)  # reports and audit offers (relay_reports)
             from audit_payments import AuditPayments
             payments = AuditPayments(self.gateway)
