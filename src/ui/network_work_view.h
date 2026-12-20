@@ -544,10 +544,13 @@ private:
         for(const auto& entry:visibleLeases)leases.append(entry.toObject());
         // The chain gives the tickets of one block by number, so their hours went up and down: newest issue first
         // inside each block (Alex, 20 Dec 2026). The blocks keep their order; an unknown hour comes last.
+        // The tickets that wait are one such group, whatever their colour: a node orders them by deadline, which a
+        // report awaiting its audits does not carry, so it stood under older ones.
+        const auto group=[](const QJsonObject& lease){return lease.value("source")=="gateway_pending"?qint64(0):lease.value("settlement_height").toInteger(-1);};
+        const auto hour=[](const QJsonObject& lease){const auto issued=lease.value("issued_time").toInteger();return issued>0||lease.value("source")!="gateway_pending"?issued:lease.value("reported_time").toInteger();};
         for(auto from=leases.begin();from!=leases.end();){
-            const auto block=from->value("settlement_height").toInteger(-1);auto to=from+1;
-            while(to!=leases.end()&&to->value("settlement_height").toInteger(-1)==block)++to;
-            if(block>0)std::stable_sort(from,to,[](const QJsonObject& a,const QJsonObject& b){return a.value("issued_time").toInteger()>b.value("issued_time").toInteger();});
+            const auto block=group(*from);auto to=from+1;while(to!=leases.end()&&group(*to)==block)++to;
+            if(block>=0)std::stable_sort(from,to,[&](const QJsonObject& a,const QJsonObject& b){return hour(a)>hour(b);});
             from=to;}
         int renderedRows=0,withoutHour=0;const int filter=filter_->currentIndex();QJsonArray railStages;
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();

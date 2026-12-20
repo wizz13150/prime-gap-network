@@ -79,6 +79,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(order==QStringList{"Ticket 2","Ticket 4","Ticket 1","Ticket 3","Ticket 5","Ticket 6","Ticket 7"},"hours in order inside each block, the blocks in chain order");
   leases=original;page.insert("leases",leases);refresh->click();app.processEvents();need(table->item(0,0)->text()=="Ticket 1"&&table->item(1,0)->text()=="Ticket 2","the page came back to its order");
  }
+ {// The waiting tickets are one list too, whatever their colour: a report awaiting its audits stood under older blue
+  // rows (ticket 1844, 19:24 under 19:10, 20 Dec 2026). Without an issue hour, the hour of the report counts.
+  const auto original=leases;const qint64 hours[]{500,300,100,400,0,900};
+  for(int i=0;i<6;++i){auto row=leases[i].toObject();row.remove("issued");row.remove("settlement_height");
+   if(i<5)row.insert("source","gateway_pending");else row.insert("settlement_height",140);
+   if(hours[i])row.insert("issued_time",issuedAt+hours[i]);else{row.remove("issued_time");row.insert("reported_time",issuedAt+200);}leases[i]=row;}
+  page.insert("leases",leases);refresh->click();app.processEvents();
+  QStringList order;for(int i=0;i<6;++i)order<<table->item(i,0)->text();
+  need(order==QStringList{"Ticket 1","Ticket 4","Ticket 2","Ticket 5","Ticket 3","Ticket 6"},"the waiting tickets stand by issue hour, above the settled ones");
+  leases=original;page.insert("leases",leases);refresh->click();app.processEvents();
+ }
  auto* header=table->horizontalHeader();
  const auto clickTicketHeader=[&]{
   auto* target=header->viewport();
