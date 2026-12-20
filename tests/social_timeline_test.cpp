@@ -444,7 +444,7 @@ static void chainGoldCards(){
     const QVector<ChainGold> golds{
         {1,"b1",monday+10*3600,"0014aa",25.10},   // first Gold of A: new miner
         {2,"b2",monday+11*3600,"0014bb",26.40},   // first Gold of B: new miner
-        {3,"b3",monday+12*3600,"0014aa",31.27},   // beats every earlier Gold, above 30: all-time record, once
+        {3,"b3",monday+12*3600,"0014aa",31.268},  // 31.27 as Core ranks it; beats every earlier Gold, above 30: all-time record, once
         {4,"b4",monday+86400+3600,"0014aa",28.00},  // first of its day, below 30: a Gold
         {5,"b5",monday+86400+7200,"0014bb",30.50},  // beats the day (28) only: record of the day
         {6,"b6",monday+86400+9000,"0014bb",29.90},  // below 30: never a record

@@ -207,12 +207,14 @@ public:
                 }
             }
         }
-        std::stable_sort(m_pending.begin(), m_pending.end(), [](const auto& a, const auto& b) {
-            const bool searching = a.lease.value("state") == "assigned";
-            if (searching != (b.lease.value("state") == "assigned")) return searching;
-            if (searching) return a.lease.value("issued_time").toInteger() > b.lease.value("issued_time").toInteger();
-            return a.lease.value("reported_time").toInteger() > b.lease.value("reported_time").toInteger();
-        });
+        // One list, the newest ticket first whatever its colour, as every node orders its own (Alex, 17 Dec 2026).
+        // A report without a known issue hour stands at the hour it was received.
+        const auto hour = [](const auto& row) {
+            const auto issued = row.lease.value("issued_time").toInteger();
+            return issued > 0 ? issued : row.lease.value("reported_time").toInteger();
+        };
+        std::stable_sort(m_pending.begin(), m_pending.end(),
+                         [&](const auto& a, const auto& b) { return hour(a) > hour(b); });
     }
 
     bool partial() const { return m_partial; }

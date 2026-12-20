@@ -142,7 +142,7 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
     std::sort(golds.begin(),golds.end(),[](const ChainGold& a,const ChainGold& b){return a.height<b.height;});
     double best=-1;
     QSet<QString> seen;QVector<ChainCard> cards;
-    const auto meritText=[](double merit){return QString::number(std::floor(merit*100.0)/100.0,'f',2);};  // hundredths, as the ranking
+    const auto meritText=[](double merit){return QString::number(qRound64(merit*100.0)/100.0,'f',2);};  // nearest hundredth, as Core ranks it
     for(const auto& gold:golds){
         if(gold.height<=0||gold.owner.isEmpty())continue;
         const auto named=names.value(gold.owner);
@@ -151,8 +151,8 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
         const bool first=!seen.contains(gold.owner);seen.insert(gold.owner);
         const double beaten=best;
         const bool known=std::isfinite(gold.merit)&&gold.merit>=0,record=known&&best>=0&&gold.merit>best&&gold.merit>=RecordFloor;
-        if(known){best=qMax(best,gold.merit);card.merit=qint64(std::floor(gold.merit*100.0));}
-        if(record)card.beaten=qint64(std::floor(beaten*100.0));
+        if(known){best=qMax(best,gold.merit);card.merit=qRound64(gold.merit*100.0);}
+        if(record)card.beaten=qRound64(beaten*100.0);
         const auto merit=known?QString::fromUtf8(" \u00b7 merit %1").arg(meritText(gold.merit)):QString{};
         if(first){
             card.kind=ChainCard::Kind::NewMiner;card.id=QString("card:miner:%1").arg(gold.owner);card.title="New miner";

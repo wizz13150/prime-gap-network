@@ -57,6 +57,26 @@ int main(int argc, char** argv)
     require(!first.contains("active_lease_count") && first.value("ticket_count_minimum") == 15000);
     require(first["leases"].toArray().size() == 100);
     require(first["leases"].toArray().first().toObject()["reported_time"] == 100);
+    // One list by issue hour, newest first: a colour or a late report never moves a ticket (Alex, 17 and 20 Dec 2026).
+    {
+        auto mixed = page(); auto mixedState = mixed["state"].toObject(); QJsonArray rows;
+        const auto add = [&](int id, const char* work, qint64 issued, qint64 reported) {
+            QJsonObject lease{{"source","gateway_pending"},{"request",QString::number(id,16).rightJustified(64,'0')},{"state",work}};
+            if (issued) lease.insert("issued_time",issued);
+            if (reported) { lease.insert("reported_time",reported); lease.insert("report_root",QString(64,'d')); }
+            rows.append(lease);
+        };
+        add(1,"report_submitted",1812,1823); add(2,"report_submitted",1814,1822); add(3,"assigned",1813,0);
+        add(4,"audits_passed",1810,1821); add(5,"report_submitted",0,1811);
+        mixedState["leases"] = rows; mixedState["active_lease_count"] = 5; mixed["state"] = mixedState;
+        pgn::wallet::PublicWorkSource one; one.append(mixed);
+        for (const auto& sources : {QList<pgn::wallet::PublicWorkSource>{one}, QList<pgn::wallet::PublicWorkSource>{one, one}}) {
+            QString order;
+            for (const auto& lease : pgn::wallet::PublicWorkMerge(sources).page(0,100,{}).value("state").toObject().value("leases").toArray())
+                order += lease.toObject().value("request").toString().right(1);
+            require(order == "23154");
+        }
+    }
     // Reception and inclusion can race on two Full Nodes. Both rows can have zero jobs.
     const auto member = [](bool included) {
         const QString request(64, 'b'), owner(44, 'c'), root(64, 'd');
