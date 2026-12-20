@@ -91,6 +91,9 @@ URGENT_STALL = 2.0
 RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
 # Synergy Claude, Fable, Astra (20 Dec 2026): a piece waiting for another one (a take for its report) is judged
 # again as soon as a piece is delivered, not up to 32 s later; at most every WAKE_EVERY seconds, never costing a try.
+# Only pieces still in their first wait (tries 0, under a second old) are woken, and their deadline is kept: a piece
+# waiting for a block (a rosette before its audit is in one) keeps its timer, so a wake never re-judges the whole
+# waiting room (Astra, review of 20 Dec 2026: unbounded work on the relay's single thread).
 WAKE_EVERY = 0.2
 # Kinds judged and delivered first in one data reply: a take whose report comes in the same reply sees it.
 _FIRST = {"report": 0, "reservation": 1}
@@ -295,7 +298,7 @@ class WorkRelay:
             state.strikes.popleft()
         return len(state.strikes) >= INVALID_LIMIT
 
-    def _hold(self, h, kind, data, source, tries, now):
+    def _hold(self, h, kind, data, source, tries, now, due=None):
         """Keep a piece verify could not judge yet; check it again later, a bounded number of times.
 
         Such a piece earns no strike (an honest neighbour may send it before our Core has the block
@@ -314,7 +317,7 @@ class WorkRelay:
             self._pending_bytes -= len(previous[1])
             if previous[2] is None:
                 source = None
-        self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries])
+        self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries] if due is None else due)
         self._pending_bytes += len(data)
         self.stats["not_yet"] += 1
         if source is not None:
@@ -349,8 +352,9 @@ class WorkRelay:
             if woken:
                 self._woken, self._woke_at = False, now
                 self.stats["woken"] += 1
-            due = [h for h, entry in self._pending.items() if woken or entry[4] <= now]
+            due = [h for h, entry in self._pending.items() if entry[4] <= now or (woken and entry[3] == 0)]
             early = {h for h in due if self._pending[h][4] > now}
+            entry_due = {h: self._pending[h][4] for h in early}
             entries = [(h, self._pending.pop(h)) for h in due]
             for _, entry in entries:
                 self._pending_bytes -= len(entry[1])
@@ -372,7 +376,8 @@ class WorkRelay:
                 elif verdict is False or verdict == STALE:
                     self._refuse(h, verdict, source, now)
                 else:
-                    self._hold(h, kind, data, source, tries if h in early else tries + 1, now)
+                    self._hold(h, kind, data, source, tries + (h not in early), now,
+                               due=entry_due[h] if h in early else None)
         self._deliver(delivered)
         if delivered:
             self._wake_pending()

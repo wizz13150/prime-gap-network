@@ -373,6 +373,30 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: sim.relays[2].has(audit), limit=2000)
         self.assertIn("data", frames)
 
+    def test_a_wake_never_rejudges_pieces_waiting_for_a_block(self):
+        """Astra, review of 20 Dec 2026 (and the rosettes of bench zero-doublon10): a wake at each delivery
+        re-judged every waiting piece five times a second on the relay's single thread. Only pieces in their first
+        wait are woken; one waiting for a block keeps its timer (1, 2, 4... s)."""
+        calls = []
+
+        def judge(kind, data):
+            if kind == "rosette":
+                calls.append(kind)
+                return None  # its audit is not in a block yet
+            return verify(kind, data)
+        sim = Sim([1, 2], line(2), verify_2=judge)
+        for i in range(50):
+            sim.relays[1].publish("rosette", signed(b"ros%03d" % i), flush=False)
+        sim.relays[1].flush()
+        sim.run_until(lambda: len(sim.relays[2]._pending) == 50, limit=2000)
+        sim.run_until(lambda: all(e[3] >= 1 for e in sim.relays[2]._pending.values()), limit=2000)
+        before = len(calls)
+        for i in range(30):  # a delivery every 0.1 s for 3 s
+            sim.relays[1].publish("audit", signed(b"aud%03d" % i + b"x" * 40))
+            for _ in range(10):
+                sim.tick()
+        self.assertLessEqual(len(calls) - before, 3 * 50, "timers only: at most a few checks per waiting piece")
+
     def test_a_take_that_comes_with_its_report_is_delivered_in_the_same_turn(self):
         """Fable and Astra, 20 Dec 2026: a reply was judged whole before anything was delivered, so a take whose
         report came in the same reply waited for its report up to 32 s (A, bench zero-doublon5). Reports first, each
