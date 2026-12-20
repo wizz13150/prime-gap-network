@@ -295,7 +295,9 @@ class BlockExplorerView final:public QWidget {
         // Only the rows shown are read (Alex 20 Dec 2026: the same speed after three years of blocks).
         const bool unknownMiner=onlyHeight<0&&myMiner_->isChecked()&&mineScript_.isEmpty();QVector<rewards::Award> shown;const auto filter=rewardFilter();
         if(rewardStore_&&!unknownMiner){if(onlyHeight<0)shown=rewardStore_->page(filter,0,RewardRowsShown);else if(auto block=rewardStore_->block(onlyHeight,onlyHash))shown=std::move(block->awards);}
-        table->setUpdatesEnabled(false);table->setRowCount(int(shown.size()));for(int row=0;row<table->rowCount();++row)setRewardRow(table,row,shown[row]);table->setUpdatesEnabled(true);
+        table->setUpdatesEnabled(false);table->setRowCount(int(shown.size()));for(int row=0;row<table->rowCount();++row)setRewardRow(table,row,shown[row]);
+        // Alex 20 Dec 2026: the Reward text in full, never cut (« Rust rosette · 1/8 of the pot »).
+        table->resizeColumnToContents(2);table->setColumnWidth(2,std::max(table->columnWidth(2)+12,160));table->setUpdatesEnabled(true);
         if(table==rewards_)presentRewardsSummary(rewardStore_&&!unknownMiner?rewardStore_->totals(filter):rewards::RewardStore::Totals{});
     }
     void presentRewardsSummary(const rewards::RewardStore::Totals& sum){
