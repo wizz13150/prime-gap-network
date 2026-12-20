@@ -884,7 +884,10 @@ class LightTicketCycle:
                 # Stop after this ticket: no audit is taken from the moment it is asked; those already taken come back.
                 return audit_take_stopped.is_set() or audit_cancelled.is_set() or stopping() or self.draining()
 
-            def prefetch_audits():
+            def prefetch_audits(*, asked=False):
+                if follow_gold_plan and not asked:
+                    # This look is for the next ticket: it takes nothing before the loop asks near the end of it.
+                    audit_handoff.withdraw_lookup()
                 return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET)
 
             def refresh_assignment(head, planned, number):
@@ -955,7 +958,7 @@ class LightTicketCycle:
                     request = lookup_for_this_ticket()
                     if request is not None:
                         if prepared_audit is None:
-                            prepared_audit = prefetch_audits()
+                            prepared_audit = prefetch_audits(asked=True)
                         # A lookup that finds audits completes the future instead of `finished`.
                         prepared_audit.add_done_callback(lambda _: request.finished.set())
                         deadline = request.asked_at + AUDIT_LOOKUP_WAIT_SECONDS
@@ -970,10 +973,11 @@ class LightTicketCycle:
                     audit_take_stopped.set()
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
-                if not prepared_audit.done():
-                    if follow_gold_plan:
-                        audit_handoff.withdraw_lookup()  # the ticket starts: an audit found later is not taken
-                    return
+                while not prepared_audit.done():
+                    # The ticket starts: an audit found later is not taken. One already being taken is computed first.
+                    if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping():
+                        return
+                    sleep(0.05)
                 prepared = prepared_audit.result()
                 prepared_audit = None
                 if follow_gold_plan:
@@ -981,10 +985,28 @@ class LightTicketCycle:
                                      if audit.expires_at is None or audit.expires_at > time())
                 run_audits(prepared)
                 if prepared and not stopping() and not self.draining():
-                    if follow_gold_plan:
-                        # This look is for the next ticket: it takes nothing before the loop asks near the end of it.
-                        audit_handoff.withdraw_lookup()
                     prepared_audit = prefetch_audits()
+
+            def leaving(kind, error, trace):
+                """Whatever ends this plan (a ticket past its hour, a new plan, an outage), the audits already taken are
+                computed first: nobody else can take them meanwhile (Astra, 20 Dec 2026). Nothing new is taken."""
+                nonlocal prepared_audit
+                if prepared_audit is None or stopping() or (error is not None and not isinstance(error, Exception)):
+                    return
+                audit_take_stopped.set()
+                while not prepared_audit.done():
+                    if audit_handoff.withdraw_lookup() or stopping():
+                        return
+                    sleep(0.05)
+                try:
+                    taken, prepared_audit = prepared_audit.result(), None
+                    run_audits(tuple(audit for audit in taken if audit.expires_at is None or audit.expires_at > time()))
+                except Exception:
+                    if error is None:
+                        raise  # else the first error stays the one the caller sees
+
+            if follow_gold_plan and audit_handoff is not None:
+                lifetime.push(leaving)
 
             def drain_publications(*, flush=False):
                 while pending and (flush or pending[0].done() or len(pending) >= MAX_PENDING_REPORTS):
