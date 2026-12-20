@@ -15,4 +15,7 @@ void presentMiningNetworkMetrics(QWidget*,const QJsonObject&,const QString& expe
 void presentMiningNetworkTicketCounts(QWidget*,qint64 total,qint64 confirmed);
 void presentMiningNetworkGoldState(QWidget*,const QJsonObject& state);
 void observeMiningNetworkTip(QWidget*,const QString& genesis,const QString& hash,qint64 height);
+// Alex 19 Dec 2026: tab 01 lives without a GPU. Where the explorer keeps the rewards it read from the chain: a computer
+// with no ticket of its own shows the network's best and latest gaps there.
+void setMiningRewardsDirectory(QWidget*,const QString& directory);
 }

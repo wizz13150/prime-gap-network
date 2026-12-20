@@ -215,6 +215,8 @@ private:
             "CREATE INDEX IF NOT EXISTS report_ticket ON report(ticket_request,height) WHERE ticket_request<>''"})
             if(!q.exec(QString::fromLatin1(sql)))return false;
         if(!q.exec("CREATE INDEX IF NOT EXISTS award_record ON award(height DESC) WHERE grp=0 AND "+record()))return false;
+        // Tab 01 of a computer that does not mine shows the network's best gaps: read in merit order, never sorted.
+        if(!q.exec("CREATE INDEX IF NOT EXISTS award_merit ON award(merit DESC) WHERE gap>0 AND merit IS NOT NULL AND kind<5"))return false;
         if(!identity.isValid()&&!setMeta(db,"identity",identity_))return false;
         return open_=true;
     }
