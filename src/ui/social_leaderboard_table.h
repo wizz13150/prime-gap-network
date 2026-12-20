@@ -18,7 +18,7 @@ namespace D=SocialDark;
 // Presentation roles only. The existing model's exact values, provenance and
 // canonical ID remain authoritative; no rank, presence or award is fabricated.
 enum LeaderboardRole { LeaderboardOwnRole=Qt::UserRole+180, LeaderboardRankRole, LeaderboardMeritRole,
-                       LeaderboardMeritAbove40Role };
+                       LeaderboardMeritAbove40Role, LeaderboardInkRole };
 constexpr int LeaderboardRowHeight=36;
 constexpr quint64 LeaderboardMeritColorStart=3000;
 inline bool leaderboardAwardColumn(int col){return col>=6&&col<=10;}
@@ -63,6 +63,7 @@ public:
             const auto merit=index.data(LeaderboardMeritRole);
             if(index.column()==11&&merit.isValid())
                 p->setPen(leaderboardMeritColor(merit.toULongLong(),index.data(LeaderboardMeritAbove40Role).toBool()));
+            if(const auto ink=index.data(LeaderboardInkRole);ink.isValid())p->setPen(ink.value<QColor>());
             const QRect textRect=award?summary.adjusted(2,0,-2,0):summary.adjusted(10,0,-14,0);
             const QString text=award?p->fontMetrics().elidedText(index.data().toString(),Qt::ElideRight,textRect.width()):index.data().toString();
             p->drawText(textRect,award?Qt::AlignCenter:Qt::AlignRight|Qt::AlignVCenter,text);

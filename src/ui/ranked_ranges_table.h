@@ -18,7 +18,9 @@ public:
         setHorizontalHeaderLabels({"Miner","Date","Range start","Ticket","Points","","","Gold","Silver","Bronze","Rust","Best merit"});
         const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* worth[]{"8 points","4 points","2 points","1 point"};
         for(int k=0;k<4;++k){auto* item=horizontalHeaderItem(7+k);item->setIcon(gapRosetteIcon(tiers[k],false));item->setToolTip(item->text()+": "+worth[k]+" each");}
-        setColumnHidden(5,true);setColumnHidden(6,true);header->moveSection(header->visualIndex(11),4);header->setSortIndicator(4,Qt::DescendingOrder);
+        setColumnHidden(5,true);setColumnHidden(6,true);
+        // The rosettes follow the miner, as in the miners' ranking (Alex, 20 Dec 2026).
+        for(int k=0;k<4;++k)header->moveSection(header->visualIndex(7+k),1+k);header->moveSection(header->visualIndex(4),5);header->moveSection(header->visualIndex(11),6);header->setSortIndicator(4,Qt::DescendingOrder);
         for(int col=0;col<12;++col)header->setSectionResizeMode(col,col?QHeaderView::Fixed:QHeaderView::Stretch);
         for(const auto& [col,width]:{std::pair{1,146},{2,146},{3,96},{4,92},{7,74},{8,74},{9,74},{10,74},{11,116}})header->resizeSection(col,width);
         verticalHeader()->hide();verticalHeader()->setMinimumSectionSize(LeaderboardRowHeight);verticalHeader()->setDefaultSectionSize(LeaderboardRowHeight);
@@ -33,9 +35,15 @@ public:
             put(row,2,r.start.isEmpty()?QString(QChar(0x2014)):ticketRangeStartText(r.start),r.start.isEmpty()?QString("The report of this range is not settled yet"):"["+r.start+", "+r.end+")");
             put(row,3,r.ticketNumber.isEmpty()?QString(QChar(0x2014)):r.ticketNumber);
             put(row,4,QString::number(r.points),QString("%1 \u00d7 8 + %2 \u00d7 4 + %3 \u00d7 2 + %4 \u00d7 1").arg(r.counts[0]).arg(r.counts[1]).arg(r.counts[2]).arg(r.counts[3]));
-            for(int k=0;k<4;++k)put(row,7+k,QString::number(r.counts[k]));
+            // A count wears the colour of its rosette; none is a quiet zero.
+            const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
+            for(int k=0;k<4;++k)put(row,7+k,QString::number(r.counts[k]))->setData(LeaderboardInkRole,r.counts[k]?QVariant(meritColor(tiers[k])):QVariant{});
+            item(row,4)->setData(LeaderboardInkRole,D::color(D::Accent));
             const bool known=std::isfinite(r.merit);auto* merit=put(row,11,known?QString::number(r.merit,'f',3):QString(QChar(0x2014)));
-            merit->setData(LeaderboardMeritRole,known?QVariant(quint64(r.merit*100.0)):QVariant{});merit->setData(LeaderboardMeritAbove40Role,known&&r.merit>=40.0);}
+            merit->setData(LeaderboardMeritRole,known?QVariant(quint64(r.merit*100.0)):QVariant{});merit->setData(LeaderboardMeritAbove40Role,known&&r.merit>=40.0);
+            // From 30 the ranking's own merit colours; below, the colour of the best rosette.
+            const int best=r.counts[0]?0:r.counts[1]?1:r.counts[2]?2:3;merit->setData(LeaderboardInkRole,known&&r.merit<30.0?QVariant(meritColor(tiers[best])):QVariant{});
+            for(int col=0;col<12;++col)if(auto* cell=item(row,col))cell->setData(LeaderboardOwnRole,miner.own);}
         setUpdatesEnabled(true);
     }
 protected:
