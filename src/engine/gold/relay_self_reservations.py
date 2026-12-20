@@ -642,6 +642,11 @@ class ReservationKind:
         item = decode_piece(data, self.genesis, _FIELDS)
         return SelfReservation.from_wire({**item, "genesis": self.genesis})
 
+    def wake_keys(self, data):
+        """Waits for its owner's other pieces (an earlier lease, its report, its end); brings its owner and lease."""
+        piece = self._piece(data)
+        return {("owner", piece.owner)}, {("owner", piece.owner), ("lease", piece.owner, piece.range)}
+
     def verify(self, data):
         try:
             piece = self._piece(data)
@@ -719,6 +724,11 @@ class ReservationEndKind:
     def _end(self, data):
         item = decode_piece(data, self.genesis, frozenset({"genesis", "lease", "report", "signature"}))
         return LeaseEnd.from_wire(item, self.genesis)
+
+    def wake_keys(self, data):
+        """Waits for the lease it ends; brings its owner (that owner's next lease may wait for it)."""
+        lease = self._end(data).lease
+        return {("lease", lease.owner, lease.range)}, {("owner", lease.owner)}
 
     def verify(self, data):
         try:

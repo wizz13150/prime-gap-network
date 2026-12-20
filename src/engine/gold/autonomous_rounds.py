@@ -204,9 +204,29 @@ class AutonomousWorker:
                                                 dict(request=taken[0][0], answers={"taken": taken, "since": since}))
         except Exception:
             return True
+        # Astra, 20 Dec 2026 (WIZZ zero-doublon15): an earlier answer of a neighbour chose another draw of this report
+        # while nobody else holds this search: the door hands this miner the same audit on that draw (redraw).
+        if isinstance(reply, dict) and reply.get("outranked") is not True and type(reply.get("redraw")) is dict:
+            return reply["redraw"]
         # Fable, 20 Dec 2026: after a fork the door no longer holds a search whose draw left its branch. It says so
         # (accepted False): the search stops as when it is outranked.
         return not (isinstance(reply, dict) and (reply.get("outranked") is True or reply.get("accepted") is False))
+
+    def _redrawn(self, worker, task, offer):
+        """The same audit on the draw the door holds now (redraw), checked as any offer is (assignments): the same
+        report and place, an interval and an author this miner accepts. None otherwise."""
+        try:
+            head = offer["head"]
+            work = dict(head_hash=head, head_height=offer["head_height"], autonomous=[
+                {key: offer[key] for key in ("deposit", "block", "height", "position", "path", "draw", "slots")}])
+            tasks = self.assignments(worker, head, work)
+        except Exception:
+            return None
+        old = task.job.draw.report
+        if (len(tasks) != 1 or tasks[0].slot != task.slot or tasks[0].job.draw.report.request != old.request
+                or tasks[0].job.draw.report.identity != old.identity):
+            return None
+        return tasks[0]
 
     def samples(self, worker, task):
         """The function that gives (count, trace) for each centile of this slot."""
@@ -225,25 +245,26 @@ class AutonomousWorker:
             if claim is not None:
                 _release_claim(claim)
 
-    def _perform(self, worker, task, submit):
-        since = int(time.time())
-        if not self.tell_taken(worker, None, (task,), since):
-            return False  # two miners never compute one audit: decided before the native batch starts
-        # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
-        self.tell_taken(worker, None, (task,))
+    def _search(self, worker, task, since):
+        """One native search of this audit: (answer, points) once computed, None when another miner's search ranks
+        first, or the door's redraw offer when only the draw changed (then the batch stopped, nothing sent)."""
         job, actor, found = task.job, worker.cycle.script, []
-        outranked, over = threading.Event(), threading.Event()
+        outranked, over, redraw = threading.Event(), threading.Event(), []
 
         def watch():
             # A search that crossed another one between two doors is known within seconds (urgent relay): the one
             # that ranks second stops its native batch, whatever the time it already spent (as a ticket does,
             # light_ticket_cycle). Bench 19 Dec 2026: two searches 1.2 s apart, the takes known 3 s later.
             while not over.wait(SEARCH_CHECK_SECONDS):
-                if not self.still_first(worker, task, since):
+                first = self.still_first(worker, task, since)
+                if first is not True:
+                    if type(first) is dict:
+                        redraw.append(first)
                     outranked.set()
                     return
 
-        threading.Thread(target=watch, daemon=True, name="audit-search-watch").start()
+        watcher = threading.Thread(target=watch, daemon=True, name="audit-search-watch")
+        watcher.start()
         _watching.event = outranked  # the native engine stops on it (desktop_light_worker.run_jobs)
         try:
             compute = self.samples(worker, task)
@@ -260,11 +281,39 @@ class AutonomousWorker:
         except Exception as error:
             if not outranked.is_set() or type(error).__name__ == "WorkerInterrupted":
                 raise  # a stop asked for stays a stop
+            if redraw:
+                return redraw[0]
             worker.status("Another miner began this audit first. Moving to other work.")
-            return False
+            return None
         finally:
             over.set()
+            watcher.join()
             _watching.event = None
+        # Computed on the old draw while the door said redraw: that answer would be refused, compute the new one.
+        return redraw[0] if redraw else (answer, found)
+
+    def _perform(self, worker, task, submit):
+        since = int(time.time())
+        if not self.tell_taken(worker, None, (task,), since):
+            return False  # two miners never compute one audit: decided before the native batch starts
+        # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
+        self.tell_taken(worker, None, (task,))
+        while True:
+            outcome = self._search(worker, task, since)
+            if type(outcome) is not dict:
+                break
+            # The same audit on the draw the network chose meanwhile: the same second, the same lease, nobody else
+            # handed it (Astra, 20 Dec 2026). Its door must hold it on that draw before the search goes on.
+            again = self._redrawn(worker, task, outcome)
+            if again is None or not self.tell_taken(worker, None, (again,), since):
+                worker.status("This audit's draw changed and its door no longer holds it. Moving to other work.")
+                return False
+            task = again
+            worker.status("This audit's draw changed on the network: computing it again on the new draw.")
+        if outcome is None:
+            return False
+        job, actor = task.job, worker.cycle.script
+        answer, found = outcome
         worker.cycle.note_completed_computation()
         points = b"".join(found)
         if points == job.committed(task.slot):
@@ -316,7 +365,8 @@ def _card_claim(worker, task):
     if root is None:
         return None
     report = task.job.draw.report
-    name = hashlib.sha256(repr((report.request, report.identity.hex(), task.job.draw.beacon, task.slot))
+    # Never the draw (Astra, 20 Dec 2026): a search redrawn on another one keeps its claim, and no sibling takes it.
+    name = hashlib.sha256(repr((report.request, report.identity.hex(), task.slot))
                           .encode()).hexdigest()[:40]
     try:
         folder = Path(root) / "audit-claims"
@@ -730,6 +780,10 @@ class AutonomousRounds:
                     if outranked or attempt or time.time() >= settled:
                         held = not outranked and all(self._searching(key, slot, actor, since)
                                                      and self._current(key, beacon) for key, slot, beacon in keys)
+                        if not held and not outranked and len(keys) == 1:
+                            redraw = self._redraw(*keys[0], actor, since)
+                            if redraw is not None:
+                                return dict(request=request, accepted=False, outranked=False, redraw=redraw)
                         return dict(request=request, accepted=held, outranked=outranked)
                 time.sleep(max(0.0, min(settled - time.time(), HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1)))
         accepted, crossed = True, []
@@ -768,6 +822,24 @@ class AutonomousRounds:
                              and self._free(found[0], found[1], slot, actor, since)
                              and self._searching((number, report), slot, actor, since))
         return dict(request=request, accepted=accepted)
+
+    def _redraw(self, report, slot, beacon, actor, since):
+        """The current offer of this one audit for the miner whose search of it is still held here when only its draw
+        changed (a neighbour's earlier answer chose another one, _choose): it goes on with its second and its lease,
+        and nobody else is handed it (Astra, 20 Dec 2026, WIZZ zero-doublon15: the search stopped, its hold blocked
+        the audit for an hour). None in any other case: the usual refusal. Caller holds the lock."""
+        found = self._find(*report)
+        if found is None or found[1].draw.beacon == beacon or not self._searching(report, slot, actor, since):
+            return None
+        subject, job, draw, _ = found
+        if (subject in self.service.receipt_pieces or not job.draw.allowed(actor) or self.head is None
+                or (subject in self.jobs and subject not in self.draws)
+                or not self._free(subject, job, slot, actor, since)):
+            return None
+        self.offered.setdefault(subject, set()).add((slot, actor))
+        p = job.placed
+        return dict(head=self.head, head_height=self.height, deposit=p.deposit.script().hex(), block=p.block,
+                    height=p.height, position=p.position, path=list(p.path), draw=draw, slots=[slot])
 
     def _searching(self, report, slot, actor, since):
         """Is this very search (miner and second) held here, not outranked? Caller holds the lock."""
@@ -1514,6 +1586,12 @@ class TakenKind:
                  and type(item["signature"]) is str, "Malformed taken audit")
         _check_since(item.get("since"))
         return item, *item["taken"][item["item"]]
+
+    def wake_keys(self, data):
+        """Waits for the report whose audit it took (WorkRelay's keyed wake); brings nothing another piece waits
+        for."""
+        _, _, report, _, _ = self._item(data)
+        return {("report", report)}, ()
 
     def verify(self, data):
         rounds, service = self.rounds, self.rounds.service
