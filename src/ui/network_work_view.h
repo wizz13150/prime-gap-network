@@ -133,7 +133,7 @@ public:
 private:
     PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;QComboBox* filter_;QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
-    QHash<QString,double> goldMerits_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};
+    QHash<QString,QList<int>> rosetteCounts_;QHash<QString,double> goldMerits_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};
     QJsonArray observedAuditRows_;
     int ordinaryRefreshMilliseconds_{5000};
     bool auditRefreshPending_{},selectionDismissed_{};
@@ -233,6 +233,7 @@ private:
         for(int col=0;col<table_->columnCount();++col){if(col==1||table_->isColumnHidden(col))continue;
             int width=metrics.horizontalAdvance(table_->horizontalHeaderItem(col)->text())+12;
             for(int row=0;row<table_->rowCount();++row)width=std::max(width,table_->sizeHintForIndex(table_->model()->index(row,col)).width()+2);
+            if(col>=8)width=std::max(width,34); // a rosette icon in the header
             table_->setColumnWidth(col,width);fixed+=width;
         }
         for(int row=0;row<table_->rowCount();++row){interval=std::max(interval,table_->sizeHintForIndex(table_->model()->index(row,1)).width()+2);table_->setRowHeight(row,std::max(22,metrics.lineSpacing()+6));}
@@ -598,6 +599,14 @@ private:
                 if(auto* ticket=table_->item(row,0);ticket&&ticket->data(Qt::UserRole+7).toString()!=text)ticket->setData(Qt::UserRole+7,text);
                 {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
+            if(table_->columnCount()>11){const auto found=rosetteCounts_.constFind(ticketNumber);
+                static const char* names[]{"Gold","Silver","Bronze","Rust"};
+                for(int k=0;k<4;++k){auto* item=table_->item(row,8+k);if(!item){item=new WorkTableItem;table_->setItem(row,8+k,item);item->setTextAlignment(Qt::AlignCenter);}
+                    const int n=found==rosetteCounts_.constEnd()||found->size()<4?0:found->at(k);const auto text=n>0?QString::number(n):QString();
+                    if(item->text()!=text){item->setText(text);static_cast<WorkTableItem*>(item)->setNumber(QString::number(n));}
+                    const auto tip=n>0?QString("%1 %2 rosette%3 paid to this ticket").arg(n).arg(names[k]).arg(n>1?"s":""):QString("No %1 rosette paid to this ticket yet").arg(names[k]);
+                    if(item->toolTip()!=tip)item->setToolTip(tip);
+                    if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}}
             for(int slot=0;slot<2;++slot){
                 auto* item=table_->item(row,2+slot);
                 presentAuditSlot(item,auditState,slot,submitted,staged?QStringLiteral("pending_audits"):railStage);
@@ -903,6 +912,8 @@ public:
     }
     // Robert (13 Dec 2026): the best merit of the Golds each range gave, by ticket number, as the explorer's Rewards
     // reads them from the Gold blocks (read only). A ticket without a Gold keeps an empty cell.
+    // Robert 18 + 20 Dec 2026: how many Gold, Silver, Bronze and Rust rosettes each ticket was paid, by ticket number.
+    void setRosetteCounts(QHash<QString,QList<int>> counts){if(counts==rosetteCounts_)return;rosetteCounts_=std::move(counts);render();}
     void setGoldMerits(QHash<QString,double> merits){const bool first=!meritsRead_;meritsRead_=true;if(merits==goldMerits_&&!first)return;goldMerits_=std::move(merits);render();}
     // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
     std::function<void()> onShown;
@@ -974,6 +985,10 @@ public:
         // Robert (13 Dec 2026): where the range starts, and the best merit of the Golds it gave.
         table_->horizontalHeaderItem(1)->setText("Range start");table_->setColumnCount(8);table_->setHorizontalHeaderItem(7,new QTableWidgetItem("Gold merit"));table_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
         table_->setColumnHidden(7,true); // shown in the Ticket column, next to the Gold rosette (Alex 20 Dec 2026)
+        // Robert 18 + 20 Dec 2026: four rosette columns before Audit 1, the count each ticket was paid (icons as in the explorer).
+        table_->setColumnCount(12);{const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* names[]{"Gold","Silver","Bronze","Rust"};
+            for(int k=0;k<4;++k){auto* head=new QTableWidgetItem(gapRosetteIcon(tiers[k],false),{});head->setToolTip(QString("%1 rosettes paid to this ticket").arg(names[k]));table_->setHorizontalHeaderItem(8+k,head);
+                header->moveSection(header->visualIndex(8+k),2+k);}}
         table_->setSortingEnabled(true);
         for(int col=0;col<table_->columnCount();++col)
             table_->horizontalHeaderItem(col)->setToolTip("Click to sort this page. Cycle again to return to recent work.");

@@ -394,6 +394,12 @@ class BlockExplorerView final:public QWidget {
             for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)
                 golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0});
             onChainGolds(golds);}
+        if(onRosetteCounts){// Robert 18 + 20 Dec 2026: Gold, Silver, Bronze and Rust paid to each ticket, for tab 02.
+            QHash<QString,QList<int>> counts;
+            for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards){if(a.ticketNumber.isEmpty())continue;
+                const int slot=a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?0:a.kind==rewards::Kind::Silver?1:a.kind==rewards::Kind::Bronze?2:a.kind==rewards::Kind::Rust?3:-1;
+                if(slot<0)continue;auto& c=counts[a.ticketNumber];if(c.isEmpty())c={0,0,0,0};++c[slot];}
+            onRosetteCounts(counts);}
         if(!onGoldMerits)return;QHash<QString,double> merits;
         for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.ticketNumber.isEmpty()&&std::isfinite(a.merit))merits[a.ticketNumber]=std::max(merits.value(a.ticketNumber,0.0),a.merit);
         onGoldMerits(merits);
@@ -423,6 +429,7 @@ protected:
 public:
     // Gold merit of every ticket that gave a Gold, by ticket number (Robert's column of the tickets table).
     std::function<void(QHash<QString,double>)> onGoldMerits;
+    std::function<void(QHash<QString,QList<int>>)> onRosetteCounts;
     std::function<void(QVector<social::ChainGold>)> onChainGolds;
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     void wantRewards(){rewardsWanted_=true;startRewards();}

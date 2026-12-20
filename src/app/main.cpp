@@ -1495,6 +1495,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(auto* explorer=inspectWallet?dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")):nullptr){
   *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
+  if(networkWork)explorer->onRosetteCounts=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,QList<int>> counts){if(work)work->setRosetteCounts(std::move(counts));};
   if(networkWork)explorer->onGoldMerits=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,double> merits){if(work)work->setGoldMerits(std::move(merits));};
   if(networkWork)networkWork->onShown=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)]{if(weak)weak->wantRewards();};
   // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.

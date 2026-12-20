@@ -279,7 +279,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  // Audit slots remain compact and selected evidence retains the exact quantity.
  const auto selectedBefore=view.property("pgn_selected_ticket_evidence");
  auto* detailBefore=tree->topLevelItem(0);const int readsBefore=pageReads,detailsBefore=detailReads;
- need(table->columnCount()==8&&table->horizontalHeaderItem(1)->text()=="Range start"&&table->horizontalHeaderItem(7)->text()=="Gold merit"&&table->horizontalHeaderItem(2)->text()=="Audit 1"&&table->horizontalHeaderItem(3)->text()=="Audit 2","distinct adjacent audit columns");
+ need(table->columnCount()==12&&table->horizontalHeader()->visualIndex(8)==2&&table->horizontalHeader()->visualIndex(11)==5&&table->horizontalHeaderItem(1)->text()=="Range start"&&table->horizontalHeaderItem(7)->text()=="Gold merit"&&table->horizontalHeaderItem(2)->text()=="Audit 1"&&table->horizontalHeaderItem(3)->text()=="Audit 2","distinct adjacent audit columns");
  for(int width:{640,900,1400,1920,640,1920}){
   view.resize(width,800);for(int n=0;n<6;++n)app.processEvents();
   need(table->rowHeight(99)==std::max(22,table->fontMetrics().lineSpacing()+6),"audit indicators retain compact rows");
@@ -305,7 +305,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(pgn::ui::ticketRangeStartText("150184500000000000000")=="1.501845e20"&&pgn::ui::ticketRangeStartText("100000000000000000000")=="1e20"&&pgn::ui::ticketRangeStartText("123456789012345")=="~1.23456789e14"&&pgn::ui::ticketRangeStartText("12345")=="12345","range starts in scientific notation");
  {const auto number=broadLease.value("ticket_number").toString();need(!number.isEmpty(),"broad lease has a ticket number");
   need(broadTable->item(0,7)&&broadTable->item(0,7)->text().isEmpty(),"a range without a Gold keeps an empty merit cell");
-  broad.setGoldMerits({{number,28.0254}});app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");need(broadTable->isColumnHidden(7)&&broadTable->item(0,0)->data(Qt::UserRole+7).toString()=="28.025","the Gold merit sits in the Ticket column, next to its rosette (Alex 20 Dec)");}
+  broad.setGoldMerits({{number,28.0254}});app.processEvents();need(broadTable->item(0,7)->text()=="28.025","the Gold merit of the range is shown");need(broadTable->isColumnHidden(7)&&broadTable->item(0,0)->data(Qt::UserRole+7).toString()=="28.025","the Gold merit sits in the Ticket column, next to its rosette (Alex 20 Dec)");
+  broad.setRosetteCounts({{number,{1,2,0,5}}});app.processEvents();need(broadTable->item(0,8)->text()=="1"&&broadTable->item(0,9)->text()=="2"&&broadTable->item(0,10)->text().isEmpty()&&broadTable->item(0,11)->text()=="5","Robert's Gold, Silver, Bronze and Rust counts per ticket");}
  // The blocks a Gold found come from the coinbases (Rewards), never from the report's settling "block"/"height".
  {QJsonArray goldReports;goldReports.append(QJsonObject{{"request_id","r290"},{"gold",true},{"height",120}});goldReports.append(QJsonObject{{"request_id","r301"},{"gold",false}});
   goldReports.append(QJsonObject{{"request_id","r9"},{"gold",true},{"gold_blocks",QJsonArray{9}}});QJsonObject goldPage;goldPage.insert("reports",goldReports);
