@@ -49,19 +49,27 @@
 namespace pgn::ui {
 // Alex 20 Dec 2026: the Gold merit sits in the Ticket column, right before its Gold rosette,
 // not in a last column after the expiry. The merit text is the item's UserRole+7.
-class TicketGoldMeritDelegate final:public GapRosetteDelegate {
+// Same rosette placement as GapRosetteDelegate (which is final), plus the merit text.
+class TicketGoldMeritDelegate final:public QStyledItemDelegate {
 public:
-    using GapRosetteDelegate::GapRosetteDelegate;
+    explicit TicketGoldMeritDelegate(QObject* parent):QStyledItemDelegate(parent){}
     void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
-        GapRosetteDelegate::paint(p,option,index);
+        QStyledItemDelegate::paint(p,option,index);
         const auto merit=index.data(Qt::UserRole+7).toString();if(merit.isEmpty())return;
         const int icon=option.decorationSize.width()>0?option.decorationSize.width():18;
         p->save();p->setPen(QColor("#ffd700"));
         p->drawText(option.rect.adjusted(0,0,-(icon+10),0),Qt::AlignRight|Qt::AlignVCenter,merit);p->restore();
     }
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{
-        auto size=GapRosetteDelegate::sizeHint(option,index);const auto merit=index.data(Qt::UserRole+7).toString();
+        auto size=QStyledItemDelegate::sizeHint(option,index);const auto merit=index.data(Qt::UserRole+7).toString();
         if(!merit.isEmpty())size.rwidth()+=QFontMetrics(option.font).horizontalAdvance(merit)+14;return size;
+    }
+protected:
+    void initStyleOption(QStyleOptionViewItem* option,const QModelIndex& index)const override{
+        QStyledItemDelegate::initStyleOption(option,index);
+        option->features|=QStyleOptionViewItem::HasDecoration;
+        option->decorationPosition=QStyleOptionViewItem::Right;
+        option->decorationAlignment=Qt::AlignRight|Qt::AlignVCenter;
     }
 };
 // Robert (13 Dec 2026): the table shows where a range starts, in scientific notation, rather than the whole interval;
