@@ -8,6 +8,10 @@ const states=['assigned','pending_audits','audits_assigned','audits_passed','aud
 const stageColor=stage=>atlas?.stage_palette?.find(entry=>entry.stage===stage)?.color??'#99aeb8';
 let atlas=null,jobs=[],previewGeneration=0;
 let verifiedActivity=null,markers=[];
+// Alex 19 + 20 Dec 2026: a hand could not aim at one ticket. The pointer is a cross, and the nearest mark within
+// 28 px along the bar (16 px across it) is taken, ringed and named.
+let points=[],pointer=null,aimLayer=null;
+const reach={along:28,across:16};
 let movingLayer=null,axisLayer=null,renderedViewport=null,pressed=null,panFrame=0,panSequence=0,pendingMoves=[];
 const send=value=>window.chrome?.webview?.postMessage(JSON.stringify({event:'atlas',...value}));
 const U=1n<<40n;
@@ -74,7 +78,7 @@ function ticketLabel(n){
  return '#'+((n-BigInt(origin))/BigInt(width)+1n).toString();
 }
 function redraw(view=atlas&&visualViewport()){
- rail.replaceChildren();movingLayer=axisLayer=null;if(!atlas||!atlas.start||!atlas.end||!rail.clientWidth)return;renderedViewport=view;
+ rail.replaceChildren();movingLayer=axisLayer=aimLayer=null;points=[];if(!atlas||!atlas.start||!atlas.end||!rail.clientWidth)return;renderedViewport=view;
  markers=auditRailMarkers(atlas,verifiedActivity);
  const width=rail.clientWidth,svg=make('svg',{width:'100%',height:'100%',viewBox:`0 0 ${width} 58`},rail);
  for(const state of lanes())make('path',{d:`M0 ${y(state)}H${width}`,stroke:'#23424a','stroke-width':1},svg);
@@ -112,7 +116,7 @@ function redraw(view=atlas&&visualViewport()){
  const radius=clamp(gap*.42,1,3.2);
  const draw=(x,stage,data,attributes,shade)=>{
   const node=make('ellipse',{cx:x,cy:y(stage),rx:radius,ry:Math.max(radius,2.6),fill:stageColor(shade??stage),...attributes,...data},movingLayer);
-  node.style.cursor='pointer';
+  points.push({x,y:y(stage),...node.dataset});
  };
  for(const {x,stage,shade,data} of marks.values())draw(x,stage,data,{},shade);
  const chosen=atlas.selected_ticket,selected=markers.find(item=>item.request===atlas.selected)??
@@ -122,8 +126,38 @@ function redraw(view=atlas&&visualViewport()){
   const stage=selected.stage??states.find(state=>bin&&amount(bin,state)>0n);
   if(stage)draw(place(n),stage,{...identity(selected),'data-stage':stage},{rx:4.1,ry:4.1,stroke:'#f4fff9','stroke-width':1.4},selected.shade);
  }
- reprojectPan();
+ aimLayer=make('g',{'pointer-events':'none'},svg);
+ reprojectPan();showAim();
  rail.dataset.detailCount=String(atlas.details?.length??0);rail.dataset.totalVisible=String(atlas.visible_assignments??0);
+}
+function aimed(){
+ if(!pointer||pressed?.dragging||pendingMoves.length)return null;
+ let best=null,least=Infinity;
+ for(const point of points){
+  const dx=Math.abs(pointer.x-point.x),dy=Math.abs(pointer.y-point.y),distance=Math.hypot(dx,dy);
+  if(dx<=reach.along&&dy<=reach.across&&distance<least){least=distance;best=point}
+ }
+ return best;
+}
+function aimedName(point){
+ if(point.ticketNumber)return '#'+point.ticketNumber;
+ const bin=atlas.bins?.[Number(point.bin)];if(!bin)return '';
+ const first=ticketLabel(BigInt(bin.start)),last=ticketLabel(BigInt(bin.end)-1n);
+ return first===last?first:first+' – '+last;
+}
+function showAim(){
+ if(!aimLayer)return;
+ aimLayer.replaceChildren();
+ const point=atlas&&aimed();if(!point)return;
+ make('ellipse',{cx:point.x,cy:point.y,rx:5.2,ry:5.2,fill:'none',stroke:'#f4fff9','stroke-width':1.3},aimLayer);
+ const name=aimedName(point);if(!name)return;
+ // The name sits under the marks, over the graduations: the neighbours stay visible.
+ const size=name.length*6.4+8,left=clamp(point.x-size/2,0,Math.max(0,rail.clientWidth-size));
+ make('rect',{x:left,y:30,width:size,height:14,rx:4,fill:'#07222b',stroke:'#3d7480','stroke-width':.8},aimLayer);
+ make('text',{x:left+size/2,y:40.5,'text-anchor':'middle',fill:'#e7f9f1','font-size':11},aimLayer).textContent=name;
+}
+function trackPointer(event){
+ const bounds=rail.getBoundingClientRect();pointer={x:event.clientX-bounds.left,y:event.clientY-bounds.top};
 }
 function drawAxis(view,width){
  axisLayer.replaceChildren();
@@ -165,7 +199,7 @@ function drawAxis(view,width){
 }
 function endpoints(value){
  if(value?.__atlas){
-  if(atlas&&value.__atlas.genesis!==atlas.genesis){pendingMoves=[];pressed=null;rail.style.cursor='grab'}
+  if(atlas&&value.__atlas.genesis!==atlas.genesis){pendingMoves=[];pressed=null;rail.style.cursor='crosshair'}
   atlas=value.__atlas;
   const acknowledged=atlas.pan_sequence??0;
   panSequence=Math.max(panSequence,acknowledged);
@@ -222,14 +256,15 @@ window.pgnAuditPreview=value=>{
 };
 const suspend=window.pgnAuditSuspend;window.pgnAuditSuspend=()=>{previewGeneration++;suspend()};
 new ResizeObserver(()=>{redraw();if(atlas&&!ticketGraph.visible)project(endpoints({}))}).observe(rail);
-rail.style.cursor='grab';
+rail.style.cursor='crosshair';
 rail.style.touchAction='none';
 rail.style.userSelect='none';
 rail.onselectstart=event=>event.preventDefault();
 rail.oncontextmenu=event=>event.preventDefault();
 rail.onpointerdown=event=>{
  if(pressed||!atlas||(event.button!==0&&event.button!==2)||!rail.clientWidth)return;
- const {request,bin,stage,ticketNumber}=event.target.dataset??{};
+ trackPointer(event);
+ const hit=event.target.dataset??{},{request,bin,stage,ticketNumber}=hit.request||hit.bin!==undefined?hit:aimed()??{};
  pressed={id:event.pointerId,button:event.button,x:event.clientX,delta:0,dragging:false,request,bin,stage,ticketNumber};
  rail.setPointerCapture(event.pointerId);
 };
@@ -238,16 +273,19 @@ function samplePan(event){
  if(Math.abs(distance)>4)pressed.dragging=true;
  pressed.delta=Math.round(clamp(distance/rail.clientWidth,-1,1)*1000000);
 }
+rail.onpointerleave=()=>{pointer=null;showAim()};
 rail.onpointermove=event=>{
- if(pressed?.id!==event.pointerId)return;
+ trackPointer(event);
+ if(!pressed){showAim();return}
+ if(pressed.id!==event.pointerId)return;
  samplePan(event);
- if(pressed.dragging){rail.style.cursor='grabbing';schedulePan()}
+ if(pressed.dragging){rail.style.cursor='grabbing';showAim();schedulePan()}
 };
 rail.onpointerup=event=>{
  if(pressed?.id!==event.pointerId||pressed.button!==event.button)return;
  samplePan(event);
  const gesture=pressed;
- pressed=null;rail.style.cursor='grab';
+ pressed=null;rail.style.cursor='crosshair';
  if(gesture.dragging){
   const view=settledViewport(),next=pan(view,gesture.delta);
   if(next.start!==view.start||next.end!==view.end){
@@ -263,7 +301,7 @@ rail.onpointerup=event=>{
 };
 rail.onlostpointercapture=rail.onpointercancel=event=>{
  if(pressed?.id!==event.pointerId)return;
- pressed=null;rail.style.cursor='grab';schedulePan();
+ pressed=null;rail.style.cursor='crosshair';schedulePan();
 };
 rail.onwheel=event=>{
  event.preventDefault();if(pressed||!atlas)return;
