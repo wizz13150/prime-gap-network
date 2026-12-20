@@ -101,7 +101,7 @@ WAKE_MAX = 64         # urgent pieces judged again per wake, oldest deadline fir
 REDELIVER_DELAYS = (0.5, 1, 2, 4)
 MAX_REDELIVER = 1024
 # Kinds judged and delivered first in one data reply: a take whose report comes in the same reply sees it.
-_FIRST = {"report": 0, "reservation": 1}
+_FIRST = {"report": 0, "reservation-end": 0, "reservation": 1}
 # The node that publishes an urgent piece puts it in its inv (field "p"), as BIP 152 sends a block unasked to its
 # high-bandwidth peers: one round trip less, and a lost reply no longer costs a stall. Relayed pieces keep inv/get
 # (Astra, measured: origin only is the best trade on a full mesh). An older node ignores "p" and asks with a get.
@@ -132,7 +132,7 @@ def is_relay_frame(payload):
 # audit (same bench, 6 of the last 7 benches: audits computed by two miners at the same time).
 # A take or an answer is of no use at a node that does not know its report yet: the report goes first too
 # (bench zero-doublon5, 19 Dec 2026: node A did not know a report B and C had for over a minute).
-URGENT_KINDS = frozenset({"reservation", "report", "taken-audit", "taken-audit-search"})
+URGENT_KINDS = frozenset({"reservation", "reservation-end", "report", "taken-audit", "taken-audit-search"})
 
 
 def _frame(kind, **fields):
@@ -592,6 +592,10 @@ class WorkRelay:
             bodies, self._bodies = list(self._bodies), deque()
         delivered = []
         for peer, h, kind, data in sorted(bodies, key=lambda b: _FIRST.get(b[2], 2)):
+            with self._lock:  # a body a data reply already brought costs no second verify (Astra)
+                if h in self._store or h in self._seen or h in self._pending:
+                    self.stats["duplicate"] += 1
+                    continue
             verdict = self._judge(kind, data)
             with self._lock:
                 if h in self._store or h in self._seen or h in self._pending:

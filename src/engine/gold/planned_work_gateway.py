@@ -1749,6 +1749,12 @@ class PlannedWorkGateway(LightGateway):
         service = getattr(self, "self_reservations", None)
         if service is None or getattr(self, "light_door", None) is None:
             raise InvalidScope("This node does not serve Light Miners")
+        if action == "end":
+            # The end of a lease is bound to no head (Astra): a block between a report and its end is its very case.
+            if type(payload) is not dict:
+                raise InvalidScope("Expected a signed lease end")
+            from relay_self_reservations import DOOR_SCHEMA
+            return {"schema": DOOR_SCHEMA, **self._ready_head(None, "Light Miner lease end"), "end": service.end(payload)}
         if type(payload) is not dict or not _hash(payload.get("head_hash")):
             raise InvalidScope("Expected an exact head")
         head = self._ready_head(payload["head_hash"], "Light Miner reservation")
@@ -1771,10 +1777,15 @@ class PlannedWorkGateway(LightGateway):
     def self_reservation(self, payload):
         return self._light_door("reservation", payload)
 
+    def self_reservation_end(self, payload):
+        return self._light_door("end", payload)
+
     def planned_report(self, payload):
         if self.archive_free_gold:
             self._refuse_settled_report(payload)
-            return self.gold_settlement.stage_report(payload)
+            staged = self.gold_settlement.stage_report(payload)
+            self._own_lease_end(payload, staged)
+            return staged
         if (self.report_database is None or type(payload) is not dict or "signature" not in payload
                 or "genesis_audit_quotes" in payload):
             raise InvalidScope("Signed planned report staging is unavailable")
@@ -1802,6 +1813,18 @@ class PlannedWorkGateway(LightGateway):
         except sqlite3.Error as error:
             raise CoreObservationError("Signed report storage unavailable") from error
         return {**observation, "report_staged": True}
+
+    def _own_lease_end(self, payload, staged):
+        """The report of this node's own lease is staged: end that lease (relay_self_reservations.own_report_staged)."""
+        service = getattr(self, "self_reservations", None)
+        work = staged.get("work") if type(staged) is dict else None
+        if service is None or type(work) is not dict or type(payload.get("assigned_ticket")) is not str:
+            return
+        try:
+            service.own_report_staged(work["request_id"], int(work["range"]), payload["actor_script"],
+                                      payload["assigned_ticket"])
+        except (KeyError, TypeError, ValueError):
+            return
 
     def _refuse_settled_report(self, payload):
         """A report on a range the ledger settled, or that Core closed (most often by this very report's Gold in a
