@@ -317,6 +317,19 @@ class WorkRelayTests(unittest.TestCase):
         self.assertEqual(next(iter(state.invq)), reservation)
         self.assertLessEqual(len(state.invq), 8)
 
+    def test_a_joined_body_already_here_is_not_verified_again(self):
+        """Astra, 20 Dec 2026: a body joined to an inv that a data reply already brought costs no second verify
+        (each verify of a reservation asks Core; under load these doubles delayed the rosettes)."""
+        calls = []
+        sim = Sim([1, 2], line(2), verify_2=lambda kind, data: calls.append(kind) or verify(kind, data))
+        relay = sim.relays[2]
+        data = signed(b"report-joined" + b"p" * 60)
+        h = relay.publish("report", data)
+        calls.clear()
+        relay._bodies.append((1, bytes.fromhex(h), "report", data))
+        relay._take_bodies(0.0)
+        self.assertEqual((calls, relay.stats["duplicate"] >= 1), ([], True))
+
     def test_an_urgent_hash_asked_again_stays_first(self):
         """Fable audit of ac5c291e (D5): a reservation whose request expired is asked again first, elsewhere too."""
         sim = Sim([1, 2], line(2))

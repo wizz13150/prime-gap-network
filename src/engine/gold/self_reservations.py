@@ -35,12 +35,13 @@ from time import monotonic, time
 from gold_chain_rules import rules_for
 from gold_ticket_plan import read_compact
 from horizon_gold_proof import compact
-from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge
+from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge, scoped_audit_challenge
 
 HOUR = 3600
 SKEW = 120
 POOL = 100
 STALE = "stale"
+KEPT = "kept"  # internal verdict of _judge_end_known: the very end is already kept here
 # The "local" column: how a stored piece reached this node.
 RECEIVED, OWN, SERVED, SERVED_PROVEN = 0, 1, 2, 3
 # Door refusals (serve): each is a word the Light Miner can act on.
@@ -169,6 +170,51 @@ class SelfReservation:
                    payload["deadline"], payload["generation"], payload["signature"])
 
 
+def lease_end_challenge(lease, report):
+    """The owner's statement that this exact lease is over, its report staged: what it signs (lease end).
+
+    Why (bench zero-doublon10, 20 Dec 2026; Astra's amendment): on a report-audited chain a report is only valid on
+    the head it was signed on. A block that came before it reached the neighbours left them holding the owner's
+    finished lease, so they refused or held its next ticket. A report's signature does not name the lease it closes
+    (a later lease of the same owner and range has the same request), so the end is a separate statement over the
+    exact signed lease (its digest) and the report's identity, on its own domain, inside the Work envelope every
+    signer accepts (scoped_audit_challenge: the native signer signs nothing else, Astra). Nothing of consensus changes."""
+    if type(lease) is not SelfReservation or not isinstance(report, str) or not _HASH.fullmatch(report):
+        raise ValueError("Expected a signed lease and a report identity")
+    identity = _tagged_hash("PGN/GOLD/SELF-RESERVATION-END/1", bytes.fromhex(lease.digest()) + _id(report))
+    return scoped_audit_challenge(lease.genesis, identity, lease.request, lease.owner)
+
+
+@dataclass(frozen=True)
+class LeaseEnd:
+    """A signed end of one exact lease (lease_end_challenge). It frees its owner's worker at every node that holds
+    that very lease as the winner of its range, until the lease's own hour E: never another lease."""
+    lease: SelfReservation
+    report: str
+    signature: str
+
+    def __post_init__(self):
+        if (type(self.lease) is not SelfReservation or not isinstance(self.report, str)
+                or not _HASH.fullmatch(self.report) or not isinstance(self.signature, str)
+                or not 0 < len(self.signature) <= 4096):
+            raise ValueError("Malformed lease end")
+
+    def challenge(self):
+        return lease_end_challenge(self.lease, self.report)
+
+    def wire(self):
+        return dict(lease=self.lease.wire(), report=self.report, signature=self.signature)
+
+    @classmethod
+    def from_wire(cls, payload, genesis):
+        if type(payload) is not dict or set(payload) != {"lease", "report", "signature"}:
+            raise ValueError("Malformed lease end")
+        lease = SelfReservation.from_wire(payload["lease"])
+        if lease.genesis != genesis:
+            raise ValueError("A lease end of another chain")
+        return cls(lease, payload["report"], payload["signature"])
+
+
 class PoolShort(Exception):
     """A new ticket would be drawn among fewer ranges than the caller asked for: read the chain further up."""
 
@@ -203,6 +249,12 @@ class SelfReservations:
                 PRIMARY KEY (genesis,owner,range,request))""")
             db.execute("""CREATE INDEX IF NOT EXISTS retired_reservation_expiry
                 ON retired_reservation_hours(genesis,deadline)""")
+            # Lease ends (LeaseEnd): kept until the lease's own hour E, with the lease itself to announce them.
+            db.execute("""CREATE TABLE IF NOT EXISTS ended_self_leases (
+                genesis TEXT NOT NULL, owner TEXT NOT NULL, range TEXT NOT NULL, request TEXT NOT NULL,
+                deadline INTEGER NOT NULL, generation TEXT NOT NULL, lease_signature TEXT NOT NULL,
+                report TEXT NOT NULL, signature TEXT NOT NULL,
+                PRIMARY KEY (genesis, owner, range, generation))""")
             db.execute("""CREATE TABLE IF NOT EXISTS searched_hints (
                 genesis TEXT NOT NULL, range TEXT NOT NULL, PRIMARY KEY (genesis, range))""")
 
@@ -216,23 +268,44 @@ class SelfReservations:
                 for owner, number, request, deadline, generation, signature in rows]
 
     @staticmethod
-    def _winners(pieces):
+    def _winners(pieces, ended=frozenset()):
         winners = {}
         for piece in pieces:
             held = winners.get(piece.range)
             if held is None or piece.rank() < held.rank():
                 winners[piece.range] = piece
-        # One live reservation per owner: an owner keeps only its best-ranked range.
+        # One live reservation per owner: an owner keeps only its best-ranked range. An ended lease (LeaseEnd) no longer
+        # holds its owner, yet still holds its range until its hour E: nobody else computes a range already reported.
         best = {}
         for piece in winners.values():
+            if piece in ended:
+                continue
             held = best.get(piece.owner)
             if held is None or piece.rank() < held.rank():
                 best[piece.owner] = piece
-        return {piece.range: piece for piece in best.values()}
+        result = {piece.range: piece for piece in best.values()}
+        for piece in winners.values():
+            if piece in ended:
+                result.setdefault(piece.range, piece)
+        return result
+
+    def ended_ranges(self, now=None):
+        """The ranges of the leases ended here (LeaseEnd) whose hour E is ahead: nobody draws them again."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            return {lease.range for lease in self._ended_set(db, now)}
+
+    def _view(self, db, rows, now):
+        """_winners with the leases ended here, and that set."""
+        ended = self._ended_set(db, now)
+        return self._winners(rows, ended), ended
 
     def own_range(self, owner, now=None):
-        """The range of the live reservation this owner holds here, or None."""
-        piece = next((piece for piece in self.live(now).values() if piece.owner == owner), None)
+        """The range of the live reservation this owner holds here, or None (an ended lease holds no owner)."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            winners, ended = self._view(db, self._rows(db, now), now)
+        piece = next((piece for piece in winners.values() if piece.owner == owner and piece not in ended), None)
         return None if piece is None else piece.range
 
     def live_ranges(self, now=None):
@@ -245,7 +318,7 @@ class SelfReservations:
         """The winning live reservation of each range."""
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
-            return self._winners(self._rows(db, now))
+            return self._view(db, self._rows(db, now), now)[0]
 
     def lost(self, piece, now=None):
         """True when another miner holds an earlier live reservation on this piece's range.
@@ -322,8 +395,8 @@ class SelfReservations:
         if saved is not None and (saved.generation, saved.deadline) != (piece.generation, piece.deadline):
             return STALE  # a retired hour cannot be renewed through a different relay
         # An owner holds one live range; a piece that lost its range no longer counts.
-        winners = self._winners(known)
-        if any(winners.get(other.range) == other for other in same_owner):
+        winners, ended = self._view(db, known, now)
+        if any(winners.get(other.range) == other and other not in ended for other in same_owner):
             return False
         rivals = [other for other in known if other.range == piece.range]
         if rivals and piece.issued < now - SKEW and any(piece.rank() < other.rank() for other in rivals):
@@ -415,6 +488,124 @@ class SelfReservations:
                                       WHERE genesis=? AND included_in IS NOT NULL""", (self.genesis,)))
         return {int(value, 16) for value, in rows}
 
+    def _ended_set(self, db, now):
+        """The leases their owner ended here (LeaseEnd), until their own hour E. Such a lease still holds its range
+        against every later rival (nobody else computes it), but no longer holds its owner's worker: that is all an
+        end changes (Astra, 20 Dec 2026: the exclusion of the range and the freeing of the exact lease stay apart, so
+        an earlier rival is ranked as without the end, whatever the order of arrival)."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ended_self_leases'").fetchone() is None:
+            return frozenset()
+        return frozenset(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
+                         for owner, number, request, deadline, generation, signature in db.execute(
+                             """SELECT owner,range,request,deadline,generation,lease_signature FROM ended_self_leases
+                                WHERE genesis=? AND deadline>?""", (self.genesis, now)))
+
+    # ------------------------------------------------------------ lease ends (LeaseEnd)
+    def judge_end(self, end, now=None):
+        """True: a valid end of a lease held here (winning or not), or the very end kept here. False: forged. STALE:
+        over, or another end of the same lease. None: the lease has not reached this node yet (judged again when it
+        does)."""
+        now = self._now(now)
+        verdict = self._judge_end_piece(end, now)
+        if verdict is not True:
+            return verdict
+        with closing(sqlite3.connect(self.path)) as db:
+            verdict = self._judge_end_known(db, end, now)
+        return True if verdict is KEPT else verdict
+
+    def _judge_end_piece(self, end, now):
+        if type(end) is not LeaseEnd or end.lease.genesis != self.genesis:
+            return False
+        if end.lease.deadline <= now:
+            return STALE
+        if end.lease.issued > now + SKEW:
+            return False
+        if not self.verify(end.lease.owner, end.signature, end.challenge()):
+            return False
+        return True
+
+    def _judge_end_known(self, db, end, now):
+        lease = end.lease
+        kept = db.execute("""SELECT request,deadline,lease_signature,report,signature FROM ended_self_leases
+                             WHERE genesis=? AND owner=? AND range=? AND generation=?""",
+                          (self.genesis, lease.owner, str(lease.range), lease.generation)).fetchone()
+        if kept is not None:
+            # The very end kept here is judged valid again (this node announces it); any other is refused.
+            return KEPT if kept == (lease.request, lease.deadline, lease.signature, end.report, end.signature) else STALE
+        rows = self._rows(db, now)
+        if not any(other == lease for other in rows):
+            # The origin door retires a lease once its owner's report is staged and the next ticket comes: the exact
+            # lease it retired still ends. Elsewhere an unknown lease waits (judged again when it arrives).
+            if self._withdrawn(db, lease.owner, lease.range, lease.request, now) != lease:
+                return None
+        # Kept even when the lease now loses its range (Astra): the end only frees its owner's worker and never moves
+        # the ranking, so every node keeps the same ends whatever the order of arrival, and a rival that expires
+        # never brings an ended lease back to its owner.
+        return True
+
+    def end(self, end, now=None):
+        """Keep a lease end judge_end says True; returns the verdict."""
+        supplied = now
+        now = self._now(now)
+        verdict = self._judge_end_piece(end, now)
+        if verdict is not True:
+            return verdict
+        lease = end.lease
+        with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                now = self._now(supplied)
+                verdict = self._judge_end_known(db, end, now)
+                if verdict is KEPT:
+                    verdict = True
+                elif verdict is True:
+                    db.execute("DELETE FROM ended_self_leases WHERE genesis=? AND deadline<=?", (self.genesis, now))
+                    db.execute("INSERT INTO ended_self_leases VALUES (?,?,?,?,?,?,?,?,?)",
+                               (self.genesis, lease.owner, str(lease.range), lease.request, lease.deadline,
+                                lease.generation, lease.signature, end.report, end.signature))
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        return verdict
+
+    def staged_report(self, lease):
+        """The identity (as a LeaseEnd names it) of the report this node staged for this exact lease, or None.
+        The door a Light Miner ends its lease at checks it before keeping the end (Astra: a signed end alone does not
+        prove the report)."""
+        if type(lease) is not SelfReservation or lease.genesis != self.genesis:
+            return None
+        with closing(sqlite3.connect(self.path)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() \
+                    is None:
+                return None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_assignments'") \
+                    .fetchone() is None:
+                return None
+            # The report and the proof of this very lease, both (Astra: a missing proof is no proof).
+            row = db.execute("""SELECT r.round,r.count_root,r.scientific_root FROM compact_gold_reports r
+                                JOIN compact_gold_assignments a ON a.genesis=r.genesis AND a.request_id=r.request_id
+                                WHERE r.genesis=? AND r.request_id=? AND r.actor_script=? AND r.range_hex=?
+                                  AND a.proof=?""",
+                             (self.genesis, lease.request, lease.owner, f"{lease.range:016x}",
+                              lease.lease_wire())).fetchone()
+            if row is None:
+                return None
+        from gold_audit_proof import GoldReport
+        report = GoldReport(self.genesis, lease.request, lease.range, row[0], lease.owner, row[1], row[2])
+        return report.identity[::-1].hex()
+
+    def ended(self, now=None):
+        """The lease ends kept here whose lease is not over yet: what this node announces."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("""SELECT owner,range,request,deadline,generation,lease_signature,report,signature
+                FROM ended_self_leases WHERE genesis=? AND deadline>? ORDER BY deadline""",
+                              (self.genesis, now)).fetchall()
+        return [LeaseEnd(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, lease),
+                         report, signature)
+                for owner, number, request, deadline, generation, lease, report, signature in rows]
+
     def spent(self, owner):
         """Ranges already reported on at this node (rule 6): the staged compact reports, kept by the
         Gold settlement in the same database, whoever reported them. Only active reports count.
@@ -463,8 +654,9 @@ class SelfReservations:
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
             rows, spent = self._rows(db, now), self._spent(db, owner)
-        return next((piece for piece in self._winners(rows).values()
-                     if piece.owner == owner and piece.range not in spent
+            winners, ended = self._view(db, rows, now)
+        return next((piece for piece in winners.values()
+                     if piece.owner == owner and piece.range not in spent and piece not in ended
                      and (open_ranges is None or piece.range in open_ranges)), None)
 
     def _strangers(self, db, now, open_ranges):
@@ -499,9 +691,11 @@ class SelfReservations:
         if piece.deadline <= now:
             return EXPIRED
         with closing(sqlite3.connect(self.path)) as db:
-            winner = self._winners(self._rows(db, now)).get(piece.range)
+            winners, ended = self._view(db, self._rows(db, now), now)
+            winner = winners.get(piece.range)
             if winner == piece:
-                return True if piece.range not in self._spent(db, piece.owner) else EXPIRED
+                # An ended lease (LeaseEnd) is done: its owner's next ticket is served, never this one again.
+                return True if piece.range not in self._spent(db, piece.owner) and piece not in ended else EXPIRED
             # A Light Miner can change nodes long after its signature. When already occupied,
             # report that conflict even if the deposit would otherwise be too old to accept.
             if self.rules.report_audits_from and winner is not None:
@@ -553,6 +747,7 @@ class SelfReservations:
             raise ValueError("Expected the chain window as range numbers")
         gone = {number for number, piece in self.live(now).items() if piece.owner != owner}
         gone |= self.spent(owner)
+        gone |= self.ended_ranges(now)  # reported: drawn by nobody, its own owner included, until the lease's E
         gone.update(exclude)
         if offer_request is not None:
             # A fresh door signature cannot resume a withdrawn ticket. Exclude only the
@@ -618,7 +813,8 @@ class SelfReservations:
         with closing(sqlite3.connect(self.path)) as db:
             rows = self._rows(db, issued)
             previous = {p for p in rows if p.owner == owner}
-            own = next((p for p in self._winners(rows).values() if p.owner == owner), None)
+            winners, ended = self._view(db, rows, issued)
+            own = next((p for p in winners.values() if p.owner == owner and p not in ended), None)
             adopting = own is not None and own.range in admitted and own.range not in self._spent(db, owner)
             if adopting:
                 # A relay may have restored this signer's own piece to an empty store.
@@ -651,7 +847,8 @@ class SelfReservations:
             current = self._now(now)
             rows = self._rows(db, current)
             spent = self._spent(db, owner)
-            own = next((p for p in self._winners(rows).values() if p.owner == owner), None)
+            winners, ended = self._view(db, rows, current)
+            own = next((p for p in winners.values() if p.owner == owner and p not in ended), None)
             if own is not None and own.range in admitted and own.range not in spent:
                 # This also covers a piece delivered while our local signer was busy.
                 saved = self._withdrawn(db, owner, own.range, own.request, current)
@@ -683,7 +880,8 @@ class SelfReservations:
             db.execute("DELETE FROM self_reservations WHERE genesis=? AND (owner=? OR deadline<=?)",
                        (self.genesis, owner, current))
             if (piece is None or piece.deadline <= current or number not in admitted or number in spent
-                    or number in self._winners(p for p in rows if p.owner != owner)):
+                    or number in self._view(db, [p for p in rows if p.owner != owner], current)[0]
+                    or number in {lease.range for lease in self._ended_set(db, current)}):
                 return None  # report, competing reservation or expiry during signing
             saved = self._withdrawn(db, owner, number, request, current)
             if saved is not None and saved != piece:

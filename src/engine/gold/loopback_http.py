@@ -50,7 +50,8 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/open-audit-work": "open_audit_work", "/v1/open-audit-open": "open_audit_open",
                    "/v1/open-audit-answer": "open_audit_answer",
                    "/v1/self-reservation-offer": "self_reservation_offer",
-                   "/v1/self-reservation": "self_reservation"}
+                   "/v1/self-reservation": "self_reservation",
+                   "/v1/self-reservation-end": "self_reservation_end"}
 GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
                   "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
                   "/v1/work-peers": "work_peers", "/v1/network-index": "network_index"}
@@ -61,7 +62,7 @@ OWNED_POST_OPERATIONS = {"/v1/compact-audit-take": "owned_compact_audit_take",
                          "/v1/compact-audit-reply": "owned_compact_audit_reply"}
 # Answered only by a full node that serves Light Miners (gateway.light_door). Never offered to Work peers
 # (native_work_transport.WORK_ROUTES): a Light Miner has its own messages, places and slots (light_frames).
-LIGHT_DOOR_OPERATIONS = frozenset({"/v1/self-reservation-offer", "/v1/self-reservation"})
+LIGHT_DOOR_OPERATIONS = frozenset({"/v1/self-reservation-offer", "/v1/self-reservation", "/v1/self-reservation-end"})
 # Answered only to the node's own miner, on the node's own listener.
 LOCAL_OPERATIONS = frozenset({"/v1/owned-work-reserve", "/v1/owned-ticket-state"})
 # Everything a full node answers to a Light Miner: what a stranger on the network reaches is decided here.
@@ -70,7 +71,7 @@ LOCAL_OPERATIONS = frozenset({"/v1/owned-work-reserve", "/v1/owned-ticket-state"
 # node's own miner), the replica, plan approval, payment vote and legacy routes.
 LIGHT_MINER_ROUTES = frozenset({
     "/v1/status", "/v1/network-metrics", "/v1/audit-backlog", "/v1/ticket-atlas",
-    "/v1/self-reservation-offer", "/v1/self-reservation",
+    "/v1/self-reservation-offer", "/v1/self-reservation", "/v1/self-reservation-end",
     "/v1/planned-work", "/v1/planned-report", "/v1/planned-gold-work", "/v1/planned-gold-submit",
     "/v1/planned-gold-batch", "/v1/planned-gold-inclusion",
     "/v1/compact-receipts-collect", "/v1/compact-receipts-stage", "/v1/rosette-claims",
