@@ -396,6 +396,10 @@ void hardware()
         need(a.autoMine->isChecked(), "automatic mining is offered, on");
         a.autoMine->click();
         need(!a.card->answers().autoMine, "and can be switched off");
+        auto* every = a.card->findChild<QCheckBox*>("pgn-first-run-every-opening");
+        need(every && !every->isChecked() && !a.card->answers().mineAtEveryOpening, "every opening: offered, off by default");
+        every->click();
+        need(a.card->answers().mineAtEveryOpening && !a.card->answers().autoMine, "every opening: its own choice, apart from this time");
     }
 }
 

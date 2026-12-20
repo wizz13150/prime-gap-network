@@ -435,7 +435,9 @@ inline FirstRunApplied applyFirstRun(const FirstRunAnswers& answers, QSettings& 
         else { settings.setValue("public/publishDeclined", true); settings.remove("public/confirmedProfileName"); settings.sync(); }
     }
 
-    settings.setValue(first_run_key::mineAtEveryOpening, answers.mineAtEveryOpening);
+    // Written only when it changes: a confirmation as it was writes nothing.
+    if (settings.value(first_run_key::mineAtEveryOpening, false).toBool() != answers.mineAtEveryOpening)
+        settings.setValue(first_run_key::mineAtEveryOpening, answers.mineAtEveryOpening);
     if (hooks.changeMining) {
         if (!current || current->autoMine != answers.autoMine) hooks.changeMining(answers.autoMine);
         markFirstRun(settings, outcome, horizonRoleLabel(answers.role));

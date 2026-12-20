@@ -308,6 +308,19 @@ void afterTheUpdater()
         need(unchanged(), "confirmed as it was: mining is neither stopped nor started, nothing is written");
         closeFirstRun(*settings, used.rolePath, &current);
         need(unchanged() && !FirstRunAutoMining(*settings).pending(), "closed: the same");
+        {
+            auto every = current;
+            every.mineAtEveryOpening = true;
+            applyFirstRun(every, *settings, used.rolePath, "completed", hooks, &current);
+            need(settings->value(first_run_key::mineAtEveryOpening).toBool() &&
+                 currentFirstRunAnswers(*settings, HorizonRole::LightMiner, mining).mineAtEveryOpening,
+                 "every opening: kept and read back");
+            every.mineAtEveryOpening = false;
+            applyFirstRun(every, *settings, used.rolePath, "completed", hooks, &current);
+            need(!settings->value(first_run_key::mineAtEveryOpening).toBool(), "every opening: switched off");
+            settings->remove(first_run_key::mineAtEveryOpening);
+            changes.clear();
+        }
 
         auto other = current;
         other.autoMine = !mining;
