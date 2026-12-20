@@ -7,8 +7,6 @@
 #include "ui/mining_session_summary.h"
 #include "science/mining_results.h"
 #include "science/mining_scope_archive.h"
-#include "storage/sqlite_read.h"
-#include <QDir>
 #include "booking/range_identity.h"
 #include "mining/native_scientific_context.h"
 #include "telemetry.h"
@@ -37,38 +35,7 @@
 
 namespace pgn::ui {
 namespace {
-struct ResultsTurn {QString key;science::MiningResults data;QStringList runs;bool network{};QHash<QString,double> targets;};
-// A decimal integer plus a gap, for the exact upper prime of a pair the chain records by its lower prime and its gap.
-QString decimalPlus(const QString& lower,quint32 gap){
-    QString out=lower;quint64 carry=gap;
-    for(int i=out.size()-1;i>=0&&carry;--i){const quint64 digit=quint64(out[i].digitValue())+carry;out[i]=QChar('0'+int(digit%10));carry=digit/10;}
-    while(carry){out.prepend(QChar('0'+int(carry%10)));carry/=10;}
-    return out;
-}
-// The network's gaps that earned a Gold or a rosette, as the explorer kept them (rewards store, read only). The best by
-// merit and the latest by block, each with its own tier: a row's target is chosen so that its colour is the rosette it
-// was paid, whatever the target of today. Both reads follow an index: the cost is the rows shown, never the chain.
-void readNetworkGaps(const QString& directory,const QString& genesis,int limit,ResultsTurn& turn){
-    const auto path=QDir(directory).filePath(genesis.left(16)+"-rewards.sqlite");
-    if(directory.isEmpty()||!QFileInfo(path).isFile()){turn.data.error=QStringLiteral("the network's gaps appear once the blocks are read");return;}
-    try{
-        storage::ReadOnlyDatabase db(path);
-        const auto read=[&](const char* sql,QVector<science::MiningResult>& out){
-            storage::ReadStatement q(db.db,sql);q.integer(1,limit);
-            while(q.step()==SQLITE_ROW){
-                science::MiningResult r;r.gap=quint32(sqlite3_column_int64(q.value,0));r.lower=q.text(1);
-                const double merit=sqlite3_column_double(q.value,2);const int kind=sqlite3_column_int(q.value,3);
-                r.merit=QString::number(merit,'g',17);r.upper=decimalPlus(r.lower,r.gap);
-                static constexpr double below[]{0,0,1,2,3};
-                turn.targets.insert(r.lower+":"+QString::number(r.gap),merit+below[std::clamp(kind,0,4)]-1e-9);out.append(r);
-            }
-        };
-        read("SELECT gap,lower,merit,kind FROM award WHERE gap>0 AND merit IS NOT NULL AND kind<5 ORDER BY merit DESC LIMIT ?",turn.data.best);
-        read("SELECT gap,lower,merit,kind FROM award WHERE gap>0 AND merit IS NOT NULL AND kind<5 ORDER BY height DESC,position LIMIT ?",turn.data.recent);
-        storage::ReadStatement count(db.db,"SELECT COALESCE(SUM(rows),0) FROM total WHERE grp IN (0,1)");
-        if(count.step()==SQLITE_ROW)turn.data.points=sqlite3_column_int64(count.value,0);
-    }catch(const std::exception& e){turn.data.error=QString::fromUtf8(e.what());}
-}
+struct ResultsTurn {QString key;science::MiningResults data;QStringList runs;};
 QString miningArchivePath(const QString& root,bool testnet,const QString& legacyRootGenesis){
     const auto directory=pgn::app::mutableDataRoot(root)+(testnet?"/testnet/":"/mainnet/");
     const auto legacy=directory+"mining-scope-archive.json";
@@ -109,8 +76,6 @@ class MiningResultsView final:public QWidget {
     // Alex 19 Dec 2026: tab 01 lives without a GPU. The network's Gold target (Core tip, merit_target_q16) colours
     // the merit tiers while no ticket brings its own target; a ticket's target always wins.
     std::optional<double> networkTarget_;bool ticketTargetKnown_{};
-    // Without a ticket of its own, BEST and RECENT show the network's gaps (Alex 19 Dec 2026).
-    QString rewardsDirectory_,networkGenesis_;qint64 networkHeight_{-1};bool networkShown_{};QLabel *bestTitle_{},*recentTitle_{};
     MiningSessionSummary* sessionSummary_;QLabel *heading_,*detail_,*state_,*legend_;
     QString scopeKey()const{return QStringLiteral("ticket");}
     QString scopeLabel()const{return QStringLiteral("Selected ticket");}
@@ -277,41 +242,17 @@ class MiningResultsView final:public QWidget {
         latest_=turn.data;
         if(bestHeader_&&recentHeader_){const int required=std::max(16,legend_->heightForWidth(std::max(1,legend_->width())));if(bestHeader_->height()!=required){bestHeader_->setFixedHeight(required);recentHeader_->setFixedHeight(required);}}
         if(!latest_.error.isEmpty()){state_->show();state_->setText("Results unavailable · "+latest_.error);state_->setStyleSheet("color:#ffad4a");setProperty("pgn_results_error",latest_.error);return;}
-        if(turn.network){
-            rowTargets_=turn.targets;state_->hide();fill(best_,latest_.best);fill(recent_,latest_.recent);
-            setProperty("pgn_results_error",QString{});setProperty("pgn_results_network",true);setProperty("pgn_results_points",latest_.points);
-            setProperty("pgn_results_best_rows",latest_.best.size());setProperty("pgn_results_recent_rows",latest_.recent.size());return;
-        }
-        setProperty("pgn_results_network",false);
         state_->hide();fill(best_,latest_.best);fill(recent_,latest_.recent);
         presentStatisticsScope();
         const auto sourceScope=scopeKey()=="history"?QStringLiteral("local archive"):QString("%1 source run(s)").arg(turn.runs.size());
         state_->setStyleSheet("color:#9ec7c1");state_->setText(QString("%1 · %2 retained gaps · %3 · verification separate").arg(scopeLabel()).arg(latest_.points).arg(sourceScope));
         setProperty("pgn_results_error",QString{});setProperty("pgn_results_points",latest_.points);setProperty("pgn_results_runs",turn.runs.size());setProperty("pgn_results_best_rows",latest_.best.size());setProperty("pgn_results_recent_rows",latest_.recent.size());setProperty("pgn_results_scope",scopeKey());
     }
-    void titles(bool network){
-        if(networkShown_==network||!bestTitle_||!recentTitle_)return;networkShown_=network;
-        bestTitle_->setText(network?QStringLiteral("BEST · largest gaps of the network"):QStringLiteral("BEST · largest gaps"));
-        recentTitle_->setText(network?QStringLiteral("RECENT · latest gaps of the network"):QStringLiteral("RECENT · latest gaps"));
-        const auto tip=network?QStringLiteral("This computer has no ticket of its own: the gaps of every miner that earned a Gold or a rosette, read from the chain. Colour: the rosette each gap was paid."):QString{};
-        bestTitle_->setToolTip(tip);recentTitle_->setToolTip(tip);
-    }
-    void refreshNetwork(){
-        const auto key="network/"+networkGenesis_+"/"+QString::number(networkHeight_)+"/"+QString::number(fittedRows_);
-        if(selectionKey_!=QLatin1String("network")){selectionKey_=QStringLiteral("network");best_->setRowCount(0);recent_->setRowCount(0);gapStatistics_->setRowCount(0);meritStatistics_->setRowCount(0);setProperty("pgn_results_points",QVariant{});}
-        titles(true);wantedKey_=key;
-        if(work_.isRunning()){if(activeKey_!=key&&cancel_)cancel_->store(true);return;}
-        if(activeKey_==key)return;activeKey_=key;cancel_=std::make_shared<std::atomic_bool>(false);setProperty("pgn_results_loading",true);
-        const auto directory=rewardsDirectory_,genesis=networkGenesis_;const int limit=fittedRows_;
-        work_.setFuture(QtConcurrent::run([directory,genesis,limit,key]{ResultsTurn turn;turn.key=key;turn.network=true;readNetworkGaps(directory,genesis,limit,turn);return turn;}));
-    }
     void refresh(){
         if(direct_){presentDirect();return;}
         const auto scope=scopeKey();auto requests=scope=="session"?sessionRequests_:QStringList{request_};requests.removeAll(QString{});
         auto known=scope=="session"?sessionRuns_:QStringList{run_};known.removeAll(QString{});
         const bool whole=scope=="history";
-        if(!whole&&requests.isEmpty()&&known.isEmpty()&&networkGenesis_.size()==64&&!rewardsDirectory_.isEmpty()){refreshNetwork();return;}
-        titles(false);
         const auto database=pgn::app::mutableDataRoot(root_)+"/runtime/scientific-history.sqlite";
         if(!whole&&requests.isEmpty()&&known.isEmpty()&&!retainedHistory_.isEmpty()&&!QFileInfo(database).isFile())return;
         const auto key=scope+"/"+requests.join(',')+"/"+known.join(',')+"/"+revision_+"/"+QString::number(fittedRows_)+"/"+(target_?QString::number(*target_,'g',17):QString{});
@@ -338,7 +279,7 @@ public:
         detail_=new QLabel("Ticket parameters will remain fixed across pauses, restarts and internal chunks.");detail_->setWordWrap(true);box->addWidget(detail_);
         auto* panels=new QSplitter(Qt::Horizontal);panels->setChildrenCollapsible(false);panels->setObjectName("pgn-results-three-columns");
         legend_=new QLabel("Merit colors appear when the ticket target is available.",this);legend_->setWordWrap(true);legend_->setStyleSheet("font-size:9px;");
-        const auto panel=[&](const QString& label,QTableWidget* t){auto* group=new QGroupBox;group->setStyleSheet("QGroupBox{margin-top:0;}");auto* layout=new QVBoxLayout(group);layout->setContentsMargins(6,4,6,6);layout->setSpacing(4);auto* header=new QWidget;auto* row=new QHBoxLayout(header);row->setContentsMargins(0,0,0,0);row->setSpacing(8);auto* title=new QLabel(label);title->setStyleSheet("color:#b5e5df;font-weight:600;font-size:10px;");row->addWidget(title,0,Qt::AlignTop);if(t==best_){bestTitle_=title;bestHeader_=header;row->addWidget(legend_,1);}else{recentTitle_=title;recentHeader_=header;row->addStretch();}layout->addWidget(header);layout->addWidget(t,1);QFont endpointFont("Consolas");endpointFont.setPixelSize(11);const int completeEndpoint=QFontMetrics(endpointFont).horizontalAdvance(QString(29,QChar('8')))+18;group->setMinimumWidth(std::max(170,completeEndpoint+16));group->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);group->setMinimumHeight(0);panels->addWidget(group);};
+        const auto panel=[&](const QString& label,QTableWidget* t){auto* group=new QGroupBox;group->setStyleSheet("QGroupBox{margin-top:0;}");auto* layout=new QVBoxLayout(group);layout->setContentsMargins(6,4,6,6);layout->setSpacing(4);auto* header=new QWidget;auto* row=new QHBoxLayout(header);row->setContentsMargins(0,0,0,0);row->setSpacing(8);auto* title=new QLabel(label);title->setStyleSheet("color:#b5e5df;font-weight:600;font-size:10px;");row->addWidget(title,0,Qt::AlignTop);if(t==best_){bestHeader_=header;row->addWidget(legend_,1);}else{recentHeader_=header;row->addStretch();}layout->addWidget(header);layout->addWidget(t,1);QFont endpointFont("Consolas");endpointFont.setPixelSize(11);const int completeEndpoint=QFontMetrics(endpointFont).horizontalAdvance(QString(29,QChar('8')))+18;group->setMinimumWidth(std::max(170,completeEndpoint+16));group->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);group->setMinimumHeight(0);panels->addWidget(group);};
         best_=table({"Gap","Merit (≈)","Lower prime"},"pgn-results-best");recent_=table({"Gap","Merit (≈)","Lower prime"},"pgn-results-recent");gapStatistics_=table({"Gap size","Count"},"pgn-results-gap-statistics");meritStatistics_=table({"Merit band","Count"},"pgn-results-merit-statistics");
         for(auto* result:{best_,recent_})result->horizontalHeaderItem(1)->setToolTip("Rounded display of gap / ln(lower prime). Exact integer endpoints and gap sizes are retained; native verification decides acceptance.");
         for(auto* table:{gapStatistics_,meritStatistics_}){table->setStyleSheet("QTableWidget::item{padding:0px 4px;}");table->viewport()->installEventFilter(this);table->horizontalHeader()->setMinimumSectionSize(24);table->horizontalHeader()->setStretchLastSection(false);table->setItemDelegateForColumn(1,new StatisticBarDelegate(table));table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);}
@@ -401,11 +342,7 @@ public:
             .arg(directPacket_.value("validation_state").toString("Awaiting independent audits")));
     }
     void productivity(const QJsonArray& devices,const QString& width){sessionSummary_->presentProductivity(devices,width);}
-    void rewardsDirectory(const QString& directory){if(rewardsDirectory_==directory)return;rewardsDirectory_=directory;if(!direct_&&request_.isEmpty()&&run_.isEmpty())refresh();}
     void networkMetrics(const QJsonObject& metrics,const QString& genesis){
-        const auto height=metrics.value("height").toInteger(-1);
-        if(genesis.size()==64&&metrics.value("genesis")==genesis&&height>=0&&(networkGenesis_!=genesis||networkHeight_!=height)){
-            networkGenesis_=genesis;networkHeight_=height;if(!direct_&&request_.isEmpty()&&run_.isEmpty())refresh();}
         sessionSummary_->presentNetworkMetrics(metrics,genesis);
         const auto points=metrics.value("points").toArray();
         if(points.isEmpty()||metrics.value("genesis")!=genesis)return;
@@ -473,6 +410,5 @@ void presentMiningNetworkMetrics(QWidget* widget,const QJsonObject& metrics,cons
 void presentMiningNetworkTicketCounts(QWidget* widget,qint64 total,qint64 confirmed){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->networkTicketCounts(total,confirmed);}
 void presentMiningNetworkGoldState(QWidget* widget,const QJsonObject& state){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->networkGoldState(state);}
 void observeMiningNetworkTip(QWidget* widget,const QString& genesis,const QString& hash,qint64 height){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->observeNetworkTip(genesis,hash,height);}
-void setMiningRewardsDirectory(QWidget* widget,const QString& directory){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->rewardsDirectory(directory);}
 void presentMiningResultsIndex(QWidget* widget,const QJsonObject& packet){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->index(packet);}
 }

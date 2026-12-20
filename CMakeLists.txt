@@ -971,8 +971,6 @@ target_include_directories(pgn-mining-results PUBLIC src PRIVATE "${PGN_RENDER_S
 target_compile_features(pgn-mining-results PUBLIC cxx_std_20)
 target_link_libraries(pgn-mining-results PUBLIC Qt6::Widgets Qt6::Concurrent pgn-mining-model pgn-booking PRIVATE SQLite3::SQLite3)
 target_link_libraries(PGN-Horizon PRIVATE pgn-mining-results)
-add_executable(pgn-mining-network-gaps-test tests/mining_network_gaps_test.cpp)
-target_link_libraries(pgn-mining-network-gaps-test PRIVATE pgn-mining-results SQLite3::SQLite3)
 add_executable(pgn-mining-results-test tests/mining_results_test.cpp)
 target_link_libraries(pgn-mining-results-test PRIVATE pgn-mining-results pgn-source-history SQLite3::SQLite3)
 add_executable(pgn-mining-live-refresh-test tests/mining_live_refresh_test.cpp)
