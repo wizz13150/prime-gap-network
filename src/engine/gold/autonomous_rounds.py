@@ -816,8 +816,8 @@ class AutonomousRounds:
                 at, h = header.get("previousblockhash"), h - 1
                 if at is None:
                     break
-        except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError, KeyError, TypeError):
-            return  # no view: the branch is asked of Core as before
+        except Exception:  # the view only saves Core calls: whatever fails, the branch is asked of Core as before
+            return
         view = _ChainView(tip, height, hashes)
         with self.lock:
             self._views = {t: v for t, v in self._views.items() if v.height >= height - 1 and t != tip}
