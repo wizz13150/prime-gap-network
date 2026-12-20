@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -11,11 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src/engine/gold"), str(ROOT / "src/engine/runtime_host"), str(ROOT / "src/protocol"),
                 str(ROOT / "tests")]
 
+import autonomous_witness_proto as proto
 import light_gateway
 from light_gateway import LightGateway
 from neighbour_relay import NeighbourRelay
 from native_work_transport import ReplyRouter
 from test_neighbour_relay import FakeCore
+import witness_curve
 
 
 class Node(LightGateway):
@@ -86,6 +89,45 @@ class SweepHead(unittest.TestCase):
             self.node.asked.append(method), dict(bestblockhash="a" * 64, blocks=7, headers=9, initialblockdownload=False))[1]
         self.relay.publish_kinds()
         self.assertEqual(len(self.node.asked), 6)
+
+
+class DepositPoints(unittest.TestCase):
+    """Bench zero-doublon46 (WIZZ, 20 Dec 2026): the audits thread checked the same 100 points at every turn."""
+
+    def curve(self):
+        asked = []
+
+        def lift(raw):
+            asked.append(raw)
+            return witness_curve._lift_x(raw)
+        curve = types.ModuleType("counting curve")
+        curve.secp256k1 = types.SimpleNamespace(GE=types.SimpleNamespace(from_bytes_xonly=lift))
+        return curve, asked
+
+    def report(self, data):
+        return types.SimpleNamespace(chain="0" * 64, request="1" * 64, count_root=proto._public_nodes(data)[1].hex())
+
+    def test_the_points_of_a_deposit_are_checked_once(self):
+        curve, asked = self.curve()
+        data = b"".join(witness_curve.compute_xonly_pubkey((i + 1).to_bytes(32, "big"))[0] for i in range(100))
+        roots = {proto.check_deposit(curve, self.report(data), bytes(bytearray(data))).root for _ in range(5)}
+        self.assertEqual((len(asked), len(roots)), (100, 1))
+
+    def test_the_report_is_still_compared_every_time(self):
+        curve, _ = self.curve()
+        data = b"".join(witness_curve.compute_xonly_pubkey((i + 1).to_bytes(32, "big"))[0] for i in range(100))
+        proto.check_deposit(curve, self.report(data), data)
+        other = self.report(data)
+        other.count_root = "2" * 64
+        with self.assertRaises(ValueError):
+            proto.check_deposit(curve, other, data)
+
+    def test_a_false_deposit_is_refused_every_time(self):
+        curve, _ = self.curve()
+        data = b"\xff" * 3200  # above the field: never a point
+        for _ in range(3):
+            with self.assertRaises(ValueError):
+                proto.check_deposit(curve, self.report(data), data)
 
 
 if __name__ == "__main__":
