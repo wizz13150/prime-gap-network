@@ -191,7 +191,8 @@ class AutonomousWorker:
                 continue
             if seen is not None:
                 seen.append(reply)
-            return reply.get("accepted") is not False
+            # A redraw: the door holds this search, on another draw that still_first hands over.
+            return reply.get("accepted") is not False or type(reply.get("redraw")) is dict
         # No node answered. A search never begins on silence, nor on a take alone (Astra, 20 Dec 2026): the audit
         # stays offered and is taken again later. A take alone (no since) only paints the tables.
         return since is None
@@ -1072,13 +1073,13 @@ class AutonomousRounds:
                     # Asked again while the miner computes (SEARCH_CHECK_SECONDS), or a search another one held here
                     # ranks before: nothing is held or announced again, the second one stops. Asked again before
                     # the first answer's wait is over (its reply lost): answered once that wait is over. Accepted
-                    # only while this very search is still held here on the same draw (Astra, 20 Dec 2026).
+                    # while this very search is held here; on another draw, that draw is handed (_redraw).
                     if outranked or attempt or time.time() >= settled:
                         held = not outranked and all(self._searching(key, slot, actor, since)
-                                                     and self._current(key, beacon)
                                                      and self._open_to(key, slot, actor, since)
-                                                     for key, slot, beacon in keys)
-                        if not held and not outranked and len(keys) == 1:
+                                                     for key, slot, _ in keys)
+                        if held and len(keys) == 1:
+                            # None on the same draw, or while the new one cannot be read yet: asked again in 3 s.
                             redraw = self._redraw(*keys[0], actor, since)
                             if redraw is not None:
                                 return dict(request=request, accepted=False, outranked=False, redraw=redraw)
@@ -1100,7 +1101,7 @@ class AutonomousRounds:
                     accepted = False
                     continue
                 if since is not None and self._began((number, report), slot, actor) is None:
-                    crossed.append((number, report, beacon, slot))
+                    crossed.append((number, report, slot))
                 self._hold((number, report), slot, actor, signature, since, beacon)
                 if since is not None and not self._searching((number, report), slot, actor, since):
                     accepted = False  # the place is full of takes (MAX_TAKES): nothing held, no search
@@ -1112,12 +1113,12 @@ class AutonomousRounds:
         for _ in range(HEAD_WAIT_STEPS if crossed else 0):
             time.sleep(HEAD_WAIT_SECONDS)
         with self.lock:
-            for number, report, beacon, slot in crossed:
+            for number, report, slot in crossed:
                 found = self._find(number, report)
-                # The draw may have changed meanwhile (a new block): its place is empty then, and _free alone would
-                # say yes. The search must still be held here, on the same draw (Astra, 20 Dec 2026).
-                accepted &= (found is not None and found[1].draw.beacon == beacon
-                             and self._free(found[0], found[1], slot, actor, since)
+                # A place is held for its miner and second, whatever the draw: a "no" while it stays held would keep
+                # the audit from everybody for its hour (bench zero-doublon43, 20 Dec 2026, ticket 28: the draw
+                # changed during this wait). The search goes on, and its next question gets that draw (_redraw).
+                accepted &= (found is not None and self._free(found[0], found[1], slot, actor, since)
                              and self._searching((number, report), slot, actor, since))
         return dict(request=request, accepted=accepted)
 
@@ -1155,11 +1156,6 @@ class AutonomousRounds:
         now = time.monotonic()
         return any(who == actor and began == since and now < end
                    for who, end, began in self.held.get(report, {}).get(slot, {}).values())
-
-    def _current(self, report, beacon):
-        """Is this report's draw here still the one the miner named? Caller holds the lock."""
-        found = self._find(*report)
-        return found is not None and found[1].draw.beacon == beacon
 
     def _rows(self):
         """What a restart must not lose: the draw, the answers and the taken audits of every finished report."""
@@ -1474,9 +1470,9 @@ class AutonomousRounds:
                 # bench 19 Dec 2026): "try again", like the changed-head case below, never "unknown report".
                 raise CoreObservationError("Audit head not read yet")
             if subject not in self.jobs and subject in self.prior:
-                job, subject = self.prior[subject][0], prior_key(subject)
+                (job, draw, _), subject = self.prior[subject], prior_key(subject)
             elif subject in self.jobs:
-                job = self.jobs[subject][0]
+                job, draw = self.jobs[subject]
             else:
                 # Computed before the report's block and sent when the miner's ticket ended (Alex, 17 Dec 2026):
                 # the report was placed meanwhile. Same draw, kept under its place, as the relay does.
@@ -1486,7 +1482,11 @@ class AutonomousRounds:
                     raise InvalidScope("Unknown autonomous report at this head")
         # Its hour was over before its block: Core drew it on that block, and the answer names the anchor before.
         # It is kept on that draw as the relay keeps it (_keep_on), never lost (Fable, 18 Dec 2026).
-        elsewhere = subject != asked and not job.prior
+        # So is one computed on the draw this report had until a neighbour's answer chose another: refused, its miner
+        # left and its place stayed held for an hour; kept, the place is handed out at once (_give_back; bench
+        # zero-doublon43, 20 Dec 2026).
+        elsewhere = (subject != asked and not job.prior
+                     or type(item) is dict and item.get("beacon") != job.draw.beacon)
         try:
             if elsewhere:
                 beacon = item["beacon"]
