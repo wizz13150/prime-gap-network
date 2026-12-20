@@ -78,6 +78,8 @@ public:
     std::function<void(int)> onSort;
     // The words of the seven text columns (the last one is column 11), and the bands above several columns.
     QStringList captions{"Miner","Positions","Reported","Validated","Audits","Last activity","Largest gap"},groups{"","VALIDATED","","","VALIDATED","BLOCK HEIGHT","RECORDED"};
+    // Separated columns, and a line under a band that covers exactly its columns.
+    bool delimited{};
     QList<QPair<QPair<int,int>,QString>> bands{{{6,10},"ROSETTES"},{{2,3},"TICKETS"}};
     explicit LeaderboardHeader(QWidget* parent):QHeaderView(Qt::Horizontal,parent){
         setFocusPolicy(Qt::StrongFocus);setSectionsClickable(true);setSortIndicatorShown(true);setHighlightSections(false);setMouseTracking(true);setFixedHeight(58);setDefaultAlignment(Qt::AlignRight|Qt::AlignVCenter);
@@ -110,7 +112,9 @@ protected:
     }
     void paintEvent(QPaintEvent* event)override{
         QHeaderView::paintEvent(event);QPainter p(viewport());QFont f("Segoe UI");f.setPixelSize(11);f.setWeight(QFont::DemiBold);p.setFont(f);p.setPen(D::color(D::TextMuted));
-        for(const auto& group:bands){const int a=group.first.first,b=group.first.second;const QRect r(sectionViewportPosition(a),4,sectionViewportPosition(b)+sectionSize(b)-sectionViewportPosition(a),20);p.drawText(r,Qt::AlignCenter,group.second);}
+        for(const auto& group:bands){const int a=group.first.first,b=group.first.second;const QRect r(sectionViewportPosition(a),4,sectionViewportPosition(b)+sectionSize(b)-sectionViewportPosition(a),20);p.drawText(r,Qt::AlignCenter,group.second);if(delimited){p.setPen(D::color(D::BorderStrong));p.drawLine(r.left()+8,22,r.right()-8,22);p.setPen(D::color(D::TextMuted));}}
+        if(delimited){p.setPen(D::color(D::BorderStrong));for(int visual=1;visual<count();++visual){const int col=logicalIndex(visual);if(isSectionHidden(col))continue;const int x=sectionViewportPosition(col);
+            bool inside=false;for(const auto& group:bands)inside|=visual>visualIndex(group.first.first)&&visual<=visualIndex(group.first.second);p.drawLine(x,inside?30:8,x,height()-8);}}
     }
 };
 class LeaderboardTable final:public QTableWidget {

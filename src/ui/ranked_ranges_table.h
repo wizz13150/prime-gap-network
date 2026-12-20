@@ -14,7 +14,7 @@ public:
     explicit RankedRangesTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){
         setObjectName("pgn-social-record-ranges");setAccessibleName("The 100 best ranges by rosette points");setProperty("leaderboardHoverRow",-1);setItemDelegate(new LeaderboardDelegate(this));
         auto* header=new LeaderboardHeader(this);setHorizontalHeader(header);header->setObjectName("pgn-social-record-ranges-header");header->setAccessibleName("Record ranges columns");header->setFocusPolicy(Qt::NoFocus);header->setSectionsClickable(false);
-        header->captions=QStringList{"Miner","Date","Range start","Ticket","Points","","Best merit"};header->groups=QStringList{"","FIRST REWARD","","","","",""};header->bands={{{7,10},"ROSETTES"}};
+        header->captions=QStringList{"Miner","Date","Range start","Ticket","Points","","Best merit"};header->groups=QStringList{};header->delimited=true;header->bands={{{7,10},"ROSETTES"}};
         setHorizontalHeaderLabels({"Miner","Date","Range start","Ticket","Points","","","Gold","Silver","Bronze","Rust","Best merit"});
         const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* worth[]{"8 points","4 points","2 points","1 point"};
         for(int k=0;k<4;++k){auto* item=horizontalHeaderItem(7+k);item->setIcon(gapRosetteIcon(tiers[k],false));item->setToolTip(item->text()+": "+worth[k]+" each");}
