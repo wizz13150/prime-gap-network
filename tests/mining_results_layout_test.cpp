@@ -87,6 +87,12 @@ int main(int argc,char** argv){
                 auto* selected=recent->item(2,0);const auto key=selected->data(Qt::UserRole);recent->setCurrentCell(2,0);recent->selectRow(2);
                 auto scope=data.value("scopes").toObject(),ticket=scope.value("ticket").toObject(),stats=ticket.value("statistics").toObject();stats.insert("count_total",201);ticket.insert("statistics",stats);scope.insert("ticket",ticket);data.insert("scopes",scope);
                 pgn::ui::presentMiningTicketData(view.get(),data);settle(view.get());need(recent->currentItem()&&recent->currentItem()->data(Qt::UserRole)==key,"stream refresh lost selection identity");
+                // From 1380 px on, the Statistics panel cuts neither its buttons nor a line of its summary (20 Dec 2026).
+                if(size.width()>=1380){
+                    auto* summary=view->findChild<QWidget*>("pgn-session-statistics");need(summary&&summary->width()>=summary->sizeHint().width(),"summary narrower than its own lines");
+                    for(const auto* name:{"pgn-summary-ticket","pgn-summary-session","pgn-summary-history"}){auto* button=view->findChild<QPushButton*>(name);
+                        need(button&&button->fontMetrics().horizontalAdvance(button->text())+14<=button->width(),"Statistics button cut");}
+                }
                 if(argc>1)view->grab().save(QString::fromLocal8Bit(argv[1])+QString("/results-%1x%2-%3.png").arg(size.width()).arg(size.height()).arg(lower.size()));
             }
         }
