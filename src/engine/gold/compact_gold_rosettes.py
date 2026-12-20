@@ -451,10 +451,12 @@ class CompactGoldRosettes:
             raise CoreObservationError("Core answered for another rosette claim")
         return rows[0]
 
-    def receive(self, row):
-        """Keep a neighbour's claim Core verified here. A near miss already held keeps the proof it has."""
+    def receive(self, row, head):
+        """Keep a neighbour's claim Core verified at this head. A near miss already held keeps the proof it has; one
+        a block already paid is set aside with that head."""
         gap, _, wire, confirmed = row
         if confirmed:
+            self._keep(head, [row])
             return False
         genesis = self.gateway.genesis
         with closing(sqlite3.connect(self.database)) as db, db:

@@ -76,7 +76,6 @@ SILENT_AFTER = 2               # unanswered own offers in a row after which a ne
 SILENT_BACKOFF = 15.0          # first backoff, seconds; doubled at each further unanswered offer
 SILENT_BACKOFF_MAX = 600.0     # longest backoff, seconds
 EXCHANGE_LIFETIME = 15.0       # Core EXCHANGE_LIFETIME, seconds
-MAX_WAIT_MS = 250              # Core MAX_WAIT
 INV_MAX = 800                  # hashes per inv frame (about 57 KB)
 GET_MAX = 512                  # hashes per get frame
 FULL_BACKOFF = 0.05            # seconds before trying a refusing neighbour again
@@ -115,6 +114,19 @@ URGENT_HOLD = 0.2  # seconds an urgent piece stored in a turn may wait for the n
 def _rank(kind):
     """Order of judgement in one turn: lease ends, reservations, reports, the other urgent pieces, the rest."""
     return _RANK.get(kind, 3 if kind in URGENT_KINDS else 4)
+
+
+class _Wake:
+    """What was brought since the last wake, and the pending pieces woken but past WAKE_MAX: one per thread that judges
+    pending pieces again (WorkRelay.control_turn, maintain)."""
+
+    def __init__(self):
+        self.woken, self.at, self.given, self.queue = False, float("-inf"), set(), OrderedDict()
+
+    def give(self, keys):
+        self.given |= keys
+        if len(self.given) > 4096:
+            self.given = set(list(self.given)[-4096:])
 
 
 class _Outbox:
@@ -186,7 +198,7 @@ def is_relay_frame(payload):
 # (bench zero-doublon5, 19 Dec 2026: node A did not know a report B and C had for over a minute).
 URGENT_KINDS = frozenset({"reservation", "reservation-end", "report", "taken-audit", "taken-audit-search"})
 # The cheap urgent pieces that keep two miners off one piece of work: lease ends, reservations and audit takes. They alone
-# use the reserved exchange and the fast lane (bench zero-doublon27, 20 Dec 2026: with the takes left out of the control
+# use the reserved exchange and the network thread (bench zero-doublon27, 20 Dec 2026: with the takes left out of the control
 # lane, a take never reached node C, and a second miner began the same audit there 11 s later).
 CONTROL_KINDS = frozenset({"reservation-end", "reservation", "taken-audit", "taken-audit-search"})
 
@@ -325,20 +337,14 @@ class WorkRelay:
         self._urgent = _Lru(4096)         # hashes a neighbour announced as urgent: they stay first if asked again
         self._own = _Lru(4096)            # urgent pieces published here: their inv carries them (BIP 152 style)
         self._bodies = deque()            # (peer, hash, kind, bytes) carried by an inv, judged by the driver
-        self._fast = threading.Lock()     # held while the fast lane runs: never entered twice, by any thread
-        # The fast lane's other sources (Astra, NO-GO of 20 Dec 2026): replies already arrived (their acks free the
-        # exchanges an urgent piece needs) and the node's own new reservations. A driver may replace both.
-        self.ready_reply = lambda: self.transport.poll(True, 0)  # a reply already there, or None: never waits
-        self.local_urgent = None          # publishes this node's own lease ends and reservations (flush=False)
-        self._local_due = False
-        self._woken, self._woke_at = False, float("-inf")
+        # Two threads share this relay: control_turn (the network: expiries, lease ends, reservations, audit takes)
+        # never runs a costly piece, maintain judges and delivers those. Each has its own wake.
+        self._wakes = {True: _Wake(), False: _Wake()}
         # Keyed wake (Astra, 20 Dec 2026; as Bitcoin Core's orphanage re-examines only the orphans of a parent that
         # arrived): wake_keys(kind, data) -> (keys the piece waits for, keys it brings). A delivery wakes only the
         # pending pieces waiting for one of its keys. Without wake_keys, urgent pieces are woken as before.
         self.wake_keys = wake_keys
         self._waits = {}                  # pending hash -> the keys it waits for
-        self._given = set()               # keys brought by the pieces accepted since the last wake
-        self._wake_queue = OrderedDict()  # pending hashes woken but past WAKE_MAX: judged at the next wakes, once
         self._redeliver = deque()  # (due, tries, h, kind, data): deliveries the application refused for now
         # Kinds whose delivery writes to the node's database and may wait seconds for its lock (bench zero-doublon34,
         # 20 Dec 2026: a report's staging up to 2 s on the relay's single thread, a reservation 3 s late behind it).
@@ -349,14 +355,12 @@ class WorkRelay:
         self._next_refresh = 0.0
         self._rr = 0
         self._lock = threading.RLock()
-        self._stop = threading.Event()
-        self._threads = []
         self.stats = dict.fromkeys((
             "published", "received", "invalid", "duplicate", "unrequested", "bad_frame",
             "inv_frames", "inv_hashes", "get_frames", "get_hashes", "data_frames", "data_pieces",
             "resent", "resend_refused", "not_yet", "stale", "dropped_pending", "verify_error", "missed", "asked_last",
-            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered", "fast_lane",
-            "fast_replies", "deferred", "background", "writer_full"), 0)
+            "full", "send_error", "expired", "silent_backoff", "stalled", "dropped", "stray_reply", "peer_lost", "errors", "bodies_in", "bodies_out", "woken", "redelivered", "undelivered",
+            "background", "writer_full"), 0)
 
     # ---------------------------------------------------------------- queries
     def has(self, hexid):
@@ -466,38 +470,45 @@ class WorkRelay:
     def _wake_pending(self):
         """An urgent piece was delivered: the pieces waiting for it are judged again at the next turn."""
         with self._lock:
-            self._woken = True
+            self._bring((), woken=True)
 
-    def _recheck_pending(self, now):
+    def _bring(self, keys, woken=False):
+        for wake in self._wakes.values():
+            wake.give(set(keys))
+            wake.woken = wake.woken or woken
+
+    def _recheck_pending(self, now, control=False):
+        wake = self._wakes[control]
         with self._lock:
-            woken = self._woken and bool(self._pending) and now - self._woke_at >= WAKE_EVERY
+            woken = wake.woken and bool(self._pending) and now - wake.at >= WAKE_EVERY
             if woken:
-                self._woken, self._woke_at = False, now
+                wake.woken, wake.at = False, now
                 self.stats["woken"] += 1
             # Woken: urgent pieces only (a take waiting for its report). Each judgement of a rosette, an audit or a
             # report may ask Core; woken five times a second they filled the relay's single thread at 25 miners
             # (benches zero-doublon10 and 11 on WIZZ: rosettes past their two Golds, reservations up to 8 s).
             # Any tries (Astra: a reservation waiting for its owner's report was judged again only at 1, 3, 7, 15,
             # 31 and 63 s), at most WAKE_MAX, the absolute deadline kept: a wake never lengthens a piece's life.
-            due = [h for h, entry in self._pending.items() if entry[4] <= now]
+            due = [h for h, entry in self._pending.items() if entry[4] <= now and (entry[0] in CONTROL_KINDS) == control]
             if woken and self.wake_keys is not None:
-                given, self._given = self._given, set()
-                for h in sorted((h for h, entry in self._pending.items()
-                                 if entry[4] > now and not self._waits.get(h, frozenset()).isdisjoint(given)),
+                given, wake.given = wake.given, set()
+                for h in sorted((h for h, entry in self._pending.items() if (entry[0] in CONTROL_KINDS) == control
+                                 and entry[4] > now and not self._waits.get(h, frozenset()).isdisjoint(given)),
                                 key=lambda h: self._pending[h][4]):
-                    self._wake_queue.setdefault(h)
+                    wake.queue.setdefault(h)
                 # At most WAKE_MAX a turn (Astra): the rest keep their wake for the next turns, never judged twice
                 # for one delivery; a piece judged or dropped meanwhile leaves the queue.
                 taken = 0
-                while self._wake_queue and taken < WAKE_MAX:
-                    h, _ = self._wake_queue.popitem(last=False)
+                while wake.queue and taken < WAKE_MAX:
+                    h, _ = wake.queue.popitem(last=False)
                     if h in self._pending and self._pending[h][4] > now:
                         due.append(h)
                         taken += 1
-                if self._wake_queue:
-                    self._woken = True
+                if wake.queue:
+                    wake.woken = True
             elif woken:
-                due += sorted((h for h, entry in self._pending.items() if entry[4] > now and entry[0] in URGENT_KINDS),
+                due += sorted((h for h, entry in self._pending.items() if entry[4] > now and entry[0] in URGENT_KINDS
+                               and (entry[0] in CONTROL_KINDS) == control),
                               key=lambda h: self._pending[h][4])[:WAKE_MAX]
             early = {h for h in due if self._pending[h][4] > now}
             entry_due = {h: self._pending[h][4] for h in early}
@@ -511,7 +522,6 @@ class WorkRelay:
         for tier in _tiers(entries, lambda e: e[1][0]):
             delivered = []
             for h, (kind, data, source, tries, _) in tier:
-                self._fast_lane(kind)
                 outbox.due(kind)
                 verdict = self._judge(kind, data)
                 with self._lock:
@@ -543,7 +553,6 @@ class WorkRelay:
         for h, kind, data in delivered:
             if kind in self.background_kinds and self._to_writer(h, kind, data, tries):
                 continue
-            self._fast_lane(kind)
             self._deliver_one(h, kind, data, tries, now)
 
     def _deliver_one(self, h, kind, data, tries, now):
@@ -559,9 +568,7 @@ class WorkRelay:
         if kind in self.background_kinds and self.wake_keys is not None:
             gives = self._keys(kind, data)[1]  # delivered now: its waiting pieces are judged again (see _accept)
             with self._lock:
-                self._given |= gives
-                if len(self._given) > 4096:
-                    self._given = set(list(self._given)[-4096:])
+                self._bring(gives)
         if kind in URGENT_KINDS:
             self._wake_pending()  # a take waiting for this report is judged again at the next turn
 
@@ -592,12 +599,13 @@ class WorkRelay:
             finally:
                 self._writes.task_done()
 
-    def _retry_deliveries(self, now):
+    def _retry_deliveries(self, now, control=False):
         with self._lock:
-            due = [entry for entry in self._redeliver if entry[0] <= now]
+            due = [entry for entry in self._redeliver if entry[0] <= now and (entry[3] in CONTROL_KINDS) == control]
             if not due:
                 return
-            self._redeliver = deque(entry for entry in self._redeliver if entry[0] > now)
+            self._redeliver = deque(entry for entry in self._redeliver
+                                    if entry[0] > now or (entry[3] in CONTROL_KINDS) != control)
         for _, tries, h, kind, data in due:
             self._deliver([(h, kind, data)], tries)
 
@@ -625,8 +633,7 @@ class WorkRelay:
         if self.wake_keys is None:
             return
         with self._lock:
-            self._given |= set(keys)
-            self._woken = True
+            self._bring(set(keys), woken=True)
 
     def reannounce(self, kinds):
         """Announce again the stored pieces of these kinds to every neighbour, even those already told.
@@ -690,10 +697,7 @@ class WorkRelay:
         if self.wake_keys is not None and not deferred:
             gives = self._keys(kind, data)[1]
             if gives:
-                self._given |= gives
-                self._woken = True  # a local admission wakes too (Astra), not only a delivery from a neighbour
-            if len(self._given) > 4096:
-                self._given = set(list(self._given)[-4096:])
+                self._bring(gives, woken=True)  # a local admission wakes too (Astra), not only a neighbour's delivery
         self._urgent.items.pop(h, None)
         if source is None and kind in URGENT_KINDS:
             self._own.add(h)
@@ -774,10 +778,27 @@ class WorkRelay:
         self.stats["peer_lost"] += 1
 
     def maintain(self, now=None):
+        """The costly half of a turn: reports, audits, Golds and near misses, judged and delivered."""
         now = self.clock() if now is None else now
         if now >= self._next_refresh:
             self._next_refresh = now + PEER_REFRESH
             self.refresh_peers()
+        self._take_bodies(now)
+        self._retry_deliveries(now)
+        self._recheck_pending(now)
+
+    def control_turn(self, now=None):
+        """The network half of a turn, on its own thread (bench zero-doublon42, WIZZ, 20 Dec 2026, 17:03: range 70
+        waited 6 s at its door, then 4 s at node A, while the relay's single thread was inside one costly piece):
+        expired exchanges, then lease ends, reservations and audit takes. Nothing costly ever runs here."""
+        now = self.clock() if now is None else now
+        self._expire(now)
+        self._take_bodies(now, control=True)
+        self._retry_deliveries(now, control=True)
+        self._recheck_pending(now, control=True)
+        self.flush(now)
+
+    def _expire(self, now):
         with self._lock:
             for peer, state in list(self._peers.items()):
                 for xid in [x for x, entry in state.outstanding.items() if entry[2] <= now]:
@@ -795,76 +816,26 @@ class WorkRelay:
                 for kind, items, deadline in state.outstanding.values():
                     if kind == "get" and deadline - EXCHANGE_LIFETIME + URGENT_STALL <= now:
                         self._unstall(peer, items)
-        self._take_bodies(now)
-        self._retry_deliveries(now)
-        self._recheck_pending(now)
 
-    def _take_bodies(self, now):
-        """Judge the pieces neighbours put in their inv, outside the lock as a data reply is."""
+    def _take_bodies(self, now, control=False):
+        """Judge the pieces neighbours sent, outside the lock: this thread's half of them."""
         with self._lock:
-            bodies, self._bodies = list(self._bodies), deque()
-        self._judge_bodies(bodies, now)
-
-    def local_soon(self):
-        """The node made a reservation or a lease end: published by the fast lane, not at the turn's end."""
-        self._local_due = True
-
-    def _fast_lane(self, kind=None):
-        """Before a costly piece of a turn (a kind outside CONTROL_KINDS), the urgent work that came meanwhile goes
-        first (WIZZ zero-doublon22, 20 Dec 2026: on the relay's single thread a report took up to 1.7 s to judge and
-        1.6 s to deliver, and a reservation that came during a turn waited up to 12 s for its end): the node's own new
-        reservations are published, replies already arrived are taken (their acks free exchanges; their costly pieces
-        wait for the turn's end), lease ends and reservations an inv brought are judged, and all of it is sent.
-        Same thread, never entered twice. A reservation now waits one costly piece at most (Astra, NO-GO of 20 Dec)."""
-        if kind is not None and kind in CONTROL_KINDS:
-            return
-        if not self._fast.acquire(blocking=False):
-            return  # already in the fast lane (this thread or another): never twice
+            bodies = [b for b in self._bodies if (b[2] in CONTROL_KINDS) == control]
+            if bodies:
+                self._bodies = deque(b for b in self._bodies if (b[2] in CONTROL_KINDS) != control)
         try:
-            acted = False
-            if self._local_due and self.local_urgent is not None:
-                self._local_due = False
-                try:
-                    acted = bool(self.local_urgent())
-                except Exception:
-                    self.stats["errors"] += 1
-            if self.ready_reply is not None:
-                for _ in range(64):
-                    try:
-                        message = self.ready_reply()
-                    except Exception:
-                        self.stats["errors"] += 1
-                        break
-                    if message is None:
-                        break
-                    self.stats["fast_replies"] += 1
-                    try:
-                        self.handle_reply(message["peer"], message["id"], message["payload"], defer=True)
-                    except Exception:
-                        # Never out of the turn: the driver would drop the pieces it is judging (benches
-                        # zero-doublon26 to 30, 20 Dec 2026: a bench wrapper refused defer=, takes and receipts lost).
-                        self.stats["errors"] += 1
-                    acted = True
-            with self._lock:
-                fast = [b for b in self._bodies if b[2] in CONTROL_KINDS]
-                if fast:
-                    self._bodies = deque(b for b in self._bodies if b[2] not in CONTROL_KINDS)
-            if fast:
-                self.stats["fast_lane"] += len(fast)
-                self._judge_bodies(fast, self.clock())
-            with self._lock:
-                urgent = any(self._urgent_first(state) for state in self._peers.values())
-            if acted or urgent:
-                self.flush()  # even when the pieces just judged all wait (a take before its report): what is ready goes
+            self._judge_bodies(bodies, now)
         finally:
-            self._fast.release()
+            with self._lock:  # in flight until judged: no other neighbour is asked for it meanwhile
+                for peer, h, *_ in bodies:
+                    if self._in_flight.get(h) == peer:
+                        del self._in_flight[h]
 
     def _judge_bodies(self, bodies, now):
         outbox = _Outbox(self)
         for tier in _tiers(bodies, lambda b: b[2]):
             delivered = []
             for peer, h, kind, data in tier:
-                self._fast_lane(kind)
                 outbox.due(kind)
                 with self._lock:  # a body a data reply already brought costs no second verify (Astra)
                     if h in self._store or h in self._seen or h in self._pending:
@@ -958,7 +929,8 @@ class WorkRelay:
                                         and in_flight < self.max_in_flight + reserve_total
                                         and self._control_first(state)):
                         break
-                    built = (self._build_get(peer, state, now, urgent_only=control)
+                    built = (self._build_get(peer, state, now,
+                                             urgent_only=control or len(self._bodies) >= MAX_BODIES)
                              or self._build_inv(state, urgent_only=control))
                     if built is None:
                         break
@@ -1179,9 +1151,9 @@ class WorkRelay:
         self.stats["data_pieces"] += len(parts)
         return _frame("data", p=parts, r="".join(h.hex() for h in rest), w="".join(h.hex() for h in later))
 
-    def handle_reply(self, peer, xid, payload, defer=False):
-        """Take the reply to an own offer. Returns False if it does not belong to this relay. Deferred (taken by the
-        fast lane), its costly pieces join the bodies judged at the turn's end; its exchange is freed now."""
+    def handle_reply(self, peer, xid, payload):
+        """Take the reply to an own offer: its exchange is free again, its pieces join the bodies to judge. Returns
+        False if it does not belong to this relay."""
         now = self.clock()
         with self._lock:
             state = self._peers.get(peer)
@@ -1194,7 +1166,7 @@ class WorkRelay:
             if kind == "inv":
                 return True
             sizes = dict(items)
-            candidates, again, later, malformed = [], set(), set(), False
+            kept, again, later, malformed = set(), set(), set(), False
             try:
                 frame = json.loads(payload)
                 if type(frame) is not dict or frame.get("v") != SCHEMA or frame.get("t") != "data":
@@ -1218,95 +1190,39 @@ class WorkRelay:
                     if h in self._store or h in self._seen or h in self._pending:
                         self.stats["duplicate"] += 1
                         continue
-                    candidates.append((h, piece_kind, data))
+                    if h not in kept:
+                        kept.add(h)
+                        self._bodies.append((peer, h, piece_kind, data))
                 for field, target in (("r", again), ("w", later)):
                     text = frame.get(field, "")
                     target.update(h for h in (_hashes(text, GET_MAX) if text else []) if h in sizes)
             except (ValueError, TypeError, KeyError, RecursionError, binascii.Error, UnicodeError):
                 self.stats["bad_frame"] += 1
                 malformed = True
-        # Verification may be costly: done outside the lock, the hashes stay in flight meanwhile. Reports first,
-        # and each accepted piece is delivered at once: a take judged after its report sees it (Fable, Astra:
-        # judging the whole reply before delivering held the take that came with its report).
-        verdicts, done = [], set()
-        outbox = _Outbox(self)
-        try:
-            for tier in _tiers(candidates, lambda c: c[1]):
-                fresh_ones = []
-                for h, piece_kind, data in tier:
-                    if defer and piece_kind not in CONTROL_KINDS:
-                        with self._lock:
-                            self._bodies.append((peer, h, piece_kind, data))
-                        self.stats["deferred"] += 1
-                        done.add(h)
-                        continue
-                    self._fast_lane(piece_kind)
-                    outbox.due(piece_kind)
-                    verdict = self._judge(piece_kind, data)
-                    if verdict is not True:
-                        verdicts.append((h, piece_kind, data, verdict))
-                        continue
-                    with self._lock:
-                        fresh = not (h in self._store or h in self._seen or h in self._pending)
-                        if fresh:
-                            self._accept(h, piece_kind, data, source=peer)
-                            self.stats["received"] += 1
-                        else:
-                            self.stats["duplicate"] += 1
-                    done.add(h)
-                    if fresh:
-                        fresh_ones.append((h, piece_kind, data))
-                        outbox.stored(piece_kind)
-                outbox.out()
-                self._deliver(fresh_ones)
-        finally:
-            delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed, done=done)
-        self._deliver(delivered)
-        return True
-
-    def _settle(self, peer, sizes, verdicts, again, later, now, malformed=False, done=()):
-        """Store the verdicts of a data reply and always release every requested hash."""
-        delivered, answered = [], set(done)
-        missed = False
-        with self._lock:
-            for h, piece_kind, data, verdict in verdicts:
-                answered.add(h)
-                if h in self._store or h in self._seen or h in self._pending:
-                    self.stats["duplicate"] += 1
-                elif verdict is True:
-                    self._accept(h, piece_kind, data, source=peer)
-                    self.stats["received"] += 1
-                    delivered.append((h, piece_kind, data))
-                elif verdict is False or verdict == STALE:
-                    self._refuse(h, verdict, peer, now)
-                else:
-                    self._hold(h, piece_kind, data, peer, 0, now)
-            state = self._peers.get(peer)
             for h, size in sizes.items():
+                if h in kept:
+                    continue  # in flight until judged (_take_bodies)
                 if self._in_flight.get(h) == peer:
                     del self._in_flight[h]
-                if h in answered or h in self._store or h in self._seen or h in self._pending:
+                if h in self._store or h in self._seen or h in self._pending:
                     continue
-                if h in again and state is not None:
+                if h in again:
                     self._want(state, h, size, front=True)
                     continue
-                if h in later and state is not None:
+                if h in later:
                     self._want(state, h, size, not_before=now + EXCHANGE_LIFETIME)
-                elif state is not None and not malformed:
+                elif not malformed:
                     state.misses.append(now)  # a valid answer without it: announced, asked for, no reason given
                     self.stats["missed"] += 1
-                else:
-                    missed = True
                 self._requeue(h, size, exclude=peer)
-            if missed and malformed and state is not None:
+            if malformed:
                 state.misses.append(now)  # a malformed answer counts once, like an expired request
                 self.stats["missed"] += 1
-        return delivered
+        return True
 
     # ---------------------------------------------------------------- drivers
     def step(self, max_messages=64):
-        """One non-blocking turn: own replies, then offers, then sending."""
-        self.maintain()
+        """One non-blocking turn of both halves: own replies, then offers, then judging and sending."""
         handled = 0
         for reply in (True, False):
             while handled < max_messages:
@@ -1315,6 +1231,8 @@ class WorkRelay:
                     break
                 handled += 1
                 self._dispatch(reply, message)
+        self.control_turn()
+        self.maintain()
         self.flush()
         return handled
 
@@ -1328,33 +1246,3 @@ class WorkRelay:
                 self.transport.send(peer, xid, True, answer)
             except Exception:
                 self.stats["send_error"] += 1
-
-    def start(self):
-        """Two pollers waiting in the Core (offers, own replies), 250 ms at most each."""
-        self._stop.clear()
-        self.refresh_peers()
-        self._threads = [threading.Thread(target=self._pump, args=(reply,), daemon=True,
-                                          name="work-relay-" + ("replies" if reply else "offers"))
-                         for reply in (True, False)]
-        for thread in self._threads:
-            thread.start()
-
-    def stop(self, timeout=2.0):
-        self._stop.set()
-        for thread in self._threads:
-            thread.join(timeout)
-        self._threads = []
-
-    def _pump(self, reply):
-        while not self._stop.is_set():
-            try:
-                message = self.transport.poll(reply, MAX_WAIT_MS)
-                if message is not None:
-                    self._dispatch(reply, message)
-                if not reply:
-                    self.maintain()
-                self.flush()
-            except Exception:
-                with self._lock:
-                    self.stats["errors"] += 1
-                self._stop.wait(0.2)

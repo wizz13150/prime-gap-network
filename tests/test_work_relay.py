@@ -215,6 +215,14 @@ def verify(kind, data):
     return len(data) > 32 and hashlib.sha256(b"bench-key" + data[:-32]).digest() == data[-32:]
 
 
+def answered(relay, peer, items, again=(), later=(), now=0.0, malformed=False):
+    """The neighbour's reply to a get of these {hash: size}, without one piece."""
+    relay.clock = lambda: now
+    relay._peers[peer].outstanding["answer"] = ("get", list(dict(items).items()), 1e9)
+    relay.handle_reply(peer, "answer", "{" if malformed else work_relay._frame(
+        "data", p=[], r="".join(h.hex() for h in again), w="".join(h.hex() for h in later)))
+
+
 class Sim:
     def __init__(self, nodes, links, **caps):
         self.clock = Clock()
@@ -338,7 +346,7 @@ class WorkRelayTests(unittest.TestCase):
         report = signed(b"report" + b"p" * 60)
         relay._accept(b"\x01" * 32, "report", report, source=1)
         relay._wake_pending()
-        relay._recheck_pending(1.0 / 3)
+        relay._recheck_pending(1.0 / 3, control=True)
         self.assertEqual(judged, [b"wait-1"], "only the take waiting for this report is judged again")
 
     def test_a_wake_past_its_budget_goes_on_at_the_next_turns_and_a_local_piece_wakes_too(self):
@@ -360,11 +368,11 @@ class WorkRelayTests(unittest.TestCase):
         for i in range(WAKE_MAX + 6):
             relay._hold(i.to_bytes(32, "big"), "taken-audit", signed(b"take%04d" % i), 1, 0, 0.0)
         relay.publish("report", signed(b"report" + b"p" * 60))
-        relay._recheck_pending(0.3)
+        relay._recheck_pending(0.3, control=True)
         self.assertEqual(len(judged), WAKE_MAX)
-        relay._recheck_pending(0.3 + WAKE_EVERY)
+        relay._recheck_pending(0.3 + WAKE_EVERY, control=True)
         self.assertEqual((len(judged), len(set(judged))), (WAKE_MAX + 6, WAKE_MAX + 6), "the rest, each once")
-        relay._recheck_pending(0.3 + 2 * WAKE_EVERY)
+        relay._recheck_pending(0.3 + 2 * WAKE_EVERY, control=True)
         self.assertEqual(len(judged), WAKE_MAX + 6, "nothing judged twice for one delivery")
 
     def test_a_joined_body_already_here_is_not_verified_again(self):
@@ -524,14 +532,15 @@ class WorkRelayTests(unittest.TestCase):
         relay = sim.relays[2]
         relay._bodies.append((1, piece_id("audit", audit), "audit", audit))
         relay._bodies.extend((1, h, "reservation", r) for h, r in zip(ids, reservations))
-        relay._take_bodies(sim.clock())
+        relay.control_turn()
+        relay.maintain()
         self.assertEqual(seen, [[1, 1, 1, 1]], "announced to node 3 before node 2 judged the ordinary piece")
         self.assertEqual(len(frames), 2, "the first at once, the next ones together")
 
     def test_a_reservation_that_comes_during_a_costly_turn_waits_one_piece_at_most(self):
         """WIZZ zero-doublon22 (20 Dec 2026): on the relay's single thread a report took up to 1.7 s to judge and
-        1.6 s to deliver; a reservation an inv brought during such a turn waited up to 12 s for its end. Before each
-        costly piece, the lease ends and reservations that came meanwhile are judged, sent and delivered."""
+        1.6 s to deliver; a reservation an inv brought during such a turn waited up to 12 s for its end. The
+        network thread judges, sends and delivers it meanwhile."""
         seen = []
         reservation = signed(b"reservation-late" + b"r" * 80)
         rid = piece_id("reservation", reservation)
@@ -541,6 +550,7 @@ class WorkRelayTests(unittest.TestCase):
             if kind == "report":
                 if not seen:
                     relay._bodies.append((1, rid, "reservation", reservation))  # meanwhile, from the offer thread
+                    relay.control_turn()  # the network thread, while this one is inside the piece
                 seen.append(relay.has(rid.hex()))
             return verify(kind, data)
         sim = Sim([1, 2], line(2), verify_2=costly)
@@ -548,12 +558,12 @@ class WorkRelayTests(unittest.TestCase):
         relay = sim.relays[2]
         relay._bodies.extend((1, piece_id("report", r), "report", r) for r in reports)
         relay._take_bodies(sim.clock())
-        self.assertEqual(seen, [False, True, True], "judged before the next costly piece, not at the next turn")
+        self.assertEqual(seen, [True, True, True], "judged during the costly piece")
         self.assertIn(rid.hex(), sim.arrivals[2], "and delivered")
 
     def test_an_urgent_hash_announced_during_a_costly_turn_is_asked_for_at_once(self):
         """WIZZ zero-doublon22: an urgent hash announced without its body during a long turn was asked for only at
-        the turn's end. The get leaves before the next costly piece."""
+        the turn's end. The network thread asks for it during the costly piece."""
         seen = []
         wanted = bytes([5]) * 32
         pieces = [signed(b"audit-%d" % i + b"p" * 80) for i in range(2)]
@@ -564,6 +574,7 @@ class WorkRelayTests(unittest.TestCase):
                     with relay._lock:  # meanwhile, from the offer thread: an inv announced it without its body
                         relay._urgent.add(wanted, True)
                         relay._want(relay._peers[1], wanted, 200, front=True)
+                    relay.control_turn()  # the network thread, while this one is inside the piece
                 seen.append(any(wanted.hex() in e.get("payload", "") for e in sim.net.cores[2].exchanges))
             return verify(kind, data)
         sim = Sim([1, 2], line(2), verify_2=costly)
@@ -571,7 +582,7 @@ class WorkRelayTests(unittest.TestCase):
         relay = sim.relays[2]
         relay._bodies.extend((1, piece_id("audit", r), "audit", r) for r in pieces)
         relay._take_bodies(sim.clock())
-        self.assertEqual(seen, [False, True])
+        self.assertEqual(seen, [True, True])
 
     def _sent_to(self, sim, src, dst, h):
         text = h.hex()
@@ -597,6 +608,10 @@ class WorkRelayTests(unittest.TestCase):
                 for _ in range(3):  # the network and node 3 go on while node 2 judges
                     sim.relays[3].step()
                     sim.net.deliver()
+                    sim.net.deliver()
+                    while (m := relay.transport.poll(True, 0)) is not None:
+                        relay.handle_reply(m["peer"], m["id"], m["payload"])
+                    relay.control_turn()  # node 2's network thread goes on too
             return verify(kind, data)
         sim = Sim([1, 2, 3], line(3), verify_2=costly, max_per_peer=2, max_in_flight=16)  # as NeighbourRelay
         sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
@@ -605,7 +620,7 @@ class WorkRelayTests(unittest.TestCase):
         relay._take_bodies(sim.clock())
         self.assertEqual(judged, [False, False, False, True, True, True], "sent before the next costly piece")
 
-    def test_an_audit_take_keeps_the_reserved_exchange_and_the_fast_lane(self):
+    def test_an_audit_take_keeps_the_reserved_exchange(self):
         """Bench zero-doublon27 (20 Dec 2026): with the reserved exchange kept for reservations alone, an audit take
         never reached node C and a second miner began the same audit there. A take is a reservation of an audit."""
         judged = []
@@ -622,6 +637,10 @@ class WorkRelayTests(unittest.TestCase):
                 for _ in range(3):
                     sim.relays[3].step()
                     sim.net.deliver()
+                    sim.net.deliver()
+                    while (m := relay.transport.poll(True, 0)) is not None:
+                        relay.handle_reply(m["peer"], m["id"], m["payload"])
+                    relay.control_turn()  # node 2's network thread goes on too
             return verify(kind, data)
         sim = Sim([1, 2, 3], line(3), verify_2=costly, max_per_peer=2, max_in_flight=16)
         sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
@@ -630,9 +649,9 @@ class WorkRelayTests(unittest.TestCase):
         relay._take_bodies(sim.clock())
         self.assertEqual(judged, [False, False, False, True, True, True])
 
-    def test_a_ready_local_take_leaves_even_when_every_take_judged_in_the_fast_lane_waits(self):
-        """Astra (NO-GO of 20 Dec 2026 on 6eb80889), reproduced: at each fast lane an incoming take waits for its
-        report (verdict None); the lane then sent nothing, and this node's own take stayed queued four passes."""
+    def test_a_ready_local_take_leaves_even_when_every_take_judged_waits(self):
+        """Astra (NO-GO of 20 Dec 2026 on 6eb80889), reproduced: at each network turn an incoming take waits for its
+        report (verdict None); it then sent nothing, and this node's own take stayed queued four passes."""
         judged = []
         mine = signed(b"taken-audit-mine" + b"k" * 80)
         mid = piece_id("taken-audit", mine)
@@ -647,30 +666,14 @@ class WorkRelayTests(unittest.TestCase):
                     relay.publish("taken-audit", mine, flush=False)  # this node's take, ready
                 late = signed(b"wait-%d" % len(judged) + b"z" * 80)
                 relay._bodies.append((1, piece_id("taken-audit", late), "taken-audit", late))
+                relay.control_turn()  # the network thread, while this one is inside the piece
             return verify(kind, data)
         sim = Sim([1, 2, 3], line(3), verify_2=costly)
         sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
         relay = sim.relays[2]
-        relay.ready_reply = None
         relay._bodies.extend((1, piece_id("audit", r), "audit", r) for r in pieces)
         relay._take_bodies(sim.clock())
         self.assertEqual(judged, [False, True, True, True, True])
-
-    def test_a_reply_the_fast_lane_cannot_take_never_drops_the_pieces_of_the_turn(self):
-        """Benches zero-doublon26 to 30 (20 Dec 2026): a reply taken by the fast lane raised; the error left the turn,
-        the driver counted it silently, and every piece still to judge in that turn was lost."""
-        sim = Sim([1, 2, 3], line(3))
-        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
-        relay = sim.relays[2]
-        replies = iter([dict(peer=1, id="x", payload=b"{}")])
-        relay.ready_reply = lambda: next(replies, None)
-        real = relay.handle_reply
-        relay.handle_reply = lambda *a, **k: (_ for _ in ()).throw(TypeError("no defer here")) if k else real(*a, **k)
-        pieces = [signed(b"audit-%d" % i + b"w" * 80) for i in range(3)]
-        relay._bodies.extend((1, piece_id("audit", p), "audit", p) for p in pieces)
-        relay._take_bodies(sim.clock())
-        self.assertTrue(all(piece_id("audit", p) in relay._store for p in pieces), "every piece of the turn judged")
-        self.assertEqual(relay.stats["errors"], 1)
 
     def test_a_reservation_never_waits_behind_a_report_written_to_the_database(self):
         """Bench zero-doublon34 (20 Dec 2026): staging a report in the node's database took up to 2 s on the relay's
@@ -728,11 +731,11 @@ class WorkRelayTests(unittest.TestCase):
         relay._hold(b"\x07" * 32, "taken-audit", signed(b"take-w" + b"y" * 40), 1, 0, 100.0)
         report = signed(b"report" + b"w" * 60)
         relay._accept(b"\x01" * 32, "report", report, source=1)
-        relay._recheck_pending(1.0)
+        relay._recheck_pending(1.0, control=True)
         self.assertEqual(judged, [], "not judged before the report is written")
         relay._deliver([(b"\x01" * 32, "report", report)])
         relay._writes.join()
-        relay._recheck_pending(2.0)
+        relay._recheck_pending(2.0, control=True)
         self.assertEqual(judged, [True], "judged once the report is written")
 
     def test_an_urgent_piece_is_never_held_behind_a_costly_judgement(self):
@@ -751,32 +754,9 @@ class WorkRelayTests(unittest.TestCase):
         sim = Sim([1, 2, 3], line(3), verify_2=costly)
         sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
         relay = sim.relays[2]
-        relay.ready_reply = None  # no ack taken in this test: only the outbox decides
         relay._bodies.extend((1, h, "report", r) for h, r in zip(ids, reports))
         relay._take_bodies(sim.clock())
         self.assertTrue(sent_before[2][1], "the second report left before the third was judged")
-
-    def test_a_reservation_made_here_during_a_costly_turn_leaves_before_the_next_costly_piece(self):
-        """publish_soon only woke the driver: a reservation made during a long turn waited for its end. The fast
-        lane publishes the node's own lease ends and reservations before the next costly piece."""
-        judged = []
-        reservation = signed(b"reservation-mine" + b"m" * 80)
-        rid = piece_id("reservation", reservation)
-        reports = [signed(b"report-%d" % i + b"s" * 80) for i in range(3)]
-
-        def costly(kind, data):
-            if kind == "report":
-                judged.append(self._sent_to(sim, 2, 3, rid))
-                if len(judged) == 1:
-                    relay.local_soon()  # the miner made its reservation meanwhile
-            return verify(kind, data)
-        sim = Sim([1, 2, 3], line(3), verify_2=costly)
-        sim.run_until(lambda: all(r._peers for r in sim.relays.values()), limit=500)
-        relay = sim.relays[2]
-        relay.local_urgent = lambda: relay.publish("reservation", reservation, flush=False) is not None
-        relay._bodies.extend((1, piece_id("report", r), "report", r) for r in reports)
-        relay._take_bodies(sim.clock())
-        self.assertEqual(judged, [False, True, True])
 
     def test_a_burst_of_local_urgent_pieces_leaves_in_one_frame(self):
         """Astra, NO-GO of 20 Dec 2026, replayed: four local reservations published before any answer, then one
@@ -896,10 +876,10 @@ class WorkRelayTests(unittest.TestCase):
                 sim.tick()
         self.assertLessEqual(len(calls) - before, 20, "each fresh rosette judged again once, on its own timer")
 
-    def test_a_take_that_comes_with_its_report_is_delivered_in_the_same_turn(self):
+    def test_a_take_that_comes_with_its_report_is_delivered_at_once(self):
         """Fable and Astra, 20 Dec 2026: a reply was judged whole before anything was delivered, so a take whose
-        report came in the same reply waited for its report up to 32 s (A, bench zero-doublon5). Reports first, each
-        delivered at once."""
+        report came in the same reply waited for its report up to 32 s (A, bench zero-doublon5). Its report's
+        delivery wakes it."""
         sim = Sim([1, 2], line(2), verify_2=lambda kind, data: (
             None if kind == "taken-audit" and not any(k == "report" for k in kinds) else verify(kind, data)))
         kinds, record = [], sim.relays[2].on_piece
@@ -914,7 +894,7 @@ class WorkRelayTests(unittest.TestCase):
         sim.relays[1].flush()
         sim.run_until(lambda: sim.relays[2].has(take) and sim.relays[2].has(report), limit=2000)
         self.assertLess(sim.arrivals[2][take] - start, 0.5)
-        self.assertEqual(sim.relays[2].stats["not_yet"], 0)
+        self.assertLessEqual(sim.relays[2].stats["not_yet"], 1, "woken by its report")
 
     def test_a_backed_off_neighbour_still_gets_an_urgent_piece(self):
         """A neighbour backed off for unanswered offers (up to SILENT_BACKOFF_MAX) still gets a reservation at once,
@@ -1268,7 +1248,7 @@ class WorkRelayTests(unittest.TestCase):
             liar.misses.append(0.0)
         kind, items, _ = relay._build_get(3, honest, 1.0)
         self.assertEqual([x for x, _ in items], [h])
-        relay._settle(3, dict(items), [], set(), set(), 2.0)  # answered, without the piece
+        answered(relay, 3, items, now=2.0)  # answered, without the piece
         kind, items, _ = relay._build_get(2, liar, 2.0)
         self.assertEqual([x for x, _ in items], [h], "asked of the only neighbour left")
         # A reliable neighbour that is backed off does not hold the hash either.
@@ -1301,17 +1281,16 @@ class WorkRelayTests(unittest.TestCase):
         state = relay._peer(2)
         items = [(hashlib.sha256(b"x%d" % n).digest(), 10) for n in range(300)]
         state.outstanding["x"] = ("get", items, 0.5)
-        relay._next_refresh = 1e9
-        relay.maintain(now=1.0)
+        relay.control_turn(now=1.0)
         self.assertEqual(len(state.misses), 1)
-        relay._settle(2, dict(items), [], set(), set(), 2.0, malformed=True)
+        answered(relay, 2, items, now=2.0, malformed=True)
         self.assertEqual(len(state.misses), 2, "a malformed answer is one miss too")
 
     def test_an_empty_answer_counts_a_miss_but_a_deferral_does_not(self):
         relay = WorkRelay(Net(Clock()).core(1), verify)
         state = relay._peer(2)
         a, b, c = (hashlib.sha256(x).digest() for x in (b"a", b"b", b"c"))
-        relay._settle(2, {a: 10, b: 10, c: 10}, [], {b}, {c}, 0.0)
+        answered(relay, 2, {a: 10, b: 10, c: 10}, again=[b], later=[c])
         self.assertEqual(len(state.misses), 1)
         self.assertFalse(state.strikes)
 
@@ -1375,9 +1354,11 @@ class WorkRelayTests(unittest.TestCase):
         relay._in_flight[h] = 2
         relay._peers[2].outstanding["3" * 32] = ("get", [(h, len(piece))], 1e9)
         import base64
+        relay.handle_reply(2, "3" * 32, work_relay._frame(
+            "data", p=[["audit", base64.b64encode(piece).decode()]], r="", w=""))
+        self.assertEqual(relay._in_flight, {h: 2}, "asked of nobody else while it waits to be judged")
         with self.assertRaises(SystemExit):
-            relay.handle_reply(2, "3" * 32, work_relay._frame(
-                "data", p=[["audit", base64.b64encode(piece).decode()]], r="", w=""))
+            relay._take_bodies(0.0)
         self.assertFalse(relay._in_flight)
 
     def test_strikes_age_out(self):
@@ -1395,38 +1376,3 @@ class WorkRelayTests(unittest.TestCase):
         heard = sim.publish(1, 1, prefix=b"g2")
         sim.run_until(lambda: sim.have_all([2], heard), limit=200)
 
-    def test_threaded_pumps_wait_in_core(self):
-        clock = time.monotonic
-        net = Net(clock)
-        for a, b in line(3):
-            net.link(a, b)
-        got = threading.Event()
-        relays = {n: WorkRelay(net.core(n), verify) for n in (1, 2, 3)}
-        stop = threading.Event()
-
-        def wire():
-            while not stop.is_set():
-                net.deliver()
-                time.sleep(0.002)
-        thread = threading.Thread(target=wire, daemon=True)
-        thread.start()
-        for relay in relays.values():
-            relay.start()
-        try:
-            ids = [relays[1].publish("audit", signed(b"t%04d" % i)) for i in range(100)]
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and not all(relays[3].has(h) for h in ids):
-                time.sleep(0.02)
-            self.assertTrue(all(relays[3].has(h) for h in ids))
-        finally:
-            for relay in relays.values():
-                relay.stop()
-            stop.set()
-            thread.join(1)
-        for n in (1, 2, 3):
-            self.assertGreater(net.core(n).waits[250], 0, "pollers must wait in the Core")
-            self.assertEqual(relays[n].stats["errors"], 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

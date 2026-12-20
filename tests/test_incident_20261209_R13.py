@@ -11,7 +11,8 @@ class Rejoin(unittest.TestCase):
         # Replay the prior empty answers through the actual settlement path.
         for i in range(fx.work_relay.MISS_LIMIT):
             payload=fx.signed(str(i).encode())
-            receiver._settle(2,{fx.piece_id("audit",payload):len(payload)},[],set(),set(),0)
+            fx.answered(receiver,2,{fx.piece_id("audit",payload):len(payload)})
+        receiver.clock=sim.clock
         key,=sim.publish(2,1)
         self.assertEqual(sim.publish(3,1),[key])
         asks=[]

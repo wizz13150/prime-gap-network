@@ -113,6 +113,10 @@ class CompactGoldBatches:
                 genesis TEXT NOT NULL, request_id TEXT NOT NULL, report_id TEXT NOT NULL,
                 proof TEXT NOT NULL, deadline INTEGER NOT NULL, script BLOB NOT NULL,
                 PRIMARY KEY(genesis,request_id,report_id)) WITHOUT ROWID""")
+            # The live ones are read at every audit turn (autonomous_rounds._staged): without it, every script the
+            # chain ever had was read each time (ALEX, 20 Dec 2026: 12 MB per call for 27 live rows of 1381).
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_deposit_deadline
+                ON compact_gold_deposits(genesis,deadline)""")
             db.execute("""CREATE TRIGGER IF NOT EXISTS compact_gold_deposit_retired
                 AFTER DELETE ON compact_gold_reports BEGIN
                     DELETE FROM compact_gold_deposits WHERE genesis=OLD.genesis AND request_id=OLD.request_id;
