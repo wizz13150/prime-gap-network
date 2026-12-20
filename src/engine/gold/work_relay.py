@@ -106,6 +106,11 @@ _FIRST = {"report": 0, "reservation-end": 0, "reservation": 1}
 # high-bandwidth peers: one round trip less, and a lost reply no longer costs a stall. Relayed pieces keep inv/get
 # (Astra, measured: origin only is the best trade on a full mesh). An older node ignores "p" and asks with a get.
 MAX_BODIES = 1024
+# A control lane (Astra, synergy of 20 Dec 2026; bench zero-doublon9: a reservation 7 s late at D): when a neighbour's
+# own exchanges are all taken by ordinary pieces, an urgent piece first in its queue still leaves at once, alone in
+# its frame, on one reserved exchange per neighbour (and CONTROL_TOTAL over all), within the Core's own limits.
+CONTROL_SLOTS = 1
+CONTROL_TOTAL = 8
 STALE = "stale"               # verify answer: valid once, now out of time; refused without a strike
 _FRAME_SLACK = 96              # JSON envelope of a data reply
 _KIND = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
@@ -187,15 +192,51 @@ class _Lru:
         return len(self.items)
 
 
+def _remember(index, h, cap=2048):
+    index[h] = None
+    while len(index) > cap:
+        index.popitem(last=False)
+
+
+def _live(index, queue):
+    """The hashes of an urgent index still in their queue, in index order; the others leave the index."""
+    alive = [h for h in index if h in queue]
+    if len(alive) != len(index):
+        for h in [h for h in index if h not in queue]:
+            del index[h]
+    return alive
+
+
+def _urgent_ahead(queue, index):
+    for h in reversed(_live(index, queue)):
+        queue.move_to_end(h, last=False)
+
+
+def _evict(queue, index, last=False):
+    """Drop one hash of a full queue: the oldest ordinary one (or the newest with last), never an urgent one while an
+    ordinary one is left (Astra, 20 Dec 2026)."""
+    for h in (reversed(queue) if last else iter(queue)):
+        if h not in index:
+            del queue[h]
+            return
+    h, _ = queue.popitem(last=last)
+    index.pop(h, None)
+
+
 class _Peer:
     __slots__ = ("known", "sent", "invq", "wanted", "outstanding", "blocked_until", "strikes", "silent", "quiet_until",
-                 "misses")
+                 "misses", "urgent_inv", "urgent_get")
 
     def __init__(self, cap):
         self.known = _Lru(cap)       # hashes this neighbour has or was told about
         self.sent = _Lru(cap)        # hash -> (last send time, sends) of bytes to this neighbour
         self.invq = OrderedDict()    # hashes to announce to it, oldest first
         self.wanted = OrderedDict()  # hash -> (size, not before) it announced and we lack
+        # The urgent hashes of each queue, wherever they sit in it (Astra, NO-GO of 20 Dec 2026): the control lane
+        # finds them without scanning 8192 entries, and a full queue never drops one. Kept lazily: a hash no longer
+        # in its queue is dropped at the next look.
+        self.urgent_inv = OrderedDict()
+        self.urgent_get = OrderedDict()
         self.outstanding = {}        # own exchange id -> (type, [(hash, size)], deadline)
         self.blocked_until = 0.0
         self.silent = 0              # own offers unanswered in a row (an old engine never answers)
@@ -559,17 +600,22 @@ class WorkRelay:
         urgent = piece is not None and piece[0] in URGENT_KINDS
         if urgent:
             state.invq.move_to_end(h, last=False)
+            _remember(state.urgent_inv, h)
         if len(state.invq) > self.max_queue:
-            state.invq.popitem(last=urgent)  # a full queue drops its tail, never the reservation just put first
+            _evict(state.invq, state.urgent_inv)  # the oldest ordinary hash, never an urgent one
             self.stats["dropped"] += 1
 
     def _want(self, state, h, size, not_before=0.0, front=False):
-        front = front or h in self._urgent.items  # a reservation asked again elsewhere keeps its place
+        urgent = h in self._urgent.items  # a reservation asked again elsewhere keeps its place
         state.wanted[h] = (size, not_before)
-        if front:
+        if urgent:
+            _remember(state.urgent_get, h)
+        if front or urgent:
             state.wanted.move_to_end(h, last=False)
+            if not urgent:
+                _urgent_ahead(state.wanted, state.urgent_get)  # an ordinary hash asked again goes behind them
         while len(state.wanted) > self.max_queue:
-            state.wanted.popitem(last=front)  # drop the oldest, or the tail when re-inserting at the front
+            _evict(state.wanted, state.urgent_get, last=front and not urgent)
             self.stats["dropped"] += 1
 
     def _requeue(self, h, size, exclude):
@@ -695,8 +741,12 @@ class WorkRelay:
                 state.known.discard(h)
                 state.invq[h] = None
                 state.invq.move_to_end(h, last=False)
+                if h in self._store and self._store[h][0] in URGENT_KINDS:
+                    _remember(state.urgent_inv, h)
+            # An ordinary offer put back never goes before an urgent piece (Astra, point 2, 20 Dec 2026).
+            _urgent_ahead(state.invq, state.urgent_inv)
             while len(state.invq) > self.max_queue:
-                state.invq.popitem(last=True)
+                _evict(state.invq, state.urgent_inv, last=True)
                 self.stats["dropped"] += 1
         else:
             for h, size in reversed(items):
@@ -715,16 +765,23 @@ class WorkRelay:
                 return
             in_flight = sum(len(state.outstanding) for _, state in peers)
             self._rr = (self._rr + 1) % len(peers)
+            reserve_total = min(CONTROL_TOTAL, MAX_IN_FLIGHT - self.max_in_flight)
             for peer, state in peers[self._rr:] + peers[:self._rr]:
-                if in_flight >= self.max_in_flight:
+                if in_flight >= self.max_in_flight + reserve_total:
                     break
                 silent = state.silent >= SILENT_AFTER
                 if silent and state.quiet_until > now and not self._urgent_first(state):
                     continue  # backed off, except for an urgent piece: one frame at a time still goes
                 limit = 1 if silent else self.max_per_peer
-                while (len(state.outstanding) < limit and in_flight < self.max_in_flight
-                       and state.blocked_until <= now):
-                    built = self._build_get(peer, state, now) or self._build_inv(state)
+                reserve = min(CONTROL_SLOTS, MAX_PER_PEER - limit)
+                while state.blocked_until <= now:
+                    control = len(state.outstanding) >= limit or in_flight >= self.max_in_flight
+                    if control and not (len(state.outstanding) < limit + reserve
+                                        and in_flight < self.max_in_flight + reserve_total
+                                        and self._urgent_first(state)):
+                        break
+                    built = (self._build_get(peer, state, now, urgent_only=control)
+                             or self._build_inv(state, urgent_only=control))
                     if built is None:
                         break
                     kind, items, payload = built
@@ -751,14 +808,10 @@ class WorkRelay:
         return len(state.misses) >= MISS_LIMIT
 
     def _urgent_first(self, state):
-        """Is an urgent piece first in this neighbour's queues (urgent pieces are put first)?"""
-        h = next(iter(state.wanted), None)
-        if h is not None and h in self._urgent.items:
-            return True
-        h = next(iter(state.invq), None)
-        return h is not None and h in self._store and self._store[h][0] in URGENT_KINDS
+        """Is an urgent piece waiting in this neighbour's queues, wherever it sits (Astra, 20 Dec 2026)?"""
+        return bool(_live(state.urgent_get, state.wanted) or _live(state.urgent_inv, state.invq))
 
-    def _build_get(self, peer, state, now):
+    def _build_get(self, peer, state, now, urgent_only=False):
         # A neighbour that keeps announcing hashes it never delivers (hostile-peer audit, I3) is asked
         # last: a hash that a reliable neighbour still wants to give us, and can be asked now, goes to
         # that one. It is no strike, an honest neighbour may have dropped a piece since it announced
@@ -768,7 +821,10 @@ class WorkRelay:
                    if p != peer and not self._unreliable(s, now) and s.quiet_until <= now and not self._muted(s, now)]
                   if self._unreliable(state, now) else None)
         items, budget, scanned = [], MAX_FRAME - _FRAME_SLACK, 0
-        for h, (size, not_before) in list(state.wanted.items()):
+        # The control lane carries urgent hashes only, wherever they sit in the queue.
+        source = ([(h, state.wanted[h]) for h in _live(state.urgent_get, state.wanted)] if urgent_only
+                  else list(state.wanted.items()))
+        for h, (size, not_before) in source:
             if others and any(h in other.wanted for other in others):
                 # Deferred, not counted as scanned, and moved back so the hashes only this
                 # neighbour knows are reached.
@@ -787,6 +843,7 @@ class WorkRelay:
             if items and cost > budget:
                 break
             del state.wanted[h]
+            state.urgent_get.pop(h, None)
             items.append((h, size))
             budget -= cost
             if len(items) >= GET_MAX:
@@ -797,10 +854,18 @@ class WorkRelay:
             self._in_flight[h] = peer
         return "get", items, _frame("get", h="".join(h.hex() for h, _ in items))
 
-    def _build_inv(self, state):
+    def _build_inv(self, state, urgent_only=False):
         items = []
+        urgent_queue = _live(state.urgent_inv, state.invq) if urgent_only else None
         while state.invq and len(items) < INV_MAX:
-            h, _ = state.invq.popitem(last=False)
+            if urgent_only:  # the control lane carries urgent pieces only, wherever they sit in the queue
+                if not urgent_queue:
+                    break
+                h = urgent_queue.pop(0)
+                del state.invq[h]
+            else:
+                h, _ = state.invq.popitem(last=False)
+            state.urgent_inv.pop(h, None)
             piece = self._store.get(h)
             if piece is None or h in state.known:
                 continue  # evicted, or the neighbour has it already
