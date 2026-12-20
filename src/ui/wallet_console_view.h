@@ -451,7 +451,7 @@ public:
         const auto error = pgn::wallet::validateConsoleCommand(parsed.method, parsed.parameters);
         if (!error.isEmpty()) { setStatus(error + ". Nothing was sent.", true); return; }
         const bool wallet = scope_->currentIndex() == 1;
-        const auto change = consoleCommandChange(parsed.method);
+        const auto change = consoleCommandWarning(parsed.method, parsed.parameters);
         const auto confirmation = QString::number(wallet) + '\n' + line;
         if (!change.isEmpty() && pendingConfirmation_ != confirmation) {
             pendingConfirmation_ = confirmation;
@@ -468,8 +468,6 @@ private:
     // ---- command line -------------------------------------------------------------------------------------------
     void setCatalogue(QStringList names)
     {
-        // Only the commands this console runs are offered (it only reads).
-        names.removeIf([](const QString& name) { return !pgn::wallet::consoleCommandReads(name); });
         names.removeDuplicates();
         names.sort(Qt::CaseInsensitive);
         names_ = names;
@@ -595,7 +593,7 @@ private:
                 second = quiet("Type help, or press F1, to list every command.");
             }
             if (!parsed.error.isEmpty()) second = warn(parsed.error);
-            const auto change = consoleCommandChange(parsed.method);
+            const auto change = consoleCommandWarning(parsed.method, parsed.parameters);
             if (!change.isEmpty()) second = warn(QString("This command %1: Execute asks you to confirm.").arg(change)) +
                                             (second.isEmpty() ? QString() : "&nbsp;&nbsp;" + second);
             else if (consoleCommandHasSecrets(parsed.method)) second += "&nbsp;&nbsp;" + quiet("Its arguments are never kept in the history.");
@@ -873,8 +871,8 @@ private:
     void welcome()
     {
         for (const auto& line : {QString("PGN Core console. Type a command and press Enter; each answer appears here as a tree you can fold and copy."),
-                                 QString("Commands run on your own node. This console only reads: it never changes the node, the chain or the wallet."),
-                                 QString("Never run a command someone sent you unless you understand it.")}) {
+                                 QString("Every Core command runs here, on your own node. One that changes something or shows private keys asks you to confirm first."),
+                                 QString("Warning: scammers tell people to type commands here to steal their coins. Never run a command someone sent you unless you understand it.")}) {
             auto* note = new QTreeWidgetItem(output_);
             note->setData(0, ConsoleKindRole, int(ConsoleLine::Note));
             note->setFlags(Qt::ItemIsEnabled);

@@ -1,5 +1,6 @@
 #pragma once
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
@@ -301,6 +302,7 @@ inline QString consoleCommandChange(const QString& name)
 {
     static const QHash<QString, QString> changes{
         {"stop", "shuts down the node"},
+        {"invalidateblock", "rejects a block and everything after it"}, {"reconsiderblock", "accepts a rejected block again"},
         {"send", "sends coins"}, {"sendall", "sends coins"}, {"sendmany", "sends coins"}, {"sendtoaddress", "sends coins"},
         {"bumpfee", "replaces a wallet transaction"}, {"psbtbumpfee", "replaces a wallet transaction"},
         {"abandontransaction", "abandons a wallet transaction"},
@@ -325,6 +327,14 @@ inline QString consoleCommandChange(const QString& name)
         {"abortprivatebroadcast", "stops a private broadcast"}, {"logging", "changes the node's logging"},
     };
     return changes.value(name);
+}
+// The same question before private keys appear on the screen: whoever reads them owns the coins.
+inline QString consoleCommandWarning(const QString& name, const QByteArray& parameters)
+{
+    const auto args = QJsonDocument::fromJson(parameters).array();
+    const bool keys = name == "dumpprivkey" || name == "dumpwallet" || (name == "gethdkeys" && !args.isEmpty()) ||
+                      (name == "listdescriptors" && !args.isEmpty() && args.at(0) != QJsonValue(false));
+    return keys ? QString("can show private keys: whoever sees them can take your coins") : consoleCommandChange(name);
 }
 // Commands whose arguments can hold a passphrase or a private key: the console
 // history keeps only their name.
