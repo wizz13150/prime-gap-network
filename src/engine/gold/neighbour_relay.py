@@ -339,9 +339,9 @@ class NeighbourRelay:
 
     def start(self):
         self._stop.clear()
-        # A report's delivery stages it in the node's database: one writer thread, never the relay's (bench
-        # zero-doublon34, 20 Dec 2026: up to 2 s each, a reservation 3 s late behind them).
-        self.relay.background_kinds = frozenset({"report"})
+        # No writer thread for reports (benches zero-doublon37 and 39, 20 Dec 2026): with one, audits answered and
+        # accepted never reached a block, twice; without it (benches 34 and 35) never. A report is staged on the relay
+        # thread as before; the Core waits that slowed it are gone (chain view, autonomous_rounds).
         self._thread = threading.Thread(target=self._run, name="gold-neighbour-relay", daemon=True)
         self._thread.start()
 
