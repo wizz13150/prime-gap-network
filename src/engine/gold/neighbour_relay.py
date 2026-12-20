@@ -339,9 +339,13 @@ class NeighbourRelay:
 
     def start(self):
         self._stop.clear()
-        # No writer thread for reports (benches zero-doublon37 and 39, 20 Dec 2026): with one, audits answered and
-        # accepted never reached a block, twice; without it (benches 34 and 35) never. A report is staged on the relay
-        # thread as before; the Core waits that slowed it are gone (chain view, autonomous_rounds).
+        # A report's delivery stages it in the node's database: one writer thread, never the relay's (bench
+        # zero-doublon34, 20 Dec 2026: up to 2 s each, a reservation 3 s late behind them). Bench zero-doublon40 (WIZZ,
+        # 20 Dec 2026) ran without it: the relay thread held 6 s behind report writes and a reservation reached node B
+        # 9 s late. Its two side effects stay fixed in WorkRelay: a take waiting for the report is woken once the
+        # report is written (3a7301d0, bench 37), and an answer that reaches a report during a block is never lost
+        # (autonomous_rounds, benches 39 and 40).
+        self.relay.background_kinds = frozenset({"report"})
         self._thread = threading.Thread(target=self._run, name="gold-neighbour-relay", daemon=True)
         self._thread.start()
 

@@ -599,6 +599,12 @@ class AutonomousRounds:
         # neighbour, first come first; violet, and closed to the other miners, until TAKE_HOLD_SECONDS are over. A
         # miner signs again as its search begins (since), held SEARCH_HOLD_SECONDS; one that stops delays it once.
         self.held = {}
+        # (report key, slot, signature) -> beacon: the draw a take or search was signed on. An answer set aside on
+        # another draw gives back the takes of that draw only, never a take its miner signed since on the chosen one.
+        self.drawn_takes = {}
+        # (report key, beacon, slot, miner): answers set aside on that draw. A take of theirs that arrives after its
+        # answer (the relay keeps no order between kinds) holds nothing (Astra NON-GO 13:50, point 1).
+        self.given = set()
         self.touched = set()  # requests a neighbour changed while refresh was reading Core: kept as they are now
 
     def _index(self, rules, height):
@@ -714,10 +720,13 @@ class AutonomousRounds:
                     old = self.jobs.get(subject)
                     if old is not None and not old[0].prior and old[0].placed == pending[subject]:
                         jobs[subject] = old
+                dropped = {}  # subject -> answers of its old draw, dropped while the report stays here
                 for subject, (old, _) in self.jobs.items():
                     new = jobs.get(subject)
                     if not new or not self._same(old, new[0]):
-                        self.answers.pop(subject, None)
+                        lost = self.answers.pop(subject, None)
+                        if new and lost:
+                            dropped[subject] = old.draw.beacon, lost
                         self.disputes.pop(subject, None)
                         self.offered.pop(subject, None)
                         if subject not in moved:
@@ -732,6 +741,8 @@ class AutonomousRounds:
                     self.answers[subject] = self._merge_pair(jobs[subject][0], self.answers.get(subject, {}),
                                                              answers, late)
                     self.offered.setdefault(subject, set()).update(taken | set(self.offered.get(key, ())))
+                for subject, (beacon, lost) in dropped.items():  # their slots are handed out again on the new draw
+                    self._give_back(jobs[subject][0], self.answers.get(subject, {}), lost, beacon)
                 self.anchors = anchors
                 if self.head is None and self.neighbours is not None:
                     self.offers_from = time.monotonic() + LISTEN_SECONDS
@@ -960,6 +971,7 @@ class AutonomousRounds:
             return
         beacon = min(known, key=lambda b: (len(known[b][1]) < 2, known[b][0], b))
         if beacon == job.draw.beacon:
+            self._give_back_rivals((request, report_id), job, own)
             return
         height, answers = known[beacon]
         rivals = self.rivals.setdefault((request, report_id), {})
@@ -974,6 +986,35 @@ class AutonomousRounds:
         else:
             self.jobs[key], self.anchors[key] = (job, new), height
         self.adopted.add((request, beacon))
+        self._give_back_rivals((request, report_id), job, self.answers[key])
+
+    def _give_back(self, job, kept, lost, beacon):
+        """Answers this report no longer counts (lost, {slot: answer}: set aside on another draw, or dropped with an
+        old draw) while it stays with this job and its answers (kept). An answer is never lost unseen: the take of
+        its author on a slot the job still lacks ends here, and that slot is handed to another miner at once (bench
+        zero-doublon40, 20 Dec 2026: D answered audit 0 of report 23 on the report's own block, the other doors
+        held its draw before the block, D's search held audit 0 for its hour on every door and nobody computed it
+        again). Caller holds the lock."""
+        report, now = _report_key(job), time.monotonic()
+        takes, drawn = self.held.get(report, {}), getattr(self, "drawn_takes", {})
+        if getattr(self, "given", None) is None:
+            self.given = set()
+        for slot, answer in lost.items():
+            if slot in kept:
+                continue
+            self.given.add((report, beacon, slot, answer.actor))
+            for signature, (who, end, began) in list(takes.get(slot, {}).items()):
+                # Only a take signed on that very draw: one whose draw is unknown here is never given back on this
+                # alone (Astra NON-GO 13:50, point 2: it may be its miner's new search on the chosen draw).
+                if who == answer.actor and now < end and drawn.get((report, slot, signature)) == beacon:
+                    takes[slot][signature] = who, 0, began
+                    self.service.stats["given_back"] = self.service.stats.get("given_back", 0) + 1
+
+    def _give_back_rivals(self, report, job, kept):
+        """Every answer held on another draw of this report than the chosen one (_choose). Caller holds the lock."""
+        for beacon, (_, aside) in self.rivals.get(report, {}).items():
+            if beacon != job.draw.beacon:
+                self._give_back(job, kept, aside, beacon)
 
     def _count_idle(self):
         """A search held to the end of its lease while its audit got no answer: the audit waited an hour for nothing
@@ -994,6 +1035,10 @@ class AutonomousRounds:
         for kept in (self.rivals, self.takes, self.searches, self.held):
             for key in [key for key in kept if key not in current]:
                 del kept[key]
+        drawn = getattr(self, "drawn_takes", {})
+        for key in [key for key in drawn if key[0] not in current]:
+            del drawn[key]
+        self.given = {key for key in getattr(self, "given", ()) if key[0] in current}
         requests = {request for request, _ in current}
         self.adopted = {key for key in self.adopted if key[0] in requests}
         self.refused = {key for key in self.refused if key[0] in requests}
@@ -1056,7 +1101,7 @@ class AutonomousRounds:
                     continue
                 if since is not None and self._began((number, report), slot, actor) is None:
                     crossed.append((number, report, beacon, slot))
-                self._hold((number, report), slot, actor, signature, since)
+                self._hold((number, report), slot, actor, signature, since, beacon)
                 if since is not None and not self._searching((number, report), slot, actor, since):
                     accepted = False  # the place is full of takes (MAX_TAKES): nothing held, no search
                 (self.takes if since is None else self.searches).setdefault((number, report), {})[beacon, slot] = \
@@ -1130,7 +1175,7 @@ class AutonomousRounds:
                     (job.draw.report.request, job.draw.report.identity[::-1].hex()), {}).items())],
                 searches=[[*at, piece.decode("ascii")] for at, piece in sorted(self.searches.get(
                     (job.draw.report.request, job.draw.report.identity[::-1].hex()), {}).items())],
-                began=self._began_times(_report_key(job))), sort_keys=True))
+                began=self._began_times(_report_key(job)), drawn=self._drawn_rows(_report_key(job))), sort_keys=True))
                 for key, job, draw, anchor in held if self.answers.get(key) or self.offered.get(key))
 
     def _save(self):
@@ -1178,6 +1223,7 @@ class AutonomousRounds:
                 takes = {(beacon, slot): piece.encode("ascii") for beacon, slot, piece in state.get("signed", ())}
                 searches = {(beacon, slot): piece.encode("ascii") for beacon, slot, piece in state.get("searches", ())}
                 held = self._read_holds(state.get("holds", ()), state.get("began", ()))
+                drawn = self._read_drawn(_report_key(job), state.get("drawn", ()))
             except (KeyError, TypeError, ValueError):
                 continue  # computed again, as before
             with self.lock:
@@ -1186,6 +1232,7 @@ class AutonomousRounds:
                 self.takes[request, item.report.identity[::-1].hex()] = takes
                 self.searches[request, item.report.identity[::-1].hex()] = searches
                 self.held[_report_key(job)] = held
+                self.drawn_takes.update(drawn)
                 if state.get("adopted") is True:
                     self.adopted.add((request, job.draw.beacon))
         self._restored = True
@@ -1283,7 +1330,7 @@ class AutonomousRounds:
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers
 
-    def _hold(self, report, slot, actor, signature, since=None):
+    def _hold(self, report, slot, actor, signature, since=None, beacon=None):
         """An old copy of a take changes nothing: each signature holds once, while its place keeps it. A full place
         keeps only the takes still in force (MAX_TAKES): a hard report sees one search after another. A search holds
         its audit until its lease ends, counted from the second it began. Of two searches that crossed, the one that
@@ -1292,11 +1339,17 @@ class AutonomousRounds:
         takes, now = self.held.setdefault(report, {}).setdefault(slot, {}), time.monotonic()
         left = TAKE_HOLD_SECONDS if since is None else min(SEARCH_HOLD_SECONDS,
                                                            since + SEARCH_HOLD_SECONDS - time.time())
+        # Its answer on that draw came first and was set aside (_give_back): this late take holds nothing.
+        spent = beacon is not None and (report, beacon, slot, actor) in getattr(self, "given", ())
         if len(takes) >= MAX_TAKES and signature not in takes:
             for over in [held for held, (_, end, _) in takes.items() if end <= now]:
                 del takes[over]
         if len(takes) < MAX_TAKES and left > 0:
-            takes.setdefault(signature, (actor, now + left, since))
+            takes.setdefault(signature, (actor, 0 if spent else now + left, since))
+            if beacon is not None:
+                if getattr(self, "drawn_takes", None) is None:
+                    self.drawn_takes = {}
+                self.drawn_takes.setdefault((report, slot, signature), beacon)
         if since is None:
             return
         searches = {signature: _search_rank(report, who, slot, began)
@@ -1371,6 +1424,21 @@ class AutonomousRounds:
         """The second each search began, beside the takes: 66007aa1 reads its takes as they were."""
         return sorted([signature, began] for takes in self.held.get(report, {}).values()
                       for signature, (_, _, began) in takes.items() if began is not None)
+
+    def _drawn_rows(self, report):
+        """The draw each take of this report was signed on, saved with the takes (Astra NON-GO 13:50, point 2)."""
+        return sorted([slot, signature, beacon] for (key, slot, signature), beacon in
+                      getattr(self, "drawn_takes", {}).items() if key == report)
+
+    @staticmethod
+    def _read_drawn(report, saved):
+        """Those draws read back; a line that cannot be read is left: its take's draw stays unknown."""
+        drawn = {}
+        for row in saved if type(saved) is list else ():
+            if (type(row) is list and len(row) == 3 and row[0] in (0, 1) and type(row[1]) is str
+                    and type(row[2]) is str):
+                drawn[(report, row[0], row[1])] = row[2]
+        return drawn
 
     @staticmethod
     def _read_holds(saved, began=()):
@@ -1620,12 +1688,17 @@ class AutonomousRounds:
         late = self.answers.get(prior_key(request))
         if not late:
             return
+        other = None
         for subject, (placed, _) in self.jobs.items():
             if placed.draw.report.request == request and placed.draw.beacon == job.draw.beacon:
                 self.answers[subject] = self._merge_pair(placed, self.answers.get(subject, {}), late)
                 self.offered.setdefault(subject, set()).update(self.offered.get(prior_key(request), ()))
                 self.touched.add(request)
                 return
+            if placed.draw.report.request == request:
+                other = subject, placed
+        if other is not None:  # placed on another draw: these answers are dropped, their takes given back
+            self._give_back(other[1], self.answers.get(other[0], {}), late, job.draw.beacon)
 
     def _qualify(self, subject):
         with self.lock:
@@ -1709,6 +1782,28 @@ class DepositAnswerKind:
         _require(type(item["actor"]) is str and type(item["answer"]) is dict, "Malformed autonomous answer")
         return item
 
+    def _elsewhere(self, job, draw, wire):
+        """(verdict, job, height) of an answer to this placed report on another draw than this node's: the one a
+        door drew before the block, or the report's own block. Bench zero-doublon40 (20 Dec 2026): door D held the
+        report on its own block, the others on the block before; each judged the other's answer "not yet", for good,
+        and D's search held its audit for an hour. Such an answer is kept beside this node's, as receive() and
+        PriorAnswerKind keep it (_keep_on), and the draw that has the answers is chosen (_choose)."""
+        rounds, beacon = self.rounds, wire.get("beacon")
+        try:
+            _id(beacon)
+        except Exception:
+            return False, None, None
+        with rounds.lock:
+            if (job.draw.report.request, beacon) in rounds.refused:
+                return STALE, None, None
+        height = rounds._anchor_verdict(job, beacon)
+        if type(height) is not int:
+            return height, None, None
+        try:
+            return True, rounds._drawn_on(job, draw, beacon, height)[0], height
+        except (KeyError, TypeError, ValueError):
+            return None, None, None  # this node's draw cannot carry it now: judged again later
+
     def verify(self, data):
         rounds = self.rounds
         try:
@@ -1721,10 +1816,17 @@ class DepositAnswerKind:
                 return STALE
             if subject not in rounds.jobs:
                 return None  # its block, or its beacon, has not reached this node yet
-            job = rounds.jobs[subject][0]
-        if wire.get("block") != job.placed.block or wire.get("beacon") != job.draw.beacon:
+            job, draw = rounds.jobs[subject]
+        if wire.get("block") != job.placed.block:
             return None  # another branch, perhaps ahead of this node
-        if not job.draw.allowed(actor):
+        elsewhere = wire.get("beacon") != job.draw.beacon
+        if elsewhere:
+            verdict, job, _ = self._elsewhere(job, draw, wire)
+            if job is None:
+                return verdict
+            if not job.draw.allowed(actor):
+                return None  # this node drew later, perhaps among other auditors: the receipt will tell
+        elif not job.draw.allowed(actor):
             # The window of authors widens with each block: a neighbour one block ahead may already see it.
             return None if actor in job.draw.ranked else False
         try:
@@ -1732,6 +1834,15 @@ class DepositAnswerKind:
         except Exception:
             return False
         with rounds.lock:
+            if elsewhere:
+                if points is not None:
+                    return None  # a dispute counts on this node's own draw only
+                r = job.draw.report
+                known = rounds.rivals.get((r.request, r.identity[::-1].hex()), {}).get(job.draw.beacon, (0, {}))[1]
+                if answer.slot in known:
+                    return True if known[answer.slot] == answer else STALE
+                one = job.draw.universal or job.draw.solo
+                return STALE if not one and any(a.actor == actor for a in known.values()) else True
             if points is None:
                 held = rounds.answers.get(subject, {}).get(answer.slot)
                 if held is not None:
@@ -1744,13 +1855,27 @@ class DepositAnswerKind:
         rounds, item = self.rounds, self._item(data)
         subject, actor, wire = item["request"], item["actor"], item["answer"]
         with rounds.lock:
-            job = rounds.jobs.get(subject, (None,))[0]
-            if job is None or wire.get("block") != job.placed.block or wire.get("beacon") != job.draw.beacon:
+            job, draw = rounds.jobs.get(subject, (None, None))
+            if job is None or wire.get("block") != job.placed.block:
+                return
+            if wire.get("beacon") == job.draw.beacon:
+                answer, points = _answer(job, actor, wire)
+                if points is None and rounds._second_of_one_author(job, subject, actor, answer.slot):
+                    return
+                rounds._keep(subject, actor, answer, points, wire)
+                job = None
+        if job is not None:
+            _, job, height = self._elsewhere(job, draw, wire)
+            if job is None:
                 return
             answer, points = _answer(job, actor, wire)
-            if points is None and rounds._second_of_one_author(job, subject, actor, answer.slot):
+            if points is not None:
                 return
-            rounds._keep(subject, actor, answer, points, wire)
+            r = job.draw.report
+            with rounds.lock:
+                subject = rounds._keep_on(r.request, r.identity[::-1].hex(), actor, job, height, answer, points, wire)
+            if subject is None or subject.startswith(PRIOR):
+                return
         rounds._qualify(subject)
 
     def pieces(self):
@@ -1761,6 +1886,14 @@ class DepositAnswerKind:
                 if job is not None:
                     found.extend(self.encode(rounds.service.genesis, subject, a.actor, _answer_wire(job, a))
                                  for a in pair.values())
+            # The answers set aside on another draw of a placed report travel too: a door that holds that draw
+            # keeps them, the others give back their authors' takes (_give_back). Never lost unseen.
+            for subject, (job, _) in rounds.jobs.items():
+                r = job.draw.report
+                for beacon, (_, aside) in rounds.rivals.get((r.request, r.identity[::-1].hex()), {}).items():
+                    if beacon != job.draw.beacon:
+                        found.extend(self.encode(rounds.service.genesis, subject, a.actor,
+                                                 dict(_answer_wire(job, a), beacon=beacon)) for a in aside.values())
             for subject, held in rounds.disputes.items():
                 found.extend(self.encode(rounds.service.genesis, subject, actor, wire)
                              for (actor, _), wire in held.items())
@@ -1960,7 +2093,7 @@ class TakenKind:
             if found is None:
                 return
             rounds.offered.setdefault(found[0], set()).add((slot, item["actor"]))
-            rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"))
+            rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"), beacon)
             rounds.touched.add(request)
 
     def pieces(self):
