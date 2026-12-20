@@ -509,7 +509,9 @@ class OneSearchPerAudit(shown.Bench):
         self.assertEqual(self.names(self.left), [m.A] * 3)
 
     def test_a_node_older_than_the_second_of_a_search(self):
-        """Its route knows no `since`: the miner signs the take it knows, and the audit is held there."""
+        """Its route knows no `since` (a door older than Beta 134, 0efdbd83): the miner signs the take it knows,
+        which paints the audit there, but never computes on a take alone (Astra, review of 20 Dec 2026): the audit
+        stays offered and a miner whose door holds its search computes it."""
         from light_work_client import WorkConnectionError
         first, second = self.auditor(self.left, m.A, 18), self.right.miner(m.B)
         exchange = first._open_audit_exchange
@@ -521,8 +523,9 @@ class OneSearchPerAudit(shown.Bench):
         first._open_audit_exchange = older
         mine = self.takes(first, self.left)[0]
         self.now += ar.TAKE_HOLD_SECONDS + 1  # its first take is over: only the one signed as its search begins
-        self.assertTrue(first.compute(mine, submit=lambda send: self.assertNotIn(
-            key(mine), {key(t) for t in self.takes(second, self.right)}) or send()))
+        sent = []
+        self.assertFalse(first.compute(mine, submit=sent.append))
+        self.assertEqual(sent, [], "nothing computed, nothing sent")
 
     def test_a_node_cut_from_its_neighbours_hears_them_first(self):
         """No restart: the network was cut, and came back, well after the node started."""
