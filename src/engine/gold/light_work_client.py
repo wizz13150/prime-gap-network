@@ -1361,8 +1361,11 @@ class LightWorkClient:
         combined = body.startswith(b"PGN/GOLD-ROSETTE-CLAIMS/2\0")
         result = self._exchange("POST", "/v1/rosette-claims", "PGN_LIGHT_ROSETTE_CLAIMS_V1",
                                 dict(head_hash=head_hash, claims=script))
+        # "early": claims the node keeps until a block carries their audit (compact_gold_rosettes._too_early).
+        early = result.get("early", 0)
         if (not result["ready"] or result["head_hash"] != head_hash
-                or type(result.get("verified")) is not int or result["verified"] <= 0):
+                or type(result.get("verified")) is not int or type(early) is not int
+                or result["verified"] < 0 or early < 0 or result["verified"] + early <= 0):
             raise WorkConnectionError("Gold rosette acknowledgement differs from the claim tip")
         if combined and result.get("combined_rosettes_retained") is not True:
             raise WorkServiceUnavailable("This Work relay cannot safely retain combined rosette proofs")

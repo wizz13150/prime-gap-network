@@ -14,7 +14,7 @@ from secrets import token_hex
 import sqlite3
 from subprocess import SubprocessError
 from threading import Event, Lock, Thread
-from time import monotonic, time
+from time import monotonic, sleep, time
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
 from early_gold_count_proof import EarlyGoldCountProof
@@ -244,6 +244,9 @@ class CompactAuditHandoff:
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
+        self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
+        self._handover = None                  # the worker that empties the handover queue
+        self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
@@ -566,6 +569,58 @@ class CompactAuditHandoff:
                 self._rosettes_early.popitem(last=False)
             self._rosettes_due.setdefault(self._rosette_key(path, report), [path, state, report, 0])
 
+    def _handover_rosettes(self, path, state, report, head):
+        """Queue the rosettes of a report not audited yet, to hand them over beside the audits: a node that keeps early
+        claims (compact_gold_rosettes._too_early) pays them without another look of the owner. One queue, one worker
+        that empties it (Astra, 20 Dec 2026: a thread per report quit when another held the lock, and a transport
+        failure left its mark set). Never an attempt: a refusal leaves the proof file to the ordinary offer at the
+        audit, which does not build it again; three transport failures in a row give the next look its turn."""
+        key = report.request, state.get("report_root")
+        if self.rosette_builder is None or path.suffix != ".json" or not self._offered_early(path):
+            return
+        with self._files:
+            if key in self._rosettes_handed or key in self._rosettes_early:
+                return
+            if any(next(path.parent.glob(path.name + late + "*"), None) is not None for late in _LATE_ARCHIVES):
+                return  # a report issued again: its late archive offers the same proof (_late_rosettes), once
+            self._rosettes_handed[key] = None
+            while len(self._rosettes_handed) > 4096:
+                self._rosettes_handed.popitem(last=False)
+            self._handovers.append((key, path, state, report, 0))
+            if self._handover is not None and self._handover.is_alive():
+                return  # the worker takes it in turn
+            try:
+                self._handover = Thread(target=self._hand_over, daemon=True, name="rosette-handover")
+                self._handover.start()
+            except RuntimeError:
+                self._handovers.clear()
+                self._rosettes_handed.pop(key, None)
+
+    def _hand_over(self):
+        while True:
+            with self._files:
+                if not self._handovers:
+                    return  # under the same lock as the queueing: an item added now starts a new worker
+                key, path, state, report, failures = self._handovers.popleft()
+            with self._rosette_lock:  # an ordinary offer finishes first; it skips its turn while this one runs
+                try:
+                    detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
+                    self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed, handover=True)
+                    failures = None
+                except (WorkConnectionError, WorkServiceUnavailable):
+                    failures += 1  # the node or its gateway is unreachable: tried again
+                except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
+                    failures = None  # offered again at its audit, as before
+            if failures is None:
+                continue
+            if failures < 3:
+                sleep(2.0 * failures)
+                with self._files:
+                    self._handovers.append((key, path, state, report, failures))
+            else:
+                with self._files:
+                    self._rosettes_handed.pop(key, None)  # the next look hands it over again
+
     def _late_rosettes(self, path, state, report):
         """A reissued or superseded report can settle on a returning branch, and a ticket without a Gold settles
         before the chain takes its rosettes."""
@@ -643,7 +698,7 @@ class CompactAuditHandoff:
         except (KeyError, OSError, TypeError, ValueError):
             return False
 
-    def _stage_rosettes(self, head, script, state):
+    def _stage_rosettes(self, head, script, state, *, handover=False):
         """Offer one ticket's rosettes. A node that answers "invalid scope" is reachable: retrying the same batch
         for ever only held back the rosettes of every later Gold (LB, 16 Dec 2026).
 
@@ -660,8 +715,8 @@ class CompactAuditHandoff:
                     raise  # an outage: the whole batch stays retained
                 return False
 
-        if accepted(script) or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
-                                and self._won_no_gold(state)):
+        if accepted(script) or handover or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
+                                            and self._won_no_gold(state)):
             return
         pending, kept = [self._rosette_entries(script)], False
         while pending:
@@ -703,7 +758,7 @@ class CompactAuditHandoff:
         reader.end()
         return entries
 
-    def _offer_rosettes(self, path, state, report, head, detailed):
+    def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
             raise ValueError("Unexpected rosette proof link")
@@ -741,7 +796,7 @@ class CompactAuditHandoff:
         # A rosette proof cannot reopen a ticket after a settlement reorg.
         # Only the legacy settlement path retires the sealed calculation.
         if raw:
-            self._stage_rosettes(head, self._retained_rosette_script(raw, report), state)
+            self._stage_rosettes(head, self._retained_rosette_script(raw, report), state, handover=handover)
         if ack is not None:
             # Keep the original archive for a later draw. A second cold pass
             # must not rebuild this generation after delivery or an empty result.
@@ -1718,6 +1773,13 @@ class CompactAuditHandoff:
         for request in work.get("audited", ()):
             if request in held and held[request] is not archive:
                 self._early_rosettes(*held[request])
+        # The rosettes of a report not audited yet are handed over at once: the node keeps them until a block carries
+        # the audit. Waiting for "audited" lost them when the owner was computing its next ticket and no longer looked
+        # (bench zero-doublon41-w25, 20 Dec 2026: plages 71 and 34, settled at blocks 9 and 11, never claimed).
+        later = set(work.get("audited", ())) | set(work.get("settled", ()))
+        for request in held:
+            if request not in later and held[request] is not archive:
+                self._handover_rosettes(*held[request], head)
         for request in work.get("settled", ()):
             if request in held:
                 path, state, report = held[request]
