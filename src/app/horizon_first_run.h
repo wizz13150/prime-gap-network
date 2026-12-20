@@ -46,6 +46,8 @@ inline constexpr auto directory = "onboarding/first_run_directory";
 inline constexpr auto miningAtClose = "onboarding/mining_at_close";
 inline constexpr auto autoMine = "onboarding/auto_mine";
 inline constexpr auto autoMinePending = "onboarding/auto_mine_pending";
+// Alex 20 Dec 2026 (Robert): mining restarts at every opening, as it was at the last close.
+inline constexpr auto mineAtEveryOpening = "mining/start_at_every_opening";
 inline constexpr auto extraCorpusWanted = "storage/extra_corpus_wanted";
 }
 
@@ -59,6 +61,7 @@ struct FirstRunAnswers {
     QString name;                // as typed; empty or invalid: no name is saved
     bool publishName{};          // explicit agreement: a published name is permanent
     bool autoMine{true};
+    bool mineAtEveryOpening{};   // every later opening resumes the devices that mined at the close
 };
 
 inline FirstRunAnswers firstRunDefaults()
@@ -340,6 +343,7 @@ inline FirstRunAnswers currentFirstRunAnswers(const QSettings& settings, Horizon
                                                       !settings.value("public/publishDeclined", false).toBool()));
     current.autoMine = mining || settings.value(first_run_key::miningAtClose, false).toBool() ||
                        settings.value(first_run_key::autoMinePending, false).toBool();
+    current.mineAtEveryOpening = settings.value(first_run_key::mineAtEveryOpening, false).toBool();
     return current;
 }
 
@@ -431,6 +435,7 @@ inline FirstRunApplied applyFirstRun(const FirstRunAnswers& answers, QSettings& 
         else { settings.setValue("public/publishDeclined", true); settings.remove("public/confirmedProfileName"); settings.sync(); }
     }
 
+    settings.setValue(first_run_key::mineAtEveryOpening, answers.mineAtEveryOpening);
     if (hooks.changeMining) {
         if (!current || current->autoMine != answers.autoMine) hooks.changeMining(answers.autoMine);
         markFirstRun(settings, outcome, horizonRoleLabel(answers.role));

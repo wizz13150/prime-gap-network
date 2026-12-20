@@ -627,6 +627,7 @@ public:
         answers.name = name.isEmpty() ? QString{} : name_->text();
         answers.publishName = !name.isEmpty() && publish_->isChecked();
         answers.autoMine = autoMine_->isChecked();
+        answers.mineAtEveryOpening = everyOpening_->isChecked();
         return answers;
     }
 
@@ -711,6 +712,7 @@ private:
         if (!current.name.isEmpty() && !current.publishName) publishChoice_ = false;  // refused before: not ticked by itself
         name_->setText(current.name);
         autoMine_->setChecked(current.autoMine);
+        everyOpening_->setChecked(current.mineAtEveryOpening);
     }
 
     FirstRunContext context_;
@@ -760,6 +762,7 @@ private:
     QLabel* gpuPill_{};
     QLabel* cpuTitle_{};
     QCheckBox* autoMine_{};
+    QCheckBox* everyOpening_{};
     QLabel* autoMineText_{};
     QLabel* recapMode_{};
     QLabel* recapWallet_{};
@@ -1053,6 +1056,16 @@ private:
         mine->addWidget(autoMine_);
         autoMineText_ = first_run::label({}, "rowText", mining);
         mine->addWidget(autoMineText_);
+        // Alex 20 Dec 2026 (Robert): the box above is for this time only; this one is for every opening.
+        everyOpening_ = new QCheckBox(QStringLiteral("Start mining every time Horizon opens"), mining);
+        everyOpening_->setObjectName("pgn-first-run-every-opening");
+        everyOpening_->setCursor(Qt::PointingHandCursor);
+        everyOpening_->setAccessibleName(everyOpening_->text());
+        everyOpening_->setAccessibleDescription(QStringLiteral("The devices that were mining when Horizon closed start again. Change it later from your profile badge."));
+        mine->addSpacing(6);
+        mine->addWidget(everyOpening_);
+        auto* everyOpeningText = first_run::label(QStringLiteral("The cards that were mining when Horizon closed start again. You can change this later from your profile badge, top right."), "rowText", mining);
+        mine->addWidget(everyOpeningText);
         content->addWidget(mining);
 
         auto* recap = new QFrame(page);

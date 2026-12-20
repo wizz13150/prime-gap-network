@@ -42,6 +42,7 @@
 #include "update/update_paths.h"
 #include "update/component_update_service.h"
 #include "update/mining_update_resume.h"
+#include "app/mining_at_opening.h"
 #include "update/mining_requested_marker.h"
 #include "mining/cpu_normal_resources.h"
 #include "ui/mining_frame_selection.h"
@@ -1198,6 +1199,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* portableProfile=goldOnlyTestnet?new pgn::app::PortableSocialProfile(
      installedGenesis,applicationDirectory,pgn::app::mutableDataRoot(root),&window):nullptr;
  auto* toolsButton=pgn::ui::createPublicProfileButton(top,portableProfile);topBox->addWidget(toolsButton);
+ // Alex 20 Dec 2026 (Robert): the assistant's "every opening" choice, changeable at any time from the profile badge.
+ if(auto* everyOpening=pgn::ui::addProfileToggle(toolsButton,"Start mining every time Horizon opens",
+      QSettings().value(pgn::app::first_run_key::mineAtEveryOpening,false).toBool())){
+  everyOpening->setObjectName("pgn-profile-every-opening");
+  everyOpening->setToolTip("The cards that were mining when Horizon closed start again when it opens.");
+  QObject::connect(everyOpening,&QAbstractButton::toggled,everyOpening,[](bool on){
+   QSettings settings;settings.setValue(pgn::app::first_run_key::mineAtEveryOpening,on);settings.sync();});
+  if(auto* menu=toolsButton->menu())QObject::connect(menu,&QMenu::aboutToShow,everyOpening,[everyOpening]{
+   const QSignalBlocker quiet(everyOpening);
+   everyOpening->setChecked(QSettings().value(pgn::app::first_run_key::mineAtEveryOpening,false).toBool());});
+ }
  const auto addTool=[&](const QString& title,QWidget* contents){auto* dialog=new QDialog(&window);dialog->setWindowTitle(title);dialog->resize(1180,820);
   auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->addWidget(contents);
   pgn::ui::addProfileTool(toolsButton,title,[dialog]{dialog->show();dialog->raise();dialog->activateWindow();});};
@@ -1235,6 +1247,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  const bool resumeAfterInterruption=!interruptedMining.isEmpty();
  *pendingUpdateResume=pgn::update::miningChoicesAtLaunch(*pendingUpdateResume,interruptedMining);
  if(resumeAfterInterruption)pgn::diagnostics::recordEvent("mining_resume_after_interruption",{{"devices",*pendingUpdateResume}});
+ // Alex 20 Dec 2026 (Robert): with "Start mining every time Horizon opens", the devices that mined at the last
+ // normal close start again through the same resume path as after an update. Consumed at every launch.
+ {QJsonArray opening;
+  try{opening=pgn::app::takeMiningAtOpening(pgn::app::mutableDataRoot(root),installedGenesis,
+       QSettings().value(pgn::app::first_run_key::mineAtEveryOpening,false).toBool());}
+  catch(const std::exception& error){window.setProperty("pgn_opening_resume_error",QString::fromUtf8(error.what()));}
+  if(pendingUpdateResume->isEmpty()&&!opening.isEmpty()){
+   *pendingUpdateResume=opening;pgn::diagnostics::recordEvent("mining_resume_at_opening",{{"devices",opening}});}}
  captureMiningUpdate=[canvas,cpuFleet,pendingUpdateResume]{
   return pgn::ui::captureMiningUpdateChoices(*pendingUpdateResume,cpuFleet->updateResumeChoices(),
       canvas->property("pgn_update_gpu_intents").toJsonObject());
@@ -3251,8 +3271,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // A normal close ends the user's mining request, as a Stop does: the next launch
  // stays stopped. An update or a mode change keeps it (their restart resumes the
  // same choices); a crash, a power cut or a killed process never reaches this point.
- new pgn::ui::MiningCloseRequestWatch(&window,[&window,roleTransition,data=pgn::app::mutableDataRoot(root)]{
+ new pgn::ui::MiningCloseRequestWatch(&window,[&window,&captureMiningUpdate,installedGenesis,roleTransition,data=pgn::app::mutableDataRoot(root)]{
   {QSettings settings;pgn::app::rememberMiningAtClose(settings,QFileInfo::exists(pgn::update::miningRequestedPath(data)));}
+  // Alex 20 Dec 2026 (Robert): "every opening" on, a normal close keeps the devices mining now (none: nothing kept).
+  if(!window.property("pgn_update_shutdown").toBool()){
+   try{const bool keep=QSettings().value(pgn::app::first_run_key::mineAtEveryOpening,false).toBool()&&
+                       QFileInfo::exists(pgn::update::miningRequestedPath(data))&&captureMiningUpdate;
+       pgn::app::saveMiningAtOpening(data,installedGenesis,keep?captureMiningUpdate():QJsonArray{});}
+   catch(const std::exception& error){
+    pgn::diagnostics::recordEvent("mining_opening_state_error",{{"error",QString::fromUtf8(error.what())}});}
+  }
   try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool(),
        roleTransition->pending(window.property("pgn_worker_close_epoch").toULongLong()));}
   catch(const std::exception& error){
