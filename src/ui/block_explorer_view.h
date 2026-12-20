@@ -463,6 +463,8 @@ public:
     rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
     QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.restored?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
+    // Social's Record ranges; nothing before the blocks are read.
+    std::optional<QVector<social::RankedRange>> bestRanges(qint64 from)const{if(!rewardStore_)return {};return rewardStore_->bestRanges(from,100);}
     void wantRewards(){rewardsWanted_=true;startRewards();}
 
     explicit BlockExplorerView(pgn::wallet::CoreRuntime* runtime,QWidget* parent=nullptr):BlockExplorerView(BlockExplorerServices{

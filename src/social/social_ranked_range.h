@@ -1,0 +1,14 @@
+#pragma once
+#include <QString>
+#include <cmath>
+namespace pgn::social {
+// One range of the "Record ranges" ranking (Robert, 12 Dec 2026): what its rosettes are worth, Gold 8, Silver 4,
+// Bronze 2, Rust 1. Read from the blocks of a full node.
+struct RankedRange {
+    QString request,ticketNumber,owner; // owner: the signing script, hex
+    QString start,end;                  // decimal, empty until the report settles
+    qint64 time{};                      // block time of its first reward
+    int points{},counts[4]{};           // Gold, Silver, Bronze, Rust
+    double merit{std::nan("")};         // its best rosette
+};
+}

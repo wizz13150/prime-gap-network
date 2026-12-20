@@ -22,6 +22,12 @@ inline QString leaderboardPeriodName(Window window){
     case Window::Week:return "week_utc";case Window::Month:return "month_utc";case Window::Hour:return "hour_utc";}
     return {};
 }
+// The start of the period now running, UTC; 0 for the whole chain.
+inline qint64 leaderboardWindowStart(Window window,qint64 now){
+    const qint64 day=now-now%86400;
+    switch(window){case Window::Hour:return now-now%3600;case Window::Day:return day;case Window::Week:return day-(day/86400+3)%7*86400;
+    case Window::Month:return day-(QDateTime::fromSecsSinceEpoch(now,Qt::UTC).date().day()-1)*86400;default:return 0;}
+}
 // Independent Qt calendar validation of the server interval; UTC throughout.
 inline std::optional<qint64> leaderboardWindowEnd(Window window,qint64 start){
     if(window==Window::AllTime)return {};

@@ -75,6 +75,9 @@ class LeaderboardHeader final:public QHeaderView {
     int focused_{1},hovered_{-1};
 public:
     std::function<void(int)> onSort;
+    // The words of the seven text columns (the last one is column 11), and the bands above several columns.
+    QStringList captions{"Miner","Positions","Reported","Validated","Audits","Last activity","Largest gap"},groups{"","VALIDATED","","","VALIDATED","BLOCK HEIGHT","RECORDED"};
+    QList<QPair<QPair<int,int>,QString>> bands{{{6,10},"ROSETTES"},{{2,3},"TICKETS"}};
     explicit LeaderboardHeader(QWidget* parent):QHeaderView(Qt::Horizontal,parent){
         setFocusPolicy(Qt::StrongFocus);setSectionsClickable(true);setSortIndicatorShown(true);setHighlightSections(false);setMouseTracking(true);setFixedHeight(58);setDefaultAlignment(Qt::AlignRight|Qt::AlignVCenter);
         setObjectName("pgn-social-miner-sort-header");setAccessibleName("Sort leaderboard. Left and Right choose a metric. Enter or Space changes order.");
@@ -96,11 +99,9 @@ protected:
         QFont font("Segoe UI");font.setPixelSize(11);font.setWeight(QFont::DemiBold);p->setFont(font);p->setPen(D::color(D::TextMuted));
         if(leaderboardAwardColumn(col)){const auto icon=qvariant_cast<QIcon>(model()->headerData(col,orientation(),Qt::DecorationRole));const int x=r.center().x()-19;icon.paint(p,QRect(x,r.top()+25,24,28));font.setPixelSize(12);font.setWeight(QFont::Bold);p->setFont(font);p->setPen(D::color(D::TextSoft));p->drawText(QRect(x+25,r.top()+27,13,23),Qt::AlignCenter,QString("QGSBR").mid(col-6,1));}
         else{
-            const QStringList captions{"Miner","Positions","Reported","Validated","Audits","Last activity"};
-            const QStringList groups{"","VALIDATED","","","VALIDATED","BLOCK HEIGHT"};
             const QRect textRect(r.left()+(col?8:16),r.top()+27,r.width()-(col?26:30),23);
-            p->setPen(D::color(D::TextSoft));font.setPixelSize(12);p->setFont(font);p->drawText(textRect,col?Qt::AlignRight|Qt::AlignVCenter:Qt::AlignLeft|Qt::AlignVCenter,col==11?QString("Largest gap"):captions[col]);
-            font.setPixelSize(11);p->setFont(font);p->setPen(D::color(D::TextMuted));p->drawText(r.adjusted(12,4,-14,-30),col?Qt::AlignRight|Qt::AlignVCenter:Qt::AlignLeft|Qt::AlignVCenter,col==11?QString("RECORDED"):groups[col]);
+            p->setPen(D::color(D::TextSoft));font.setPixelSize(12);p->setFont(font);p->drawText(textRect,col?Qt::AlignRight|Qt::AlignVCenter:Qt::AlignLeft|Qt::AlignVCenter,captions.value(qMin(col,6)));
+            font.setPixelSize(11);p->setFont(font);p->setPen(D::color(D::TextMuted));p->drawText(r.adjusted(12,4,-14,-30),col?Qt::AlignRight|Qt::AlignVCenter:Qt::AlignLeft|Qt::AlignVCenter,groups.value(qMin(col,6)));
             if(sortIndicatorSection()==col){p->setPen(Qt::NoPen);p->setBrush(D::color(D::Accent));const int x=r.right()-8,y=r.top()+39;QPolygon triangle;const int d=sortIndicatorOrder()==Qt::AscendingOrder?-1:1;triangle<<QPoint(x-3,y-2*d)<<QPoint(x+3,y-2*d)<<QPoint(x,y+2*d);p->drawPolygon(triangle);}
         }
         if(hasFocus()&&focused_==col){p->setBrush(Qt::NoBrush);p->setPen(QPen(D::color(D::AccentDim),2));p->drawRoundedRect(r.adjusted(3,3,-3,-3),5,5);}
@@ -108,7 +109,7 @@ protected:
     }
     void paintEvent(QPaintEvent* event)override{
         QHeaderView::paintEvent(event);QPainter p(viewport());QFont f("Segoe UI");f.setPixelSize(11);f.setWeight(QFont::DemiBold);p.setFont(f);p.setPen(D::color(D::TextMuted));
-        for(const auto& group:QList<QPair<QPair<int,int>,QString>>{{{6,10},"ROSETTES"},{{2,3},"TICKETS"}}){const int a=group.first.first,b=group.first.second;const QRect r(sectionViewportPosition(a),4,sectionViewportPosition(b)+sectionSize(b)-sectionViewportPosition(a),20);p.drawText(r,Qt::AlignCenter,group.second);}
+        for(const auto& group:bands){const int a=group.first.first,b=group.first.second;const QRect r(sectionViewportPosition(a),4,sectionViewportPosition(b)+sectionSize(b)-sectionViewportPosition(a),20);p.drawText(r,Qt::AlignCenter,group.second);}
     }
 };
 class LeaderboardTable final:public QTableWidget {

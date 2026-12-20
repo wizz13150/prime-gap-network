@@ -1,4 +1,5 @@
 #pragma once
+#include "social/social_ranked_range.h"
 #include "social/social_chain_gold.h"
 #include "ui/block_rewards.h"
 #include <QDir>
@@ -127,7 +128,7 @@ public:
     }
     // Robert, 12 Dec 2026: the best ranges by points, Gold 8, Silver 4, Bronze 2, Rust 1, of a period that starts at
     // from (0: the whole chain). A range belongs to the hour of its first reward; equal points: the best merit first.
-    struct RankedRange { QString request,ticketNumber,owner,start,end;qint64 time{};int points{},counts[4]{};double merit{std::nan("")}; };
+    using RankedRange=social::RankedRange;
     static constexpr int pointsOf(Kind kind){return groupOf(kind)==Group::Golds?8:kind==Kind::Silver?4:kind==Kind::Bronze?2:kind==Kind::Rust?1:0;}
     QVector<RankedRange> bestRanges(qint64 from,int limit)const{
         QVector<RankedRange> out;if(!open_)return out;QSqlQuery q(base());q.setForwardOnly(true);

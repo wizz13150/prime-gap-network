@@ -20,6 +20,7 @@
 #include <QImage>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QKeyEvent>
@@ -472,13 +473,33 @@ static void chainGoldCards(){
     check(records.size()==1&&records[0].kind==social::ChainCard::Kind::MeritRecord&&found.size()==5&&social::chainCardsOf("global",cards).isEmpty(),"Merit records in one channel, every other Gold in the other");
     check(social::chainCardsOf("golds",cards,2).size()==2&&social::chainCardsOf("golds",cards,2)[1].id==found[4].id,"A long list keeps its newest cards");
 }
+// Robert's record ranges: shown in place of the miners, over the same periods; without blocks the view says why.
+static void recordRanges(){
+    QTemporaryDir dir;ui::SocialView view(dir.filePath("ranges.json"));qint64 asked=-1;QVector<social::RankedRange> rows(2);
+    rows[0].owner="0014ee5f";rows[0].points=14;rows[0].counts[0]=1;rows[0].counts[1]=1;rows[0].counts[2]=1;rows[0].start="150474000000000000000";rows[0].end="150474250000000000000";rows[0].ticketNumber="1894";rows[0].merit=28.799;rows[0].time=1797790000;
+    rows[1].owner="0014a432";rows[1].points=1;rows[1].counts[3]=1;rows[1].time=1797780000;
+    view.resize(1380,820);view.show();view.selectSection(social::Section::Miners);settle();
+    auto* table=view.findChild<QTableWidget*>("pgn-social-record-ranges");auto* miners=view.findChild<QTableWidget*>("pgn-social-miners");auto* note=view.findChild<QLabel*>("pgn-social-record-ranges-note");
+    check(table&&miners&&note&&!table->isVisible(),"the miners come first");
+    view.findChild<QPushButton*>("pgn-social-mode-ranges")->click();settle();check(!table->isVisible()&&note->text().contains("full node"),"without blocks the view says why");
+    view.setRankedRangeReader([&](qint64 from)->std::optional<QVector<social::RankedRange>>{asked=from;return from?QVector<social::RankedRange>{}:rows;});settle();
+    check(asked==0&&table->isVisible()&&!miners->isVisible()&&table->rowCount()==2,"the ranges take the place of the miners");
+    check(table->item(0,4)->text()=="14"&&table->item(0,2)->text()=="1.50474e20"&&table->item(0,3)->text()=="1894"&&table->item(0,7)->text()=="1"&&table->item(1,10)->text()=="1","a row tells its range, its ticket, its points and its rosettes");
+    check(table->item(1,2)->text()==QString(QChar(0x2014))&&table->item(1,11)->text()==QString(QChar(0x2014)),"an unknown start or merit is not invented");
+    view.findChild<QPushButton*>("pgn-social-period-today")->click();settle();const auto now=QDateTime::currentSecsSinceEpoch();
+    check(asked%86400==0&&asked<=now&&asked>now-2*86400&&!table->isVisible()&&note->text().startsWith("No range"),"the period is passed on and an empty one is said");
+    view.findChild<QPushButton*>("pgn-social-mode-miners")->click();settle();check(!note->isVisible()&&!view.findChild<QLineEdit*>("pgn-social-search-3")->isHidden(),"the miners come back");
+    using W=social::Window;const qint64 at=1797790000; // Sunday 20 Dec 2026, 17:26:40 UTC
+    check(social::leaderboardWindowStart(W::AllTime,at)==0&&social::leaderboardWindowStart(W::Hour,at)==at-at%3600&&social::leaderboardWindowStart(W::Day,at)==at-at%86400,"hour and day starts");
+    for(const auto w:{W::Hour,W::Day,W::Week,W::Month}){const auto start=social::leaderboardWindowStart(w,at);const auto end=social::leaderboardWindowEnd(w,start);check(end&&start<=at&&at<*end,"a period does not hold the present");}
+}
 int main(int argc,char** argv){
     try{
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QCoreApplication::setOrganizationName("PGN-test-social-timeline");QSettings().clear();   // the members width starts unset
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();cards();chainGoldCards();members();widget();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
+        rows();cards();chainGoldCards();members();widget();recordRanges();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
         QSettings().clear();std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

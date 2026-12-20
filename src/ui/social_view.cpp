@@ -18,6 +18,7 @@
 #include "ui/social_entry_delegate.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/social_leaderboard_table.h"
+#include "ui/ranked_ranges_table.h"
 #include "ui/social_icons.h"
 #include "ui/social_chat_style.h"
 #include "ui/social_workspace_refinement.h"
@@ -147,13 +148,18 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* members=new QPushButton("Members");members->setObjectName("pgn-social-toggle-members");members->setCheckable(true);members->setChecked(true);members->setIcon(SocialIcon(SocialGlyph::Members,QColor("#bdd5d8")));members->setIconSize({18,18});tools->addWidget(members);
             connect(members,&QPushButton::toggled,this,[this](bool shown){membersPane_->setVisible(shown);});}
         p.refresh=new QPushButton("Refresh");p.refresh->setObjectName(QString("pgn-social-refresh-%1").arg(i));if(i==0){p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#bdd5d8")));p.refresh->setIconSize({17,17});}tools->addWidget(p.refresh);
-        connect(p.refresh,&QPushButton::clicked,this,[this,i]{pages_[i].asked=true;read(i);});
+        connect(p.refresh,&QPushButton::clicked,this,[this,i]{pages_[i].asked=true;read(i);if(i==3)refreshRankedRanges();});
         // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
         new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
         auto* browse=new QWidget;auto* browseBox=vertical(browse);
         if(i==3){browse->setObjectName("pgn-social-ranking-content");browseBox->setSpacing(0);
             auto* toolbar=new QWidget;toolbar->setObjectName("pgn-social-ranking-toolbar");auto* cap=vertical(toolbar,16);cap->setSpacing(12);
-            auto* title=text("Leaderboard");title->setObjectName("pgn-social-ranking-title");auto* titleRow=new QHBoxLayout;titleRow->setSpacing(12);titleRow->addWidget(title);titleRow->addStretch();titleRow->addWidget(p.windowInfo);cap->addLayout(titleRow);
+            auto* title=text("Leaderboard");title->setObjectName("pgn-social-ranking-title");auto* titleRow=new QHBoxLayout;titleRow->setSpacing(12);titleRow->addWidget(title);
+            // Robert, 12 Dec 2026: the miners, or the best ranges, over the same periods.
+            auto* mode=new QWidget;mode->setObjectName("pgn-social-ranking-mode");auto* modeBox=new QHBoxLayout(mode);modeBox->setContentsMargins(3,3,3,3);modeBox->setSpacing(2);auto* modes=new QButtonGroup(mode);modes->setExclusive(true);
+            for(const bool ranges:{false,true}){auto* button=new QPushButton(ranges?"Record ranges":"Miners");button->setObjectName(ranges?"pgn-social-mode-ranges":"pgn-social-mode-miners");button->setCheckable(true);button->setChecked(!ranges);button->setMinimumHeight(32);
+                modes->addButton(button);modeBox->addWidget(button);connect(button,&QPushButton::clicked,this,[this,ranges]{showRankedRanges(ranges);});}
+            titleRow->addWidget(mode);titleRow->addStretch();titleRow->addWidget(p.windowInfo);cap->addLayout(titleRow);
             p.search->setPlaceholderText("Search loaded miners");p.search->setMaximumWidth(330);p.search->setMinimumWidth(230);tools->setStretchFactor(p.search,0);tools->insertStretch(1,1);p.refresh->setMinimumHeight(32);
             p.search->addAction(SocialIcon(SocialGlyph::Search,SocialDark::color(SocialDark::TextMuted)),QLineEdit::LeadingPosition);p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#f1fbf7")));p.refresh->setIconSize({17,17});
             p.refresh->setText({});p.refresh->setToolTip("Refresh leaderboard");p.refresh->setAccessibleName("Refresh leaderboard");
@@ -195,7 +201,11 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         p.empty->setObjectName(QString("pgn-social-empty-%1").arg(i));emptyBox->addWidget(p.empty);emptyBox->addStretch();p.dataSlot->addWidget(emptyPane);
         p.dataSlot->setCurrentIndex(1);
         if(i==2){auto* headers=new QHBoxLayout;headers->setContentsMargins(24,4,12,4);headers->setSpacing(0);headers->addWidget(text("Topic"),1);for(const auto& spec:QList<QPair<QString,int>>{{"Participants",140},{"Replies",88},{"Activity",140},{"State",100}}){auto* label=text(spec.first);label->setFixedWidth(spec.second);headers->addWidget(label);}browseBox->addLayout(headers);}
-        browseBox->addWidget(p.dataSlot,1);
+        auto* rowsBox=browseBox;
+        if(i==3){rankingRows_=new QWidget;rowsBox=vertical(rankingRows_);rowsBox->setSpacing(0);browseBox->addWidget(rankingRows_,1);
+            rangeRows_=new QWidget;auto* rangeBox=vertical(rangeRows_);rangeBox->setSpacing(8);ranges_=new RankedRangesTable;ranges_->setStyleSheet(SocialLeaderboardTableStyle());rangeBox->addWidget(ranges_,1);
+            rangesNote_=text({});rangesNote_->setObjectName("pgn-social-record-ranges-note");rangesNote_->setProperty("caption",true);rangeBox->addWidget(rangesNote_);rangeRows_->hide();browseBox->addWidget(rangeRows_,1);}
+        rowsBox->addWidget(p.dataSlot,1);
         auto* pager=new QHBoxLayout;p.count=text({});p.count->setObjectName(QString("pgn-social-loaded-%1").arg(i));pager->addWidget(p.count,1);
         if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);
             // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
@@ -207,7 +217,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             // Enter in the search box goes back from the conversation to the results.
             connect(p.search,&QLineEdit::returnPressed,this,[this,chat]{if(chat->inContext()){chat->showInContext(false);filter(0);}});
             chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
-        p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);browseBox->addLayout(pager);
+        p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);rowsBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
         if(i==0){
             layout->setContentsMargins(0,0,0,0);auto* columns=new QHBoxLayout;columns->setSpacing(0);
@@ -543,9 +553,35 @@ void SocialView::readThread(){
 }
 
 void SocialView::setChainGolds(QVector<social::ChainGold> golds){
+    refreshRankedRanges();
     if(chainGolds_&&chainGolds_->size()==golds.size()&&std::equal(golds.begin(),golds.end(),chainGolds_->begin(),
         [](const social::ChainGold& a,const social::ChainGold& b){return a.block==b.block&&a.rosettes==b.rosettes;}))return;
     chainGolds_=std::move(golds);rebuildChainCards();
+}
+QHash<QString,social::Miner> SocialView::signingMiners()const{
+    // A reward is paid to one of the miner's signing scripts, not to its social profile script.
+    QHash<QString,social::Miner> out;
+    for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& miner:snapshot->miners){
+        if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)if(!script.isEmpty()&&!out.contains(script))out.insert(script,miner);
+        if(!miner.profileScript.isEmpty()&&!out.contains(miner.profileScript))out.insert(miner.profileScript,miner);}
+    return out;
+}
+void SocialView::setRankedRangeReader(std::function<std::optional<QVector<social::RankedRange>>(qint64)> reader){rankedRangeReader_=std::move(reader);refreshRankedRanges();}
+void SocialView::showRankedRanges(bool shown){
+    rankingRows_->setVisible(!shown);rangeRows_->setVisible(shown);
+    // The search and "Me" act on the miners' rows only.
+    pages_[3].search->setVisible(!shown);if(auto* me=findChild<QPushButton*>("pgn-social-me"))me->setVisible(!shown);refreshRankedRanges();
+}
+void SocialView::refreshRankedRanges(){
+    if(!ranges_||rangeRows_->isHidden())return;
+    const auto window=static_cast<social::Window>(qMax(0,pages_[3].filter->currentIndex()));
+    const auto found=rankedRangeReader_?rankedRangeReader_(social::leaderboardWindowStart(window,QDateTime::currentSecsSinceEpoch())):std::nullopt;
+    const auto miners=signingMiners();
+    ranges_->setRanges(found.value_or(QVector<social::RankedRange>{}),[&](const QString& script){const auto known=miners.constFind(script);
+        return known==miners.cend()?RankedRangesTable::Who{script,"Miner "+script.left(8),false}:RankedRangesTable::Who{known->id,known->name,ownLeaderboardRow(*known)};});
+    ranges_->setVisible(found&&!found->isEmpty());
+    rangesNote_->setText(!found?QString("A full node reads this ranking from the blocks: it appears here once they are read."):found->isEmpty()?QString("No range has earned a rosette in this period yet.")
+        :QString("%1 best ranges \u00b7 Gold 8 points, Silver 4, Bronze 2, Rust 1").arg(found->size()));
 }
 void SocialView::rebuildChainCards(){
     if(!chainGolds_)return;
@@ -628,7 +664,7 @@ bool leaderboardFresh(const social::Snapshot& snapshot,qint64 now){
 
 void SocialView::selectLeaderboardWindow(int index,bool restoreSaved){
     if(index<0||static_cast<size_t>(index)>=leaderboardCache_.size())return;
-    ++leaderboardJumpGeneration_;
+    ++leaderboardJumpGeneration_;refreshRankedRanges();
     auto& page=pages_[3];
     leaderboardStartupRetries_=0;
     ++page.generation;

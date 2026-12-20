@@ -1,4 +1,5 @@
 #pragma once
+#include "social/social_ranked_range.h"
 #include "social/social_data.h"
 #include "social/social_drafts.h"
 #include <QUrl>
@@ -8,6 +9,7 @@
 #include "social/social_leaderboard_names.h"
 #include <QWidget>
 #include <QTimer>
+#include <QHash>
 #include <QMap>
 #include <QPointer>
 #include <array>
@@ -16,7 +18,7 @@ class QLabel;class QLineEdit;class QPlainTextEdit;class QPushButton;class QTabWi
 class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QStackedWidget;
 class QDialog;
 namespace pgn::ui {
-class ForumThread;
+class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
 public:
     explicit SocialView(QString draftPath,social::Services services={},QWidget* parent=nullptr);
@@ -25,6 +27,9 @@ public:
     void setLeaderboardCacheScope(QString directory, QString genesis);
     // Every Gold of the chain, read from the blocks by a full node: the cards then come from the chain alone.
     void setChainGolds(QVector<social::ChainGold> golds);
+    // Robert's best ranges since a time (0: the whole chain); nothing when this Horizon does not read the blocks itself.
+    void setRankedRangeReader(std::function<std::optional<QVector<social::RankedRange>>(qint64)> reader);
+    void refreshRankedRanges();
     void setLeaderboardNameReader(social::LeaderboardNameReader reader);
     void setLeaderboardTipReader(std::function<QString()> reader);
     void setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader);
@@ -107,6 +112,8 @@ private:
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
     void renderMembers();           // people of the channel and miners at work, from data already loaded
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
+    std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
+    QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
