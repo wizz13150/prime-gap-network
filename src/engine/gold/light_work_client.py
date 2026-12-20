@@ -11,8 +11,8 @@ import os
 import re
 import ssl
 import struct
-from threading import Lock
-from time import perf_counter, time
+from threading import Lock, Thread
+from time import perf_counter, sleep, time
 from urllib.parse import urlsplit
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
@@ -23,7 +23,8 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
-from self_reservations import HOUR, SKEW, SelfReservation, lane_request, reservation_challenge, worker_generation
+from self_reservations import (HOUR, SKEW, LeaseEnd, SelfReservation, lane_request, lease_end_challenge,
+                               reservation_challenge, worker_generation)
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
                            validate_report_challenge, validate_ticket_challenge, worker_ticket_challenge)
@@ -575,6 +576,7 @@ class LightWorkClient:
         self._door_tickets = None
         # Voie B: the card this client mines for (0..63). Each worker keeps its own ticket under the same identity.
         self.worker = 0
+        self._door_signer = None  # the ticket signer of the door dialogue: it also signs the end of each lease
         self._audit_worker_leases = {}
         self._audit_paired_batches = {}
         self._local_audit_progress = {}
@@ -1181,7 +1183,10 @@ class LightWorkClient:
             payload["deposit"] = deposit
         gateway = self._assigned_work_gateway(head_hash, report)
         params = ("POST", "/v1/planned-report", "PGN_LIGHT_PLANNED_WORK_V1", payload)
-        result = self._exchange(*params) if gateway is None else self._exchange_at(gateway, *params)
+        if gateway is None:
+            result, gateway = self._exchange_with_gateway(*params)  # the door that holds the report gets its end
+        else:
+            result = self._exchange_at(gateway, *params)
         assignment = result.get("work")
         if (not result["ready"] or result["head_hash"] != head_hash or result.get("report_staged") is not True
                 or type(assignment) is not dict or assignment.get("anchor") != anchor
@@ -1191,6 +1196,7 @@ class LightWorkClient:
             raise WorkConnectionError("Compact report confirmation differs from the signed commitment")
         if self._door_tickets is not None:
             self._door_tickets.reported(report.request, report.assigned_ticket)
+            self._door_end(report, head_hash, gateway)
         if early_ack is not None:
             opening = result.get("early_audit")
             if (type(opening) is not dict or opening.keys() != {"anchor", "challenger", "nonce", "report"}
@@ -1874,9 +1880,72 @@ class LightWorkClient:
             return None if refusal in ("closed", "expired") else piece
         raise WorkServiceUnavailable(f"The full node did not keep the reservation ({refusal})")
 
+    # Attempts to deliver one lease end, seconds after the report (Astra: a signature may wait 15 then 60 s, a door may
+    # be busy); never past the lease's hour E, when the end means nothing any more.
+    END_RETRIES = (0, 1, 2, 4, 8, 16, 32, 64)
+    END_MAX = 16  # lease ends in flight at once (one per ticket of each card)
+
+    def _door_end(self, report, head_hash, gateway):
+        """Tell the network this lease is over, its report staged (self_reservations.LeaseEnd): the neighbours free
+        this miner's worker without waiting for the report's block, so its next ticket travels in seconds (bench
+        zero-doublon10, 20 Dec 2026). In the background, once per lease: never blocks the miner. An older door, a
+        refusal or an outage only leaves things as before (the report's block frees the worker). Returns the thread."""
+        sign = self._door_signer
+        if not self.door_dialogue or sign is None or not report.assigned_ticket:
+            return None
+        try:
+            lease = SelfReservation.from_lease(self.genesis, report.request, report.range_number, report.owner,
+                                               report.assigned_ticket)
+        except ValueError:
+            return None
+        identity = report.identity[::-1].hex()
+        lock = self.__dict__.setdefault("_door_ends_lock", Lock())
+        with lock:
+            ends = self.__dict__.setdefault("_door_ends", set())
+            if lease.digest() in ends or len(ends) >= self.END_MAX:
+                return None
+            ends.add(lease.digest())
+
+        def run():
+            try:
+                payload = None
+                for delay in self.END_RETRIES:
+                    if delay:
+                        sleep(delay)
+                    if lease.deadline <= time():
+                        return
+                    try:
+                        if payload is None:  # signed once, tried again only while the signer is not ready
+                            payload = dict(end=LeaseEnd(lease, identity, sign(lease_end_challenge(lease, identity))).wire())
+                        exchange = ("POST", "/v1/self-reservation-end", DOOR_SCHEMA, payload)
+                        # Always the door that holds the report (Astra): any other answers "no-report".
+                        reply = (self._exchange_with_gateway(*exchange)[0] if gateway is None
+                                 else self._exchange_at(gateway, *exchange))
+                    except Exception as error:  # a busy signer, an older door (404), an outage: try again, then let it be
+                        logging.getLogger(__name__).info("The lease end was not delivered: %s", error)
+                        continue
+                    result = reply.get("end") if type(reply) is dict else None
+                    if type(result) is not dict or result.get("kept") is True:
+                        return
+                    if result.get("refusal") != "unknown":
+                        logging.getLogger(__name__).info("The lease end was refused: %s", result.get("refusal"))
+                        return
+            finally:
+                with lock:
+                    ends.discard(lease.digest())
+        worker = Thread(target=run, name="pgn-lease-end", daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            with lock:
+                ends.discard(lease.digest())
+            return None
+        return worker
+
     def _door_planned_work(self, head, anchor, owner, sign, folder, options):
         """The planned work of a Light Miner alone: its own signed reservation, kept by a full node, then the
         range Core resolves for it. The hour is the one this miner signed."""
+        self._door_signer = sign
         head_hash = head["head_hash"]
         with self._door_lock:
             tickets = self._door_state(folder, owner)

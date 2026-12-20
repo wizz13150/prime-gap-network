@@ -39,10 +39,12 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import FULL, POOL, SKEW, WORKERS, PoolShort, SelfReservation, lane_request, workers_active
+from self_reservations import (FULL, POOL, SKEW, WORKERS, LeaseEnd, PoolShort, SelfReservation, lane_request,
+                               workers_active)
 from work_relay import STALE
 
 RESERVATION = "reservation"
+RESERVATION_END = "reservation-end"
 SEARCHED = "searched"
 _FIELDS = frozenset({"genesis", "owner", "range", "request", "deadline", "generation", "signature"})
 DOOR_SCHEMA = "PGN_LIGHT_SELF_RESERVATION_V1"
@@ -437,6 +439,73 @@ class SelfReservationService:
             self._check_tip(head)
         return {**offer, "range": str(number), "request": lane_request(self.gateway.genesis, anchor, number)}
 
+    def end(self, payload):
+        """POST /v1/self-reservation-end: keep the end of a lease its owner signed once its report is staged
+        (self_reservations.LeaseEnd) and announce it at once. Returns kept True, or kept False with a refusal.
+
+        Bound to no head (Astra): a block between the report and this call is exactly the case it is for. Kept only
+        when this node holds the report of that very lease: a signed end alone does not prove the report."""
+        if type(payload) is not dict or not {"end"} <= payload.keys() <= {"end", "head_hash"}:
+            raise InvalidScope("Expected a signed lease end")
+        try:
+            end = LeaseEnd.from_wire(payload["end"], self.gateway.genesis)
+        except (TypeError, ValueError) as error:
+            raise InvalidScope("Malformed lease end") from error
+        store = self.store
+        if store is None:
+            raise InvalidScope("This node keeps no self reservation")
+        if store.staged_report(end.lease) != end.report:
+            return {"kept": False, "refusal": "no-report"}
+        return self._keep_end(store, end)
+
+    def _keep_end(self, store, end):
+        verdict = store.end(end)
+        if verdict is True:
+            self._announce()
+            return {"kept": True}
+        return {"kept": False, "refusal": "unknown" if verdict is None else str(verdict)}
+
+    def own_report_staged(self, request, range_number, owner, proof):
+        """This node's own miner staged the report of its own lease here (the local route): the node signs the end
+        of that lease itself, in the background (a signature may wait), so its neighbours free its next ticket
+        without waiting for the report's block (Astra, Q1). Never raises: the block frees it all the same."""
+        store, assignments = self.store, self.gateway.ticket_assignments
+        signer = None if assignments is None else assignments.self_signer(self.gateway.genesis)
+        if store is None or signer is None or signer.script != owner or not proof:
+            return None
+
+        try:
+            lease = SelfReservation.from_lease(self.gateway.genesis, request, range_number, owner, proof)
+        except ValueError:
+            return None
+        with self._lock:
+            ending = self.__dict__.setdefault("_ending", set())
+            if lease.digest() in ending or len(ending) >= 16:
+                return None  # one end per lease at a time (Astra: a report staged again starts no second thread)
+            ending.add(lease.digest())
+
+        def run():
+            try:
+                report = store.staged_report(lease)
+                if report is None:
+                    return
+                challenge = LeaseEnd(lease, report, "x").challenge()
+                self._keep_end(store, LeaseEnd(lease, report, signer.sign(owner, challenge)))
+            except Exception as error:  # the end is a shortcut; the report's block frees the worker as before
+                import logging
+                logging.getLogger(__name__).info("The end of this node's own lease was not kept: %s", error)
+            finally:
+                with self._lock:
+                    ending.discard(lease.digest())
+        worker = threading.Thread(target=run, name="pgn-lease-end", daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            with self._lock:
+                ending.discard(lease.digest())
+            return None
+        return worker
+
     def deposit(self, payload):
         """POST /v1/self-reservation: keep the reservation a Light Miner signed. Returns kept True, or
         kept False with the refusal (self_reservations: forged, expired, backdated, ahead, taken, held, full)."""
@@ -638,6 +707,45 @@ class ReservationKind:
         return [self.encode(piece) for piece in store.live().values()]
 
 
+class ReservationEndKind:
+    """The end of a lease, signed by its owner once its report is staged (self_reservations.LeaseEnd): it frees the
+    owner's worker at every node that holds that very lease, before the report's block. Urgent, like the owner's
+    next reservation that waits for it. An older node does not know this kind: it ignores it."""
+
+    name = RESERVATION_END
+
+    def __init__(self, service):
+        self.service = service
+
+    @property
+    def genesis(self):
+        return self.service.gateway.genesis
+
+    def encode(self, end):
+        return encode_piece({**end.wire(), "genesis": self.genesis})
+
+    def _end(self, data):
+        item = decode_piece(data, self.genesis, frozenset({"genesis", "lease", "report", "signature"}))
+        return LeaseEnd.from_wire(item, self.genesis)
+
+    def verify(self, data):
+        try:
+            end = self._end(data)
+        except (ValueError, TypeError):
+            return False
+        store = self.service.store
+        return STALE if store is None else store.judge_end(end)
+
+    def deliver(self, data):
+        store = self.service.store
+        if store is None or store.end(self._end(data)) is not True:
+            raise ValueError("The lease end was not kept")
+
+    def pieces(self):
+        store = self.service.store
+        return [] if store is None else [self.encode(end) for end in store.ended()]
+
+
 class SearchedKind:
     """Free ranges already searched without a Gold, told from neighbour to neighbour.
 
@@ -730,5 +838,6 @@ def add_self_reservation_kind(relay, gateway):
     if relay is not None:
         service.announce = getattr(relay, "publish_soon", None)
         relay.add_kind(ReservationKind(service))
+        relay.add_kind(ReservationEndKind(service))
         relay.add_kind(SearchedKind(service))
     return service
