@@ -82,9 +82,12 @@ protected:
                 rule(range-Gap/2);
                 if(counters){
                     rule(tickets-Gap/2);
-                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink){put(p,x,HeadLine,title,heading(),ink);put(p,x,52,value,figure(25),Bright);};
-                    cell(tickets,"CONFIRMED",QString::number(coverage_.confirmedTickets),Title);
-                    cell(tickets+counters/2+4,"FIRST MISSING",coverage_.firstMissing,"#f3c66b");
+                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink){
+                        // A billion tickets fits at full size; beyond, the figure shrinks rather than being cut (Alex, 20 Dec 2026).
+                        int size=25;while(size>11&&wide(figure(size),value)>counters/2-14)--size;
+                        put(p,x,HeadLine,title,heading(),ink);put(p,x,52,value,figure(size),Bright);};
+                    cell(tickets,"CONFIRMED TICKETS",QString::number(coverage_.confirmedTickets),Title);
+                    cell(tickets+counters/2,"FIRST MISSING TICKET",coverage_.firstMissing,"#f3c66b");
                 }
                 return;
             }
@@ -95,7 +98,7 @@ private:
     static constexpr int Margin=18,Gap=48;
     struct Places{int left,range,right,tickets,counters;};
     Places places()const{
-        const int counters=width()>=1000?250:0,room=width()-2*Margin-Gap-(counters?Gap+counters:0),left=int(room*.54),right=room-left,range=Margin+left+Gap;
+        const int counters=width()>=1000?std::clamp(width()/4,300,340):0,room=width()-2*Margin-Gap-(counters?Gap+counters:0),left=int(room*.54),right=room-left,range=Margin+left+Gap;
         return {left,range,right,range+right+Gap,counters};
     }
     void drawDomain(QPainter& p,int x,int width)const{
