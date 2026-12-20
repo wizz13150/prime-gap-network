@@ -172,11 +172,15 @@ public:
             const auto hundredths=[](qint64 value){return QString("%1.%2").arg(value/100).arg(value%100,2,10,QChar('0'));};
             const bool beaten=message.cardBeaten>=0;const QString value=hundredths(message.cardMerit),under=beaten?"was "+hundredths(message.cardBeaten):QString("merit");
             const QFont big=face(record?24:20,QFont::DemiBold),small=face(11);
-            const int wide=qMax(QFontMetrics(big).horizontalAdvance(value),QFontMetrics(small).horizontalAdvance(under));
+            // The room of five digits, so that the rosettes of every card stand in the same columns.
+            const int wide=qMax(QFontMetrics(big).horizontalAdvance(value),qMax(QFontMetrics(face(24,QFont::DemiBold)).horizontalAdvance("88.88"),QFontMetrics(small).horizontalAdvance(under)));
             painter->setFont(big);painter->setPen(merit);painter->drawText(QRect(right-wide,card.top()+7,wide,30),Qt::AlignRight|Qt::AlignVCenter,value);
             painter->setFont(small);painter->setPen(D::color(D::TextMuted));painter->drawText(QRect(right-wide,card.top()+37,wide,16),Qt::AlignRight|Qt::AlignVCenter,under);
             right-=wide+18;
         }
+        // The rosettes of its ticket, as in the tickets table and the explorer (Alex, 20 Dec 2026): one place per colour.
+        if(!message.cardRosettes.isEmpty()&&right-4*GapRosetteSlot>card.left()+300){
+            right-=4*GapRosetteSlot;paintGapRosetteCounts(painter,right,middle,QSize(19,22),message.cardRosettes,face(12));right-=14;}
         // The name, then its key in small, as the leaderboard writes it.
         const int left=card.left()+72,width=qMax(40,right-left);
         const auto who=SocialDisplayName(message.authorId,message.author);const int cut=who.lastIndexOf(QString::fromUtf8(" \u00b7 "));

@@ -456,6 +456,10 @@ static void chainGoldCards(){
     check(cards[2].kind==social::ChainCard::Kind::MeritRecord&&cards[2].title.endsWith("all time")&&cards[2].text.contains("31.27")&&cards[2].text.contains("was 26.40"),
           "A record is told once, under the widest period it beats");
     check(cards[3].kind==social::ChainCard::Kind::Gold&&cards[3].text.contains("block 4"),"A Gold below 30 is a plain Gold");
+    {auto ticket=golds;ticket[3].rosettes={1,2,6,14};const auto shown=social::chainCardsFromGolds(ticket,names);
+     social::TimelineInput in;in.zone=QTimeZone::utc();in.self="a";in.cards=shown;const auto rows=social::timeline(in);in.cards[3].rosettes={1,2,6,15};const auto later=social::timeline(in);
+     check(shown[3].rosettes==QList<int>{1,2,6,14}&&shown[4].rosettes.isEmpty()&&rows.size()==6&&rows[3].cardRosettes==shown[3].rosettes&&rows[3].stamp()!=later[3].stamp()&&rows[2].stamp()==later[2].stamp(),
+           "A card carries the rosettes of its ticket and is drawn again when one is added");}
     check(cards[2].merit==3127&&cards[2].beaten==2640&&cards[3].merit==2800&&cards[3].beaten<0,"A card carries its merit, and a record what it beat");
     check(cards[4].kind==social::ChainCard::Kind::Gold,"The best of a day alone is a plain Gold (Alex, 20 Dec 2026)");
     check(cards[5].kind==social::ChainCard::Kind::Gold,"A merit under 30 sets no record");

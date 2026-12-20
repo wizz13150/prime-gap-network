@@ -24,6 +24,7 @@ struct ChainCard {
     QDateTime observedUtc; // place undated cards in the conversation without dating the activity
     qint64 lastActivityHeight{-1};
     qint64 merit{-1},beaten{-1};  // hundredths, as the leaderboard; -1 when unknown
+    QList<int> rosettes;          // Gold, Silver, Bronze, Rust of the ticket; empty when unknown
 };
 struct TimelineRow {
     enum class Kind { Message, Card };
@@ -34,14 +35,14 @@ struct TimelineRow {
     Delivery delivery{Delivery::Published};QString deliveryNote;
     QString replyTo,replyAuthor,replyExcerpt;bool replyMissing{};
     ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle,cardTimeFallback;
-    qint64 cardMerit{-1},cardBeaten{-1},cardHeight{-1};
+    qint64 cardMerit{-1},cardBeaten{-1},cardHeight{-1};QList<int> cardRosettes;
     // Everything a row displays. Two rows with one stamp paint the same pixels.
     quint64 stamp()const{
         return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
               |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
             ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
-            ^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31);
+            ^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1);
     }
 };
 struct TimelineInput {
@@ -126,7 +127,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
     for(const auto& card:in.cards){
         TimelineRow row;row.kind=TimelineRow::Kind::Card;row.id=card.id;row.authorId=card.minerId;row.author=card.minerName;
         row.body=card.text;row.cardTitle=card.title;row.cardKind=card.kind;row.time=card.time;row.bbcode=false;
-        row.cardMerit=card.merit;row.cardBeaten=card.beaten;row.cardHeight=card.lastActivityHeight;
+        row.cardMerit=card.merit;row.cardBeaten=card.beaten;row.cardHeight=card.lastActivityHeight;row.cardRosettes=card.rosettes;
         if(card.kind==ChainCard::Kind::NewMiner&&!card.time.isValid()){
             row.time=card.observedUtc;
             row.cardTimeFallback=card.lastActivityHeight>=0

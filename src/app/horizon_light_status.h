@@ -278,8 +278,9 @@ public:
             return;
         }
         // An exact ticket stops at the first node that holds it. A table page shows
-        // the unsettled reports of every reachable node.
-        if (!id.isEmpty() || m_endpoints.size() < 2) {
+        // the unsettled reports of every reachable node. One node goes the same way: its own
+        // list holds a reservation and its signed report as two rows (Alex, 20 Dec 2026).
+        if (!id.isEmpty()) {
             readWorkPage(requestOrder(), kind, offset, limit, id, [consume = std::move(consume)](QJsonObject view, QString error) {
                 if (error.isEmpty()) consume(workSnapshot(view), {});
                 else consume({}, error);

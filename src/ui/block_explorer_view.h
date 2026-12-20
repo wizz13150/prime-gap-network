@@ -385,21 +385,22 @@ class BlockExplorerView final:public QWidget {
         blocks_->viewport()->update();
     }
     void emitGoldMerits(){
+        // Robert 18 + 20 Dec 2026: Gold, Silver, Bronze and Rust paid to each ticket, for tab 02 and the chat's cards.
+        QHash<QString,QList<int>> counts;
+        for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards){if(a.ticketNumber.isEmpty())continue;
+            const int slot=a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?0:a.kind==rewards::Kind::Silver?1:a.kind==rewards::Kind::Bronze?2:a.kind==rewards::Kind::Rust?3:-1;
+            if(slot<0)continue;auto& c=counts[a.ticketNumber];if(c.isEmpty())c={0,0,0,0};++c[slot];}
         if(onGoldBlocks){// Every block a Gold report found, first Gold and follow-ups, in chain order, by report request.
             QHash<QString,QList<qint64>> blocks;
             for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.request.isEmpty())blocks[a.request].append(a.height);
             onGoldBlocks(blocks);}
         if(onChainGolds){// Every Gold of the chain, for the chat's cards (Alex, 19 Dec 2026).
+            // Until its report settles, the ticket of a Gold is not known: this Gold is all that is sure.
             QVector<social::ChainGold> golds;
             for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)
-                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0});
+                golds.append({a.height,a.block,a.time,a.owner,std::isfinite(a.merit)?a.merit:-1.0,counts.value(a.ticketNumber,{1,0,0,0})});
             onChainGolds(golds);}
-        if(onRosetteCounts){// Robert 18 + 20 Dec 2026: Gold, Silver, Bronze and Rust paid to each ticket, for tab 02.
-            QHash<QString,QList<int>> counts;
-            for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards){if(a.ticketNumber.isEmpty())continue;
-                const int slot=a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?0:a.kind==rewards::Kind::Silver?1:a.kind==rewards::Kind::Bronze?2:a.kind==rewards::Kind::Rust?3:-1;
-                if(slot<0)continue;auto& c=counts[a.ticketNumber];if(c.isEmpty())c={0,0,0,0};++c[slot];}
-            onRosetteCounts(counts);}
+        if(onRosetteCounts)onRosetteCounts(counts);
         if(!onGoldMerits)return;QHash<QString,double> merits;
         for(const auto& [h,b]:rw_.blocks)for(const auto& a:b.awards)if((a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium)&&!a.ticketNumber.isEmpty()&&std::isfinite(a.merit))merits[a.ticketNumber]=std::max(merits.value(a.ticketNumber,0.0),a.merit);
         onGoldMerits(merits);

@@ -19,10 +19,31 @@ inline constexpr int gapRosetteMeritRole=Qt::UserRole+77;
 // (Material count badge), never a digit column.
 inline constexpr int gapRosetteCountsRole=Qt::UserRole+78;
 inline QIcon gapRosetteIcon(MeritTier tier,bool referenceImprovement);
+// Gold, Silver, Bronze and Rust, one fixed place per colour from `left`, with the exact amount beside the icon from two on.
+inline constexpr int GapRosetteSlot=27;  // room for a two-digit badge beside the rosette (Robert, 20 Dec 2026)
+inline void paintGapRosetteCounts(QPainter* p,int left,int middle,const QSize& icon,const QList<int>& counts,const QFont& font){
+    static const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
+    const int top=middle-icon.height()/2;
+    for(int k=0;k<4;++k){
+        const int n=k<counts.size()?counts.at(k):0;
+        if(n<=0)continue;
+        const QRect at(left+k*GapRosetteSlot,top,icon.width(),icon.height());
+        gapRosetteIcon(tiers[k],false).paint(p,at);
+        if(n<2)continue;
+        const QString text=QString::number(n);  // always the exact amount (Robert, 20 Dec 2026)
+        QFont f(font);f.setPixelSize(9);f.setBold(true);p->setFont(f);
+        const double d=std::max(13.0,QFontMetricsF(f).horizontalAdvance(text)+5.0);
+        const QRectF badge(at.left()+GapRosetteSlot-2-d,at.top()-2,d,13);
+        p->setPen(QPen(QColor("#0b1d22"),1.6));p->setBrush(meritColor(tiers[k]));p->drawRoundedRect(badge,6.5,6.5);
+        // The digits themselves are centred, not their line box (Alex, 20 Dec 2026).
+        QPainterPath digits;digits.addText(0,0,f,text);digits.translate(badge.center()-digits.boundingRect().center());
+        p->fillPath(digits,QColor("#0b1d22"));
+    }
+}
 class GapRosetteDelegate final:public QStyledItemDelegate {
 public:
     explicit GapRosetteDelegate(QObject* parent):QStyledItemDelegate(parent){}
-    static constexpr int Slot=27;  // room for a two-digit badge beside the rosette (Robert, 20 Dec 2026)
+    static constexpr int Slot=GapRosetteSlot;
     void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
         const auto countsData=index.data(gapRosetteCountsRole);
         if(!countsData.isValid()){
@@ -40,28 +61,14 @@ public:
         const auto counts=countsData.toList();
         const QSize icon=option.decorationSize.isValid()&&!option.decorationSize.isEmpty()?option.decorationSize:QSize(17,20);
         const auto slotLeft=[&](int k){return option.rect.right()-6-(4-k)*Slot+1;};
-        const int top=option.rect.center().y()-icon.height()/2;
         p->save();p->setRenderHint(QPainter::Antialiasing);
         const auto merit=index.data(gapRosetteMeritRole).toString();
         if(!merit.isEmpty()){p->setPen(QColor("#ffd700"));p->setFont(option.font);
             p->drawText(QRect(option.rect.left(),option.rect.top(),slotLeft(0)-4-option.rect.left(),option.rect.height()),Qt::AlignRight|Qt::AlignVCenter,merit);}
-        static const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
-        for(int k=0;k<4;++k){
-            int n=k<counts.size()?counts.at(k).toInt():0;
-            if(k==0&&n==0&&!goldIcon.isNull())n=1;  // a Gold known before its coins are read
-            if(n<=0)continue;
-            const QRect at(slotLeft(k),top,icon.width(),icon.height());
-            gapRosetteIcon(tiers[k],false).paint(p,at);
-            if(n<2)continue;
-            const QString text=QString::number(n);  // always the exact amount (Robert, 20 Dec 2026)
-            QFont f(option.font);f.setPixelSize(9);f.setBold(true);p->setFont(f);
-            const double d=std::max(13.0,QFontMetricsF(f).horizontalAdvance(text)+5.0);
-            const QRectF badge(at.left()+Slot-2-d,at.top()-2,d,13);
-            p->setPen(QPen(QColor("#0b1d22"),1.6));p->setBrush(meritColor(tiers[k]));p->drawRoundedRect(badge,6.5,6.5);
-            // The digits themselves are centred, not their line box (Alex, 20 Dec 2026).
-            QPainterPath digits;digits.addText(0,0,f,text);digits.translate(badge.center()-digits.boundingRect().center());
-            p->fillPath(digits,QColor("#0b1d22"));
-        }
+        QList<int> amounts;for(const auto& count:counts)amounts.append(count.toInt());
+        if(amounts.isEmpty())amounts.append(0);
+        if(amounts[0]==0&&!goldIcon.isNull())amounts[0]=1;  // a Gold known before its coins are read
+        paintGapRosetteCounts(p,slotLeft(0),option.rect.center().y(),icon,amounts,option.font);
         p->restore();
     }
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{

@@ -117,7 +117,7 @@ struct Node
         if (request.isEmpty()) page = rows.mid(offset, limit);
         else for (const auto& row : rows) if (row.lease.value("request") == request) page.append(row);
         QJsonArray leases, reports, audits;
-        for (const auto& row : page) { leases.append(row.lease); reports.append(row.report); audits.append(row.audit); }
+        for (const auto& row : page) { leases.append(row.lease); if (!row.report.isEmpty()) reports.append(row.report); if (!row.audit.isEmpty()) audits.append(row.audit); }
         QJsonObject result{{"schema", "PGN_WORK_VIEW_V1"}, {"kind", query.value("kind")}, {"offset", offset}, {"limit", limit},
             {"reports", reports}, {"audits", audits},
             {"state", QJsonObject{{"genesis", Genesis}, {"bestblockhash", tip}, {"height", height}, {"leases", leases},
@@ -274,6 +274,24 @@ int main(int argc, char** argv)
       const auto view = h.read(0, id, error);
       check(error.isEmpty() && view.value("leases").toArray().size() == 1, "exact ticket held by the second node"); }
     { Node a(tls); fill(a, 1, 4, 100); Horizon h({a.origin()}, certificate); complete("single node", h, {&a}); }
+    // Alex, 20 Dec 2026: at the start Horizon knows one node. Its reservation and its signed report were two rows of the
+    // same ticket (1657 and 1790, grey and orange), in the order of their hours.
+    for (const int nodes : {1, 2}) {
+      Node a(tls), b(tls); fill(a, 1, 2, 100);
+      const auto physical = identity(9, 1);
+      auto report = pendingRow(9, 7, 300); auto& lease = report.lease;
+      for (const auto& [key, value] : {std::pair{"ticket_request", QJsonValue(physical)}, {"report_staged", QJsonValue(true)},
+               {"ticket_number", QJsonValue("1657")}, {"miner_script", QJsonValue("0014aa")}, {"issued_time", QJsonValue(1000)},
+               {"deadline_time", QJsonValue(4600)}}) lease.insert(key, value);
+      report.report.insert("ticket_request", physical); report.report.insert("miner_script", "0014aa");
+      auto reservation = report; reservation.report = {}; reservation.audit = {};
+      reservation.lease.insert("request", physical); reservation.lease.insert("state", "assigned");
+      for (const char* key : {"report_root", "ticket_request", "report_staged", "reported_time"}) reservation.lease.remove(key);
+      a.rows.prepend(reservation); a.rows.prepend(report); b.rows = a.rows.mid(2);
+      Horizon h(nodes == 1 ? QList<QUrl>{a.origin()} : QList<QUrl>{a.origin(), b.origin()}, certificate);
+      const auto table = h.all(); int rows = 0;
+      for (const auto& row : table.rows) rows += row.value("ticket_number") == "1657";
+      check(table.error.isEmpty() && rows == 1, QString("%1 node(s): a ticket with its reservation and its report is one row, found %2 %3").arg(nodes).arg(rows).arg(table.error)); }
     { Node a(tls), b(tls); fill(a, 1, 7, 100); fill(b, 2, 130, 100);
       const auto date = [](Node& node, int parity) {
           for (auto& row : node.rows) {

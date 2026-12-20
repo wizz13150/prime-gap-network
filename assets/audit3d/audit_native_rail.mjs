@@ -219,8 +219,7 @@ function showAim(){
  const point=atlas&&aimed();if(!point)return;
  const name=aimedName(point);if(!name)return;
  const hole=point.stage==='hole',one=point.exact!==null,shade=hole?'#8fb3bb':stageColor(point.shade??point.stage),bright='#f4fff9';
- const note=hole?'not taken':'',textX=one?80:30;
- const width=textX+name.length*7.7+(note?note.length*5.6+7:0)+13;
+ const textX=one?80:30,width=textX+name.length*7.7+13;
  // Beside the tip, up and to the right; on the left at the right edge. Its lower corner almost touches the ticket.
  const side=point.x+9+width<=rail.clientWidth?1:-1,left=side>0?point.x+9:Math.max(0,point.x-9-width);
  const top=point.y-8-bubbleHeight,middle=top+bubbleHeight/2,base=top+bubbleHeight,foot=side>0?left+7:left+width-7;
@@ -249,7 +248,6 @@ function showAim(){
   make('circle',{cx:centre,cy:middle,r:6.6,fill:shade},aimLayer);
   make('ellipse',{cx:centre-1.8,cy:middle-2.4,rx:2.3,ry:1.5,fill:'#fff',opacity:.5},aimLayer)}
  make('text',{x:left+textX,y:middle+4.7,fill:bright,'font-size':13.5,'font-weight':600},aimLayer).textContent=name;
- if(note)make('text',{x:left+textX+name.length*7.7+7,y:middle+4.3,fill:'#8fb3bb','font-size':11},aimLayer).textContent=note;
 }
 function trackPointer(event){
  const bounds=rail.getBoundingClientRect();pointer={x:event.clientX-bounds.left,y:event.clientY-bounds.top};
