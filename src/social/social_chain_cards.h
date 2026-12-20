@@ -118,10 +118,11 @@ public:
 };
 // The chain speaks in its own channels only, never in General (Alex, 19 Dec 2026): the merit records in one, the
 // Golds in the other, a first Gold among them (Alex, 20 Dec 2026: "les golds, c'est vraiment du spam").
-inline bool chainCardChannel(const QString& channel){return channel=="records-golds"||channel=="golds";}
+// Alex 20 Dec 2026, 22:20: a record of all time is rare, so it is also told in General.
+inline bool chainCardChannel(const QString& channel){return channel=="records-golds"||channel=="golds"||channel=="global";}
 inline QVector<ChainCard> chainCardsOf(const QString& channel,const QVector<ChainCard>& cards,int limit=200){
     QVector<ChainCard> out;if(!chainCardChannel(channel))return out;
-    const bool records=channel=="records-golds";
+    const bool records=channel=="records-golds"||channel=="global";
     for(const auto& card:cards)if((card.kind==ChainCard::Kind::MeritRecord)==records)out.append(card);
     if(limit>0&&out.size()>limit)out.remove(0,out.size()-limit);
     return out;
@@ -159,7 +160,10 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
         }else if(record){
             card.kind=ChainCard::Kind::MeritRecord;card.id=QString("card:merit:%1").arg(gold.block);
             card.title=QString::fromUtf8("Merit record \u00b7 all time");
-            card.text=QString("reached merit %1").arg(meritText(gold.merit))+QString::fromUtf8(" \u00b7 was %1 \u00b7 block %2").arg(meritText(beaten)).arg(gold.height);
+            // Robert 20 Dec 2026: a record is about a gap, not a range: its gap, and no rosettes.
+            card.rosettes.clear();
+            card.text=QString("reached merit %1").arg(meritText(gold.merit))+(gold.gap>0?QString::fromUtf8(" \u00b7 gap %1").arg(gold.gap):QString{})
+                +QString::fromUtf8(" \u00b7 was %1 \u00b7 block %2").arg(meritText(beaten)).arg(gold.height);
         }else{
             card.kind=ChainCard::Kind::Gold;card.id=QString("card:gold:%1").arg(gold.block);card.title="Gold found";
             card.text=QString::fromUtf8("found a Gold \u00b7 block %1").arg(gold.height)+merit;

@@ -104,6 +104,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
         view.setTableStages(row(tableEnd+9*ticketWidth),genesis);need(bounds()==zoomed,"a manual zoom stays when the table gets a new ticket");
         view.setTableStages({},{});view.focusActive();
     }
+    {
+        // Robert 20 Dec 2026: the bar opens a few tickets before the first missing one, not on the settled history.
+        const auto start=[&]{return atlasInteger(view.property("pgn_ticket_atlas_start").toString());};
+        const AtlasInteger end=atlasInteger(bounds()),from=end-60*ticketWidth,before=start();need(before<from,"the whole history is framed before");
+        view.setSettledFrom(from);need(start()<=from&&from-start()<ticketWidth&&atlasInteger(bounds())+(end-before)/50>=end,"the bar starts just before the first missing ticket and still reaches the newest one");
+        view.embeddedCommand({{"action","zoom"},{"steps",-1}});const auto zoomed=view.property("pgn_ticket_atlas_start");
+        view.setSettledFrom(from+ticketWidth);need(view.property("pgn_ticket_atlas_start")==zoomed,"a zoom by hand stays when the first missing ticket moves");
+        view.embeddedCommand({{"action","history"}});need(start()<from-ticketWidth&&view.property("pgn_ticket_atlas_whole_history").toBool(),"All tickets shows the settled history again (Alex 20 Dec)");
+        view.embeddedCommand({{"action","active"}});need(start()<=from+ticketWidth&&from+ticketWidth-start()<ticketWidth&&!view.property("pgn_ticket_atlas_whole_history").toBool(),"Active area goes back to Robert's view");
+        view.setSettledFrom(std::nullopt);view.focusActive();
+    }
     settle(400);
     {
         // One bin per ticket, on ticket boundaries, while the viewport keeps its own bounds.

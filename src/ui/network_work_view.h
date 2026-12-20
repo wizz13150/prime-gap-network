@@ -138,6 +138,7 @@ private:
     quint64 scopeGeneration_{};
     // One bounded window of the existing network order. Never scan the ledger on each refresh.
     static constexpr int OwnWindow=4*PageRows;
+    static constexpr int SettledTicketsShown=5; // settled tickets kept left of the first missing one on the ticket bar
     int pageSpan()const{return mine_?OwnWindow:PageRows;}
     bool myLease(const QJsonObject& page,const QJsonObject& lease)const{
         return !ownScript_.isEmpty()&&page.value("genesis")==ownGenesis_&&lease.value("miner_script")==ownScript_;
@@ -650,6 +651,12 @@ private:
     }
     ScientificCoveragePresentation presentCoverage(){
         const auto coverage=scientificCoveragePresentation(snapshot_);coverage_->present(coverage);
+        // Robert 20 Dec 2026: the ticket bar opens a few tickets before the first missing one, not on the settled history.
+        if(atlas_){std::optional<pgn::wallet::AtlasInteger> from;
+            if(coverage.available)try{const auto value=snapshot_.value("scientific_coverage").toObject();
+                const auto end=pgn::wallet::atlasInteger(value.value("contiguous_end")),width=pgn::wallet::atlasInteger(value.value("range_width")),origin=pgn::wallet::atlasInteger(value.value("origin"));
+                if(width>0&&end>origin)from=std::max(origin,pgn::wallet::AtlasInteger(end-width*SettledTicketsShown));}catch(const std::exception&){}
+            atlas_->setSettledFrom(from);}
         return coverage;
     }
     bool currentSelection(const QString& id,quint64 generation)const{

@@ -62,9 +62,11 @@ private:
     QTimer debounce_,poll_;QLabel *status_,*domain_;QVector<QPair<QRectF,QJsonObject>> hits_;
     QPoint pressed_;Int pressedFirst_{},pressedLast_{};bool dragging_{},busy_{},pending_{},autoFocused_{},bitScale_{},pressedBitScale_{},embedded_{};
     bool startupWarm_{},followActive_{true};
+    bool wholeHistory_{}; // "All tickets": the settled history too (Alex, 20 Dec 2026)
     std::optional<std::pair<Int,Int>> activityBounds_;
     // The tickets the table shows now: a ticket taken since the last block is here before the Core knows it.
     std::optional<std::pair<Int,Int>> tableBounds_;
+    std::optional<Int> settledFrom_; // a few tickets before the first missing one (Robert, 20 Dec 2026)
     int embeddedPanSequence_{};
     // Ticket by ticket around the pointer, 512 at a time: a bin does not say which of its tickets nobody took
     // (Alex, 20 Dec 2026: "ca gere mal les trous"). One character each: its stage's index, or '.' for a hole.
@@ -162,6 +164,8 @@ private:
             }
         }
         if(!bounds)return false;
+        // Robert 20 Dec 2026: the settled history before the first missing ticket stays out of the first view.
+        if(!wholeHistory_&&settledFrom_&&*settledFrom_<bounds->second)bounds->first=std::max(bounds->first,*settledFrom_);
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin"));
         const Int limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
         const Int a=std::max(bounds->first,origin),b=std::min(bounds->second,limit);
@@ -385,14 +389,23 @@ public:
         setFont(QFont("Segoe UI",10));
         setStyleSheet("QWidget#pgn-ticket-atlas{background:#03141b;border:1px solid #27515d;border-radius:8px;} QPushButton{color:#bce8e7;background:#0b2e36;border:1px solid #386674;border-radius:5px;padding:3px 9px;font:12px 'Segoe UI';} QPushButton:hover{background:#174d54;border-color:#65d4c7;} QPushButton:pressed{background:#20645f;} QLabel{color:#a8cdd4;font-family:'Segoe UI';}");
         auto* controls=new QHBoxLayout;controls->setContentsMargins(12,7,12,0);auto* caption=new QLabel("TICKET ATLAS");caption->setStyleSheet("font-weight:600;color:#bfe6e7");controls->addWidget(caption);domain_=new QLabel("Network search domain");domain_->setStyleSheet("color:#a8cdd4");controls->addWidget(domain_,1);
+        auto* history=new QPushButton("All tickets");history->setObjectName("pgn-atlas-history");history->setToolTip("Every ticket done so far, from the first one to the newest");
         auto* active=new QPushButton("Active area"),*all=new QPushButton("Network domain"),*minus=new QPushButton("−"),*plus=new QPushButton("+");active->setObjectName("pgn-atlas-active");all->setObjectName("pgn-atlas-overview");
-        for(auto* button:{active,all,minus,plus}){button->setMaximumHeight(26);controls->addWidget(button);}plus->setFixedWidth(30);minus->setFixedWidth(30);
+        active->setToolTip("From a few tickets before the first missing one to the newest");
+        for(auto* button:{history,active,all,minus,plus}){button->setMaximumHeight(26);controls->addWidget(button);}plus->setFixedWidth(30);minus->setFixedWidth(30);
         auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,3);layout->addStretch();layout->addLayout(controls);status_=new QLabel("Reading the authenticated ticket map…");status_->setWordWrap(true);status_->setStyleSheet("color:#92bac6;font-size:12px");layout->addWidget(status_);layout->setStretch(0,1);
-        connect(active,&QPushButton::clicked,this,[this]{focusActive();});connect(all,&QPushButton::clicked,this,[this]{focusNetworkDomain();});
+        connect(history,&QPushButton::clicked,this,[this]{focusHistory();});connect(active,&QPushButton::clicked,this,[this]{focusActive();});connect(all,&QPushButton::clicked,this,[this]{focusNetworkDomain();});
         connect(plus,&QPushButton::clicked,this,[this]{zoom(1,plot().center().x());});connect(minus,&QPushButton::clicked,this,[this]{zoom(-1,plot().center().x());});
         debounce_.setSingleShot(true);debounce_.setInterval(120);connect(&debounce_,&QTimer::timeout,this,[this]{fetch();});poll_.setInterval(5000);connect(&poll_,&QTimer::timeout,this,[this]{if(readable())fetch();});poll_.start();
     }
-    void focusActive(){followActive_=true;fitActiveArea(true);}
+    void focusActive(){followActive_=true;wholeHistory_=false;setProperty("pgn_ticket_atlas_whole_history",false);fitActiveArea(true);}
+    // Alex 20 Dec 2026: every ticket done so far, from the first one to the newest, still following new tickets.
+    void focusHistory(){followActive_=true;wholeHistory_=true;setProperty("pgn_ticket_atlas_whole_history",true);fitActiveArea(true);}
+    // The view starts this far back once the coverage summary names the first missing ticket; a zoom or a drag by hand is kept.
+    void setSettledFrom(std::optional<Int> from){
+        if(from==settledFrom_)return;settledFrom_=from;setProperty("pgn_ticket_atlas_settled_from",from?QString::fromStdString(from->str()):QString());
+        if(followActive_&&fitActiveArea(true))autoFocused_=true;
+    }
     void focusNetworkDomain(){
         if(snapshot_.isEmpty())return;
         followActive_=false;
@@ -443,6 +456,7 @@ public:
             return;
         }
         if(action=="active")focusActive();
+        else if(action=="history")focusHistory();
         else if(action=="ticket"&&!snapshot_.isEmpty()){
             static const QRegularExpression ticketNumber("^[1-9][0-9]{0,18}$");const auto number=command.value("ticket_number").toString();
             if(ticketNumber.match(number).hasMatch())inspectTicket(Int(number.toStdString()));

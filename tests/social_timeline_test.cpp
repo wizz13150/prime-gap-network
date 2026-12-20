@@ -468,9 +468,9 @@ static void chainGoldCards(){
     const auto again=social::chainCardsFromGolds(shuffled,names);
     bool same=again.size()==cards.size();for(int i=0;same&&i<cards.size();++i)same=again[i].id==cards[i].id&&again[i].text==cards[i].text&&again[i].title==cards[i].title;
     check(same,"The cards depend on the chain alone, not on the order it was read");
-    check(social::chainCardChannel("records-golds")&&social::chainCardChannel("golds")&&!social::chainCardChannel("global"),"Chain cards belong to their own channels, never to General");
+    check(social::chainCardChannel("records-golds")&&social::chainCardChannel("golds")&&social::chainCardChannel("global")&&!social::chainCardChannel("mining"),"Chain cards belong to their own channels, never to General");
     const auto records=social::chainCardsOf("records-golds",cards),found=social::chainCardsOf("golds",cards);
-    check(records.size()==1&&records[0].kind==social::ChainCard::Kind::MeritRecord&&found.size()==5&&social::chainCardsOf("global",cards).isEmpty(),"Merit records in one channel, every other Gold in the other");
+    check(records.size()==1&&records[0].kind==social::ChainCard::Kind::MeritRecord&&found.size()==5&&social::chainCardsOf("global",cards).size()==1&&social::chainCardsOf("global",cards)[0].id==records[0].id&&records[0].rosettes.isEmpty()&&social::chainCardsOf("mining",cards).isEmpty(),"Merit records in one channel, every other Gold in the other");
     check(social::chainCardsOf("golds",cards,2).size()==2&&social::chainCardsOf("golds",cards,2)[1].id==found[4].id,"A long list keeps its newest cards");
 }
 // Robert's record ranges: shown in place of the miners, over the same periods; without blocks the view says why.
