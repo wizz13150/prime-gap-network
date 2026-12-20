@@ -132,7 +132,7 @@ class _Outbox:
         """Before the next judgement: what waits leaves if it waited URGENT_HOLD, or if the next piece is costly
         (ranked after reservations), so URGENT_HOLD is a ceiling (Astra, 20 Dec 2026: 700 ms, 50 ms and 700 ms of
         judgements held the second piece 700 ms)."""
-        if self.unsent and (self.relay.clock() - self.sent_at >= URGENT_HOLD or (kind is not None and _rank(kind) > 1)):
+        if self.unsent and (self.relay.clock() - self.sent_at >= URGENT_HOLD or (kind is not None and kind not in CONTROL_KINDS)):
             self.out()
 
     def out(self):
@@ -183,6 +183,10 @@ def is_relay_frame(payload):
 # A take or an answer is of no use at a node that does not know its report yet: the report goes first too
 # (bench zero-doublon5, 19 Dec 2026: node A did not know a report B and C had for over a minute).
 URGENT_KINDS = frozenset({"reservation", "reservation-end", "report", "taken-audit", "taken-audit-search"})
+# The cheap urgent pieces that keep two miners off one piece of work: lease ends, reservations and audit takes. They alone
+# use the reserved exchange and the fast lane (bench zero-doublon27, 20 Dec 2026: with the takes left out of the control
+# lane, a take never reached node C, and a second miner began the same audit there 11 s later).
+CONTROL_KINDS = frozenset({"reservation-end", "reservation", "taken-audit", "taken-audit-search"})
 
 
 def _frame(kind, **fields):
@@ -755,13 +759,13 @@ class WorkRelay:
         self._local_due = True
 
     def _fast_lane(self, kind=None):
-        """Before a costly piece of a turn (kind ranked after reservations), the urgent work that came meanwhile goes
+        """Before a costly piece of a turn (a kind outside CONTROL_KINDS), the urgent work that came meanwhile goes
         first (WIZZ zero-doublon22, 20 Dec 2026: on the relay's single thread a report took up to 1.7 s to judge and
         1.6 s to deliver, and a reservation that came during a turn waited up to 12 s for its end): the node's own new
         reservations are published, replies already arrived are taken (their acks free exchanges; their costly pieces
         wait for the turn's end), lease ends and reservations an inv brought are judged, and all of it is sent.
         Same thread, never entered twice. A reservation now waits one costly piece at most (Astra, NO-GO of 20 Dec)."""
-        if kind is not None and _rank(kind) <= 1:
+        if kind is not None and kind in CONTROL_KINDS:
             return
         if not self._fast.acquire(blocking=False):
             return  # already in the fast lane (this thread or another): never twice
@@ -786,9 +790,9 @@ class WorkRelay:
                     self.handle_reply(message["peer"], message["id"], message["payload"], defer=True)
                     acted = True
             with self._lock:
-                fast = [b for b in self._bodies if _rank(b[2]) <= 1]
+                fast = [b for b in self._bodies if b[2] in CONTROL_KINDS]
                 if fast:
-                    self._bodies = deque(b for b in self._bodies if _rank(b[2]) > 1)
+                    self._bodies = deque(b for b in self._bodies if b[2] not in CONTROL_KINDS)
                 urgent = any(self._urgent_first(state) for state in self._peers.values())
             if fast:
                 self.stats["fast_lane"] += len(fast)
@@ -930,7 +934,7 @@ class WorkRelay:
         return bool(_live(state.urgent_get, state.wanted) or self._control_inv(state))
 
     def _control_inv(self, state):
-        return [h for h in _live(state.urgent_inv, state.invq) if h in self._store and _rank(self._store[h][0]) <= 1]
+        return [h for h in _live(state.urgent_inv, state.invq) if h in self._store and self._store[h][0] in CONTROL_KINDS]
 
     def _urgent_first(self, state):
         """Is an urgent piece waiting in this neighbour's queues, wherever it sits (Astra, 20 Dec 2026)?"""
@@ -1173,7 +1177,7 @@ class WorkRelay:
             for tier in _tiers(candidates, lambda c: c[1]):
                 fresh_ones = []
                 for h, piece_kind, data in tier:
-                    if defer and _rank(piece_kind) > 1:
+                    if defer and piece_kind not in CONTROL_KINDS:
                         with self._lock:
                             self._bodies.append((peer, h, piece_kind, data))
                         self.stats["deferred"] += 1
