@@ -146,7 +146,7 @@ class NeighbourRelay:
         self._stop = threading.Event()
         self._threads = []
         self._next_publish = 0.0
-        self._urgent_due = False           # this node made a reservation, a lease end or an audit take
+        self._next_urgent = 0.0
         self._work_due = threading.Event()  # something came for the costly half
 
     # ------------------------------------------------------------ relay callbacks
@@ -244,10 +244,13 @@ class NeighbourRelay:
         self.stats["tickets_held"] = count
         return count
 
-    def publish_kinds(self):
-        """Publish the pieces every other carried kind holds; the relay skips those it has already."""
+    def publish_kinds(self, control=None):
+        """Publish the pieces every other carried kind holds; the relay skips those it has already. control: only
+        (True) or never (False) the lease ends, reservations and audit takes, which the network thread publishes."""
         total = 0
         for name, handler in list(self.kinds.items()):
+            if control is not None and (name in CONTROL_KINDS) != control:
+                continue
             count = 0
             try:
                 for data in handler.pieces():
@@ -259,23 +262,9 @@ class NeighbourRelay:
             total += count
         return total
 
-    def publish_urgent(self):
-        """Publish this node's own lease ends, reservations and audit takes only, at once."""
-        total = 0
-        for name, handler in list(self.kinds.items()):
-            if name not in CONTROL_KINDS:
-                continue
-            try:
-                for data in handler.pieces():
-                    if self.relay.publish(name, bytes(data), flush=False) is not None:
-                        total += 1
-            except Exception:
-                self.stats["errors"] += 1
-        return total
-
     def publish_soon(self):
         """Publish this node's new reservation, lease end or audit take at once, and sweep the rest at the next turn."""
-        self._next_publish, self._urgent_due = 0.0, True
+        self._next_publish = self._next_urgent = 0.0
         self.inbox.put(None)
 
     def step(self, wait=0.25):
@@ -305,9 +294,10 @@ class NeighbourRelay:
                 message = self.inbox.get_nowait()
             except queue.Empty:
                 break
-        if self._urgent_due:
-            self._urgent_due = False
-            self.publish_urgent()
+        now = monotonic()
+        if now >= self._next_urgent:
+            self._next_urgent = now + PUBLISH_EVERY
+            self.publish_kinds(control=True)
         self.relay.control_turn()
         return handled
 
@@ -322,7 +312,7 @@ class NeighbourRelay:
                 self.publish_tickets()
             except Exception:
                 self.stats["errors"] += 1
-            self.publish_kinds()
+            self.publish_kinds(control=False)
             # The sweep's new pieces leave now, together, before maintenance judges and stores what neighbours sent
             # (WIZZ zero-doublon18, 20 Dec 2026: a node's own reservation waited about 4 s behind that work).
             self.relay.flush()

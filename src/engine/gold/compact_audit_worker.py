@@ -250,6 +250,7 @@ class CompactAuditHandoff:
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
+        self._tickets_scanned, self._catch_up_at = False, 0.0  # _catch_up_tickets; None once nothing is left
         self._ticket_scan = self._tickets_without_gold()
         self._rosette_lock = Lock()
         self._round_reached = False
@@ -664,17 +665,25 @@ class CompactAuditHandoff:
                 reader.take(64)
         raise ValueError("Empty retained rosette batch")
 
+    def _see_ticket_rosettes(self):
+        """Whether the next block may carry the rosettes of the tickets without a Gold (ticket_rosettes_from)."""
+        rules = rules_for(self.client.genesis)
+        if not self._tickets_taken and rules.ticket_rosettes_from:
+            self._tickets_taken = rules.ticket_rosettes_active((self.client.status().get("head_height") or 0) + 1)
+        return self._tickets_taken
+
     def _tickets_without_gold(self):
         """One pass over the settled tickets without a Gold, from the height the chain takes their rosettes. Before it
         their proofs were dropped at the refusal: the sealed reports are kept, so the proofs are built again."""
         rules, root = rules_for(self.client.genesis), self.cycle.outbox.root
         if not rules.ticket_rosettes_from:
             return
-        while not rules.ticket_rosettes_active((self.client.status().get("head_height") or 0) + 1):
+        while not self._see_ticket_rosettes():
             yield
-        self._tickets_taken = True
         if not (root / "compact-audits").is_dir():
+            self._tickets_scanned = True
             return
+        seen = 0
         for page in self._archive_pages(root / "compact-audits", ""):
             for path in (root / "compact-audits" / name for _, name in page):
                 if path.suffix.startswith(".settled"):
@@ -684,7 +693,31 @@ class CompactAuditHandoff:
                             self._late_rosettes(*archived)
                     except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
                         self._attention("Retained rosette needs attention", error)
-                    yield
+                    seen += 1
+                    if seen % OPEN_REPORTS_PER_REQUEST == 0:
+                        yield  # a few per look (Astra, 20 Dec 2026: one per look lost the first Golds that could pay)
+        self._tickets_scanned = True
+
+    def _catch_up_tickets(self, cancelled):
+        """Once the chain takes them, offer the rosettes of the tickets already settled or audited without waiting for
+        the miner's next look: a ticket lasts minutes, and three blocks can come in one."""
+        if (self._catch_up_at is None or monotonic() < self._catch_up_at or self.rosette_builder is None
+                or not rules_for(self.client.genesis).ticket_rosettes_from):
+            return
+        self._catch_up_at = monotonic() + 10.0
+        try:
+            if not self._see_ticket_rosettes():
+                return
+            head = self.cycle._ready_head()
+            for path, state, report in self._active():
+                self._handover_rosettes(path, state, report, head)
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, WorkServiceUnavailable):
+            return  # the node is unreachable: tried again
+        with self._files:
+            if self._tickets_scanned and all(due[3] for due in self._rosettes_due.values()):
+                self._catch_up_at = None
+                return
+        self._offer_rosettes_aside(cancelled)
 
     def _won_no_gold(self, state):
         """True only when the sealed report itself shows that this ticket never had a Gold to claim."""
@@ -1819,6 +1852,7 @@ class CompactAuditHandoff:
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
+            self._see_ticket_rosettes()  # before the choice below: a ticket without a Gold is followed from then on
             if self._open_resume is None:
                 self._resume_open_scan()
             archive = self._archive_candidate(head)
@@ -2404,6 +2438,7 @@ class CompactAuditHandoff:
         with self._files:
             for path in [path for path in self._answer_retries if not path.exists()]:
                 del self._answer_retries[path]
+        self._catch_up_tickets(stopping)
 
     def _retry_remote(self, path, retained=None):
         """Deliver one retained answer; after a failure, wait longer before the next try.

@@ -403,8 +403,9 @@ class SelfReservations:
             return STALE
         return True
 
-    def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset()):
-        """Keep a received piece when judge says True; returns the verdict. placed: as in judge."""
+    def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset(), wait=30):
+        """Keep a received piece when judge says True; returns the verdict. placed: as in judge. wait: seconds a busy
+        database may take (the relay thread waits little and is offered the piece again)."""
         supplied_time = now
         now = self._now(now)
         verdict = self._judge_piece(piece, now)
@@ -412,7 +413,7 @@ class SelfReservations:
             return verdict
         # Judgement and write in one write transaction (BEGIN IMMEDIATE): two concurrent receptions, in this
         # process or another, never both judge against the same stored pieces before either writes.
-        with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+        with closing(sqlite3.connect(self.path, timeout=wait, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 now = self._now(supplied_time)
@@ -543,15 +544,15 @@ class SelfReservations:
         # never brings an ended lease back to its owner.
         return True
 
-    def end(self, end, now=None):
-        """Keep a lease end judge_end says True; returns the verdict."""
+    def end(self, end, now=None, *, wait=30):
+        """Keep a lease end judge_end says True; returns the verdict. wait: as in receive."""
         supplied = now
         now = self._now(now)
         verdict = self._judge_end_piece(end, now)
         if verdict is not True:
             return verdict
         lease = end.lease
-        with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+        with closing(sqlite3.connect(self.path, timeout=wait, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 now = self._now(supplied)

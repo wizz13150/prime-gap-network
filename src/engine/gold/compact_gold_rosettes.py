@@ -411,7 +411,8 @@ class CompactGoldRosettes:
             self._ripened = head
             return
         try:
-            audited = [request for request in requests if request in self._audited(head, requests)]
+            known = self._audited(head, requests)  # once: one call per hundred requests
+            audited = [request for request in requests if request in known]
             rows, processed = self._judge(head, audited[:_EARLY_JUDGED])
             self.gateway._ready_head(head, "early rosette claims")
         except (CoreObservationError, HeadChanged, InvalidScope):

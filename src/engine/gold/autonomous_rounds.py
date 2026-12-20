@@ -2091,7 +2091,7 @@ class TakenKind:
         with rounds.lock:
             found = rounds._find(request, report)
             if found is None:
-                return
+                raise ValueError("The report of this take is not here now")  # offered again by the relay
             rounds.offered.setdefault(found[0], set()).add((slot, item["actor"]))
             rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"), beacon)
             rounds.touched.add(request)
