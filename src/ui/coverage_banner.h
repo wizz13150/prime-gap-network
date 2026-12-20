@@ -1,10 +1,12 @@
 #pragma once
 #include "ui/scientific_coverage_presentation.h"
 #include <QFontMetrics>
+#include <QHelpEvent>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QToolTip>
 namespace pgn::ui {
 // The band on top of Network work (Alex, 20 Dec 2026): the whole domain, one box per bit length, then the range under
 // way, then the ticket counters. Without a verified summary it stays a plain label that says so.
@@ -51,9 +53,22 @@ public:
         setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#9fc4c4;background:transparent;border:0;}");
     }
     void present(const ScientificCoveragePresentation& coverage){
-        coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);setToolTip(coverage.tooltip);update();
+        coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);update();
+    }
+    // What each part shows, in plain words and nothing else (Alex, 20 Dec 2026).
+    QString explain(int x)const{
+        if(!coverage_.available)return coverage_.tooltip;
+        const auto at=places();
+        if(x<at.range-Gap/2)return "The whole search, one box per number size, from 68 to 95 bits.\nA box fills up as its numbers are searched in a row, with no hole.";
+        if(!at.counters||x<at.tickets-Gap/2)return "The range being searched now, cut into "+QString::number(coverage_.rangeTotal)+" tickets.\nThe bar counts the tickets done in a row, with no hole.";
+        if(x<at.tickets+at.counters/2)return "Tickets searched, audited and written in the chain.";
+        return "The lowest ticket not confirmed yet.\nTickets are drawn at random, so later ones may already be confirmed.";
     }
 protected:
+    bool event(QEvent* event)override{
+        if(event->type()!=QEvent::ToolTip)return QLabel::event(event);
+        const auto* help=static_cast<QHelpEvent*>(event);QToolTip::showText(help->globalPos(),explain(help->pos().x()),this);return true;
+    }
     void paintEvent(QPaintEvent* event)override{
         {
             QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
@@ -61,14 +76,12 @@ protected:
             depth.setColorAt(0,QColor("#06262b"));depth.setColorAt(1,QColor("#041a20"));
             p.setPen(QColor("#1f5a5c"));p.setBrush(depth);p.drawRoundedRect(frame,9,9);
             if(coverage_.available){
-                const int margin=18,gap=48,counters=width()>=1000?250:0;
-                const int room=width()-2*margin-gap-(counters?gap+counters:0),left=int(room*.54),right=room-left;
-                const int range=margin+left+gap,tickets=range+right+gap;
-                drawDomain(p,margin,left);drawRange(p,range,right);
+                const auto [left,range,right,tickets,counters]=places();
+                drawDomain(p,Margin,left);drawRange(p,range,right);
                 const auto rule=[&](int x){QLinearGradient line(x,8,x,height()-8);line.setColorAt(0,QColor(44,107,102,0));line.setColorAt(.5,QColor(62,140,134,170));line.setColorAt(1,QColor(44,107,102,0));p.fillRect(QRect(x,8,1,height()-16),line);};
-                rule(range-gap/2);
+                rule(range-Gap/2);
                 if(counters){
-                    rule(tickets-gap/2);
+                    rule(tickets-Gap/2);
                     const auto cell=[&](int x,const QString& title,const QString& value,const char* ink){put(p,x,HeadLine,title,heading(),ink);put(p,x,52,value,figure(25),Bright);};
                     cell(tickets,"CONFIRMED",QString::number(coverage_.confirmedTickets),Title);
                     cell(tickets+counters/2+4,"FIRST MISSING",coverage_.firstMissing,"#f3c66b");
@@ -79,6 +92,12 @@ protected:
         QLabel::paintEvent(event);
     }
 private:
+    static constexpr int Margin=18,Gap=48;
+    struct Places{int left,range,right,tickets,counters;};
+    Places places()const{
+        const int counters=width()>=1000?250:0,room=width()-2*Margin-Gap-(counters?Gap+counters:0),left=int(room*.54),right=room-left,range=Margin+left+Gap;
+        return {left,range,right,range+right+Gap,counters};
+    }
     void drawDomain(QPainter& p,int x,int width)const{
         const auto& c=coverage_;
         head(p,x,width,"WHOLE DOMAIN",QString::number(c.bits)+" bits searched",c.domainPercent);

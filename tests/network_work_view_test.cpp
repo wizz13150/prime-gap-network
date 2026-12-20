@@ -439,7 +439,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  covered.onNetworkTicketCounts=[&](qint64 total,qint64 confirmed){reportedTickets=total;confirmedTickets=confirmed;};
  covered.resize(1366,900);covered.show();app.processEvents();
  auto* covLabel=covered.findChild<QLabel*>("pgn-scientific-coverage");need(covLabel&&covLabel->accessibleDescription().contains("First unconfirmed ticket: 3"),"actual widget shows first scientific hole, not random ticket ID");
- need(covLabel->toolTip().contains("150000400000000000000"),"exact range boundary available in tooltip");
+ {const auto* band=static_cast<pgn::ui::CoverageBanner*>(covLabel);QSet<QString> said;static const QRegularExpression raw("[0-9a-f]{12}");
+  for(int x=0;x<band->width();x+=10)said.insert(band->explain(x));bool plain=true;for(const auto& t:said)plain&=!raw.match(t).hasMatch()&&t.count('\n')<2;
+  need(said.size()==4&&plain,"each part of the band says what it shows in plain words, without a hash or a raw number");}
  need(!covLabel->text().contains("Consecutive from origin"),"the redundant consecutive count left the summary");
  covFrame.insert("next_unissued_tickets",QJsonArray{"4","7","9"});
  for(auto* b:covered.findChildren<QPushButton*>())if(b->text()=="Refresh")b->click();

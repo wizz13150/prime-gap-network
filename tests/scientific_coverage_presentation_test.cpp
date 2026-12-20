@@ -20,16 +20,14 @@ int main(int argc,char**argv){
  need(shown.available);need(shown.text.contains("Confirmed tickets: 11324")&&shown.firstMissing=="3");
  // Robert, 8 December 2026: "Consecutive from origin" only repeated the first unconfirmed ticket minus one.
  need(!shown.text.contains("Consecutive"));
- need(shown.tooltip.contains("Consecutive from origin: 2 tickets"));
- need(shown.text.contains("First unconfirmed ticket: 3"));need(shown.tooltip.contains("complete over its first 4e14"));need(shown.tooltip.contains(dec(origin+width*2)));
+ need(shown.text.contains("First unconfirmed ticket: 3"));need(shown.tooltip.isEmpty());
  need(shown.nextUnissued.isEmpty()&&!shown.text.contains("Next unissued"));
  {
-  // The issuer's next unissued tickets: in the text and the tooltip.
+  // The issuer's next unissued tickets: in the text.
   auto issued=frame;issued.insert("next_unissued_tickets",QJsonArray{"5","8","12","1240"});
   const auto all=pgn::ui::scientificCoveragePresentation(issued);
   need(all.nextUnissued==QStringList({"5","8","12","1240"}));
   need(all.text.contains("Next unissued: 5, 8, 12, 1240"));
-  need(all.tooltip.contains("Gap from the first unconfirmed ticket to the next unissued one: 2."));
   for(const auto& wrong:{QJsonArray{"2","5"},QJsonArray{"8","5"},QJsonArray{"5","5"},QJsonArray{"05"},QJsonArray{5},QJsonArray{"x"}}){
    auto bad=frame;bad.insert("next_unissued_tickets",wrong);
    const auto refused=pgn::ui::scientificCoveragePresentation(bad);

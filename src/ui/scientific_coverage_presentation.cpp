@@ -40,11 +40,6 @@ QStringList unissuedTickets(const QJsonObject& snapshot,const Integer& firstUnco
  }
  return result;
 }
-QString grouped(const QString& digits){
- QString result;
- for(int i=0;i<digits.size();++i){if(i&&(digits.size()-i)%3==0)result+=',';result+=digits.at(i);}
- return result;
-}
 }
 // 383500000000000000 -> "3.835e17" (four significant digits, trailing zeros dropped).
 static QString scientificSpan(const QString& digits,int kept=4){
@@ -110,12 +105,6 @@ ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject&
  const QString listed=next.join(QStringLiteral(", "));
  result.text=QStringLiteral("Confirmed tickets: %1 \u00b7 First unconfirmed ticket: %2").arg(confirmed,first);
  if(!next.isEmpty())result.text+=QStringLiteral(" \u00b7 Next unissued: %1").arg(listed);
- result.tooltip=QStringLiteral("Distinct ticket intervals confirmed in the chain.\nVerified snapshot %1 at height %2.\nConsecutive from origin: %6 tickets, [%3, %4).\nThe coordinated search is complete over its first %7 (every ticket before the first unconfirmed one).\nFirst unconfirmed interval: [%4, %5).\nTickets are assigned in random order: some are confirmed beyond the first missing one.\nEach box is one bit length. The numbers before the origin %3 were not searched here and are never counted.")
-  .arg(value.value("bestblockhash").toString(),QString::number(value.value("height").toInteger()),
-       decimal(*origin),decimal(*end),decimal(*missingEnd),decimal(*index)).arg(scientificSpan(decimal(*end-*origin)));
- if(!next.isEmpty())
-  result.tooltip+=QStringLiteral("\nNext unissued tickets, held by nobody yet, lowest first: %1.\nGap from the first unconfirmed ticket to the next unissued one: %2.")
-   .arg(listed,grouped(decimal(Integer{next.first().toStdString()}-firstHuman)));
  return result;
 }
 }
