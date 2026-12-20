@@ -2287,6 +2287,7 @@ def add_open_audit_kinds(relay, gateway, **options):
             names += tuple(relay.add_kind(kind(service.autonomous)).name
                            for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind, SearchTakenKind))
             service.autonomous.announce = relay.publish_soon
+            service.autonomous.wake = getattr(relay, "wake_for", None)  # takes woken once their report shows here
             if getattr(relay, "relay", None) is not None:
                 service.autonomous.neighbours = lambda: relay.relay.snapshot()["peers"]
         if callable(getattr(relay, "reannounce", None)):

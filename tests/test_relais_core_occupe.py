@@ -128,5 +128,57 @@ class CoreBusyNeverHoldsTheRelay(unittest.TestCase):
         self.assertEqual(core.calls, ["getblockhash"])
 
 
+class RefreshKeepsOnlyTheTargetBranch(unittest.TestCase):
+    """Astra 07:45: a take delivered while refresh rebuilt for B101 brought back the draw on A100, reorganised away."""
+
+    def setUp(self):
+        self.core = Core()
+        self.a = self.core.chain("a", 100)
+        self.r = rounds(self.core)
+        self.r._follow(self.a, 100)
+        self.r.head = self.a
+        self.b = self.core.chain("b", 101, fork=100, base="a99")
+        self.r._follow(self.b, 101)
+        placed = SimpleNamespace(deposit=SimpleNamespace(report=SimpleNamespace(request="req")), height=101)
+        self.pending, self.subject = {"s": placed}, "s"
+        self.rebuilt = SimpleNamespace(placed=placed, draw=SimpleNamespace(beacon="b101"))
+        self.r.prior, self.r.answers, self.r.offered, self.r.refused, self.r.touched = {}, {}, {}, set(), {"req"}
+
+    def merge(self, old_beacon, anchor):
+        r = self.r
+        r.jobs = {self.subject: (SimpleNamespace(placed=self.pending["s"], draw=SimpleNamespace(beacon=old_beacon)),)}
+        r.anchors = {self.subject: anchor}
+        jobs, anchors, moved = {self.subject: (self.rebuilt,)}, {self.subject: 101}, {}
+        r._target.tip = self.b
+        try:
+            again = r._merge_touched(None, self.pending, jobs, moved, anchors)
+        finally:
+            r._target.tip = None
+        return jobs[self.subject][0].draw.beacon, again
+
+    def test_a_take_on_the_reorganised_away_block_never_comes_back(self):
+        self.assertEqual(self.merge("a100", 100), ("b101", False))
+
+    def test_a_take_on_the_target_branch_is_kept(self):
+        self.assertEqual(self.merge("a99", 99), ("a99", False))
+
+
+class TakesWokenOnceTheirReportShows(unittest.TestCase):
+    """Astra 07:45: a take waits for its report in prior/jobs, not for its write: woken once the report shows."""
+
+    def test_a_report_that_shows_here_wakes_its_takes_once(self):
+        r = rounds(Core())
+        woken = []
+        r.wake = woken.append
+        identity = bytes(range(32))
+        job = SimpleNamespace(draw=SimpleNamespace(report=SimpleNamespace(identity=identity)))
+        r.jobs, r.prior = {}, {}
+        r._wake_visible()
+        r.jobs = {"s": (job,)}
+        r._wake_visible()
+        r._wake_visible()
+        self.assertEqual(woken, [{("report", identity[::-1].hex())}])
+
+
 if __name__ == "__main__":
     unittest.main()

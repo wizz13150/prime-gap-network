@@ -704,7 +704,7 @@ class AutonomousRounds:
                     answers, taken = dict(self.answers.get(key, {})), set(self.offered.get(key, ()))
                 if answers or taken:
                     jobs[subject] = held[0].placed_in(placed), held[1]
-                    moved[subject], anchors[subject] = (answers, taken), held[2]
+                    moved[subject], anchors[subject] = (answers, taken, key), held[2]
             if service._head() != tip:
                 return
             self.index.keep()
@@ -724,11 +724,14 @@ class AutonomousRounds:
                             self.held.pop(_report_key(old), None)
                         if new or subject in pending:
                             service._drop_receipt(subject)
-                for subject, (answers, taken) in moved.items():
-                    held = self.answers.setdefault(subject, {})
-                    for slot, answer in answers.items():
-                        held.setdefault(slot, answer)
-                    self.offered.setdefault(subject, set()).update(taken)
+                for subject, (answers, taken, key) in moved.items():
+                    # The answers read at the start of the turn, and those that came in since (bench zero-doublon39,
+                    # 20 Dec 2026: one came 2 s before the block, was left behind, and the door handed the other
+                    # audit of the report to the same miner).
+                    late = dict(self.answers.get(key, {}))
+                    self.answers[subject] = self._merge_pair(jobs[subject][0], self.answers.get(subject, {}),
+                                                             answers, late)
+                    self.offered.setdefault(subject, set()).update(taken | set(self.offered.get(key, ())))
                 self.anchors = anchors
                 if self.head is None and self.neighbours is not None:
                     self.offers_from = time.monotonic() + LISTEN_SECONDS
@@ -747,8 +750,11 @@ class AutonomousRounds:
             current = prior is not None and service._head() == tip
             with self.lock:
                 if current:
-                    prior.update((r, self.prior[r]) for r in self.touched if r in prior and r in self.prior)
+                    prior.update((r, self.prior[r]) for r in self.touched if r in prior and r in self.prior
+                                 and self._on_branch(self.prior[r][0].draw.beacon, self.prior[r][2]) is True)
                     for request, (job, _, _) in self.prior.items():
+                        if request not in prior:  # placed in a block since: its answers go with it (same draw)
+                            self._carry_prior(request, job)
                         # Gone, or drawn again on another tip: the answers of the old draw are worthless.
                         if request not in prior or prior[request][0].draw.beacon != job.draw.beacon:
                             self.answers.pop(prior_key(request), None)
@@ -759,6 +765,7 @@ class AutonomousRounds:
                     self.prior = prior
                     self._count_idle()
                     self._forget()
+        self._wake_visible()
         self._save()
         # A temporarily unavailable preview never consumes the answers.
         with self.lock:
@@ -795,6 +802,21 @@ class AutonomousRounds:
                     self._heights.clear()
                 self._heights[block] = height
         return height
+
+    def _wake_visible(self):
+        """The takes waiting for a report are judged again once this node shows it (prior or jobs), not when it was
+        written: TakenKind finds a report only there (Astra 07:45). Outside the lock; deadlines untouched."""
+        with self.lock:
+            visible = {("report", job.draw.report.identity[::-1].hex())
+                       for job in [entry[0] for entry in self.jobs.values()] + [entry[0] for entry in self.prior.values()]
+                       if job is not None}
+            new, self._visible = visible - getattr(self, "_visible", set()), visible
+        wake = getattr(self, "wake", None)
+        if new and callable(wake):
+            try:
+                wake(new)
+            except Exception:
+                pass  # a wake only saves time: the takes keep their own retries
 
     def _follow(self, tip, height):
         """The ancestors of tip, from the view of the previous tip down to their fork point (CChain::SetTip). The
@@ -854,16 +876,23 @@ class AutonomousRounds:
             if request not in self.touched:
                 continue
             job, held = self.jobs.get(subject, (None,))[0], self.prior.get(request)
-            if subject in self.anchors and job is not None and job.placed == placed:
+            # What arrived meanwhile was judged at the old head: kept only when its draw is on the branch of the
+            # tip this pass rebuilds for, else a reorganised-away beacon came back (Astra 07:45). Unsure: next turn.
+            carried = (subject in self.anchors and job is not None and job.placed == placed
+                       and self._on_branch(job.draw.beacon, self.anchors[subject]))
+            kept = (held is not None and held[0].placed.deposit == placed.deposit
+                    and self._on_branch(held[0].draw.beacon, held[2]))
+            if carried is None or kept is None:
+                again = True
+            if carried:
                 jobs[subject], anchors[subject] = self.jobs[subject], self.anchors[subject]
                 moved.pop(subject, None)
-            elif (held is not None and held[0].placed.deposit == placed.deposit and
-                    rules.prior_anchor_allowed(placed.height, held[2])):
+            elif kept and rules.prior_anchor_allowed(placed.height, held[2]):
                 key = prior_key(request)
                 answers, taken = dict(self.answers.get(key, {})), set(self.offered.get(key, ()))
                 if answers or taken:
                     jobs[subject] = held[0].placed_in(placed), held[1]
-                    moved[subject], anchors[subject] = (answers, taken), held[2]
+                    moved[subject], anchors[subject] = (answers, taken, key), held[2]
             elif subject in jobs and (request, jobs[subject][0].draw.beacon) in self.refused:
                 del jobs[subject]
                 anchors.pop(subject, None)
@@ -938,7 +967,7 @@ class AutonomousRounds:
             rivals[job.draw.beacon] = anchor, dict(own)
         rivals.pop(beacon, None)
         job, new = self._drawn_on(job, draw, beacon, height)
-        self.answers[key] = dict(answers)
+        self.answers[key] = self._one_author(job, answers)
         self.disputes.pop(key, None)
         if key.startswith(PRIOR):
             self.prior[request] = job, new, height
@@ -1219,6 +1248,12 @@ class AutonomousRounds:
             remaining = {}
             every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
                                                for request, (job, draw, _) in self.prior.items()]
+            # The authors of a report, wherever its answers sit (prior key or its block's job): during a turn the
+            # same report shows under both (bench zero-doublon39, 20 Dec 2026).
+            authors = {}
+            for subject, (job, _) in every:
+                authors.setdefault(job.draw.report.request, set()).update(
+                    a.actor for a in self.answers.get(subject, {}).values())
             for subject, (job, _) in every:
                 if subject in self.service.receipt_pieces or not job.draw.allowed(actor):
                     continue
@@ -1228,7 +1263,7 @@ class AutonomousRounds:
                 slots = [i for i in (0, 1) if self._free(subject, job, i, actor)]
                 if not (job.draw.universal or job.draw.solo):
                     # Historical draw during a staggered activation.
-                    if any(item.actor == actor for item in pair.values()):
+                    if actor in authors.get(job.draw.report.request, ()):
                         continue
                     slots = slots[:1]
                 remaining[subject] = slots
@@ -1543,17 +1578,77 @@ class AutonomousRounds:
                 jobs.append(dict(row, actor=taken[slot], state="assigned"))
         return jobs or None
 
+    def _one_author(self, job, answers):
+        """A pair has two authors (Core: "Need distinct actors"), except for a universal or solo draw: a second
+        answer by the author of the other slot is dropped, its slot is handed to another miner (bench zero-doublon39,
+        20 Dec 2026: such a pair stayed in the node, refused by Core at every turn, and the report never reached a
+        block). Caller holds the lock."""
+        pair = dict(answers)
+        if not (job.draw.universal or job.draw.solo) and len(pair) == 2 and pair[0].actor == pair[1].actor:
+            self._end_take(job, 1, pair.pop(1).actor)
+        return pair
+
+    def _merge_pair(self, job, *sources):
+        """The answers of one report from several places, first source first, one answer per slot, never a second
+        answer of an author already in the pair (universal and solo draws excepted): a valid pair of two authors is
+        never broken by a third answer (Astra, 20 Dec 2026 08:14: E01/D plus a late E01 on slot 1 lost D). The
+        take of a refused author on that slot ends: the slot goes to another miner. Caller holds the lock."""
+        one = job.draw.universal or job.draw.solo
+        pair, refused = {}, []
+        for source in sources:
+            for slot, answer in sorted(dict(source).items()):
+                if slot in pair:
+                    continue
+                if not one and any(a.actor == answer.actor for a in pair.values()):
+                    refused.append((slot, answer.actor))
+                    continue
+                pair[slot] = answer
+        for slot, actor in refused:
+            if slot not in pair:
+                self._end_take(job, slot, actor)
+        return pair
+
+    def _end_take(self, job, slot, actor):
+        takes = self.held.get(_report_key(job), {}).get(slot, {})
+        takes.update((signature, (who, 0, began)) for signature, (who, _, began) in list(takes.items())
+                     if who == actor)
+        self.service.stats["one_author"] = self.service.stats.get("one_author", 0) + 1
+
+    def _carry_prior(self, request, job):
+        """A report drawn before its block, now placed in it on the same draw: answers that reached its prior key
+        after the turn read it go to its block's job instead of being dropped. Caller holds the lock."""
+        late = self.answers.get(prior_key(request))
+        if not late:
+            return
+        for subject, (placed, _) in self.jobs.items():
+            if placed.draw.report.request == request and placed.draw.beacon == job.draw.beacon:
+                self.answers[subject] = self._merge_pair(placed, self.answers.get(subject, {}), late)
+                self.offered.setdefault(subject, set()).update(self.offered.get(prior_key(request), ()))
+                self.touched.add(request)
+                return
+
     def _qualify(self, subject):
         with self.lock:
-            pair = self.answers.get(subject, {})
+            held = self.jobs.get(subject)
+            if held is None:  # gone since it was picked (Astra, 20 Dec 2026 08:14)
+                return
+            job, current = held[0], self.answers.get(subject)
+            if not current:
+                return
+            pair = self._one_author(job, current)
+            if len(pair) != len(current):
+                self.answers[subject] = pair
             if len(pair) != 2 or subject in self.service.receipt_pieces:
                 return
-            job = self.jobs[subject][0]
             answers = (pair[0], pair[1])
         try:
             self.service.qualify_placed(job, self.curve, answers)
         except (CoreRpcUnavailable, CoreObservationError, CoreRpcError, OSError, ValueError, KeyError, TypeError) as error:
             self.service.stats["errors"] += 1
+            # Never silent again (benches zero-doublon37 and 39: 3 errors here, audits answered never in a block).
+            import logging
+            logging.warning("Autonomous audit not qualified, request %s: %s: %s",
+                            job.draw.report.request, type(error).__name__, str(error)[:200])
             if isinstance(error, CoreRpcError) and self.service._core_verdict(error) is False:
                 self._leave(subject, job)
 
@@ -1590,7 +1685,7 @@ class AutonomousRounds:
                         continue
                 except (KeyError, TypeError, ValueError):
                     continue
-                self.answers[subject] = dict(answers)
+                self.answers[subject] = self._one_author(self.jobs[subject][0], answers)
                 del rivals[beacon]
                 return  # its receipt is made at the next turn, or its missing answer is offered
             self.incomplete = True
