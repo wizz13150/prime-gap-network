@@ -136,6 +136,22 @@ class ProductionDeposits(unittest.TestCase):
         self.assertEqual(restarted.pieces(), [])
         self.assertEqual(restarted.verify(piece), relay.STALE)
 
+    def test_a_deposit_is_read_once_for_the_relay_and_the_gateway(self):
+        """Astra, 20 Dec 2026 (bench zero-doublon33): the relay's verdict and the gateway's admission each read the
+        deposit (0.15 s) on the relay's one thread. Read once; its deadline, branch and admission judged each time."""
+        import autonomous_deposit
+        payload = self.ordinary(1466)
+        piece = relay.encode_report(exp.CHAIN, payload)
+        reports = DepositPeer(self.f.g, lambda: self.f.now).reports
+        read = autonomous_deposit.Deposit.read
+        with patch.object(autonomous_deposit.Deposit, "read", side_effect=read) as reading:
+            self.assertNotIn(reports.verify(piece), (False, None, relay.STALE))
+            reports.deliver(piece)
+            raw = bytearray.fromhex(payload["deposit"])
+            raw[-1] ^= 1
+            self.assertIs(reports.verify(relay.encode_report(exp.CHAIN, dict(payload, deposit=raw.hex()))), False)
+        self.assertEqual(reading.call_count, 2, "the valid deposit read once, the changed one read and refused")
+
     def test_stage_rejects_missing_different_or_historical_deposit(self):
         payload = self.ordinary(1466)
         for bad in ({k:v for k,v in payload.items() if k != "deposit"},
