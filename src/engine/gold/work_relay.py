@@ -89,6 +89,9 @@ RESEND_LIMIT = 3               # sends of one piece to one neighbour, at least o
 # a lost exchange cost EXCHANGE_LIFETIME, then the silent backoff (WIZZ bench, 19 Dec 2026: a reservation 70 s late).
 URGENT_STALL = 2.0
 RETRY_DELAYS = (1, 2, 4, 8, 16, 32)  # seconds before checking again a piece verify could not judge
+# A control piece then waits for what it needs (its report, its lease), woken by it, no longer than a ticket lives
+# (Astra, 20 Dec 2026: a take was dropped at 63 s, its report came at 64 s and a second miner got that audit).
+CONTROL_WAIT = 3600
 # Synergy Claude, Fable, Astra (20 Dec 2026): a piece waiting for another one (a take for its report) is judged
 # again as soon as a piece is delivered, not up to 32 s later; at most every WAKE_EVERY seconds, never costing a try.
 # Only urgent pieces still in their first wait (tries 0, under a second old) are woken, and their deadline is kept: a piece
@@ -428,7 +431,8 @@ class WorkRelay:
         neighbour sending pieces nobody can judge pushed every honest one out (hostile-peer audit, I2).
         Our own pieces (no source) are never pushed out by a neighbour's.
         """
-        if tries >= len(RETRY_DELAYS):
+        delays = RETRY_DELAYS + (CONTROL_WAIT,) if kind in CONTROL_KINDS else RETRY_DELAYS
+        if tries >= len(delays):
             self.stats["dropped_pending"] += 1
             return
         previous = self._pending.pop(h, None)
@@ -438,7 +442,7 @@ class WorkRelay:
             self._pending_bytes -= len(previous[1])
             if previous[2] is None:
                 source = None
-        self._pending[h] = (kind, data, source, tries, now + RETRY_DELAYS[tries] if due is None else due)
+        self._pending[h] = (kind, data, source, tries, now + delays[tries] if due is None else due)
         self._pending_bytes += len(data)
         if self.wake_keys is not None:
             self._waits[h] = self._keys(kind, data)[0]
@@ -676,8 +680,8 @@ class WorkRelay:
                 return None
             self._accept(h, kind, data, source=None)
             self.stats["published"] += 1
-            if flush:
-                self.flush()
+        if flush:
+            self.flush()
         return h.hex()
 
     def _keys(self, kind, data):
@@ -906,50 +910,57 @@ class WorkRelay:
 
     # ---------------------------------------------------------------- sending
     def flush(self, now=None):
-        """Send what can be sent now; a full neighbour is skipped, never waited for."""
+        """Send what can be sent now; a full neighbour is skipped, never waited for. Each frame is prepared under the
+        lock and sent outside it: one thread's slow send never holds the other thread."""
         now = self.clock() if now is None else now
         with self._lock:
             peers = list(self._peers.items())
             if not peers:
                 return
-            in_flight = sum(len(state.outstanding) for _, state in peers)
             self._rr = (self._rr + 1) % len(peers)
-            reserve_total = min(CONTROL_TOTAL, MAX_IN_FLIGHT - self.max_in_flight)
-            for peer, state in peers[self._rr:] + peers[:self._rr]:
-                if in_flight >= self.max_in_flight + reserve_total:
-                    break
-                silent = state.silent >= SILENT_AFTER
-                if silent and state.quiet_until > now and not self._urgent_first(state):
-                    continue  # backed off, except for an urgent piece: one frame at a time still goes
-                limit = 1 if silent else self.max_per_peer
-                reserve = min(CONTROL_SLOTS, MAX_PER_PEER - limit)
-                while state.blocked_until <= now:
-                    control = len(state.outstanding) >= limit or in_flight >= self.max_in_flight
-                    if control and not (len(state.outstanding) < limit + reserve
-                                        and in_flight < self.max_in_flight + reserve_total
-                                        and self._control_first(state)):
-                        break
-                    built = (self._build_get(peer, state, now,
-                                             urgent_only=control or len(self._bodies) >= MAX_BODIES)
-                             or self._build_inv(state, urgent_only=control))
+            peers = peers[self._rr:] + peers[:self._rr]
+        for peer, state in peers:
+            while True:
+                with self._lock:
+                    built = self._next_frame(peer, state, now)
                     if built is None:
                         break
                     kind, items, payload = built
                     xid = token_hex(16)
-                    try:
-                        sent = self.transport.send(peer, xid, False, payload) is True
-                    except Exception:
-                        sent = False
-                        self.stats["send_error"] += 1
-                    if not sent:
-                        self.stats["full"] += 1
-                        self._undo(peer, state, kind, items)
-                        state.blocked_until = now + FULL_BACKOFF
-                        break
                     state.outstanding[xid] = (kind, items, now + EXCHANGE_LIFETIME)
-                    in_flight += 1
-                    self.stats[kind + "_frames"] += 1
-                    self.stats[kind + "_hashes"] += len(items)
+                try:
+                    sent = self.transport.send(peer, xid, False, payload) is True
+                except Exception:
+                    sent = False
+                    self.stats["send_error"] += 1
+                with self._lock:
+                    if sent:
+                        self.stats[kind + "_frames"] += 1
+                        self.stats[kind + "_hashes"] += len(items)
+                        continue
+                    self.stats["full"] += 1
+                    if state.outstanding.pop(xid, None) is not None:
+                        self._undo(peer, state, kind, items)
+                    state.blocked_until = now + FULL_BACKOFF
+                    break
+
+    def _next_frame(self, peer, state, now):
+        """The next (kind, items, payload) this neighbour may be sent now, or None."""
+        if self._peers.get(peer) is not state or state.blocked_until > now:
+            return None
+        in_flight = sum(len(other.outstanding) for other in self._peers.values())
+        reserve_total = min(CONTROL_TOTAL, MAX_IN_FLIGHT - self.max_in_flight)
+        silent = state.silent >= SILENT_AFTER
+        if silent and state.quiet_until > now and not self._urgent_first(state):
+            return None  # backed off, except for an urgent piece: one frame at a time still goes
+        limit = 1 if silent else self.max_per_peer
+        reserve = min(CONTROL_SLOTS, MAX_PER_PEER - limit)
+        control = len(state.outstanding) >= limit or in_flight >= self.max_in_flight
+        if control and not (len(state.outstanding) < limit + reserve and in_flight < self.max_in_flight + reserve_total
+                            and self._control_first(state)):
+            return None
+        return (self._build_get(peer, state, now, urgent_only=control or len(self._bodies) >= MAX_BODIES)
+                or self._build_inv(state, urgent_only=control))
 
     @staticmethod
     def _unreliable(state, now):

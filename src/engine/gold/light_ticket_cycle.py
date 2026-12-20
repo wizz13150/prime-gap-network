@@ -44,10 +44,9 @@ HANDOFF_HEAD_FRESH_SECONDS = 1.0
 TAKEN_CHECK_SECONDS = 2.0
 TAKEN_WATCH_SECONDS = 30.0
 TAKEN_LATE_CHECK_SECONDS = 10.0
-# Anti-griefing by proof, not by a blind bypass (Fable audit of ac5c291e: "after two stops, compute the third
-# whatever happens" made duplicates itself). A rival is a verified, signed, earlier reservation; one owner holds one
-# live range per hour, so the same owner stopping this miner twice within an hour is not believed the second time.
-TAKEN_SAME_OWNER_SECONDS = 3600.0
+# Every stop is believed: the door shows a verified, signed, earlier reservation, and keeps one live range per owner. An
+# owner that finishes a ticket and takes the next one is an honest rival again (Astra, 20 Dec 2026: ignored for an hour
+# after its first stop, its second ticket was computed twice).
 TICKET_TAKEN = "Another miner reserved this ticket first. Moving to another ticket."
 # How often a report that keeps failing checks that the network still gives its round the same ticket.
 ASSIGNMENT_CHECK_SECONDS = 60.0
@@ -199,7 +198,6 @@ class LightTicketCycle:
         # One deadline per computing thread: concurrent computations never overwrite each other's.
         self._hour_ends = local()
         self._taken_in_a_row = 0
-        self._taken_by = {}  # rival owner -> second it stopped this miner (TAKEN_SAME_OWNER_SECONDS)
         # ticket -> Event set once the node has staged its report (see stream_planned, STAGED_WAIT_SECONDS)
         self._staging, self._staging_lock = {}, Lock()
         # "Stop after the current ticket" (Off menu, 19 Dec 2026): set by the worker's control pipe. No new ticket
@@ -249,24 +247,11 @@ class LightTicketCycle:
             yield
             return
         taken, over, started = Event(), Event(), monotonic()
-        stops = self._taken_by  # rival owner -> monotonic second it stopped this miner
-
-        def believed(rival):
-            if rival is True or not isinstance(rival, str):
-                return rival is True  # a full node's own store: signatures checked there
-            now = monotonic()
-            for owner in [o for o, at in stops.items() if now - at >= TAKEN_SAME_OWNER_SECONDS]:
-                del stops[owner]
-            if rival in stops:
-                return False
-            stops[rival] = now
-            return True
 
         def watch():
             while not over.is_set():
                 try:
-                    rival = self.client.ticket_taken(piece)
-                    if rival and not over.is_set() and believed(rival):
+                    if self.client.ticket_taken(piece) and not over.is_set():
                         taken.set()
                         return
                 except (AttributeError, KeyError, OSError, TypeError, ValueError, WorkConnectionError):

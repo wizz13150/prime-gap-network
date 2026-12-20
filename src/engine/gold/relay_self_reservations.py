@@ -89,7 +89,7 @@ class SelfReservationService:
     def __init__(self, gateway):
         self.gateway = gateway
         self._expiry_ranges = ()  # cached with _window, never used to expand a draw
-        self._ledger_lock = threading.Lock()
+        self._ledger_lock, self._ledger_reader = threading.Lock(), None
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
         self.announce = None             # publishes a new reservation at once (NeighbourRelay.publish_soon)
@@ -152,11 +152,34 @@ class SelfReservationService:
             self._reconcile(self._check_tip(tip), anchor, (number,))
         return opened
 
+    def ledger_ready(self, observed, number):
+        """Whether open_ranges can judge this range at once: the settled ledger of this tip is read, or no range
+        needs it. Else it is being read on a thread of its own, whose first caller waits RELAY_WAIT at most: its
+        pages grow with the chain, and the relay's network thread never waits for them."""
+        tip, _, listed = observed
+        if (not rules_for(self.gateway.genesis).report_audits_from or self._settled[0] == tip
+                or (self.store.live_ranges() | {number}) <= set(listed)):
+            return True
+        reader = self._ledger_reader
+        if reader is None or not reader.is_alive():
+            def read():
+                try:
+                    self._qualified(tip)
+                except (CoreObservationError, HeadChanged):
+                    pass  # asked again at the piece's next look
+            reader = self._ledger_reader = threading.Thread(target=read, name="settled-ledger", daemon=True)
+            reader.start()
+            reader.join(RELAY_WAIT)
+        return self._settled[0] == tip
+
     def _qualified(self, tip):
         """Physical ranges settled at one exact tip. A request can have several owners.
         Core 1.0.23 exposes the qualified ledger in the gold-only tickets view, including
         non-Gold reports. Only cache a complete read. Never use relay hints as evidence.
         """
+        settled = self._settled
+        if settled[0] == tip:
+            return settled[1]  # never behind a read of another tip
         with self._ledger_lock:
             if self._settled[0] == tip:
                 return self._settled[1]
@@ -635,6 +658,9 @@ class SelfReservationService:
         return piece, lease, lane
 
 
+RELAY_WAIT = 0.5  # seconds the relay's network thread may wait for a busy database or for the settled ledger's pages
+
+
 class ReservationKind:
     name = RESERVATION
 
@@ -680,6 +706,8 @@ class ReservationKind:
             authentic = store.authentic(piece)
             if authentic is not True:
                 return authentic
+        if not self.service.ledger_ready(observed, piece.range):
+            return None  # judged again in a moment
         try:
             open_ranges = self.service.admission_ranges(observed, piece.range)
         except CoreObservationError:
@@ -702,10 +730,12 @@ class ReservationKind:
         piece = self._piece(data)
         store = self.service.store
         observed = self.service.window() if store is not None else None
+        if observed is not None and not self.service.ledger_ready(observed, piece.range):
+            raise ValueError("The settled ledger of this tip is being read")  # offered again by the relay
         open_ranges = self.service.admission_ranges(observed, piece.range) if observed is not None else None
         if (open_ranges is None or piece.range not in open_ranges
                 or store.receive(piece, open_ranges=open_ranges,
-                                 placed=self.service.placed_ranges(observed[0])) is not True):
+                                 placed=self.service.placed_ranges(observed[0]), wait=RELAY_WAIT) is not True):
             raise ValueError("The reservation was not kept")
 
     def pieces(self):
@@ -751,7 +781,7 @@ class ReservationEndKind:
 
     def deliver(self, data):
         store = self.service.store
-        if store is None or store.end(self._end(data)) is not True:
+        if store is None or store.end(self._end(data), wait=RELAY_WAIT) is not True:
             raise ValueError("The lease end was not kept")
 
     def pieces(self):

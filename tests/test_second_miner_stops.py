@@ -285,15 +285,17 @@ class MinerMovesOn(unittest.TestCase):
                 self.mine(search=0.1)
                 self.assertEqual(self.published, [20])
 
-    def test_one_rival_cannot_stop_a_miner_twice_in_an_hour(self):
-        """Somebody signs an earlier reservation on every ticket this miner draws: one owner holds one live range
-        per hour, so its second stop is not believed and the miner still mines."""
+    def test_the_second_ticket_of_the_same_rival_stops_the_miner_too(self):
+        """Astra, 20 Dec 2026: a rival finished its ticket and took the next one, whose reservation came late here.
+        Ignored for an hour after its first stop, it had its second ticket computed twice."""
         def steal(number):
-            self.taken.add(number)
-            self.owners[number] = "rival"
+            if number < 22:
+                self.taken.add(number)
+                self.owners[number] = "rival"
         self.on_start = steal
         self.mine(door=True, search=0.2)
-        self.assertEqual((self.started, self.published), ([20, 21], [21]))
+        self.assertEqual((self.started, self.published), ([20, 21, 22], [22]))
+        self.assertEqual(self.left, [20, 21])
 
     def test_three_honest_rivals_stop_the_miner_three_times(self):
         """Fable audit of ac5c291e: "after two stops, compute the third whatever happens" made duplicates itself.

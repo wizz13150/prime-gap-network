@@ -159,6 +159,20 @@ class Node(r.Case):
         self.assertEqual((answer["verified"], answer["early"]), (1, 0))
         self.assertEqual((self.queued(), self.early()), ([a.gap], 0), "the refused claim does not wait for ever")
 
+    def test_a_hundred_waiting_reports_are_asked_of_core_once(self):
+        """Astra, 20 Dec 2026: the pages of every report were asked again for each report, 202 calls for 101."""
+        requests = [f"{n:064x}" for n in range(101)]
+        with closing(sqlite3.connect(self.database)) as db, db:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(compact_gold_rosette_early)")]
+            for n, request in enumerate(requests):
+                values = dict(genesis=r.GENESIS, request=request, entry=f"{n:04x}", received=self.now)
+                db.execute(f"INSERT INTO compact_gold_rosette_early ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})",
+                           [values[c] for c in columns])
+        asked, call = [], self.core.call
+        self.core.call = lambda method, params: asked.append(method) or call(method, params)
+        self.new_head("e4" * 32)
+        self.assertEqual(asked.count("getpgnauditstate"), 2)
+
     def test_bounded_and_dropped_after_its_lifetime(self):
         a, b = self.claims(1, 2)
         old = module.MAX_EARLY
