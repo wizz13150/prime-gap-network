@@ -283,7 +283,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  for(int width:{640,900,1400,1920,640,1920}){
   view.resize(width,800);for(int n=0;n<6;++n)app.processEvents();
   need(table->rowHeight(99)==std::max(22,table->fontMetrics().lineSpacing()+6),"audit indicators retain compact rows");
-  for(int col:{0,1,2,3,4,5,6,7})need(table->columnWidth(col)>=table->sizeHintForIndex(table->model()->index(99,col)).width(),"themed delegate fits complete cell");
+  for(int col:{0,1,2,3,4,5,6,7})need(table->isColumnHidden(col)||table->columnWidth(col)>=table->sizeHintForIndex(table->model()->index(99,col)).width(),"themed delegate fits complete cell"); // column 7 hidden since the merit sits by the rosette
   need(table->currentRow()==99&&table->selectionModel()->isRowSelected(99,QModelIndex()),"resize retains row selection");
   need(tree->topLevelItem(0)==detailBefore&&view.property("pgn_selected_ticket_evidence")==selectedBefore,"resize preserves exact evidence without rebuilding");
  }
