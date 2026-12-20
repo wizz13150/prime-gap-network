@@ -48,7 +48,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     invalid=original;auto incomplete=invalid.value("bins").toArray();incomplete.removeLast();invalid.insert("bins",incomplete);need(!pgn::wallet::validateTicketAtlas(invalid,genesis,{},{},256).isEmpty(),"missing final viewport cell refused");
     int reads=0,askedBins=0;QString fault,askedStart,askedEnd;QVector<TicketAtlasView::Reply> held;bool hold=false;
     TicketAtlasView view([&](const QString& a,const QString& b,int bins,auto done){++reads;askedStart=a;askedEnd=b;askedBins=bins;if(hold){held.append(std::move(done));return;}done(fault.isEmpty()?project(original,a,b,bins):QJsonObject{},fault);});
-    view.resize(1200,320);view.show();settle(400);need(reads==2,"full domain then one active-area request");need(view.property("pgn_ticket_atlas_error").toString().isEmpty(),"valid coherent active area");
+    view.resize(1200,320);view.show();
+    // A busy computer may need more than the usual 0.2 s; afterwards no third request may follow.
+    for(int waited=0;reads<2&&waited<50;++waited)settle(100);settle(300);need(reads==2,"full domain then one active-area request");need(view.property("pgn_ticket_atlas_error").toString().isEmpty(),"valid coherent active area");
     const auto observed=view.property("pgn_ticket_atlas_snapshot").toJsonObject();need(observed.value("bestblockhash")==original.value("bestblockhash"),"anchor retained");need(view.property("pgn_ticket_atlas_end").toString()!=original.value("range_limit").toString(),"initial view focuses tracked work");
     QDir out(QString::fromLocal8Bit(argv[2]));need(out.exists()||QDir{}.mkpath(out.path()),"output folder");need(view.grab().save(out.filePath("atlas-wide.png")),"wide render saved");
     view.resize(430,300);settle(30);need(view.grab().save(out.filePath("atlas-narrow.png")),"narrow render saved");view.resize(1200,320);settle(20);
