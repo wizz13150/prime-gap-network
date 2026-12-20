@@ -16,6 +16,8 @@ public:
  ~AuditAnimationView()override;
  void setTicketSeriesReader(TicketSeriesReader::Read read);
  void preview();
+ // What the graph is still waiting for, empty once it is drawn.
+ QString loadingStep()const;
  void reproject();
  void prepareForStartup(std::function<void()> finished);
  std::function<void(const QJsonObject&)> onAtlasCommand;

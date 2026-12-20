@@ -7,6 +7,7 @@
 #include "ui/audit_slot_presentation.h"
 #include "ui/compute_lease_presentation.h"
 #include "ui/gap_rosette.h"
+#include "ui/loading_outline.h"
 #include "ui/public_report_name.h"
 #include "ui/scientific_coverage_presentation.h"
 #include "ui/table_pager.h"
@@ -535,7 +536,7 @@ private:
             while(to!=leases.end()&&to->value("settlement_height").toInteger(-1)==block)++to;
             if(block>0)std::stable_sort(from,to,[](const QJsonObject& a,const QJsonObject& b){return a.value("issued_time").toInteger()>b.value("issued_time").toInteger();});
             from=to;}
-        int renderedRows=0;const int filter=filter_->currentIndex();QJsonArray railStages;
+        int renderedRows=0,withoutHour=0;const int filter=filter_->currentIndex();QJsonArray railStages;
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();
             if(mine_&&!myLease(display,lease))continue;
             if(!number.isEmpty()&&ticketNumber!=number)continue;
@@ -565,7 +566,7 @@ private:
             QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
             const auto issuedCell=issuedFor(lease,reportRow,true);
             const auto goldText=ticketGoldText(ticketGold(display.value("reports").toArray(),lease));
-            const auto& issued=issuedCell.text;
+            const auto& issued=issuedCell.text;if(lease.value("issued_time").toInteger()<=0&&issuedCell.text!=QString("Ledger record %1").arg(lease.value("issued").toInteger(-1)))++withoutHour;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,ticketRangeStartText(lease.value("start").toString()),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool changed=!item||item->text()!=cells[col];if(!item){item=new WorkTableItem;table_->setItem(row,col,item);}if(changed)item->setText(cells[col]);
@@ -606,6 +607,7 @@ private:
                 if(staged)item->setToolTip(QString("Audit %1: available to the next miners.").arg(slot+1));
             }
         }
+        rowsWithoutHour_=withoutHour;
         table_->setRowCount(renderedRows);
         if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString());
         table_->setSortingEnabled(sorting);
@@ -814,10 +816,31 @@ private:
             consume(value,error);
         });
     }
+    bool waitingHead_{};
     bool waitingForHead(const QJsonObject& page={}){
+        waitingHead_=false;
         if(!snapshot_.isEmpty()||!initialPageReady||initialPageReady(page))return false;
+        waitingHead_=true;
         summary_->setText("Synchronizing · waiting for latest tickets");
         return true;
+    }
+    // What the tab is still reading, in the order it is needed. The first opening names every step until the last one is
+    // done; later only what the user asked for is named, never the silent refresh every few seconds.
+    static constexpr int OpeningLimitMs=120000; // an hour no node knows must not keep the button busy for ever
+    bool opening_{true},asked_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_;
+    QString loadingStep(){
+        if(snapshot_.isEmpty())return mine_&&ownScript_.isEmpty()?QString{}:waitingHead_?QString("Waiting for the node\u2026"):QString("Reading tickets\u2026");
+        if(!openedFor_.isValid())openedFor_.start();
+        if(asked_&&busy_)return "Reading tickets\u2026";
+        const bool late=openedFor_.hasExpired(OpeningLimitMs);
+        if((opening_||asked_)&&(!blockTimesPending_.isEmpty()||(opening_&&!late&&rowsWithoutHour_>0)))return "Reading issue hours\u2026";
+        asked_=false;
+        if(!opening_)return {};
+        if(!rosetteStep_.isEmpty())return rosetteStep_;
+        if(!late&&rosettesExpected&&!meritsRead_)return "Reading rosettes\u2026";
+        if(!late&&graphStep)if(const auto step=graphStep();!step.isEmpty())return step;
+        opening_=false;
+        return {};
     }
     bool refreshQueued_{};
     void queueRefresh(){
@@ -910,6 +933,11 @@ public:
     void setGoldMerits(QHash<QString,double> merits){const bool first=!meritsRead_;meritsRead_=true;if(merits==goldMerits_&&!first)return;goldMerits_=std::move(merits);render();}
     // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
     std::function<void()> onShown;
+    // True on a full node, where the explorer reads the rosettes of every ticket from the chain.
+    bool rosettesExpected{};
+    // The step of the graph above the table, empty once it is drawn.
+    std::function<QString()> graphStep;
+    void setRosetteStep(const QString& step){rosetteStep_=step;}
     void setGoldBlocks(QHash<QString,QList<qint64>> blocks){if(blocks==goldBlocks_)return;goldBlocks_=std::move(blocks);render();}
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
     void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}
@@ -995,7 +1023,7 @@ public:
             if(activeExactNumber_.isEmpty())return;
             if(!table_->rowCount())clearInspection();
             else if(selectedId_.isEmpty())table_->selectRow(0);
-        });connect(refreshButton,&QPushButton::clicked,this,[this]{refresh(true);});connect(table_,&QTableWidget::itemSelectionChanged,this,[this]{
+        });connect(refreshButton,&QPushButton::clicked,this,[this]{asked_=true;refresh(true);});new LoadingOutline(refreshButton,[this]{return loadingStep();});connect(table_,&QTableWidget::itemSelectionChanged,this,[this]{
             if(numberReader_&&!activeExactNumber_.isEmpty()&&exactSnapshotNumber_!=activeExactNumber_)return;
             const auto rows=table_->selectionModel()->selectedRows();if(!rows.isEmpty())if(auto* item=table_->item(rows.first().row(),0))inspect(item->data(Qt::UserRole).toString());});connect(openBlock_,&QPushButton::clicked,this,[this]{if(onOpenBlock)onOpenBlock(block_);});connect(audits,&QPushButton::clicked,this,[this]{if(onOpenAudits)onOpenAudits();});connect(copy_,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(selected_).toJson(QJsonDocument::Indented)));});timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{
                 const bool visible=isVisible();

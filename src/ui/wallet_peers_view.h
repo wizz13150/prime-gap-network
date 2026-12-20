@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/loading_outline.h"
 #include "ui/peer_map_widget.h"
 #include <QButtonGroup>
 #include <QDateTime>
@@ -103,7 +104,7 @@ public:
   connect(table_,&QTableWidget::currentCellChanged,this,[this](int row){if(filling_||row<0||!table_->item(row,0))return;map_->setSelectedPeer(table_->item(row,0)->data(Qt::DisplayRole).toLongLong());});
   connect(mapMode_,&QPushButton::clicked,this,[this]{showMap();});connect(tableMode_,&QPushButton::clicked,this,[this]{showTable();});
   showMap();presentLegend();presentDetail(-1);
-  connect(refresh_,&QPushButton::clicked,this,[this]{refresh();});timer_.setInterval(5000);connect(&timer_,&QTimer::timeout,this,[this]{if(isVisible())refresh();});timer_.start();
+  connect(refresh_,&QPushButton::clicked,this,[this]{asked_=true;refresh();});new LoadingOutline(refresh_,[this]{if(!busy_)asked_=false;return busy_&&(asked_||!haveSnapshot_)?QString("Reading peers\u2026"):QString{};});timer_.setInterval(5000);connect(&timer_,&QTimer::timeout,this,[this]{if(isVisible())refresh();});timer_.start();
  }
  void showMap(){pages_->setCurrentIndex(0);mapMode_->setChecked(true);setProperty("pgn_peers_mode","map");}
  void showTable(){pages_->setCurrentIndex(1);tableMode_->setChecked(true);setProperty("pgn_peers_mode","table");}
@@ -266,7 +267,7 @@ private:
  }
  Reader read_,workRead_;QTimer timer_;QLabel* status_{};QPushButton* refresh_{};QPushButton* mapMode_{};QPushButton* tableMode_{};QStackedWidget* pages_{};QTableWidget* table_{};
  PeerMapWidget* map_{};QLabel* legend_{};QFrame* detail_{};QLabel* detailTitle_{};QLabel* detailValue_{};QLabel* detailSentence_{};QLabel* detailRows_{};QLabel* detailHint_{};PeerExchangeBars* exchanges_{};
- QJsonArray snapshot_;std::vector<PeerFacts> facts_;QSet<qint64> workPeers_;QString workError_;std::function<qint64()> clock_;bool busy_{},haveSnapshot_{},workKnown_{},filling_{};
+ QJsonArray snapshot_;std::vector<PeerFacts> facts_;QSet<qint64> workPeers_;QString workError_;std::function<qint64()> clock_;bool busy_{},asked_{},haveSnapshot_{},workKnown_{},filling_{};
 };
 
 // The Work peers through the Core's existing console call (getpgnworkpeers takes no parameter; no RPC is added).

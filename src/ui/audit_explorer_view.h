@@ -2,6 +2,7 @@
 #include <QLineEdit>
 #pragma once
 #include "ui/audit_assignment_display.h"
+#include "ui/loading_outline.h"
 #include "ui/audit_status_presentation.h"
 #include "ui/position_range_item.h"
 #include "wallet/core_runtime.h"
@@ -52,7 +53,7 @@ private:
     QJsonObject inspectedReport_, inspectedAudit_;
     QString selectedRequest_;
     int offset_{}, renderedOffset_{-1}, detailRebuilds_{};
-    bool busy_{};
+    bool busy_{}, asked_{};
 
     QJsonObject audit(const QString& id) const {
         for (const auto& entry : audits_) {
@@ -436,7 +437,11 @@ public:
         connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { inspect(table_->currentRow()); });
         connect(previous_, &QPushButton::clicked, this, [this] { offset_ = std::max(0, offset_ - 100); refresh(); });
         connect(next_, &QPushButton::clicked, this, [this] { offset_ += 100; refresh(); });
-        connect(reload, &QPushButton::clicked, this, [this] { refresh(); refreshRegistry(); });
+        connect(reload, &QPushButton::clicked, this, [this] { asked_ = true; refresh(); refreshRegistry(); });
+        new LoadingOutline(reload, [this] {
+            if (!busy_) asked_ = false;
+            return busy_ && (asked_ || !table_->rowCount()) ? QString("Reading audits\u2026") : QString{};
+        });
         timer_.setInterval(5000);
         connect(&timer_, &QTimer::timeout, this, [this] { if (isVisible()) { refresh(); refreshRegistry(); } });
         timer_.start();

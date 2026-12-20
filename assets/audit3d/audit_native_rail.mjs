@@ -312,6 +312,15 @@ function endpoints(value){
 }
 const ticketGraph=mountTicketGraph((height,tip)=>send({action:"graph_winner",height,tip}),
     period=>send({action:"graph_period",period}));
+// Under the graph the tools of the animation are hidden: one small icon brings the bar back to its own view (Alex, 20 Dec
+// 2026). Same command as "Active area".
+const railHome=document.createElement('button');railHome.id='rail-home';railHome.type='button';
+railHome.title='Reset the zoom of the bar';railHome.setAttribute('aria-label',railHome.title);
+railHome.innerHTML=`<style>#rail-home{display:none;position:absolute;right:12px;bottom:62px;z-index:11;width:20px;height:20px;padding:3px;
+ box-sizing:border-box;border:0;border-radius:5px;background:transparent;color:#7fa9ad;cursor:pointer;opacity:.75}
+ #pgn-ticket-graph:not([hidden])~#rail-home{display:block}#rail-home:hover,#rail-home:focus-visible{opacity:1;color:#e8fffb;background:#0d3a40;outline:0}</style>
+ <svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 5.2A4.8 4.8 0 1 1 2.2 7.6M2.2 2.4v3h3"/></svg>`;
+railHome.onclick=()=>{send({action:'active'});railHome.blur()};document.body.appendChild(railHome);
 const apply=window.pgnAuditApply,project=window.pgnAuditProject,oldPreview=window.pgnAuditPreview;
 window.pgnAuditLandingMarker=job=>{
  if(!matchesAtlasActivityAnchor(atlas,verifiedActivity))return undefined;

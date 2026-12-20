@@ -17,6 +17,7 @@
 #include "social/social_mining_operator.h"
 #include "ui/block_rewards.h"
 #include "ui/gap_rosette.h"
+#include "ui/loading_outline.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/chart_chip.h"
 #include "ui/table_pager.h"
@@ -247,7 +248,7 @@ class BlockExplorerView final:public QWidget {
         auto consume=[guard,token](QJsonObject tx,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentTransaction(tx,error);}};
         if(services_.transactionPage)services_.transactionPage(txid,blockHash,offset,std::move(consume));else if(offset==0)services_.transaction(txid,blockHash,std::move(consume));else{detailBusy_=false;status_->setText("This Core cannot page transaction details");}
     }
-    void page(int height){followLatest_=height<0;const auto token=++pageGeneration_;const QPointer<BlockExplorerView> guard(this);status_->setText("Loading block page…");services_.page(height,[guard,token](QJsonObject value,QString error){if(guard&&guard->pageGeneration_==token)guard->presentSnapshot(value,error);});}
+    void page(int height){followLatest_=height<0;const auto token=++pageGeneration_;const QPointer<BlockExplorerView> guard(this);status_->setText("Loading block page…");pageBusy_=true;services_.page(height,[guard,token](QJsonObject value,QString error){if(guard&&guard->pageGeneration_==token){guard->pageBusy_=false;guard->presentSnapshot(value,error);}});}
 
     // ---- Rewards ----
     bool rewardsAvailable()const{return services_.coinbase&&services_.tickets&&services_.call;}
@@ -314,6 +315,17 @@ class BlockExplorerView final:public QWidget {
         else if(rw_.ledger){int unexplained=0;for(const auto& [h,b]:rw_.blocks)if(!b.explained)++unexplained;
             text=QString("Every Gold block from 1 to %1 read · %2 · rosettes claimed by the last Gold are paid by the next one (%3 waiting)").arg(rw_.tip).arg(unexplained?QString("%1 blocks not fully explained").arg(unexplained):QString("every coin explained")).arg(rw_.ledger->pendingClaims());}
         rewardsProgress_->setText(text);
+        // The first reading of the chain is named in the buttons of the explorer and of tab 02; a new block is read in silence.
+        const bool reading=rewardsAvailable()&&rw_.problem.isEmpty()&&rw_.reading;
+        if(rw_.ledger&&rw_.tip>0&&rw_.ledger->height()>=rw_.tip)rewardsOnce_=true;
+        const auto step=!reading||rewardsOnce_?QString{}:rw_.ledger&&rw_.ledger->height()>0?QString("Reading rosettes \u00b7 %1 of %2").arg(rw_.ledger->height()).arg(rw_.tip):QString("Reading rosettes\u2026");
+        if(step!=rewardsStep_){rewardsStep_=step;if(onRewardsStep)onRewardsStep(step);}
+    }
+    bool rewardsOnce_{},pageBusy_{};QString rewardsStep_;
+    QString loadingStep()const{
+        if(pageBusy_)return "Reading blocks\u2026";
+        if(detailBusy_)return "Reading details\u2026";
+        return rewardsStep_;
     }
     void startRewards(){
         if(!rewardsAvailable()||rw_.reading||rw_.genesis.isEmpty())return;
@@ -431,6 +443,8 @@ public:
     // Gold merit of every ticket that gave a Gold, by ticket number (Robert's column of the tickets table).
     std::function<void(QHash<QString,double>)> onGoldMerits;
     std::function<void(QHash<QString,QList<int>>)> onRosetteCounts;
+    // "Reading rosettes · 120 of 495" during the first reading of the chain, empty once done.
+    std::function<void(QString)> onRewardsStep;
     std::function<void(QVector<social::ChainGold>)> onChainGolds;
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     void wantRewards(){rewardsWanted_=true;startRewards();}
@@ -460,7 +474,7 @@ public:
         auto* bar=new QHBoxLayout;bar->setSpacing(8);search_=new QLineEdit;search_->setObjectName("pgn-explorer-search");search_->setClearButtonEnabled(true);
         search_->setPlaceholderText(services_.call?"Search a block height, block hash, transaction ID, address or ticket (#290)":"Search a block height, block hash or transaction ID");
         auto* find=new QPushButton("Search");find->setObjectName("pgn-explorer-find");find->setProperty("pgn_primary",true);
-        auto* latest=new QPushButton("Latest");latest->setObjectName("pgn-explorer-latest");latest->setToolTip("Back to the newest blocks");
+        auto* latest=new QPushButton("Latest");latest->setObjectName("pgn-explorer-latest");latest->setToolTip("Back to the newest blocks");new LoadingOutline(latest,[this]{return loadingStep();});
         bar->addWidget(search_,1);bar->addWidget(find);bar->addWidget(latest);bar->addSpacing(14);
         blocksMode_=new ChartChip("Blocks");blocksMode_->setObjectName("pgn-explorer-mode-blocks");rewardsMode_=new ChartChip("Rewards");rewardsMode_->setObjectName("pgn-explorer-mode-rewards");
         rewardsMode_->setToolTip("Every coin the chain paid, ticket by ticket: Gold, rosettes and audit pay");

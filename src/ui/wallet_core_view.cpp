@@ -1,6 +1,7 @@
 #include "app/horizon_gold_host_config.h"
 #include "app/horizon_user_paths.h"
 #include "ui/wallet_console_view.h"
+#include "ui/loading_outline.h"
 #include "wallet/exact_rpc_money.h"
 #include "ui/wallet_core_view.h"
 #include "ui/wallet_peers_view.h"
@@ -141,7 +142,8 @@ public:
   addresses_=table({"Label","Receiving address","Received · "+unit_});receiveBox->addWidget(addresses_,1);tabs_->addTab(receivePage,"Receive");
   auto* historyPage=new QWidget;auto* historyBox=new QVBoxLayout(historyPage);historyBox->setContentsMargins(4,14,4,4);historyBox->setSpacing(10);historyStatus_=new QLabel("Latest wallet entries · newest first · dates in local time");historyStatus_->setObjectName("pgn-wallet-history-status");historyBox->addWidget(historyStatus_);transactions_=table({"Date · local","Type","Address","Amount · "+unit_,"Confirmations"});transactions_->setObjectName("pgn-wallet-transactions");historyEmpty_=emptyState("pgn-wallet-history-empty");historyBox->addWidget(historyEmpty_);historyBox->addWidget(transactions_,1);tabs_->addTab(historyPage,"History");box->addWidget(tabs_,1);
   connect(tabs_,&QTabWidget::currentChanged,this,[this](int){refreshWallet();});
-  connect(refresh,&QPushButton::clicked,this,[this]{refreshWallet();});connect(copy,&QPushButton::clicked,this,[this]{if(!address_->text().isEmpty())QGuiApplication::clipboard()->setText(address_->text());});
+  connect(refresh,&QPushButton::clicked,this,[this]{asked_=true;refreshWallet();});
+  new LoadingOutline(refresh,[this]{if(!pending_)asked_=false;const bool first=!property("pgn_wallet_account_observed").toBool();return first&&!ready_()?QString("Waiting for the node\u2026"):pending_&&(first||asked_)?QString("Reading the wallet\u2026"):QString{};});connect(copy,&QPushButton::clicked,this,[this]{if(!address_->text().isEmpty())QGuiApplication::clipboard()->setText(address_->text());});
   connect(addresses_,&QTableWidget::cellClicked,this,[this](int row,int){if(auto* item=addresses_->item(row,1))address_->setText(item->text());});
   connect(generate,&QPushButton::clicked,this,[this,generate]{
    generate->setEnabled(false);

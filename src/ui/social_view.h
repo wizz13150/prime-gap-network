@@ -48,7 +48,7 @@ private:
         QStackedWidget *journey{},*dataSlot{};
         QVector<social::Entry> entries;QVector<social::Miner> miners;
         QDateTime observedUtc;QString selectedId,nextCursor,state{"offline"},statusText,chatHistoryGeneration;
-        bool loaded{},busy{},replyMode{},leaderboardSaved{};quint64 generation{};
+        bool loaded{},busy{},asked{},replyMode{},leaderboardSaved{};quint64 generation{};
         std::optional<social::LeaderboardPeriod> leaderboardPeriod;
         qint64 leaderboardRankOffset{};
         qint64 utcRefreshAttemptMs{};

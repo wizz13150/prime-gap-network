@@ -1110,7 +1110,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   done({},QStringLiteral("Waiting for the ticket series source"));
  });
- networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);auditAnimation=animation;}
+ networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);networkWork->graphStep=[graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{return graph?graph->loadingStep():QString{};};auditAnimation=animation;}
 #endif
  bookings->onSelect=[tabs,community](const QString& id){tabs->setCurrentWidget(community);pgn::ui::selectCommunityBooking(community,id);};
   bookings->onMining=[tabs,miningPage]{tabs->setCurrentWidget(miningPage);};
@@ -1498,6 +1498,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(networkWork)explorer->onRosetteCounts=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,QList<int>> counts){if(work)work->setRosetteCounts(std::move(counts));};
   if(networkWork)explorer->onGoldMerits=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QHash<QString,double> merits){if(work)work->setGoldMerits(std::move(merits));};
   if(networkWork)networkWork->onShown=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)]{if(weak)weak->wantRewards();};
+  if(networkWork)networkWork->rosettesExpected=useLocalCore;
+  if(networkWork)explorer->onRewardsStep=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QString step){if(work)work->setRosetteStep(step);};
   // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.
   explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social)](QVector<pgn::social::ChainGold> golds){if(weak)weak->setChainGolds(std::move(golds));};
   explorer->wantRewards();

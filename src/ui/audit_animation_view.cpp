@@ -50,7 +50,7 @@ struct AuditAnimationView::Impl{
   series.publish({{"action","zone"},{"local",!(zone&&zone->isChecked())}});
  }
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
- bool busy{},reset{true},started{},ready{},preview{},warming{};quint64 generation{};int fastReplies{};
+ bool busy{},reset{true},started{},ready{},preview{},warming{},graphRead{};quint64 generation{};int fastReplies{};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  pgn::audit3d::Surface* surface{};
 #endif
@@ -105,6 +105,9 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  if(impl_->animation||!read)return;
  impl_->series.read=std::move(read);
  impl_->series.publish=[this](QJsonObject message){
+  const auto action=message.value("action");
+  if(action=="loading")impl_->graphRead=false;
+  else if(action=="cached"||action=="unavailable"||(action=="blocks"&&message.value("done").toBool()))impl_->graphRead=true;
   impl_->surface->project({{"__ticketGraph",message}});
  };
  auto& d=*impl_;
@@ -154,6 +157,15 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  });
 #else
  Q_UNUSED(read);
+#endif
+}
+QString AuditAnimationView::loadingStep()const{
+#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+ if(!impl_->animation||!impl_->graphShown()||!property("pgn_audit_animation_error").toString().isEmpty())return {};
+ if(!impl_->ready)return QStringLiteral("Opening the graph\u2026");
+ return impl_->graphRead?QString{}:QStringLiteral("Reading the graph\u2026");
+#else
+ return {};
 #endif
 }
 AuditAnimationView::~AuditAnimationView(){

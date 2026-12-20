@@ -1,4 +1,5 @@
 #include "ui/social_view.h"
+#include "ui/loading_outline.h"
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
 #include "social/social_mining_operator.h"
@@ -146,7 +147,9 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* members=new QPushButton("Members");members->setObjectName("pgn-social-toggle-members");members->setCheckable(true);members->setChecked(true);members->setIcon(SocialIcon(SocialGlyph::Members,QColor("#bdd5d8")));members->setIconSize({18,18});tools->addWidget(members);
             connect(members,&QPushButton::toggled,this,[this](bool shown){membersPane_->setVisible(shown);});}
         p.refresh=new QPushButton("Refresh");p.refresh->setObjectName(QString("pgn-social-refresh-%1").arg(i));if(i==0){p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#bdd5d8")));p.refresh->setIconSize({17,17});}tools->addWidget(p.refresh);
-        connect(p.refresh,&QPushButton::clicked,this,[this,i]{read(i);});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
+        connect(p.refresh,&QPushButton::clicked,this,[this,i]{pages_[i].asked=true;read(i);});
+        // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
+        new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
         auto* browse=new QWidget;auto* browseBox=vertical(browse);
         if(i==3){browse->setObjectName("pgn-social-ranking-content");browseBox->setSpacing(0);
             auto* toolbar=new QWidget;toolbar->setObjectName("pgn-social-ranking-toolbar");auto* cap=vertical(toolbar,16);cap->setSpacing(12);
