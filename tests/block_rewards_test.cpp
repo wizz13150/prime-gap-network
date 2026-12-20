@@ -105,10 +105,11 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       const auto all=again.totals(),his=again.totals({b,{}});require(all.rows()==rows&&all.gold+all.rosette+all.audit==coins&&all.golds==2&&all.rosettes==3&&all.audits==1,"the sums of the chain are wrong");
       require(his.rows()==mine&&his.gold+his.rosette+his.audit==mineCoins,"the sums of a miner are wrong");
       {// Robert's ranges: Gold 8, Silver 4, Bronze 2, Rust 1, each reward of a report counted once, best first.
-       QHash<QString,int> points;QHash<QString,qint64> when;for(const auto& block:{k1,k2})for(const auto& a:block.awards)if(const int n=Store::pointsOf(a.kind);n&&!a.request.isEmpty()){points[a.request]+=n;if(!when.contains(a.request))when[a.request]=block.time;}
+       QHash<QString,int> points,quadrigantium;QHash<QString,qint64> when;for(const auto& block:{k1,k2})for(const auto& a:block.awards){if(a.kind==rewards::Kind::Quadrigantium&&!a.request.isEmpty())++quadrigantium[a.request];if(const int n=Store::pointsOf(a.kind);n&&!a.request.isEmpty()){points[a.request]+=n;if(!when.contains(a.request))when[a.request]=block.time;}}
        const auto best=again.bestRanges(0,100);int last=1<<30;require(!best.isEmpty()&&best.size()==points.size(),"ranges are missing from the ranking");
        for(const auto& r:best){const auto report=again.report(r.request);require(r.points==points.value(r.request)&&r.points==8*r.counts[0]+4*r.counts[1]+2*r.counts[2]+r.counts[3]&&r.time==when.value(r.request)&&r.points<=last,"a range has wrong points, a wrong hour or a wrong place");
-        require(r.start==report.start&&r.ticketNumber==report.ticketNumber,"a range lost its ticket");last=r.points;}
+        require(r.start==report.start&&r.ticketNumber==report.ticketNumber,"a range lost its ticket");
+        require(r.quadrigantium==quadrigantium.value(r.request),"a range miscounts its Quadrigantium rosettes");last=r.points;}
        require(again.bestRanges(0,1).size()==1&&again.bestRanges(best.last().time+(qint64(1)<<40),100).isEmpty(),"the ranges ignore their limit or their period");}
       const auto listedRows=again.page({},0,100);require(listedRows.size()==rows&&listedRows.first().height==2&&listedRows.last().height==1&&again.page({},2,1)[0].coin==listedRows[2].coin&&again.page({b,{}},0,100).size()==mine,"the rows are not the newest first, or lost some");
       require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({b,{},Store::Group::Audits},0,100).size()==again.totals({b,{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");

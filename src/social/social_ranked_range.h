@@ -9,6 +9,7 @@ struct RankedRange {
     QString start,end;                  // decimal, empty until the report settles
     qint64 time{};                      // block time of its first reward
     int points{},counts[4]{};           // Gold, Silver, Bronze, Rust
+    int quadrigantium{};                // Quadrigantium rosettes (merit 40), counted apart as in the miners' table
     double merit{std::nan("")};         // its best rosette
 };
 }

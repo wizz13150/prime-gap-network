@@ -188,7 +188,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             for(int n=0;n<5;++n)header->moveSection(header->visualIndex(6+n),1+n);
             header->moveSection(header->visualIndex(11),7);
             p.ranking->horizontalHeaderItem(11)->setToolTip("Largest unique gap first disclosed in the selected UTC period by this miner, among currently qualified reports. Canonical publication header time; not physical discovery time or coin payments.");
-            header->setSortIndicator(1,Qt::DescendingOrder);header->onSort=[this](int col){if(leaderboardAwardColumn(col))return;sortDescending_=sortColumn_==col?!sortDescending_:col!=0;sortColumn_=col;renderMiners();};
+            table->relayout();header->setSortIndicator(1,Qt::DescendingOrder);header->onSort=[this](int col){if(leaderboardAwardColumn(col))return;sortDescending_=sortColumn_==col?!sortDescending_:col!=0;sortColumn_=col;renderMiners();};
             p.ranking->verticalHeader()->hide();p.ranking->setEditTriggers(QAbstractItemView::NoEditTriggers);p.ranking->setSelectionBehavior(QAbstractItemView::SelectRows);
             p.ranking->setSelectionMode(QAbstractItemView::SingleSelection);p.ranking->setWordWrap(false);
             p.dataSlot->addWidget(p.ranking);
@@ -206,7 +206,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==2){auto* headers=new QHBoxLayout;headers->setContentsMargins(24,4,12,4);headers->setSpacing(0);headers->addWidget(text("Topic"),1);for(const auto& spec:QList<QPair<QString,int>>{{"Participants",140},{"Replies",88},{"Activity",140},{"State",100}}){auto* label=text(spec.first);label->setFixedWidth(spec.second);headers->addWidget(label);}browseBox->addLayout(headers);}
         auto* rowsBox=browseBox;
         if(i==3){rankingRows_=new QWidget;rowsBox=vertical(rankingRows_);rowsBox->setSpacing(0);browseBox->addWidget(rankingRows_,1);
-            rangeRows_=new QWidget;auto* rangeBox=vertical(rangeRows_);rangeBox->setSpacing(8);ranges_=new RankedRangesTable;ranges_->setStyleSheet(SocialLeaderboardTableStyle());rangeBox->addWidget(ranges_,1);
+            rangeRows_=new QWidget;auto* rangeBox=vertical(rangeRows_);rangeBox->setSpacing(8);ranges_=new RankedRangesTable;ranges_->setStyleSheet(SocialLeaderboardTableStyle());ranges_->minersShowGap=[this]{return pages_[3].ranking&&!pages_[3].ranking->isColumnHidden(11);};rangeBox->addWidget(ranges_,1);
             rangesNote_=text({});rangesNote_->setObjectName("pgn-social-record-ranges-note");rangesNote_->setProperty("caption",true);rangeBox->addWidget(rangesNote_);rangeRows_->hide();browseBox->addWidget(rangeRows_,1);}
         rowsBox->addWidget(p.dataSlot,1);
         auto* pager=new QHBoxLayout;p.count=text({});p.count->setObjectName(QString("pgn-social-loaded-%1").arg(i));pager->addWidget(p.count,1);
@@ -457,7 +457,7 @@ void SocialView::setIdentity(social::Identity identity){
     leaderboardStartupRetries_=0;
     pages_[3].utcRefreshAttemptMs=0;
     auto* leaderboard=static_cast<LeaderboardTable*>(pages_[3].ranking);
-    leaderboard->resetExpandedProfile();leaderboard->showLargestGap(false);
+    leaderboard->resetExpandedProfile();leaderboard->showLargestGap(false);if(ranges_)ranges_->layoutColumns();
     auto& ranking=pages_[3];
     ranking.leaderboardSaved=false;
     for(const auto* id:{"week","month","hour"})if(auto* button=findChild<QPushButton*>("pgn-social-period-"+QString::fromLatin1(id)))button->hide();
@@ -1193,7 +1193,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
          const auto window=static_cast<social::Window>(p.filter->currentIndex());
          const auto supported=data.leaderboardWindows.isEmpty()?QVector<social::Window>{social::Window::AllTime,social::Window::Day}:data.leaderboardWindows;
          const QStringList periodIds{"total","today","week","month","hour"};for(int n=0;n<5;++n)if(auto* button=findChild<QPushButton*>("pgn-social-period-"+periodIds[n]))button->setVisible(supported.contains(static_cast<social::Window>(n)));
-         static_cast<LeaderboardTable*>(p.ranking)->showLargestGap(data.largestGapSupported);
+         static_cast<LeaderboardTable*>(p.ranking)->showLargestGap(data.largestGapSupported);if(ranges_)ranges_->layoutColumns();
          if(data.leaderboardPeriod&&data.leaderboardPeriod->utcStart){const auto start=QDateTime::fromSecsSinceEpoch(*data.leaderboardPeriod->utcStart,Qt::UTC);const auto end=QDateTime::fromSecsSinceEpoch(social::leaderboardWindowEnd(window,*data.leaderboardPeriod->utcStart).value(),Qt::UTC);const auto format=window==social::Window::Hour?QString("yyyy-MM-dd HH:mm"):QString("yyyy-MM-dd");p.windowInfo->setText(start.toString(format)+" → "+end.toString(format)+" · UTC");p.windowInfo->setToolTip("Fixed interval ["+stamp(start)+", "+stamp(end)+"). Canonical block-header time, not physical execution time. Reports and largest gap: disclosure; audits: first PASSED; validated volume: current qualification episode. Anchor: "+data.leaderboardPeriod->anchor);}
          else{p.windowInfo->clear();p.windowInfo->setToolTip({});}
          if(append)p.miners+=data.miners;else{p.miners=data.miners;p.leaderboardRankOffset=rankOffset;}
@@ -1279,6 +1279,7 @@ void SocialView::renderMiners(){
             }
             item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}
         for(int col=6;col<11;++col){const auto& counted=m.rosettes[col-6];const auto raw=counted.value.value_or(QString::fromUtf8("—"));auto* item=new QTableWidgetItem(raw);item->setTextAlignment(Qt::AlignCenter);item->setData(LeaderboardOwnRole,own);
+          if(counted.value&&raw!=QLatin1String("0"))item->setData(LeaderboardInkRole,leaderboardRosetteInk(col-6)); // coloured as in the Top 100 (Alex)
           const QString scope="Recorded discoveries from validated reports; not coin payments. Unique disclosed gaps per operator; only disclosed records (V1 best list limited to100/report). Q is independent of G/S/B/R.";
           const QString info=counted.value?("Exact recorded count: "+raw+"\n"+scope+"\n"+counted.provenance.source+"\nGenesis: "+counted.provenance.genesis):("Unavailable: "+m.rosetteReasons[col-6]+"\n"+scope);
           item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}

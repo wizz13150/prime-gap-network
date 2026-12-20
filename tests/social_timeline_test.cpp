@@ -1,6 +1,7 @@
 // The conversation as rows: grouping, day and NEW lines, and the smallest
 // widget change for each refresh. Synthetic messages only.
 #include "ui/social_view.h"
+#include "ui/ranked_ranges_table.h"
 #include "ui/social_chat_list.h"
 #include "ui/social_channel_delegate.h"
 #include <QFileInfo>
@@ -484,8 +485,21 @@ static void recordRanges(){
     view.findChild<QPushButton*>("pgn-social-mode-ranges")->click();settle();check(!table->isVisible()&&note->text().contains("full node"),"without blocks the view says why");
     view.setRankedRangeReader([&](qint64 from)->std::optional<QVector<social::RankedRange>>{asked=from;return from?QVector<social::RankedRange>{}:rows;});settle();
     check(asked==0&&table->isVisible()&&!miners->isVisible()&&table->rowCount()==2,"the ranges take the place of the miners");
-    check(table->item(0,4)->text()=="14"&&table->item(0,2)->text()=="1.50474e20"&&table->item(0,3)->text()=="1894"&&table->item(0,7)->text()=="1"&&table->item(1,10)->text()=="1","a row tells its range, its ticket, its points and its rosettes");
-    check(table->item(1,2)->text()==QString(QChar(0x2014))&&table->item(1,11)->text()==QString(QChar(0x2014)),"an unknown start or merit is not invented");
+    check(table->item(0,2)->text()=="14"&&table->item(0,5)->text()=="1.50474e20"&&table->item(0,11)->text()=="1894"&&table->item(0,7)->text()=="1"&&table->item(1,10)->text()=="1"&&table->item(0,6)->text()=="0","a row tells its range, its ticket, its points and its five rosettes");
+    check(table->item(0,1)->text()=="2.500e14"&&table->item(1,1)->text()==QString(QChar(0x2014)),"a settled range tells its validated positions");
+    check(table->item(1,5)->text()==QString(QChar(0x2014))&&table->item(1,3)->text()==QString(QChar(0x2014)),"an unknown start or merit is not invented");
+    {// Alex 20 Dec 2026, 23:55: the columns both tables share have the same place, the same width and the same titles.
+     auto* a=miners->horizontalHeader();auto* b=table->horizontalHeader();bool same=true;
+     // Without miners loaded here, the miners' table is not laid out: the Top 100 is held to the formula the miners use.
+     const auto shared=ui::leaderboardTextWidths(ui::leaderboardInnerWidth(table),!miners->isColumnHidden(11));
+     same=b->sectionSize(0)==shared[0]&&b->sectionSize(1)==shared[1];
+     for(const int col:{0,1,6,7,8,9,10})same&=a->visualIndex(col)==b->visualIndex(col)&&(col<6||b->sectionSize(col)==ui::LeaderboardAwardWidth);
+     check(same,"Miner, the rosettes Q G S B R and Positions keep their place and width from Miners to Top 100");
+     const auto* ha=static_cast<ui::LeaderboardHeader*>(a);const auto* hb=static_cast<ui::LeaderboardHeader*>(b);
+     check(ha->captions.value(1)==hb->captions.value(1)&&ha->groups.value(1)==hb->groups.value(1)&&hb->groups.value(1)=="VALIDATED","Positions is VALIDATED in both tables");
+     check(table->item(0,7)->data(ui::LeaderboardInkRole).isValid()&&!table->item(0,6)->data(ui::LeaderboardInkRole).isValid(),"a rosette count is coloured, a zero is quiet");
+     int lastRight=0;for(int col=0;col<12;++col)if(!b->isSectionHidden(col))lastRight=qMax(lastRight,b->sectionViewportPosition(col)+b->sectionSize(col));
+     check(lastRight<=table->viewport()->width(),"the Top 100 fits its width");}
     {// Alex 20 Dec 2026, 23:30: under its rows the Top 100 had a white background; it has the miners' dark one.
      const auto empty=table->viewport()->grab().toImage();const auto below=empty.pixelColor(empty.width()/2,empty.height()-8);
      check(empty.height()>table->rowViewportPosition(1)+120&&below.lightness()<60,"the empty part of the Top 100 is dark like the miners' table");}
