@@ -475,6 +475,83 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: r in sim.arrivals[2], limit=2000)
         self.assertLess(sim.clock.t - start, 0.5, "judged again as soon as the report was delivered")
 
+    def test_an_urgent_piece_never_waits_behind_ordinary_exchanges(self):
+        """Bench zero-doublon9 (20 Dec 2026): a reservation reached node D 7 s after its door. With the relay's own
+        exchanges to a neighbour all taken by ordinary pieces, an urgent one leaves at once on a reserved control
+        exchange, still within the Core's limits (4 per neighbour, 32 in all), and alone urgent pieces use it."""
+        sim = Sim([1, 2], line(2), max_per_peer=2, max_in_flight=16)
+        sim.run_until(lambda: sim.relays[1]._peers and sim.relays[2]._peers, limit=500)
+        sim.frozen.add(2)  # a busy neighbour: it answers nothing for now
+        sim.publish(1, 40, size=2000)
+        sim.relays[1].flush()
+        state = next(iter(sim.relays[1]._peers.values()))
+        self.assertEqual(len(state.outstanding), 2, "ordinary pieces fill the relay's own exchanges")
+        sim.publish(1, 5, size=2000, prefix=b"more")
+        sim.relays[1].flush()
+        self.assertEqual(len(state.outstanding), 2, "an ordinary piece never takes the control exchange")
+        sim.relays[1].publish("reservation", signed(b"reservation-1" + b"r" * 80))
+        sim.relays[1].flush()
+        self.assertEqual(len(state.outstanding), 3, "the urgent piece left at once")
+        self.assertLessEqual(len(state.outstanding), work_relay.MAX_PER_PEER)
+        kinds = [items for kind, items, _ in state.outstanding.values()]
+        self.assertTrue(any(len(items) == 1 for items in kinds), "alone in its frame")
+
+    def test_an_offer_put_back_never_goes_before_an_urgent_piece(self):
+        """Astra, point 2 (20 Dec 2026): an ordinary offer that expired unanswered went back to the head of the queue,
+        before the urgent piece waiting there, and the control lane, which looks at the head, no longer saw it."""
+        sim = Sim([1, 2], line(2), max_per_peer=2, max_in_flight=16)
+        sim.run_until(lambda: sim.relays[1]._peers and sim.relays[2]._peers, limit=500)
+        sim.frozen.add(2)
+        relay = sim.relays[1]
+        relay.publish("reservation", signed(b"reservation-2" + b"r" * 80), flush=False)
+        peer, state = next(iter(relay._peers.items()))
+        urgent = next(iter(state.invq))
+        ordinary = [(bytes([9]) * 32, 0)]
+        relay._store[ordinary[0][0]] = ("audit", b"x")
+        relay._undo(peer, state, "inv", ordinary)
+        self.assertEqual(next(iter(state.invq)), urgent, "the urgent piece stays first")
+        self.assertTrue(relay._urgent_first(state))
+
+    def test_an_expired_ordinary_get_never_hides_an_urgent_hash_from_the_control_lane(self):
+        """Astra, NO-GO of 20 Dec 2026, replayed: an ordinary get expired and went back to the head of the queue, in
+        front of an urgent hash announced without its body; the control lane looked at the head only and the urgent
+        hash waited. It is found wherever it sits, and a full queue drops an ordinary hash, never it."""
+        sim = Sim([1, 2], line(2), max_queue=4)
+        relay = sim.relays[1]
+        peer = 2
+        state = relay._peer(peer)
+        urgent = bytes([7]) * 32
+        relay._urgent.add(urgent, True)
+        relay._want(state, urgent, 100)
+        ordinary = bytes([8]) * 32
+        relay._want(state, ordinary, 100, front=True)  # what _undo does with an expired ordinary get
+        self.assertEqual(next(iter(state.wanted)), urgent, "an ordinary hash asked again goes behind it")
+        state.wanted.move_to_end(urgent)  # wherever it sits
+        self.assertTrue(relay._urgent_first(state))
+        built = relay._build_get(peer, state, sim.clock(), urgent_only=True)
+        self.assertEqual([h for h, _ in built[1]], [urgent], "the control lane asks for it, alone")
+        relay._in_flight.pop(urgent, None)
+        relay._want(state, urgent, 100)
+        for i in range(10):
+            relay._want(state, bytes([20 + i]) * 32, 100)
+        self.assertIn(urgent, state.wanted, "a full queue never drops it")
+        self.assertLessEqual(len(state.wanted), 4)
+        for i in range(10):
+            relay._want(state, bytes([40 + i]) * 32, 100, front=True)
+        self.assertIn(urgent, state.wanted)
+
+    def test_a_full_announce_queue_drops_an_ordinary_hash_never_an_urgent_one(self):
+        """Astra, NO-GO of 20 Dec 2026: an ordinary piece added to a full queue dropped its head, the urgent piece."""
+        sim = Sim([1, 2], line(2), max_queue=4)
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        reservation = bytes.fromhex(relay.publish("reservation", signed(b"r-head"), flush=False))
+        for i in range(12):
+            relay.publish("audit", signed(b"z%06d" % i + b"x" * 120), flush=False)
+        self.assertIn(reservation, state.invq)
+        self.assertLessEqual(len(state.invq), 4)
+        self.assertEqual(relay._build_inv(state, urgent_only=True)[1][0][0], reservation)
+
     def test_a_wake_never_rejudges_pieces_waiting_for_a_block(self):
         """Astra, review of 20 Dec 2026 (and the rosettes of bench zero-doublon10): a wake at each delivery
         re-judged every waiting piece five times a second on the relay's single thread. Only pieces in their first
