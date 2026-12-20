@@ -249,10 +249,25 @@ class AutonomousWorker:
         if claim is False:
             worker.status("Another card of this miner computes this audit. Moving to other work.")
             return False
+        # The claim lasts until the answer's sending is over, not only its computation (bench zero-doublon51, WIZZ,
+        # 20 Dec 2026, E05): the first card let it go once its answer was queued; 0.8 s later the second card took the
+        # claim, found that answer kept and not confirmed yet, and sent it a second time.
+        handed = []
+        if claim is not None and submit is not None:
+            queue = submit
+
+            def submit(send):
+                def under_claim():
+                    try:
+                        return send()
+                    finally:
+                        _release_claim(claim)
+                queue(under_claim)
+                handed.append(under_claim)
         try:
             return self._perform(worker, task, submit)
         finally:
-            if claim is not None:
+            if claim is not None and not handed:
                 _release_claim(claim)
 
     def _search(self, worker, task, since):

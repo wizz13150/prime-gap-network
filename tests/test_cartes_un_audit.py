@@ -89,6 +89,36 @@ class CardsClaimOneAudit(unittest.TestCase):
         self.assertNotIn(claim, (None, False), "released after the audit")
         ar._release_claim(claim)
 
+    def test_the_claim_lasts_until_the_answer_is_sent(self):
+        """Bench zero-doublon51 (WIZZ, 20 Dec 2026, E05): the claim was let go once the answer was queued; the second
+        card took it, found the answer kept and unconfirmed, and sent it again. It lasts until the sending is over."""
+        rounds = ar.AutonomousWorker.__new__(ar.AutonomousWorker)
+        sent, queued = [], []
+        rounds._perform = lambda worker, t, submit: submit(lambda: sent.append(worker.client.worker) or True) or True
+        self.assertTrue(rounds.perform(self.card0, task(), queued.append))
+        self.assertEqual((len(queued), sent), (1, []), "queued, not sent yet")
+        self.assertIs(ar._card_claim(self.card1, task()), False, "the sibling waits while the answer is queued")
+        self.assertTrue(queued[0]())
+        self.assertEqual(sent, [0])
+        claim = ar._card_claim(self.card1, task())
+        self.assertNotIn(claim, (None, False), "released once sent")
+        ar._release_claim(claim)
+
+    def test_a_failed_sending_releases_the_claim_too(self):
+        rounds = ar.AutonomousWorker.__new__(ar.AutonomousWorker)
+        queued = []
+
+        def boom():
+            raise OSError("door gone")
+        rounds._perform = lambda worker, t, submit: submit(boom) or True
+        rounds.perform(self.card0, task(), queued.append)
+        self.assertIs(ar._card_claim(self.card1, task()), False)
+        with self.assertRaises(OSError):
+            queued[0]()
+        claim = ar._card_claim(self.card1, task())
+        self.assertNotIn(claim, (None, False))
+        ar._release_claim(claim)
+
     def test_a_claim_that_cannot_be_taken_defers_the_audit(self):
         blocked = handoff(self.root / "not-a-folder", 0)
         (self.root / "not-a-folder").write_text("a file where the folder should be")
