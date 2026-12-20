@@ -461,7 +461,16 @@ class WorkRelay:
                 else:
                     self._hold(h, kind, data, source, tries + (h not in early), now,
                                due=entry_due[h] if h in early else None)
+        if any(verdict is True and entry[0] in URGENT_KINDS for _, entry, verdict in verdicts):
+            self.flush()
         self._deliver(delivered)
+
+    def _sent_now(self, kind):
+        """An urgent piece just stored leaves for the neighbours at once, before the judgements and deliveries that
+        follow it in this turn (WIZZ zero-doublon18, 20 Dec 2026: a reservation carried in an inv waited 1.5 to 5 s
+        in the pump behind the other pieces' work, and a node's own reservation 4 s for the pump's next flush)."""
+        if kind in URGENT_KINDS:
+            self.flush()
 
     def _deliver(self, delivered, tries=0):
         """Hand pieces to the application. One it refuses for now (on_piece returns False) is offered again here,
@@ -559,8 +568,8 @@ class WorkRelay:
                 return None
             self._accept(h, kind, data, source=None)
             self.stats["published"] += 1
-            if flush:
-                self.flush()
+            if flush or kind in URGENT_KINDS:
+                self.flush()  # an urgent piece never waits for the pump's next turn (WIZZ zero-doublon18)
         return h.hex()
 
     def _keys(self, kind, data):
@@ -709,6 +718,7 @@ class WorkRelay:
                 else:
                     self._hold(h, kind, data, peer, 0, now)
             if delivered and delivered[-1][0] == h:
+                self._sent_now(kind)
                 self._deliver([delivered[-1]])  # at once: the take after its report sees it
 
     def _drop_wanted(self, h):
@@ -1057,6 +1067,7 @@ class WorkRelay:
                         self.stats["duplicate"] += 1
                 done.add(h)
                 if fresh:
+                    self._sent_now(piece_kind)
                     self._deliver([(h, piece_kind, data)])
         finally:
             delivered = self._settle(peer, sizes, verdicts, again, later, now, malformed=malformed, done=done)
