@@ -33,7 +33,7 @@ public:
             width = qMax(width, fontMetrics().horizontalAdvance(
                                     QStringLiteral("Network · %1").arg(networkIndexStateName(QString::fromLatin1(state)))));
         const auto margins = contentsMargins();
-        return {width + margins.left() + margins.right() + 2, QLabel::minimumSizeHint().height()};
+        return {width + margins.left() + margins.right() + 2, qMax(30, QLabel::minimumSizeHint().height())};
     }
     QSize sizeHint() const override { return minimumSizeHint(); }
     std::function<void()> onClick;
@@ -54,7 +54,15 @@ protected:
 
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
-        p.setPen(palette().color(foregroundRole()));
+        p.setRenderHint(QPainter::Antialiasing);
+        const auto color = palette().color(foregroundRole());
+        p.setPen(QPen(QColor(hasFocus() ? "#90edda" : "#27525b"), hasFocus() ? 1.5 : 1));
+        p.setBrush(QColor(underMouse() ? "#12373d" : "#0c2027"));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(12, height() / 2.), 3., 3.);
+        p.setPen(color);
         p.drawText(contentsRect(), Qt::AlignVCenter | Qt::AlignLeft,
                    fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
     }
@@ -131,6 +139,8 @@ public:
         row->setSpacing(4);
         exchanges_ = new HorizonGatewayLabel(this);
         exchanges_->setObjectName("pgn-startup-gateway-exchanges");
+        exchanges_->setContentsMargins(22, 0, 10, 0);
+        exchanges_->setAttribute(Qt::WA_Hover);
         exchanges_->setCursor(Qt::PointingHandCursor);
         exchanges_->setFocusPolicy(Qt::StrongFocus);
         exchanges_->onClick = [this] { openNetworkIndex(); };
@@ -213,7 +223,7 @@ private:
         const auto shown = networkIndexShown(word_, wordReceived_.isValid() ? wordReceived_.elapsed() : 0);
         const auto word = networkIndexWord(shown);
         const auto measured = gatewayExchangeText(window_.nodes(clock_.elapsed()), window_.measured());
-        exchanges_->setStyleSheet(QStringLiteral("QLabel{color:%1;font-size:11px;}").arg(word.color));
+        exchanges_->setStyleSheet(QStringLiteral("QLabel{color:%1;font:600 12px 'Segoe UI';}").arg(word.color));
         exchanges_->setText(word.label);
         exchanges_->setAccessibleName(word.label);
         exchanges_->setAccessibleDescription(word.tooltip);

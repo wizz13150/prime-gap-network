@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QProgressBar>
 #include <iostream>
 
 static int failures = 0;
@@ -58,6 +59,77 @@ static void words(const QJsonObject& cases) {
     const auto stale = networkIndexShown(cases.value("fluid").toObject(), 5 * 60 * 1000 + 1);
     check(stale.value("state") == "unknown" && stale.value("reason") == "stale", "an index older than 5 minutes is unknown");
     check(networkIndexShown(cases.value("fluid").toObject(), 4 * 60 * 1000).value("state") == "fluid", "a recent index is shown");
+}
+
+static void measurements(const QJsonObject& cases, const QString& captures) {
+    const auto fluid = cases.value("fluid").toObject();
+    auto held = cases.value("saturated").toObject();
+    held.insert("state", "fluid");
+    check(networkIndexWord(held).label == "Network · Fluid" && networkIndexSentence(held).contains("Saturated")
+              && !networkIndexSentence(held).contains("without waiting"), "distinguish the held word from the current measurement");
+    check(!networkIndexSentence(fluid).contains("without waiting"), "a network reading cannot promise admission");
+    check(networkIndexShown(fluid, 300000).value("state") == "fluid", "a reading exactly five minutes old is still usable");
+
+    auto missing = fluid;
+    missing.remove("capacity");
+    missing.remove("congestion");
+    missing.remove("availability");
+    const auto partial = networkIndexCards(missing);
+    check(!partial.at(1).accessibleName().contains("0 / 0") && !partial.at(1).accessibleName().contains("≈ 0"),
+          "missing places do not become zero miners");
+    check(!partial.at(2).accessibleName().contains("no node refusing") && partial.at(3).value == "—",
+          "missing availability and refusal counters are unmeasured");
+    auto degraded = cases.value("unknown").toObject();
+    degraded.insert("proof_source", "unavailable");
+    check(!networkIndexCards(degraded).at(0).accessibleName().contains("proven in the chain"),
+          "the reporting node can count itself without chain proof");
+    const auto degradedTip = networkIndexWord(degraded).tooltip;
+    check(!degradedTip.contains("proven") && degradedTip.contains("1 full node counted"),
+          "the tooltip also distinguishes a counted node from a proven one");
+
+    NetworkIndexDialog dialog(nullptr);
+    dialog.present(fluid, 0);
+    dialog.show();
+    QApplication::processEvents();
+    auto* light = dialog.findChild<QProgressBar*>("pgn-network-index-light");
+    auto* work = dialog.findChild<QProgressBar*>("pgn-network-index-work");
+    check(light && light->isVisible() && light->maximum() == 1000 && light->value() == 278
+              && light->accessibleName().contains("10 / 36"), "Light places are shown as occupancy, with an explicit scale");
+    check(work && work->isVisible() && work->maximum() == 1000 && work->value() == 264
+              && work->accessibleName().contains("19 / 72") && work->accessibleName().contains("Light included"),
+          "Work occupancy includes Light and has its own scale");
+    check(dialog.width() <= 800, "the four cards fit a compact window");
+    auto present = [&](const QJsonObject& index, qint64 age, const QString& name) {
+        dialog.present(index, age);
+        QApplication::processEvents();
+        if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("cartes-" + name + ".png"));
+    };
+    present(fluid, 300001, "stale");
+    check(light && work && !light->isVisible() && !work->isVisible(), "old occupancy never looks live");
+    present(degraded, 0, "degraded");
+    present(missing, 0, "incomplete");
+    check(light && work && !light->isVisible() && !work->isVisible(), "ratios without place counts do not draw gauges");
+    auto noPlaces = fluid;
+    noPlaces.insert("state", "unknown");
+    noPlaces.insert("reason", "no_places_announced");
+    noPlaces.insert("measured_state", "unknown");
+    noPlaces.insert("capacity", QJsonObject{{"light_places", 0}, {"light_used", 0}, {"light_miners_estimate", 0},
+                                            {"work_places", 0}, {"work_used", 0}});
+    noPlaces.insert("load", QJsonObject{});
+    present(noPlaces, 0, "no-places");
+    check(light && work && !light->isVisible() && !work->isVisible() && !networkIndexCards(noPlaces).at(1).accessibleName().contains("≈ 0"),
+          "zero capacity is not measured occupancy");
+    noPlaces.insert("coverage", QJsonObject{{"proven", 0}, {"known", 0}, {"declared", 0}});
+    for (auto reason : {"starting", "stale"}) {
+        noPlaces.insert("reason", reason);
+        const auto cards = networkIndexCards(noPlaces);
+        check(cards.at(0).value == "—" && cards.at(3).value == "—" && !networkIndexWord(noPlaces).tooltip.contains("From 0"),
+              QStringLiteral("the node's placeholder is not a measurement: ") + reason);
+    }
+    present({}, -1, "empty");
+    present({{"unsupported", true}}, 0, "unsupported");
+    present(held, 0, "held");
+    check(light && work && light->isVisible() && work->isVisible() && light->value() == 972, "a new measurement restores the gauges");
 }
 
 static QWidget* topBar(HorizonRoleSelector*& selector) {
@@ -114,6 +186,8 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     check(!selector->networkSummaryFresh(), "a status without the word (Beta 136 engine): the index is read each minute");
     QApplication::processEvents();
     check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()), "the word is never cut");
+    check(label->height() >= 26 && label->height() <= top->contentsRect().height(), "network control has a full-height target");
+    const int width = label->width();
     if (!captures.isEmpty()) top->grab().save(QDir(captures).filePath("libelle-inconnu.png"));
     for (const auto* state : {"fluid", "busy", "saturated", "unknown"}) {
         const QString name = QString::fromLatin1(state);
@@ -123,6 +197,7 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         QApplication::processEvents();
         check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()),
               "the word is never cut for " + name);
+        check(label->width() == width, "the control stays put for " + name);
         QMouseEvent release(QEvent::MouseButtonRelease, QPointF(4, 4), label->mapToGlobal(QPointF(4, 4)), Qt::LeftButton,
                             Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(label, &release);
@@ -140,6 +215,17 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         QApplication::processEvents();
     }
     check(asked == 4, "every opening asks for a fresh index");
+    for (auto key : {Qt::Key_Return, Qt::Key_Space}) {
+        label->setFocus();
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+        QApplication::sendEvent(label, &press);
+        QApplication::processEvents();
+        auto* dialog = host.findChild<QDialog*>("pgn-network-index-details");
+        check(dialog && dialog->isVisible(), "keyboard opens the network index");
+        if (dialog) dialog->close();
+        QApplication::processEvents();
+    }
+    check(asked == 6, "keyboard activation asks once per opening");
     selector->setNetworkIndex(QJsonObject{{"unsupported", true}});
     check(label->text() == "Network · Unknown", "an older full node gives unknown, never an error");
 }
@@ -159,6 +245,7 @@ int main(int argc, char** argv) {
     const auto captures = argc > 2 ? QString::fromLocal8Bit(argv[2]) : QString{};
     if (!captures.isEmpty()) QDir().mkpath(captures);
     words(cases);
+    measurements(cases, captures);
     labelAndCards(cases, captures);
     summaryFromStatus(cases);
     std::cout << (failures ? "FAILED " : "PASS ") << failures << '\n';
