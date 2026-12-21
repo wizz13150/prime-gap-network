@@ -143,8 +143,6 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
             rounds, (request, report, beacon), slot = self.nodes[i].service.autonomous, self.reports[place // 2], place % 2
             since, asked = int(ar.time.time()), self.vc.now
             taken = [[request, report, beacon, slot]]
-            answers = {"taken": taken, "since": since}
-            signature = self.sign(name, answers)
             subject = ar.prior_key(request)
             if i in self.down:
                 return
@@ -152,7 +150,16 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
                 if not rounds._free(subject, rounds.prior[request][0], slot, name):
                     return
                 rounds.offered.setdefault(subject, set()).add((slot, name))
-            ask = lambda: rounds.note_taken(name, m.PARENT, signature, request, taken, since)["accepted"]  # noqa: E731
+
+            def ask():
+                nonlocal since
+                for _ in range(2):  # a search its door forgot is asked for again, with a new second (_take)
+                    said = rounds.note_taken(name, m.PARENT, self.sign(name, {"taken": taken, "since": since}),
+                                             request, taken, since)
+                    if not said.get("forgotten"):
+                        break
+                    since = int(ar.time.time())
+                return said["accepted"]
             said = ask()
             self.waits.append(self.vc.now - asked)
             for _ in range(comes_back):  # refused: another work, then the same search again, as _take does
@@ -228,6 +235,28 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
                 for node in self.nodes:
                     node.doors = list(self.every)
                 self.assertEqual((self.twice, sorted(place for place, _ in self.starts)), ([], list(range(6))))
+
+    def test_a_miner_that_left_without_a_yes_blocks_nobody(self):
+        """Ticket 146 (bench zero-doublon61, 21 Dec 2026): two miners asked while its owner was stopped, left for a
+        ticket, and the owner said yes to one of them as it came back: 463 s before that audit was computed."""
+        for node in self.nodes:  # the stopped door announces itself again as it comes back
+            node.service.gateway.node_loads.heard = lambda door: len(self.down)
+        left = {"0014" + hashlib.sha256(f"gone{p}".encode()).hexdigest()[:40] for p in range(6)}
+        late = 0
+        for owner in range(4):
+            with self.subTest(owner=owner):
+                self.begin(lambda i, j, kind: 0.05, down=(owner,), lasts=200)
+                doors = [i for i in range(4) if i != owner]
+                back = self.vc.now + 60
+                self.vc.at(back, lambda: self.down.clear())
+                for place in range(6):
+                    self.miner(f"gone{place}", doors[place % 3], place, 0)
+                    self.miner(f"next{place}", doors[(place + 1) % 3], place, 70)
+                self.finish()
+                late += sum(name not in left for _, name in self.starts)
+                begun = sorted(place for place, _ in self.starts)
+                self.assertEqual((self.twice, begun), ([], list(range(6))), "every audit is computed, once")
+        self.assertEqual(late, 6, "each place of a stopped door goes to the miner that asks later")
 
     def test_a_card_waits_once_at_most_for_a_door_that_stopped(self):
         """Node A stopped at 09:17 (bench zero-doublon60): the others offered its audits one after the other, and a

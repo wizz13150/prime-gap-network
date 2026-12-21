@@ -1147,6 +1147,9 @@ class AutonomousRounds:
                     again = any(self._began(key, slot, actor) == since for key, slot, _ in keys)
                     outranked = any(self._outranked(key, slot, actor, since) for key, slot, _ in keys)
                     if not again and not outranked:
+                        if self._owner_view() is not None and any(
+                                self.held.get(key, {}).get(slot, {}).get(signature) for key, slot, _ in keys):
+                            return dict(request=request, accepted=False, outranked=False, forgotten=True)
                         if not -SKEW <= since - time.time() <= SKEW:
                             if -SEARCH_HOLD_SECONDS < since - time.time() < -SKEW:
                                 # A search this door does not hold (or no longer): taken again after a cut, it is
@@ -1215,6 +1218,9 @@ class AutonomousRounds:
                 accepted &= (found is not None and self._free(found[0], found[1], slot, actor, since)
                              and self._allowed((number, report), slot, actor, since)
                              and self._searching((number, report), slot, actor, since))
+            for number, report, slot in crossed if view is not None and not accepted else ():
+                if self._granted((number, report), slot) is None:  # its miner leaves without a yes
+                    self.held[number, report][slot][signature] = actor, 0, since
         return dict(request=request, accepted=accepted)
 
     def _redraw(self, report, slot, beacon, actor, since):
@@ -1617,8 +1623,11 @@ class AutonomousRounds:
         ranks first holds it (_search_rank); the other one holds nothing more, alike on every node, so that the
         audit is open at once if the first one fails. Caller holds the lock."""
         takes, now = self.held.setdefault(report, {}).setdefault(slot, {}), time.monotonic()
-        left = TAKE_HOLD_SECONDS if since is None else min(SEARCH_HOLD_SECONDS,
-                                                           since + SEARCH_HOLD_SECONDS - time.time())
+        # Until its owner says yes (_give), a search holds its place only while its miner waits for that yes: said
+        # later, the yes went to a miner busy with a ticket, up to 463 s (bench zero-doublon61, 21 Dec 2026).
+        hold = SEARCH_HOLD_SECONDS if self._owner_view() is None else GRANT_STEPS * GRANT_STEP_SECONDS
+        left = TAKE_HOLD_SECONDS if since is None else min(hold, since + hold + (
+            0 if hold == SEARCH_HOLD_SECONDS else SKEW) - time.time())
         # Its answer on that draw came first and was set aside (_give_back): this late take holds nothing.
         spent = beacon is not None and (report, beacon, slot, actor) in getattr(self, "given", ())
         if len(takes) >= MAX_TAKES and signature not in takes:
