@@ -739,7 +739,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QString config=startup.developerLegacy&&argc>2&&!QString::fromLocal8Bit(argv[2]).startsWith("--")?QString::fromLocal8Bit(argv[2]):QString{};
  if(startup.developerLegacy&&config.isEmpty()&&QFile::exists(root+"/evidence/native-transport-recovered-20261012.json"))
   config=root+"/evidence/native-transport-recovered-20261012.json";
- QMainWindow window;window.setProperty("pgn_startup_profile_state",startup.profileState);window.setProperty("pgn_startup_testnet",testnetMode);window.setProperty("pgn_startup_developer_legacy",startup.developerLegacy);window.setProperty("pgn_startup_root",root);window.setWindowTitle(testnetMode?"PGN Horizon · TESTNET":"PGN Horizon · Prime Gap Network");window.setWindowIcon(QIcon(":/frontier/app-icon.png"));
+ HorizonMainWindow window;window.setProperty("pgn_startup_profile_state",startup.profileState);window.setProperty("pgn_startup_testnet",testnetMode);window.setProperty("pgn_startup_developer_legacy",startup.developerLegacy);window.setProperty("pgn_startup_root",root);window.setWindowTitle(testnetMode?"PGN Horizon · TESTNET":"PGN Horizon · Prime Gap Network");window.setWindowIcon(QIcon(":/frontier/app-icon.png"));
  window.setProperty("pgn_startup_role",pgn::app::horizonRoleLabel(startupRole.role));
  if(goldOnlyTestnet){
   const auto installedPackage=pgn::ui::inspectInstalledPackageComponentVersions(
@@ -1822,8 +1822,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::setDiagnosticDoctorActions(doctor,doctorActions);}
   {pgn::app::HorizonDiagnosticsSources sources{&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment};sources.doctor=doctor;sources.timeline=timelinePage;flightRecorder.attach(std::move(sources));}
   // Beside the clock (Alex, 21 Dec 2026, task 30): the icon keeps a live card and a menu.
-  // Its hide button ends the top bar for now; the Windows title bar version is a later work (Alex, 21 Dec 2026).
-  {auto* tray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);topBox->addWidget(tray->hideButton());}
+  // The same button stays in the top bar when the native caption cannot safely host it.
+  {auto* tray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);window.attachTrayButton(tray->hideButton(),topBox);}
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");

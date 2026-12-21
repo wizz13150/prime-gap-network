@@ -1796,6 +1796,12 @@ target_compile_features(pgn-horizon-tray-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-horizon-tray-test PRIVATE Qt6::Widgets)
 add_test(NAME horizon-tray COMMAND pgn-horizon-tray-test)
 
+add_executable(pgn-horizon-tray-caption-test tests/horizon_tray_caption_test.cpp src/ui/horizon_tray_hover.cpp)
+target_include_directories(pgn-horizon-tray-caption-test PRIVATE src)
+target_compile_features(pgn-horizon-tray-caption-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-horizon-tray-caption-test PRIVATE Qt6::Widgets)
+add_test(NAME horizon-tray-caption COMMAND pgn-horizon-tray-caption-test -platform offscreen)
+
 add_executable(pgn-block-rewards-test tests/block_rewards_test.cpp)
 target_include_directories(pgn-block-rewards-test PRIVATE src)
 target_compile_features(pgn-block-rewards-test PRIVATE cxx_std_20)
