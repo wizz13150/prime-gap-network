@@ -1252,11 +1252,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // the four cards open. A full node that adds the word to the status Horizon reads every 20 s spares that read.
   if(gatewayStatus){
    gatewayStatus->onNetworkSummary=[roleSelector](QJsonObject summary){if(roleSelector)roleSelector->setNetworkSummary(summary);};
-   const auto readIndex=[roleSelector,status=QPointer<pgn::app::HorizonLightStatus>(gatewayStatus)]{
-    if(status&&roleSelector)status->readNetworkIndex([roleSelector](QJsonObject index){if(roleSelector)roleSelector->setNetworkIndex(index);});
+   const auto readIndex=[roleSelector,status=QPointer<pgn::app::HorizonLightStatus>(gatewayStatus),busy=std::make_shared<bool>(false)]{
+    if(!status||!roleSelector||*busy)return;
+    *busy=true;
+    status->readNetworkIndex([roleSelector,busy](QJsonObject index){
+     *busy=false;
+     if(roleSelector)roleSelector->setNetworkIndex(index);
+    });
    };
    roleSelector->refreshNetworkIndex=readIndex;
-   const auto readWord=[roleSelector,readIndex]{if(roleSelector&&!roleSelector->networkSummaryFresh())readIndex();};
+   const auto readWord=[roleSelector]{if(roleSelector)roleSelector->refreshNetworkWord();};
    auto* indexTimer=new QTimer(roleSelector);indexTimer->setInterval(60000);indexTimer->setTimerType(Qt::CoarseTimer);
    QObject::connect(indexTimer,&QTimer::timeout,roleSelector.data(),readWord);indexTimer->start();
    QTimer::singleShot(5000,roleSelector.data(),readWord);
@@ -1471,6 +1476,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    displayNetwork();
   }
   if(useLocalCore){
+   if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
+    return roleSelector?roleSelector->networkLightPlaces():QString{};
+   });
    if(goldOnlyTestnet)new pgn::app::HorizonGoldGateway(&window,inspectWallet,root,
         QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis,lightState);
    auto snapshot=std::make_shared<QJsonObject>();

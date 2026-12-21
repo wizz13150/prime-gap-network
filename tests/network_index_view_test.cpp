@@ -178,6 +178,12 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     check(label && label->text() == "Network · Unknown", "the label starts unknown");
     int asked = 0;
     selector->refreshNetworkIndex = [&asked] { ++asked; };
+    check(selector->networkLightPlaces().contains("unavailable"), "an unread index never implies zero Light places");
+    check(selector->networkLightPlaces().contains("unavailable") && asked == 1, "peer refreshes share one index read");
+    selector->setNetworkIndex({});
+    selector->refreshNetworkWord();
+    check(asked == 1, "startup and peers share the retry limit even when the first reply is empty");
+    asked = 0;
     selector->recordGatewayExchange({"home.example", 0.12, false});
     check(label->text() == "Network · Unknown", "the waits measured here no longer replace the word");
     check(label->toolTip().contains("This computer: Full node · answers in 0.1 s"), "the waits stay in the tooltip");
@@ -192,6 +198,7 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     for (const auto* state : {"fluid", "busy", "saturated", "unknown"}) {
         const QString name = QString::fromLatin1(state);
         selector->setNetworkIndex(cases.value(name).toObject());
+        if (name == "fluid") check(selector->networkLightPlaces().contains("10 / 36"), "network occupancy alongside the local peers");
         check(label->text() == "Network · " + networkIndexStateName(name), "the label shows " + name);
         check(label->accessibleName() == label->text(), "the label is named for " + name);
         QApplication::processEvents();
@@ -215,6 +222,14 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         QApplication::processEvents();
     }
     check(asked == 4, "every opening asks for a fresh index");
+    auto isolated = cases.value("fluid").toObject();
+    isolated.insert("proof_source", "unavailable");
+    selector->setNetworkIndex(isolated);
+    check(selector->networkLightPlaces().contains("unavailable"), "a local count cannot stand in for the reporting network");
+    isolated.remove("proof_source");
+    isolated.insert("coverage", QJsonObject{{"proven", 1}});
+    selector->setNetworkIndex(isolated);
+    check(selector->networkLightPlaces().contains("unavailable"), "one reporting node cannot stand in for the network");
     for (auto key : {Qt::Key_Return, Qt::Key_Space}) {
         label->setFocus();
         QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);

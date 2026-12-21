@@ -83,6 +83,16 @@ static void map(){
 
  auto* legend=view->findChild<QLabel*>("pgn-peers-legend");
  require(legend&&legend->text().contains("Direct connections to this computer"),"Map counts must have local scope");
+ int networkReads=0;
+ view->networkPlaces=[&networkReads] {++networkReads;return QStringLiteral("Network · Light places used 10 / 36");};
+ view->showTable();
+ view->presentWorkPeers({1,3});
+ require(networkReads==0,"A hidden map must not read the index");
+ view->showMap();
+ require(legend->text().contains("10 / 36")&&legend->text().contains("Direct connections to this computer")&&map->shownPeers()==4,"Remote places must never become map links");
+ view->networkPlaces=[] {return QStringLiteral("Network · Light places unavailable");};
+ view->showMap();
+ require(!legend->text().contains("10 / 36")&&legend->text().contains("unavailable"),"The map kept stale network counts");
  emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));
  require(map->shownPeers()==3&&map->peerCenter(3).isNull()&&legend->text().contains("line-through"),"The legend did not hide the Light Miners");
  emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));require(map->shownPeers()==4,"The legend did not show them again");

@@ -40,6 +40,7 @@ class WalletPeersView final:public QWidget {
  };
 public:
  using Reader=std::function<void(std::function<void(QJsonArray,QString)>)>;
+ std::function<QString()> networkPlaces;
  // workRead (optional): the ids of getpgnworkpeers, the peers that negotiated Work. Without it the role of a Core peer
  // follows the Work bytes it was sent.
  explicit WalletPeersView(Reader read,QWidget* parent=nullptr):WalletPeersView(std::move(read),{},parent){}
@@ -106,11 +107,12 @@ public:
   showMap();presentLegend();presentDetail(-1);
   connect(refresh_,&QPushButton::clicked,this,[this]{asked_=true;refresh();});new LoadingOutline(refresh_,[this]{if(!busy_)asked_=false;return busy_&&(asked_||!haveSnapshot_)?QString("Reading peers\u2026"):QString{};});timer_.setInterval(5000);connect(&timer_,&QTimer::timeout,this,[this]{if(isVisible())refresh();});timer_.start();
  }
- void showMap(){pages_->setCurrentIndex(0);mapMode_->setChecked(true);setProperty("pgn_peers_mode","map");}
+ void showMap(){pages_->setCurrentIndex(0);presentLegend();mapMode_->setChecked(true);setProperty("pgn_peers_mode","map");}
  void showTable(){pages_->setCurrentIndex(1);tableMode_->setChecked(true);setProperty("pgn_peers_mode","table");}
  // Ages are counted from this clock (seconds since 1970); tests set a fixed one.
  void setClock(std::function<qint64()> clock){clock_=std::move(clock);rebuildMap();}
  void refresh(){
+  if(networkPlaces&&mapMode_->isChecked())presentLegend();
   if(busy_)return;busy_=true;refresh_->setEnabled(false);QPointer<WalletPeersView> weak(this);
   read_([weak](QJsonArray peers,QString error){
    if(!weak)return;
@@ -201,7 +203,9 @@ private:
     .arg(off?QStringLiteral("#4f686d"):peerRoleColor(role).name(),off?"line-through":"none",peerRoleGlyph(role),QString(peerRoleName(role)).replace(' ',"&nbsp;")).arg(counts.value(key)));
   }
   QStringList kinds;for(const auto& kind:PeerExchangeKindList)kinds.append(QString("<span style='color:%1'>▬</span>&nbsp;%2").arg(QString::fromLatin1(kind.color),QString::fromLatin1(kind.name).replace(' ',"&nbsp;")));
-  legend_->setText(QStringLiteral("Direct connections to this computer &nbsp;·&nbsp; ")+roles.join(" &nbsp; ")+"<br><span style='color:#7fa9ad'>Closer to this node: faster &nbsp;·&nbsp; ring around a peer: time connected, full at 24&nbsp;h &nbsp;·&nbsp; link: bytes exchanged, by kind</span><br>"+kinds.join(" &nbsp; "));
+  const auto network=networkPlaces&&isVisible()&&pages_->currentIndex()==0?networkPlaces():QString();
+  const auto scope=network.isEmpty()?QString():QStringLiteral("<br><span style='color:#ffc66b'>%1</span>").arg(network.toHtmlEscaped());
+  legend_->setText(QStringLiteral("Direct connections to this computer &nbsp;·&nbsp; ")+roles.join(" &nbsp; ")+scope+"<br><span style='color:#7fa9ad'>Closer to this node: faster &nbsp;·&nbsp; ring around a peer: time connected, full at 24&nbsp;h &nbsp;·&nbsp; link: bytes exchanged, by kind</span><br>"+kinds.join(" &nbsp; "));
  }
  // A value never breaks between a number and its unit ("1 h 5 min", "41 ms", "2.3 MB").
  static QString row(const QString& key,const QString& value){

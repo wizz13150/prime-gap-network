@@ -150,7 +150,11 @@ public:
         auto* refresh = new QTimer(this);
         refresh->setInterval(15000);
         refresh->setTimerType(Qt::CoarseTimer);
-        connect(refresh, &QTimer::timeout, this, [this] { presentExchanges(); });
+        connect(refresh, &QTimer::timeout, this, [this] {
+            presentExchanges();
+            if (details_ && details_->isVisible())
+                details_->present(index_, received_.isValid() ? received_.elapsed() : -1);
+        });
         refresh->start();
         presentExchanges();
         auto* mode = new HorizonRoleSwitch(active_, this);
@@ -201,6 +205,20 @@ public:
         presentExchanges();
         if (details_) details_->present(index_, received_.elapsed());
     }
+    // The Peers tab and the dashboard use the same dated snapshot.
+    QString networkLightPlaces() {
+        refreshIfDue();
+        const auto shown = networkIndexShown(index_, received_.isValid() ? received_.elapsed() : -1);
+        const auto capacity = shown.value("capacity").toObject();
+        const auto used = capacity.value("light_used").toInteger(-1);
+        const auto total = capacity.value("light_places").toInteger(-1);
+        if (networkIndexPlaceholder(shown) || shown.value("reason") == "stale" ||
+            shown.value("proof_source") == "unavailable" || shown.value("coverage").toObject().value("proven").toInt() < 2 ||
+            used < 0 || total <= 0 || used > total)
+            return QStringLiteral("Network · Light places unavailable");
+        return QStringLiteral("Reporting nodes · Light places used %1 / %2").arg(used).arg(total);
+    }
+
     // The word alone, from the status this Horizon reads every 20 seconds ({"state", "reason", "coverage"}).
     void setNetworkSummary(const QJsonObject& summary) {
         if (summary.isEmpty()) return;
@@ -209,16 +227,25 @@ public:
         summaryReceived_.start();
         presentExchanges();
         // Cards left open follow too: asked again once a minute at most, never more often than the status comes.
-        if (details_ && details_->isVisible() && (!received_.isValid() || received_.elapsed() >= 60 * 1000) &&
-            refreshNetworkIndex)
-            refreshNetworkIndex();
+        if (details_ && details_->isVisible()) refreshIfDue();
     }
     // True while the status brings the word (a full node that adds it there): no need to read the whole index for it.
     bool networkSummaryFresh() const { return summaryReceived_.isValid() && summaryReceived_.elapsed() < 90 * 1000; }
+    void refreshNetworkWord() {
+        if (!networkSummaryFresh()) refreshIfDue();
+    }
     // Asked when the cards open, so they show a fresh index.
     std::function<void()> refreshNetworkIndex;
 
 private:
+    void refreshIfDue() {
+        if (refreshNetworkIndex && (!received_.isValid() || received_.elapsed() >= 60000) &&
+            (!requested_.isValid() || requested_.elapsed() >= 60000)) {
+            requested_.start();
+            refreshNetworkIndex();
+        }
+    }
+
     void presentExchanges() {
         const auto shown = networkIndexShown(word_, wordReceived_.isValid() ? wordReceived_.elapsed() : 0);
         const auto word = networkIndexWord(shown);
@@ -245,8 +272,8 @@ private:
     void addExchangeHint(QHBoxLayout* row) {
         const auto summary = QStringLiteral("How the whole network is doing: Fluid, Busy, Saturated or Unknown.");
         const auto detail = QStringLiteral(
-            "Every full node counts its places in use and its refusals, and signs them for the others once a minute. "
-            "Only full nodes seen in the chain over 24 hours are added up; with fewer than two, the word is Unknown. "
+            "Full nodes sign their usage and refusal counts every minute, or sooner when Light occupancy changes. "
+            "The index counts this node and others seen in the chain over 24 hours. With fewer than two, it shows Unknown. "
             "The waits in the tooltip are this computer's own: a slow answer can come from the internet connection "
             "or from a busy full node.");
         auto* hint = new QToolButton(this);
@@ -277,7 +304,7 @@ private:
     HorizonGatewayLabel* exchanges_{};
     QPointer<NetworkIndexDialog> details_;
     QJsonObject index_, word_;
-    QElapsedTimer received_, wordReceived_, summaryReceived_;
+    QElapsedTimer received_, wordReceived_, summaryReceived_, requested_;
     GatewayExchangeWindow window_;
     QElapsedTimer clock_;
 };

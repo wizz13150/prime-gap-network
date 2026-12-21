@@ -20,6 +20,7 @@ QWidget* createLightWalletAccountView(WalletAccountRequest,NetworkMetricsHub*,bo
 bool showProtectedWalletReceive(QWidget*);
 void bindWalletStartupAttention(QWidget*,std::function<void(QString)>);
 void bindWalletUpdates(QWidget*,std::function<void()>);
+void bindWalletPeerNetworkPlaces(QWidget*,std::function<QString()>);
 void readWalletLocalConnection(QWidget*,std::function<void(QJsonObject,QString)>);
 QJsonArray walletCoreRpcDiagnosticHistory(QWidget*);
 // Diagnostic study of 9 Dec 2026, step 7a: the state of the wallets in counts and yes/no only, never a wallet
