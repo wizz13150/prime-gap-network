@@ -98,7 +98,8 @@ public:
  using QStyledItemDelegate::QStyledItemDelegate;
  void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
   QStyleOptionViewItem plain(option);initStyleOption(&plain,index);plain.text.clear();plain.icon={};
-  QApplication::style()->drawControl(QStyle::CE_ItemViewItem,&plain,p);
+  // The table's own style, so its cell rules (column separator, chosen row) also hold in this column.
+  (option.widget?option.widget->style():QApplication::style())->drawControl(QStyle::CE_ItemViewItem,&plain,p,option.widget);
   const auto counts=index.data(Qt::UserRole+1).toList();
   if(counts.size()<3){QStyledItemDelegate::paint(p,option,index);return;}
   p->save();p->setRenderHint(QPainter::Antialiasing);int x=option.rect.left()+8;const int y=option.rect.center().y();
@@ -116,7 +117,7 @@ public:
 };
 
 class BlockExplorerView final:public QWidget {
-    BlockExplorerServices services_;QString unit_;quint64 detailGeneration_{},pageGeneration_{},rewardsGeneration_{},searchGeneration_{};bool detailBusy_{},splitInitialized_{},rewardsWanted_{};
+    BlockExplorerServices services_;QString unit_;quint64 detailGeneration_{},pageGeneration_{},rewardsGeneration_{},searchGeneration_{};bool detailBusy_{},splitInitialized_{},rewardsWanted_{},rowOpened_{};
     QSplitter* body_{};QStackedWidget* stack_{};QLabel *status_,*summary_,*chainHeight_,*goldHeight_,*minted_,*tipHeight_,*tipAge_,*rosettePot_,*auditPot_,*detailTitle_,*detailSubtitle_,*detailIcon_;
     QFrame* coordinationCard_{};QPushButton *previous_,*next_,*copy_;QLineEdit* search_;QTableWidget *blocks_,*transactions_,*blockRewards_,*rewards_;QTreeWidget *overview_,*outputs_;QTabWidget* details_;
     QLabel* detailPageLabel_;QPushButton *detailPrevious_,*detailNext_,*older_,*newer_;ChartChip *blocksMode_,*rewardsMode_,*allMiners_,*myMiner_,*queryChip_;QLabel *rewardsSummary_,*rewardsProgress_,*blockRewardsNote_;
@@ -138,7 +139,7 @@ class BlockExplorerView final:public QWidget {
     }
     void transaction(int row){
         if(!selectedTransaction_.isEmpty()){transactionDetails(selectedTransaction_);return;}
-        outputs_->clear();const auto txs=selected_.value("tx").toArray();if(row<0||row>=txs.size())return;const auto tx=txs[row].toObject();if(!tx.contains("vout")){inspectTransaction(tx.value("txid").toString(),selected_.value("hash").toString());return;}transactionDetails(tx);
+        outputs_->clear();const auto txs=selected_.value("tx").toArray();if(row<0||row>=txs.size())return;const auto tx=txs[row].toObject();if(!tx.contains("vout")){rowOpened_=true;inspectTransaction(tx.value("txid").toString(),selected_.value("hash").toString());return;}transactionDetails(tx);
     }
     void transactionDetails(const QJsonObject& tx){
         outputs_->clear();new QTreeWidgetItem(outputs_,{"Transaction",tx.value("txid").toString()});new QTreeWidgetItem(outputs_,{"Size",QString::number(tx.value("size").toInteger())+" bytes"});new QTreeWidgetItem(outputs_,{"Weight",QString::number(tx.value("weight").toInteger())});
@@ -186,7 +187,7 @@ class BlockExplorerView final:public QWidget {
         if(known)ros->setToolTip(QString("%1 Silver · %2 Bronze · %3 Rust, settled by this block (claimed by the previous Gold)").arg(rosettes[0]).arg(rosettes[1]).arg(rosettes[2]));
         fact(n++,"TRANSACTIONS")->setText(QString::number(block.value("tx_total").toInt(block.value("nTx").toInt(block.value("tx").toArray().size()))));
         fact(n++,"CONFIRMATIONS")->setText(QString::number(block.value("confirmations").toInteger()));
-        fact(n++,"SIZE")->setText(QLocale(QLocale::English).toString(block.value("size").toInteger())+" bytes");
+        {auto* size=fact(n++,"SIZE");const auto bytes=block.value("size").toInteger();size->setText(QLocale(QLocale::English).formattedDataSize(bytes,1,QLocale::DataSizeSIFormat));size->setToolTip(QLocale(QLocale::English).toString(bytes)+" bytes");}
         hideFactsFrom(n);
         fillRewardTable(blockRewards_,height,block.value("hash").toString());
         blockRewardsNote_->setText(!gold?"This block carries no Gold, so it pays no reward.":known?(found->explained?QString("Every coin of this coinbase is explained."):"⚠ "+found->problem):rw_.policy?QString("Reading the rewards of the chain…"):QString("Rewards appear once the chain's reward policy has been read."));
@@ -227,10 +228,10 @@ class BlockExplorerView final:public QWidget {
         field("Version",QString::number(tx.value("version").toInteger()));field("Lock time",QString::number(tx.value("locktime").toInteger()));
         const auto amount=wallet::explorerOutputTotal(tx);field("Total outputs",amount?explorerAmountUnit(wallet::formatAtomicPgn(*amount),unit_):QString("—"));
         transactions_->setRowCount(1);const QStringList cells{"0",tx.value("txid").toString(),QString::number(tx.value("size").toInteger()),amount?wallet::formatAtomicPgn(*amount):QString("—")};
-        transactionCells(0,cells);transactionDetails(tx);updateDetailPager();if(!same)details_->setCurrentIndex(0);
+        transactionCells(0,cells);transactionDetails(tx);updateDetailPager();if(!same&&!std::exchange(rowOpened_,false))details_->setCurrentIndex(0);
         int n=0;fact(n++,"TOTAL OUTPUTS")->setText(amount?explorerAmountUnit(wallet::formatAtomicPgn(*amount),unit_):QString("—"));
         fact(n++,"INPUTS · OUTPUTS")->setText(QString("%1 · %2").arg(tx.value("vin_total").toInt(tx.value("vin").toArray().size())).arg(tx.value("vout_total").toInt(tx.value("vout").toArray().size())));
-        fact(n++,"SIZE")->setText(QLocale(QLocale::English).toString(tx.value("size").toInteger())+" bytes");hideFactsFrom(n);
+        {auto* size=fact(n++,"SIZE");const auto bytes=tx.value("size").toInteger();size->setText(QLocale(QLocale::English).formattedDataSize(bytes,1,QLocale::DataSizeSIFormat));size->setToolTip(QLocale(QLocale::English).toString(bytes)+" bytes");}hideFactsFrom(n);
         blockRewards_->setRowCount(0);details_->setTabText(2,"Rewards");blockRewardsNote_->setText("Open the block of this transaction to see the rewards it paid.");
         status_->setText("Native transaction · "+tx.value("txid").toString());
     }
@@ -451,7 +452,9 @@ class BlockExplorerView final:public QWidget {
             "QLineEdit#pgn-explorer-search:focus{border-color:#69efc5;}"
             "QTreeWidget{font:13px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;}"
             "QTreeWidget::item{padding:3px 2px;}"
-            "QTableWidget#pgn-native-network-blocks::item{padding:3px 6px;}"));
+            "QTableWidget#pgn-native-network-blocks::item{padding:3px 6px;border-right:1px solid #17434d;}"
+            // Each value sits visibly in its column: the paid sum belongs to Rosettes paid, never to Transactions (Alex, 21 Dec 2026).
+            "QTableWidget#pgn-native-network-blocks QHeaderView::section{border-right:1px solid #17434d;}"));
     }
 protected:
     void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);const auto orientation=width()<1120?Qt::Vertical:Qt::Horizontal;if(!splitInitialized_||body_->orientation()!=orientation){body_->setOrientation(orientation);body_->setSizes(orientation==Qt::Horizontal?QList<int>{width()*40/100,width()*60/100}:QList<int>{height()*40/100,height()*60/100});splitInitialized_=true;}}
@@ -613,7 +616,7 @@ public:
     void showAddress(const QString& script,const QString& label){showRewards();setQuery(label,script,{});status_->setText("Address "+addresses_.value(script,label)+" · every reward it received from a Gold block");}
     void inspectHash(const QString& hash){const auto token=++detailGeneration_;detailBusy_=true;status_->setText("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
     void inspectTransaction(const QString& txid,const QString& blockHash={},int offset=0){const auto token=++detailGeneration_;detailBusy_=true;transactionRequest(txid.trimmed().toLower(),blockHash.toLower(),token,offset);}
-    void inspect(const QString& query){const auto text=query.trimmed();bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
+    void inspect(const QString& query){rowOpened_=false;const auto text=query.trimmed();bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
         static const QRegularExpression ticket("^(?:#|ticket\\s*)(\\d{1,9})$",QRegularExpression::CaseInsensitiveOption);
         if(ok&&number>=0){showBlocks();const auto token=++detailGeneration_;detailBusy_=true;status_->setText("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});return;}
         if(const auto m=ticket.match(text);m.hasMatch()){++detailGeneration_;detailBusy_=false;showRewards();setQuery("Ticket "+m.captured(1),{},m.captured(1));status_->setText("Ticket "+m.captured(1)+" · every coin it was paid");return;}

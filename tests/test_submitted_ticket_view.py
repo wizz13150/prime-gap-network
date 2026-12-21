@@ -125,6 +125,30 @@ class SubmittedTicketView(unittest.TestCase):
         self.assertEqual(first[0], '100')
         self.assertCountEqual(first+last, [str(i+1) for i in range(101)])
 
+    def test_placed_member_keeps_one_revision_on_every_page(self):
+        """Alex, 21 Dec 2026: page 4 never showed. The page holding a placed Gold member renamed its
+        row to the audit key before the revision was taken, so that page and the others disagreed."""
+        fx = self.fixture
+        fx.g.window = list(range(101))
+        for n in range(101):
+            piece = fixture.reservation(n, '0014'+f'{n+1:040x}', issued=fx.now)
+            self.assertIs(fx.store.receive(piece), True)
+            fx.now += 1
+        request, key, root, owner = 'a'*64, 'b'*64, 'c'*64, '0014'+'d'*40
+        def placed(head, shown, request_id):
+            lease = dict(request=request, ticket_number='500', start='100', end='200', miner_script=owner,
+                         report_root=root, state='submitted_pending_audits', ticket_in_block=True,
+                         source='gateway_pending')
+            report = dict(request_id=key, ticket_request=request, report_root=root, miner_script=owner,
+                          scientific_accepted=False, source='gateway_pending', commitment_height=1,
+                          commitment_block='e'*64)
+            return [(lease, report, dict(request_id=key, audited=False, jobs=[]))]
+        self.v._own_placed_rows = placed
+        first = self.view(offset=0, limit=100)['state']
+        second = self.view(offset=100, limit=100)['state']
+        self.assertIn(key, [lease['request'] for lease in second['leases']])
+        self.assertEqual(first['ticket_page_revision'], second['ticket_page_revision'])
+
     def test_receipt_without_block_is_not_an_audit_or_a_search(self):
         piece = self.stage()
         for request in (None, piece.request):

@@ -730,6 +730,58 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(table->rowCount()==3,"the background read keeps the same page");
  }
 
+ // Alex 21 Dec 2026, 00:45: pages 2, 3 then 4 clicked while the table was loading; the pager showed 4 and the
+ // table kept page 1. The last page asked must be the page shown, whatever order the slow answers arrive in.
+ {
+  const QString genesis="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c";
+  constexpr int Total=2001;
+  const auto pageAt=[&](int offset){
+   QJsonArray rows;
+   for(int n=offset;n<std::min(Total,offset+100);++n){const int number=Total-n;
+    rows.append(QJsonObject{{"request",QString::number(number).rightJustified(64,'0')},{"ticket_number",QString::number(number)},
+      {"start","150000000000000000000"},{"end","150000200000000000000"},{"state","reported"},{"miner_script","0014"+QString(40,'c')}});}
+   return QJsonObject{{"genesis",genesis},{"bestblockhash",QString(64,'b')},{"height",2},{"active_lease_count",Total},
+                      {"lease_offset",offset},{"leases",rows},{"reports",QJsonArray{}},{"audits",QJsonArray{}}};
+  };
+  QList<QPair<int,NetworkWorkView::Result>> held;QList<QPair<QString,NetworkWorkView::Result>> details;
+  NetworkWorkView paging([&](int offset,NetworkWorkView::Result done){held.append({offset,std::move(done)});},
+                         [&](const QString& id,NetworkWorkView::Result done){details.append({id,std::move(done)});});
+  paging.resize(1280,800);paging.show();app.processEvents();
+  auto* table=paging.findChild<QTableWidget*>("pgn-network-ticket-table");
+  auto* pager=static_cast<pgn::ui::TablePager*>(paging.findChild<QWidget*>("pgn-work-pager"));
+  need(table&&pager&&!held.isEmpty(),"paging view reads its first page");
+  const auto answerAll=[&](bool newestFirst){
+   for(int round=0;round<50&&!held.isEmpty();++round){
+    auto next=newestFirst?held.takeLast():held.takeFirst();next.second(pageAt(next.first),{});app.processEvents();}
+  };
+  const auto firstTicket=[&]{return table->rowCount()?table->item(0,0)->text():QString{};};
+  // Clicked during the very first load.
+  pager->onPage(1);app.processEvents();pager->onPage(2);app.processEvents();pager->onPage(3);app.processEvents();
+  answerAll(false);
+  std::printf("paging first load: pager %d, first row %s, waiting %lld\n",pager->page(),qPrintable(firstTicket()),qint64(held.size()));
+  need(pager->page()==3&&firstTicket().contains(QString::number(Total-300)),"pages clicked during the first load end on page 4");
+  {auto* total=paging.findChild<QLabel*>("pgn-work-page-total");std::printf("paging total label: '%s' width %d hint %d x %d\n",qPrintable(total->text()),total->width(),total->sizeHint().width(),total->x());
+   need(total->text()=="21 pages"&&total->width()>=total->sizeHint().width(),"the page total is whole");}
+  // Clicked while a page read is in flight, answers in reverse order.
+  pager->onPage(0);app.processEvents();answerAll(false);
+  pager->onPage(1);app.processEvents();pager->onPage(2);app.processEvents();pager->onPage(3);app.processEvents();
+  answerAll(true);
+  std::printf("paging reverse answers: pager %d, first row %s\n",pager->page(),qPrintable(firstTicket()));
+  need(pager->page()==3&&firstTicket().contains(QString::number(Total-300)),"pages clicked during a read end on page 4");
+  // The ticket selected on page 1 answers its details late, after the user went to page 4.
+  std::printf("paging details waiting: %lld\n",qint64(details.size()));
+  for(int round=0;round<20&&!details.isEmpty();++round){
+   auto next=details.takeFirst();const int number=next.first.toInt();
+   const QJsonObject lease{{"request",next.first},{"ticket_number",QString::number(number)},{"start","150000000000000000000"},
+     {"end","150000200000000000000"},{"state","reported"},{"miner_script","0014"+QString(40,'c')},{"work_page_offset",Total-number}};
+   next.second(QJsonObject{{"genesis",genesis},{"bestblockhash",QString(64,'b')},{"height",2},{"leases",QJsonArray{lease}},
+     {"reports",QJsonArray{}},{"audits",QJsonArray{}}},{});app.processEvents();
+   answerAll(false);
+  }
+  std::printf("paging after late details: pager %d, first row %s\n",pager->page(),qPrintable(firstTicket()));
+  need(pager->page()==3&&firstTicket().contains(QString::number(Total-300)),"a late detail of the page-1 selection never pulls the user back");
+ }
+
  // Filtering by the mining identity must retain proof conflicts, including on an unselected row.
  {
   const QString genesis="61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c";

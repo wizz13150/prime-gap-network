@@ -607,6 +607,7 @@ class PlannedWorkGateway(LightGateway):
         pending_rank = None
         assigned, assigned_page, own = [], [], []
         claims, claims_page = [], []
+        page_revision = None
         if self.archive_free_gold and self.audit_queue is None:
             request_id = payload.get("request_id")
             _, pending = self.gold_settlement.batches.pending_work(
@@ -658,6 +659,10 @@ class PlannedWorkGateway(LightGateway):
                         if gold:
                             submitted = [gold]
                     claims[:0] = submitted
+            if payload["kind"] == "tickets" and request_id is None:
+                # Taken before this page renames its placed members to their audit keys (Alex, 21 Dec 2026:
+                # the page holding one disagreed with every other page, so pages 2 and later never showed).
+                page_revision = self._ticket_page_revision(assigned, pending, claims)
             # Live tickets first, newest first: held without a report, then reported and not yet settled, then
             # the Golds claimed in the chain and waiting for their audits, then Core's audited Golds.
             first, limit = payload["offset"], payload["limit"]
@@ -719,7 +724,7 @@ class PlannedWorkGateway(LightGateway):
                                      if type(lease.get("deadline_time")) is int else 0)
                 self._ticket_display_keys(view, payload.get("request_id"))
                 if request_id is None and rules_for(self.genesis).report_audits_from:
-                    state["ticket_page_revision"] = self._ticket_page_revision(assigned, pending, claims)
+                    state["ticket_page_revision"] = page_revision
         if payload["kind"] == "tickets" and "request_id" not in payload:
             coverage = self._scientific_coverage_at(head)
             if coverage is not None:

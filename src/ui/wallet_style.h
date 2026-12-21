@@ -40,6 +40,9 @@ inline QString WalletAccountStyle()
         "gridline-color:#12343d;border:1px solid #17434d;border-radius:8px;selection-background-color:#0d4948;"
         "selection-color:#ffffff;}"
         "QTableWidget::item{padding:5px 8px;}"
+        // A chosen row is one flat band. Without this rule Windows 11 drew a framed box with a blue bar in every cell
+        // of the row (Alex, 21 Dec 2026, Block Explorer transactions).
+        "QTableWidget{outline:0;}QTableWidget::item:selected{background:#0d4948;color:#ffffff;border:0;}"
         "QHeaderView::section{font:600 12px 'Segoe UI';color:#9fc4c4;background:#0a2830;border:0;"
         "border-bottom:1px solid #17434d;padding:7px 8px;}"
         // Balances, Send, Receive, History read as tabs (mockup v5, Alex 13 Dec 2026): framed, the open one filled.
