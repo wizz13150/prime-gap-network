@@ -24,7 +24,7 @@
 namespace pgn::ui {
 
 struct TrayCardRow{QString label,value;QColor accent{};};
-struct TrayCardState{QString status;QColor statusColor;bool live{};QList<TrayCardRow> rows;QList<int> loads;QString message;};
+struct TrayCardState{QString status;QColor statusColor;bool live{};QList<TrayCardRow> rows;double progress{-1};QString message;};
 
 inline QString trayRate(double value){
     if(value<=0)return QStringLiteral("—");
@@ -34,7 +34,8 @@ inline QString trayRate(double value){
 }
 
 // Everything the card shows comes from the sample the flight recorder already reads every few seconds.
-inline TrayCardState trayCardState(const QJsonObject& sample){
+// progress: the fraction the ticket rail of tab 01 shows, so both always say the same; else the frame's positions.
+inline TrayCardState trayCardState(const QJsonObject& sample,double progress=-1){
     TrayCardState s;
     const auto control=sample.value("mining_control").toObject(),ticket=sample.value("ticket").toObject(),
         network=sample.value("network").toObject(),live=sample.value("live").toObject();
@@ -54,8 +55,11 @@ inline TrayCardState trayCardState(const QJsonObject& sample){
     s.rows.append({"Peers",peers.isUndefined()?QStringLiteral("—"):QString::number(peers.toInt()),{}});
     const auto state=network.value("status").toString();
     if(!state.isEmpty())s.rows.append({"Network",state,{}});
-    for(const auto& value:sample.value("hardware").toObject().value("devices").toArray())
-        s.loads.append(qBound(0,value.toObject().value("utilization_percent").toInt(),100));
+    if(progress<0){const double done=ticket.value("positions").toDouble(-1),total=ticket.value("positions_total").toDouble(0);
+        if(done>=0&&total>0)progress=done/total;}
+    s.progress=progress<0?-1:qBound(0.0,progress,1.0);
+    int card=0;for(const auto& value:sample.value("hardware").toObject().value("devices").toArray())
+        s.rows.append({QString("GPU %1 load").arg(card++),QString("%1 %").arg(qBound(0,value.toObject().value("utilization_percent").toInt(),100)),{}});
     s.message=live.value("miner_message").toString();
     return s;
 }
@@ -70,7 +74,7 @@ public:
     void setState(const TrayCardState& state){state_=state;setFixedHeight(heightFor(state));update();}
     const TrayCardState& state()const{return state_;}
 protected:
-    static int heightFor(const TrayCardState& s){return 62+int(s.rows.size())*22+(s.loads.isEmpty()?0:14+int(s.loads.size())*16)+(s.message.isEmpty()?0:26)+12;}
+    static int heightFor(const TrayCardState& s){return 62+int(s.rows.size())*22+(s.progress<0?0:36)+(s.message.isEmpty()?0:26)+12;}
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         const QRectF frame=QRectF(rect()).adjusted(1,1,-1,-1);
@@ -100,18 +104,19 @@ protected:
             p.drawText(QRectF(130,y,width()-146,20),Qt::AlignVCenter|Qt::AlignRight,QFontMetrics(value).elidedText(row.value,Qt::ElideRight,width()-146));
             y+=22;
         }
-        if(!state_.loads.isEmpty()){
-            y+=6;p.setFont(label);
-            for(int i=0;i<state_.loads.size();++i){
-                p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(16,y,60,12),Qt::AlignVCenter|Qt::AlignLeft,QString("GPU %1").arg(i));
-                const QRectF track(76,y+3,width()-140,7);p.setPen(Qt::NoPen);p.setBrush(QColor("#0d3a42"));p.drawRoundedRect(track,3.5,3.5);
-                QRectF used=track;used.setWidth(track.width()*state_.loads[i]/100.0);
-                QLinearGradient g(used.topLeft(),used.topRight());g.setColorAt(0,QColor("#2bb3a0"));g.setColorAt(1,QColor("#69efc5"));
-                p.setBrush(g);if(used.width()>0)p.drawRoundedRect(used,3.5,3.5);
-                p.setPen(QColor("#e8fffb"));p.drawText(QRectF(width()-60,y,44,12),Qt::AlignVCenter|Qt::AlignRight,QString("%1 %").arg(state_.loads[i]));
-                y+=16;
-            }
-            y+=8;
+        if(state_.progress>=0){
+            // Ticket progress, the same fraction as the ticket rail of tab 01.
+            y+=6;p.setFont(label);p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(16,y,110,14),Qt::AlignVCenter|Qt::AlignLeft,"Ticket progress");
+            p.setFont(value);p.setPen(QColor("#e8fffb"));
+            p.drawText(QRectF(width()-90,y,74,14),Qt::AlignVCenter|Qt::AlignRight,QLocale(QLocale::English).toString(state_.progress*100,'f',1)+" %");
+            const QRectF track(16,y+19,width()-32,8);p.setPen(Qt::NoPen);p.setBrush(QColor("#0d3a42"));p.drawRoundedRect(track,4,4);
+            QRectF used=track;used.setWidth(track.width()*state_.progress);
+            QLinearGradient g(used.topLeft(),used.topRight());g.setColorAt(0,QColor("#2bb3a0"));g.setColorAt(1,QColor("#69efc5"));
+            p.setBrush(g);if(used.width()>0)p.drawRoundedRect(used,4,4);
+            if(state_.live&&used.width()>12){const double x=used.left()+std::fmod(t*90,used.width()+30)-15;
+                QLinearGradient shine(x-15,0,x+15,0);shine.setColorAt(0,QColor(255,255,255,0));shine.setColorAt(.5,QColor(255,255,255,110));shine.setColorAt(1,QColor(255,255,255,0));
+                p.setBrush(shine);p.save();p.setClipRect(used);p.drawRoundedRect(used,4,4);p.restore();}
+            y+=36;
         }
         if(!state_.message.isEmpty()){
             p.setFont(QFont("Segoe UI",8));p.setPen(QColor("#9fd6cf"));
@@ -154,7 +159,7 @@ public:
         icon_->show();
         // Windows gives no hover signal for this icon: the pointer is watched, lightly, while the icon is shown.
         hover_.setInterval(150);QObject::connect(&hover_,&QTimer::timeout,this,[this]{watchPointer();});hover_.start();
-        refresh_.setInterval(1000);QObject::connect(&refresh_,&QTimer::timeout,this,[this]{if(card_.isVisible())card_.setState(trayCardState(sample_?sample_():QJsonObject{}));});
+        refresh_.setInterval(1000);QObject::connect(&refresh_,&QTimer::timeout,this,[this]{if(card_.isVisible())card_.setState(trayCardState(sample_?sample_():QJsonObject{},railProgress()));});
         refresh_.start();
     }
     ~HorizonTray()override{delete menu_;}
@@ -164,7 +169,7 @@ public:
     void hideToTray(){if(icon_&&window_){icon_->show();window_->hide();}}
     void restore(){if(!window_)return;window_->showNormal();window_->raise();window_->activateWindow();}
     void showCard(const QRect& anchor){
-        card_.setState(trayCardState(sample_?sample_():QJsonObject{}));
+        card_.setState(trayCardState(sample_?sample_():QJsonObject{},railProgress()));
         const auto* screen=QGuiApplication::screenAt(anchor.center());
         const QRect area=screen?screen->availableGeometry():QRect(0,0,1920,1080);
         QPoint at(anchor.center().x()-card_.width()/2,anchor.top()-card_.height()-8);
@@ -174,6 +179,11 @@ public:
         card_.move(at);card_.show();card_.raise();
     }
 private:
+    double railProgress()const{
+        const auto* rail=window_?window_->findChild<QWidget*>("pgn-ticket-progress-rail"):nullptr;
+        bool ok=false;const double value=rail?rail->property("pgn_ticket_progress_fraction").toDouble(&ok):-1;
+        return ok?value:-1;
+    }
     void watchPointer(){
         if(!icon_||!icon_->isVisible()||menu_->isVisible()){if(card_.isVisible())card_.hide();return;}
         const QRect anchor=icon_->geometry();if(anchor.isEmpty())return;

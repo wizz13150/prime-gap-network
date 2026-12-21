@@ -13,7 +13,7 @@ int main(int argc,char** argv){
     int samples=0;double rate=1234567;
     pgn::ui::HorizonTray tray(&window,[&]{++samples;return QJsonObject{
         {"mining_control",QJsonObject{{"desired_on",true}}},
-        {"ticket",QJsonObject{{"phase","Searching"},{"ticket_number",2412},{"average_rate",rate}}},
+        {"ticket",QJsonObject{{"phase","Searching"},{"ticket_number",2412},{"average_rate",rate},{"positions",640},{"positions_total",1000}}},
         {"network",QJsonObject{{"height",536},{"peers",4},{"status","GOLD TESTNET · UP TO DATE"}}},
         {"hardware",QJsonObject{{"devices",QJsonArray{QJsonObject{{"utilization_percent",97}}}}}},
         {"live",QJsonObject{{"miner_message","Range 18 of 64 · candidate sieve"}}}};});
@@ -26,7 +26,9 @@ int main(int argc,char** argv){
     bool ticket=false,speed=false,height=false;
     for(const auto& row:s.rows){ticket|=row.label=="Ticket"&&row.value=="#2,412";speed|=row.label=="Speed"&&row.value=="1.23M/s";height|=row.label=="Chain height"&&row.value=="536";}
     require(ticket&&speed&&height,"ticket, speed and height read in the card");
-    require(s.loads==QList<int>{97},"the card shows the card's load");
+    require(qAbs(s.progress-0.64)<1e-9,"the bar is the ticket progress");
+    bool load=false;for(const auto& row:s.rows)load|=row.label=="GPU 0 load"&&row.value=="97 %";require(load,"the card's load stays as a line");
+    require(qAbs(pgn::ui::trayCardState(QJsonObject{},0.25).progress-0.25)<1e-9,"the rail of tab 01 wins");
     require(pgn::ui::trayCardState(QJsonObject{}).status=="PAUSED","no sample reads PAUSED, never a crash");
     if(argc>1)card->grab().save(QString(argv[1])+"/tray-card.png");
     if(argc>1){  // Mock-up for Alex: the taskbar corner with our icon and the card above it.
