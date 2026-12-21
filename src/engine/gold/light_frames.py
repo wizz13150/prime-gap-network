@@ -117,6 +117,9 @@ class LightPeers:
         self.gateway, self.clock, self.places = gateway, clock, places
         self.load = load   # service_load.ServiceLoad: refusals by cause and exchanges served (network index)
         self._peers = {}   # Core peer id -> last message
+        # Released once, not at every message: bench zero-doublon56 (WIZZ, 21 Dec 2026) saw node A call disconnectnode
+        # 109 times a minute for the same quiet or refused Light Miners, one Core call on the path of each message.
+        self._released = set()
         self._calls = {}   # (peer, call) -> _Held
         self._bytes = 0
         self._lock = Lock()
@@ -134,6 +137,7 @@ class LightPeers:
 
     def _leave(self, peer):
         self._peers.pop(peer, None)
+        self._released.discard(peer)
         for key in [key for key in self._calls if key[0] == peer]:
             self._drop(key)
 
@@ -164,11 +168,16 @@ class LightPeers:
             known = peer in self._peers and now - self._peers[peer] < QUIET_SECONDS
             if not known and active >= self.places:
                 self._peers.setdefault(peer, -QUIET_SECONDS + now)  # no place, yet still not a neighbour
+                self._released.add(peer)
                 return False, [peer]
             self._peers[peer] = now
+            self._released.discard(peer)
             if len(self._peers) <= self.places:
                 return True, []
-            return True, [other for other, seen in self._peers.items() if now - seen >= QUIET_SECONDS]
+            leaving = [other for other, seen in self._peers.items()
+                       if now - seen >= QUIET_SECONDS and other not in self._released]
+            self._released.update(leaving)
+            return True, leaving
 
     # ------------------------------------------------------------ offers
     def offer(self, peer, identity, payload, send, release=lambda _peer: None):

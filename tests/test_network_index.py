@@ -116,6 +116,34 @@ class Counters(unittest.TestCase):
         clock.now += 10 * 60
         self.assertIsNone(load.snapshot()["saturated_for"])
 
+    def test_a_quiet_or_refused_light_miner_is_released_once(self):
+        # Bench zero-doublon56 (21 Dec 2026): node A called disconnectnode 109 times a minute for the same peers.
+        clock = Clock(100.0)
+        peers = LightPeers(object(), clock=clock, places=2)
+        try:
+            released = []
+            for peer in (1, 2):
+                self.assertEqual(peers._admit(peer), (True, []))
+            admitted, leaving = peers._admit(3)  # no place: refused and released
+            self.assertEqual((admitted, leaving), (False, [3]))
+            clock.now += light_frames.QUIET_SECONDS  # 1 and 2 fall quiet
+            for _ in range(50):
+                released += peers._admit(4)[1]
+                released += peers._admit(5)[1]
+            self.assertEqual(sorted(released), [1, 2], "each quiet peer once, the refused one not again")
+            clock.now += light_frames.QUIET_SECONDS  # 4 and 5 fall quiet: 1 comes back to a free place
+            admitted, leaving = peers._admit(1)
+            self.assertTrue(admitted)
+            self.assertEqual(sorted(leaving), [4, 5], "the newly quiet ones once, never 2 or 3 again")
+            self.assertEqual(peers._admit(1), (True, []))
+            clock.now += light_frames.QUIET_SECONDS
+            self.assertEqual(sorted(peers._admit(4)[1]), [1], "1 held a place, fell quiet: released again, once")
+            self.assertEqual(peers._admit(4)[1], [])
+            self.assertEqual(peers._admit(6), (True, []))
+            self.assertEqual(peers._admit(3), (False, [3]), "a refused peer that asks again is released at its own message")
+        finally:
+            peers.stop()
+
     def test_light_places_full_is_counted_by_the_real_refusal_path(self):
         clock = Clock(100.0)
         load = ServiceLoad(clock=clock)
