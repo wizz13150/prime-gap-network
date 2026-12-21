@@ -1,7 +1,7 @@
 """Bench zero-doublon64 (21 Dec 2026): the root causes of its pauses, refusals and of its one double, replayed."""
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, Mock, patch
 import socket
 import struct
 import sys
@@ -20,6 +20,7 @@ from light_gateway import HeadChanged  # noqa: E402
 
 ar, m, once = yes.ar, yes.m, yes.once
 GENESIS = "23a5458ef0b8cfadbc7071db6de3a7c1c5aacb43d8c7f21c97c8ce2ae32c5be1"
+CHAIN = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
 
 
 class TheAddressBook(unittest.TestCase):
@@ -101,6 +102,39 @@ class ASilentNode(unittest.TestCase):
         self.assertIsInstance(error, peers.PeerTimeout)
         self.assertFalse(link.closed.is_set())
 
+    def test_a_ready_spare_receives_the_same_question_even_when_only_work_is_silent(self):
+        for route in ("/v1/self-reservation-end", "/v1/planned-gold-submit", "/v1/open-audit-answer"):
+            for pong in (False, True):
+                with self.subTest(route=route, pong=pong):
+                    finder = peers.FullNodeFinder(CHAIN, None)
+                    finder._home = self.connection(pong)
+                    spare = finder._spare = Mock()
+                    spare.closed.is_set.return_value = False
+                    spare.ask.return_value = 200, {"accepted": True}
+                    payload = {"request": "ab" * 32}
+                    with patch.object(peers, "QUIET_ASK_SECONDS", .05), patch.object(peers, "DEAD_SECONDS", .08):
+                        answer = finder.ask(route, payload, timeout=.35)
+                    self.assertEqual(answer, (200, {"accepted": True}))
+                    self.assertIs(finder.home(), spare)
+                    spare.ask.assert_called_once_with(route, payload, timeout=ANY)
+
+    def test_finder_keeps_the_spare_it_promoted_on_a_closed_socket(self):
+        finder = peers.FullNodeFinder(CHAIN, Mock())
+        finder._home = Mock()
+        finder._home.closed.is_set.return_value = True
+        spare = finder._spare = Mock()
+        spare.closed.is_set.return_value = False
+
+        def find(**kwargs):
+            finder._stop.set()
+            finder._wake.set()
+            return None
+
+        with patch.object(finder, "search", side_effect=find) as search:
+            finder._run()
+        self.assertIs(finder.home(), spare)
+        self.assertIn((spare.host, spare.port), search.call_args.kwargs["known"])
+
 
 class APlaceForAMinerWithoutANode(unittest.TestCase):
     """Bench zero-doublon65: E06 had no node for 2 min 30, the spares of the others held the places."""
@@ -129,6 +163,30 @@ class APlaceForAMinerWithoutANode(unittest.TestCase):
             for peer in (1, 2, 3):
                 self.assertEqual(self.lights._admit(peer), (True, []))
         self.assertEqual(self.lights._admit(4), (False, [4]))
+
+
+class AnAuditKeptAhead(unittest.TestCase):
+    def test_silence_cannot_renew_a_search_that_has_not_begun(self):
+        worker = SimpleNamespace(cycle=SimpleNamespace(_ready_head=lambda: "head"))
+        audit = ar.AutonomousWorker(None, None, None)
+        report = SimpleNamespace(request="12" * 32, identity=bytes(32))
+        task = ar.Slot(SimpleNamespace(draw=SimpleNamespace(report=report, beacon="34" * 32)), 0)
+        key, decision = ar._ahead_key(worker, task), ("taken", 1000, None)
+        now = 1000
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+            self.assertLessEqual(now, 1000 + ar.TAKE_HOLD_SECONDS, "still holding a search on silence")
+
+        def silent(*args):
+            raise OSError("the node is gone")
+
+        worker._open_audit_exchange = silent
+        with patch.object(ar, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)), \
+                patch.dict(ar._ahead, {key: (None, decision, now)}):
+            audit._keep_ahead(worker, task, None, decision)
+            self.assertNotIn(key, ar._ahead)
 
 
 class OneDrawPerReport(yes.TheOwnerSaysYes):
@@ -279,7 +337,7 @@ class AnAuditIsNeverWaitedForNorRefused(once.OneSearchPerAudit):
 
 def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
-    for case in (TheAddressBook, ASilentNode, APlaceForAMinerWithoutANode):
+    for case in (TheAddressBook, ASilentNode, APlaceForAMinerWithoutANode, AnAuditKeptAhead):
         suite.addTests(loader.loadTestsFromTestCase(case))
     suite.addTest(OneDrawPerReport("test_both_audits_begin_on_one_draw"))
     for name in ("test_an_answer_is_accepted_when_a_block_comes_while_it_travels",

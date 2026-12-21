@@ -1158,6 +1158,57 @@ class WorkRelayTests(unittest.TestCase):
         relay.flush()
         self.assertEqual([peer for peer, _, payload in transport.sent if h.hex() in payload], [other])
 
+    def test_two_empty_replies_exhaust_the_sources_until_a_new_announcement(self):
+        relay = WorkRelay(Net(Clock()).core(1), verify)
+        h = piece_id("prior-answer", signed(b"old"))
+        inv = work_relay._frame("inv", h=h.hex(), s=[35])
+        for peer in (2, 3):
+            relay.handle_offer(peer, "inv", inv)
+        for peer in (2, 3):
+            state = relay._peers[peer]
+            _, items, _ = relay._build_get(peer, state, 0)
+            answered(relay, peer, items)
+        self.assertFalse(any(s.wanted for s in relay._peers.values()))
+        relay.handle_offer(2, "fresh", inv)
+        self.assertEqual(relay._build_get(2, relay._peers[2], 1)[1], [(h, 35)])
+
+    def test_exhausted_resends_do_not_starve_new_answers_between_two_pairs(self):
+        # Bench 65: A and D need older pieces from B and C. Both sources reach the resend cap.
+        def judge(kind, data):
+            return None if data.startswith(b"old") else verify(kind, data)
+
+        sim = Sim(range(1, 5), [(1, 2), (1, 3), (4, 2), (4, 3), (2, 3), (1, 4)],
+                  verify_1=judge, verify_4=judge, max_per_peer=2, max_in_flight=16)
+        a, b, c, d = sim.relays.values()
+        for donor in (b, c):
+            for i in range(24):
+                donor.publish("prior-answer", signed(b"old" + bytes([i]) + b"x" * 12000), flush=False)
+        for _ in range(2 * work_relay.RESEND_LIMIT + 1):
+            for donor in (b, c):
+                donor.reannounce({"prior-answer"})
+            for _ in range(18):
+                sim.tick(.1)
+            for delay in work_relay.RETRY_DELAYS:
+                sim.clock.t += delay
+                sim.tick(.1)
+                sim.tick(.1)
+        for donor in (b, c):
+            self.assertGreater(donor.stats["resend_refused"], 0)
+        began = sim.clock.t
+        answers = [a.publish("prior-answer", signed(b"196")), a.publish("deposit-answer", signed(b"254")),
+                   d.publish("deposit-answer", signed(b"236"))]
+        reservation = a.publish("reservation", signed(b"new"))
+        for _ in range(155):
+            sim.tick(1.0)
+        self.assertEqual(sim.net.refused, 0)
+        self.assertTrue(sim.have_all([2, 3], [reservation]))
+        for h in answers:
+            with self.subTest(answer=h):
+                for node in (2, 3):
+                    self.assertIn(h, sim.arrivals[node])
+                    self.assertLess(sim.arrivals[node][h] - began, 120)
+        self.assertFalse(any(s.wanted or s.outstanding for r in (a, d) for s in r._peers.values()))
+
     def test_not_yet_is_neither_rejected_nor_a_strike(self):
         ready = {"ok": False}
         sim = Sim([1, 2, 3], line(3),

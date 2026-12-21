@@ -230,21 +230,23 @@ class AutonomousWorker:
 
     def still_first(self, worker, task, since):
         """False when this miner's door says another miner's search of this audit ranks first, or that it can no
-        longer hold this search (its draw left the branch). A door that does not answer says nothing: it goes on."""
+        longer hold this search (its draw left the branch). None on silence: only a running search goes on."""
         taken = [[task.job.draw.report.request, task.job.draw.report.identity[::-1].hex(), task.job.draw.beacon,
                   task.slot]]
         try:
             reply = worker._open_audit_exchange(worker.cycle._ready_head(), "answer",
                                                 dict(request=taken[0][0], answers={"taken": taken, "since": since}))
         except Exception:
-            return True
+            return None
         # Astra, 20 Dec 2026 (WIZZ zero-doublon15): an earlier answer of a neighbour chose another draw of this report
         # while nobody else holds this search: the door hands this miner the same audit on that draw (redraw).
         if isinstance(reply, dict) and reply.get("outranked") is not True and type(reply.get("redraw")) is dict:
             return reply["redraw"]
         # Fable, 20 Dec 2026: after a fork the door no longer holds a search whose draw left its branch. It says so
         # (accepted False): the search stops as when it is outranked.
-        return not (isinstance(reply, dict) and (reply.get("outranked") is True or reply.get("accepted") is False))
+        if isinstance(reply, dict):
+            return False if reply.get("outranked") is True else reply.get("accepted")
+        return None
 
     def _redrawn(self, worker, task, offer):
         """The same audit on the draw the door holds now (redraw), checked as any offer is (assignments): the same
@@ -304,7 +306,11 @@ class AutonomousWorker:
             with _ahead_lock:
                 if _ahead.get(key, (None, None, 0))[1] is not decision:
                     return
-                if held is not False:  # a redraw is handed again to the search itself
+                if held is None and time.monotonic() - _ahead[key][2] < AHEAD_SECONDS:
+                    continue  # no new confirmation: keep the original deadline
+                if held is True or type(held) is dict:
+                    if type(held) is dict or decision[2] is not None:
+                        decision = "taken", decision[1], held if type(held) is dict else None
                     _ahead[key] = claim, decision, time.monotonic()
                     continue
                 _ahead.pop(key)
@@ -356,7 +362,7 @@ class AutonomousWorker:
             # light_ticket_cycle). Bench 19 Dec 2026: two searches 1.2 s apart, the takes known 3 s later.
             while not over.wait(SEARCH_CHECK_SECONDS):
                 first = self.still_first(worker, task, since)
-                if first is not True:
+                if first is False or type(first) is dict:
                     if type(first) is dict:
                         redraw.append(first)
                     outranked.set()
@@ -1794,6 +1800,11 @@ class AutonomousRounds:
         lock."""
         if (slot in self.answers.get(subject, ())
                 or any(author == actor for author, _ in self.disputes.get(subject, ()))):
+            return False
+        # Two cards can take opposite slots before either answers (bench 62).
+        if not (job.draw.universal or job.draw.solo) and (
+                self._second_of_one_author(job, subject, actor, slot)
+                or self._began(_report_key(job), 1 - slot, actor) is not None):
             return False
         now = time.monotonic()
         held = self.held.get(_report_key(job), {}).get(slot, {}).values()

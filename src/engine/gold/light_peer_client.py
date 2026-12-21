@@ -64,6 +64,10 @@ class PeerTimeout(PeerError):
     """The node is connected but did not answer in time."""
 
 
+class NoWorkReply(PeerTimeout):
+    """A question went out, as opposed to waiting for a free local exchange."""
+
+
 def _checksum(payload):
     return sha256(sha256(payload).digest()).digest()[:4]
 
@@ -275,7 +279,7 @@ class PeerConnection:
             elif self._heard == heard:
                 self.close()
                 raise PeerError("This node went silent")
-        raise PeerTimeout("This node did not answer in time")
+        raise NoWorkReply("This node did not answer in time")
 
     def ask(self, route, payload=None, *, timeout=ANSWER_SECONDS):
         """(status, value) of one light route. PeerError when this node cannot answer it."""
@@ -523,13 +527,22 @@ class FullNodeFinder:
     def ask(self, route, payload=None, *, timeout=ANSWER_SECONDS):
         """(status, value) from the current full node; the next one is asked once when it fails."""
         until = self.clock() + timeout
-        for _ in range(2):
+        for attempt in range(2):
             connection = self.home(max(0.0, until - self.clock()))
             if connection is None:
                 break
+            spare = self._spare
+            retry = not attempt and route != STATUS_NEXT and spare is not None and not spare.closed.is_set()
+            left = until - self.clock()
+            if retry:
+                # Keep one second for the spare, leaving the owner its full ten seconds to answer a take.
+                left -= min(1.0, left / 2)
             try:
-                status, value = connection.ask(route, payload, timeout=max(.1, until - self.clock()))
-            except PeerTimeout:
+                status, value = connection.ask(route, payload, timeout=max(.1, left))
+            except PeerTimeout as problem:
+                if retry and isinstance(problem, NoWorkReply):
+                    self.leave(connection, avoid=True)
+                    continue
                 # One slow answer is not a dead node: it leaves after two in a row.
                 self._failures += 1
                 if self._failures >= 2:
@@ -724,6 +737,7 @@ class FullNodeFinder:
                 continue
             if home is not None:
                 self.leave(home)
+                continue  # leave may already have promoted the spare
             now = self.clock()
             self._avoid = {node: until for node, until in list(self._avoid.items()) if until > now}
             found = self.search(known=self._avoid)

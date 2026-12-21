@@ -1224,9 +1224,12 @@ class WorkRelay:
                     continue
                 if h in later:
                     self._want(state, h, size, not_before=now + EXCHANGE_LIFETIME)
-                elif not malformed:
-                    state.misses.append(now)  # a valid answer without it: announced, asked for, no reason given
-                    self.stats["missed"] += 1
+                else:
+                    # Two empty replies must not send us back and forth forever. A new inv restores this source.
+                    state.known.discard(h)
+                    if not malformed:
+                        state.misses.append(now)
+                        self.stats["missed"] += 1
                 self._requeue(h, size, exclude=peer)
             if malformed:
                 state.misses.append(now)  # a malformed answer counts once, like an expired request
