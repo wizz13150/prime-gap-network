@@ -121,7 +121,9 @@ function redraw(view=atlas&&visualViewport()){
   const node=make('ellipse',{cx:x,cy:y(stage),rx:radius,ry:Math.max(radius,2.6),fill:stageColor(shade??stage),...attributes,...data},movingLayer);
   points.push({x,y:y(stage),shade,...node.dataset});
  };
- for(const {x,stage,shade,data} of marks.values())draw(x,stage,data,{},shade);
+ // Alex 21 Dec 2026: since the bar opens a few tickets before the first missing one, earlier tickets sit left of
+ // the view; a mark is drawn only inside the bar, never over its left or right edge.
+ for(const {x,stage,shade,data} of marks.values())if(x>=radius&&x<=width-radius)draw(x,stage,data,{},shade);
  const chosen=atlas.selected_ticket,selected=markers.find(item=>item.request===atlas.selected)??
   (chosen?.start&&chosen.end&&chosen.request===atlas.selected?chosen:null);
  if(selected){
