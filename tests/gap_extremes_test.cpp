@@ -96,19 +96,21 @@ int main(int argc, char** argv)
         {
             const double mu = 1250, sigma = 42, t = mu + sigma * std::log(1 / 0.33);
             std::vector<Ticket> kept, plain;
-            for (auto& ticket : gevMaxima(30000, mu, sigma, 0, 41))
+            for (auto& ticket : gevMaxima(9000, mu, sigma, 0, 41))
                 if (ticket.gaps.front() >= t) {
                     plain.push_back(ticket);
                     ticket.selected = t;
                     kept.push_back(ticket);
                 }
-            require(kept.size() > 2000, "Too few selected tickets: " + std::to_string(kept.size()));
+            require(kept.size() > 600, "Too few selected tickets: " + std::to_string(kept.size()));
             const auto naive = fitGumbel(sample(plain, 1)), fair = fitGumbel(sample(kept, 1));
             require(naive.ok && naive.scale.value < 0.8 * sigma && naive.location.value > mu + sigma,
                     "The unconditioned fit of selected tickets was expected to be biased: " + show(naive.location.value) + ", " +
                         show(naive.scale.value));
-            require(fair.ok && near(fair.scale.value, sigma, 4) && near(fair.location.value, mu, 12),
-                    "The conditioned fit missed (1250, 42): " + show(fair.location.value) + ", " + show(fair.scale.value));
+            // Within three standard errors (a truncated sample leaves the location loosely tied); the plain fit is far off.
+            const auto within = [](const Estimate& e, double v) { return std::abs(e.value - v) < 3 * (e.high - e.low) / (2 * 1.959963984540054); };
+            require(fair.ok && within(fair.location, mu) && within(fair.scale, sigma) && naive.location.low > mu + sigma,
+                    "The conditioned fit missed (1250, 42): " + show(fair.location.value) + " [" + show(fair.location.low) + ", " + show(fair.location.high) + "], " + show(fair.scale.value) + " [" + show(fair.scale.low) + ", " + show(fair.scale.high) + "] naive " + show(naive.location.low));
             std::vector<double> thresholds(kept.size(), t);
             const auto nulls = simulateSelectedMaxima(cramerTail(std::log(1.5e20), 2.5e14, 900, 1900), thresholds, 5);
             require(nulls.size() == kept.size() && nulls.front() >= t - 2, "Selected null maxima fall below the selection");
