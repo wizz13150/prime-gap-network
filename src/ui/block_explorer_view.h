@@ -472,6 +472,9 @@ public:
     // Social's Record ranges; nothing before the blocks are read.
     std::optional<QVector<social::RankedRange>> bestRanges(qint64 from)const{if(!rewardStore_)return {};return rewardStore_->bestRanges(from,100);}
     void wantRewards(){rewardsWanted_=true;startRewards();}
+    // Tab 02 sees the new blocks while this view is hidden and its own snapshot stays old (Alex, 21 Dec 2026: Golds of the
+    // last blocks without their merit).
+    void followTip(int tip){if(tip>rw_.tip)rw_.tip=tip;if(rewardsWanted_)startRewards();}
 
     explicit BlockExplorerView(pgn::wallet::CoreRuntime* runtime,QWidget* parent=nullptr):BlockExplorerView(BlockExplorerServices{
       [runtime](QString hash,auto done){runtime->readBlockDetails(hash,std::move(done));},
