@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -88,6 +89,36 @@ int main(int argc, char** argv)
             require(fit.location.low < 1250 && fit.location.high > 1250 && fit.scale.low < 42 && fit.scale.high > 42,
                     "The Gumbel 95 % intervals miss the true values");
             require(fit.location.high - fit.location.low < 8, "The Gumbel location interval is implausibly wide");
+        }
+
+        // Selected tickets (the chain shows only tickets whose largest gap reached the Gold target): read as random
+        // blocks they bias the fit; conditioned on the selection they give the law back.
+        {
+            const double mu = 1250, sigma = 42, t = mu + sigma * std::log(1 / 0.33);
+            std::vector<Ticket> kept, plain;
+            for (auto& ticket : gevMaxima(30000, mu, sigma, 0, 41))
+                if (ticket.gaps.front() >= t) {
+                    plain.push_back(ticket);
+                    ticket.selected = t;
+                    kept.push_back(ticket);
+                }
+            require(kept.size() > 2000, "Too few selected tickets: " + std::to_string(kept.size()));
+            const auto naive = fitGumbel(sample(plain, 1)), fair = fitGumbel(sample(kept, 1));
+            require(naive.ok && naive.scale.value < 0.8 * sigma && naive.location.value > mu + sigma,
+                    "The unconditioned fit of selected tickets was expected to be biased: " + show(naive.location.value) + ", " +
+                        show(naive.scale.value));
+            require(fair.ok && near(fair.scale.value, sigma, 4) && near(fair.location.value, mu, 12),
+                    "The conditioned fit missed (1250, 42): " + show(fair.location.value) + ", " + show(fair.scale.value));
+            std::vector<double> thresholds(kept.size(), t);
+            const auto nulls = simulateSelectedMaxima(cramerTail(std::log(1.5e20), 2.5e14, 900, 1900), thresholds, 5);
+            require(nulls.size() == kept.size() && nulls.front() >= t - 2, "Selected null maxima fall below the selection");
+            const auto positions = selectedReducedVariates(thresholds, fair.location.value, fair.scale.value);
+            std::vector<double> sorted;
+            for (const auto& k : kept) sorted.push_back(k.gaps.front());
+            std::sort(sorted.begin(), sorted.end());
+            const std::size_t mid = sorted.size() / 2;
+            require(near(fair.location.value + fair.scale.value * positions[mid], sorted[mid], 6),
+                    "Selected plotting positions do not put the median on the fitted line");
         }
 
         // GEV with a heavy and a bounded tail.

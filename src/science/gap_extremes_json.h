@@ -139,6 +139,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         QSet<QString> lowers;
         int first = 0, last = 0;
         double logLower = 0;
+        double selected = extremes::NaN;  // the smallest Gold target of the ticket, in gaps: why it is on the chain
     };
     std::map<cpp_int, Group> groups;
     quint64 smallest = 0;
@@ -162,6 +163,14 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         }
         group.gaps.push_back(double(gap.gap));
         group.pairs.emplace_back(gap.lower, quint64(gap.gap));
+        // A ticket reaches the chain through its Gold: the target of the block that published it, times ln p.
+        if (gap.kind == PublishedGap::Kind::Gold && gap.height >= 1) {
+            const int q = snapshot.targetsQ16.value(gap.height - 1, -1);
+            if (q > 0) {
+                const double t = double(q) / 65536.0 * logOf(lower);
+                if (!std::isfinite(group.selected) || t < group.selected) group.selected = t;
+            }
+        }
         smallest = smallest == 0 ? gap.gap : std::min(smallest, gap.gap);
     }
     QSet<QString> revealed;
@@ -184,7 +193,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
             continue;
         }
         std::sort(group.gaps.begin(), group.gaps.end(), std::greater<>());
-        input.tickets.push_back({group.gaps, floor, double(group.first)});
+        input.tickets.push_back({group.gaps, floor, double(group.first), group.selected});
         input.topMerits.push_back(group.logLower > 0 ? group.gaps.front() / group.logLower : extremes::NaN);
         input.topLowers.push_back(group.topLower);
         input.pairs.insert(input.pairs.end(), group.pairs.begin(), group.pairs.end());

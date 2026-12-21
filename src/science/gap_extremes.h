@@ -46,6 +46,11 @@ struct Ticket {
     std::vector<double> gaps;  // known largest gaps of the ticket, largest first
     double floor = NaN;        // the list holds every gap above floor; NaN: it is a plain top-k list
     double order = 0;          // position in time (or on the number line): windows follow it
+    // The ticket is known only because one of its gaps reached this length (on the chain: its Gold target, in
+    // gaps). Every fit then conditions on that selection: a sample of selected tickets, read as random blocks,
+    // overstates the location and understates the scale (440 tickets with 0.33 expected exceedances: 1.8 and 0.65
+    // instead of 0 and 1). NaN: no selection.
+    double selected = NaN;
 };
 
 // SplitMix64: the same sequence on every platform, from a 64-bit seed.
@@ -97,7 +102,7 @@ struct Fit {
 
 // The gaps each ticket contributes for a given r, and its completeness level.
 struct Sample {
-    std::vector<double> z, level;
+    std::vector<double> z, level, selected;
     std::vector<std::size_t> start;  // ticket i owns z[start[i] .. start[i+1])
     int shortTickets = 0;
     int tickets() const { return int(level.size()); }
@@ -117,6 +122,7 @@ inline Sample sample(const std::vector<Ticket>& tickets, int r)
         if (!full) ++s.shortTickets;
         s.start.push_back(s.z.size());
         s.level.push_back(full || !floored ? kept.back() : ticket.floor);
+        s.selected.push_back(ticket.selected);
         s.z.insert(s.z.end(), kept.begin(), kept.end());
     }
     s.start.push_back(s.z.size());
@@ -150,6 +156,9 @@ inline double logLikelihood(const Sample& s, const Params& p)
     double total = 0;
     for (int i = 0; i < s.tickets(); ++i) {
         total -= detail::count(s.level[i], p);
+        // Selected ticket: divide by the chance that it was selected, P(at least one gap >= selected) = 1 - e^-L.
+        if (i < int(s.selected.size()) && std::isfinite(s.selected[i]))
+            total -= std::log(-std::expm1(-detail::count(s.selected[i], p)));
         for (std::size_t j = s.start[i]; j < s.start[i + 1]; ++j) total += detail::logDensity(s.z[j], p);
         if (!std::isfinite(total)) return -std::numeric_limits<double>::infinity();
     }
@@ -319,8 +328,20 @@ inline Fit fitGumbel(const Sample& s, bool intervals = true)
         if (profile(c) > profile(d)) b = d;
         else a = c;
     }
-    const double sigma = std::exp((a + b) / 2), mu = locationFor(sigma);
+    double sigma = std::exp((a + b) / 2), mu = locationFor(sigma);
     if (!std::isfinite(sigma) || !std::isfinite(mu)) return fit;
+    // With selected tickets the closed form no longer holds: start from it and maximise the conditional likelihood.
+    if (std::any_of(s.selected.begin(), s.selected.end(), [](double v) { return std::isfinite(v); })) {
+        const auto objective = [&](const std::vector<double>& t) {
+            const double ll = logLikelihood(s, {t[0], std::exp(t[1]), 0});
+            return std::isfinite(ll) ? -ll : std::numeric_limits<double>::infinity();
+        };
+        std::vector<double> x{mu, std::log(sigma)};
+        for (int restart = 0; restart < 3; ++restart) x = detail::nelderMead(objective, x, {0.5 * sigma, 0.2});
+        if (!std::isfinite(objective(x))) return fit;
+        mu = x[0];
+        sigma = std::exp(x[1]);
+    }
     fit.ok = true;
     fit.logLikelihood = logLikelihood(s, {mu, sigma, 0});
     fit.location = {mu};
@@ -509,6 +530,59 @@ inline std::vector<double> simulateMaxima(const Tail& tail, std::size_t n, std::
     return maxima;
 }
 
+// The same, for selected tickets: each maximum is drawn given that it reaches that ticket's selection length, so the
+// null points are selected exactly like the chain's tickets.
+inline std::vector<double> simulateSelectedMaxima(const Tail& tail, const std::vector<double>& selected, std::uint64_t seed)
+{
+    std::vector<double> maxima;
+    if (tail.empty()) return maxima;
+    Rng rng(seed);
+    for (const double t : selected) {
+        const double e = rng.exponential();
+        if (!std::isfinite(t)) {
+            maxima.push_back(tail.quantile(e));
+            continue;
+        }
+        const double reach = -std::expm1(-std::exp(tail.logAt(t)));  // P(max >= t)
+        const double u = -std::expm1(-e);                            // uniform on (0, 1)
+        maxima.push_back(tail.quantile(-std::log1p(-u * reach)));
+    }
+    std::sort(maxima.begin(), maxima.end());
+    return maxima;
+}
+
+// Plotting positions of sorted maxima of selected tickets under a fitted Gumbel (mu, sigma): the i-th maximum takes the
+// reduced variate of the y where the mixture of the tickets' conditional laws reaches the Gringorten probability.
+// Without selection this is the ordinary Gringorten position.
+inline std::vector<double> selectedReducedVariates(const std::vector<double>& selected, double mu, double sigma)
+{
+    const std::size_t n = selected.size();
+    auto y = reducedVariates(n);
+    if (!(sigma > 0) || !std::isfinite(mu) ||
+        std::none_of(selected.begin(), selected.end(), [](double v) { return std::isfinite(v); }))
+        return y;
+    const auto F = [&](double v) { return std::exp(-std::exp(-(v - mu) / sigma)); };
+    const auto mixture = [&](double v) {
+        double total = 0;
+        for (const double t : selected) {
+            if (!std::isfinite(t)) { total += F(v); continue; }
+            const double ft = F(t);
+            total += v <= t ? 0 : (F(v) - ft) / (1 - ft);
+        }
+        return total / double(n);
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        const double q = (double(i + 1) - 0.44) / (double(n) + 0.12);
+        double lo = mu - 20 * sigma, hi = mu + 60 * sigma;
+        for (int it = 0; it < 100; ++it) {
+            const double mid = (lo + hi) / 2;
+            (mixture(mid) < q ? lo : hi) = mid;
+        }
+        y[i] = -std::log(-std::log(std::clamp(F((lo + hi) / 2), 1e-300, 1 - 1e-16)));
+    }
+    return y;
+}
+
 struct Band {
     std::vector<double> reduced, low, high;  // pointwise 95 % band of the fitted Gumbel line
     Estimate shape;                           // percentile interval of the GEV shape (r = 1)
@@ -517,7 +591,7 @@ struct Band {
 
 // Resamples the tickets with replacement, refits on the per-ticket maxima.
 inline Band bootstrap(const std::vector<double>& maxima, const std::vector<double>& reduced, int resamples, std::uint64_t seed,
-                      bool shape)
+                      bool shape, const std::vector<double>& selected = {})
 {
     Band band;
     band.reduced = reduced;
@@ -527,7 +601,11 @@ inline Band bootstrap(const std::vector<double>& maxima, const std::vector<doubl
     std::vector<double> shapes;
     std::vector<Ticket> drawn(maxima.size());
     for (int b = 0; b < resamples; ++b) {
-        for (auto& t : drawn) t.gaps.assign(1, maxima[rng.below(maxima.size())]);
+        for (auto& t : drawn) {
+            const auto k = rng.below(maxima.size());
+            t.gaps.assign(1, maxima[k]);
+            t.selected = k < selected.size() ? selected[k] : NaN;
+        }
         const auto s = sample(drawn, 1);
         const auto g = fitGumbel(s, false);
         if (!g.ok) continue;
@@ -611,25 +689,36 @@ inline Analysis analyse(const std::vector<Ticket>& input, const Options& options
         if (!t.gaps.empty() && std::isfinite(t.gaps.front())) tickets.push_back(t);
     for (auto& t : tickets) std::sort(t.gaps.begin(), t.gaps.end(), std::greater<>());
     a.tickets = int(tickets.size());
+    std::vector<double> rawMaxima, selected;
     for (const auto& t : tickets) {
-        a.maxima.push_back(t.gaps.front());
+        rawMaxima.push_back(t.gaps.front());
+        selected.push_back(t.selected);
         a.gaps += t.gaps.size();
     }
+    a.maxima = rawMaxima;
     std::sort(a.maxima.begin(), a.maxima.end());
     a.reduced = reducedVariates(a.maxima.size());
+    const bool chosen = std::any_of(selected.begin(), selected.end(), [](double v) { return std::isfinite(v); });
     a.cramer = cramer(options.lnX, options.width);
     if (std::isfinite(a.cramer.location)) {
         const double from = std::max(2.0, std::round((a.cramer.location - 10 * a.cramer.scale) / 2) * 2);
         const double to = a.cramer.location + 12 * a.cramer.scale;
         a.granvilleModel = granville(options.lnX, options.width, from, to, options.nullSamples, options.seed ^ 0x6772616e76696c6cULL);
         a.granville = localGumbel(a.granvilleModel.tail, options.lnX);
-        a.nullCramer = simulateMaxima(cramerTail(options.lnX, options.width, from, to), a.maxima.size(), options.seed ^ 0x6372616d6572ULL);
-        a.nullGranville = simulateMaxima(a.granvilleModel.tail, a.maxima.size(), options.seed ^ 0x6e756c6cULL);
+        const auto cramerModel = cramerTail(options.lnX, options.width, from, to);
+        a.nullCramer = chosen ? simulateSelectedMaxima(cramerModel, selected, options.seed ^ 0x6372616d6572ULL)
+                              : simulateMaxima(cramerModel, a.maxima.size(), options.seed ^ 0x6372616d6572ULL);
+        a.nullGranville = chosen ? simulateSelectedMaxima(a.granvilleModel.tail, selected, options.seed ^ 0x6e756c6cULL)
+                                 : simulateMaxima(a.granvilleModel.tail, a.maxima.size(), options.seed ^ 0x6e756c6cULL);
     }
     if (a.tickets == 0) return a;
     a.status = a.tickets < MinFitTickets ? Analysis::Status::TooFew : Analysis::Status::Ready;
     if (a.status != Analysis::Status::Ready) return a;
-    a.band = bootstrap(a.maxima, a.reduced, options.resamples, options.seed, a.tickets >= MinShapeTickets);
+    if (chosen) {  // plotting positions under the fitted law, conditioned like the tickets
+        const auto one = fitGumbel(sample(tickets, 1), false);
+        if (one.ok) a.reduced = selectedReducedVariates(selected, one.location.value, one.scale.value);
+    }
+    a.band = bootstrap(rawMaxima, a.reduced, options.resamples, options.seed, a.tickets >= MinShapeTickets, selected);
     for (const int r : options.ranks) {
         if (r < 1) continue;
         RankResult rank;
