@@ -5,7 +5,8 @@ After the rule started at 15:20:10, the second cards of E02 and E05 were refused
 1. the door asked its Core about proven work only when the quota refused the owner (FULL), never when the one live
    ticket per door of an owner without proven work held it (HELD);
 2. each card keeps its own reservations file: a card that never won showed no proven work for its owner.
-An owner without proven work still keeps one live ticket per door (Fable, S1).
+Since bench zero-doublon62 (21 Dec 2026) a card needs no Gold of its miner for its own ticket: held to one ticket, the
+two cards of a new miner took turns.
 """
 from pathlib import Path
 import tempfile
@@ -38,14 +39,14 @@ class Door(t.DoorCase):
         kept = self.two_cards(door, proven_range="77")
         self.assertTrue(kept["kept"], kept)
 
-    def test_an_owner_without_proven_work_keeps_one_live_ticket_per_door(self):
+    def test_the_cards_of_a_miner_without_a_gold_have_one_ticket_each(self):
         door, _, _ = self.node("door", strangers=20)
-        self.assertEqual(self.two_cards(door)["refusal"], "held")
+        self.assertTrue(self.two_cards(door)["kept"])
 
     def test_a_gold_of_another_owner_proves_nothing(self):
         door, _, _ = self.node("door", strangers=20)
         door.golds[77] = (t.OTHER if hasattr(t, "OTHER") else "0014" + "77" * 20, 12)
-        self.assertEqual(self.two_cards(door, proven_range="77")["refusal"], "held")
+        self.assertTrue(self.two_cards(door, proven_range="77")["kept"])
 
 
 class Cards(unittest.TestCase):

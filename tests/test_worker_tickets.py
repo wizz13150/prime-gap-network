@@ -98,18 +98,17 @@ class WorkerTickets(unittest.TestCase):
     def test_an_unproven_miner_with_a_closed_ticket_takes_its_next_one(self):
         # Fable audit of voie B, finding 3: a pre-144 miner signs a random first byte, so its next piece can carry
         # another worker number. Once its first range left the window (claimed in a block), the next piece is
-        # its one live ticket: kept, never HELD for the rest of the first hour.
+        # kept, never HELD for the rest of the first hour. So is another card's while the first one is live.
         store = self.store()
         self.assertIs(store.serve(piece(OWNER_ONE, 38, NOW + HOUR, gen(5)), NOW, open_ranges={38, 39},
                                   strangers=5), True)
         self.assertIs(store.serve(piece(OWNER_ONE, 39, NOW + HOUR, gen(9)), NOW, open_ranges={39},
                                   strangers=5), True)
-        # While the first one is still live, an unproven owner keeps one ticket per door (Fable, S1).
         other = self.store()
         self.assertIs(other.serve(piece(OWNER_TWO, 40, NOW + HOUR, gen(5)), NOW, open_ranges={40, 41},
                                   strangers=5), True)
-        self.assertEqual(other.serve(piece(OWNER_TWO, 41, NOW + HOUR, gen(9)), NOW, open_ranges={40, 41},
-                                     strangers=5), HELD)
+        self.assertIs(other.serve(piece(OWNER_TWO, 41, NOW + HOUR, gen(9)), NOW, open_ranges={40, 41},
+                                  strangers=5), True)
 
     def test_a_card_never_asks_a_range_its_siblings_computed(self):
         # Fable audit of voie B, finding 9: a door without a sibling's report yet must not offer its range again.
@@ -162,14 +161,15 @@ class WorkerTickets(unittest.TestCase):
         other = store.reserve(Signer(OWNER_TWO), window, request_for, NOW)
         self.assertNotIn(other.range, {p.range for p in pieces})
 
-    def test_a_door_keeps_one_ticket_for_an_owner_without_proven_work(self):
+    def test_a_door_keeps_one_ticket_per_card_of_a_miner_without_a_gold(self):
+        # Bench zero-doublon62 (21 Dec 2026): the second card waited for the end of the first one's ticket.
         store = self.store()
         first = piece(OWNER_TWO, 1000, NOW + HOUR, gen(0))
         self.assertIs(store.serve(first, NOW, open_ranges=None, strangers=20), True)
-        self.assertEqual(store.serve(piece(OWNER_TWO, 1001, NOW + HOUR, gen(1)), NOW, open_ranges=None,
-                                     strangers=20), HELD)
         self.assertIs(store.serve(piece(OWNER_TWO, 1001, NOW + HOUR, gen(1)), NOW, open_ranges=None,
-                                  strangers=20, proven=True), True)
+                                  strangers=20), True)
+        self.assertEqual(store.serve(piece(OWNER_TWO, 1002, NOW + HOUR, gen(1)), NOW, open_ranges=None,
+                                     strangers=20), HELD, "one ticket per card")
 
     def test_the_card_number_is_signed_with_the_ticket_request(self):
         from ticket_intent import early_ticket_challenge, worker_ticket_challenge

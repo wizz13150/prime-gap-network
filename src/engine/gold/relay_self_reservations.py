@@ -556,11 +556,11 @@ class SelfReservationService:
         check = (lambda: self._check_tip(head)) if store.rules.report_audits_from else None
         known = store.live(now).get(piece.range) == piece
         verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, before_write=check)
-        if (verdict in (FULL, HELD) and proven_range is not None
+        if (verdict == FULL and proven_range is not None
                 and door.proven(self.gateway, piece.owner, proven_range, head)):
-            # Core is asked about proven work only when the quota, or the one live ticket per door of an owner
-            # without proven work, would refuse the owner. HELD too: the second card of an owner with a recent Gold
-            # was refused for good (bench zero-doublon41, 20 Dec 2026: no card above 0 ever had its own ticket).
+            # Core is asked about proven work only when the quota would refuse the owner. Each card has its own
+            # ticket, its miner's first Gold found or not (bench zero-doublon62, 21 Dec 2026: held to one ticket,
+            # the two cards of a new miner took turns).
             verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True,
                                   before_write=check)
         if verdict is True:

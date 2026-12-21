@@ -784,9 +784,6 @@ class SelfReservations:
                     verdict = HELD
                 elif any(other.range == piece.range and other.owner != piece.owner for other in known):
                     verdict = TAKEN  # first kept: a served piece never competes for a range
-                elif not proven and live_siblings:
-                    # Only a live ticket counts: a spent or closed one no longer holds a door (Fable voie B, 3).
-                    verdict = HELD  # an owner without proven work keeps one live ticket per door (Fable, S1)
                 elif not proven and self._strangers(db, now, open_ranges) >= strangers:
                     verdict = FULL
                 else:
