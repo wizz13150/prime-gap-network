@@ -1567,6 +1567,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    explorer->onRewardsRead=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{if(work)work->rewardsRead();};
   }
   if(networkWork)networkWork->onShown=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)]{if(weak)weak->wantRewards();};
+  if(networkWork)networkWork->onChainTip=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](int tip){if(weak)weak->followTip(tip);};
   if(networkWork)networkWork->rosettesExpected=useLocalCore;
   if(networkWork)explorer->onRewardsStep=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QString step){if(work)work->setRosetteStep(step);};
   // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.

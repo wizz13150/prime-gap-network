@@ -156,8 +156,13 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      tip=33;require(opened()==3,"an opening after new blocks reads more than them");
      branch='b';require(opened()==33,"blocks of an abandoned branch were kept");
      require(opened()==0,"the new branch was not kept");
+     // Tab 02 alone is open: the new blocks are read without another snapshot of the explorer.
+     {coinbases=0;BlockExplorerView view(services,nullptr,"test");view.wantRewards();view.presentSnapshot(emptyPage(tip));QApplication::processEvents();
+      int read=0;view.onRewardsRead=[&]{++read;};tip=36;view.followTip(tip);QApplication::processEvents();
+      require(coinbases==3&&read>0,"tab 02 does not read the blocks that arrive while it is open");
+      view.followTip(tip);view.followTip(tip-1);QApplication::processEvents();require(coinbases==3,"the same tip is read twice");}
      tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
-     tip=33;require(opened()==0,"a node that caught up read everything again");}
+     tip=36;require(opened()==0,"a node that caught up read everything again");}
     // Presentation helpers.
     require(explorerScientific("150167000000000000000")=="1.50167e20"&&explorerScientific("150000000000000000000")=="1.5e20","scientific notation of a range start");
     require(explorerShortHash(QString(64,'a'),4)=="aaaa…aaaa","hash shortened in its middle");

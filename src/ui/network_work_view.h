@@ -934,6 +934,7 @@ private:
         if(guard->onNetworkTicketCounts&&total>=0)
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
         if(guard->onNetworkGoldState&&total>=0)guard->onNetworkGoldState(state);
+        if(guard->onChainTip)guard->onChainTip(int(state.value("height").toInteger(-1)));
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
         const bool retryTimes=!guard->missingBlockTimes_.isEmpty();
         guard->missingBlockTimes_.clear();
@@ -988,6 +989,8 @@ public:
     void rewardsRead(){meritsRead_=true;ticketRewards_.clear();goldBlocks_.clear();render();}
     // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
     std::function<void()> onShown;
+    // The tip of each page read: the merits and rosettes of the table follow the chain while this tab stays open.
+    std::function<void(int)> onChainTip;
     // True on a full node, where the explorer reads the rosettes of every ticket from the chain.
     bool rosettesExpected{};
     // The step of the graph above the table, empty once it is drawn.
