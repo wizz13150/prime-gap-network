@@ -1431,8 +1431,13 @@ class OpenAuditService:
                 with self._lock:
                     if self.openings.get(request, (None,))[0] is not opening:
                         continue
+                    # A sibling can claim the same draw while Core checks our eligibility.
+                    now = time.monotonic()
+                    card, until = self._card_handout.get((request, actor), (worker, 0.0))
+                    if card != worker and now < until:
+                        continue
                     self._idle_replay.discard(request)
-                    self._card_handout[request, actor] = worker, time.monotonic() + CARD_HANDOUT_SECONDS
+                    self._card_handout[request, actor] = worker, now + CARD_HANDOUT_SECONDS
                     while len(self._card_handout) > 4 * MAX_OPEN_AUDITS:
                         self._card_handout.pop(next(iter(self._card_handout)))
                 if not answer:
