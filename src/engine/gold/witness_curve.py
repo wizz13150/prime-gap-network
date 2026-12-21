@@ -161,9 +161,13 @@ def _native():
     import os
     from pathlib import Path
     names = ("libsecp256k1.so.6", "libsecp256k1.so", "libsecp256k1-6.dll", "libsecp256k1.dll", "secp256k1.dll")
+    import sys
     here = Path(__file__).resolve().parent
+    folders = [here, here / "native", here.parent / "native"]
+    if getattr(sys, "_MEIPASS", None):  # the frozen worker: --add-binary puts the library beside its modules
+        folders[:0] = [Path(sys._MEIPASS), Path(sys._MEIPASS) / "native"]
     places = [os.environ.get("PGN_SECP256K1", "")]
-    places += [str(folder / name) for folder in (here, here / "native", here.parent / "native") for name in names]
+    places += [str(folder / name) for folder in folders for name in names]
     for place in places:
         if place and Path(place).is_file():
             try:
