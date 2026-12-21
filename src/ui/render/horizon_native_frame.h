@@ -1,6 +1,13 @@
 #pragma once
 
 #include <QEvent>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QMainWindow>
+#include <QPainter>
+#include <QToolButton>
+#include <QWindow>
+#include <QtMath>
 #include <QLibrary>
 #include <QObject>
 #include <QPointer>
@@ -102,4 +109,188 @@ private:
     }
     QPointer<QWidget> window_;
     bool pending_{};
+};
+
+// DWM reports a physical, window-relative rectangle. Qt lays out children in client DIPs.
+inline QRect HorizonTrayCaptionRect(QRect buttons, QPoint frameOrigin, QPoint clientOrigin,
+                                    int clientWidth, qreal scale, int safeTop, int resizeTop, int titleReserve)
+{
+    if (!buttons.isValid() || !(scale > 0) || safeTop <= 0 || clientWidth <= 0) return {};
+    const auto offset = frameOrigin - clientOrigin;
+    buttons.translate(offset);
+    const int left = qFloor(buttons.x() / scale);
+    const int width = qFloor(buttons.width() / (3 * scale));
+    const int top = qCeil(qMax(0, qMax(buttons.y(), resizeTop + offset.y())) / scale);
+    const int bottom = qMin(safeTop, qFloor((buttons.y() + buttons.height()) / scale));
+    // Reject transient, mirrored or non-caption bounds instead of guessing a position.
+    if (qAbs((buttons.x() + buttons.width()) / scale - clientWidth) > 16
+        || width < 24 || width > 80 || left - width < titleReserve || bottom - top < 14 || bottom - top > 64)
+        return {};
+    return QRect(left - width, top, width, bottom - top);
+}
+
+// A single Qt control owns the tooltip, focus and existing hide action in both positions.
+class HorizonTrayPlacement {
+public:
+    void attach(QToolButton* button, QHBoxLayout* bar)
+    {
+        button_ = button;
+        bar_ = bar;
+        icon_ = button->icon();
+        iconSize_ = button->iconSize();
+        size_ = button->size();
+        style_ = button->styleSheet();
+        bar_->addWidget(button);
+    }
+
+    void place(QWidget* host, const QRect& target)
+    {
+        if (!bar_ || !button_) return;
+        const bool inTitle = button_->parentWidget() == host;
+        const bool focused = button_->hasFocus();
+        if (!target.isValid()) {
+            if (!inTitle) return;
+            button_->setParent(bar_->parentWidget());
+            button_->setStyleSheet(style_);
+            button_->setFixedSize(size_);
+            button_->setIconSize(iconSize_);
+            button_->setIcon(icon_);
+            bar_->addWidget(button_);
+        } else {
+            if (inTitle && button_->geometry() == target) return;
+            if (!inTitle) {
+                bar_->removeWidget(button_);
+                button_->setParent(host);
+                button_->setStyleSheet(style_ + QStringLiteral(
+                    "QToolButton#pgn-hide-to-tray{min-width:0;min-height:0;border:0;border-radius:0;padding:0;background:transparent;}"
+                    "QToolButton#pgn-hide-to-tray:hover{background:#203740;}"
+                    "QToolButton#pgn-hide-to-tray:pressed{background:#0d4948;}"
+                    "QToolButton#pgn-hide-to-tray:focus{border:1px solid #69efc5;}"));
+            }
+            if (!inTitle || button_->size() != target.size()) {
+                const QSize size(12, target.height() - 2);
+                QPixmap line(size * 2);
+                line.setDevicePixelRatio(2);
+                line.fill(Qt::transparent);
+                QPainter painter(&line);
+                painter.fillRect(1, size.height() - 4, 10, 2, QColor("#a0f4e3"));
+                painter.end();
+                button_->setIcon(QIcon(line));
+                button_->setIconSize(size);
+                button_->setFixedSize(target.size());
+            }
+            button_->move(target.topLeft());
+        }
+        button_->show();
+        if (focused) button_->setFocus(Qt::OtherFocusReason);
+    }
+
+    QRect current(QWidget* host) const
+    {
+        return button_ && button_->parentWidget() == host && button_->isVisible() ? button_->geometry() : QRect{};
+    }
+private:
+    QPointer<QToolButton> button_;
+    QPointer<QHBoxLayout> bar_;
+    QIcon icon_;
+    QSize iconSize_, size_;
+    QString style_;
+};
+
+// Only the main Horizon window can extend into the title bar. Other windows keep their native frame.
+class HorizonMainWindow final : public QMainWindow {
+public:
+    void attachTrayButton(QToolButton* button, QHBoxLayout* bar)
+    {
+        tray_.attach(button, bar);
+#if defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+        if (!button->isEnabled() || QGuiApplication::platformName() != "windows" || isVisible()) return;
+        setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea);
+        setWindowFlag(Qt::ExpandedClientAreaHint);
+#endif
+    }
+
+#if defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+protected:
+    bool event(QEvent* event) override
+    {
+        const auto type = event->type();
+        const bool handled = QMainWindow::event(event);
+        if (!pending_ && windowFlags().testFlag(Qt::ExpandedClientAreaHint)) {
+            switch (type) {
+            case QEvent::Show:
+            case QEvent::Resize:
+            case QEvent::LayoutRequest:
+            case QEvent::WinIdChange:
+            case QEvent::WindowStateChange:
+            case QEvent::WindowTitleChange:
+            case QEvent::SafeAreaMarginsChange:
+            case QEvent::DevicePixelRatioChange:
+                pending_ = true;
+                QTimer::singleShot(0, this, [this] {
+                    pending_ = false;
+                    if (isVisible() && !isMinimized()) tray_.place(this, captionRect());
+                });
+                break;
+            default:
+                break;
+            }
+        }
+        return handled;
+    }
+
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
+    {
+        // Leave the system buttons, caption drag, double click, Snap and borders to Windows and Qt.
+        const auto* msg = static_cast<MSG*>(message);
+        if (msg && msg->message == WM_NCHITTEST && result && !pending_) {
+            const QRect button = tray_.current(this);
+            POINT point{static_cast<short>(LOWORD(msg->lParam)), static_cast<short>(HIWORD(msg->lParam))};
+            if (button.isValid() && ScreenToClient(msg->hwnd, &point)) {
+                const auto scale = devicePixelRatioF();
+                if (button.contains(qFloor(point.x / scale), qFloor(point.y / scale)) && button == captionRect()) {
+                    *result = HTCLIENT;
+                    return true;
+                }
+            }
+        }
+        return QMainWindow::nativeEvent(type, message, result);
+    }
+
+private:
+    QRect captionRect() const
+    {
+        if (!windowHandle() || !centralWidget() || isFullScreen() || isRightToLeft()) return {};
+        const int safeTop = windowHandle()->safeAreaMargins().top();
+        if (safeTop <= 0 || centralWidget()->geometry().top() < safeTop) return {};
+        const auto handle = reinterpret_cast<HWND>(internalWinId());
+        if (!handle || !IsWindowVisible(handle) || IsIconic(handle)) return {};
+
+        using GetAttribute = HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD);
+        using WindowDpi = UINT (WINAPI*)(HWND);
+        using Metric = int (WINAPI*)(int, UINT);
+        static QLibrary dwm(QStringLiteral("dwmapi")), user(QStringLiteral("user32"));
+        static const auto attribute = reinterpret_cast<GetAttribute>(dwm.resolve("DwmGetWindowAttribute"));
+        static const auto dpiFor = reinterpret_cast<WindowDpi>(user.resolve("GetDpiForWindow"));
+        static const auto metric = reinterpret_cast<Metric>(user.resolve("GetSystemMetricsForDpi"));
+        if (!attribute || !dpiFor || !metric) return {};
+        constexpr DWORD captionButtonBounds = 5; // DWMWA_CAPTION_BUTTON_BOUNDS
+        RECT bounds{}, frame{}, client{};
+        POINT origin{};
+        if (FAILED(attribute(handle, captionButtonBounds, &bounds, sizeof(bounds))) ||
+            !GetWindowRect(handle, &frame) || !GetClientRect(handle, &client) || !ClientToScreen(handle, &origin))
+            return {};
+        const auto dpi = dpiFor(handle);
+        const auto scale = windowHandle()->devicePixelRatio();
+        if (!dpi || qAbs(client.right - width() * scale) > 1) return {};
+        const int resizeTop = IsZoomed(handle) ? 0 : metric(SM_CYSIZEFRAME, dpi) + metric(SM_CXPADDEDBORDER, dpi);
+        const int reserve = fontMetrics().horizontalAdvance(windowTitle()) + 64;
+        return HorizonTrayCaptionRect(QRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top),
+                                      QPoint(frame.left, frame.top), QPoint(origin.x, origin.y),
+                                      width(), scale, safeTop, resizeTop, reserve);
+    }
+    bool pending_{};
+#endif
+private:
+    HorizonTrayPlacement tray_;
 };
