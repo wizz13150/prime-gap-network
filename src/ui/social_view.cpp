@@ -151,7 +151,14 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* members=new QPushButton("Members");members->setObjectName("pgn-social-toggle-members");members->setCheckable(true);members->setChecked(true);members->setIcon(SocialIcon(SocialGlyph::Members,QColor("#bdd5d8")));members->setIconSize({18,18});tools->addWidget(members);
             connect(members,&QPushButton::toggled,this,[this](bool shown){membersPane_->setVisible(shown);});}
         p.refresh=new QPushButton("Refresh");p.refresh->setObjectName(QString("pgn-social-refresh-%1").arg(i));if(i==0){p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#bdd5d8")));p.refresh->setIconSize({17,17});}tools->addWidget(p.refresh);
-        connect(p.refresh,&QPushButton::clicked,this,[this,i]{pages_[i].asked=true;read(i);if(i==3)refreshRankedRanges();});
+        connect(p.refresh,&QPushButton::clicked,this,[this,i]{
+            auto& page=pages_[i];page.asked=true;
+            // A read already in flight can predate the click, including a background fetch.
+            if(i==3&&(page.busy||!leaderboardWaiters_.at(page.filter->currentIndex()).isEmpty()))
+                leaderboardRefreshPending_.at(page.filter->currentIndex())=true;
+            read(i);
+            if(i==3)refreshRankedRanges();
+        });
         // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
         new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
         auto* browse=new QWidget;auto* browseBox=vertical(browse);
@@ -445,6 +452,7 @@ void SocialView::setIdentity(social::Identity identity){
     // Another identity, or none: the old count must not keep the SOCIAL dot lit until the next good read.
     if(unreadTotal_){unreadTotal_=0;if(unreadTotalChanged)unreadTotalChanged(0);}
     leaderboardWaiters_={};
+    leaderboardRefreshPending_={};
     leaderboardWarmAfter_={};
     leaderboardWindows_.clear();
     leaderboardWarmTimer_.stop();
@@ -703,7 +711,9 @@ void SocialView::selectLeaderboardWindow(int index,bool restoreSaved){
     if(cached&&leaderboardPeriodCurrent(*cached,now)){
         page.leaderboardSaved=!cached->authenticated;
         present(3,*cached,false);
-        if(cached->authenticated&&leaderboardFresh(*cached,now)){
+        // Rejoin a pending read when returning to a period, even if its old rows are fresh.
+        if(cached->authenticated&&leaderboardFresh(*cached,now)&&leaderboardWaiters_.at(index).isEmpty()&&
+           !leaderboardRefreshPending_.at(index)){
             updateAccess();
             if(!leaderboardWarmTimer_.isActive())leaderboardWarmTimer_.start(150);
             return;
@@ -1124,6 +1134,8 @@ void SocialView::refreshExpiredLeaderboardWindow(qint64 now){
 void SocialView::read(int i,bool more){
     auto& p=pages_[i];const int total=i==3?p.miners.size():p.entries.size();
     if(!identity_.valid()||!services_.read||p.busy||(more&&(p.nextCursor.isEmpty()||total>=LoadedLimit)))return;
+    if(i==3&&!more&&leaderboardWaiters_.at(p.filter->currentIndex()).isEmpty())
+        leaderboardRefreshPending_.at(p.filter->currentIndex())=false;
     p.busy=true;const auto generation=++p.generation;
     // Disabling the ranking refresh button moves its focus to the next tab stop, the header.
     // The busy guard already prevents a second request.
@@ -1135,7 +1147,13 @@ void SocialView::read(int i,bool more){
     const QPointer<SocialView> weak(this);
     const auto receive=[weak,i,generation,request,more](social::Snapshot data,QString error,bool namesVerified=false){
         if(!weak)return;auto& p=weak->pages_[i];if(p.generation!=generation||!p.busy||weak->identity_!=request.identity)return;
-        p.busy=false;p.refresh->setEnabled(true);if(error.isEmpty()&&(i!=3||more))error=social::validate(data,request);
+        p.busy=false;p.refresh->setEnabled(true);
+        if(i==3&&weak->leaderboardRefreshPending_.at(static_cast<int>(request.window))){
+            QTimer::singleShot(0,weak,[weak,generation]{
+                if(weak&&weak->pages_[3].generation==generation)weak->read(3);
+            });
+        }
+        if(error.isEmpty()&&(i!=3||more))error=social::validate(data,request);
         if(error.isEmpty()&&i==0&&!data.chatHistoryGeneration.isEmpty()){
             if(more&&p.chatHistoryGeneration!=data.chatHistoryGeneration)error="Chat history source changed; refresh before loading older messages.";
             if(p.chatHistoryGeneration==data.chatHistoryGeneration){QMap<QString,const social::Entry*> prior;for(const auto& entry:p.entries)prior.insert(entry.id,&entry);

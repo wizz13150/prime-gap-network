@@ -271,9 +271,57 @@ inline void runWarmPeriods(const QString& path){
     answerExpired(failedRetry);
     expect(pending.size()==7&&shows(Window::Day)&&view.property("pgn_social_state_3")=="error",
            "A second expired page erased fresh rows or caused another retry");
+    // A fifth miner can arrive while a silent Total request still describes four.
+    totalButton->click();
+    const auto answerTotal=[&](Pending call,int count){
+        expect(call.request.window==Window::AllTime,"A refresh left Total");
+        auto data=page(0,false);
+        QJsonArray rows;
+        for(int i=1;i<=count;++i){
+            auto row=data["rows"].toArray().first().toObject();
+            row.insert("operator_id",QString(64,QChar('0'+i)));
+            rows.append(row);
+        }
+        data.insert("height",100+count);
+        data.insert("bestblockhash",QString(64,QChar('a'+count)));
+        data.insert("supported_periods",QJsonArray{"today_utc","month_utc","week_utc","hour_utc"});
+        data.insert("total",count);data.insert("next_offset",count);data.insert("rows",rows);
+        Snapshot snapshot;
+        const auto error=decodeLeaderboard(call.request,data,snapshot);
+        expect(error.isEmpty(),"Invalid delayed Total fixture");
+        call.done(std::move(snapshot),error);
+    };
+    auto* reload=control<QPushButton>(view,"pgn-social-refresh-3");
+    view.refresh();answerTotal(pending.last(),4);
     view.refresh();
-    wait(8);
-    const auto stale=pending[7];
+    auto beforeClick=pending.size();
+    for(int i=0;i<5;++i)reload->click();
+    expect(pending.size()==beforeClick,"Overlapping manual refresh");
+    answerTotal(pending.last(),4);
+    wait(beforeClick+1);
+    answerTotal(pending.last(),5);
+    expect(table->rowCount()==5,"Manual refresh lost the fifth miner");
+    view.refresh();answerTotal(pending.last(),4);
+    view.refresh();beforeClick=pending.size();
+    const auto delayed=rankingRead(pending);
+    hourButton->click();totalButton->click();
+    expect(table->rowCount()==4&&pending.size()==beforeClick,"Returning to Total lost its cache or duplicated a read");
+    answerTotal(delayed,5);
+    expect(table->rowCount()==5,"A newer Total went to the cache but missed the visible table");
+    view.refresh();answerTotal(pending.last(),4);
+    view.refresh();beforeClick=pending.size();
+    const auto alreadyReading=rankingRead(pending);
+    reload->click();hourButton->click();totalButton->click();
+    expect(pending.size()==beforeClick,"Period navigation started a parallel read");
+    answerTotal(alreadyReading,4);
+    wait(beforeClick+1);
+    answerTotal(pending.last(),5);
+    expect(table->rowCount()==5,"Period navigation lost a pending manual refresh");
+    todayButton->click();
+    const auto beforeChange=pending.size();
+    view.refresh();
+    wait(beforeChange+1);
+    const auto stale=pending.last();
     view.setIdentity({identity.genesis,"SYNTHETIC-PERIOD-CACHE-OTHER"});
     answer(stale);
     expect(table->rowCount()==0&&interval->text().isEmpty(),"Old identity restored cached rows");

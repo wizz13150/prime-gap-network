@@ -73,6 +73,7 @@ private:
     social::LeaderboardNameReader leaderboardNameReader_;
     std::function<void(std::function<void(QString,QString)>)> leaderboardOwnerReader_;
     quint64 leaderboardJumpGeneration_{};
+    std::array<bool,5> leaderboardRefreshPending_{};
     std::function<QString()> leaderboardTipReader_;
     quint64 leaderboardNameGeneration_{};
     quint64 leaderboardNameEpoch_{};
