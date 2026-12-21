@@ -899,6 +899,7 @@ class AutonomousRounds:
                         if request in prior and prior[request][0].draw.beacon != job.draw.beacon:
                             self.held.pop(_report_key(job), None)
                     self.prior = prior
+                    self._note_arrivals()
                     self._count_idle()
                     self._forget()
         self._wake_visible()
@@ -1619,6 +1620,14 @@ class AutonomousRounds:
     def _owned_here(self, view, job, slot):
         """Is this door the owner of that place: no other door offers it before OWNER_FALLBACK_SECONDS."""
         return view is not None and self._owner_of(view[0], self._place(job, slot)) == view[1]
+
+    def _note_arrivals(self):
+        """The fallback counts from the second a report arrives, not from the first miner that asks: that one left
+        for a ticket with nothing (bench zero-doublon62, 21 Dec 2026). Caller holds the lock."""
+        now, seen = time.monotonic(), self.__dict__.setdefault("offerable", {})
+        for job, _, _ in self.prior.values():
+            for slot in (0, 1):
+                seen.setdefault(self._place(job, slot), now)
 
     def _offered_here(self, view, job, slot, now):
         """Does this door offer this place now: its owner, or any door once it stayed free OWNER_FALLBACK_SECONDS

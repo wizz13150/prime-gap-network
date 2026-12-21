@@ -543,9 +543,9 @@ class OwnedTicketProgress:
                 self.measurements = self.native_measurements(folder, packet)
                 rate = self.measurements.get("eta_rate") or self.measurements.get("average_rate")
                 remaining = (width - done) / rate if rate else float("inf")
-                if prepare is not None and remaining <= 12:
-                    # Authorize the next ticket and its audits while CUDA is
-                    # still searching, with room for an Internet round trip.
+                if prepare is not None and remaining <= 20:
+                    # Authorize the next ticket and take its first audit while CUDA is still searching: an Internet
+                    # round trip, then the yes of the audit's owner (10 s at most) come before the ticket ends.
                     early, prepare = prepare, None
                     try:
                         early()

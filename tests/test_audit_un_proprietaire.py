@@ -50,12 +50,23 @@ class OneDoorPerPlace(once.OneSearchPerAudit):
         self.now += 1
         self.assertEqual(self.places(self.right), left | right)
 
+    def test_the_first_miner_that_asks_late_leaves_with_the_audit(self):
+        """Bench zero-doublon62 (21 Dec 2026): the clock of the fallback started at the first miner that asked, who
+        left for a ticket with nothing; an audit nobody computed waited up to 144 s."""
+        self.now += ar.OWNER_FALLBACK_SECONDS
+        self.assertEqual(self.places(self.right), self.places(self.left), "every place, at the first request")
+
     def settle(self):
-        """Both doors have known each other for longer than a change of owner takes."""
+        """Both doors have known each other for longer than a change of owner takes, and the reports arrive now."""
         for node in (self.left, self.right):
             with node.service.autonomous.lock:
                 node.service.autonomous._owner_view()
         self.now += ar.LISTEN_SECONDS + 1
+        for node in (self.left, self.right):
+            rounds = node.service.autonomous
+            with rounds.lock:
+                rounds.offerable = {}
+                getattr(rounds, "_note_arrivals", lambda: None)()
 
     def test_a_take_on_an_owned_place_waits_for_nobody(self):
         self.settle()

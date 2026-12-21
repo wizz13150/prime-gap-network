@@ -47,7 +47,7 @@ from gold_audit_proof import GoldReport
 from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from http.client import HTTPException
-from light_gateway import SCRIPT, CoreObservationError, InvalidScope, _validate_signature
+from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _validate_signature
 from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject, open_audit,
                               place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
                               ticket_subject)
@@ -135,10 +135,12 @@ def open_audit_route(gateway, action, payload):
     # under the head its miner signed.
     computed = (action == "answer" and getattr(service, "autonomous", None) is not None
                 and type(payload["answers"]) is dict and payload["answers"].keys() == {"autonomous"})
-    kept_head = computed and service.autonomous.recent_head(payload["head_hash"])
-    head = gateway._ready_head(None if kept_head else payload["head_hash"], "open audit " + action)
-    if kept_head:
-        head = dict(head, head_hash=payload["head_hash"])
+    try:
+        head = gateway._ready_head(payload["head_hash"], "open audit " + action)
+    except HeadChanged:
+        if not computed or not service.autonomous.recent_head(payload["head_hash"]):
+            raise
+        head = dict(gateway._ready_head(None, "open audit " + action), head_hash=payload["head_hash"])
     _validate_signature(payload["signature"])
     body = {key: value for key, value in payload.items() if key not in ("head_hash", "signature")}
     if not service._verify(actor, payload["signature"],

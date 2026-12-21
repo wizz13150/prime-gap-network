@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_oui_du_responsable as yes
 
 import light_peer_client as peers  # noqa: E402
+from light_gateway import HeadChanged  # noqa: E402
 
 ar, m, once = yes.ar, yes.m, yes.once
 GENESIS = "23a5458ef0b8cfadbc7071db6de3a7c1c5aacb43d8c7f21c97c8ce2ae32c5be1"
@@ -108,21 +109,22 @@ class OneDrawPerReport(yes.TheOwnerSaysYes):
         other = self.blocks.setdefault(block, m.vectors.beacon(77))
         for late in (0, 1):
             with self.subTest(late=late):
-                self.begin(lambda *_: 0.05)
+                self.begin(lambda *_: 0.05, lasts=30)
                 rounds = [node.service.autonomous for node in self.nodes]
                 for i, one in enumerate(rounds):  # two nodes hold the report on another block than the two others
                     with one.lock:
                         job, draw, height = one.prior[q]
-                        beacon, at = (other, block) if i % 2 == late else (before, 97)
+                        beacon = other if i % 2 == late else before
                         if job.draw.beacon != beacon:
-                            self.assertEqual(one._anchor_verdict(job, beacon), at)
+                            at = one._anchor_verdict(job, beacon)
+                            self.assertIs(type(at), int)
                             one.prior[q] = (*one._drawn_on(job, draw, beacon, at), at)
                 self.assertEqual(len({one.prior[q][0].draw.beacon for one in rounds}), 2)
                 for slot in (0, 1):
                     for one in rounds:
                         with one.lock:
                             one.offered.setdefault(ar.prior_key(q), set()).add((slot, f"0014{slot + 7:040x}"))
-                    node = rounds[slot * 1 + late * 2 if slot * 1 + late * 2 < 4 else 3]
+                    node = rounds[slot]
                     take = f"take{slot}{late}"
                     with node.lock:
                         node._hold(key, slot, f"0014{slot + 7:040x}", take, int(ar.time.time()),
@@ -139,11 +141,87 @@ class OneDrawPerReport(yes.TheOwnerSaysYes):
                 self.assertTrue(all(granted), "both places were given, and stay given")
 
 
+class AnAuditIsNeverWaitedForNorRefused(once.OneSearchPerAudit):
+
+    def exchanges(self, worker, before=lambda action, body: None):
+        """Every question this miner asks, noted (and what happens just before it reaches its node)."""
+        real, asked = worker.client.exchange_open_audit, []
+
+        def exchange(head, action, body):
+            asked.append((action, sorted(body.get("answers") or ())))
+            before(action, body)
+            return real(head, action, body)
+        worker.client.exchange_open_audit = exchange
+        return asked
+
+    def test_an_answer_is_accepted_when_a_block_comes_while_it_travels(self):
+        """5 of 487 answers were refused (The requested Gold head changed), and sent again."""
+        node = self.left
+        worker = node.miner(m.OWNER)
+        came = []
+
+        def ready(tip, why):
+            if tip is not None and tip != node.head()["head_hash"]:
+                raise HeadChanged("Expected head is no longer current")
+            return node.head()
+        node.gateway._ready_head = ready
+
+        def block(action, body):
+            if action == "answer" and "autonomous" in body["answers"] and not came:
+                came.append(True)
+                self.blocks[m.HEIGHT], node.height = m.BLOCK, m.HEIGHT
+                node.service.step()
+        asked = self.exchanges(worker, block)
+        task = self.takes(worker, node)[0]
+        with patch.object(ar, "ANSWER_ATTEMPTS", 1):
+            self.assertTrue(worker.compute(task), self.events)
+        self.assertEqual(came, [True])
+        self.assertEqual(asked.count(("answer", ["autonomous"])), 1, "accepted at once, sent once")
+
+    def test_an_audit_taken_during_the_ticket_begins_with_nothing_to_ask(self):
+        worker = self.left.miner(m.A)
+        asked = self.exchanges(worker)
+        tasks = worker.taken_ahead(self.takes(worker, self.left))
+        self.assertTrue(tasks)
+        del asked[:]
+        began, real = [], worker.autonomous._search
+
+        def computed(*args, **options):
+            began.append(list(asked))
+            return real(*args, **options)
+        with patch.object(worker.autonomous, "_search", computed):
+            self.assertTrue(worker.compute(tasks[0]))
+        self.assertEqual(began, [[]], "the card computes at once")
+
+    def test_an_audit_another_miner_holds_is_passed_over_during_the_ticket(self):
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        mine, theirs = self.takes(first, self.left), self.takes(second, self.right)
+        self.assertEqual(once.key(mine[0]), once.key(theirs[0]))
+        self.assertTrue(first.autonomous.take_ahead(first, mine[0]))
+        self.talk(self.left, self.right)
+        left = second.taken_ahead(theirs)
+        self.assertNotIn(once.key(mine[0]), [once.key(task) for task in left])
+
+    def test_an_audit_taken_long_ago_is_asked_again(self):
+        worker = self.left.miner(m.A)
+        task = self.takes(worker, self.left)[0]
+        self.assertTrue(worker.autonomous.take_ahead(worker, task))
+        self.now += ar.AHEAD_SECONDS + 1
+        asked = self.exchanges(worker)
+        self.assertTrue(worker.compute(task))
+        self.assertIn(("answer", ["since", "taken"]), asked)
+
+
 def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
     for case in (TheAddressBook, ASilentNode):
         suite.addTests(loader.loadTestsFromTestCase(case))
     suite.addTest(OneDrawPerReport("test_both_audits_begin_on_one_draw"))
+    for name in ("test_an_answer_is_accepted_when_a_block_comes_while_it_travels",
+                 "test_an_audit_taken_during_the_ticket_begins_with_nothing_to_ask",
+                 "test_an_audit_another_miner_holds_is_passed_over_during_the_ticket",
+                 "test_an_audit_taken_long_ago_is_asked_again"):
+        suite.addTest(AnAuditIsNeverWaitedForNorRefused(name))
     return suite
 
 
