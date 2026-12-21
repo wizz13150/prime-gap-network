@@ -49,6 +49,10 @@ SPARE_SECONDS = 120.0        # between two searches of a second full node while 
 STUCK_SECONDS = 1800.0
 REFUSED_OFFERS = 5           # tickets refused in a row before another full node is asked
 AVOID_SECONDS = 600.0
+FORGET_AFTER = 10            # failed searches before a node that never served is dropped (Bitcoin Core's addrman)
+RETRY_SECONDS = 10.0         # at most between two searches while no full node is known to answer
+QUIET_ASK_SECONDS = 2.0      # an answer this late: the connection itself is probed (P2P ping)
+DEAD_SECONDS = 4.0           # nothing at all received since that ping: this connection is dead
 OFFER_ROUTE = "/v1/self-reservation-offer"
 
 
@@ -124,6 +128,7 @@ class PeerConnection:
         self._running = 0
         self.ready, self.closed = Event(), Event()
         self._verack = False
+        self._heard = 0  # messages received, whatever they are
         until = monotonic() + timeout
         try:
             self.socket = socket.create_connection((host, port), timeout=timeout)
@@ -174,6 +179,7 @@ class PeerConnection:
                 payload = self._receive(size)
                 if _checksum(payload) != header[20:]:
                     raise PeerError("Damaged P2P message")
+                self._heard += 1
                 self._message(command, payload)
         except (OSError, ValueError):
             pass
@@ -236,10 +242,7 @@ class PeerConnection:
             self._waiting[identity] = waiter
         try:
             self._send("pgnwork", bytes([WORK_VERSION, OFFER]) + identity + body)
-            try:
-                raw = waiter.get(timeout=max(0.001, until - monotonic()))
-            except queue.Empty:
-                raise PeerTimeout("This node did not answer in time") from None
+            raw = self._answer(waiter, until)
         finally:
             with self._lock:
                 self._waiting.pop(identity, None)
@@ -254,6 +257,25 @@ class PeerConnection:
         except (ValueError, RecursionError) as problem:
             raise PeerError("This node gave a malformed answer") from problem
         return reply["status"], reply["payload"]
+
+    def _answer(self, waiter, until):
+        """The answer, or None once the connection is lost. A node that is only slow still answers a ping; a cut
+        network answers nothing: found out in seconds, so that the spare node is asked within the same question
+        (bench zero-doublon64, 21 Dec 2026: 12 s for each question to a node that was gone)."""
+        for probe in (QUIET_ASK_SECONDS, DEAD_SECONDS, None):
+            left = until - monotonic()
+            try:
+                return waiter.get(timeout=max(0.001, left if probe is None else min(probe, left)))
+            except queue.Empty:
+                if until - monotonic() <= 0:
+                    break
+            if probe == QUIET_ASK_SECONDS:
+                heard = self._heard
+                self._send("ping", token_bytes(8))
+            elif self._heard == heard:
+                self.close()
+                raise PeerError("This node went silent")
+        raise PeerTimeout("This node did not answer in time")
 
     def ask(self, route, payload=None, *, timeout=ANSWER_SECONDS):
         """(status, value) of one light route. PeerError when this node cannot answer it."""
@@ -309,6 +331,7 @@ class AddressBook:
     def __init__(self, path, genesis):
         self.path, self.genesis = path, genesis
         self._nodes = {}  # (host, port) -> last time it served this Light Miner, 0 when never
+        self._failed = {}  # (host, port) -> searches in a row that could not reach it
         self._lock = Lock()
         self._load()
 
@@ -352,19 +375,23 @@ class AddressBook:
         return fresh
 
     def forget(self, nodes):
-        """Drop the nodes that never served this computer and cannot be reached."""
+        """Drop the nodes that never served this computer and could not be reached FORGET_AFTER times in a row. One
+        failure dropped them for good (bench zero-doublon64, 21 Dec 2026): a miner was left with a single node, and
+        stopped for 192 s when that one was cut."""
         with self._lock:
             for node in nodes:
-                if self._nodes.get(node) == 0:
-                    del self._nodes[node]
+                self._failed[node] = self._failed.get(node, 0) + 1
+                if self._nodes.get(node) == 0 and self._failed[node] >= FORGET_AFTER:
+                    del self._nodes[node], self._failed[node]
 
     def served(self, node):
         with self._lock:
             self._nodes[node] = int(time())
+            self._failed.pop(node, None)
 
     def nodes(self):
         with self._lock:
-            return sorted(self._nodes, key=lambda node: -self._nodes[node])
+            return sorted(self._nodes, key=lambda node: (-self._nodes[node], self._failed.get(node, 0)))
 
 
 def core_first_contacts(core, *, peers_file=None, timeout=25.0):
@@ -710,7 +737,7 @@ class FullNodeFinder:
                 pause = 2.0
                 continue
             self._stop.wait(pause)
-            pause = min(60.0, pause * 2)
+            pause = min(RETRY_SECONDS, pause * 2)
 
 
 def light_gateway_contacts(core, peers_file):

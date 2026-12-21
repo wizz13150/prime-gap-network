@@ -950,13 +950,13 @@ class LightTicketCycle:
             def run_audits(prepared):
                 """How many were refused: another miner had begun them, or their search could not be kept."""
                 refused = 0
-                for audit in prepared:
+                for index, audit in enumerate(prepared):
                     if stopping():
                         break
-                    if submit_audit is None:
-                        kept = audit_handoff.compute(audit)
-                    else:
-                        kept = audit_handoff.compute(audit, submit=submit_audit)
+                    options = {} if submit_audit is None else {"submit": submit_audit}
+                    if index + 1 < len(prepared) and hasattr(audit_handoff, "take_following"):
+                        audit_handoff.take_following(prepared[index + 1])
+                    kept = audit_handoff.compute(audit, **options)
                     refused += kept is False
                 return refused
 

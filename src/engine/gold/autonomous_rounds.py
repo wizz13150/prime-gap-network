@@ -266,12 +266,35 @@ class AutonomousWorker:
         """The function that gives (count, trace) for each centile of this slot."""
         return self.compute
 
+    def take_ahead(self, worker, task):
+        """Take this audit while the card still computes what comes before it: False when another miner or card has
+        it. The card waited for that yes with nothing to do, up to 10 s after a ticket (bench zero-doublon64, 21 Dec
+        2026: most of its 89 pauses). Taken ahead before, an audit was computed twice because silence was a yes
+        (bench zero-doublon58); the yes is now signed by the one owner of the place, and nobody else has that place
+        for TAKE_HOLD_SECONDS."""
+        _drop_ahead(worker, AHEAD_SECONDS)
+        claim, decision = _card_claim(worker, task), None
+        if claim is False:
+            return False
+        try:
+            decision = self._take(worker, task)
+        finally:
+            if decision is None and claim is not None:
+                _release_claim(claim)
+        if decision is None:
+            return False
+        with _ahead_lock:
+            _ahead[_ahead_key(worker, task)] = claim, decision, time.monotonic()
+        return True
+
     def perform(self, worker, task, submit):
         """Voie B: the cards of one machine claim an audit in their shared folder before asking the door, so two
-        cards never begin it, even in the same second (which the door, seeing one identity, cannot tell apart).
-        An audit is taken when its computation is next, never ahead: a take made while the card computed another one
-        was 20 s old when its search began, a rival computing it for 16 s (bench zero-doublon58, 21 Dec 2026)."""
-        claim = _card_claim(worker, task)
+        cards never begin it, even in the same second (which the door, seeing one identity, cannot tell apart)."""
+        _drop_ahead(worker, AHEAD_SECONDS)
+        with _ahead_lock:
+            claim, decision, _ = _ahead.pop(_ahead_key(worker, task), (None, None, 0))
+        if decision is None:  # not taken ahead, or too long ago for its yes to be sure: asked now
+            claim = _card_claim(worker, task)
         if claim is False:
             worker.status("Another card of this miner computes this audit. Moving to other work.")
             return False
@@ -291,7 +314,7 @@ class AutonomousWorker:
                 queue(under_claim)
                 handed.append(under_claim)
         try:
-            return self._perform(worker, task, submit)
+            return self._perform(worker, task, submit, decision)
         finally:
             if claim is not None and not handed:
                 _release_claim(claim)
@@ -372,8 +395,8 @@ class AutonomousWorker:
         self.tell_taken(worker, None, (task,))
         return "taken", since, redraw
 
-    def _perform(self, worker, task, submit):
-        decision = self._take(worker, task)
+    def _perform(self, worker, task, submit, decision=None):
+        decision = decision or self._take(worker, task)
         if decision is None:
             return False
         if decision[0] == "kept":
@@ -559,6 +582,26 @@ def _forget_search(worker, task, since):
             path.unlink()
     except (OSError, ValueError, AttributeError):
         pass
+
+
+# Audits taken while their card computes something else: {key: (claim, the door's decision, when)}.
+_ahead, _ahead_lock = {}, Lock()
+AHEAD_SECONDS = TAKE_HOLD_SECONDS / 2  # used within it, or asked again: far from the end of the yes
+
+
+def _ahead_key(worker, task):
+    report = task.job.draw.report
+    return id(worker), report.request, report.identity, task.slot, task.job.draw.beacon
+
+
+def _drop_ahead(worker, age):
+    """This card did not compute them in time: their claims are let go, their yes lapses by itself."""
+    with _ahead_lock:
+        old = [key for key, (_, _, at) in _ahead.items() if key[0] == id(worker) and time.monotonic() - at > age]
+        claims = [_ahead.pop(key)[0] for key in old]
+    for claim in claims:
+        if claim is not None:
+            _release_claim(claim)
 
 
 def _card_claim(worker, task):
@@ -1049,9 +1092,18 @@ class AutonomousRounds:
         own = self.answers.get(key, {})
         if own:
             known[job.draw.beacon] = anchor, own
+        # The draw of a search that has its owner's yes counts before any answer: the two audits of one report agree
+        # on their draw as they begin, never once one is computed (bench zero-doublon64, 21 Dec 2026, ticket 227: a
+        # report finished 1 s before a block, one audit computed on each side of it, one of them for nothing).
+        for slot in (0, 1):
+            grant = self._granted((request, report_id), slot)
+            if grant and grant["beacon"] not in known:
+                height = anchor if grant["beacon"] == job.draw.beacon else self._anchor_verdict(job, grant["beacon"])
+                if type(height) is int:
+                    known[grant["beacon"]] = height, {}
         if not known:
             return
-        beacon = min(known, key=lambda b: (len(known[b][1]) < 2, known[b][0], b))
+        beacon = min(known, key=lambda b: (-len(known[b][1]), known[b][0], b))
         if beacon == job.draw.beacon:
             self._give_back_rivals((request, report_id), job, own)
             return
@@ -1520,6 +1572,7 @@ class AutonomousRounds:
                 until=now + TAKE_HOLD_SECONDS,
                 beacon=getattr(self, "drawn_takes", {}).get((report, slot, take), found[1].draw.beacon))
             self._give(report, slot)
+            self._choose(*report)
             return True
         return False
 
@@ -1768,6 +1821,21 @@ class AutonomousRounds:
             longest = TAKE_HOLD_SECONDS if since is None else SEARCH_HOLD_SECONDS
             held.setdefault(slot, {})[signature] = actor, now + left if 0 < left <= longest + 1 else 0, since
         return held
+
+    def recent_head(self, head):
+        """Is this block one of the last ones of this node's branch?"""
+        with self.lock:
+            return any(head in view.hashes.values() for view in self._views.values())
+
+    def receive_now(self, actor, subject, item):
+        """receive at this node's head, again when a block comes meanwhile: the answer does not depend on it."""
+        for left in (2, 1, 0):
+            tip = self.service._head()
+            try:
+                return self.receive(actor, tip, subject, item)
+            except CoreObservationError:
+                if not left or self.service._head() == tip:
+                    raise
 
     def receive(self, actor, tip, subject, item):
         # The answer often arrives with the block that follows it: the indexer reads that block within seconds
@@ -2529,6 +2597,7 @@ class GrantKind:
                                       until=time.monotonic() + TAKE_HOLD_SECONDS)
             rounds.silent.pop((item["owner"], item["node"]), None)
             rounds._give(*key)
+            rounds._choose(*key[0])
             rounds.touched.add(item["request"])
 
     def pieces(self):

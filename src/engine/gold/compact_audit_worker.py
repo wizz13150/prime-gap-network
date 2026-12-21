@@ -1318,8 +1318,12 @@ class CompactAuditHandoff:
                 self._take_audits = take if self._lookup_asked_at is None or asked else 0
                 self._left_audits = self._taking = False
             try:
-                prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
+                found = self.open_audit_round(self.cycle._ready_head())[:limit]
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
+                prepared.extend(self.taken_ahead(found))
+                if found and not prepared and self._lookup_waiting:
+                    sleep(0.25)
+                    continue  # another miner had them: the next ones, while the ticket still computes
                 if prepared:
                     with self._lookup_lock:
                         self._lookup_waiting = []  # answered by this very return: the next lookup waits to be asked
@@ -1377,7 +1381,31 @@ class CompactAuditHandoff:
             self._sleep_until_requested(remaining, cancelled)
         return ()
 
+    def taken_ahead(self, audits):
+        """These audits from the first one this miner holds: it computes that one next, with nothing left to ask.
+        The one after it is taken while the first computes (take_following)."""
+        from autonomous_rounds import Slot
+        for index, audit in enumerate(audits):
+            if self.autonomous is None or not isinstance(audit, Slot) or self.autonomous.take_ahead(self, audit):
+                return tuple(audits[index:])
+        return ()
+
+    def take_following(self, audit):
+        """The audit this card computes next is taken while it computes the current one (compute waits for it)."""
+        def take():
+            try:
+                self.taken_ahead((audit,))
+            except Exception:
+                pass  # asked again when its turn comes, as an audit that was not taken ahead
+        thread = Thread(target=take, name="audit-take-ahead", daemon=True)
+        self._following = audit, thread
+        thread.start()
+
     def compute(self, planned, *, submit=None):
+        following = getattr(self, "_following", None)
+        if following is not None and following[0] is planned:
+            self._following = None
+            following[1].join()
         try:
             self._require_live_lease(planned)
             if self.autonomous is not None:

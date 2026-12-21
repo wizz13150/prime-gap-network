@@ -130,7 +130,15 @@ def open_audit_route(gateway, action, payload):
     actor = payload["actor"]
     if type(actor) is not str or SCRIPT.fullmatch(actor) is None:
         raise InvalidScope("Expected a canonical actor script")
-    head = gateway._ready_head(payload["head_hash"], "open audit " + action)
+    # A computed answer names its own draw: it stays valid when a block comes while it travels. Refused then and sent
+    # again (bench zero-doublon64, 21 Dec 2026: 5 of 487), it is now read at the head of this node, and told so
+    # under the head its miner signed.
+    computed = (action == "answer" and getattr(service, "autonomous", None) is not None
+                and type(payload["answers"]) is dict and payload["answers"].keys() == {"autonomous"})
+    kept_head = computed and service.autonomous.recent_head(payload["head_hash"])
+    head = gateway._ready_head(None if kept_head else payload["head_hash"], "open audit " + action)
+    if kept_head:
+        head = dict(head, head_hash=payload["head_hash"])
     _validate_signature(payload["signature"])
     body = {key: value for key, value in payload.items() if key not in ("head_hash", "signature")}
     if not service._verify(actor, payload["signature"],
@@ -152,11 +160,9 @@ def open_audit_route(gateway, action, payload):
                 result["autonomous"] = offers
     elif action == "open":
         result = service.miner_open(actor, payload["opening"])
-    elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
-          and payload["answers"].keys() == {"autonomous"}):
+    elif computed:
         service._require_served(actor)
-        result = service.autonomous.receive(actor, head["head_hash"], payload["request"],
-                                            payload["answers"]["autonomous"])
+        result = service.autonomous.receive_now(actor, payload["request"], payload["answers"]["autonomous"])
     elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
           and payload["answers"].keys() in ({"taken"}, {"taken", "since"})):
         service._require_served(actor)
