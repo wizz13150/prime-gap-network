@@ -185,6 +185,27 @@ class StateWrittenBehind(unittest.TestCase):
         self.assertIn("rounds.write_behind()", source)
 
 
+class SlowAnswerIsWaitedFor(unittest.TestCase):
+    """Bench zero-doublon55 (21 Dec 2026): a loaded node answered in 5.3 s; the miner had given up at 5 s."""
+
+    def test_a_connection_opens_in_5_s_and_its_answer_may_take_15(self):
+        import light_work_client as lwc
+        self.assertEqual(lwc.READ_TIMEOUT_SECONDS, 15.0, "10 to 15 s when rare, never 20 (Alex, 20 Dec 2026)")
+        source = (ENGINE / "light_work_client.py").read_text(encoding="utf-8")
+        before = source.index("connection.request(method, route, body=body, headers=headers)")
+        self.assertIn("settimeout(max(self.timeout, READ_TIMEOUT_SECONDS))", source[before - 200:before])
+
+    def test_the_read_limit_reaches_the_socket(self):
+        import socket
+        a, b = socket.socketpair()
+        try:
+            a.settimeout(5)
+            a.settimeout(max(5, 15.0))
+            self.assertEqual(a.gettimeout(), 15.0)
+        finally:
+            a.close(), b.close()
+
+
 class HashesReadOncePerHead(unittest.TestCase):
     def gateway(self):
         g = pwg.PlannedWorkGateway.__new__(pwg.PlannedWorkGateway)

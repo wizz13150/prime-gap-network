@@ -82,6 +82,10 @@ def _planned_work_bad_request_code(reply):
 # one the node closed meanwhile is opened again once, before any answer was read.
 CONNECTION_IDLE_SECONDS = 15.0
 CONNECTIONS_KEPT = 4  # per node
+# A connection is opened within 5 s or the node is taken for gone; its answer may take up to 15 s (bench
+# zero-doublon55, WIZZ, 21 Dec 2026: a loaded node answered in 5.3 s, the miner had given up at 5 s, sent the same
+# request again and its card stayed idle 37 s). Two limits, as the (connect, read) pair of HTTP clients.
+READ_TIMEOUT_SECONDS = 15.0
 
 
 # Server push (Stratum's model, by long polling): a miner keeps one status-next question open with its node, which
@@ -891,6 +895,9 @@ class LightWorkClient:
                     with self._tls_lock:
                         self._key_changed.add(endpoint)
                     _note_key_change(host, port)
+            settimeout = getattr(connection.sock, "settimeout", None)
+            if callable(settimeout):
+                settimeout(max(self.timeout, READ_TIMEOUT_SECONDS))
             connection.request(method, route, body=body, headers=headers)
             with connection.getresponse() as reply:
                 http_status = reply.status
