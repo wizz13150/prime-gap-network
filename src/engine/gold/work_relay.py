@@ -199,11 +199,12 @@ def is_relay_frame(payload):
 # audit (same bench, 6 of the last 7 benches: audits computed by two miners at the same time).
 # A take or an answer is of no use at a node that does not know its report yet: the report goes first too
 # (bench zero-doublon5, 19 Dec 2026: node A did not know a report B and C had for over a minute).
-URGENT_KINDS = frozenset({"reservation", "reservation-end", "report", "taken-audit", "taken-audit-search"})
+URGENT_KINDS = frozenset({"reservation", "reservation-end", "report", "taken-audit", "taken-audit-search",
+                          "audit-grant"})
 # The cheap urgent pieces that keep two miners off one piece of work: lease ends, reservations and audit takes. They alone
 # use the reserved exchange and the network thread (bench zero-doublon27, 20 Dec 2026: with the takes left out of the control
 # lane, a take never reached node C, and a second miner began the same audit there 11 s later).
-CONTROL_KINDS = frozenset({"reservation-end", "reservation", "taken-audit", "taken-audit-search"})
+CONTROL_KINDS = frozenset({"reservation-end", "reservation", "taken-audit", "taken-audit-search", "audit-grant"})
 
 
 def _frame(kind, **fields):

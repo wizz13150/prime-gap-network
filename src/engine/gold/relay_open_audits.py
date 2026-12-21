@@ -2345,9 +2345,9 @@ def add_open_audit_kinds(relay, gateway, **options):
             relay.add_kind(kind)
         names = (OPENING, ANSWER, RECEIPT)
         if service.autonomous is not None:
-            from autonomous_rounds import DepositAnswerKind, PriorAnswerKind, SearchTakenKind, TakenKind
+            from autonomous_rounds import DepositAnswerKind, GrantKind, PriorAnswerKind, SearchTakenKind, TakenKind
             names += tuple(relay.add_kind(kind(service.autonomous)).name
-                           for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind, SearchTakenKind))
+                           for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind, SearchTakenKind, GrantKind))
             service.autonomous.announce = relay.publish_soon
             service.autonomous.wake = getattr(relay, "wake_for", None)  # takes woken once their report shows here
             if getattr(relay, "relay", None) is not None:

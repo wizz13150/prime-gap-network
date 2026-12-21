@@ -1360,17 +1360,13 @@ class CompactAuditHandoff:
             self._sleep_until_requested(remaining, cancelled)
         return ()
 
-    takes_ahead = True  # compute(following=...): see AutonomousRounds.perform
-
-    def compute(self, planned, *, submit=None, following=None):
+    def compute(self, planned, *, submit=None):
         try:
             self._require_live_lease(planned)
             if self.autonomous is not None:
                 from autonomous_rounds import Slot
                 if isinstance(planned, Slot):
-                    if following is None:
-                        return self.autonomous.perform(self, planned, submit)
-                    return self.autonomous.perform(self, planned, submit, following)
+                    return self.autonomous.perform(self, planned, submit)
             if isinstance(planned,OpenAuditJob):
                 return self._compute_open(planned, submit=submit)
             elif isinstance(planned,RemoteCompactAudit):

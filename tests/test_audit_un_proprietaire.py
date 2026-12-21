@@ -3,7 +3,7 @@
 Bench 52 (21 Dec 2026): every node offered every audit place, so a node told a miner to wait 3 s for the takes that
 might cross its own. Every node now computes, alike, which door hands out each place from the doors it hears
 (node_load): only that door offers it, and a take there waits for nobody. A place its owner leaves free (no free
-miner there, a node gone) is offered by every door after OWNER_FALLBACK_SECONDS, and then waits as before. The draw
+miner there, a node gone) is offered by every door after OWNER_FALLBACK_SECONDS, and starts on the owner's yes. The draw
 stays random and every miner can audit every miner: only who hands the place out is fixed.
 """
 
@@ -47,26 +47,42 @@ class OneDoorPerPlace(once.OneSearchPerAudit):
         self.now += 1
         self.assertEqual(self.places(self.right), left | right)
 
+    def settle(self):
+        """Both doors have known each other for longer than a change of owner takes."""
+        for node in (self.left, self.right):
+            with node.service.autonomous.lock:
+                node.service.autonomous._owner_view()
+        self.now += ar.LISTEN_SECONDS + 1
+
     def test_a_take_on_an_owned_place_waits_for_nobody(self):
+        self.settle()
         waits = []
         self.waited = lambda: waits.append(1)
         first = self.left.miner(m.A)
         mine = self.takes(first, self.left)[0]
         self.assertTrue(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
-        self.assertEqual(waits, [], "its door owns the place: no take of another door can cross it")
+        self.assertEqual(waits, [], "its door owns the place: it decides at once")
 
-    def test_a_take_on_a_place_offered_after_the_fallback_waits_as_before(self):
-        self.places(self.right)
+    def test_a_new_owner_decides_nothing_before_the_others_know_it(self):
+        first = self.left.miner(m.A)
+        mine = self.takes(first, self.left)[0]
+        self.assertFalse(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+
+    def test_a_take_on_another_doors_place_needs_its_yes(self):
+        """Offered after the fallback, never computed on silence: only the owner's yes starts it."""
+        self.settle()
+        # Every place belongs to the left door, which never hears this take.
+        self.enterContext(patch.object(type(self.right.service.autonomous), "_owner_of",
+                                       staticmethod(lambda doors, place: ("owner-left", "a"))))
+        self.assertFalse(self.places(self.right))
         self.now += ar.OWNER_FALLBACK_SECONDS
+        second = self.right.miner(m.B)
+        theirs = self.takes(second, self.right)
+        self.assertTrue(theirs, "a place of the left door, offered on the right after the fallback")
         waits = []
         self.waited = lambda: waits.append(1)
-        second = self.right.miner(m.B)
-        owned = self.places(self.left)
-        theirs = [t for t in self.takes(second, self.right)
-                  if (t.job.placed.deposit.script().hex(), t.job.placed.position, t.slot) in owned]
-        self.assertTrue(theirs, "a place of the left door, offered on the right after the fallback")
-        self.assertTrue(second.autonomous.tell_taken(second, None, theirs[:1], int(ar.time.time())))
-        self.assertEqual(len(waits), ar.HEAD_WAIT_STEPS, "another door may have handed it out: it waits")
+        self.assertFalse(second.autonomous.tell_taken(second, None, theirs[:1], int(ar.time.time())), "silence is no yes")
+        self.assertEqual(len(waits), ar.GRANT_STEPS)
 
     def test_without_the_doors_every_door_offers_every_place(self):
         for node in (self.left, self.right):

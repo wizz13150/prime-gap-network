@@ -76,6 +76,12 @@ SEARCH_CHECK_SECONDS = 3.0
 # free miner, a node that only watches, a node gone): then the takes that may cross are awaited, as before. Safety
 # never rests on it (a crossing is still awaited and ranked): it only says how long an owner keeps its place first.
 OWNER_FALLBACK_SECONDS = 3.0
+# The owner of a place alone decides who computes it, as the holder of a lock does (Gray and Cheriton 1989, leases;
+# Chubby 2006): it says yes to the first search it hears, signed, to every node. Any other door waits for that yes and
+# never takes silence for one: bench zero-doublon58 (21 Dec 2026), a take reached two doors 5 s and 7 s after its
+# signature, they waited 3 s, and one audit was computed twice. No yes in time: the miner goes to other work.
+GRANT = "audit-grant"
+GRANT_STEPS, GRANT_STEP_SECONDS = 100, 0.1
 # A door may hold a search whose reply was lost: the miner asks again before it leaves, or the audit waits an hour
 # for a miner that went to other work (Astra, 20 Dec 2026, replayed on two doors).
 SEARCH_TRIES = 5
@@ -256,13 +262,12 @@ class AutonomousWorker:
         """The function that gives (count, trace) for each centile of this slot."""
         return self.compute
 
-    def perform(self, worker, task, submit, following=None):
+    def perform(self, worker, task, submit):
         """Voie B: the cards of one machine claim an audit in their shared folder before asking the door, so two
         cards never begin it, even in the same second (which the door, seeing one identity, cannot tell apart).
-        following: the audit this card computes next. Its claim and its take are made while this one computes
-        (_take_ahead), so the door's wait for crossing takes (note_taken, 3 s) no longer leaves the card idle."""
-        ahead = _taken_ahead(worker, task)
-        claim, taken = ahead if ahead is not None else (_card_claim(worker, task), None)
+        An audit is taken when its computation is next, never ahead: a take made while the card computed another one
+        was 20 s old when its search began, a rival computing it for 16 s (bench zero-doublon58, 21 Dec 2026)."""
+        claim = _card_claim(worker, task)
         if claim is False:
             worker.status("Another card of this miner computes this audit. Moving to other work.")
             return False
@@ -282,8 +287,7 @@ class AutonomousWorker:
                 queue(under_claim)
                 handed.append(under_claim)
         try:
-            ahead_args = () if taken is None and following is None else (taken, following)
-            return self._perform(worker, task, submit, *ahead_args)
+            return self._perform(worker, task, submit)
         finally:
             if claim is not None and not handed:
                 _release_claim(claim)
@@ -364,14 +368,13 @@ class AutonomousWorker:
         self.tell_taken(worker, None, (task,))
         return "taken", since, redraw
 
-    def _perform(self, worker, task, submit, taken=None, following=None):
-        decision = self._take(worker, task) if taken is None else taken
-        if decision is None or decision[0] == "refused":
+    def _perform(self, worker, task, submit):
+        decision = self._take(worker, task)
+        if decision is None:
             return False
         if decision[0] == "kept":
             return self._send_kept(worker, task, decision[1], decision[2], submit)
         _, since, redraw = decision
-        _take_ahead(self, worker, following)
         while True:
             outcome = redraw if type(redraw) is dict else self._search(worker, task, since)
             if type(outcome) is not dict:
@@ -526,71 +529,6 @@ def _search_second(worker, task, fresh=False):
 
 
 _sending, _sending_lock = set(), Lock()
-# The next audit of a card, claimed and taken while the card computes the current one: {key: (thread, result)}.
-_ahead, _ahead_lock = {}, Lock()
-
-
-def _ahead_key(worker, task):
-    report = task.job.draw.report
-    return id(worker), report.request, report.identity, task.slot, task.job.draw.beacon
-
-
-def _take_ahead(rounds, worker, task):
-    """Claim (voie B) and take the card's next audit in a thread, while this card computes the current one. Course
-    zero-doublon52 (WIZZ, 20 Dec 2026): each audit computed 2 to 6 s after a take that waited 3 s for crossing takes
-    (note_taken), the card idle meanwhile. The same claim, the same take, the same door decision, only earlier."""
-    if not isinstance(task, Slot):
-        return
-    key = _ahead_key(worker, task)
-    result = []
-
-    def take():
-        claim = _card_claim(worker, task)
-        decision = None
-        if claim is not False:
-            try:
-                decision = rounds._take(worker, task)
-            except Exception:  # the card asks again itself, as it always did
-                decision = "again"
-        result.append((claim, decision))
-    with _ahead_lock:
-        if key in _ahead:
-            return
-        for old in [k for k in _ahead if k[0] == key[0]]:  # one audit ahead per card, never more
-            _drop_ahead(_ahead.pop(old))
-        thread = threading.Thread(target=take, daemon=True, name="audit-take-ahead")
-        _ahead[key] = thread, result
-    thread.start()
-
-
-def _drop_ahead(entry):
-    """An audit taken ahead that this card does not compute next: its claim is let go (the door's take lapses as a
-    stopped miner's does)."""
-    thread, result = entry
-    thread.join()
-    if result and result[0][0] not in (None, False):
-        _release_claim(result[0][0])
-
-
-def _taken_ahead(worker, task):
-    """(claim, decision) of this audit when it was taken ahead, once that take is over; None if it was not. Any
-    other audit taken ahead by this card is let go: the card computes this one."""
-    if not isinstance(task, Slot):
-        return None
-    key = _ahead_key(worker, task)
-    with _ahead_lock:
-        entry = _ahead.pop(key, None)
-        others = [_ahead.pop(k) for k in [k for k in _ahead if k[0] == key[0]]]
-    for other in others:
-        _drop_ahead(other)
-    if entry is None:
-        return None
-    thread, result = entry
-    thread.join()
-    claim, decision = result[0] if result else (False, None)
-    if decision == "again":
-        return claim, None  # the take failed on its way: asked again now, under the claim already held
-    return claim, ("refused",) if decision is None else decision
 
 
 def _keep_answer(worker, task, since, body):
@@ -728,6 +666,8 @@ class AutonomousRounds:
         # neighbour, first come first; violet, and closed to the other miners, until TAKE_HOLD_SECONDS are over. A
         # miner signs again as its search begins (since), held SEARCH_HOLD_SECONDS; one that stops delays it once.
         self.held = {}
+        self.grants = {}  # (report key, slot) -> the owner's last yes: seq, actor, since, take, beacon, by, piece
+        self.views = []  # [(doors, second they were replaced)]: a door decides only what it owned all along
         # (report key, slot, signature) -> beacon: the draw a take or search was signed on. An answer set aside on
         # another draw gives back the takes of that draw only, never a take its miner signed since on the chosen one.
         self.drawn_takes = {}
@@ -1176,6 +1116,8 @@ class AutonomousRounds:
         for key in [key for key in drawn if key[0] not in current]:
             del drawn[key]
         self.given = {key for key in getattr(self, "given", ()) if key[0] in current}
+        for key in [key for key in self.grants if key[0] not in current]:
+            del self.grants[key]
         requests = {request for request, _ in current}
         self.adopted = {key for key in self.adopted if key[0] in requests}
         self.refused = {key for key in self.refused if key[0] in requests}
@@ -1193,6 +1135,12 @@ class AutonomousRounds:
         if since is not None:
             keys = [((number, report), slot, beacon) for number, report, beacon, slot in taken]
             settled = since + HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1  # since is a whole second
+            with self.lock:
+                asked_again = self._owner_view() is not None and any(
+                    self._began(key, slot, actor) == since for key, slot, _ in keys)
+            if asked_again:  # asked again before the owner's yes came: that yes is awaited, then told
+                self._await_grants(keys)
+                settled = 0
             for attempt in range(2):
                 with self.lock:
                     again = any(self._began(key, slot, actor) == since for key, slot, _ in keys)
@@ -1213,6 +1161,7 @@ class AutonomousRounds:
                     if outranked or attempt or time.time() >= settled:
                         held = not outranked and all(self._searching(key, slot, actor, since)
                                                      and self._open_to(key, slot, actor, since)
+                                                     and self._allowed(key, slot, actor, since)
                                                      for key, slot, _ in keys)
                         if held and len(keys) == 1:
                             # None on the same draw, or while the new one cannot be read yet: asked again in 3 s.
@@ -1222,8 +1171,8 @@ class AutonomousRounds:
                         return dict(request=request, accepted=held, outranked=outranked)
                 time.sleep(max(0.0, min(settled - time.time(), HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1)))
         accepted, crossed, foreign = True, [], False
-        view = self._owner_view()
         with self.lock:
+            view = self._owner_view()
             for index, (number, report, beacon, slot) in enumerate(taken):
                 found = self._find(number, report)
                 if (found is None or found[1].draw.beacon != beacon
@@ -1242,6 +1191,8 @@ class AutonomousRounds:
                     if not self._owned_here(view, found[1], slot):
                         foreign = True
                 self._hold((number, report), slot, actor, signature, since, beacon)
+                if since is not None:
+                    self._decide(view, (number, report), slot)
                 if since is not None and not self._searching((number, report), slot, actor, since):
                     accepted = False  # the place is full of takes (MAX_TAKES): nothing held, no search
                 (self.takes if since is None else self.searches).setdefault((number, report), {})[beacon, slot] = \
@@ -1249,10 +1200,11 @@ class AutonomousRounds:
                                       taken=taken, item=index, signature=signature, **_since(since)))
         if self.announce is not None:
             self.announce()
-        # Only a take another door may have handed out too waits for the takes that may cross it: a place this door
-        # owns is offered by no other door (_offered_here) within OWNER_FALLBACK_SECONDS.
-        for _ in range(HEAD_WAIT_STEPS if crossed and foreign else 0):
-            time.sleep(HEAD_WAIT_SECONDS)
+        if view is not None:
+            self._await_grants([(key, slot, None) for *key, slot in crossed])
+        else:  # no other door is known: a take that may cross this one is awaited, then ranked (_hold)
+            for _ in range(HEAD_WAIT_STEPS if crossed and foreign else 0):
+                time.sleep(HEAD_WAIT_SECONDS)
         with self.lock:
             for number, report, slot in crossed:
                 found = self._find(number, report)
@@ -1260,6 +1212,7 @@ class AutonomousRounds:
                 # the audit from everybody for its hour (bench zero-doublon43, 20 Dec 2026, ticket 28: the draw
                 # changed during this wait). The search goes on, and its next question gets that draw (_redraw).
                 accepted &= (found is not None and self._free(found[0], found[1], slot, actor, since)
+                             and self._allowed((number, report), slot, actor, since)
                              and self._searching((number, report), slot, actor, since))
         return dict(request=request, accepted=accepted)
 
@@ -1469,7 +1422,8 @@ class AutonomousRounds:
 
     def _owner_view(self):
         """(doors, this door) when this node hears at least one other door that hands out audits; None otherwise:
-        then every door offers every audit, as before."""
+        then every door offers every audit, as before. Notes when the doors changed (_decides). Caller holds the
+        lock."""
         loads = getattr(getattr(self.service, "gateway", None), "node_loads", None)
         if loads is None or not callable(getattr(loads, "doors", None)):
             return None
@@ -1477,12 +1431,86 @@ class AutonomousRounds:
             doors, me = loads.doors(), loads.me()
         except Exception:
             return None
-        return (doors, me) if len(doors) >= 2 and me in doors else None
+        if not any(door != me for door in doors):
+            return None
+        now, views = time.monotonic(), self.views
+        if not views or views[-1][0] != doors:
+            if views:
+                views[-1] = views[-1][0], now
+            else:
+                views.append(((), now))  # a door that starts owned nothing before
+            views.append((doors, None))
+            views[:] = [v for v in views if v[1] is None or now - v[1] < LISTEN_SECONDS]
+        return doors, me
 
     @staticmethod
     def _place(job, slot):
-        r = job.draw.report
-        return r.request, r.identity[::-1].hex(), slot, job.draw.beacon
+        # Never the draw: two nodes that hold one report on two draws must name the same owner.
+        return _report_key(job) + (slot,)
+
+    def _decides(self, view, place):
+        """May this door say yes for that place: its owner, and already so in every view of the last LISTEN_SECONDS.
+        A place that changes owner is decided by nobody meanwhile: the new owner hears the yes given before."""
+        now = time.monotonic()
+        return all(doors and self._owner_of(doors, place) == view[1] for doors, until in self.views
+                   if until is None or now - until < LISTEN_SECONDS)
+
+    def _granted(self, report, slot):
+        """The owner's yes on this place while the search it names is held here; None otherwise. Caller holds the
+        lock."""
+        grant = self.grants.get((report, slot))
+        return grant if grant and self._searching(report, slot, grant["actor"], grant["since"]) else None
+
+    def _allowed(self, report, slot, actor, since):
+        """Did the owner of this place say yes to this very search? Caller holds the lock."""
+        if self._owner_view() is None:
+            return True
+        grant = self._granted(report, slot)
+        return grant is not None and (grant["actor"], grant["since"]) == (actor, since)
+
+    def _decide(self, view, report, slot):
+        """The owner's yes to the first search it holds on a place nobody has. Signed and sent by GrantKind.pieces.
+        True when it was given now. Caller holds the lock."""
+        if view is None or not self._decides(view, report + (slot,)) or self._granted(report, slot) is not None:
+            return False
+        found = self._find(*report)
+        if found is None:
+            return False
+        now = time.monotonic()
+        for take, (actor, end, began) in self.held.get(report, {}).get(slot, {}).items():
+            # A take whose search has not begun yields to a search, as in _free.
+            if (began is None or now >= end or slot in self.answers.get(found[0], ())
+                    or any(author == actor for author, _ in self.disputes.get(found[0], ()))):
+                continue
+            last = self.grants.get((report, slot))
+            self.grants[report, slot] = dict(
+                seq=last["seq"] + 1 if last else 1, actor=actor, since=began, take=take, by=view[1], piece=None,
+                beacon=getattr(self, "drawn_takes", {}).get((report, slot, take), found[1].draw.beacon))
+            self._give(report, slot)
+            return True
+        return False
+
+    def _give(self, report, slot):
+        """Hold the search the owner said yes to, and nothing else on that place. Caller holds the lock."""
+        grant = self.grants[report, slot]
+        takes, now = self.held.setdefault(report, {}).setdefault(slot, {}), time.monotonic()
+        spent = (report, grant["beacon"], slot, grant["actor"]) in getattr(self, "given", ())
+        left = min(SEARCH_HOLD_SECONDS, grant["since"] + SEARCH_HOLD_SECONDS - time.time())
+        for signature, (who, _, began) in list(takes.items()):
+            if began is not None:
+                takes[signature] = who, 0, began
+        takes[grant["take"]] = grant["actor"], 0 if spent else now + left, grant["since"]
+
+    def _await_grants(self, keys):
+        """Until the owner decided every one of these places, or GRANT_STEPS are over."""
+        for step in range(GRANT_STEPS + 1):
+            with self.lock:
+                if self._owner_view() is None or all(self._granted(key if type(key) is tuple else tuple(key), slot)
+                                                     for key, slot, _ in keys):
+                    return
+            if step < GRANT_STEPS:
+                time.sleep(GRANT_STEP_SECONDS)
+        self.service.stats["grants_missed"] = self.service.stats.get("grants_missed", 0) + 1
 
     @staticmethod
     def _owner_of(doors, place):
@@ -1506,8 +1534,8 @@ class AutonomousRounds:
         return now - seen.setdefault(place, now) >= OWNER_FALLBACK_SECONDS
 
     def offers(self, actor, tip, limit=AUDIT_SLOTS_PER_TICKET):
-        view = self._owner_view()
         with self.lock:
+            view = self._owner_view()
             if self.head != tip or not limit or time.monotonic() < self.offers_from:
                 return []
             now = time.monotonic()
@@ -1573,6 +1601,11 @@ class AutonomousRounds:
                 self.drawn_takes.setdefault((report, slot, signature), beacon)
         if since is None:
             return
+        if self._granted(report, slot) is not None:
+            self._give(report, slot)  # decided: any other search holds nothing
+            return
+        if self._owner_view() is not None:
+            return  # its owner decides, never a rank two doors may read at two moments
         searches = {signature: _search_rank(report, who, slot, began)
                     for signature, (who, end, began) in takes.items() if began is not None and now < end}
         if not searches:
@@ -1588,6 +1621,9 @@ class AutonomousRounds:
         knows (_free); a search relayed from another door is ranked, alike on every node. Caller holds the lock."""
         # Voie B (bench zero-doublon7, 20 Dec 2026): two cards of one identity are two searches. A search is its
         # miner and its second, so another card's earlier search outranks this one as another miner's would.
+        grant = self._granted(report, slot)
+        if grant is not None or self._owner_view() is not None:
+            return grant is not None and (grant["actor"], grant["since"]) != (actor, since)
         now, mine = time.monotonic(), _search_rank(report, actor, slot, since)
         return any(_search_rank(report, who, slot, began) < mine
                    for who, end, began in self.held.get(report, {}).get(slot, {}).values()
@@ -2343,7 +2379,10 @@ class TakenKind:
                 raise ValueError("The report of this take is not here now")  # offered again by the relay
             rounds.offered.setdefault(found[0], set()).add((slot, item["actor"]))
             rounds._hold((request, report), slot, item["actor"], item["signature"], item.get("since"), beacon)
+            decided = item.get("since") is not None and rounds._decide(rounds._owner_view(), (request, report), slot)
             rounds.touched.add(request)
+        if decided and rounds.announce is not None:
+            rounds.announce()
 
     def pieces(self):
         rounds = self.rounds
@@ -2363,3 +2402,90 @@ class SearchTakenKind(TakenKind):
     name = SEARCH_TAKEN
     fields = TakenKind.fields | {"since"}
     held, searching = "searches", True
+
+
+def _grant_challenge(genesis, item):
+    return "PGN_AUDIT_GRANT_V1\n" + json.dumps([genesis] + [item[key] for key in sorted(GrantKind.signed)],
+                                               separators=(",", ":"))
+
+
+class GrantKind:
+    """The yes of the door that owns an audit place to one search, signed by that door, for every node."""
+    name = GRANT
+    signed = frozenset({"owner", "node", "request", "report", "beacon", "slot", "actor", "since", "take", "seq"})
+
+    def __init__(self, rounds):
+        self.rounds = rounds
+
+    def _item(self, data):
+        item = decode_piece(data, self.rounds.service.genesis, self.signed | {"genesis", "signature"})
+        for key in ("request", "report", "beacon"):
+            _id(item[key])
+        _check_since(item["since"])
+        _require(item["since"] is not None and item["slot"] in (0, 1) and type(item["slot"]) is int
+                 and type(item["seq"]) is int and item["seq"] > 0
+                 and all(type(item[key]) is str for key in ("owner", "node", "actor", "take", "signature")),
+                 "Malformed audit grant")
+        return item, ((item["request"], item["report"]), item["slot"])
+
+    def wake_keys(self, data):
+        item, _ = self._item(data)
+        return {("report", item["report"])}, ()
+
+    def _older(self, key, item, data):
+        known = self.rounds.grants.get(key)
+        return known is not None and known["piece"] != data and known["seq"] >= item["seq"]
+
+    def verify(self, data):
+        rounds = self.rounds
+        try:
+            item, key = self._item(data)
+            challenge = _grant_challenge(rounds.service.genesis, item)
+        except Exception:
+            return False
+        if item["since"] + SEARCH_HOLD_SECONDS <= time.time():
+            return STALE
+        with rounds.lock:
+            if self._older(key, item, data):
+                return STALE
+            if rounds._find(*key[0]) is None or rounds._owner_view() is None:
+                return None
+            place, by = key[0] + (key[1],), (item["owner"], item["node"])
+            if not any(doors and rounds._owner_of(doors, place) == by for doors, _ in rounds.views):
+                return None  # not its owner here (yet): judged again
+        return rounds.service.gateway.node_loads.verify_signature(item["owner"], item["signature"], challenge)
+
+    def deliver(self, data):
+        rounds = self.rounds
+        item, key = self._item(data)
+        with rounds.lock:
+            found = rounds._find(*key[0])
+            if found is None:
+                raise ValueError("The report of this grant is not here now")  # offered again by the relay
+            if self._older(key, item, data):
+                return
+            rounds.offered.setdefault(found[0], set()).add((item["slot"], item["actor"]))
+            rounds.grants[key] = dict({name: item[name] for name in ("seq", "actor", "since", "take", "beacon")},
+                                      by=(item["owner"], item["node"]), piece=data)
+            rounds._give(*key)
+            rounds.touched.add(item["request"])
+
+    def pieces(self):
+        rounds, service = self.rounds, self.rounds.service
+        with rounds.lock:
+            view = rounds._owner_view()
+            if view is None:
+                return []
+            for report, slots in list(rounds.held.items()):
+                for slot in list(slots):
+                    rounds._decide(view, report, slot)  # a place it could not decide when its take came
+            live = [(key, grant) for key, grant in rounds.grants.items() if rounds._granted(*key) is grant]
+        out = []
+        for ((request, report), slot), grant in live:
+            if grant["piece"] is None:  # signed outside the lock: the wallet may be slow
+                item = dict(owner=grant["by"][0], node=grant["by"][1], request=request, report=report, slot=slot,
+                            **{name: grant[name] for name in ("seq", "actor", "since", "take", "beacon")})
+                item["signature"] = service.gateway.node_loads.sign(item["owner"], _grant_challenge(service.genesis, item))
+                grant["piece"] = encode_piece(dict(item, genesis=service.genesis))
+            out.append(grant["piece"])
+        return out
