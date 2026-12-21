@@ -18,6 +18,10 @@
 //   bootstrap the miner may answer too, and one author may give both answers,
 //   so a miner alone or two miners are audited (9 Dec 2026, Alex: the strict
 //   rule above left them with no audit at all).
+// - Free auditors (claims from draw.rules.free_from_height on): every author
+//   but the miner answers, however many authors the recent work holds; the
+//   window is no longer read (Alex, 20 Dec 2026: every miner audits every
+//   miner). The solo rule still needs a real bootstrap (few authors).
 #pragma once
 
 #include <pgn/gold_chain_rules.h>
@@ -89,6 +93,10 @@ inline GoldAuditDraw DrawGoldAuditors(std::span<const GoldWorkEntry> entries, co
 inline void SetSoloBootstrap(GoldAuditDraw& draw, int32_t claim_height)
 {
     draw.solo = draw.bootstrap && draw.rules.solo_from_height > 0 && claim_height >= draw.rules.solo_from_height;
+    // Free auditors: past the bootstrap too, any author but the miner, as during the bootstrap (bench
+    // zero-doublon47, WIZZ, 20 Dec 2026: with 25 miners, the same two ranked authors were the only ones allowed to
+    // audit every finished ticket, and the other 23 started their tickets without any audit).
+    if (draw.rules.free_from_height > 0 && claim_height >= draw.rules.free_from_height) draw.bootstrap = true;
 }
 
 inline uint32_t GoldAuditDrawWindow(uint32_t blocks_after_beacon, const GoldAuditDrawRules& rules = OpenGoldAuditDraw)

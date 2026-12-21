@@ -1117,6 +1117,129 @@ RPCMethod getpgngoldauditseed()
  }};
 }
 
+// One draw, as getpgngoldauditdraw reads it, with the chain's history, range policy and science policy read once by
+// the caller: getpgngoldauditdraws reads every draw of a tip under one lock (bench 52, 21 Dec 2026: a node read about
+// twenty draws one by one at each block, each one reading them again under cs_main, 12 to 14 s under load).
+template<class History,class Ranges,class ScienceOf>
+static UniValue PgnAuditDrawOf(ChainstateManager& manager,const History& history,const Ranges& ranges,ScienceOf&& science_of,
+    const UniValue& range_v,const UniValue& actor_v,const UniValue& member_v) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+  using namespace compact_gold_audit;
+  const auto& chain=manager.GetConsensus().hashGenesisBlock;
+  const auto& tip=Tip(manager);
+  const auto rules=GoldChainRulesFor(chain);
+  const auto range=range_v.getInt<uint64_t>();
+  const auto& view=manager.ActiveChainstate().CoinsTip();
+  const auto exact_hash=[](const UniValue& value,const char* what){
+    const auto text=value.get_str();
+    const auto hash=uint256::FromHex(text);
+    if (!hash || hash->GetHex()!=text) throw JSONRPCError(RPC_INVALID_PARAMETER,what);
+    return *hash;
+  };
+  // A report of a batch that is not its block's Gold: the caller names the block and the report. The draw
+  // and the seed are computed as block validation computes them; the report's place in the batch is checked
+  // when its receipt is (ReadOpenReportAudit).
+  const bool batch_member=!member_v.isNull();
+  std::optional<uint256> member_request,member_report;
+  CScript member_owner;
+  const CBlockIndex* claimed_at{nullptr};
+  if (batch_member) {
+    const auto& member=member_v.get_obj();
+    const auto* block=manager.m_blockman.LookupBlockIndex(exact_hash(member["block"],"Expected an exact report block"));
+    member_request=exact_hash(member["request_id"],"Expected an exact report request");
+    member_report=exact_hash(member["report_id"],"Expected an exact report identity");
+    const auto owner=ParseHex(member["owner"].get_str());
+    if (owner.empty() || HexStr(owner)!=member["owner"].get_str())
+      throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected an exact report owner script");
+    member_owner=CScript{owner.begin(),owner.end()};
+    if (!block || tip.GetAncestor(block->nHeight)!=block)
+      throw JSONRPCError(RPC_VERIFY_ERROR,"The report's block is not on this branch");
+    if (!ReportAuditsActive(rules,block->nHeight))
+      throw JSONRPCError(RPC_VERIFY_ERROR,"This chain audits only the Gold of a block at this height");
+    claimed_at=block;
+  } else {
+    const auto fact=view.GetPgnFact(GoldPhysicalClaimKey(chain,range));
+    claimed_at=fact?manager.m_blockman.LookupBlockIndex(fact->block):nullptr;
+    if (!claimed_at || tip.GetAncestor(claimed_at->nHeight)!=claimed_at)
+      throw JSONRPCError(RPC_VERIFY_ERROR,"The range has no Gold claim on this branch");
+  }
+  // The anchor of the draw: the block after the claim, or the claim block itself once the audits open on the
+  // report's own block (ClaimAnchorActive, Alex 16 Dec 2026).
+  const auto anchor_height=AuditAnchorHeight(rules,claimed_at->nHeight);
+  const auto* beacon=anchor_height<=tip.nHeight?tip.GetAncestor(anchor_height):nullptr;
+  const auto& budget=*manager.m_options.pgn_candidate_science_budget;
+  // Before the beacon exists the ranks are unknown: the draw is read on the claim block's own hash
+  // only to report the claim and the bootstrap state.
+  const auto open=ReadOpenGoldAudit(view,tip,*claimed_at,beacon?beacon->GetBlockHash():claimed_at->GetBlockHash(),
+      history.archive,chain,budget.schedule.archive,budget.signature,batch_member?&member_owner:nullptr);
+  if (!open) throw JSONRPCError(RPC_VERIFY_ERROR,"The Gold claim or its recent work is unavailable");
+  if (batch_member && open->claim.request==*member_request)
+    throw JSONRPCError(RPC_VERIFY_ERROR,"This report is the block's Gold: read its draw without a report");
+  const ReportScope scope{ToHash(chain),ToHash(open->claim.request)};
+  const uint256 report=batch_member ? *member_report :
+      uint256{ReportIdentity(scope,open->claim.proof.count_root,open->claim.proof.scientific_root)};
+  const auto& audited_request=batch_member ? *member_request : open->claim.request;
+  const auto& audited_owner=batch_member ? member_owner : open->claim.owner;
+  UniValue result{UniValue::VOBJ};
+  result.pushKV("claim_block",claimed_at->GetBlockHash().GetHex());
+  if (AutonomousAuditsActive(rules, claimed_at->nHeight)) result.pushKV("autonomous", true);
+  result.pushKV("request_id",audited_request.GetHex());
+  result.pushKV("report_id",report.GetHex());
+  result.pushKV("owner",HexStr(audited_owner));
+  // What a drawn auditor recomputes, read from this node's own policies, never from the miner:
+  // the claimed range's integers and the merit target of its counts.
+  // The target is the one the claim block was validated with (its parent's), never the tip's: the target
+  // moves from block to block (elapsed controller, hourly target), and the counts must match the miner's.
+  const auto* claim_parent=claimed_at->pprev?claimed_at->pprev:claimed_at;
+  const auto& science=science_of(*claim_parent);
+  if(ranges.policy&&science.policy){
+    const auto& pool=ranges.policy->Definition();
+    const Integer start=pool.origin+pool.width*range;
+    Integer end=start+pool.width;
+    if(pool.limit&&end>*pool.limit)end=*pool.limit;
+    if(end>start){
+      result.pushKV("start",start.convert_to<std::string>());
+      result.pushKV("end",end.convert_to<std::string>());
+      const auto& evidence=science.policy->Definition().evidence;
+      result.pushKV("target_numerator",evidence.target_numerator.template convert_to<std::string>());
+      result.pushKV("target_denominator",evidence.target_denominator.template convert_to<std::string>());
+    }
+  }
+  // Once a receipt for this range is in a block, its audit is over: nobody answers or carries it again.
+  const bool settled=batch_member
+      ? view.GetPgnFact(EarlyReportAuditKey(chain,TicketAuditSubject(*member_request,member_owner))).has_value()
+      : view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value();
+  // One settled report per ticket: the block after the tip refuses this report for good on this branch, so its
+  // audit is over too, and no block builder carries its receipt.
+  const bool superseded=batch_member && !settled && UniqueTicketsActive(rules,tip.nHeight+1) &&
+      TicketRangeTaken(view,chain,range);
+  result.pushKV("audited",settled || superseded);
+  if (superseded) result.pushKV("superseded",true);
+  result.pushKV("bootstrap",open->draw.bootstrap);
+  // Solo bootstrap (claims from solo_from_height on): the miner may answer its own Gold, one author twice.
+  result.pushKV("solo",open->draw.solo);
+  result.pushKV("entries",uint64_t{open->draw.ranked.size()});
+  if (beacon) {
+    const auto blocks=uint32_t(tip.nHeight-beacon->nHeight);
+    result.pushKV("beacon",beacon->GetBlockHash().GetHex());
+    result.pushKV("seed",GoldOpenAuditSeed(chain,beacon->GetBlockHash(),audited_request,report).GetHex());
+    result.pushKV("window",uint64_t{GoldAuditDrawWindow(blocks,open->draw.rules)});
+    UniValue ranked{UniValue::VARR};
+    for (size_t rank=0;rank<open->draw.ranked.size()&&rank<open->draw.rules.limit;++rank)
+      ranked.push_back(HexStr(open->draw.ranked[rank]));
+    result.pushKV("ranked",ranked);
+    if (!actor_v.isNull()) {
+      const auto bytes=ParseHex(actor_v.get_str());
+      if (bytes.empty() || HexStr(bytes)!=actor_v.get_str())
+        throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected an exact actor script");
+      result.pushKV("drawn",GoldAuditorDrawn(open->draw,CScript{bytes.begin(),bytes.end()},audited_owner,blocks));
+    }
+  } else {
+    result.pushKV("ranked",UniValue{UniValue::VARR});
+  }
+  return result;
+}
+
 RPCMethod getpgngoldauditdraw()
 {
  return RPCMethod{"getpgngoldauditdraw","Issuer-free chains: the audit seed and auditor draw of a claimed Gold range, as block validation computes them.",{
@@ -1159,119 +1282,77 @@ RPCMethod getpgngoldauditdraw()
     throw JSONRPCError(RPC_MISC_ERROR,"This chain enrolls its auditors");
   if (request.params[1].get_str()!=tip.GetBlockHash().GetHex())
     throw JSONRPCError(RPC_VERIFY_ERROR,"The accepted tip changed");
-  const auto range=request.params[0].getInt<uint64_t>();
-  const auto& view=manager.ActiveChainstate().CoinsTip();
-  const auto exact_hash=[](const UniValue& value,const char* what){
-    const auto text=value.get_str();
-    const auto hash=uint256::FromHex(text);
-    if (!hash || hash->GetHex()!=text) throw JSONRPCError(RPC_INVALID_PARAMETER,what);
-    return *hash;
-  };
-  // A report of a batch that is not its block's Gold: the caller names the block and the report. The draw
-  // and the seed are computed as block validation computes them; the report's place in the batch is checked
-  // when its receipt is (ReadOpenReportAudit).
-  const bool batch_member=!request.params[3].isNull();
-  std::optional<uint256> member_request,member_report;
-  CScript member_owner;
-  const CBlockIndex* claimed_at{nullptr};
-  if (batch_member) {
-    const auto& member=request.params[3].get_obj();
-    const auto* block=manager.m_blockman.LookupBlockIndex(exact_hash(member["block"],"Expected an exact report block"));
-    member_request=exact_hash(member["request_id"],"Expected an exact report request");
-    member_report=exact_hash(member["report_id"],"Expected an exact report identity");
-    const auto owner=ParseHex(member["owner"].get_str());
-    if (owner.empty() || HexStr(owner)!=member["owner"].get_str())
-      throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected an exact report owner script");
-    member_owner=CScript{owner.begin(),owner.end()};
-    if (!block || tip.GetAncestor(block->nHeight)!=block)
-      throw JSONRPCError(RPC_VERIFY_ERROR,"The report's block is not on this branch");
-    if (!ReportAuditsActive(rules,block->nHeight))
-      throw JSONRPCError(RPC_VERIFY_ERROR,"This chain audits only the Gold of a block at this height");
-    claimed_at=block;
-  } else {
-    const auto fact=view.GetPgnFact(GoldPhysicalClaimKey(chain,range));
-    claimed_at=fact?manager.m_blockman.LookupBlockIndex(fact->block):nullptr;
-    if (!claimed_at || tip.GetAncestor(claimed_at->nHeight)!=claimed_at)
-      throw JSONRPCError(RPC_VERIFY_ERROR,"The range has no Gold claim on this branch");
-  }
-  // The anchor of the draw: the block after the claim, or the claim block itself once the audits open on the
-  // report's own block (ClaimAnchorActive, Alex 16 Dec 2026).
-  const auto anchor_height=AuditAnchorHeight(rules,claimed_at->nHeight);
-  const auto* beacon=anchor_height<=tip.nHeight?tip.GetAncestor(anchor_height):nullptr;
   const auto history=ReadOwnHistory(manager);
+  const auto& view=manager.ActiveChainstate().CoinsTip();
   const auto& budget=*manager.m_options.pgn_candidate_science_budget;
-  // Before the beacon exists the ranks are unknown: the draw is read on the claim block's own hash
-  // only to report the claim and the bootstrap state.
-  const auto open=ReadOpenGoldAudit(view,tip,*claimed_at,beacon?beacon->GetBlockHash():claimed_at->GetBlockHash(),
-      history.archive,chain,budget.schedule.archive,budget.signature,batch_member?&member_owner:nullptr);
-  if (!open) throw JSONRPCError(RPC_VERIFY_ERROR,"The Gold claim or its recent work is unavailable");
-  if (batch_member && open->claim.request==*member_request)
-    throw JSONRPCError(RPC_VERIFY_ERROR,"This report is the block's Gold: read its draw without a report");
-  const ReportScope scope{ToHash(chain),ToHash(open->claim.request)};
-  const uint256 report=batch_member ? *member_report :
-      uint256{ReportIdentity(scope,open->claim.proof.count_root,open->claim.proof.scientific_root)};
-  const auto& audited_request=batch_member ? *member_request : open->claim.request;
-  const auto& audited_owner=batch_member ? member_owner : open->claim.owner;
-  UniValue result{UniValue::VOBJ};
-  result.pushKV("claim_block",claimed_at->GetBlockHash().GetHex());
-  if (AutonomousAuditsActive(rules, claimed_at->nHeight)) result.pushKV("autonomous", true);
-  result.pushKV("request_id",audited_request.GetHex());
-  result.pushKV("report_id",report.GetHex());
-  result.pushKV("owner",HexStr(audited_owner));
-  // What a drawn auditor recomputes, read from this node's own policies, never from the miner:
-  // the claimed range's integers and the merit target of its counts.
   const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
-  // The target is the one the claim block was validated with (its parent's), never the tip's: the target
-  // moves from block to block (elapsed controller, hourly target), and the counts must match the miner's.
-  const auto* claim_parent=claimed_at->pprev?claimed_at->pprev:claimed_at;
-  const auto science=ReadChainSciencePolicy(view,*claim_parent,history.archive,budget.schedule.archive,budget.policy,
-      &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
-  if(ranges.policy&&science.policy){
-    const auto& pool=ranges.policy->Definition();
-    const Integer start=pool.origin+pool.width*range;
-    Integer end=start+pool.width;
-    if(pool.limit&&end>*pool.limit)end=*pool.limit;
-    if(end>start){
-      result.pushKV("start",start.convert_to<std::string>());
-      result.pushKV("end",end.convert_to<std::string>());
-      const auto& evidence=science.policy->Definition().evidence;
-      result.pushKV("target_numerator",evidence.target_numerator.convert_to<std::string>());
-      result.pushKV("target_denominator",evidence.target_denominator.convert_to<std::string>());
+  const auto science_of=[&](const CBlockIndex& parent){
+    return ReadChainSciencePolicy(view,parent,history.archive,budget.schedule.archive,budget.policy,
+        &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
+  };
+  return PgnAuditDrawOf(manager,history,ranges,science_of,request.params[0],request.params[2],request.params[3]);
+ }};
+}
+
+RPCMethod getpgngoldauditdraws()
+{
+ return RPCMethod{"getpgngoldauditdraws","Issuer-free chains: several audit draws of one tip in one call, each as getpgngoldauditdraw "
+   "reads it; the chain's history and policies are read once.",{
+  {"head_hash",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Exact active chain tip"},
+  {"draws",RPCArg::Type::ARR,RPCArg::Optional::NO,"At most 256 draws",{
+   {"draw",RPCArg::Type::OBJ,RPCArg::Optional::OMITTED,"The arguments of getpgngoldauditdraw",{
+    {"range",RPCArg::Type::NUM,RPCArg::Optional::NO,"Claimed Gold range"},
+    {"actor",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Script to test against the draw"},
+    {"report",RPCArg::Type::OBJ,RPCArg::Optional::OMITTED,"A report of a block's report batch that is not its Gold",{
+     {"block",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Block whose report batch holds the report"},
+     {"request_id",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's request"},
+     {"report_id",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's identity"},
+     {"owner",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's owner, never drawn"}}}}}}}},
+ RPCResult{RPCResult::Type::ANY,"","One entry per draw, in order: the getpgngoldauditdraw result, or {\"error\": message}"},
+ RPCExamples{""},
+ [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
+  using namespace compact_gold_audit;
+  auto& manager=EnsureAnyChainman(request.context);LOCK(cs_main);RequireNative(manager);
+  const auto& chain=manager.GetConsensus().hashGenesisBlock;
+  const auto& tip=Tip(manager);
+  const auto rules=GoldChainRulesFor(chain);
+  if (!NativeArchiveFreeGold(chain) || !OpenGoldAudits(rules))
+    throw JSONRPCError(RPC_MISC_ERROR,"This chain enrolls its auditors");
+  if (request.params[0].get_str()!=tip.GetBlockHash().GetHex())
+    throw JSONRPCError(RPC_VERIFY_ERROR,"The accepted tip changed");
+  const auto& draws=request.params[1].get_array();
+  if (draws.size()>256) throw JSONRPCError(RPC_INVALID_PARAMETER,"At most 256 draws");
+  const auto history=ReadOwnHistory(manager);
+  const auto& view=manager.ActiveChainstate().CoinsTip();
+  const auto& budget=*manager.m_options.pgn_candidate_science_budget;
+  const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
+  const auto read_science=[&](const CBlockIndex& parent){
+    return ReadChainSciencePolicy(view,parent,history.archive,budget.schedule.archive,budget.policy,
+        &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
+  };
+  std::map<const CBlockIndex*,std::decay_t<decltype(read_science(tip))>> sciences;
+  const auto science_of=[&](const CBlockIndex& parent)->const auto&{
+    auto found=sciences.find(&parent);
+    if (found==sciences.end()) found=sciences.emplace(&parent,read_science(parent)).first;
+    return found->second;
+  };
+  UniValue out{UniValue::VARR};
+  for (const auto& draw:draws.getValues()) {
+    try {
+      if (!draw.isObject()) throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a draw object");
+      out.push_back(PgnAuditDrawOf(manager,history,ranges,science_of,draw["range"],draw["actor"],draw["report"]));
+    } catch (const UniValue& error) {
+      UniValue failed{UniValue::VOBJ};
+      const auto& message=error.find_value("message");
+      failed.pushKV("error",message.isStr()?message.get_str():"draw unavailable");
+      out.push_back(failed);
+    } catch (const std::exception& error) {
+      UniValue failed{UniValue::VOBJ};
+      failed.pushKV("error",error.what());
+      out.push_back(failed);
     }
   }
-  // Once a receipt for this range is in a block, its audit is over: nobody answers or carries it again.
-  const bool settled=batch_member
-      ? view.GetPgnFact(EarlyReportAuditKey(chain,TicketAuditSubject(*member_request,member_owner))).has_value()
-      : view.GetPgnFact(EarlyGoldAuditRangeKey(chain,range)).has_value();
-  // One settled report per ticket: the block after the tip refuses this report for good on this branch, so its
-  // audit is over too, and no block builder carries its receipt.
-  const bool superseded=batch_member && !settled && UniqueTicketsActive(rules,tip.nHeight+1) &&
-      TicketRangeTaken(view,chain,range);
-  result.pushKV("audited",settled || superseded);
-  if (superseded) result.pushKV("superseded",true);
-  result.pushKV("bootstrap",open->draw.bootstrap);
-  // Solo bootstrap (claims from solo_from_height on): the miner may answer its own Gold, one author twice.
-  result.pushKV("solo",open->draw.solo);
-  result.pushKV("entries",uint64_t{open->draw.ranked.size()});
-  if (beacon) {
-    const auto blocks=uint32_t(tip.nHeight-beacon->nHeight);
-    result.pushKV("beacon",beacon->GetBlockHash().GetHex());
-    result.pushKV("seed",GoldOpenAuditSeed(chain,beacon->GetBlockHash(),audited_request,report).GetHex());
-    result.pushKV("window",uint64_t{GoldAuditDrawWindow(blocks,open->draw.rules)});
-    UniValue ranked{UniValue::VARR};
-    for (size_t rank=0;rank<open->draw.ranked.size()&&rank<open->draw.rules.limit;++rank)
-      ranked.push_back(HexStr(open->draw.ranked[rank]));
-    result.pushKV("ranked",ranked);
-    if (!request.params[2].isNull()) {
-      const auto bytes=ParseHex(request.params[2].get_str());
-      if (bytes.empty() || HexStr(bytes)!=request.params[2].get_str())
-        throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected an exact actor script");
-      result.pushKV("drawn",GoldAuditorDrawn(open->draw,CScript{bytes.begin(),bytes.end()},audited_owner,blocks));
-    }
-  } else {
-    result.pushKV("ranked",UniValue{UniValue::VARR});
-  }
-  return result;
+  return out;
  }};
 }
 
@@ -2146,6 +2227,6 @@ void RegisterPgnNativeRPCCommands(CRPCTable& table){
  static const CRPCCommand verify_epoch_lease{"hidden", &pgnverifyepochlease};
  table.appendCommand(lease_authorities.name, &lease_authorities);
  table.appendCommand(verify_epoch_lease.name, &verify_epoch_lease);
- static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldauditdraw},{"mining",&getpgngoldpriordraw},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
+ static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldauditdraw},{"mining",&getpgngoldauditdraws},{"mining",&getpgngoldpriordraw},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
  for(const auto& command:commands)table.appendCommand(command.name,&command);
 }
