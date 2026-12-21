@@ -80,6 +80,49 @@ class OwnerNeverComesBack(early.EarlyRosettes):
         self.assertEqual(sorted(done), ["aa" * 32, "bb" * 32])
 
 
+    def test_a_builder_stopped_with_the_engine_is_built_again_and_handed_over(self):
+        """Bench zero-doublon56 (21 Dec 2026): the trial that kills the engine killed the proof builder of the handover
+        (CalledProcessError); left to the offer at the audit, the rosettes waited 81 s for the card, three Golds."""
+        from subprocess import CalledProcessError
+        from types import SimpleNamespace
+        miner, done, tries = self.new_miner(), [], []
+        early.worker.sleep = lambda seconds: None
+        self.addCleanup(lambda: setattr(early.worker, "sleep", __import__("time").sleep))
+
+        def offer(path, state, report, head, detailed, *, handover=False):
+            self.assertTrue(handover)
+            tries.append(1)
+            if len(tries) == 1:
+                raise CalledProcessError(-9, ["pgn-proof-builder"])
+            done.append(report.request)
+        miner._offer_rosettes = offer
+        state = dict(ticket="aa" * 32, report_root="cc" * 32)
+        path = Path(self.root) / "elsewhere" / ("dd" * 32 + ".json")
+        path.parent.mkdir(exist_ok=True)
+        miner._handover_rosettes(path, state, SimpleNamespace(request="dd" * 32), self.core.head)
+        miner._handover.join()
+        self.assertEqual((len(tries), done), (2, ["dd" * 32]), "built again at once, never left to the next look")
+
+    def test_a_builder_that_always_fails_is_left_to_the_audit_after_three_tries(self):
+        from subprocess import CalledProcessError
+        from types import SimpleNamespace
+        miner, tries = self.new_miner(), []
+        early.worker.sleep = lambda seconds: None
+        self.addCleanup(lambda: setattr(early.worker, "sleep", __import__("time").sleep))
+
+        def offer(path, state, report, head, detailed, *, handover=False):
+            tries.append(1)
+            raise CalledProcessError(1, ["pgn-proof-builder"])
+        miner._offer_rosettes = offer
+        state = dict(ticket="aa" * 32, report_root="cc" * 32)
+        path = Path(self.root) / "elsewhere" / ("ee" * 32 + ".json")
+        path.parent.mkdir(exist_ok=True)
+        miner._handover_rosettes(path, state, SimpleNamespace(request="ee" * 32), self.core.head)
+        miner._handover.join()
+        self.assertEqual(len(tries), 3, "bounded: three tries, then the next look hands it over again")
+        self.assertNotIn(("ee" * 32, "cc" * 32), miner._rosettes_handed)
+
+
 for _name in [name for name in dir(early.EarlyRosettes) if name.startswith("test")]:
     setattr(OwnerNeverComesBack, _name, None)  # those run in test_rosette_early; only the cases above run here
 

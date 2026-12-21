@@ -629,9 +629,13 @@ class CompactAuditHandoff:
                     detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
                     self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed, handover=True)
                     failures = None
-                except (WorkConnectionError, WorkServiceUnavailable):
-                    failures += 1  # the node or its gateway is unreachable: tried again
-                except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
+                except (WorkConnectionError, WorkServiceUnavailable, SubprocessError):
+                    # The node or its gateway is unreachable, or the proof builder was stopped or failed: tried again.
+                    # Bench zero-doublon56 (WIZZ, 21 Dec 2026): the engine of node A killed at 04:20:29 took its
+                    # builder with it; left to the offer at the audit, the rosettes of plage 71 waited for the card to
+                    # come back (04:22:28) and three Golds left without them (rosettes_manquantes).
+                    failures += 1
+                except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError):
                     failures = None  # offered again at its audit, as before
             if failures is None:
                 continue
@@ -1338,13 +1342,15 @@ class CompactAuditHandoff:
                 with self._lookup_lock:
                     self._lookup_waiting = []
                 return tuple(prepared)
+            # The ticket loop waiting for this pass hears "nothing" first: it starts its ticket at once. Bench
+            # zero-doublon56 (WIZZ, 21 Dec 2026): offering every due rosette here first held cards 19 to 23 s.
+            self._lookup_found_nothing(asked)
             if searched:  # never after a failed search: an unreachable node must not use up the rosette attempts
                 # One round over every due record, one attempt each (Astra, 20 Dec 2026: an empty pass offered one
                 # record and slept, two reports audited in one block waited two passes). Here, not beside: an empty
                 # pass has nothing else to do, and a restart finds the same records.
                 for _ in range(max(1, len(self._rosettes_due))):
                     self._offer_due_rosettes(cancelled)
-            self._lookup_found_nothing(asked)
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
             self._sleep_until_requested(remaining, cancelled)

@@ -83,7 +83,43 @@ class Lookup(unittest.TestCase):
         self.handoff._offer_due_rosettes = lambda cancelled: calls.append("offer")
         self.handoff._sleep_until_requested = lambda seconds, cancelled: stop.append(True)
         self.handoff.prepare_audits(lambda: bool(stop), 1)
-        self.assertEqual(calls, ["offer"] * 3, "one attempt for each due record before the pass sleeps")
+        self.offers_finished()
+        self.assertEqual(calls, ["offer"] * 3, "one attempt for each due record, beside the lookup")
+
+    def offers_finished(self):
+        import threading
+        for thread in [t for t in threading.enumerate() if t.name == "rosette-offers"]:
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+
+    def test_the_ticket_loop_hears_nothing_found_before_the_rosettes_are_offered(self):
+        # Bench zero-doublon56 (WIZZ, 21 Dec 2026): an empty pass offered every due rosette before answering the
+        # ticket loop's lookup; the card waited 19 to 23 s (AUDIT_LOOKUP_WAIT_SECONDS is 20).
+        import threading
+        offering, go, stop = threading.Event(), threading.Event(), []
+
+        def round_(head):
+            self.handoff._round_reached = True
+            return []
+        self.handoff.open_audit_round = round_
+        self.handoff.try_one = lambda cancelled, head: None
+        self.handoff._rosettes_due.update({"r1": None, "r2": None})
+
+        def offer(cancelled):
+            offering.set()
+            go.wait(10)
+        self.handoff._offer_due_rosettes = offer
+        self.handoff._sleep_until_requested = lambda seconds, cancelled: stop.append(True)
+        request = self.handoff.request_lookup()
+        lookup = threading.Thread(target=self.handoff.prepare_audits, args=(lambda: bool(stop), 1), daemon=True)
+        lookup.start()  # its own thread, as in the miner: the ticket loop only waits for request.finished
+        try:
+            self.assertTrue(offering.wait(10), "the rosettes are still offered")
+            self.assertTrue(request.finished.wait(1), "the ticket loop has its answer while the offers go on")
+        finally:
+            go.set()
+            lookup.join(30)
+            self.offers_finished()
 
 
 if __name__ == "__main__":
