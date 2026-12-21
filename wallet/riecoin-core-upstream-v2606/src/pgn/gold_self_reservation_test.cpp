@@ -528,13 +528,13 @@ static void OpenAudits()
     Need(GoldOpenAuditorsAllowed(ranked, {ranked.ranked[0], ranked.ranked[1]}, Author(42), owner, 0),
          "Below the free height, the two ranked authors still answer");
     SetSoloBootstrap(ranked, 100);
-    Need(ranked.bootstrap && !ranked.solo, "From the free height, open to all, never solo");
+    Need(ranked.bootstrap && ranked.solo, "From the free height, open to all, at any number of authors");
     Need(GoldOpenAuditorsAllowed(ranked, unranked, Author(42), owner, 0),
-         "From the free height, any two distinct non-miners answer, ranked or not");
+         "From the free height, any two authors answer, ranked or not");
     Need(GoldOpenAuditorsAllowed(ranked, {Author(1), Author(2)}, Author(42), owner, 7), "And later too");
-    Need(!GoldOpenAuditorsAllowed(ranked, strangers_owner, Author(42), owner, 0), "Free auditors: never the miner");
+    Need(GoldOpenAuditorsAllowed(ranked, strangers_owner, Author(42), owner, 0), "Free auditors: the miner too");
     const std::array<CScript, 2> one_twice{Author(40), Author(40)};
-    Need(!GoldOpenAuditorsAllowed(ranked, one_twice, Author(42), owner, 0), "Free auditors: two distinct authors");
+    Need(GoldOpenAuditorsAllowed(ranked, one_twice, Author(42), owner, 0), "Free auditors: two cards of one miner");
     Need(!GoldOpenAuditorsAllowed(ranked, unranked, owner, owner, 0), "Free auditors: the miner never opens");
     auto later = DrawGoldAuditors(entries, beacon, owner, free_rules);
     SetSoloBootstrap(later, 1000000);

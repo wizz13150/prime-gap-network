@@ -41,10 +41,9 @@ struct GoldAuditDrawRules {
     uint32_t limit{0};            // Ranks never drawn past this.
     uint32_t bootstrap_authors{0}; // Below this many distinct non-miners, any two non-miners answer.
     int32_t solo_from_height{0};   // 0: never. From this claim height, a bootstrap draw also admits the miner.
-    // 0: never. From this claim height, every author but the miner answers, however many authors there are: the
-    // window of two ranked authors (8 Dec 2026, d48963b, never decided by Alex or Robert) is gone (Alex, 20 Dec
-    // 2026: every miner audits every miner). A relaxation: no past block changes, and below bootstrap_authors
-    // distinct authors (every chain so far) nothing changes at all.
+    // 0: never. From this claim height, everybody answers, one author twice included, however many authors there
+    // are: the two distinct ranked authors (8 Dec 2026, d48963b, never decided by Alex or Robert) are gone. A
+    // relaxation: no past block changes, and below bootstrap_authors distinct authors nothing changes at all.
     int32_t free_from_height{0};
     constexpr bool operator==(const GoldAuditDrawRules&) const = default;
 };
