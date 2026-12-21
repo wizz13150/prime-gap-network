@@ -24,6 +24,15 @@ class OneTime(unittest.TestCase):
         for genesis, row in rules.RULE_TABLE[:-1]:
             self.assertEqual(row.hourly_tenths_from, 0, genesis)
 
+    def test_the_steady_target_has_one_time(self):
+        source = CORE.read_text(encoding="utf-8")
+        time, = re.findall(r"SteadyTargetFrom551f12d3\{(\d+)\}", source)
+        self.assertEqual(int(time), rules.STEADY_TARGET_FROM_551F12D3)
+        self.assertEqual(source.count("rules.steady_target_from = SteadyTargetFrom551f12d3"), 1)
+        self.assertEqual(rules.COLOUR_RULES.steady_target_from, rules.STEADY_TARGET_FROM_551F12D3)
+        for genesis, row in rules.RULE_TABLE[:-1]:
+            self.assertEqual(row.steady_target_from, 0, genesis)
+
 
 if __name__ == "__main__":
     unittest.main()

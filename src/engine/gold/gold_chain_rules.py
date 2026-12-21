@@ -89,6 +89,10 @@ class GoldChainRules:
     # 0.1 as in f776000, H the audited rate in T positions/s. The engine never computes it: it reads it from Core.
     hourly_tenths_from: int = 0
 
+    # Core steady_target_from (21 Dec 2026). 0: the hourly rule. > 0: from this parent median time past on, the target
+    # follows the audited tickets of the last hours at every block, checked by the Golds. The engine reads it from Core.
+    steady_target_from: int = 0
+
     def ticket_rosettes_active(self, carrier_height):
         """Core TicketRosettesActive."""
         return (type(carrier_height) is int and 0 < self.ticket_rosettes_from <= carrier_height
@@ -166,10 +170,13 @@ CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANC
 TICKET_ROSETTES_FROM_551F12D3 = 668
 # Core HourlyTenthsFrom551f12d3: the same parent median time past, 18 Dec 2026 20:00 UTC (21:00 in Paris).
 HOURLY_TENTHS_FROM_551F12D3 = 1797624000
+# Core SteadyTargetFrom551f12d3: the same time. 0: not decided yet, nothing changes. The delivery sets both.
+STEADY_TARGET_FROM_551F12D3 = 0
 # Core ColourGoldRules (Alex, 17 Dec 2026): the audits of a finished ticket at once, from block 1.
 COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor_from=1,
                        prior_anchor_reach=PRIOR_ANCHOR_REACH, ticket_rosettes_from=TICKET_ROSETTES_FROM_551F12D3,
-                       hourly_tenths_from=HOURLY_TENTHS_FROM_551F12D3)
+                       hourly_tenths_from=HOURLY_TENTHS_FROM_551F12D3,
+                       steady_target_from=STEADY_TARGET_FROM_551F12D3)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (

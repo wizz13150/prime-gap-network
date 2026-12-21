@@ -500,6 +500,13 @@ if(BUILD_TESTS)
   add_test(NAME gold-hourly-target COMMAND pgn-gold-hourly-target-test)
 endif()
 
+# The steady Gold target (not active yet): needs Boost.Multiprecision only.
+add_executable(pgn-gold-steady-target-test EXCLUDE_FROM_ALL pgn/gold_steady_target_test.cpp)
+target_link_libraries(pgn-gold-steady-target-test PRIVATE core_interface)
+if(BUILD_TESTS)
+  add_test(NAME gold-steady-target COMMAND pgn-gold-steady-target-test)
+endif()
+
 add_executable(pgn-native-autonomous-deposits-test EXCLUDE_FROM_ALL pgn/native_autonomous_deposits_test.cpp)
 target_link_libraries(pgn-native-autonomous-deposits-test PRIVATE core_interface riecoin_node univalue)
 if(BUILD_TESTS)
