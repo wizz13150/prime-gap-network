@@ -212,6 +212,46 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
             self.assertTrue(inspected.is_set(), "the old take stopped the scan on the next head")
             self.assertEqual([name for name, _ in miner.events], ["audit", "search"])
 
+    def test_retained_answer_cannot_delay_a_new_heads_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            handoff.autonomous = object()
+            del handoff.replay_pending_replies
+            handoff.request_lookup()
+            self.assertTrue(handoff._begin_take())
+            begin, held, released = Event(), Event(), Event()
+            handoff._catch_up_tickets = lambda stop: (begin.set(), released.wait(4))
+            handoff._inspect = lambda *a, **k: held.set() or iter(())
+            with miner.miner._audit_sender(lambda: False, handoff):
+                try:
+                    self.assertTrue(begin.wait(1))
+                    handoff._head_moved("e" * 64)
+                    self.assertTrue(held.wait(1), "report blocked behind ticket catch-up")
+                finally:
+                    released.set()
+
+    def test_open_and_compact_grants_keep_rebinding_during_a_ticket(self):
+        for source in ("open", "compact"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as folder:
+                miner = Miner(folder, progress=False)
+                handoff = miner.handoff
+                handoff.autonomous = object()
+                del handoff.replay_pending_replies
+                audit = SimpleNamespace(expires_at=None)
+                handoff.open_audit_round = lambda head: (audit,) if source == "open" else ()
+                handoff.prepare_gold_candidates = lambda cancelled: None
+                handoff.take_gold_batch = lambda *a, **k: (audit,)
+                heads = []
+                handoff._inspect = lambda head, **kw: heads.append(head) or iter(())
+                handoff.request_lookup()
+                self.assertEqual(handoff.prepare_audits(lambda: False, 3), (audit,))
+                for head in ("b" * 64, "c" * 64):
+                    handoff._head_moved(head)
+                    handoff.replay_pending_replies(lambda: False)
+                    handoff.replay_pending_replies(lambda: False)
+                self.assertEqual(heads, ["b" * 64, "c" * 64])
+
     def test_held_audit_keeps_report_current_during_the_ticket(self):
         # Ticket 122: a report must follow the next head even when the lookup already returned an audit.
         with tempfile.TemporaryDirectory() as folder:
@@ -322,6 +362,39 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
         early = [t for t in takes if begin - 0.05 <= t < end - LEAD - 0.1]
         self.assertTrue(takes)
         self.assertEqual(early, [], "audits taken as the ticket began, a whole ticket before their calculation")
+
+    def test_a_withdrawn_scan_never_marks_a_sibling_on_the_next_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            handoff.request_lookup()
+            handoff._open_audit_exchange = mock.Mock(return_value={"answer": []})
+            handoff._open_audit_work(HEAD, {})
+            self.assertTrue(handoff.withdraw_lookup())
+            self.assertIsNone(handoff._open_audit_work(HEAD, {}))
+            handoff._open_audit_exchange.assert_called_once()
+
+    def test_existing_job_in_flight_must_return_to_the_ticket_loop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            handoff.request_lookup()
+            withdrawals = []
+
+            def deliver(head, action, body):
+                withdrawals.append(handoff.withdraw_lookup())
+                return {"answer": [{"opening": {}, "work": {}}]}
+
+            handoff._open_audit_exchange = deliver
+            self.assertTrue(handoff._open_audit_work(HEAD, {})["answer"])
+            self.assertEqual(withdrawals, [False])
+            self.assertFalse(handoff.withdraw_lookup())
+
+    def test_an_empty_answer_releases_the_card_before_checking_offers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            handoff.request_lookup()
+            handoff._open_audit_exchange = lambda *args: {"autonomous": ["offer"]}
+            self.assertIn("autonomous", handoff._open_audit_work(HEAD, {}))
+            self.assertTrue(handoff.withdraw_lookup())
 
     def test_a_look_under_way_takes_nothing_once_the_ticket_has_begun(self):
         with tempfile.TemporaryDirectory() as folder:

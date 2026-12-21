@@ -115,6 +115,50 @@ class RetainedReport(unittest.TestCase):
         self.assertEqual(self.f.db.execute("SELECT request_id FROM compact_gold_reports").fetchall(),
                          [(self.win.request,)])
 
+    def test_an_obsolete_observation_cannot_stage_even_if_the_same_head_returns(self):
+        self.f.now = self.old.deadline - 1
+        self.handoff.autonomous = object()
+        self.handoff._head_moved(exp.PARENT)
+        self.assertTrue(self.handoff._begin_take())
+        observe = self.pub.client.observe_compact_report
+        original = observe.side_effect
+        before = self.old_path.read_bytes()
+
+        def move_during_read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.handoff._head_moved("de" * 32)
+            self.handoff._head_moved(exp.PARENT)
+            return result
+
+        observe.side_effect = move_during_read
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_not_called()
+        self.assertEqual(self.old_path.read_bytes(), before)
+        observe.side_effect = original
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_called_once()
+
+    def test_interrupted_observation_is_retried_even_if_the_card_was_released_briefly(self):
+        self.f.now = self.old.deadline - 1
+        self.handoff.autonomous = object()
+        self.handoff._head_moved(exp.PARENT)
+        self.assertTrue(self.handoff._begin_take())
+        observe = self.pub.client.observe_compact_report
+        original = observe.side_effect
+
+        def release_during_read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.handoff._lookup_found_nothing(())
+            return result
+
+        observe.side_effect = release_during_read
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_not_called()
+        observe.side_effect = original
+        self.assertTrue(self.handoff._begin_take())
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_called_once()
+
     def test_held_audit_retries_503_on_same_head_before_expiry(self):
         self.f.now = self.old.deadline - 1
         self.handoff.autonomous = object()

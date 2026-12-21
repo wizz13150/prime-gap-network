@@ -273,6 +273,8 @@ class CompactAuditHandoff:
         self._node_reading = False  # the node of the last round had not read the new block yet
         self._lookup_withdrawn = self._taking = False
         self._held_rebind = None
+        self.rebind_wake = Event()
+        self._rebinding = Lock()
         watchers = getattr(self.client, "head_watchers", None)
         if isinstance(watchers, list):
             watchers.append(self._head_moved)
@@ -309,8 +311,10 @@ class CompactAuditHandoff:
     def _begin_take(self):
         """One decision with withdraw_lookup: either this take comes back to the loop, or it is never signed."""
         with self._lookup_lock:
-            self._taking = self._may_take()
-            return self._taking
+            if not self._may_take():
+                return False
+            self._taking = True
+            return True
 
     def _head_moved(self, head):
         """A new head may carry this miner's audits: the lookup looks now, without asking for an audit to take
@@ -319,6 +323,7 @@ class CompactAuditHandoff:
         with self._lookup_lock:
             if self.autonomous is not None:
                 self._held_rebind = (head,)  # a fresh turn even if a reorg returns to the same head
+                self.rebind_wake.set()
         self._lookup_wake.set()
 
     def _lookup_found_nothing(self, asked):
@@ -393,6 +398,8 @@ class CompactAuditHandoff:
             except WorkServiceUnavailable:
                 raise
             except WorkConnectionError as observation_error:
+                if cancelled is not None and cancelled():
+                    return
                 if isinstance(observation_error, WorkConfirmedOtherReport):
                     # The chain kept another report of this miner for this request: look again at
                     # the next block only (a reorg), then set the copy aside once deep enough.
@@ -402,14 +409,20 @@ class CompactAuditHandoff:
                 try:
                     confirmed = self.client.settled_compact_report(head, report.request, report.owner)
                 except WorkConfirmedForAnotherMiner as elsewhere:
+                    if cancelled is not None and cancelled():
+                        return
                     # The hour of this ticket passed and its next holder finished the same
                     # request. Look again at the next block only, then set the copy aside.
                     settled_conflicts.add(report.request)
                     self._set_aside(path, state, report, elsewhere)
                     continue
                 except WorkConfirmedReportMismatch:
+                    if cancelled is not None and cancelled():
+                        return
                     self._defer_confirmation(report.request, head)
                     continue
+                if cancelled is not None and cancelled():
+                    return
                 if confirmed is None:
                     if not isinstance(observation_error, WorkConfirmedReportMismatch):
                         raise
@@ -418,6 +431,9 @@ class CompactAuditHandoff:
                     # Preserve a superseded local report and recheck after a reorg.
                     settled_conflicts.add(report.request)
                 continue
+            # The reply can outlive its head, even across a return to the same hash.
+            if cancelled is not None and cancelled():
+                return
             if retry is not None:
                 with self._files:
                     self._confirmation_retries.pop(report.request, None)
@@ -449,6 +465,8 @@ class CompactAuditHandoff:
                 ready = self._ready(path,None,report)
                 if ready is not None:
                     try:
+                        if cancelled is not None and cancelled():
+                            return
                         # The backup Core verifies the receipt against its own chain.
                         self._share(head,report.request,ready)
                     except WorkReceiptRejected:
@@ -469,6 +487,8 @@ class CompactAuditHandoff:
                             except WorkOtherReportIncluded:
                                 continue
                             inclusion = observation.get("inclusion")
+            if cancelled is not None and cancelled():
+                return
             settled = observation.get("confirmed_report") is not None or (
                 inclusion is not None and "settlement" in inclusion)
             if settled and self._settled_too_recently(report, state, observation, inclusion):
@@ -493,7 +513,11 @@ class CompactAuditHandoff:
                             continue
                         if lease.deadline <= time():
                             continue
+                    if cancelled is not None and cancelled():
+                        return
                     signature = self.cycle.sign(report.challenge(head))
+                    if cancelled is not None and cancelled():
+                        return
                     try:
                         extras = {"deposit": state["deposit"]} if state.get("deposit") else {}
                         self.client.stage_compact_report(state["anchor"], head, report, signature, **extras)
@@ -502,6 +526,8 @@ class CompactAuditHandoff:
                         # Keep it for a reorg without vetoing another winner.
                         continue
                     except WorkConnectionError as error:
+                        if cancelled is not None and cancelled():
+                            return
                         # E can pass in flight. A refusal to re-stage this retained
                         # report must not veto an unrelated winner. Retry next scan.
                         response = error.observation or {}
@@ -518,6 +544,8 @@ class CompactAuditHandoff:
                     # The request path can be reused by a new lease while the
                     # acknowledgement is in flight. Never restore an old snapshot.
                     with self._files:
+                        if cancelled is not None and cancelled():
+                            return
                         if path.is_file() and read_state(path) == state and state["staged_parent"] != head:
                             state["staged_parent"] = head
                             atomic_bytes(path, canonical_bytes(state) + b"\n")
@@ -536,6 +564,8 @@ class CompactAuditHandoff:
                         self.status("Gold accepted · rosette publication will retry")
                         continue
                 with self._files:
+                    if cancelled is not None and cancelled():
+                        return
                     detailed.unlink(missing_ok=True)
                     self._retire_files(path, report.request)
                 continue
@@ -1303,7 +1333,13 @@ class CompactAuditHandoff:
                     available[key] = replace(local[key], lease_scope=scope)
                     offered.append(slot)
                 # A retry on the same relay returns the same worker's leases.
-                batch = self._take_many(head, limit - len(grants), available, slots=offered, gateway=gateway)
+                batch = ()
+                try:
+                    batch = self._take_many(head, limit - len(grants), available, slots=offered, gateway=gateway)
+                finally:
+                    if not batch and not grants and self._lookup_asked_at is not None:
+                        with self._lookup_lock:
+                            self._taking = False
             except WorkServiceUnavailable:
                 continue
             except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
@@ -1338,7 +1374,9 @@ class CompactAuditHandoff:
                     continue  # another miner had them: the next ones, while the ticket still computes
                 if prepared:
                     with self._lookup_lock:
-                        self._lookup_waiting = []  # answered by this very return: the next lookup waits to be asked
+                        # Open jobs already belong to this card when the gateway replies.
+                        self._lookup_waiting, self._taking = [], True
+                        self.rebind_wake.set()
                     if reached:
                         self._offer_rosettes_aside(cancelled)
                     return tuple(prepared)
@@ -1375,7 +1413,8 @@ class CompactAuditHandoff:
                     warned = True
             if prepared:
                 with self._lookup_lock:
-                    self._lookup_waiting = []
+                    self._lookup_waiting, self._taking = [], True
+                    self.rebind_wake.set()
                 return tuple(prepared)
             # The ticket loop waiting for this pass hears "nothing" first: it starts its ticket at once. Bench
             # zero-doublon56 (WIZZ, 21 Dec 2026): offering every due rosette here first held cards 19 to 23 s.
@@ -1888,7 +1927,20 @@ class CompactAuditHandoff:
         card = getattr(self.client, "worker", 0)
         if card:
             body["worker"] = card  # voie B: this card asks for its own audits; the number is signed with the request
-        return self._open_audit_exchange(head, "work", body)
+        # A work reply can assign an existing job to this card, even before
+        # any autonomous offer is signed. A withdrawn lookup must not ask.
+        guarded = self._lookup_asked_at is not None
+        held_before = self._taking
+        if guarded and not self._begin_take():
+            return None
+        work = None
+        try:
+            work = self._open_audit_exchange(head, "work", body)
+            return work
+        finally:
+            if guarded and not held_before and not (work and work.get("answer")):
+                with self._lookup_lock:
+                    self._taking = False
 
     def _apply_open_audit_work(self, head, held, work, archive=None, *, retried="", hint=""):
         challenger = work.get("challenger")
@@ -1951,6 +2003,8 @@ class CompactAuditHandoff:
             remaining = []
             held = self._open_audit_reports(archive, remaining=remaining)
             work = self._open_audit_work(head, held)
+            if work is None:
+                return ()
             self._round_reached = True
             self._node_reading = work.get("reading") is True
             retried = self._restart_hint.removeprefix("cold:")
@@ -1981,6 +2035,9 @@ class CompactAuditHandoff:
                 page = dict(remaining[start:start + OPEN_REPORTS_PER_REQUEST])
                 try:
                     more = self._open_audit_work(head, page)
+                    if more is None:
+                        self._round_reached = False
+                        break
                     hint = self._apply_open_audit_work(head, page, more, retried=retried, hint=hint)
                 except WorkServiceUnavailable:
                     self._round_reached = False
@@ -2426,6 +2483,9 @@ class CompactAuditHandoff:
         head = self.client.compact_audit_retry_head(head, gateway)
         if paired:
             lookup["paired"] = True
+        # Direct audit-only calls have no competing ticket lookup to withdraw.
+        if self._lookup_asked_at is not None and not self._begin_take():
+            return ()
         signature = self.cycle.sign(dialogue_challenge(chain,head,actor,"take",lookup))
         response, gateway = self.client.exchange_compact_audit(
             head, "take", dict(lookup, signature=signature), gateway=gateway, include_gateway=True)
@@ -2535,12 +2595,27 @@ class CompactAuditHandoff:
             for path in [path for path in self._answer_retries if not path.exists()]:
                 del self._answer_retries[path]
         self._catch_up_tickets(stopping)
+        self.rebind_held_reports(stopping)
+
+    def rebind_held_reports(self, stopping):
+        if not self._rebinding.acquire(blocking=False):
+            return
+        try:
+            self._rebind_held_reports(stopping)
+        finally:
+            self._rebinding.release()
+
+    def _rebind_held_reports(self, stopping):
         # A reserved audit ends the lookup until the card is free. Its owner's
         # previous report must still follow new blocks in the meantime.
         turn = self._held_rebind
         if turn is not None and self._taking and not stopping():
+            interrupted = False
+
             def cancelled():
-                return stopping() or self._held_rebind is not turn or not self._taking
+                nonlocal interrupted
+                interrupted = interrupted or stopping() or self._held_rebind is not turn or not self._taking
+                return interrupted
 
             try:
                 for _ in self._inspect(turn[0], rebind=True, cancelled=cancelled):
@@ -2552,7 +2627,8 @@ class CompactAuditHandoff:
                     self._attention("Retained report needs attention", error)
                 return
             with self._lookup_lock:
-                if self._held_rebind is turn:
+                # A card may be offered work again before an interrupted scan returns.
+                if not interrupted and self._held_rebind is turn:
                     self._held_rebind = None
 
     def _retry_remote(self, path, retained=None):

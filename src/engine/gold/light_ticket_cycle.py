@@ -427,8 +427,21 @@ class LightTicketCycle:
         pending = deque()
         # A refused answer is sent again for a minute. It waits on its own: it never holds the ticket loop
         # (17 Dec 2026: the GPU stopped up to two minutes between two tickets) nor the answers after it.
-        with ThreadPoolExecutor(max_workers=1 + 2 * AUDIT_SLOTS_PER_TICKET) as sender:
+        # A slow retained answer must not hold reports behind it across several blocks.
+        wake = getattr(audit_handoff, "rebind_wake", None)
+        follow = isinstance(wake, Event) and getattr(audit_handoff, "autonomous", None) is not None
+
+        def follow_reports():
+            while not replay_stopping():
+                wake.wait(2.0)
+                wake.clear()
+                if not replay_stopping():
+                    audit_handoff.rebind_held_reports(replay_stopping)
+
+        with ThreadPoolExecutor(max_workers=1 + int(follow) + 2 * AUDIT_SLOTS_PER_TICKET) as sender:
             recovery = sender.submit(replay)
+            if follow:
+                reports = sender.submit(follow_reports)
 
             def submit(send):
                 while pending and pending[0].done():
@@ -449,6 +462,9 @@ class LightTicketCycle:
                         replay_cancelled.wait(2.0)
             finally:
                 replay_cancelled.set()
+                if follow:
+                    wake.set()
+                    reports.result()
                 recovery.result()
 
     def stream_gold_plans(self, initial_anchor, first_round, run_job, stopping, *, audit_handoff, publish_report,
@@ -887,7 +903,7 @@ class LightTicketCycle:
             pending = deque()
             asides = {}
             prepared_audit = None
-            # Relay lookup asked for by the progress thread near the end of the current search.
+            # Autonomous audits are requested as the search starts.
             early_lookup = None
             if stopping() or self._drain_finished():
                 return
@@ -978,7 +994,7 @@ class LightTicketCycle:
                 nonlocal early_lookup
                 request, early_lookup = early_lookup, None
                 if request is not None and monotonic() - request.asked_at <= AUDIT_LOOKUP_WAIT_SECONDS:
-                    # Asked near the end of the previous search: usually answered already.
+                    # Reuse a recent lookup while it is still fresh.
                     return request
                 return audit_handoff.request_lookup(min_interval=AUDIT_LOOKUP_INTERVAL_SECONDS)
 
