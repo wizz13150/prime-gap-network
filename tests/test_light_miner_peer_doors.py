@@ -733,6 +733,49 @@ class RealCore(PeerCase):
         self.assertTrue(all(0 < port < 65536 for _, port in nodes))
 
 
+class SpareRecovery(PeerCase):
+    def test_expired_exclusion_is_retried_while_the_home_stays_ready(self):
+        now = [1000.0]
+        finder = FullNodeFinder(CHAIN, mock.Mock(), clock=lambda: now[0])
+        home = mock.Mock(host="home", port=1)
+        home.closed.is_set.return_value = False
+        previous = mock.Mock(host="previous", port=2)
+        finder._home = previous
+        finder._spare = home
+        finder.leave(previous, avoid=True)
+        self.assertIs(finder.home(), home)
+        seen = []
+        recovered = mock.Mock(host="previous", port=2)
+
+        def search(*, known, first_contacts):
+            seen.append(set(known))
+            return None if ("previous", 2) in known else (recovered, 20)
+
+        finder.search = search
+        finder._keep_spare(home)
+        self.assertIsNone(finder._spare)
+        now[0] += light_peer_client.AVOID_SECONDS
+        finder._keep_spare(home)
+        self.assertEqual(seen, [{("home", 1), ("previous", 2)}, {("home", 1)}])
+        self.assertIs(finder._spare, recovered)
+        self.assertIs(finder.home(), home)
+
+    def test_disconnect_during_spare_search_does_not_restore_an_excluded_node(self):
+        finder = FullNodeFinder(CHAIN, mock.Mock())
+        home = mock.Mock(host="home", port=1)
+        finder._home = home
+        stale = mock.Mock(host="gone", port=2)
+
+        def search(*, known, first_contacts):
+            finder.leave(mock.Mock(host="gone", port=2), avoid=True)
+            return stale, 21
+
+        finder.search = search
+        finder._keep_spare(home)
+        self.assertIsNone(finder._spare)
+        stale.close.assert_called_once_with()
+
+
 class Wire(unittest.TestCase):
     def test_the_light_frame_is_recognized_only_in_its_own_form(self):
         own = json.dumps({"id": "ab" * 16, "route": "/v1/light", "payload": {}}, separators=(",", ":"))

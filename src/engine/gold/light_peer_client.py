@@ -496,9 +496,9 @@ class FullNodeFinder:
 
     def leave(self, connection, *, avoid=False):
         """This node failed: another one takes its place. avoid: it answers, but serves badly."""
-        if avoid:
-            self._avoid[connection.host, connection.port] = self.clock() + AVOID_SECONDS
         with self._changed:
+            if avoid:
+                self._avoid[connection.host, connection.port] = self.clock() + AVOID_SECONDS
             if self._spare is connection:
                 self._spare = None
             if self._home is connection:
@@ -693,6 +693,11 @@ class FullNodeFinder:
             if better is not None:
                 self._settle(*better)
 
+    def _active_exclusions(self, now):
+        with self._changed:
+            self._avoid = {node: until for node, until in self._avoid.items() if until > now}
+            return self._avoid.copy()
+
     def _keep_spare(self, home):
         """A second full node, connected and ready. The Light Miner also works with one."""
         spare = self._spare
@@ -709,13 +714,18 @@ class FullNodeFinder:
         if now < self._next_spare:
             return
         self._next_spare = now + SPARE_SECONDS
-        found = self.search(known=[(home.host, home.port), *self._avoid], first_contacts=False)
+        found = self.search(known=[(home.host, home.port), *self._active_exclusions(now)], first_contacts=False)
         if found is None:
             return
         connection, height = found
         with self._changed:
-            waited = self._home is None and not self._stop.is_set()
-            if not waited and not self._stop.is_set():
+            # A concurrent failure can promote another home or exclude this candidate.
+            candidate = connection.host, connection.port
+            current = None if self._home is None else (self._home.host, self._home.port)
+            usable = (not self._stop.is_set() and self._spare is None and candidate != current
+                      and self._avoid.get(candidate, 0) <= self.clock())
+            waited = usable and self._home is None
+            if usable and not waited:
                 self._spare, self._spare_height = connection, height
                 connection = None
         if waited:  # the first one left meanwhile
@@ -739,10 +749,14 @@ class FullNodeFinder:
                 self.leave(home)
                 continue  # leave may already have promoted the spare
             now = self.clock()
-            self._avoid = {node: until for node, until in list(self._avoid.items()) if until > now}
-            found = self.search(known=self._avoid)
-            if found is None and self._avoid:
-                self._avoid = {}  # no other full node: the same one again, rather than none
+            excluded = self._active_exclusions(now)
+            found = self.search(known=excluded)
+            if found is None and excluded:
+                # Retry the same nodes if necessary, preserving any new exclusions.
+                with self._changed:
+                    for node, until in excluded.items():
+                        if self._avoid.get(node) == until:
+                            del self._avoid[node]
                 continue
             self.book.save()
             if found is not None:
