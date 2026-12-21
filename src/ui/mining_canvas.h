@@ -38,6 +38,11 @@ QColor miningDeviceAccent(QWidget*,const QString& device);
 void presentDevice(QWidget*, const FrontierTelemetrySnapshot&, bool secondary = false);
 // Isolated control observations never replace the production source or graph.
 void presentTestDevice(QWidget*,const FrontierTelemetrySnapshot&);
+// Voie B (lot 144): the lane of another card of this computer, mining with its own worker; never the primary lane.
+void presentAdditionalDevice(QWidget*,const FrontierTelemetrySnapshot&);
+// Several cards mining (voie B): the selected card (empty = none, every card drawn as before) and its click.
+void selectMiningCard(QWidget*,const QString& id);
+void bindMiningCardSelection(QWidget*,std::function<void(const QString&)>);
 void presentCpuInventory(QWidget*, const QJsonObject&);
 void presentCpuController(QWidget*, const QJsonObject& inventory, const QJsonObject& status, bool connected=true);
 void presentResources(QWidget*, const FrontierResourceTelemetrySnapshot&);
@@ -53,6 +58,9 @@ void presentLocalSourceProofStatus(QWidget*,const QJsonObject&);
 void presentGap(QWidget*, const FrontierGapEvent&, bool secondary = false);
 void bindMiningControls(QWidget*, std::function<void(const QString&, const QString&, bool)>);
 void bindMiningResourceControls(QWidget*, std::function<void(const QString&, const QString&, bool, int)>);
+// Off menu, "Stop after this ticket": the arrow on a running card's ON pill (19 Dec 2026). The handler receives the
+// card's device id; without a handler the pill has no arrow.
+void bindMiningDrain(QWidget*, std::function<bool(const QString&)>);  // true: the drain was sent
 void resolveDeviceControl(QWidget*, const QString& deviceId, const QString& requestId,
                           bool applied, const QString& detail);
 QVariantList miningCardStates(QWidget*);

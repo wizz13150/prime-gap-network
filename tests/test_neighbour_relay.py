@@ -393,7 +393,7 @@ class SilentNeighbourTest(unittest.TestCase):
 
         def at(when):
             clock[0] = when
-            relay.maintain(when)
+            relay._expire(when)
             relay.flush(when)
             relay.flush(when)
             return len(transport.sends)
@@ -407,7 +407,7 @@ class SilentNeighbourTest(unittest.TestCase):
             self.assertEqual(sends - len(delays) - 2, 1)  # one probe, never more
             self.assertEqual(in_flight(relay), 1)
             expiry = start + work_relay.EXCHANGE_LIFETIME
-            relay.maintain(expiry)
+            relay._expire(expiry)
             delay = relay._peers[5].quiet_until - expiry
             delays.append(delay)
             self.assertEqual(at(expiry + delay - 0.1), sends)  # nothing while backing off
@@ -428,7 +428,7 @@ class SilentNeighbourTest(unittest.TestCase):
         relay._next_refresh = float("inf")
         relay.publish("ticket", b"one", flush=False)
         relay.flush(1000.0)
-        relay.maintain(1015.0)
+        relay._expire(1015.0)
         relay.flush(1015.0)
         self.assertEqual(len(transport.sends), 2)  # resent at once
         self.assertEqual(relay._peers[5].silent, 1)
@@ -449,6 +449,17 @@ class GlobalCapTest(unittest.TestCase):
         for bad in (0, 33, 1.5):
             with self.assertRaises(ValueError):
                 WorkRelay(transport, None, max_in_flight=bad)
+
+    def test_the_publish_sweep_leaves_before_maintenance(self):
+        """WIZZ zero-doublon18 (20 Dec 2026): a node's own reservation, published by the sweep, waited about 4 s for
+        the flush that came after maintenance (the judgements and deliveries of what neighbours sent)."""
+        driver = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None)
+        calls = []
+        driver.relay.maintain = lambda *a, **k: calls.append("maintain")
+        driver.relay.flush = lambda *a, **k: calls.append("flush")
+        driver._next_publish = 0.0
+        driver.work_turn(0)
+        self.assertEqual(calls[:2], ["flush", "maintain"])
 
     def test_engine_relay_takes_half_of_the_core_slots_and_is_off_by_default(self):
         engine = NeighbourRelay(FakeCore(), ReplyRouter(FakeCore()), lambda: None).relay

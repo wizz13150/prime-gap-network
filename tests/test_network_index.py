@@ -116,6 +116,34 @@ class Counters(unittest.TestCase):
         clock.now += 10 * 60
         self.assertIsNone(load.snapshot()["saturated_for"])
 
+    def test_a_quiet_or_refused_light_miner_is_released_once(self):
+        # Bench zero-doublon56 (21 Dec 2026): node A called disconnectnode 109 times a minute for the same peers.
+        clock = Clock(100.0)
+        peers = LightPeers(object(), clock=clock, places=2)
+        try:
+            released = []
+            for peer in (1, 2):
+                self.assertEqual(peers._admit(peer), (True, []))
+            admitted, leaving = peers._admit(3)  # no place: refused and released
+            self.assertEqual((admitted, leaving), (False, [3]))
+            clock.now += light_frames.QUIET_SECONDS  # 1 and 2 fall quiet
+            for _ in range(50):
+                released += peers._admit(4)[1]
+                released += peers._admit(5)[1]
+            self.assertEqual(sorted(released), [1, 2], "each quiet peer once, the refused one not again")
+            clock.now += light_frames.QUIET_SECONDS  # 4 and 5 fall quiet: 1 comes back to a free place
+            admitted, leaving = peers._admit(1)
+            self.assertTrue(admitted)
+            self.assertEqual(sorted(leaving), [4, 5], "the newly quiet ones once, never 2 or 3 again")
+            self.assertEqual(peers._admit(1), (True, []))
+            clock.now += light_frames.QUIET_SECONDS
+            self.assertEqual(sorted(peers._admit(4)[1]), [1], "1 held a place, fell quiet: released again, once")
+            self.assertEqual(peers._admit(4)[1], [])
+            self.assertEqual(peers._admit(6), (True, []))
+            self.assertEqual(peers._admit(3), (False, [3]), "a refused peer that asks again is released at its own message")
+        finally:
+            peers.stop()
+
     def test_light_places_full_is_counted_by_the_real_refusal_path(self):
         clock = Clock(100.0)
         load = ServiceLoad(clock=clock)
@@ -201,6 +229,30 @@ class Announcement(unittest.TestCase):
         self.assertIs(self.mine.judge(self.piece), True)
         self.assertIs(self.mine.judge(self.mine.announcement()), True)  # its own, when the relay publishes it
 
+    def test_a_restarted_node_keeps_its_name(self):
+        """Bench zero-doublon63 (21 Dec 2026): under a new name, its old one kept its audits for five minutes."""
+        name = node_load.kept_node(b"this installation's key")
+        self.assertRegex(name, r"\A[0-9a-f]{16}\Z")
+        self.assertNotEqual(name, node_load.kept_node(b"another key"))
+        signer = FakeSigner()
+        for _ in range(2):  # started, then started again
+            node = NodeLoadService(GENESIS, "0014" + "33" * 20, signer.sign, signer.verify, service().load,
+                                   wall=self.mine.wall, clock=Clock(0.0), node=node_load.kept_node(b"this installation's key"))
+            piece = node.announcement()
+            self.assertIs(self.mine.judge(piece), True)
+            self.mine.receive(piece)
+            self.mine.wall.now += 60
+        self.assertEqual([node for owner, node in self.mine.doors() if owner == "0014" + "33" * 20], [name])
+
+    def test_a_node_that_cannot_say_yes_owns_no_audit(self):
+        """A node not updated yet announces the first schema: it is counted in the index, never as a door."""
+        old = signed(dict(self.fields, schema=node_load.OLD_SCHEMA))
+        self.assertIs(self.mine.judge(old), True)
+        self.mine.receive(old)
+        self.assertEqual(self.mine.doors(), [])
+        self.mine.receive(signed(dict(self.fields, time=self.fields["time"] + 60)))
+        self.assertEqual(self.mine.doors(), [(self.fields["owner"], self.fields["node"])])
+
     def test_a_saturated_node_announces_a_unix_time_its_neighbours_accept(self):
         # The counters run on the monotonic clock (hours since boot); the announcement carries a Unix time.
         monotonic = Clock(5_000.0)
@@ -212,6 +264,25 @@ class Announcement(unittest.TestCase):
         fields = json.loads(busy.announcement())
         self.assertEqual(fields["saturated_since"], int(self.mine.wall.now) - 200)  # from the start of its first minute (4980)
         self.assertIs(self.mine.judge(busy.announcement()), True)
+
+    def test_a_node_with_the_protected_key_is_heard(self):
+        # 21 Dec 2026: the key provider refused the old message, and such a node never announced itself.
+        from light_wallet_worker import Wallet
+        wallet = Wallet.__new__(Wallet)
+        wallet.vault, wallet.local = None, lambda operation, vault, data: FakeSigner().sign(*data.decode().splitlines())
+        protected = NodeLoadService(GENESIS, "0014" + "33" * 20, wallet.sign_work, FakeSigner().verify, ServiceLoad(),
+                                    wall=self.mine.wall, clock=Clock(0.0))
+        piece = protected.announcement()
+        self.assertIs(self.mine.judge(piece), True)
+        self.mine.receive(piece)
+        self.assertIn(protected.me(), self.mine.doors())
+
+    def test_a_node_of_the_version_before_is_still_heard(self):
+        old = signed(dict(self.fields, schema=node_load.OLD_SCHEMA))
+        self.assertTrue(challenge(json.loads(old)).startswith("PGN node load "))
+        self.assertIs(self.mine.judge(old), True)
+        # Its signature says nothing about a piece of this version.
+        self.assertIs(self.mine.judge(node_load._canonical(dict(json.loads(old), schema=node_load.PIECE_SCHEMA))), False)
 
     def test_a_bad_signature_is_a_strike(self):
         forged = dict(self.fields, signature=FakeSigner().sign(OWNER, challenge(self.fields)))
@@ -228,14 +299,14 @@ class Announcement(unittest.TestCase):
             self.assertIs(self.mine.judge(signed(dict(self.fields, places=places))), False, places)
 
     def test_a_later_version_of_the_piece_is_stale_never_a_strike(self):
-        self.assertEqual(self.mine.judge(signed(dict(self.fields, schema="PGN_NODE_LOAD_V2"))), STALE)
+        self.assertEqual(self.mine.judge(signed(dict(self.fields, schema="PGN_NODE_LOAD_V3"))), STALE)
         self.assertEqual(self.mine.judge(signed(dict(self.fields, disk_free=3))), STALE)
         self.assertEqual(self.mine.judge(signed({key: value for key, value in self.fields.items()
                                                  if key != "peak_minute_24h"})), STALE)
         with self.assertRaises(node_load.Foreign):
-            decode(signed(dict(self.fields, schema="PGN_NODE_LOAD_V2")))
+            decode(signed(dict(self.fields, schema="PGN_NODE_LOAD_V3")))
         # A later version may also grow the piece beyond 1 KB (the relay bounds every piece itself).
-        bigger = signed(dict(self.fields, schema="PGN_NODE_LOAD_V2", notes="x" * 1200))
+        bigger = signed(dict(self.fields, schema="PGN_NODE_LOAD_V3", notes="x" * 1200))
         self.assertGreater(len(bigger), node_load.MAX_BYTES)
         self.assertEqual(self.mine.judge(bigger), STALE)
 
@@ -258,8 +329,10 @@ class Announcement(unittest.TestCase):
 
     def test_one_node_announces_once_a_minute_and_an_old_piece_expires(self):
         self.mine.receive(self.piece)
-        again = signed(dict(self.fields, time=self.fields["time"] + 30))
+        again = signed(dict(self.fields, time=self.fields["time"] + 29))
         self.assertEqual(self.mine.judge(again), STALE)
+        early = signed(dict(self.fields, time=self.fields["time"] + 55))  # the two clocks of a WIZZ node
+        self.assertIs(self.mine.judge(early), True)
         later = signed(dict(self.fields, time=self.fields["time"] + 60))
         self.assertIs(self.mine.judge(later), True)
         self.assertEqual(self.mine.judge(signed(dict(self.fields, time=self.fields["time"] - 301))), STALE)

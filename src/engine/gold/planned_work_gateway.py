@@ -23,7 +23,7 @@ from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, LeaseE
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
-from ticket_intent import _id, _script, _tagged_hash, early_ticket_challenge, genesis_audit_seed
+from ticket_intent import _id, _script, _tagged_hash, early_ticket_challenge, genesis_audit_seed, worker_ticket_challenge
 
 
 # The work page lists this many of the next unissued tickets; the screen shows as many as fit.
@@ -762,12 +762,28 @@ class PlannedWorkGateway(LightGateway):
             if type(height) is not int or height <= 0 or not isinstance(number, str) or not number.isdigit():
                 continue
             try:
-                hours = self._settled_hours(self._call("getblockhash", [height]))
+                hours = self._settled_hours(self._hash_at(height))
             except (CoreObservationError, CoreRpcError):
                 continue  # asked again on the next page
             deadline = hours.get((int(number) - 1, lease.get("miner_script")))
             if deadline is not None:
                 lease.update(issued_time=deadline - TICKET_HOUR_SECONDS, issued_time_source="issuer_wall")
+
+    def _hash_at(self, height):
+        """The hash of the block at this height on this node's branch, read once per head (bench 53, 21 Dec 2026:
+        about 745 getblockhash a minute for the same settled heights, one per lease of each work view)."""
+        remembered = self._remembered() if callable(getattr(self, "_remembered", None)) else None
+        head = remembered.get("head_hash") if type(remembered) is dict else None
+        if head is None:
+            return self._call("getblockhash", [height])  # no head in memory: asked as before, never one call more
+        kept = self.__dict__.get("_hashes_at")
+        if kept is None or kept[0] != head:
+            kept = self._hashes_at = (head, {})
+        if height not in kept[1]:
+            if len(kept[1]) >= 4096:
+                kept[1].clear()
+            kept[1][height] = self._call("getblockhash", [height])
+        return kept[1][height]
 
     @lru_cache(maxsize=2048)
     def _settled_hours(self, block_hash):
@@ -1524,7 +1540,9 @@ class PlannedWorkGateway(LightGateway):
         if (type(payload) is not dict or not required.issubset(payload)
                 or payload.keys() - required - {"report_root", "signature", "batch_anchor", "engine_contract",
                                                 "genesis_audit_quotes", "ticket_authorization", "assigned_ticket",
-                                                "work_epoch", "previous_audit_lease"}
+                                                "work_epoch", "previous_audit_lease", "worker"}
+                or ("worker" in payload and (type(payload["worker"]) is not int or not 0 <= payload["worker"] < 64
+                    or "ticket_authorization" not in payload))
                 or not all(_hash(payload[key]) for key in ("anchor", "head_hash"))
                 or not isinstance(payload["actor_script"], str) or not SCRIPT.fullmatch(payload["actor_script"])
                 or not _uint(payload["round"], 1 << 32)
@@ -1605,11 +1623,15 @@ class PlannedWorkGateway(LightGateway):
             # enough (audit I7: any peer could send it over /v1/planned-work and burn the node's hour).
             authorization = payload["ticket_authorization"]
             _validate_signature(authorization)
-            challenge = early_ticket_challenge(self.genesis, payload["anchor"], 0, observed["head_hash"],
-                                               signer.script)
+            worker = payload.get("worker", 0)  # voie B: the card asking; its number is signed (S2)
+            from self_reservations import workers_active
+            if worker and not workers_active(self.genesis, int(time())):
+                raise InvalidScope("Tickets per card are not active on this chain yet")
+            challenge = worker_ticket_challenge(self.genesis, payload["anchor"], observed["head_hash"],
+                                                signer.script, worker)
             if not signer.verify(signer.script, authorization, challenge):
                 raise InvalidScope("The self reservation requires its miner's signed request")
-            self_piece = service.reserve()
+            self_piece = service.reserve(worker=worker) if worker else service.reserve()  # worker 0: the call as before
             issued_round, assignment = 0, self_piece.lease_wire()
         elif assignment is None and self.ticket_assignments is not None and "ticket_authorization" in payload:
             observed = self._ready_head(payload["head_hash"], "open ticket assignment")
@@ -1754,6 +1776,12 @@ class PlannedWorkGateway(LightGateway):
         service = getattr(self, "self_reservations", None)
         if service is None or getattr(self, "light_door", None) is None:
             raise InvalidScope("This node does not serve Light Miners")
+        if action == "end":
+            # The end of a lease is bound to no head (Astra): a block between a report and its end is its very case.
+            if type(payload) is not dict:
+                raise InvalidScope("Expected a signed lease end")
+            from relay_self_reservations import DOOR_SCHEMA
+            return {"schema": DOOR_SCHEMA, **self._ready_head(None, "Light Miner lease end"), "end": service.end(payload)}
         if type(payload) is not dict or not _hash(payload.get("head_hash")):
             raise InvalidScope("Expected an exact head")
         head = self._ready_head(payload["head_hash"], "Light Miner reservation")
@@ -1776,10 +1804,15 @@ class PlannedWorkGateway(LightGateway):
     def self_reservation(self, payload):
         return self._light_door("reservation", payload)
 
+    def self_reservation_end(self, payload):
+        return self._light_door("end", payload)
+
     def planned_report(self, payload):
         if self.archive_free_gold:
             self._refuse_settled_report(payload)
-            return self.gold_settlement.stage_report(payload)
+            staged = self.gold_settlement.stage_report(payload)
+            self._own_lease_end(payload, staged)
+            return staged
         if (self.report_database is None or type(payload) is not dict or "signature" not in payload
                 or "genesis_audit_quotes" in payload):
             raise InvalidScope("Signed planned report staging is unavailable")
@@ -1807,6 +1840,18 @@ class PlannedWorkGateway(LightGateway):
         except sqlite3.Error as error:
             raise CoreObservationError("Signed report storage unavailable") from error
         return {**observation, "report_staged": True}
+
+    def _own_lease_end(self, payload, staged):
+        """The report of this node's own lease is staged: end that lease (relay_self_reservations.own_report_staged)."""
+        service = getattr(self, "self_reservations", None)
+        work = staged.get("work") if type(staged) is dict else None
+        if service is None or type(work) is not dict or type(payload.get("assigned_ticket")) is not str:
+            return
+        try:
+            service.own_report_staged(work["request_id"], int(work["range"]), payload["actor_script"],
+                                      payload["assigned_ticket"])
+        except (KeyError, TypeError, ValueError):
+            return
 
     def _refuse_settled_report(self, payload):
         """A report on a range the ledger settled, or that Core closed (most often by this very report's Gold in a

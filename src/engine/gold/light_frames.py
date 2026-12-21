@@ -32,6 +32,7 @@ from loopback_http import (GET_OPERATIONS, LIGHT_MINER_ROUTES, POST_OPERATIONS, 
 
 
 LIGHT_ROUTE = "/v1/light"
+STATUS_NEXT = "/v1/status-next"
 SCHEMA = "PGN_LIGHT_PEER_V1"
 CHUNK = 45_000                       # deflated bytes per message: 60,000 characters of base64
 MAX_ANSWER_BYTES = 8 * 1024 * 1024   # JSON text of one answer
@@ -117,7 +118,11 @@ class LightPeers:
         self.gateway, self.clock, self.places = gateway, clock, places
         self.load = load   # service_load.ServiceLoad: refusals by cause and exchanges served (network index)
         self._peers = {}   # Core peer id -> last message
+        # Released once, not at every message: bench zero-doublon56 (WIZZ, 21 Dec 2026) saw node A call disconnectnode
+        # 109 times a minute for the same quiet or refused Light Miners, one Core call on the path of each message.
+        self._released = set()
         self._calls = {}   # (peer, call) -> _Held
+        self._heads = set()  # the peers whose status-next question is open
         self._bytes = 0
         self._lock = Lock()
         self._slots = BoundedSemaphore(LIGHT_SLOTS)
@@ -134,6 +139,7 @@ class LightPeers:
 
     def _leave(self, peer):
         self._peers.pop(peer, None)
+        self._released.discard(peer)
         for key in [key for key in self._calls if key[0] == peer]:
             self._drop(key)
 
@@ -164,11 +170,16 @@ class LightPeers:
             known = peer in self._peers and now - self._peers[peer] < QUIET_SECONDS
             if not known and active >= self.places:
                 self._peers.setdefault(peer, -QUIET_SECONDS + now)  # no place, yet still not a neighbour
+                self._released.add(peer)
                 return False, [peer]
             self._peers[peer] = now
+            self._released.discard(peer)
             if len(self._peers) <= self.places:
                 return True, []
-            return True, [other for other, seen in self._peers.items() if now - seen >= QUIET_SECONDS]
+            leaving = [other for other, seen in self._peers.items()
+                       if now - seen >= QUIET_SECONDS and other not in self._released]
+            self._released.update(leaving)
+            return True, leaving
 
     # ------------------------------------------------------------ offers
     def offer(self, peer, identity, payload, send, release=lambda _peer: None):
@@ -195,7 +206,10 @@ class LightPeers:
     def _serve(self, peer, identity, payload, send):
         try:
             try:
-                status, value = self.answer(peer, identity, payload)
+                held = self.answer(peer, identity, payload, send)
+                if held is None:
+                    return  # the head room answers it
+                status, value = held
             except (ValueError, RecursionError):
                 status, value = 400, error("invalid_work_frame")
             except Exception:
@@ -205,8 +219,9 @@ class LightPeers:
         finally:
             self._slots.release()
 
-    def answer(self, peer, identity, payload):
-        """(status, value) of one message. The status is the transport's: the question's own is in the value."""
+    def answer(self, peer, identity, payload, send=None):
+        """(status, value) of one message. The status is the transport's: the question's own is in the value.
+        None: a status-next question kept open, answered through send."""
         frame = read_json(payload.encode("utf-8"))
         if type(frame) is not dict or set(frame) != {"id", "route", "payload"} or frame["id"] != identity:
             raise ValueError("Malformed light message")
@@ -233,7 +248,36 @@ class LightPeers:
         collected = self._collect(key, route, part, parts, chunk)
         if collected is None:
             return 200, {"schema": SCHEMA, "received": part}
+        if route == STATUS_NEXT:
+            return self._status_next(key, collected, limit, send)
         return 200, self._first(key, *self._ask(route, collected, limit))
+
+    def _status_next(self, key, parts, limit, send):
+        """This node's status once its head is no longer `after`, as over HTTPS (loopback_http._status_next). One
+        question at most stays open for a Light Miner: the fourth exchange Core allows it (work_transport.h)."""
+        room = getattr(self.gateway, "head_room", None)
+        if room is None or send is None:
+            return 200, self._first(key, 404, error("capability_unavailable"))
+        question = read_json(inflate(parts, limit))
+        after = question.get("after") if type(question) is dict and len(question) == 1 else None
+        if type(after) is not str or len(after) != 64:
+            return 200, self._first(key, 400, error("invalid_scope"))
+        status, value = work_operation_result(self.gateway.status)
+        if status == 200 and value.get("head_hash") == after:
+            peer = key[0]
+            with self._lock:
+                free = peer not in self._heads
+                self._heads.add(peer)
+
+            def answer(status, value):
+                with self._lock:
+                    self._heads.discard(peer)
+                send(200, self._first(key, status, value))
+            if free and room.hold(answer, lambda: self._heads.discard(peer)):
+                return None
+            if free:
+                self._heads.discard(peer)
+        return 200, self._first(key, status, value)
 
     def _keep(self, key, route, total):
         """The call's record, made on its first part, with the lock held."""

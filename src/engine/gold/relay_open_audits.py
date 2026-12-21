@@ -52,7 +52,7 @@ from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenRece
                               place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
                               ticket_subject)
 from relay_gold import decode_piece, encode_piece
-from self_reservations import SelfReservation
+from self_reservations import WORKERS, SelfReservation, workers_active
 from work_relay import STALE
 
 OPENING, ANSWER, RECEIPT = "open-opening", "open-answer", "open-receipt"
@@ -84,6 +84,10 @@ ROUTE_SCHEMA = "PGN_LIGHT_OPEN_AUDIT_V1"
 ROUTE_FIELDS = {"work": {"actor", "head_hash", "reports", "signature"},
                 "open": {"actor", "head_hash", "opening", "signature"},
                 "answer": {"actor", "head_hash", "request", "answers", "signature"}}
+# Voie B (lot 144): a card of one identity names itself in its signed work request. A drawn audit handed to one card
+# is not handed to a sibling card for this long, so two cards never compute one audit (Fable audit, finding 4). Past
+# it, a card that never answered gives the audit back to its siblings, as a lease that runs out (SQS visibility).
+CARD_HANDOUT_SECONDS = 300
 CHALLENGER_LABEL = "pgn-open-audit-challenger"
 _REPORT_FIELDS = {"chain", "request", "range", "round", "owner", "count_root", "scientific_root", "ticket"}
 
@@ -118,7 +122,10 @@ def open_audit_route(gateway, action, payload):
     service = getattr(gateway, "open_audits", None)
     if service is None or not service.handoff:
         raise InvalidScope("Open audits are not handed to a light miner on this node")
-    if type(payload) is not dict or payload.keys() != ROUTE_FIELDS[action]:
+    card = payload.get("worker", 0) if type(payload) is dict and action == "work" else 0
+    if (type(payload) is not dict or payload.keys() - {"worker"} != ROUTE_FIELDS[action]
+            or ("worker" in payload and (action != "work" or type(card) is not int or not 0 < card < WORKERS
+                                         or not workers_active(gateway.genesis, int(time.time()))))):
         raise InvalidScope("Expected an exact open audit request")
     actor = payload["actor"]
     if type(actor) is not str or SCRIPT.fullmatch(actor) is None:
@@ -130,13 +137,16 @@ def open_audit_route(gateway, action, payload):
                            dialogue_challenge(gateway.genesis, head["head_hash"], actor, "open-" + action, body)):
         raise InvalidScope("The open audit request is not signed by its actor")
     if action == "work":
-        result = service.miner_work(actor, payload["reports"])
+        result = service.miner_work(actor, payload["reports"], worker=card)
         if getattr(service, "autonomous", None) is not None:
             from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
             # A historical job already contains both slots. Preserve the old
             # wire response when there are no autonomous reports to process.
             capacity = AUDIT_SLOTS_PER_TICKET - (2 if result["answer"] else 0)
+            reading = service.autonomous.reading(head["head_hash"])  # before the offers: read meanwhile, asked once more
             offers = service.autonomous.offers(actor, head["head_hash"], capacity)
+            if reading and not offers:
+                result["reading"] = True  # an older miner does not look at it
             if offers:
                 result["answer"] = result["answer"][:1]
                 result["autonomous"] = offers
@@ -283,6 +293,7 @@ class OpenAuditService:
         self._lock = threading.RLock()
         self._busy = set()
         self._answer_after = {}  # actor -> (first offered subject, first page, end of sorted tail)
+        self._card_handout = {}  # (request, actor) -> (card, until): an audit handed to one card of an identity
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gold-open-audit-answer")
         self._stop = threading.Event()
         self._thread = None
@@ -323,8 +334,13 @@ class OpenAuditService:
             return None
 
     def _verify(self, actor, signature, message):
+        """True; False for a signature that does not hold; None when this node's Core cannot tell now. A relayed take
+        is then judged again later: a Core slow or cut for a moment never refuses a neighbour's valid piece nor
+        strikes it (Astra, 20 Dec 2026, bench zero-doublon33: Core calls up to 3 s)."""
         try:
             return self.gateway.work_signer.verify(actor, signature, message) is True
+        except (CoreObservationError, CoreRpcUnavailable, OSError, HTTPException):
+            return None
         except Exception:
             return False
 
@@ -484,6 +500,56 @@ class OpenAuditService:
         except READ_UNAVAILABLE:
             # One unreadable draw must not hide other tickets or enter the cache.
             return None
+        return self._store_draw(head, key, actor, member, result)
+
+    def _draws_ahead(self, head, wanted):
+        """Read the draws of this tip the cache lacks in one Core call (getpgngoldauditdraws): wanted is
+        [(range_number, member)]. A Core without that call, or a call that fails, leaves them to _draw_at, one by
+        one, as before. Bench 52, 21 Dec 2026: about twenty calls one after another at each block, each one reading
+        the chain's history again under cs_main, took 12 to 14 s under load."""
+        if self.__dict__.get("draws_call") is not True or not wanted:
+            return
+        keys = []
+        with self._lock:
+            if self._draws[0] != head:  # a new tip: its cache starts here, as in _draw_at
+                self._display_members.clear()
+                self._draws = (head, {})
+                self._audited_draws.clear()
+            cache = self._draws[1]
+            for range_number, member in wanted:
+                key = (range_number, None, None if member is None else tuple(sorted(member.items())))
+                if key not in cache and (range_number, member, key) not in keys:
+                    keys.append((range_number, member, key))
+        for start in range(0, len(keys), 256):
+            part = keys[start:start + 256]
+            try:
+                results = self.rpc.call("getpgngoldauditdraws", [head, [
+                    dict(range=n, **({} if member is None else {"report": member})) for n, member, _ in part]])
+            except READ_UNAVAILABLE:
+                return
+            except CoreRpcError:
+                return
+            if type(results) is not list or len(results) != len(part):
+                return
+            for (_, member, key), result in zip(part, results):
+                if type(result) is dict and "error" not in result:
+                    self._store_draw(head, key, None, member, result)
+
+    def probe_draws_call(self):
+        """Does this node's Core answer getpgngoldauditdraws? Asked once when the node starts serving, on a tip no
+        Core holds: a Core that knows the call refuses the tip, an older one does not know the method (-32601) and
+        is asked one draw at a time, as before."""
+        try:
+            self.rpc.call("getpgngoldauditdraws", ["00" * 32, []])
+        except CoreRpcError as error:
+            self.draws_call = error.code != -32601
+        except Exception:
+            self.draws_call = False
+        else:
+            self.draws_call = True
+        return self.draws_call
+
+    def _store_draw(self, head, key, actor, member, result):
         if (type(result) is not dict or type(result.get("audited")) is not bool
                 or any(type(result.get(field)) is not str or not result[field]
                        for field in ("request_id", "owner", "report_id"))):
@@ -1306,7 +1372,7 @@ class OpenAuditService:
             rows[report.request, report.owner] = row, deadline
         return rows
 
-    def miner_work(self, actor, reports):
+    def miner_work(self, actor, reports, *, worker=0):
         """What the light miner does next: the drawn audits it should answer (opening and work read from this
         node's Core) and, among the reports it still holds, its claimed Golds whose beacon exists (to open)."""
         served = self._require_served(actor)
@@ -1329,6 +1395,10 @@ class OpenAuditService:
                 if (actor == opening.challenger or actor in self.answers.get(request, {})
                         or (request, actor) in self.dissent or request in self.settled):
                     continue
+                with self._lock:
+                    card, until = self._card_handout.get((request, actor), (worker, 0.0))
+                if card != worker and time.monotonic() < until:
+                    continue  # handed to a sibling card of this identity a moment ago
                 try:
                     draw = self.draw_of(opening)
                 except CoreRpcError:
@@ -1354,6 +1424,9 @@ class OpenAuditService:
                     if self.openings.get(request, (None,))[0] is not opening:
                         continue
                     self._idle_replay.discard(request)
+                    self._card_handout[request, actor] = worker, time.monotonic() + CARD_HANDOUT_SECONDS
+                    while len(self._card_handout) > 4 * MAX_OPEN_AUDITS:
+                        self._card_handout.pop(next(iter(self._card_handout)))
                 if not answer:
                     first = request
                 answer.append(dict(opening=opening.to_wire(), work=work))
@@ -1919,15 +1992,27 @@ class OpenAuditService:
                 self.step()
             except Exception:
                 self.stats["errors"] += 1
-            self._stop.wait(1.0)
+            # A new tip wakes the next turn at once (LightGateway.watch_head): course zero-doublon52 saw a block read
+            # up to 1 s plus a turn after it came, and an answer of that block refused meanwhile.
+            self._wake.wait(1.0)
+            self._wake.clear()
 
     def start(self):
         self._stop.clear()
+        self._wake = threading.Event()
+        listeners = getattr(self.gateway, "__dict__", {}).setdefault("tip_listeners", [])
+        listeners.append(self._wake.set)
         self._thread = threading.Thread(target=self._run, name="gold-open-audits", daemon=True)
         self._thread.start()
 
     def stop(self):
         self._stop.set()
+        wake = getattr(self, "_wake", None)
+        if wake is not None:
+            wake.set()
+            listeners = getattr(self.gateway, "__dict__", {}).get("tip_listeners", [])
+            if wake.set in listeners:
+                listeners.remove(wake.set)
         if self._thread is not None:
             self._thread.join(3)
         self._worker.shutdown(wait=False, cancel_futures=True)
@@ -2263,10 +2348,13 @@ def add_open_audit_kinds(relay, gateway, **options):
             relay.add_kind(kind)
         names = (OPENING, ANSWER, RECEIPT)
         if service.autonomous is not None:
-            from autonomous_rounds import DepositAnswerKind, PriorAnswerKind, SearchTakenKind, TakenKind
+            from autonomous_rounds import (ComputingKind, DepositAnswerKind, GrantKind, PriorAnswerKind, SearchTakenKind,
+                                           TakenKind)
             names += tuple(relay.add_kind(kind(service.autonomous)).name
-                           for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind, SearchTakenKind))
+                           for kind in (DepositAnswerKind, PriorAnswerKind, TakenKind, SearchTakenKind, GrantKind,
+                                        ComputingKind))
             service.autonomous.announce = relay.publish_soon
+            service.autonomous.wake = getattr(relay, "wake_for", None)  # takes woken once their report shows here
             if getattr(relay, "relay", None) is not None:
                 service.autonomous.neighbours = lambda: relay.relay.snapshot()["peers"]
         if callable(getattr(relay, "reannounce", None)):

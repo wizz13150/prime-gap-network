@@ -6,13 +6,13 @@ selects all qualifying pairs from it with the shared rational merit comparator.
 The archive's storage budgets fail explicitly and preserve the source index.
 They never turn a complete catalogue into a truncated successful result.
 """
+from collections import OrderedDict
 from pathlib import Path
-import gzip
 import hashlib
 import json
+import threading
 
-from horizon_scientific_gaps import (MAX_HEADER, MAX_ROW, canonical, checked_row,
-                                     create, header, verify)
+from horizon_scientific_gaps import canonical, check_descriptor, create, digest, verify
 from pgn_retention_rule import minimum_gap_ratio
 from pgn_session import atomic_bytes
 
@@ -78,40 +78,53 @@ def _checked_source(folder, report, target=None):
     quote = _target(target) if target is not None else None
     if retained is None or (quote is not None and quote[0] * retained[1] < retained[0] * quote[1]):
         raise ValueError("Gold target lies below the complete collection policy")
-    verify(folder, archive, configuration)
     return folder, body, configuration, archive, quote
 
 
+_verified, _verified_lock = OrderedDict(), threading.Lock()  # the pairs of the last archives read, by their content
+
+
 def _source_pairs(folder, body, configuration, archive):
-    observed = 0
-    previous_upper = -1
-    with gzip.open(folder / archive["path"], "rb") as source_file:
-        if json.loads(source_file.readline(MAX_HEADER + 1)) != header(configuration):
-            raise ValueError("Complete Gold source header differs")
-        while True:
-            raw = source_file.readline(MAX_ROW + 1)
-            if not raw or len(raw) > MAX_ROW:
-                raise ValueError("Complete Gold source is truncated")
-            value = json.loads(raw)
-            if type(value) is dict:
-                if value != {"records": observed} or observed != archive["records"] or source_file.read(1):
-                    raise ValueError("Complete Gold source footer differs")
-                break
-            lo_text, hi_text, gap, _, _, visible, _, _ = checked_row(value)
-            lo, hi = int(lo_text), int(hi_text)
-            if (visible != 1 or not int(body["start"]) <= lo < int(body["end"])
-                    or lo < previous_upper or lo % 2 != 1 or gap % 2):
-                raise ValueError("Complete Gold source has uncommitted, overlapping or unowned gaps")
-            previous_upper = hi
-            observed += 1
-            yield lo, hi, gap
+    """Every retained (lower, upper, gap), the archive fully verified. Read once: a ticket's end asked for the same
+    file four times, 10 s of a 21.6 s pause of its card (bench zero-doublon58, 21 Dec 2026). The file's fingerprint
+    is taken again at each call, so the pairs kept are those of these very bytes."""
+    path = check_descriptor(folder, archive, configuration)
+    key = canonical([configuration, archive, body["start"], body["end"]])
+    with _verified_lock:
+        pairs = _verified.get(key)
+    if pairs is not None:
+        if digest(path) != archive["sha256"]:
+            raise ValueError("Scientific gap archive fingerprint differs")
+        return pairs
+    rows = []
+    verify(folder, archive, configuration, rows)
+    start, end, previous_upper, pairs = int(body["start"]), int(body["end"]), -1, []
+    for lo_text, hi_text, gap, _, _, visible, _, _ in rows:
+        lo, hi = int(lo_text), int(hi_text)
+        if visible != 1 or not start <= lo < end or lo < previous_upper or lo % 2 != 1 or gap % 2:
+            raise ValueError("Complete Gold source has uncommitted, overlapping or unowned gaps")
+        previous_upper = hi
+        pairs.append((lo, hi, gap))
+    with _verified_lock:
+        _verified[key] = pairs = tuple(pairs)
+        while len(_verified) > 2:
+            _verified.popitem(last=False)
+    return pairs
+
+
+def _qualifier(body, quote):
+    """gap >= minimum_gap_ratio(lower, *quote), exactly. The required gap never decreases with lower: where both ends
+    of the range require the same one, so does every row, and its logarithm is taken once."""
+    least, most = (minimum_gap_ratio(int(body[end]), *quote) for end in ("start", "end"))
+    return lambda lower, gap: gap >= most or (gap >= least and gap >= minimum_gap_ratio(lower, *quote))
 
 
 def iter_gold_candidates(folder, report, target):
     """Stream all distinct qualifying pairs at the caller's exact target."""
     folder, body, configuration, archive, quote = _checked_source(folder, report, target)
-    for lo, hi, gap in _source_pairs(folder, body, configuration, archive):
-        if gap >= minimum_gap_ratio(lo, *quote):
+    pairs, qualified = _source_pairs(folder, body, configuration, archive), _qualifier(body, quote)
+    for lo, hi, gap in pairs:
+        if qualified(lo, gap):
             yield dict(lower_prime=str(lo), upper_prime=str(hi), gap=gap)
 
 
@@ -150,6 +163,7 @@ def _retained_pair_tree(body, pairs, quote=None, wanted=(), *, first_qualified=F
     # Once even that target is covered, no later row can become first.
     record = 0
     maximum = minimum_gap_ratio(int(body["end"]), 64, 1) if record_gaps else 0
+    qualified = _qualifier(body, quote) if quote is not None else None
 
     def combine(left, right):
         left_height, left_hash, left_selected = left
@@ -165,7 +179,7 @@ def _retained_pair_tree(body, pairs, quote=None, wanted=(), *, first_qualified=F
         return left_height + 1, _parent(left_hash, right_hash), left_selected + right_selected
 
     for lower, _, gap in pairs:
-        qualifies = quote is not None and gap >= minimum_gap_ratio(lower, *quote)
+        qualifies = qualified is not None and qualified(lower, gap)
         selected = ()
         # _source_pairs strictly increases lower. For every fixed admission
         # target the required gap is nondecreasing, so a tie cannot win later.

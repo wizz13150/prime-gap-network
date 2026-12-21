@@ -39,10 +39,12 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import FULL, POOL, SKEW, PoolShort, SelfReservation, lane_request
+from self_reservations import (FULL, HELD, POOL, SKEW, WORKERS, LeaseEnd, PoolShort, SelfReservation, lane_request,
+                               workers_active)
 from work_relay import STALE
 
 RESERVATION = "reservation"
+RESERVATION_END = "reservation-end"
 SEARCHED = "searched"
 _FIELDS = frozenset({"genesis", "owner", "range", "request", "deadline", "generation", "signature"})
 DOOR_SCHEMA = "PGN_LIGHT_SELF_RESERVATION_V1"
@@ -87,7 +89,7 @@ class SelfReservationService:
     def __init__(self, gateway):
         self.gateway = gateway
         self._expiry_ranges = ()  # cached with _window, never used to expand a draw
-        self._ledger_lock = threading.Lock()
+        self._ledger_lock, self._ledger_reader = threading.Lock(), None
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
         self.announce = None             # publishes a new reservation at once (NeighbourRelay.publish_soon)
@@ -150,11 +152,34 @@ class SelfReservationService:
             self._reconcile(self._check_tip(tip), anchor, (number,))
         return opened
 
+    def ledger_ready(self, observed, number):
+        """Whether open_ranges can judge this range at once: the settled ledger of this tip is read, or no range
+        needs it. Else it is being read on a thread of its own, whose first caller waits RELAY_WAIT at most: its
+        pages grow with the chain, and the relay's network thread never waits for them."""
+        tip, _, listed = observed
+        if (not rules_for(self.gateway.genesis).report_audits_from or self._settled[0] == tip
+                or (self.store.live_ranges() | {number}) <= set(listed)):
+            return True
+        reader = self._ledger_reader
+        if reader is None or not reader.is_alive():
+            def read():
+                try:
+                    self._qualified(tip)
+                except (CoreObservationError, HeadChanged):
+                    pass  # asked again at the piece's next look
+            reader = self._ledger_reader = threading.Thread(target=read, name="settled-ledger", daemon=True)
+            reader.start()
+            reader.join(RELAY_WAIT)
+        return self._settled[0] == tip
+
     def _qualified(self, tip):
         """Physical ranges settled at one exact tip. A request can have several owners.
         Core 1.0.23 exposes the qualified ledger in the gold-only tickets view, including
         non-Gold reports. Only cache a complete read. Never use relay hints as evidence.
         """
+        settled = self._settled
+        if settled[0] == tip:
+            return settled[1]  # never behind a read of another tip
         with self._ledger_lock:
             if self._settled[0] == tip:
                 return self._settled[1]
@@ -398,20 +423,26 @@ class SelfReservationService:
     def offer(self, payload):
         """POST /v1/self-reservation-offer: a free range for this owner to sign. Nothing is kept or signed."""
         if (type(payload) is not dict or not {"owner", "head_hash", "done"} <= payload.keys()
-                or payload.keys() - {"owner", "head_hash", "done", "proven_range"} or not _hash(payload["head_hash"])
+                or payload.keys() - {"owner", "head_hash", "done", "proven_range", "worker"}
+                or not _hash(payload["head_hash"])
+                or ("worker" in payload and (type(payload["worker"]) is not int
+                                             or not 0 <= payload["worker"] < WORKERS))
                 or type(payload["done"]) is not list or len(payload["done"]) > MAX_DONE_RANGES
                 or not all(_range_text(value) for value in payload["done"])):
             raise InvalidScope("Expected an owner, an exact head and the ranges it already computed")
         owner, proven_range = payload["owner"], self._proven_range(payload)
+        worker = payload.get("worker", 0)  # voie B: the card asking; absent from older Light Miners (worker 0)
+        if worker and not workers_active(self.gateway.genesis, int(time())):
+            raise InvalidScope("Tickets per card are not active on this chain yet")
         self._served_owner(owner)
         deferred = set()
         door, store, (head, anchor, ranges) = self._door(payload["head_hash"], deferred=deferred)
         now = int(door.clock())
         offer = {"anchor": anchor, "time": now, "skew": SKEW}
         # The owner's live ticket is always judged: its hour cannot move, however many reservations are kept here.
-        own = store.own_range(owner, now)
+        own = store.own_range(owner, now, worker=worker)
         held = None if own is None else store.held(
-            owner, now, open_ranges=self.open_ranges((head, anchor, ranges), own, others=False))
+            owner, now, open_ranges=self.open_ranges((head, anchor, ranges), own, others=False), worker=worker)
         if held is not None:
             if store.rules.report_audits_from:
                 self._check_tip(head)
@@ -421,7 +452,7 @@ class SelfReservationService:
         if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
-        wanted = dict(owner=owner, exclude={int(value) for value in payload["done"]},
+        wanted = dict(owner=owner, worker=worker, exclude={int(value) for value in payload["done"]},
                       offer_request=lambda n: lane_request(self.gateway.genesis, anchor, n))
         number = self._from_full_pool((head, anchor, ranges), lambda numbers, minimum: store.draw(
             numbers, now, minimum=minimum, **wanted), deferred=deferred)
@@ -430,6 +461,73 @@ class SelfReservationService:
         if store.rules.report_audits_from:
             self._check_tip(head)
         return {**offer, "range": str(number), "request": lane_request(self.gateway.genesis, anchor, number)}
+
+    def end(self, payload):
+        """POST /v1/self-reservation-end: keep the end of a lease its owner signed once its report is staged
+        (self_reservations.LeaseEnd) and announce it at once. Returns kept True, or kept False with a refusal.
+
+        Bound to no head (Astra): a block between the report and this call is exactly the case it is for. Kept only
+        when this node holds the report of that very lease: a signed end alone does not prove the report."""
+        if type(payload) is not dict or not {"end"} <= payload.keys() <= {"end", "head_hash"}:
+            raise InvalidScope("Expected a signed lease end")
+        try:
+            end = LeaseEnd.from_wire(payload["end"], self.gateway.genesis)
+        except (TypeError, ValueError) as error:
+            raise InvalidScope("Malformed lease end") from error
+        store = self.store
+        if store is None:
+            raise InvalidScope("This node keeps no self reservation")
+        if store.staged_report(end.lease) != end.report:
+            return {"kept": False, "refusal": "no-report"}
+        return self._keep_end(store, end)
+
+    def _keep_end(self, store, end):
+        verdict = store.end(end)
+        if verdict is True:
+            self._announce()
+            return {"kept": True}
+        return {"kept": False, "refusal": "unknown" if verdict is None else str(verdict)}
+
+    def own_report_staged(self, request, range_number, owner, proof):
+        """This node's own miner staged the report of its own lease here (the local route): the node signs the end
+        of that lease itself, in the background (a signature may wait), so its neighbours free its next ticket
+        without waiting for the report's block (Astra, Q1). Never raises: the block frees it all the same."""
+        store, assignments = self.store, self.gateway.ticket_assignments
+        signer = None if assignments is None else assignments.self_signer(self.gateway.genesis)
+        if store is None or signer is None or signer.script != owner or not proof:
+            return None
+
+        try:
+            lease = SelfReservation.from_lease(self.gateway.genesis, request, range_number, owner, proof)
+        except ValueError:
+            return None
+        with self._lock:
+            ending = self.__dict__.setdefault("_ending", set())
+            if lease.digest() in ending or len(ending) >= 16:
+                return None  # one end per lease at a time (Astra: a report staged again starts no second thread)
+            ending.add(lease.digest())
+
+        def run():
+            try:
+                report = store.staged_report(lease)
+                if report is None:
+                    return
+                challenge = LeaseEnd(lease, report, "x").challenge()
+                self._keep_end(store, LeaseEnd(lease, report, signer.sign(owner, challenge)))
+            except Exception as error:  # the end is a shortcut; the report's block frees the worker as before
+                import logging
+                logging.getLogger(__name__).info("The end of this node's own lease was not kept: %s", error)
+            finally:
+                with self._lock:
+                    ending.discard(lease.digest())
+        worker = threading.Thread(target=run, name="pgn-lease-end", daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            with self._lock:
+                ending.discard(lease.digest())
+            return None
+        return worker
 
     def deposit(self, payload):
         """POST /v1/self-reservation: keep the reservation a Light Miner signed. Returns kept True, or
@@ -458,8 +556,11 @@ class SelfReservationService:
         check = (lambda: self._check_tip(head)) if store.rules.report_audits_from else None
         known = store.live(now).get(piece.range) == piece
         verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, before_write=check)
-        if verdict == FULL and proven_range is not None and door.proven(self.gateway, piece.owner, proven_range, head):
-            # Core is asked about proven work only when the quota would refuse the owner.
+        if (verdict == FULL and proven_range is not None
+                and door.proven(self.gateway, piece.owner, proven_range, head)):
+            # Core is asked about proven work only when the quota would refuse the owner. Each card has its own
+            # ticket, its miner's first Gold found or not (bench zero-doublon62, 21 Dec 2026: held to one ticket,
+            # the two cards of a new miner took turns).
             verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True,
                                   before_write=check)
         if verdict is True:
@@ -468,10 +569,15 @@ class SelfReservationService:
             if store.rules.report_audits_from:
                 self._check_tip(head)
             return {**result, "kept": True, "ticket_hour_left": max(0, piece.deadline - now)}
+        holder = store.live(now).get(piece.range) if store.lost(piece, now) else None
+        if holder is not None:
+            # The earlier reservation itself (e0b89e7f): "taken" alone says the range is occupied, not who came
+            # first. The Light Miner checks the order itself and stops only if it lost (bench 19 Dec 2026).
+            result["holder"] = holder.wire()
         return {**result, "kept": False, "refusal": verdict}
 
-    def reserve(self, now=None):
-        """This node's own live reservation (the same piece and hour until E)."""
+    def reserve(self, now=None, *, worker=0):
+        """This node's own live reservation for one worker (the same piece and hour until E)."""
         deferred = set()
         observed = self.window(deferred=deferred)
         if observed is None:
@@ -480,13 +586,13 @@ class SelfReservationService:
         genesis = self.gateway.genesis
         assignments, store = self.gateway.ticket_assignments, self.store
         signer = assignments.self_signer(genesis)
-        own = None if store is None or signer is None else store.own_range(signer.script, now)
+        own = None if store is None or signer is None else store.own_range(signer.script, now, worker=worker)
         observed_places = {}
         open_ranges = self.open_ranges(observed, *(() if own is None else (own,)), others=False)
         piece = self._from_full_pool(observed, lambda numbers, minimum: assignments.accept_self(
             genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
             # A range read past the list was admitted by Core at this same tip.
-            open_ranges=open_ranges | set(numbers), observed_places=observed_places, minimum=minimum,
+            open_ranges=open_ranges | set(numbers), observed_places=observed_places, minimum=minimum, worker=worker,
             before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None),
             observed_places=observed_places, deferred=deferred)
         if rules_for(genesis).report_audits_from:
@@ -521,7 +627,7 @@ class SelfReservationService:
 
     def require_current(self, head, piece, now=None):
         """Do not dispatch a new calculation on a reservation lost during Core's preview."""
-        if self.store.held(piece.owner, now) != piece:
+        if self.store.held(piece.owner, now, worker=piece.worker) != piece:
             raise HeadChanged("Self reservation changed during lane resolution")
         self._check_tip(head)
 
@@ -533,10 +639,10 @@ class SelfReservationService:
         self._check_tip(head)
         return settled
 
-    def ticket(self, now=None):
+    def ticket(self, now=None, *, worker=0):
         """This node's reservation resolved by Core as a Work range (pgnpreviewticketlane), at the head the
         window was read on: what the miner computes, and the lease its Gold claim carries."""
-        piece = self.reserve(now)
+        piece = self.reserve(now, worker=worker) if worker else self.reserve(now)  # worker 0: the call as before
         observed = self.window()
         if observed is None or piece.range not in self.open_ranges(observed, piece.range):
             raise HeadChanged("Self reservation closed before lane resolution")
@@ -550,6 +656,9 @@ class SelfReservationService:
             raise CoreObservationError("Core did not resolve the self reservation")
         self.require_current(head, piece, now)
         return piece, lease, lane
+
+
+RELAY_WAIT = 0.5  # seconds the relay's network thread may wait for a busy database or for the settled ledger's pages
 
 
 class ReservationKind:
@@ -568,6 +677,11 @@ class ReservationKind:
     def _piece(self, data):
         item = decode_piece(data, self.genesis, _FIELDS)
         return SelfReservation.from_wire({**item, "genesis": self.genesis})
+
+    def wake_keys(self, data):
+        """Waits for its owner's other pieces (an earlier lease, its report, its end); brings its owner and lease."""
+        piece = self._piece(data)
+        return {("owner", piece.owner)}, {("owner", piece.owner), ("lease", piece.owner, piece.range)}
 
     def verify(self, data):
         try:
@@ -592,6 +706,8 @@ class ReservationKind:
             authentic = store.authentic(piece)
             if authentic is not True:
                 return authentic
+        if not self.service.ledger_ready(observed, piece.range):
+            return None  # judged again in a moment
         try:
             open_ranges = self.service.admission_ranges(observed, piece.range)
         except CoreObservationError:
@@ -603,7 +719,8 @@ class ReservationKind:
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True
         verdict = store.judge(piece, open_ranges=open_ranges, placed=self.service.placed_ranges(observed[0]))
-        if verdict is False and store.own_range(piece.owner) not in (None, piece.range) and store.authentic(piece) is True:
+        if (verdict is False and store.own_range(piece.owner, worker=piece.worker) not in (None, piece.range)
+                and store.authentic(piece) is True):
             # A miner that lost its range moves on within seconds (light_ticket_cycle.TicketTaken). Its new
             # piece can get here before the one that beat it: judged again in a moment, not refused for good.
             return None
@@ -613,10 +730,12 @@ class ReservationKind:
         piece = self._piece(data)
         store = self.service.store
         observed = self.service.window() if store is not None else None
+        if observed is not None and not self.service.ledger_ready(observed, piece.range):
+            raise ValueError("The settled ledger of this tip is being read")  # offered again by the relay
         open_ranges = self.service.admission_ranges(observed, piece.range) if observed is not None else None
         if (open_ranges is None or piece.range not in open_ranges
                 or store.receive(piece, open_ranges=open_ranges,
-                                 placed=self.service.placed_ranges(observed[0])) is not True):
+                                 placed=self.service.placed_ranges(observed[0]), wait=RELAY_WAIT) is not True):
             raise ValueError("The reservation was not kept")
 
     def pieces(self):
@@ -624,6 +743,50 @@ class ReservationKind:
         if store is None:
             return []
         return [self.encode(piece) for piece in store.live().values()]
+
+
+class ReservationEndKind:
+    """The end of a lease, signed by its owner once its report is staged (self_reservations.LeaseEnd): it frees the
+    owner's worker at every node that holds that very lease, before the report's block. Urgent, like the owner's
+    next reservation that waits for it. An older node does not know this kind: it ignores it."""
+
+    name = RESERVATION_END
+
+    def __init__(self, service):
+        self.service = service
+
+    @property
+    def genesis(self):
+        return self.service.gateway.genesis
+
+    def encode(self, end):
+        return encode_piece({**end.wire(), "genesis": self.genesis})
+
+    def _end(self, data):
+        item = decode_piece(data, self.genesis, frozenset({"genesis", "lease", "report", "signature"}))
+        return LeaseEnd.from_wire(item, self.genesis)
+
+    def wake_keys(self, data):
+        """Waits for the lease it ends; brings its owner (that owner's next lease may wait for it)."""
+        lease = self._end(data).lease
+        return {("lease", lease.owner, lease.range)}, {("owner", lease.owner)}
+
+    def verify(self, data):
+        try:
+            end = self._end(data)
+        except (ValueError, TypeError):
+            return False
+        store = self.service.store
+        return STALE if store is None else store.judge_end(end)
+
+    def deliver(self, data):
+        store = self.service.store
+        if store is None or store.end(self._end(data), wait=RELAY_WAIT) is not True:
+            raise ValueError("The lease end was not kept")
+
+    def pieces(self):
+        store = self.service.store
+        return [] if store is None else [self.encode(end) for end in store.ended()]
 
 
 class SearchedKind:
@@ -718,5 +881,6 @@ def add_self_reservation_kind(relay, gateway):
     if relay is not None:
         service.announce = getattr(relay, "publish_soon", None)
         relay.add_kind(ReservationKind(service))
+        relay.add_kind(ReservationEndKind(service))
         relay.add_kind(SearchedKind(service))
     return service

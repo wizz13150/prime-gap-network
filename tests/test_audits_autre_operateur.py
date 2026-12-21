@@ -92,7 +92,7 @@ class OtherOperator(shown.Bench):
         prepared = iter([tasks])
         audit.prepare_audits = lambda *args: next(prepared, [])
         audit.replay_pending_replies = lambda stopping: None
-        audit.compute = lambda task, submit=None: worker.compute(task, submit=submit)
+        audit.compute = lambda task, submit=None, following=None: worker.compute(task, submit=submit)
 
         def searched(ticket):
             search()

@@ -82,6 +82,8 @@ class EarlyRosettes(AuditFork):
 
     def idle(self, miner):
         miner.open_audit_round(self.core.head)
+        if miner._handover is not None:
+            miner._handover.join()  # the handover of a report not audited yet runs beside the audits
         one_pass(miner)
 
     def next_gold(self):
@@ -96,7 +98,10 @@ class EarlyRosettes(AuditFork):
         before = self.path.read_bytes()
         miner = self.new_miner()
         self.idle(miner)
-        self.assertEqual(self.sent, [], "never before a block carries the audit")
+        # Handed over once before the audit (test_rosettes_avant_audit): this node holds no such report and refuses it.
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.queue.waiting(10), [], "never queued before a block carries the audit")
+        self.sent.clear()
         self.core.mine(audited=7)
         job = object()
         miner.open_audit_round(self.core.head)
@@ -216,7 +221,8 @@ class DepositedGolds(EarlyRosettes):
             self.core.mine()
             self.idle(miner)
         self.assertEqual(set(self.asked), {"work"})
-        self.assertEqual(self.sent, [])
+        # Its rosettes are handed over before the audit (test_rosettes_avant_audit), never queued without it.
+        self.assertEqual(self.queue.waiting(10), [])
 
     def test_a_deposit_without_a_gold_is_not_shown(self):
         state = worker.read_state(self.path)

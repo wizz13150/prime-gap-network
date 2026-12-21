@@ -532,5 +532,24 @@ class EngineWiringTest(unittest.TestCase):
         self.assertEqual(relay.kinds, {})
 
 
+class RosetteWakeTest(unittest.TestCase):
+    def test_a_new_head_wakes_the_claims_refused_on_the_old_one(self):
+        """Astra, 20 Dec 2026 (WIZZ zero-doublon12, blocks 15 to 60 s apart: two Golds passed while a refused claim
+        waited up to 32 s for its next check): a new head wakes the waiting claims at once, under the relay's
+        budget."""
+        from relay_reports import RosetteKind
+        tips, woken = ["aa" * 32], []
+        queue = SimpleNamespace(sweep=lambda tip: None, revision=1, waiting=lambda limit: [])
+        gateway = SimpleNamespace(genesis="00" * 32, _head=lambda: dict(ready=True, head_hash=tips[0]),
+                                  gold_settlement=SimpleNamespace(rosettes=queue))
+        kind = RosetteKind(gateway, wake=woken.append)
+        self.assertEqual(kind.wake_keys(b"any"), ({("head",)}, ()))
+        kind.pieces()
+        kind.pieces()
+        tips[0] = "bb" * 32
+        kind.pieces()
+        self.assertEqual(woken, [(("head",),), (("head",),)], "once per new head")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -76,7 +76,7 @@ class RefusedAnswersNeverStopTheGpu(unittest.TestCase):
             if not released.wait(HELD):
                 given_up.append(len(searches))
 
-        audit.compute = lambda planned, submit=None: submit(refused)
+        audit.compute = lambda planned, submit=None, following=None: submit(refused)
 
         def search(ticket):
             time.sleep(0.2)  # the lookup for the next ticket's audits ends during the search

@@ -1,0 +1,291 @@
+"""Rosettes handed over with the report, kept by the node until a block carries the audit (bench zero-doublon41-w25).
+
+20 Dec 2026, WIZZ, 25 light miners: the reports of plages 71 (E05) and 34 (E08) settled at blocks 9 and 11. Their
+owners were computing their next ticket and never looked again: no claim was built, none reached a node, and two
+Golds left without them (rosettes_manquantes). The owner learnt its report was audited only from its own look.
+
+Known solution: Bitcoin's orphan pool (TxOrphanage). A transaction that arrives before its parent is kept, bounded,
+and judged again when the parent arrives. Here the owner hands its rosettes over at its first look after the report;
+the node keeps the claims of a report it holds until a block carries the audit, then queues and relays them.
+"""
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import unittest
+
+import test_compact_gold_rosettes as r  # noqa: I100 (sets the engine path)
+import compact_gold_rosettes as module  # noqa: E402
+import test_rosette_early as early
+
+
+class OwnerNeverComesBack(early.EarlyRosettes):
+    def setUp(self):
+        super().setUp()
+        with closing(sqlite3.connect(self.queue.database)) as db, db:
+            db.execute("CREATE TABLE compact_gold_reports (genesis TEXT NOT NULL, request_id TEXT NOT NULL)")
+            db.execute("INSERT INTO compact_gold_reports VALUES (?,?)", (early.data.CHAIN, early.data.REQUEST))
+        header = self.queue.gateway._call
+
+        def call(method, params):
+            if method == "getpgnauditstate":
+                return [dict(request_id=r, audited=7 in self.core.audited) for r in params[3]]
+            return header(method, params)
+        self.queue.gateway._call = call
+
+    def test_the_gold_after_the_audit_carries_them_without_a_new_look(self):
+        miner = self.new_miner()
+        self.idle(miner)  # its one look after the report, at the start of its next ticket
+        self.assertEqual(len(self.sent), 1, "handed over at once, before any block carries the audit")
+        self.assertEqual(self.queue.waiting(10), [], "never relayed before Core verified it")
+        self.assertIsNone(self.queue.for_block(self.core.head, 100000), "Core cannot take them yet")
+        self.core.mine(audited=7)  # the audit's block: the owner computes its ticket and never looks again
+        self.queue.sweep(self.core.head)  # the node's relay turn at the new head
+        self.assertTrue(self.queue.waiting(10), "queued, so relayed to every node")
+        self.assertTrue(self.next_gold(), "the next Gold of any node carries them")
+        self.assertTrue(self.chain.counted)
+
+    def test_the_settlement_offers_the_same_proof_once_more_and_nothing_is_paid_twice(self):
+        miner = self.new_miner()
+        self.idle(miner)
+        self.core.mine(audited=7)
+        self.queue.sweep(self.core.head)
+        self.next_gold()
+        paid = set(self.chain.counted)
+        for _ in range(4):
+            self.idle(miner)
+        self.assertIsNone(self.next_gold(), "never carried twice")
+        self.assertEqual(self.chain.counted, paid)
+        self.assertEqual(self.builds.call_count, len(paid), "each proof is built once")
+
+    def test_two_reports_at_once_and_a_transport_failure_are_all_handed_over(self):
+        """Astra (20 Dec, 16:16): a thread per report quit when another held the lock; a failure left its mark set."""
+        from types import SimpleNamespace
+        miner, done, failed = self.new_miner(), [], []
+        early.worker.sleep = lambda seconds: None
+        self.addCleanup(lambda: setattr(early.worker, "sleep", __import__("time").sleep))
+
+        def offer(path, state, report, head, detailed, *, handover=False):
+            self.assertTrue(handover)
+            if report.request == "bb" * 32 and not failed:
+                failed.append(1)
+                raise early.worker.WorkConnectionError("ack lost")
+            done.append(report.request)
+        miner._offer_rosettes = offer
+        state = dict(ticket="aa" * 32, report_root="cc" * 32)
+        for request in ("aa" * 32, "bb" * 32):
+            path = Path(self.root) / "elsewhere" / f"{request}.json"
+            path.parent.mkdir(exist_ok=True)
+            miner._handover_rosettes(path, state, SimpleNamespace(request=request), self.core.head)
+        miner._handover.join()
+        self.assertEqual(sorted(done), ["aa" * 32, "bb" * 32])
+
+
+    def test_a_builder_stopped_with_the_engine_is_built_again_and_handed_over(self):
+        """Bench zero-doublon56 (21 Dec 2026): the trial that kills the engine killed the proof builder of the handover
+        (CalledProcessError); left to the offer at the audit, the rosettes waited 81 s for the card, three Golds."""
+        from subprocess import CalledProcessError
+        from types import SimpleNamespace
+        miner, done, tries = self.new_miner(), [], []
+        early.worker.sleep = lambda seconds: None
+        self.addCleanup(lambda: setattr(early.worker, "sleep", __import__("time").sleep))
+
+        def offer(path, state, report, head, detailed, *, handover=False):
+            self.assertTrue(handover)
+            tries.append(1)
+            if len(tries) == 1:
+                raise CalledProcessError(-9, ["pgn-proof-builder"])
+            done.append(report.request)
+        miner._offer_rosettes = offer
+        state = dict(ticket="aa" * 32, report_root="cc" * 32)
+        path = Path(self.root) / "elsewhere" / ("dd" * 32 + ".json")
+        path.parent.mkdir(exist_ok=True)
+        miner._handover_rosettes(path, state, SimpleNamespace(request="dd" * 32), self.core.head)
+        miner._handover.join()
+        self.assertEqual((len(tries), done), (2, ["dd" * 32]), "built again at once, never left to the next look")
+
+    def test_a_builder_that_always_fails_is_left_to_the_audit_after_three_tries(self):
+        from subprocess import CalledProcessError
+        from types import SimpleNamespace
+        miner, tries = self.new_miner(), []
+        early.worker.sleep = lambda seconds: None
+        self.addCleanup(lambda: setattr(early.worker, "sleep", __import__("time").sleep))
+
+        def offer(path, state, report, head, detailed, *, handover=False):
+            tries.append(1)
+            raise CalledProcessError(1, ["pgn-proof-builder"])
+        miner._offer_rosettes = offer
+        state = dict(ticket="aa" * 32, report_root="cc" * 32)
+        path = Path(self.root) / "elsewhere" / ("ee" * 32 + ".json")
+        path.parent.mkdir(exist_ok=True)
+        miner._handover_rosettes(path, state, SimpleNamespace(request="ee" * 32), self.core.head)
+        miner._handover.join()
+        self.assertEqual(len(tries), 3, "bounded: three tries, then the next look hands it over again")
+        self.assertNotIn(("ee" * 32, "cc" * 32), miner._rosettes_handed)
+
+
+for _name in [name for name in dir(early.EarlyRosettes) if name.startswith("test")]:
+    setattr(OwnerNeverComesBack, _name, None)  # those run in test_rosette_early; only the cases above run here
+
+
+class AuditedCore(r.FakeCore):
+    """Core refuses every claim of a request whose audit no block carries yet."""
+
+    def __init__(self):
+        super().__init__()
+        self.audited, self.states = set(), 0
+
+    def call(self, method, params):
+        if method == "getpgnauditstate":
+            self.states += 1
+            assert len(params[3]) <= 100, "Core's batch bound"
+            return [dict(request_id=r, audited=r in self.audited) for r in params[3]]
+        found = [c for e, c in self.claims.items() if e in r.pushed_payload(bytes.fromhex(params[1]), r.ROSETTE_TAG)]
+        if any(c.request not in self.audited for c in found):
+            self.calls.append(params)
+            raise r.CoreRpcError(-25, "Rosette claim does not match settled audit history")
+        return super().call(method, params)
+
+
+class Gateway(r.FakeGateway):
+    def _call(self, method, params):
+        return self.rpc.call(method, params)
+
+
+class Node(r.Case):
+    def setUp(self):
+        super().setUp()
+        self.core = AuditedCore()
+        self.now = 1_000_000
+        self.queue = module.CompactGoldRosettes(Gateway(self.core), self.database, clock=lambda: self.now)
+        self.hold(1, 2, 3)
+
+    def claims(self, *numbers, **options):
+        # A claim as Core encodes it: no branch, one segment field, one scientific field (rosette_entries reads them).
+        return super().claims(*numbers, proof=b"\x00\x01\xaa\x01\xbb", **options)
+
+    def hold(self, *numbers):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS compact_gold_reports (genesis TEXT NOT NULL, request_id TEXT NOT NULL)")
+            for n in numbers:
+                db.execute("INSERT INTO compact_gold_reports VALUES (?,?)", (r.GENESIS, r.request_hex(n)))
+
+    def early(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            return db.execute("SELECT COUNT(*) FROM compact_gold_rosette_early").fetchone()[0]
+
+    def new_head(self, head):
+        self.queue.gateway.tip = head
+        self.queue.sweep(head)
+
+    def test_kept_before_the_audit_queued_after_it(self):
+        a, = self.claims(1)
+        answer = self.stage(a)
+        self.assertEqual((answer["verified"], answer["early"]), (0, 1))
+        self.assertEqual((self.queued(), self.early()), ([], 1), "never relayed before Core verified it")
+        self.new_head("e1" * 32)
+        self.assertEqual(self.queued(), [], "still no block carries its audit")
+        self.core.audited.add(a.request)
+        self.new_head("e2" * 32)
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
+
+    def test_a_stranger_report_is_refused_and_nothing_is_kept(self):
+        z, = self.claims(9)
+        with self.assertRaises(r.InvalidScope):
+            self.stage(z)
+        self.assertEqual(self.early(), 0)
+
+    def test_an_audited_report_is_judged_at_once_and_one_bad_claim_lets_the_others_through(self):
+        a, b = self.claims(2, 3)
+        self.core.audited.update({a.request, b.request})
+        self.core.refused.add(b.gap)
+        answer = self.stage(a, b)
+        self.assertEqual((answer["verified"], answer["early"]), (1, 0))
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0), "the refused claim does not wait for ever")
+
+    def test_a_hundred_waiting_reports_are_asked_of_core_once(self):
+        """Astra, 20 Dec 2026: the pages of every report were asked again for each report, 202 calls for 101."""
+        requests = [f"{n:064x}" for n in range(101)]
+        with closing(sqlite3.connect(self.database)) as db, db:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(compact_gold_rosette_early)")]
+            for n, request in enumerate(requests):
+                values = dict(genesis=r.GENESIS, request=request, entry=f"{n:04x}", received=self.now)
+                db.execute(f"INSERT INTO compact_gold_rosette_early ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})",
+                           [values[c] for c in columns])
+        asked, call = [], self.core.call
+        self.core.call = lambda method, params: asked.append(method) or call(method, params)
+        self.new_head("e4" * 32)
+        self.assertEqual(asked.count("getpgnauditstate"), 2)
+
+    def test_bounded_and_dropped_after_its_lifetime(self):
+        a, b = self.claims(1, 2)
+        old = module.MAX_EARLY
+        module.MAX_EARLY = 1
+        try:
+            self.stage(a)
+            with self.assertRaises(r.InvalidScope):
+                self.stage(b)
+        finally:
+            module.MAX_EARLY = old
+        self.now += module._EARLY_LIFETIME + 1
+        self.new_head("e3" * 32)
+        self.assertEqual(self.early(), 0)
+
+    def test_one_look_per_head_and_no_claim_check_before_the_audit(self):
+        a, = self.claims(1)
+        self.stage(a)
+        calls, states = len(self.core.calls), self.core.states
+        for _ in range(5):
+            self.new_head("e4" * 32)
+        self.assertEqual(len(self.core.calls) - calls, 0, "Core is not asked to judge a claim before its audit")
+        self.assertEqual(self.core.states - states, 1, "one audit-state read for this head")
+        self.new_head("e5" * 32)
+        self.assertEqual(self.core.states - states, 2)
+
+    def test_the_33rd_report_is_never_starved(self):
+        """Astra (20 Dec, 16:16): with 32 reports waiting, the 33rd, audited, was never looked at before its expiry."""
+        numbers = list(range(1, 41))
+        self.hold(*numbers[3:])
+        made = self.claims(*numbers)
+        for c in made:
+            self.stage(c)
+        self.core.audited.add(made[-1].request)
+        self.new_head("a0" * 32)
+        self.assertEqual(self.queued(), [made[-1].gap], "judged at the first head after its audit")
+
+    def test_a_failed_write_keeps_the_copy(self):
+        """Astra (20 Dec, 16:16): the early rows were deleted before the verified claims were written."""
+        a, = self.claims(1)
+        self.stage(a)
+        self.core.audited.add(a.request)
+        real = self.queue._keep
+
+        def broken(*args, **options):
+            raise module.CoreObservationError("disk full")
+        self.queue._keep = broken
+        with self.assertRaises(module.CoreObservationError):  # the relay turn catches it and tries again
+            self.new_head("e6" * 32)
+        self.assertEqual((self.queued(), self.early()), ([], 1), "kept for the next turn")
+        self.queue._keep = real
+        self.new_head("e6" * 32)
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
+
+    def test_a_head_that_moves_while_judging_writes_nothing(self):
+        a, = self.claims(1)
+        self.stage(a)
+        self.core.audited.add(a.request)
+        self.queue.gateway.tip = "f1" * 32  # Core moved on
+        self.queue.sweep("e7" * 32)
+        self.assertEqual((self.queued(), self.early()), ([], 1))
+
+    def test_one_claim_per_near_miss(self):
+        """Astra (point b): two batches with two encodings of one near miss made rosette_batch refuse the set."""
+        a, = self.claims(1)
+        twin = r.Claim(1, proof=b"\x00\x01\xcc\x01\xdd")
+        self.core.claims[twin.entry] = twin
+        self.stage(a)
+        self.stage(twin)
+        self.assertEqual(self.early(), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

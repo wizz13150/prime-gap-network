@@ -7,10 +7,13 @@ from ipaddress import ip_address
 import json
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, partial
+from http import HTTPStatus
 from http.server import HTTPServer
 from pathlib import Path
 import logging
 import re
+import selectors
+import socket
 import sqlite3
 import ssl
 import sys
@@ -37,7 +40,7 @@ from neighbour_relay import NeighbourRelay
 from relay_reports import register_report_kinds
 from work_relay import is_relay_frame
 from pgn_session import atomic_bytes
-from loopback_http import _Handler
+from loopback_http import _Handler, work_operation_result
 from gold_plan_approvals import FirstGoldLeaseHandover
 from open_ticket_assignments import OpenTicketAssignments
 from planned_work_gateway import PlannedWorkGateway
@@ -597,15 +600,214 @@ def _public_dns_authority(authority):
             and re.fullmatch(r"[1-9][0-9]{0,4}", service_port) is not None and int(service_port) <= 65535)
 
 
+# Persistent connections (HTTP keep-alive, as every pool and web server keeps them): a Light Miner keeps one TLS
+# connection to its node instead of a new handshake for each question (bench 52, 21 Dec 2026: 1,538 status questions a
+# minute for 25 miners, each one a new TCP and TLS handshake). An idle connection holds no worker and no slot: it is
+# parked in one selector thread and handed to the pool again when its next request arrives. Bounded: beyond PARK_MOST
+# (the Windows selector's limit) or after PARK_IDLE_SECONDS without a request, it is closed as before.
+PARK_IDLE_SECONDS = 60.0
+PARK_MOST = 400 if sys.platform == "win32" else 4096
+
+
+class _Parking:
+    """The idle connections of one listener, waiting for their next request."""
+
+    def __init__(self, server):
+        self.server, self.selector, self.lock = server, selectors.DefaultSelector(), Lock()
+        self.wake_in, self.wake_out = socket.socketpair()
+        self.wake_in.setblocking(False)
+        self.selector.register(self.wake_in, selectors.EVENT_READ, None)
+        self.new, self.ready, self.count, self.stopped = [], [], 0, False
+        self.thread = Thread(target=self._run, name="gold-gateway-parking", daemon=True)
+        self.thread.start()
+
+    def park(self, connection, address):
+        with self.lock:
+            if self.stopped or self.count >= PARK_MOST:
+                full = True
+            else:
+                full = False
+                self.count += 1
+                self.new.append((connection, address))
+        if full:
+            return self.server.shutdown_request(connection)
+        try:
+            self.wake_out.send(b"\0")
+        except OSError:
+            pass
+
+    def _close(self, connection):
+        with self.lock:
+            self.count -= 1
+        self.server.shutdown_request(connection)
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if self.stopped:
+                    break
+                new, self.new = self.new, []
+            now = monotonic()
+            for connection, address in new:
+                try:
+                    if connection.pending():
+                        self.ready.append((connection, address))  # its next request is already read by TLS
+                        continue
+                    self.selector.register(connection, selectors.EVENT_READ, (address, now + PARK_IDLE_SECONDS))
+                except (OSError, ValueError):
+                    self._close(connection)
+            # A request that came on a kept connection while the pool was full waits here for a slot, never refused:
+            # its miner already holds its connection (a new connection beyond the pool is refused, as before).
+            waiting, self.ready = self.ready, []
+            for connection, address in waiting:
+                if not self.server._submit(connection, address, False, refuse=False):
+                    self.ready.append((connection, address))
+                    continue
+                with self.lock:
+                    self.count -= 1
+            try:
+                events = self.selector.select(timeout=0.005 if self.ready else 1.0)
+            except OSError:
+                events = []
+            for key, _ in events:
+                if key.data is None:
+                    try:
+                        while self.wake_in.recv(512):
+                            pass
+                    except OSError:
+                        pass
+                    continue
+                self.selector.unregister(key.fileobj)
+                if not self.server._submit(key.fileobj, key.data[0], False, refuse=False):
+                    self.ready.append((key.fileobj, key.data[0]))
+                    continue
+                with self.lock:
+                    self.count -= 1
+            now = monotonic()
+            for key in [k for k in list(self.selector.get_map().values()) if k.data is not None and k.data[1] <= now]:
+                self.selector.unregister(key.fileobj)
+                self._close(key.fileobj)
+        for key in [k for k in list(self.selector.get_map().values()) if k.data is not None]:
+            self.selector.unregister(key.fileobj)
+            self.server.shutdown_request(key.fileobj)
+        for connection, _ in self.new + self.ready:
+            self.server.shutdown_request(connection)
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+        try:
+            self.wake_out.send(b"\0")
+        except OSError:
+            pass
+        self.thread.join(timeout=3)
+        for end in (self.wake_in, self.wake_out):
+            end.close()
+
+
+HEAD_HOLD_SECONDS = 4.0  # under the Light Miner's 5 s request timeout
+
+
+class _HeadRoom:
+    """The status-next questions held until a new block, over HTTPS (loopback_http._Handler._status_next) or from a
+    Light Miner's link (light_frames.LightPeers): no worker waits for them. The gateway's head watcher
+    (light_gateway.watch_head, light_local_gateway.RemoteGateway.watch_head) wakes the room on each new head."""
+
+    def __init__(self, server, gateway):
+        self.server, self.gateway, self.lock, self.wake = server, gateway, Lock(), Event()
+        self.waiting, self.stopped = [], False
+        gateway.__dict__.setdefault("tip_listeners", []).append(self.wake.set)
+        self.thread = Thread(target=self._run, name="gold-gateway-head-room", daemon=True)
+        self.thread.start()
+
+    def hold(self, answer, close):
+        """answer(status, value) is called once, on a new head or after HEAD_HOLD_SECONDS; close() if the room stops
+        first."""
+        with self.lock:
+            if self.stopped or len(self.waiting) >= PARK_MOST:
+                return False
+            self.waiting.append((answer, close, monotonic() + HEAD_HOLD_SECONDS))
+        return True
+
+    def _answer(self, held):
+        if not held:
+            return
+        status, result = self.server.head_status()
+        for answer, _, _ in held:
+            try:
+                answer(status, result)
+            except Exception:  # one lost link never keeps the others from the new block
+                logging.getLogger(__name__).exception("A held status question could not be answered")
+
+    def _run(self):
+        while True:
+            woken = self.wake.wait(0.25)
+            self.wake.clear()
+            now = monotonic()
+            with self.lock:
+                if self.stopped:
+                    held, self.waiting = self.waiting, []
+                    break
+                if woken:
+                    held, self.waiting = self.waiting, []
+                else:
+                    held = [entry for entry in self.waiting if entry[2] <= now]
+                    self.waiting = [entry for entry in self.waiting if entry[2] > now]
+            self._answer(held)
+        for _, close, _ in held:
+            close()
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+        self.wake.set()
+        self.thread.join(timeout=3)
+        listeners = self.gateway.__dict__.get("tip_listeners", [])
+        if self.wake.set in listeners:
+            listeners.remove(self.wake.set)
+
+
 class _PooledTlsServer(HTTPServer):
     """A TLS listener with a bounded pool: a request beyond its slots is closed at once, never queued."""
     request_queue_size = 128
     load = None  # service_load.ServiceLoad of a full node's engine (network index); None elsewhere
+    parking = None
+    head_room = None
+
+    @property
+    def parks(self):
+        return self.parking is not None
 
     def _pool(self, workers, name):
         self.pool_size = workers * 2
         self.slots = BoundedSemaphore(self.pool_size)
         self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
+        self.parking = _Parking(self)
+
+    def finish_request(self, request, client_address):
+        return self.RequestHandlerClass(request, client_address, self)
+
+    def head_status(self):
+        """(HTTP status, value) of GET /v1/status."""
+        return work_operation_result(self.gateway.status)
+
+    def hold_until_head(self, request, address):
+        """Keep this status-next question open: the head room answers it on this connection, then parks it."""
+        def answer(status, result):
+            body = json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            reply = (f"HTTP/1.0 {int(status)} {HTTPStatus(status).phrase}\r\n"
+                     f"Content-Type: application/json; charset=utf-8\r\nContent-Length: {len(body)}\r\n"
+                     f"Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n").encode("ascii") + body
+            try:
+                request.sendall(reply)
+            except (OSError, ValueError):
+                self.shutdown_request(request)
+                return
+            if self.parking is not None:
+                self.parking.park(request, address)
+            else:
+                self.shutdown_request(request)
+        return self.head_room.hold(answer, lambda: self.shutdown_request(request))
 
     def _tally(self, cause):
         """A refusal for the network index (service_load); answers are counted in loopback_http only."""
@@ -614,29 +816,49 @@ class _PooledTlsServer(HTTPServer):
             load.refused(cause)
 
     def process_request(self, request, address):
+        self._submit(request, address, True)
+
+    def _submit(self, request, address, fresh, refuse=True):
+        """False when the pool is full and refuse is False: the caller keeps the request."""
         if not self.slots.acquire(blocking=False):
+            if not refuse:
+                return False
             self._tally("gateway_pool_full")
             self.shutdown_request(request)
-            return
+            return True
         try:
-            self.executor.submit(self._handle, request, address)
+            self.executor.submit(self._handle, request, address, fresh)
         except RuntimeError:
             self.shutdown_request(request)
             self.slots.release()
+        return True
 
-    def _handle(self, request, address):
+    def _handle(self, request, address, fresh=True):
+        keep = held = False
         try:
-            request.settimeout(2.0)
-            request = self.tls.wrap_socket(request, server_side=True)
-            self.finish_request(request, address)
+            if fresh:
+                request.settimeout(2.0)
+                request = self.tls.wrap_socket(request, server_side=True)
+            handler = self.finish_request(request, address)
+            held = getattr(handler, "_held", False) is True  # the head room answers it
+            keep = self.parking is not None and handler is not None and handler.close_connection is False
         except OSError:
             pass
         finally:
-            self.shutdown_request(request)
             self.slots.release()
+            if held:
+                pass
+            elif keep:
+                self.parking.park(request, address)
+            else:
+                self.shutdown_request(request)
 
     def server_close(self):
         super().server_close()
+        if self.head_room is not None:
+            self.head_room.stop()
+        if self.parking is not None:
+            self.parking.stop()
         if hasattr(self, "executor"):
             self.executor.shutdown()
 
@@ -696,6 +918,14 @@ class GoldGatewayServer(_PooledTlsServer):
         if self.gateway.ticket_assignments is None:
             return super().serve_forever(poll_interval)
         stop = Event()
+        # First: every head this node reads comes from this thread's memory (LightGateway.watch_head).
+        head_watch = None
+        if callable(getattr(self.gateway, "watch_head", None)):
+            head_watch = Thread(target=self.gateway.watch_head, args=(stop,), name="gold-head-watch", daemon=True)
+            head_watch.start()
+            if self.parking is not None and self.head_room is None:
+                self.head_room = _HeadRoom(self, self.gateway)  # status-next: new blocks pushed to the miners
+                self.gateway.head_pushed, self.gateway.head_room = True, self.head_room
         maintenance = Thread(target=self._maintain_audit_deadlines, args=(stop,),
                              name="gold-audit-deadlines", daemon=True)
         maintenance.start()
@@ -710,7 +940,8 @@ class GoldGatewayServer(_PooledTlsServer):
                 router.start()
                 lights = self._light_peers()
                 self.relay = NeighbourRelay(rpc, router, self.gateway.relay_active_work,
-                                            neighbours=None if lights is None else lights.neighbours)
+                                            neighbours=None if lights is None else lights.neighbours,
+                                            sweep_head=self.gateway.sweep_head)
                 register_report_kinds(self.relay, self.gateway)  # reports and audit offers (relay_reports)
             from audit_payments import AuditPayments
             payments = AuditPayments(self.gateway)
@@ -725,6 +956,12 @@ class GoldGatewayServer(_PooledTlsServer):
             # Phase 6: the open audit dialogue (opening, answers, receipt) travels the same relay.
             from relay_open_audits import add_open_audit_kinds
             add_open_audit_kinds(self.relay, self.gateway)
+            audits = getattr(self.gateway, "open_audits", None)
+            if callable(getattr(audits, "probe_draws_call", None)):
+                audits.probe_draws_call()  # every draw of a block in one Core call, when the Core has it
+            rounds = getattr(audits, "autonomous", None)
+            if callable(getattr(rounds, "write_behind", None)):
+                rounds.write_behind()  # the audit turn never waits for the disk
             # Beta 136: the network index (node_load). Counts this node's load and announces it once a minute.
             try:
                 self._add_network_index()
@@ -744,6 +981,9 @@ class GoldGatewayServer(_PooledTlsServer):
         finally:
             stop.set()
             maintenance.join()
+            if head_watch is not None:
+                head_watch.join(timeout=3)
+            self.gateway.__dict__.pop("head_pushed", None)
             if discovery is not None:
                 discovery.join(timeout=3)
             if native_work is not None:
@@ -830,7 +1070,7 @@ class GoldGatewayServer(_PooledTlsServer):
     def _add_network_index(self):
         """Count this node's load (service_load) and, on a chain with a self signer, announce it (node_load)."""
         import loopback_http
-        from node_load import NodeLoadKind, NodeLoadService, ProvenScripts, work_inbound
+        from node_load import NodeLoadKind, NodeLoadService, ProvenScripts, kept_node, work_inbound
         from service_load import ServiceLoad, semaphore_in_use
         gateway = self.gateway
         signer = (None if gateway.ticket_assignments is None
@@ -838,7 +1078,8 @@ class GoldGatewayServer(_PooledTlsServer):
         if signer is None:
             return None
         rpc = gateway.work_signer.rpc
-        load = self.load = ServiceLoad()
+        load, key = ServiceLoad(), getattr(gateway, "node_key", None)
+        self.load = load
         loopback_http.refusal_counter, loopback_http.served_counter = load.refused, load.served
         lights = self._light_peers()
         if lights is not None:
@@ -853,7 +1094,8 @@ class GoldGatewayServer(_PooledTlsServer):
             return age if type(age) is int and age >= 0 else None
 
         service = NodeLoadService(gateway.genesis, signer.script, signer.sign, signer.verify, load, head=gateway._head,
-                                  proven=ProvenScripts(rpc.call), audit_age=audit_age)
+                                  proven=ProvenScripts(rpc.call), audit_age=audit_age,
+                                  node=kept_node(key.read_bytes()) if key else None)
         service.start()  # the index is computed off the request path: a Light Miner never waits for Core here
         try:
             if self.relay is not None:
@@ -1057,7 +1299,29 @@ def restart_when_present(path, restart, stop, interval=5.0):
             return
 
 
+# How long a computing thread keeps the interpreter once another one waits for it (Python's own: 5 ms). The network
+# thread waits that long after each send and each read: with three computing threads 200 of them took 5.0 s on the
+# bench machine, 0.8 s at 0.5 ms (bench zero-doublon43, 20 Dec 2026: a reservation 6 s late between two nodes).
+SWITCH_SECONDS = 0.0005
+
+
+def keep_journal(path):
+    """SQLite's write-ahead journal for this node's database, kept by this open connection. Each write opens its own
+    connection: in the former journal it waited for the disk about four times, and a reader kept every writer out.
+    Bench zero-doublon43 (20 Dec 2026): 70,000 disk waits in 20 minutes, 0.2 to 0.6 s per write, a reservation 6 s
+    late. Now one wait, as durable (synchronous FULL stays). None: the database keeps the journal it has."""
+    try:
+        journal = sqlite3.connect(path, timeout=5, check_same_thread=False)
+        journal.execute("PRAGMA journal_mode=WAL").fetchone()
+        journal.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the journal: the last one to close removes it
+        return journal
+    except sqlite3.Error:
+        logging.warning("The node database keeps its former journal")
+        return None
+
+
 def main(argv=None):
+    sys.setswitchinterval(SWITCH_SECONDS)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--genesis", required=True)
     parser.add_argument("--rpc-port", type=int, required=True)
@@ -1129,6 +1393,7 @@ def main(argv=None):
         if not isinstance(help_text, str) or "gold_rosettes" not in help_text:
             parser.error("The selected Core does not support rosette settlement")
     database = config.state_root / "publications.sqlite"
+    journals = [keep_journal(name) for name in (database, f"{database}.autonomous-reports")]  # open while it serves
     early = authority = epoch_authority = ticket_assignments = open_audit_options = None
     awaited = protected_key_to_await(config)  # before the opening below (see protected_key_to_await)
     if awaited is not None:
@@ -1237,6 +1502,7 @@ def main(argv=None):
     if open_audit_options is not None:
         gateway.open_audit_options = open_audit_options
     gateway.application_owned_work = config.owned
+    gateway.node_key = config.tls_key  # names this node in the network index (_add_network_index)
     if config.common_owned_work and ticket_assignments is not None:
         # Core refuses native reservations while the node is in initial download,
         # including at genesis. Report the same readiness to the worker.
@@ -1272,4 +1538,7 @@ def main(argv=None):
             pass
         finally:
             served.set()
+    for journal in journals:
+        if journal is not None:
+            journal.close()
     return 0

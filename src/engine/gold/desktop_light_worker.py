@@ -15,9 +15,10 @@ from time import monotonic, sleep
 from traceback import extract_tb
 
 from autonomous_native import autonomous_auditor, autonomous_reports
+from autonomous_rounds import audit_outranked
 from compact_audit_worker import CompactAuditHandoff
 from gold_plan_signer import GoldPlanSigner
-from light_ticket_cycle import LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
+from light_ticket_cycle import DrainComplete, LightTicketCycle, TicketHourOver, TicketTaken, WorkerInterrupted
 from light_owned_progress import OwnedTicketProgress
 from horizon_gold_proof import proof_builder_for
 from horizon_gold_candidates import retain_gold_candidates
@@ -232,12 +233,24 @@ def main():
     args = parser.parse_args()
     if wallet:
         return run_wallet(args.state_root, args.bundle, args.genesis)
-    state = args.state_root
+    # Voie B (lot 144): one worker process per card under the same identity. The key stays in the state root;
+    # each card above 0 keeps its tickets, reports and supervisor files in its own folder.
+    worker_text = os.environ.get("PGN_HORIZON_LIGHT_WORKER", "0")
+    if not re.fullmatch(r"[0-9]{1,2}", worker_text) or int(worker_text) >= 64:
+        status("Light Miner needs attention · Invalid card number")
+        return 1
+    worker = int(worker_text)
+    state = args.state_root if not worker else args.state_root / f"worker-{worker}"
     owner = None
     engine_pipe = None
     control_lock = threading.Lock()
     finished = False
     stopping = threading.Event()
+    # "drain\n" on the control pipe: stop after the current ticket (Off menu). The ticket in hand is finished and
+    # published, audits already taken are computed, nothing new is taken; "stop\n" or EOF still stops at once.
+    draining = threading.Event()
+    # Before the ticket loop starts there is no ticket in hand: "drain" then stops at once (Fable audit 2, finding 6).
+    cycle_started = threading.Event()
     control_failed = threading.Event()
     try:
         profile = os.environ.get("PGN_HORIZON_LIGHT_PROFILE")
@@ -276,6 +289,8 @@ def main():
                                  ca_file=ca_file, verified_bootstrap=bootstrap,
                                  observe_work_retry=observe_work_retry,
                                  observe_exchange=report_gateway_exchange)
+        client.worker = worker
+        client.card_root = args.state_root  # voie B: the sibling cards' computed ranges are read from here
         if ca_file:
             os.environ["SSL_CERT_FILE"] = ca_file
         engine = program(args.bundle / "network" / "horizon-engine-host")
@@ -286,13 +301,31 @@ def main():
         pause = state / "pause.request"
 
         def read_control():
+            # One command per line. "drain" (stop after the current ticket) keeps the pipe open; "stop" and any
+            # other line, EOF, or 32 bytes without a line end stop at once (Fable audit 19 Dec 2026: "drain\nstop\n"
+            # read in one piece must still stop).
             data = b""
             try:
-                while len(data) < 32:
+                while True:
                     part = os.read(0, 32)
-                    if not part or data + part == b"stop\n":
+                    if not part:
                         break
                     data += part
+                    stop_now = False
+                    while b"\n" in data:
+                        line, data = data.split(b"\n", 1)
+                        if line == b"drain" and not cycle_started.is_set():
+                            stop_now = True
+                            break
+                        if line == b"drain":
+                            if not draining.is_set():
+                                draining.set()
+                                status("Light Miner stops after the current ticket")
+                        else:
+                            stop_now = True
+                            break
+                    if stop_now or len(data) >= 32:
+                        break
             finally:
                 with control_lock:
                     if not finished:
@@ -310,7 +343,7 @@ def main():
                 return 0
             pause.unlink(missing_ok=True)
 
-        work_wallet = Wallet(state, args.bundle, client.genesis)
+        work_wallet = Wallet(args.state_root, args.bundle, client.genesis)  # one identity for every card
         identity = work_identity(work_wallet, client, profile, status)
         if not identity:
             status("Light Miner needs attention · Set up the protected wallet from Horizon's Wallet tab")
@@ -366,9 +399,10 @@ def main():
                         engine_pipe.stdin.write(command_line.encode("utf-8"))
                         engine_pipe.stdin.flush()
                         try:
+                            # An audit stops too once another miner's search of it ranks first (19 Dec 2026).
                             wait_for_engine_result(result, engine_pipe, command, stopping,
                                                    hour_ends=hour_ends if ticket else None,
-                                                   taken=taken if ticket else None)
+                                                   taken=taken if ticket else audit_outranked())
                         except (TicketHourOver, TicketTaken):
                             engine_pipe = None
                             raise
@@ -536,14 +570,19 @@ def main():
                         )
                     try:
                         options = dict(audit_handoff=audit_handoff, publish_report=publish_report)
+                        cycle.draining = draining.is_set
+                        cycle_started.set()
                         if block_only:
                             cycle.stream_gold_plans(settings["anchor"], settings["round"], compute, stopping.is_set,
                                                     observe_plan=observe_plan,
                                                     prepare_during_search=progress.prepare_before_search_finishes,
                                                     **options)
                         else:
-                            cycle.stream_planned(settings["anchor"], settings["round"], compute, stopping.is_set,
-                                                 **options)
+                            try:
+                                cycle.stream_planned(settings["anchor"], settings["round"], compute, stopping.is_set,
+                                                     **options)
+                            except DrainComplete:
+                                pass  # stopped after the ticket in hand: a normal end (Fable audit 5, C)
                     finally:
                         if releases is not None:
                             stopping.set()

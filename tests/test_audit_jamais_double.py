@@ -277,6 +277,228 @@ class OneSearchPerAudit(shown.Bench):
                      for kind in [node.relay.kinds[ar.SEARCH_TAKEN]] for piece in kind.pieces()]
         self.assertEqual([actor for _, actor in announced], [winner])  # by the node that told it to go on
 
+    def test_two_searches_crossed_unseen_the_second_learns_it_while_computing(self):
+        """19 Dec 2026, bench zero-doublon5 (D and E09, ticket 43, slot 0): the two searches began 1.2 s apart and
+        their takes reached the other door after its 3 s wait. Both went on. While they compute, each asks its door
+        again (SEARCH_CHECK_SECONDS): on both doors, exactly one of them is told to stop, the same one."""
+        first, second = self.left.miner(m.A), self.right.miner(m.B)
+        mine, theirs = self.takes(first, self.left)[0], self.takes(second, self.right)[0]
+        self.assertEqual(key(mine), key(theirs))
+        crossed, begun = [], []
+
+        def meanwhile():  # B begins while A's door waits, and nobody talks meanwhile: the crossing goes unseen
+            if not begun:
+                begun.append(True)
+                crossed.append(second.autonomous.tell_taken(second, None, (theirs,), int(ar.time.time())))
+        self.waited = meanwhile
+        began = int(ar.time.time())
+        crossed.append(first.autonomous.tell_taken(first, None, (mine,), began))
+        self.assertEqual(crossed, [True, True], "both went on: the crossing was not seen in time")
+        self.waited = lambda: None
+        self.talk(self.left, self.right)
+        firsts = [first.autonomous.still_first(first, mine, began), second.autonomous.still_first(second, theirs, began)]
+        self.assertEqual(sorted(firsts), [False, True])
+        self.talk(self.left, self.right)
+        again = [first.autonomous.still_first(first, mine, began), second.autonomous.still_first(second, theirs, began)]
+        self.assertEqual(again, firsts, "asked again: the same answer, nothing held anew")
+
+    def test_two_cards_of_one_identity_never_compute_one_audit(self):
+        """20 Dec 2026, bench zero-doublon7 (E02, two cards, audit 4de03ed1): card 1 began the audit; card 0, done
+        with its ticket 4 s later, began the same one. The door took the second search for the first one asked
+        again. A search is its miner and its second: the later card is told to stop, and still_first agrees."""
+        card1, card0 = self.left.miner(m.A), self.left.miner(m.A)
+        mine, sibling = self.takes(card1, self.left)[0], self.takes(card0, self.left)[0]
+        self.assertEqual(key(mine), key(sibling))
+        began = int(ar.time.time())
+        self.assertTrue(card1.autonomous.tell_taken(card1, None, (mine,), began))
+        self.assertFalse(card0.autonomous.tell_taken(card0, None, (sibling,), began + 4))
+        self.assertTrue(card1.autonomous.still_first(card1, mine, began))
+        self.assertFalse(card0.autonomous.still_first(card0, sibling, began + 4))
+
+    def test_a_miner_cut_while_searching_takes_its_audit_again(self):
+        """Bench zero-doublon31 (ALEX, 20 Dec 2026, report 02b72341, place 1): A's miner began the search, the bench cut
+        its Core 8 s later (audit_closed). Back 402 s later it asked with a new second; its own search, still held by
+        its door for an hour, ranked first, and the audit it held was never computed. The same search is taken again,
+        on its first second (Astra)."""
+        back, task, sent = self.cut_while_searching()
+        self.now += 402
+        self.assertTrue(back.compute(task), "the audit this miner held is computed when it comes back")
+        self.assertEqual(self.searched[key(task)], 2)
+        self.assertEqual(set(sent), {sent[0]}, "one search, one second: never prolonged")
+        self.assertTrue(any(answers.get(task.slot) is not None and answers[task.slot].actor == m.A
+                            for answers in self.left.service.autonomous.answers.values()), "its answer is kept")
+
+    def cut_while_searching(self):
+        """A's miner, cut halfway through its search of its first audit (the bench's Core cut): (worker, task, the
+        seconds it asked its door with)."""
+        class WorkerInterrupted(Exception):
+            pass
+        cut = []
+
+        def meanwhile():
+            if not cut:
+                cut.append(True)
+                raise WorkerInterrupted("the Core is cut")
+        back = self.auditor(self.left, m.A, 18, meanwhile)
+        task = self.takes(back, self.left)[0]
+        sent = []
+        exchange = back._open_audit_exchange
+
+        def watched(head, action, payload):
+            if "since" in payload.get("answers", {}):
+                sent.append(payload["answers"]["since"])
+            return exchange(head, action, payload)
+        back._open_audit_exchange = watched
+        try:
+            back.compute(task)
+        except WorkerInterrupted:
+            pass
+        self.assertEqual(cut, [True])
+        return back, task, sent
+
+    def test_a_door_silent_when_the_miner_comes_back_keeps_its_first_second(self):
+        """Astra, 20 Dec 2026: two exchanges timed out at +402 s were taken for a refusal, and a new second replaced
+        the first one its door still held: the audit was never computed. Silence keeps the first second."""
+        back, task, sent = self.cut_while_searching()
+        talk = back._open_audit_exchange
+
+        def silent(head, action, payload):
+            if "since" in payload.get("answers", {}):
+                raise OSError("timed out")
+            return talk(head, action, payload)
+        self.now += 402
+        back._open_audit_exchange = silent
+        self.assertFalse(back.compute(task))
+        self.assertEqual(self.searched[key(task)], 1)
+        back._open_audit_exchange = talk
+        self.now += 30
+        self.assertTrue(back.compute(task))
+        self.assertEqual(self.searched[key(task)], 2)
+        self.assertEqual(set(sent), {sent[0]}, "the same second: the same hour, never prolonged")
+
+    def test_an_answer_waiting_to_be_sent_is_never_computed_again(self):
+        """Astra, 20 Dec 2026: its sending queued, the same place taken again (another card, a restart) was
+        computed a second time and sent twice. It is only sent, once at a time."""
+        first = self.auditor(self.left, m.A, 18)
+        task = self.takes(first, self.left)[0]
+        queued = []
+        self.assertTrue(first.compute(task, submit=queued.append))
+        self.assertEqual(len(queued), 1)
+        self.assertTrue(first.compute(task, submit=queued.append))
+        self.assertEqual(len(queued), 1, "one sending at a time")
+        with patch.object(ar, "_sending", set()):  # the miner restarted: its queue is gone, the answer kept on disk
+            self.assertTrue(first.compute(task, submit=queued.append))
+        self.assertEqual(len(queued), 2)
+        self.assertEqual(self.searched[key(task)], 1, "computed once")
+        self.assertTrue(queued[1]())
+        self.assertTrue(any(answers.get(task.slot) is not None and answers[task.slot].actor == m.A
+                            for answers in self.left.service.autonomous.answers.values()))
+
+    def test_an_answer_on_a_new_draw_is_sent_while_the_old_one_still_is(self):
+        """Astra, 20 Dec 2026 (on cce409da): the old draw's answer waiting to be sent, the audit computed again on
+        the draw a neighbour's answer chose; the new answer stayed on disk unsent. One sending per draw."""
+        first = self.left.miner(m.A)
+        task = self.takes(first, self.left)[0]
+        moved = replace(task, job=replace(task.job, draw=replace(task.job.draw, beacon="ab" * 32)))
+        queued, body = [], dict(request="00" * 32, answers={})
+        since = int(ar.time.time())
+        self.assertTrue(first.autonomous._send_kept(first, task, since, body, queued.append))
+        self.assertTrue(first.autonomous._send_kept(first, moved, since, body, queued.append))
+        self.assertEqual(len(queued), 2, "the new draw's answer is sent too")
+        self.assertTrue(first.autonomous._send_kept(first, moved, since, body, queued.append))
+        self.assertEqual(len(queued), 2, "one sending at a time per draw")
+
+    def test_a_take_its_core_cannot_check_for_a_moment_is_kept_and_nobody_struck(self):
+        """Astra, 20 Dec 2026 (bench zero-doublon33, Core calls up to 3 s): a neighbour's take this node's Core could
+        not check in time was refused as forged and its sender struck; the audit could be handed to another miner.
+        It is judged again later, and held then."""
+        from light_gateway import CoreObservationError
+        signer, failed = self.right.gateway.work_signer, []
+        check = signer.verify
+
+        def slow(actor, signature, message):
+            if not failed:
+                failed.append(True)
+                raise CoreObservationError("Core could not verify the early audit signature")
+            return check(actor, signature, message)
+        signer.verify = slow
+        first = self.left.miner(m.A)
+        task = self.takes(first, self.left)[0]
+        self.assertTrue(first.autonomous.tell_taken(first, None, (task,), int(ar.time.time())))
+        self.talk(self.left, self.right)
+        self.assertEqual(failed, [True])
+        self.now += 5
+        self.talk(self.left, self.right)
+        self.assertEqual(self.right.relay.relay.stats["invalid"], 0, "nobody struck")
+        self.right.service.step()
+        other = self.right.miner(m.B)
+        self.assertNotIn(key(task), {key(t) for t in self.takes(other, self.right)}, "held at the other door too")
+
+    def test_a_search_is_never_taken_again_once_its_place_is_answered(self):
+        """Astra, 20 Dec 2026: with its first second, a search answered already was still accepted by its door. A
+        search goes on only while its place has no answer and no receipt."""
+        first = self.left.miner(m.A)
+        task = self.takes(first, self.left)[0]
+        seconds = []
+        exchange = first._open_audit_exchange
+
+        def watched(head, action, payload):
+            if "since" in payload.get("answers", {}):
+                seconds.append(payload["answers"]["since"])
+            return exchange(head, action, payload)
+        first._open_audit_exchange = watched
+        self.assertTrue(first.compute(task))
+        self.now += 5
+        self.assertFalse(first.autonomous.tell_taken(first, None, (task,), seconds[0]))
+
+    def test_a_search_the_door_cannot_hold_never_goes_on(self):
+        """Astra and Fable, 20 Dec 2026 (bench zero-doublon5, ticket 43): after a one-block fork, D's door no longer
+        knew the draw a search named and answered accepted=True holding nothing; a second miner was handed the same
+        audit. A search goes on only once this door holds it; with no answer at all, it never begins either."""
+        first = self.left.miner(m.A)
+        mine = self.takes(first, self.left)[0]
+        orphan = replace(mine, job=replace(mine.job, draw=replace(mine.job.draw, beacon="ab" * 32)))
+        self.assertFalse(first.autonomous.tell_taken(first, None, (orphan,), int(ar.time.time())))
+        request, slot = key(mine)
+        held = [who for report, slots in self.left.service.autonomous.held.items() if report[0] == request
+                for who, end, began in slots.get(slot, {}).values() if began is not None]
+        self.assertEqual(held, [])
+
+        def silent(*_):
+            raise OSError("no door answers")
+        first._open_audit_exchange = silent
+        self.assertFalse(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.assertTrue(first.autonomous.tell_taken(first, None, (mine,)), "a take alone only paints the tables")
+
+    def test_a_miner_told_to_stop_while_computing_sends_no_answer(self):
+        """The native batch stops on the event its thread watches (desktop_light_worker.run_jobs): no answer is sent,
+        the next work starts."""
+        import threading
+        import time as clock
+        seen, sent = [], []
+
+        def meanwhile():  # halfway through the batch: the event its thread watches, then time for the watch to ask
+            seen.append(ar.audit_outranked())
+            clock.sleep(0.3)
+        first = self.auditor(self.left, m.A, 18, meanwhile)
+        mine = self.takes(first, self.left)[0]
+        exchange = first._open_audit_exchange
+
+        def watched(head, action, payload):
+            if "autonomous" in payload.get("answers", {}):
+                sent.append(payload)
+            return exchange(head, action, payload)
+        first._open_audit_exchange = watched
+        with patch.object(ar, "SEARCH_CHECK_SECONDS", 0.05), \
+                patch.object(type(first.autonomous), "still_first", lambda *a: False):
+            done = first.compute(mine)
+        self.assertFalse(done)
+        self.assertEqual(sent, [])
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], threading.Event)
+        self.assertTrue(seen[0].is_set())
+        self.assertIsNone(ar.audit_outranked(), "no event left on the thread for the next work")
+
     def test_a_place_full_of_takes_that_are_over_holds_a_new_search(self):
         """Fable, 18 Dec 2026: each signature holds once, so the takes that are over stayed in their place. On a hard
         report, one search after another filled it (MAX_TAKES): A was told to go on, its search held nothing, and B
@@ -361,6 +583,57 @@ class OneSearchPerAudit(shown.Bench):
                 node.service.step()
         self.assertEqual([node.service.stats["held_idle"] for node in (self.left, self.right)], [1, 1])
 
+    def split_draws(self, node):
+        """Since bench zero-doublon54 (21 Dec 2026) every node keeps a report's draw from before its block, answered or
+        not: two draws of one report come now only from a node that had not drawn it yet when its block came (the
+        report reached it a moment before the block). This node is made one, so the handling of a second draw stays
+        tested."""
+        rounds = node.service.autonomous
+        with rounds.lock:
+            rounds.prior.clear()
+
+    def test_a_draw_changed_by_an_earlier_answer_is_searched_again_on_it(self):
+        """WIZZ zero-doublon15, 20 Dec 2026 (Astra's replay): D answers place 0 on the draw before the report's block
+        while A searches place 1 on the block's draw. Its answer moves A's door to D's draw: A's search was stopped
+        as if another miner held it, and its hold kept the audit from everybody for an hour. The door now hands A
+        the same audit on that draw, with the same second."""
+        l, r = self.left, self.right
+        a, d = l.miner(m.A), r.miner(m.B)
+        before = self.takes(d, r)
+        self.split_draws(l)
+        self.blocks[m.HEIGHT], l.height, r.height = m.BLOCK, m.HEIGHT, m.HEIGHT
+        l.service.step(), r.service.step()
+        one = next(t for t in self.takes(a, l) if t.slot == 1)
+        q, rid = ar._report_key(one.job)
+        zero = next(t for t in before if key(t) == (q, 0))
+        since, R, seen = int(ar.time.time()), r.service.autonomous, []
+        self.assertTrue(a.autonomous.tell_taken(a, None, (one,), since))
+        a.autonomous.tell_taken(a, None, (one,))
+        self.now, save = self.now + 11, R._save
+
+        def before_ack():
+            save()
+            self.talk(r, l)
+            body = dict(request=q, answers=dict(taken=[[q, rid, one.job.draw.beacon, 1]], since=since))
+            seen.append(a._open_audit_exchange(a.cycle._ready_head(), "answer", body))
+        with patch.object(R, "_save", side_effect=before_ack):
+            self.assertTrue(d.compute(zero))
+        redraw = seen[0].get("redraw") or {}
+        self.assertEqual(redraw.get("draw", {}).get("beacon"), zero.job.draw.beacon, seen[0])
+        self.assertEqual(redraw.get("slots"), [1])
+        again = a.autonomous._redrawn(a, one, redraw)
+        self.assertIsNotNone(again, "A accepts the same audit on the new draw")
+        self.assertTrue(a.autonomous.tell_taken(a, None, (again,), since), "its door holds it there, same second")
+        # Astra (20 Dec 2026): the bench must tell a search taken again on a new draw from an audit computed twice.
+        lines = []
+        traced = SimpleNamespace(_detailed_status=True, status=lambda message, **packet: lines.append(packet))
+        import autonomous_rounds
+        autonomous_rounds._note_redraw(traced, one, again, since)
+        self.assertEqual(lines[0]["phase"], "audit_redrawn")
+        self.assertEqual((lines[0]["audit_slot"], lines[0]["since"], lines[0]["first_sent"]), (1, since, False))
+        self.assertNotEqual(lines[0]["beacon_before"], lines[0]["beacon_after"])
+        self.assertEqual(lines[0]["request_id"], str(one.job.draw.report.request))
+
     def test_an_answer_to_a_report_out_of_its_hour_then_placed_is_kept(self):
         """Fable, 18 Dec 2026: A searches a report not yet in a block; its hour ends, then a block that was mined
         before holds it. Core draws it on that block; A's answer, drawn on the anchor before, is never lost."""
@@ -423,7 +696,9 @@ class OneSearchPerAudit(shown.Bench):
         self.assertEqual(self.names(self.left), [m.A] * 3)
 
     def test_a_node_older_than_the_second_of_a_search(self):
-        """Its route knows no `since`: the miner signs the take it knows, and the audit is held there."""
+        """Its route knows no `since` (a door older than Beta 134, 0efdbd83): the miner signs the take it knows,
+        which paints the audit there, but never computes on a take alone (Astra, review of 20 Dec 2026): the audit
+        stays offered and a miner whose door holds its search computes it."""
         from light_work_client import WorkConnectionError
         first, second = self.auditor(self.left, m.A, 18), self.right.miner(m.B)
         exchange = first._open_audit_exchange
@@ -435,8 +710,9 @@ class OneSearchPerAudit(shown.Bench):
         first._open_audit_exchange = older
         mine = self.takes(first, self.left)[0]
         self.now += ar.TAKE_HOLD_SECONDS + 1  # its first take is over: only the one signed as its search begins
-        self.assertTrue(first.compute(mine, submit=lambda send: self.assertNotIn(
-            key(mine), {key(t) for t in self.takes(second, self.right)}) or send()))
+        sent = []
+        self.assertFalse(first.compute(mine, submit=sent.append))
+        self.assertEqual(sent, [], "nothing computed, nothing sent")
 
     def test_a_node_cut_from_its_neighbours_hears_them_first(self):
         """No restart: the network was cut, and came back, well after the node started."""

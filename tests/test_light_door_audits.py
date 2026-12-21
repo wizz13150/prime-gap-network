@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -121,6 +122,24 @@ class ServedMinerAudits(unittest.TestCase):
             open_audit_route(gateway, "work", self.request(AUDITOR, "work", dict(reports=[]), signer=STRANGER))
         with self.assertRaises(InvalidScope):
             open_audit_route(gateway, "work", self.request(CHALLENGER, "work", dict(reports=[])))
+
+    def test_a_node_behind_the_block_says_so_and_the_miner_hears_it(self):
+        """ALEX, 21 Dec 2026: 3 to 6 s after each block the node offered no audit, as if none waited."""
+        from autonomous_rounds import AutonomousRounds
+        service, gateway, port = self.door()
+        auditor, _ = self.light_miner(port, AUDITOR)
+        auditor._active = lambda: iter(())
+        rounds = AutonomousRounds.__new__(AutonomousRounds)
+        rounds.lock, rounds._owner_view = threading.RLock(), lambda: None
+        service.autonomous = rounds
+        for head, behind in (("9" * 64, True), (None, False)):  # None: the rule is not active, nothing to wait for
+            rounds.head = head
+            reply = open_audit_route(gateway, "work", self.request(AUDITOR, "work", dict(reports=[])))
+            self.assertEqual((reply["answer"], reply.get("reading", False)), ([], behind))
+            self.assertEqual(auditor.open_audit_round(self.core.head), ())
+            self.assertIs(auditor._node_reading, behind)
+        rounds.head = self.core.head
+        self.assertFalse(rounds.reading(self.core.head))
 
     def test_a_served_miner_touches_only_its_own_gold(self):
         service, gateway, _ = self.door()

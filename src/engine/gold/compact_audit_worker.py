@@ -14,7 +14,7 @@ from secrets import token_hex
 import sqlite3
 from subprocess import SubprocessError
 from threading import Event, Lock, Thread
-from time import monotonic, time
+from time import monotonic, sleep, time
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
 from early_gold_count_proof import EarlyGoldCountProof
@@ -193,6 +193,12 @@ class LocalCompactAudit:
     lease_scope: tuple | None = None
 
 
+# A node reads a new block in 3 to 6 s (ALEX, 21 Dec 2026). Past this, its "not read yet" counts as "nothing":
+# a node that stays behind never holds the card longer.
+NODE_READING_WAIT_SECONDS = 8.0
+NODE_READING_RETRY_SECONDS = 0.5
+
+
 class AuditLookupRequest:
     """One request, from the ticket loop, that the relays be asked for audits now.
 
@@ -244,9 +250,13 @@ class CompactAuditHandoff:
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
+        self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
+        self._handover = None                  # the worker that empties the handover queue
+        self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
+        self._tickets_scanned, self._catch_up_at = False, 0.0  # _catch_up_tickets; None once nothing is left
         self._ticket_scan = self._tickets_without_gold()
         self._rosette_lock = Lock()
         self._round_reached = False
@@ -254,11 +264,17 @@ class CompactAuditHandoff:
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
         self._lookup_wake = Event()
+        self._head_new = False  # set by _head_moved: the next back-off starts again from 1 s
+        watchers = getattr(self.client, "head_watchers", None)
+        if isinstance(watchers, list):
+            watchers.append(self._head_moved)
         self._lookup_waiting = []
         self._lookup_asked_at = None
         # An audit is taken when its calculation is next (request_lookup), not a whole ticket before: meanwhile
         # another miner computes it too, and the slower one works for nothing (17 Dec 2026).
         self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
+        self._node_reading = False  # the node of the last round had not read the new block yet
+        self._lookup_withdrawn = self._taking = False
 
     def request_lookup(self, *, min_interval=0.0):
         """Ask the background relay lookup (prepare_audits) to look again now, out of its back-off.
@@ -271,16 +287,42 @@ class CompactAuditHandoff:
             now = monotonic()
             if self._lookup_asked_at is not None and now - self._lookup_asked_at < min_interval:
                 return None
-            self._lookup_asked_at = now
+            self._lookup_asked_at, self._lookup_withdrawn = now, False
             request = AuditLookupRequest(now)
             self._lookup_waiting.append(request)
             self._lookup_wake.set()
             return request
 
-    def _lookup_found_nothing(self):
+    def withdraw_lookup(self):
+        """The ticket loop goes on without waiting any more: no audit is taken until it asks again. Bench
+        zero-doublon44 (20 Dec 2026): a request left open took three audits as a ticket began. They stayed closed to
+        every other miner, were computed elsewhere, then refused to this one a whole ticket later.
+        False: a take is already being signed. The loop waits for it and computes it first."""
         with self._lookup_lock:
-            waiting, self._lookup_waiting = self._lookup_waiting, []
-        for request in waiting:
+            self._lookup_waiting, self._lookup_withdrawn = [], True
+            return not self._taking
+
+    def _may_take(self):
+        return bool(self._take_audits) and not self._lookup_withdrawn
+
+    def _begin_take(self):
+        """One decision with withdraw_lookup: either this take comes back to the loop, or it is never signed."""
+        with self._lookup_lock:
+            self._taking = self._may_take()
+            return self._taking
+
+    def _head_moved(self, head):
+        """A new head may carry this miner's audits: the lookup looks now, without asking for an audit to take
+        (Astra, 20 Dec 2026: request_lookup would allow a take ahead of the ticket loop)."""
+        self._head_new = True  # the back-off starts again from 1 s: the block's openings follow within seconds
+        self._lookup_wake.set()
+
+    def _lookup_found_nothing(self, asked):
+        """Answers the requests this pass began with. A later one waits for the next pass, which begins at once."""
+        with self._lookup_lock:
+            self._lookup_waiting = [request for request in self._lookup_waiting if request not in asked]
+            self._taking = False
+        for request in asked:
             request.finished.set()
 
     def _sleep_until_requested(self, seconds, cancelled):
@@ -558,6 +600,62 @@ class CompactAuditHandoff:
                 self._rosettes_early.popitem(last=False)
             self._rosettes_due.setdefault(self._rosette_key(path, report), [path, state, report, 0])
 
+    def _handover_rosettes(self, path, state, report, head):
+        """Queue the rosettes of a report not audited yet, to hand them over beside the audits: a node that keeps early
+        claims (compact_gold_rosettes._too_early) pays them without another look of the owner. One queue, one worker
+        that empties it (Astra, 20 Dec 2026: a thread per report quit when another held the lock, and a transport
+        failure left its mark set). Never an attempt: a refusal leaves the proof file to the ordinary offer at the
+        audit, which does not build it again; three transport failures in a row give the next look its turn."""
+        key = report.request, state.get("report_root")
+        if self.rosette_builder is None or path.suffix != ".json" or not self._offered_early(path):
+            return
+        with self._files:
+            if key in self._rosettes_handed or key in self._rosettes_early:
+                return
+            if any(next(path.parent.glob(path.name + late + "*"), None) is not None for late in _LATE_ARCHIVES):
+                return  # a report issued again: its late archive offers the same proof (_late_rosettes), once
+            self._rosettes_handed[key] = None
+            while len(self._rosettes_handed) > 4096:
+                self._rosettes_handed.popitem(last=False)
+            self._handovers.append((key, path, state, report, 0))
+            if self._handover is not None and self._handover.is_alive():
+                return  # the worker takes it in turn
+            try:
+                self._handover = Thread(target=self._hand_over, daemon=True, name="rosette-handover")
+                self._handover.start()
+            except RuntimeError:
+                self._handovers.clear()
+                self._rosettes_handed.pop(key, None)
+
+    def _hand_over(self):
+        while True:
+            with self._files:
+                if not self._handovers:
+                    return  # under the same lock as the queueing: an item added now starts a new worker
+                key, path, state, report, failures = self._handovers.popleft()
+            with self._rosette_lock:  # an ordinary offer finishes first; it skips its turn while this one runs
+                try:
+                    detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
+                    self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed, handover=True)
+                    failures = None
+                except (WorkConnectionError, WorkServiceUnavailable, SubprocessError):
+                    # The node or its gateway is unreachable, or the proof builder was stopped or failed: tried again.
+                    # Bench zero-doublon56 (WIZZ, 21 Dec 2026): the engine of node A killed at 04:20:29 took its
+                    # builder with it; left to the offer at the audit, the rosettes of plage 71 waited for the card to
+                    # come back (04:22:28) and three Golds left without them (rosettes_manquantes).
+                    failures += 1
+                except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+                    failures = None  # offered again at its audit, as before
+            if failures is None:
+                continue
+            if failures < 3:
+                sleep(2.0 * failures)
+                with self._files:
+                    self._handovers.append((key, path, state, report, failures))
+            else:
+                with self._files:
+                    self._rosettes_handed.pop(key, None)  # the next look hands it over again
+
     def _late_rosettes(self, path, state, report):
         """A reissued or superseded report can settle on a returning branch, and a ticket without a Gold settles
         before the chain takes its rosettes."""
@@ -601,17 +699,25 @@ class CompactAuditHandoff:
                 reader.take(64)
         raise ValueError("Empty retained rosette batch")
 
+    def _see_ticket_rosettes(self):
+        """Whether the next block may carry the rosettes of the tickets without a Gold (ticket_rosettes_from)."""
+        rules = rules_for(self.client.genesis)
+        if not self._tickets_taken and rules.ticket_rosettes_from:
+            self._tickets_taken = rules.ticket_rosettes_active((self.client.status().get("head_height") or 0) + 1)
+        return self._tickets_taken
+
     def _tickets_without_gold(self):
         """One pass over the settled tickets without a Gold, from the height the chain takes their rosettes. Before it
         their proofs were dropped at the refusal: the sealed reports are kept, so the proofs are built again."""
         rules, root = rules_for(self.client.genesis), self.cycle.outbox.root
         if not rules.ticket_rosettes_from:
             return
-        while not rules.ticket_rosettes_active((self.client.status().get("head_height") or 0) + 1):
+        while not self._see_ticket_rosettes():
             yield
-        self._tickets_taken = True
         if not (root / "compact-audits").is_dir():
+            self._tickets_scanned = True
             return
+        seen = 0
         for page in self._archive_pages(root / "compact-audits", ""):
             for path in (root / "compact-audits" / name for _, name in page):
                 if path.suffix.startswith(".settled"):
@@ -621,7 +727,31 @@ class CompactAuditHandoff:
                             self._late_rosettes(*archived)
                     except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
                         self._attention("Retained rosette needs attention", error)
-                    yield
+                    seen += 1
+                    if seen % OPEN_REPORTS_PER_REQUEST == 0:
+                        yield  # a few per look (Astra, 20 Dec 2026: one per look lost the first Golds that could pay)
+        self._tickets_scanned = True
+
+    def _catch_up_tickets(self, cancelled):
+        """Once the chain takes them, offer the rosettes of the tickets already settled or audited without waiting for
+        the miner's next look: a ticket lasts minutes, and three blocks can come in one."""
+        if (self._catch_up_at is None or monotonic() < self._catch_up_at or self.rosette_builder is None
+                or not rules_for(self.client.genesis).ticket_rosettes_from):
+            return
+        self._catch_up_at = monotonic() + 10.0
+        try:
+            if not self._see_ticket_rosettes():
+                return
+            head = self.cycle._ready_head()
+            for path, state, report in self._active():
+                self._handover_rosettes(path, state, report, head)
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, WorkServiceUnavailable):
+            return  # the node is unreachable: tried again
+        with self._files:
+            if self._tickets_scanned and all(due[3] for due in self._rosettes_due.values()):
+                self._catch_up_at = None
+                return
+        self._offer_rosettes_aside(cancelled)
 
     def _won_no_gold(self, state):
         """True only when the sealed report itself shows that this ticket never had a Gold to claim."""
@@ -635,7 +765,7 @@ class CompactAuditHandoff:
         except (KeyError, OSError, TypeError, ValueError):
             return False
 
-    def _stage_rosettes(self, head, script, state):
+    def _stage_rosettes(self, head, script, state, *, handover=False):
         """Offer one ticket's rosettes. A node that answers "invalid scope" is reachable: retrying the same batch
         for ever only held back the rosettes of every later Gold (LB, 16 Dec 2026).
 
@@ -652,8 +782,8 @@ class CompactAuditHandoff:
                     raise  # an outage: the whole batch stays retained
                 return False
 
-        if accepted(script) or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
-                                and self._won_no_gold(state)):
+        if accepted(script) or handover or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
+                                            and self._won_no_gold(state)):
             return
         pending, kept = [self._rosette_entries(script)], False
         while pending:
@@ -695,7 +825,7 @@ class CompactAuditHandoff:
         reader.end()
         return entries
 
-    def _offer_rosettes(self, path, state, report, head, detailed):
+    def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
             raise ValueError("Unexpected rosette proof link")
@@ -733,7 +863,7 @@ class CompactAuditHandoff:
         # A rosette proof cannot reopen a ticket after a settlement reorg.
         # Only the legacy settlement path retires the sealed calculation.
         if raw:
-            self._stage_rosettes(head, self._retained_rosette_script(raw, report), state)
+            self._stage_rosettes(head, self._retained_rosette_script(raw, report), state, handover=handover)
         if ack is not None:
             # Keep the original archive for a later draw. A second cold pass
             # must not rebuild this generation after delivery or an empty result.
@@ -915,7 +1045,7 @@ class CompactAuditHandoff:
     def try_one(self, cancelled, head):
         if cancelled():
             return None
-        self._take_audits = 1  # computed at once
+        self._take_audits, self._lookup_withdrawn = 1, False  # computed at once
         jobs = self.open_audit_round(head)
         if jobs:
             return jobs[0]
@@ -1175,15 +1305,18 @@ class CompactAuditHandoff:
             self._attention("Gold audit needs attention", attention)
         return tuple(grants)
 
-    def prepare_audits(self, cancelled, limit):
-        """Prefetch distinct local audits while a native ticket is running."""
-        idle = 1.0
+    def prepare_audits(self, cancelled, limit, take=None):
+        """Prefetch distinct local audits while a native ticket is running. `take`: at most that many of them."""
+        idle, reading_since = 1.0, None
+        take = limit if take is None else min(limit, take)
         warned = False
         while not cancelled():
             prepared = []
             searched = False  # True only when this pass's open audit round got its node's answer (_round_reached)
-            self._take_audits = limit if self._lookup_asked_at is None or self._lookup_waiting else 0
-            self._left_audits = False
+            with self._lookup_lock:
+                asked = tuple(self._lookup_waiting)
+                self._take_audits = take if self._lookup_asked_at is None or asked else 0
+                self._left_audits = self._taking = False
             try:
                 prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
@@ -1195,6 +1328,15 @@ class CompactAuditHandoff:
                     return tuple(prepared)
                 if self._left_audits and self._lookup_waiting:
                     continue  # asked during this pass, which left the audits there
+                if self._node_reading and self._lookup_waiting:
+                    # WIZZ, 21 Dec 2026: a block arrived near the end of the ticket, the node had not read it yet and
+                    # its empty list started the next ticket without an audit, reports waiting.
+                    now = monotonic()
+                    reading_since = now if reading_since is None else reading_since
+                    if now - reading_since < NODE_READING_WAIT_SECONDS:
+                        self._sleep_until_requested(NODE_READING_RETRY_SECONDS, cancelled)
+                        continue
+                reading_since = None
                 if limit == 1:
                     audit = self.try_one(cancelled, self.cycle._ready_head())
                     if audit is not None:
@@ -1204,7 +1346,9 @@ class CompactAuditHandoff:
                     if cancelled():
                         return ()
                     head = prepared_batch[0] if prepared_batch is not None else self.cycle._ready_head()
-                    prepared.extend(self.take_gold_batch(cancelled, limit, prepared_batch, expected_head=head) or ())
+                    if self._may_take():  # the same permission as the audits of open_audit_round
+                        prepared.extend(self.take_gold_batch(lambda: cancelled() or self._lookup_withdrawn, take,
+                                                             prepared_batch, expected_head=head) or ())
                 warned = False
                 searched = reached
             except WorkServiceUnavailable:
@@ -1214,10 +1358,20 @@ class CompactAuditHandoff:
                     self._attention("Gold audit needs attention", error)
                     warned = True
             if prepared:
+                with self._lookup_lock:
+                    self._lookup_waiting = []
                 return tuple(prepared)
+            # The ticket loop waiting for this pass hears "nothing" first: it starts its ticket at once. Bench
+            # zero-doublon56 (WIZZ, 21 Dec 2026): offering every due rosette here first held cards 19 to 23 s.
+            self._lookup_found_nothing(asked)
             if searched:  # never after a failed search: an unreachable node must not use up the rosette attempts
-                self._offer_due_rosettes(cancelled)
-            self._lookup_found_nothing()
+                # One round over every due record, one attempt each (Astra, 20 Dec 2026: an empty pass offered one
+                # record and slept, two reports audited in one block waited two passes). Here, not beside: an empty
+                # pass has nothing else to do, and a restart finds the same records.
+                for _ in range(max(1, len(self._rosettes_due))):
+                    self._offer_due_rosettes(cancelled)
+            if getattr(self, "_head_new", False):
+                self._head_new, idle = False, 1.0
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
             self._sleep_until_requested(remaining, cancelled)
@@ -1697,7 +1851,11 @@ class CompactAuditHandoff:
                         round=report.round_index, owner=report.owner, count_root=report.count_root,
                         scientific_root=report.scientific_root, ticket=report.assigned_ticket)
                    for _, _, report in held.values()]
-        return self._open_audit_exchange(head, "work", dict(reports=reports))
+        body = dict(reports=reports)
+        card = getattr(self.client, "worker", 0)
+        if card:
+            body["worker"] = card  # voie B: this card asks for its own audits; the number is signed with the request
+        return self._open_audit_exchange(head, "work", body)
 
     def _apply_open_audit_work(self, head, held, work, archive=None, *, retried="", hint=""):
         challenger = work.get("challenger")
@@ -1706,6 +1864,13 @@ class CompactAuditHandoff:
         for request in work.get("audited", ()):
             if request in held and held[request] is not archive:
                 self._early_rosettes(*held[request])
+        # The rosettes of a report not audited yet are handed over at once: the node keeps them until a block carries
+        # the audit. Waiting for "audited" lost them when the owner was computing its next ticket and no longer looked
+        # (bench zero-doublon41-w25, 20 Dec 2026: plages 71 and 34, settled at blocks 9 and 11, never claimed).
+        later = set(work.get("audited", ())) | set(work.get("settled", ()))
+        for request in held:
+            if request not in later and held[request] is not archive:
+                self._handover_rosettes(*held[request], head)
         for request in work.get("settled", ()):
             if request in held:
                 path, state, report = held[request]
@@ -1742,9 +1907,11 @@ class CompactAuditHandoff:
         beacon exists (its count opening, its acknowledgement; the node adds its challenger's pledge), and
         return the drawn audits it should answer, computed later by compute() on the same engine."""
         self._round_reached = False  # A partial scan must not trigger idle rosette offers.
+        self._node_reading = False
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
+            self._see_ticket_rosettes()  # before the choice below: a ticket without a Gold is followed from then on
             if self._open_resume is None:
                 self._resume_open_scan()
             archive = self._archive_candidate(head)
@@ -1752,6 +1919,7 @@ class CompactAuditHandoff:
             held = self._open_audit_reports(archive, remaining=remaining)
             work = self._open_audit_work(head, held)
             self._round_reached = True
+            self._node_reading = work.get("reading") is True
             retried = self._restart_hint.removeprefix("cold:")
             self._restart_hint = ""
             asked = monotonic()
@@ -1798,14 +1966,17 @@ class CompactAuditHandoff:
                 if opening.report.owner == self.cycle.script and dict(job["work"]).get("solo") is not True:
                     continue  # its own Gold only under the solo bootstrap, as its node says
                 jobs.append(OpenAuditJob(opening, dict(job["work"])))
-            if self.autonomous is not None and work.get("autonomous") and not self._take_audits:
+            if self.autonomous is not None and work.get("autonomous") and not self._may_take():
                 self._left_audits = True
             elif self.autonomous is not None and work.get("autonomous"):
                 try:
                     # Signed for what this miner keeps, never for what it leaves.
                     taken = self.autonomous.assignments(self, head, work)[:max(0, self._take_audits - len(jobs))]
+                    if taken and not self._begin_take():
+                        taken, self._left_audits = (), True  # the ticket began while these were being checked
                     jobs.extend(taken)
-                    self.autonomous.tell_taken(self, head, taken)
+                    if taken:
+                        self.autonomous.tell_taken(self, head, taken)
                 except (KeyError, TypeError, ValueError) as error:
                     self._attention("Autonomous audit needs attention", error)
             return tuple(jobs)
@@ -2330,6 +2501,7 @@ class CompactAuditHandoff:
         with self._files:
             for path in [path for path in self._answer_retries if not path.exists()]:
                 del self._answer_retries[path]
+        self._catch_up_tickets(stopping)
 
     def _retry_remote(self, path, retained=None):
         """Deliver one retained answer; after a failure, wait longer before the next try.

@@ -37,12 +37,19 @@ from time import monotonic, time
 
 import network_index
 from light_gateway import SCRIPT
+from ticket_intent import signing_message
 from work_relay import STALE, piece_id
 
 NODE_LOAD = "node_load"
-PIECE_SCHEMA = "PGN_NODE_LOAD_V1"
+# V1 was signed over "PGN node load <hash>", which the protected Work key never signs (native_work_signer.cpp, SignWork):
+# a node with that key announced nothing. V2 differs by its signed message alone; a node that knows V1 only leaves V2
+# out without a strike (Foreign), and V1 is still heard here.
+OLD_SCHEMA, PIECE_SCHEMA = "PGN_NODE_LOAD_V1", "PGN_NODE_LOAD_V2"
 ROUTE_SCHEMA = "PGN_LIGHT_NETWORK_INDEX_V1"
 EVERY = 60.0                 # seconds between two announcements of one node
+# The least a neighbour accepts between two: a node paces itself on one clock and dates the piece on another. On WIZZ
+# (bench zero-doublon60, 21 Dec 2026) they came 55 s apart, every second one was left out, each node heard every 110 s.
+LEAST = EVERY / 2
 FRESH = network_index.FRESH_SECONDS
 FUTURE = 120                 # seconds an announcement may be ahead of this node's clock
 MAX_BYTES = 1024
@@ -67,7 +74,14 @@ def _canonical(value):
 def challenge(fields):
     """The message the owner signs: the piece without its signature."""
     unsigned = {key: value for key, value in fields.items() if key != "signature"}
-    return "PGN node load " + sha256(_canonical(unsigned)).hexdigest()
+    if fields["schema"] == OLD_SCHEMA:
+        return "PGN node load " + sha256(_canonical(unsigned)).hexdigest()
+    return signing_message("PGN/GOLD/NODE-LOAD/2", _canonical(unsigned))
+
+
+def kept_node(secret):
+    """This installation's name among the nodes of one owner: drawn from its own TLS key, it survives restarts."""
+    return sha256(b"PGN/GOLD/NODE-NAME/1" + secret).hexdigest()[:16]
 
 
 def _count(value):
@@ -95,7 +109,7 @@ def decode(data):
         raise ValueError("Malformed node_load piece")
     if type(item.get("schema")) is not str or not item["schema"].startswith("PGN_NODE_LOAD_"):
         raise ValueError("node_load piece without its schema")
-    if item["schema"] != PIECE_SCHEMA or item.keys() != _FIELDS:
+    if item["schema"] not in (OLD_SCHEMA, PIECE_SCHEMA) or item.keys() != _FIELDS:
         raise Foreign("Another version of node_load")
     if (type(item["genesis"]) is not str or re.fullmatch(r"[0-9a-f]{64}", item["genesis"]) is None
             or not _count(item["height"]) or type(item["owner"]) is not str or SCRIPT.fullmatch(item["owner"]) is None
@@ -195,11 +209,13 @@ class NodeLoadService:
     snapshot(): service_load.ServiceLoad.snapshot; places(): ServiceLoad.places. head(): {"head_height", ...}."""
 
     def __init__(self, genesis, owner, sign, verify, load, *, head=lambda: {}, proven=None, audit_age=lambda: None,
-                 wall=time, clock=monotonic):
+                 wall=time, clock=monotonic, node=None):
         self.genesis, self.owner, self.sign, self.verify_signature = genesis, owner, sign, verify
         self.load, self.head, self.proven, self.audit_age = load, head, proven, audit_age
         self.wall, self.clock = wall, clock
-        self.node = token_hex(8)
+        # The same name after a restart (kept_node): under a new one, the old name kept its audits for FRESH seconds
+        # and nobody could say yes to them (bench zero-doublon63, 21 Dec 2026, node D: 11 tickets waited).
+        self.node = node or token_hex(8)
         self._lock, self._sign_lock, self._index_lock = Lock(), Lock(), Lock()
         self._held = {}           # (owner, node) -> fields of the newest piece
         self._own, self._next_sign = None, 0.0
@@ -261,6 +277,24 @@ class NodeLoadService:
         if old is not None:
             self._retired.append(old)
 
+    def doors(self):
+        """The nodes that hand out audits now, alike on every node that hears the same announcements: (owner, node) of
+        each announcement fresher than FRESH, this node's own included once it has announced. Sorted. A node of the
+        first schema cannot say yes to an audit: it owns none, or its places would wait for it."""
+        now = self.wall()
+        with self._lock:
+            return sorted(key for key, fields in self._held.items()
+                          if fields.get("schema") == PIECE_SCHEMA and now - fields["time"] <= FRESH)
+
+    def heard(self, door):
+        """The second of the newest announcement held from that door; None without one."""
+        with self._lock:
+            return self._held.get(door, {}).get("time")
+
+    def me(self):
+        """This node's place in doors()."""
+        return self.owner, self.node
+
     def retired(self):
         """The relay ids to withdraw from the relay's store (replaced or expired announcements)."""
         with self._lock:
@@ -284,8 +318,8 @@ class NodeLoadService:
             held = self._held.get((item["owner"], item["node"]))
         if held == item:
             return True   # this very piece is already held (this node's own, when the relay publishes it)
-        if held is not None and item["time"] < held["time"] + EVERY:
-            return STALE  # the same node again within a minute, or an older piece
+        if held is not None and item["time"] < held["time"] + LEAST:
+            return STALE  # the same node again too soon, or an older piece
         if self.verify_signature(item["owner"], item["signature"], challenge(item)) is not True:
             return False
         return True

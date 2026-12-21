@@ -161,6 +161,9 @@ class FromTheHeight(TicketsWithoutGold):
         self.reach()
         miner = self.new_miner()
         self.idle(miner)
+        # Handed over once before the audit, as a Gold's (test_rosette_early): this node holds no such report.
+        self.assertEqual((len(self.sent), self.queue.waiting(10)), (1, []))
+        self.sent.clear()
         self.core.mine(audited=7)
         self.idle(miner)
         self.assertEqual(len(self.sent), 1)

@@ -514,6 +514,35 @@ static void OpenAudits()
     SetSoloBootstrap(never, 1000000);
     Need(!never.solo, "A solo height of 0 means never");
     Need(GenesisIssuerGoldRules.draw.solo_from_height == 0, "Issuer chains never get the solo rule");
+
+    // Free auditors (Alex, 20 Dec 2026: every miner audits every miner). Bench zero-doublon47: past the bootstrap,
+    // only the two ranked authors could audit, the same two for every finished ticket of a tip.
+    auto free_rules = OpenGoldAuditDraw;
+    free_rules.free_from_height = 100;
+    auto ranked = DrawGoldAuditors(entries, beacon, owner, free_rules);
+    Need(!ranked.bootstrap, "The recent work holds enough authors: past the bootstrap");
+    const std::array<CScript, 2> unranked{Author(40), Author(41)};
+    SetSoloBootstrap(ranked, 99);
+    Need(!ranked.bootstrap && !GoldOpenAuditorsAllowed(ranked, unranked, Author(42), owner, 0),
+         "Below the free height, only the ranked window answers");
+    Need(GoldOpenAuditorsAllowed(ranked, {ranked.ranked[0], ranked.ranked[1]}, Author(42), owner, 0),
+         "Below the free height, the two ranked authors still answer");
+    SetSoloBootstrap(ranked, 100);
+    Need(ranked.bootstrap && ranked.solo, "From the free height, open to all, at any number of authors");
+    Need(GoldOpenAuditorsAllowed(ranked, unranked, Author(42), owner, 0),
+         "From the free height, any two authors answer, ranked or not");
+    Need(GoldOpenAuditorsAllowed(ranked, {Author(1), Author(2)}, Author(42), owner, 7), "And later too");
+    Need(GoldOpenAuditorsAllowed(ranked, strangers_owner, Author(42), owner, 0), "Free auditors: the miner too");
+    const std::array<CScript, 2> one_twice{Author(40), Author(40)};
+    Need(GoldOpenAuditorsAllowed(ranked, one_twice, Author(42), owner, 0), "Free auditors: two cards of one miner");
+    Need(!GoldOpenAuditorsAllowed(ranked, unranked, owner, owner, 0), "Free auditors: the miner never opens");
+    auto later = DrawGoldAuditors(entries, beacon, owner, free_rules);
+    SetSoloBootstrap(later, 1000000);
+    Need(later.bootstrap, "Every claim height past the free height");
+    Need(OpenGoldAuditDraw.free_from_height == 0 && GenesisIssuerGoldRules.draw.free_from_height == 0 &&
+         SelfReservationGoldRules.draw.free_from_height == 0,
+         "Free auditors: 0 (never) on every chain but the one the delivery names");
+    Need(ColourGoldRules.draw.free_from_height == FreeAuditorsFrom551f12d3, "551f12d3: the delivered height");
 }
 
 // The engine's lease bytes (SelfReservation.lease_wire, pinned in test_self_reservations.py)

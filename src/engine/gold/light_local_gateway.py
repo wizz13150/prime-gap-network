@@ -13,12 +13,15 @@ import logging
 from pathlib import Path
 import ssl
 import sys
-from threading import Thread
+from threading import Event, Thread
+from time import monotonic
 from types import SimpleNamespace
 
 from gold_chain_rules import rules_for
-from gold_gateway_server import _PooledTlsServer, _local_certificate, renew_owned_certificate
+from gold_gateway_server import _HeadRoom, _PooledTlsServer, _local_certificate, renew_owned_certificate
+from light_frames import STATUS_NEXT
 from light_wallet_worker import Wallet, WalletError
+from light_work_client import PUSHED_FRESH_SECONDS
 from light_peer_client import AddressBook, FullNodeFinder, light_gateway_contacts
 from loopback_http import GET_OPERATIONS, LIGHT_MINER_ROUTES, POST_OPERATIONS, _Handler
 from pgn_session import atomic_bytes
@@ -27,6 +30,7 @@ from pgn_session import atomic_bytes
 SCHEMA = "PGN_HORIZON_LIGHT_LOCAL_V1"
 DESCRIPTOR = "light.json"
 DEFAULT_PORT = 30331
+WATCH_RETRY_SECONDS = 5.0
 
 
 class RemoteGateway:
@@ -40,6 +44,33 @@ class RemoteGateway:
             operation = GET_OPERATIONS.get(route) or POST_OPERATIONS[route]
             # One operation serves two routes (the ticket atlas, whole or of a range): the payload tells them apart.
             setattr(self, operation, self._asker(GET_OPERATIONS, POST_OPERATIONS, operation))
+        self._ask_status, self.status = self.status, self._last_status
+        self.tip_listeners, self._pushed = [], (None, 0.0)  # (the node's last status, when it came)
+
+    def _last_status(self):
+        """GET /v1/status: the full node's last word while its status-next question is open, no exchange then."""
+        status, at = self._pushed
+        return (200, dict(status)) if status is not None and monotonic() - at <= PUSHED_FRESH_SECONDS else self._ask_status()
+
+    def watch_head(self, stop):
+        """Keep one status-next question open with the full node, for every program of this computer. Bench
+        zero-doublon60 (21 Dec 2026): this gateway could not pass the question on, each Light Miner fell back to
+        /v1/status, 58 % of all its requests."""
+        status = None
+        while not stop.is_set():
+            if status is None:
+                code, value = self._ask_status()
+            else:
+                code, value = self.finder.ask(STATUS_NEXT, {"after": status["head_hash"]})
+            if code != 200 or value.get("status_next") is not True or type(value.get("head_hash")) is not str:
+                status, self._pushed = None, (None, 0.0)  # an older node, or none now: /v1/status as before
+                stop.wait(WATCH_RETRY_SECONDS)
+                continue
+            moved = status is not None and value["head_hash"] != status["head_hash"]
+            status, self._pushed = value, (value, monotonic())
+            if moved:
+                for wake in list(self.tip_listeners):
+                    wake()
 
     def _asker(self, reads, writes, operation):
         read = next((route for route, name in reads.items() if name == operation and route in LIGHT_MINER_ROUTES), None)
@@ -59,8 +90,18 @@ class LightLocalServer(_PooledTlsServer):
 
     def __init__(self, gateway, tls, port=0, workers=16):
         self.gateway, self.tls = gateway, tls
+        self._closing = Event()  # before the port: a port already taken closes this server at once (bind)
         super().__init__(("127.0.0.1", port), _LightHandler)
         self._pool(workers, "light-gateway")
+        self.head_room = _HeadRoom(self, gateway)
+        Thread(target=gateway.watch_head, args=(self._closing,), name="light-head-watch", daemon=True).start()
+
+    def head_status(self):
+        return self.gateway.status()
+
+    def server_close(self):
+        self._closing.set()
+        super().server_close()
 
 
 def provision_certificate(state):

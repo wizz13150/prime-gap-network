@@ -171,7 +171,7 @@ protected:
    return !light.isNull();
   };
   const QColor incoming=rail_->flow_.audit()?QColor("#62cfff"):QColor("#bde9e4");
-  const auto incomingFlow=[&](const QString& producer,double activity,bool audit){
+  const auto incomingFlow=[&](const QString& producer,double activity,bool audit,double dim=1.){
    const auto color=audit?QColor("#62cfff"):QColor("#bde9e4");
    const int population=3+int(activity*13);
    for (int i=0;i<population;++i) {
@@ -181,12 +181,26 @@ protected:
     const auto from=source(producer,seed);
     const auto at=livingFlowPoint(from,center,u,seed,seconds,30.);
     const auto tail=livingFlowPoint(from,center,std::max(0.,u-.035),seed,seconds,30.);
-    painter.setPen(QPen(faded(color,40),.7));painter.drawLine(tail,at);
-    particle(at,color,.16+.38*std::sin(u*3.14159265),.9+seed*.8);
+    painter.setPen(QPen(faded(color,int(40*dim)),.7));painter.drawLine(tail,at);
+    particle(at,color,(.16+.38*std::sin(u*3.14159265))*dim,.9+seed*.8);
     if(i==0&&audit)workMark(painter,at,"A",color,false,.65+.35*std::sin(u*3.14159265));
    }
   };
   if(rail_->flow_.moving()&&!rail_->resourceActivity_.rows().contains(rail_->flow_.producer()))incomingFlow(rail_->flow_.producer(),rail_->flow_.activity(),rail_->flow_.audit());
+  // The sources not selected (Alex, 19 Dec 2026): their stream and their finds still fly from their card into the
+  // cloud, dimmed; a real gap (above ordinary) stays bright. Nothing of theirs leaves the cloud.
+  for(auto it=rail_->workViews_.cbegin();it!=rail_->workViews_.cend();++it){
+   if(it.key()==rail_->workSource_)continue;
+   const auto& flow=it->flow;
+   if(flow.moving()&&!rail_->resourceActivity_.rows().contains(flow.producer()))incomingFlow(flow.producer(),flow.activity(),flow.audit(),.45);
+   for(const auto& event:flow.events()){
+    const double ageMs=now-event.born;const auto timing=gapFlightTiming(event.tier);
+    if(ageMs<0||ageMs>=timing.inboundMs)continue;
+    const bool notable=event.tier!=MeritTier::Ordinary;
+    particle(livingFlowPoint(source(event.producer,event.seed),center,ageMs/timing.inboundMs,event.seed,seconds,28.),
+             notable?meritColor(event.tier,incoming):incoming,notable?.9:.32,1.9+.4*std::sin(seconds*2.7+event.seed*17));
+   }
+  }
   QJsonArray resourceFlows;
   for(auto it=rail_->resourceActivity_.rows().cbegin();it!=rail_->resourceActivity_.rows().cend();++it){
    if(it->moving)incomingFlow(it.key(),it->activity,false);
@@ -431,7 +445,11 @@ MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
   if(startup.visible&&canvas_&&clock_.elapsed()-canvasPulseAt_>=100){canvasPulseAt_=clock_.elapsed();canvas_->update();}
  flow_.expire(clock_.elapsed());pollAuditVerdicts();pollLandings();if(results_)flow_.setVisibleBest(results_->property("pgn_visible_best").toJsonObject(),clock_.elapsed());setProperty("pgn_ticket_collection_size",flow_.collected().size());setProperty("pgn_ticket_collection_departing",flow_.departing().size());
   const bool resourceChanged=resourceActivity_.expire(clock_.elapsed());
-  if(resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"||startup.visible||startupWasShown!=startup.visible){
+  bool backgroundMoving=false;
+  for(auto it=workViews_.begin();it!=workViews_.end();++it)if(it.key()!=workSource_){
+   it->flow.expire(clock_.elapsed());backgroundMoving|=it->flow.moving()||!it->flow.events().isEmpty();
+  }
+  if(backgroundMoving||resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"||startup.visible||startupWasShown!=startup.visible){
    update();ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
   }});timer_.start();
 }
@@ -474,12 +492,22 @@ bool MiningTicketProgress::selectWorkSource(const QString& source){
 }
 void MiningTicketProgress::present(const QJsonObject& frame){
  if(!coherentMiningCycleFrame(frame))return;
- const auto device=frame.value("source_device").toString();const auto source=device.startsWith("CPU/")?device:QString("GPU");
- if(source!="GPU"&&!QRegularExpression("^CPU/[A-Za-z0-9_.-]{1,100}/[0-9]+$").match(source).hasMatch())return;
+ const auto device=frame.value("source_device").toString();
+ // Voie B (lot 144): another card of this computer, mining with its own worker, is a source of its own (its UUID);
+ // the attached card stays "GPU".
+ const bool card=frame.value("pgn_card_worker").toBool()&&QRegularExpression("^GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$").match(device).hasMatch();
+ const auto source=device.startsWith("CPU/")||card?device:QString("GPU");
+ if(source!="GPU"&&!card&&!QRegularExpression("^CPU/[A-Za-z0-9_.-]{1,100}/[0-9]+$").match(source).hasMatch())return;
  if(source!="GPU"&&!workViews_.contains(source)&&workViews_.size()-workViews_.contains("GPU")>=8)return;
  workViews_[source].frame=frame;
  updateWorkHeight();
- if(source!=workSource_){workViews_[source].cycle.observe(frame);update();return;}
+ if(source!=workSource_){
+  // Alex, 19 Dec 2026: every card switched ON keeps sending its finds into the cloud (dimmed, real gaps bright);
+  // what leaves the cloud and every table concern only the selected source.
+  auto& view=workViews_[source];view.cycle.observe(frame);view.flow.observe(frame,device,clock_.elapsed());
+  update();ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
+  return;
+ }
  applyFrame(frame);if(onWorkSelected)onWorkSelected(frame);
  setProperty("pgn_selected_work_source",source);
 }
