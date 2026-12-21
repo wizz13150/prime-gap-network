@@ -54,7 +54,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      QJsonObject view{{"state",QJsonObject{{"leases",QJsonArray{lease('a',"2490",636,true),lease('a',"2490",635,false),lease('c',"2358",643,false)}}}},
          {"reports",QJsonArray{row('a','a',636,true),row('b','a',635,false),row('e','c',643,false)}},{"audits",QJsonArray{audit('a','a'),audit('b','a'),audit('e','c')}}};
      rewards::ReportBook raw;raw.addPage(view);require(raw.reports.value(id('e')).ticketNumber=="2358","a report without a Gold lost its ticket in Core's own page");
-     require(wallet::bindNativeTicketRows(view,{}),"a ticket settled twice refuses its whole page");
+     require(pgn::wallet::bindNativeTicketRows(view,{}),"a ticket settled twice refuses its whole page");
      rewards::ReportBook bound;bound.addPage(view);require(bound.size()==3,"a report of the page is missing");
      for(const auto& [k,number]:{std::pair{'a',"2490"},std::pair{'b',"2490"},std::pair{'e',"2358"}})require(bound.reports.value(id(k)).ticketNumber==number&&!bound.reports.value(id(k)).start.isEmpty(),"a report without a Gold is kept without its ticket number");
      QSet<QString> rows;for(const auto& v:view.value("state").toObject().value("leases").toArray())rows.insert(v.toObject().value("request").toString());require(rows.size()==3,"two reports of one ticket share a row");}
