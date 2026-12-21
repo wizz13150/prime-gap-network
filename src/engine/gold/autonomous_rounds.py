@@ -667,6 +667,7 @@ class AutonomousRounds:
         # miner signs again as its search begins (since), held SEARCH_HOLD_SECONDS; one that stops delays it once.
         self.held = {}
         self.grants = {}  # (report key, slot) -> the owner's last yes: seq, actor, since, take, beacon, by, piece
+        self.silent = {}  # {door: second of its last announcement when it left a search without an answer}
         self.views = []  # [(doors, second they were replaced)]: a door decides only what it owned all along
         # (report key, slot, signature) -> beacon: the draw a take or search was signed on. An answer set aside on
         # another draw gives back the takes of that draw only, never a take its miner signed since on the chosen one.
@@ -1448,12 +1449,28 @@ class AutonomousRounds:
         # Never the draw: two nodes that hold one report on two draws must name the same owner.
         return _report_key(job) + (slot,)
 
-    def _decides(self, view, place):
-        """May this door say yes for that place: its owner, and already so in every view of the last LISTEN_SECONDS.
-        A place that changes owner is decided by nobody meanwhile: the new owner hears the yes given before."""
+    def _steady_owner(self, place):
+        """The owner of that place in every view of the last LISTEN_SECONDS; None while it changes. A place that
+        changes owner is decided by nobody meanwhile: the new owner hears the yes given before."""
         now = time.monotonic()
-        return all(doors and self._owner_of(doors, place) == view[1] for doors, until in self.views
-                   if until is None or now - until < LISTEN_SECONDS)
+        owners = {self._owner_of(doors, place) if doors else None for doors, until in self.views
+                  if until is None or now - until < LISTEN_SECONDS}
+        return owners.pop() if len(owners) == 1 else None
+
+    def _decides(self, view, place):
+        """May this door say yes for that place?"""
+        return self._steady_owner(place) == view[1]
+
+    def _heard(self, door):
+        return self.service.gateway.node_loads.heard(door)
+
+    def _is_silent(self, door):
+        """Did this door leave a search without an answer, and not a word from it since? Its places are neither
+        offered nor awaited: a card waited 10 s for each of them in turn, up to 58 s (bench zero-doublon60, 21 Dec
+        2026, node A stopped)."""
+        if door in self.silent and self.silent[door] != self._heard(door):
+            del self.silent[door]
+        return door in self.silent
 
     def _granted(self, report, slot):
         """The owner's yes on this place while the search it names is held here; None otherwise. Caller holds the
@@ -1502,12 +1519,18 @@ class AutonomousRounds:
         takes[grant["take"]] = grant["actor"], 0 if spent else now + left, grant["since"]
 
     def _await_grants(self, keys):
-        """Until the owner decided every one of these places, or GRANT_STEPS are over."""
+        """Until the owner decided every one of these places, or GRANT_STEPS are over: that owner is silent."""
+        places = [(tuple(key), slot) for key, slot, _ in keys]
         for step in range(GRANT_STEPS + 1):
             with self.lock:
-                if self._owner_view() is None or all(self._granted(key if type(key) is tuple else tuple(key), slot)
-                                                     for key, slot, _ in keys):
+                view = self._owner_view()
+                missing = [] if view is None else [
+                    self._steady_owner(key + (slot,)) for key, slot in places if self._granted(key, slot) is None]
+                if not missing or any(owner is not None and self._is_silent(owner) for owner in missing):
                     return
+                if step == GRANT_STEPS:
+                    self.silent.update({owner: self._heard(owner) for owner in missing
+                                        if owner is not None and owner != view[1]})
             if step < GRANT_STEPS:
                 time.sleep(GRANT_STEP_SECONDS)
         self.service.stats["grants_missed"] = self.service.stats.get("grants_missed", 0) + 1
@@ -1524,8 +1547,11 @@ class AutonomousRounds:
 
     def _offered_here(self, view, job, slot, now):
         """Does this door offer this place now: its owner, or any door once it stayed free OWNER_FALLBACK_SECONDS
-        since this door first could offer it. Caller holds the lock."""
-        if self._owned_here(view, job, slot):
+        since this door first could offer it. Never a place nobody can say yes to now. Caller holds the lock."""
+        owner = self._steady_owner(self._place(job, slot))
+        if owner is None or self._is_silent(owner):
+            return False
+        if owner == view[1]:
             return True
         seen, place = self.__dict__.setdefault("offerable", {}), self._place(job, slot)
         if len(seen) > 4096:
@@ -2474,6 +2500,7 @@ class GrantKind:
             rounds.offered.setdefault(found[0], set()).add((item["slot"], item["actor"]))
             rounds.grants[key] = dict({name: item[name] for name in ("seq", "actor", "since", "take", "beacon")},
                                       by=(item["owner"], item["node"]), piece=data)
+            rounds.silent.pop((item["owner"], item["node"]), None)
             rounds._give(*key)
             rounds.touched.add(item["request"])
 

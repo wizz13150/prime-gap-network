@@ -25,7 +25,10 @@ class OneDoorPerPlace(once.OneSearchPerAudit):
         super().setUp()
         doors = [("owner-left", "a"), ("owner-right", "b")]
         for node, me in ((self.left, doors[0]), (self.right, doors[1])):
-            node.service.gateway.node_loads = SimpleNamespace(doors=lambda: list(doors), me=lambda me=me: me)
+            node.service.gateway.node_loads = SimpleNamespace(doors=lambda: list(doors), me=lambda me=me: me,
+                                                                 heard=lambda door: 0)
+        self.assertFalse(self.places(self.left) | self.places(self.right), "no owner is sure yet: nothing offered")
+        self.settle()
 
     def places(self, node, actor=m.A):
         """Every place this door offers that miner now (a miner is handed two at a time: here, all of them)."""
@@ -66,6 +69,8 @@ class OneDoorPerPlace(once.OneSearchPerAudit):
     def test_a_new_owner_decides_nothing_before_the_others_know_it(self):
         first = self.left.miner(m.A)
         mine = self.takes(first, self.left)[0]
+        rounds = self.left.service.autonomous
+        rounds.views[:] = [((("owner-right", "b"),), self.now), (rounds.views[-1][0], None)]
         self.assertFalse(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
 
     def test_a_take_on_another_doors_place_needs_its_yes(self):

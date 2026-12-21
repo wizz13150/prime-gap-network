@@ -275,6 +275,11 @@ class NodeLoadService:
             return sorted(key for key, fields in self._held.items()
                           if type(fields.get("time")) is int and now - fields["time"] <= FRESH)
 
+    def heard(self, door):
+        """The second of the newest announcement held from that door; None without one."""
+        with self._lock:
+            return self._held.get(door, {}).get("time")
+
     def me(self):
         """This node's place in doors()."""
         return self.owner, self.node

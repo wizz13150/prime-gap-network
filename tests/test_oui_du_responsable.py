@@ -83,7 +83,7 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
             node.service.step()
             node.doors = list(self.every)
             node.service.gateway.node_loads = SimpleNamespace(
-                doors=lambda node=node: list(node.doors), me=lambda i=i: self.every[i],
+                doors=lambda node=node: list(node.doors), me=lambda i=i: self.every[i], heard=lambda door: 0,
                 sign=wallet_signature,
                 verify_signature=lambda owner, sig, msg: wallet_signature(owner, msg) == sig)
         self.kinds = [[kind(node.service.autonomous) for kind in KINDS] for node in self.nodes]
@@ -102,6 +102,7 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
             for name in ("held", "takes", "searches", "grants", "offered", "drawn_takes", "offerable"):
                 rounds.__dict__.setdefault(name, {}).clear()
             rounds.given = set()
+            rounds.silent.clear()
             with rounds.lock:
                 rounds._owner_view()
         self.vc.now += 1000
@@ -227,6 +228,38 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
                 for node in self.nodes:
                     node.doors = list(self.every)
                 self.assertEqual((self.twice, sorted(place for place, _ in self.starts)), ([], list(range(6))))
+
+    def test_a_card_waits_once_at_most_for_a_door_that_stopped(self):
+        """Node A stopped at 09:17 (bench zero-doublon60): the others offered its audits one after the other, and a
+        card waited 10 s for each, up to 58 s. Its first silence is the last one waited for."""
+        self.begin(lambda i, j, kind: 0.05, down=(0,))
+        rounds, now = self.right.service.autonomous, lambda: self.vc.now
+        dead = [((request, report), slot) for request, report, _ in self.reports for slot in (0, 1)
+                if rounds._owner_of(self.every, (request, report, slot)) == self.every[0]]
+        self.assertTrue(dead, "the stopped door owns places")
+        waits = []
+
+        def ask():
+            for key, slot in dead * 3:
+                began = now()
+                rounds._await_grants([(key, slot, None)])
+                waits.append(now() - began)
+        self.vc.spawn(self.vc.now, ask)
+        self.finish()
+        self.assertAlmostEqual(waits[0], ar.GRANT_STEPS * ar.GRANT_STEP_SECONDS, places=3)
+        self.assertEqual(sum(waits[1:]), 0)
+        with rounds.lock:
+            jobs = {(job.draw.report.request, job.draw.report.identity[::-1].hex()): job
+                    for job, *_ in rounds.prior.values()}
+            view, later = rounds._owner_view(), self.vc.now + 60
+            offered = lambda: [rounds._offered_here(view, jobs[key], slot, later) for key, slot in dead]  # noqa: E731
+            offered()
+            later += 60
+            self.assertFalse(any(offered()), "nobody can say yes: never offered")
+            self.right.service.gateway.node_loads.heard = lambda door: 1
+            offered()
+            later += 60
+            self.assertTrue(all(offered()), "a new announcement: offered again")
 
     def crowd(self, seed, trials):
         """Many miners on six places: slow, lost and cut messages, doors that stop, doors that join."""
