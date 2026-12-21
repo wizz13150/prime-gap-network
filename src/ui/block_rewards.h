@@ -216,7 +216,7 @@ public:
         try{
             if(const auto payload=tagged(outputs,science::published_gaps_detail::NearMissTag)){
                 for(const auto& claim:rosetteClaims(*payload)){
-                    auto report=known.report(claim.request);const auto tickets=known.tickets(claim.request);
+                    const auto gold=known.report(claim.request);auto report=gold;const auto tickets=known.tickets(claim.request);
                     // A ticket and a later Gold of another miner can share a request: the proof names the report, as in Core.
                     const auto proven=std::find_if(tickets.begin(),tickets.end(),[&](const Report& r){return inReport(claim,r);});
                     if(proven!=tickets.end())report=*proven;else if(report.request.isEmpty()&&!tickets.isEmpty())report=tickets.first();
@@ -226,6 +226,14 @@ public:
                     Kind colour=Kind::Audit;
                     if(target>0){if(scaled>=target-65536&&scaled<target)colour=Kind::Silver;else if(scaled>=target-2*65536&&scaled<target)colour=Kind::Bronze;else if(scaled>=target-3*65536&&scaled<target)colour=Kind::Rust;}
                     published.append({gapIdentity(claim.lower,claim.gap),colour,report.owner,claim.gap,claim.lower,claim.request,report.ticketNumber,height});
+                    // Display only. The historical request-only fallback cannot identify a generation.
+                    try{
+                        int matches=0;
+                        for(const auto& row:tickets)if(inReport(claim,row))++matches;
+                        if(!gold.request.isEmpty()&&inReport(claim,gold))++matches;
+                        if(matches==1&&inReport(claim,report))
+                            published.last().scope=claim.request+":"+report.owner+":"+report.start+":"+report.end+":"+report.detailsRoot+":";
+                    }catch(const std::exception&){}
                 }
             }
         }catch(const std::exception& error){block.explained=false;block.problem=QString("Unreadable rosette claims: %1").arg(error.what());}
@@ -275,6 +283,14 @@ public:
     int height()const{return height_;}
     QString hash()const{return hash_;}
     int pendingClaims()const{return int(pending_.size());}
+    QJsonObject publishedPairs(const QString& number)const{
+        QJsonObject out;
+        for(const auto& p:pending_){
+            if(p.ticketNumber!=number||p.claimedAt!=height_||p.scope.isEmpty())continue;
+            out.insert(p.scope+p.lower+":"+QString::number(p.gap),true);
+        }
+        return out;
+    }
     // What the next block needs: everything but the policy, which the genesis gives again.
     QByteArray save()const{QByteArray bytes;QDataStream s(&bytes,QIODevice::WriteOnly);s.setVersion(QDataStream::Qt_6_0);s<<qint32(height_)<<hash_<<golds_<<pots_[0]<<pots_[1]<<pots_[2]<<qint32(pending_.size());
         for(const auto& p:pending_)s<<p.identity<<qint32(p.colour)<<p.owner<<p.gap<<p.lower<<p.request<<p.ticketNumber<<qint32(p.claimedAt);return bytes;}
@@ -283,7 +299,8 @@ public:
         for(qint32 i=0;i<count;++i){Pending p;qint32 colour{},claimed{};s>>p.identity>>colour>>p.owner>>p.gap>>p.lower>>p.request>>p.ticketNumber>>claimed;if(s.status()!=QDataStream::Ok||colour<0||colour>qint32(Kind::Audit))return false;p.colour=Kind(colour);p.claimedAt=claimed;next.pending_.append(p);}
         if(!s.atEnd())return false;*this=next;return true;}
 private:
-    struct Pending { QByteArray identity;Kind colour{};QString owner;quint64 gap{};QString lower,request,ticketNumber;int claimedAt{}; };
+    // The preview scope is volatile. Old checkpoints have no evidence for it.
+    struct Pending { QByteArray identity;Kind colour{};QString owner;quint64 gap{};QString lower,request,ticketNumber;int claimedAt{};QString scope{}; };
     void commit(const BlockRewards& block){height_=block.height;hash_=block.hash;}
     Policy policy_;qint64 pots_[3]{};QVector<Pending> pending_;qint64 golds_{};int height_{};QString hash_;
 };

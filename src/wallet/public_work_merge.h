@@ -264,6 +264,24 @@ public:
         view.insert("audits", audits);
         view.insert("offset", offset);
         view.insert("limit", limit);
+        // Several individually valid pages can exceed the budget together.
+        // Drop only the optional indications and let normal validation run.
+        qsizetype previewBytes = 0;
+        for (const auto& value : reports) {
+            const auto row = value.toObject();
+            if (row.contains("rosette_preview"))
+                previewBytes += QJsonDocument(QJsonObject{{"rosette_preview", row.value("rosette_preview")}})
+                                    .toJson(QJsonDocument::Compact).size();
+        }
+        if (previewBytes > 65536 || (previewBytes && QJsonDocument(view).toJson(QJsonDocument::Compact).size() > 524288)) {
+            QJsonArray plain;
+            for (const auto& value : reports) {
+                auto row = value.toObject();
+                row.remove("rosette_preview");
+                plain.append(row);
+            }
+            view.insert("reports", plain);
+        }
         return view;
     }
 

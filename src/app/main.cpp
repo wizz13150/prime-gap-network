@@ -1562,7 +1562,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
   if(networkWork){
-   networkWork->readTicketRewards=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& number){pgn::ui::NetworkWorkView::TicketRewards out;if(weak){const auto paid=weak->ticketRewards(number);out.counts=paid.counts;out.goldMerit=paid.goldMerit;}return out;};
+   networkWork->readTicketRewards=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& number){pgn::ui::NetworkWorkView::TicketRewards out;if(weak){const auto paid=weak->ticketRewards(number);out.counts=paid.counts;out.goldMerit=paid.goldMerit;out.proofState=paid.proofState;}return out;};
    networkWork->readGoldBlocks=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& request){return weak?weak->goldBlocksOf(request):QList<qint64>{};};
    explorer->onRewardsRead=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{if(work)work->rewardsRead();};
   }

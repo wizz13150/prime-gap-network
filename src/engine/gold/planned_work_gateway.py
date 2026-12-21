@@ -732,8 +732,23 @@ class PlannedWorkGateway(LightGateway):
             unissued = self._next_unissued_tickets(head)
             if unissued is not None:
                 state["next_unissued_tickets"] = unissued
+        if payload["kind"] == "tickets" and self.archive_free_gold:
+            self._add_rosette_previews(view, head)
         self._ready_head(head["head_hash"], "public work page")
         return {"schema": "PGN_LIGHT_WORK_VIEW_V1", **head, "view": view}
+
+    def _add_rosette_previews(self, view, head):
+        """Optional display evidence. Its absence must not reject an otherwise valid page."""
+        for row in view.get("reports", ()):
+            row.pop("rosette_preview", None)
+        queue = getattr(getattr(self, "gold_settlement", None), "rosettes", None)
+        if not hasattr(queue, "preview"):
+            return
+        try:
+            queue.preview(view, head)
+        except (sqlite3.Error, KeyError, TypeError, ValueError, OverflowError):
+            for row in view["reports"]:
+                row.pop("rosette_preview", None)
 
     def _add_claim_signed_hours(self, view):
         """A row not yet settled that still has no hour takes E signed in its Gold's claim block, as a chain_claim row

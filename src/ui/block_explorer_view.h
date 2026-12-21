@@ -127,6 +127,7 @@ class BlockExplorerView final:public QWidget {
     static constexpr int BlockPageRows=25;int fillTip_{-1};TablePager* blockPager_{};QLabel* blockPageTotal_{};
     // Rewards, read block after block from 1 to the tip.
     struct RewardState { std::optional<rewards::Policy> policy;std::unique_ptr<rewards::Ledger> ledger;
+        QString reportTip; // Match only the known reports at the displayed tip.
         int tip{-1};QString genesis;bool reading{},ticketsRead{},retried{},fresh{},restored{};QString problem;int ticketOffset{};
         QElapsedTimer problemAt; };  // a problem is retried 30 s later, never kept for good (Fable audit of lots 141-142)
     RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;bool mineLookup_{};QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
@@ -378,10 +379,16 @@ class BlockExplorerView final:public QWidget {
         if(rw_.ticketOffset==0&&!rewardStore_->beginReports(rw_.retried))return storeFailed();
         services_.tickets(rw_.ticketOffset,[guard,token](QJsonObject page,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
             if(!error.isEmpty()){rw.reading=false;rw.problem="Tickets unavailable: "+error;guard->presentRewardsProgress();return;}
+            const auto state=page.value("state").toObject();
+            const auto tip=state.value("bestblockhash").toString();
+            if(!rw.ticketOffset)rw.reportTip=tip;
+            if(tip!=rw.reportTip||state.value("genesis")!=rw.genesis||state.value("lease_offset").toInt(-1)!=rw.ticketOffset)
+                rw.reportTip.clear();
             const auto read=rewards::ReportBook{}.addPage(page);const int count=int(read.size());rw.ticketOffset+=count;bool joined=false;
             if(!guard->rewardStore_->addReports(read,&joined))return guard->storeFailed();
             if(count>=100&&!joined){guard->readTickets(token);return;}
             if(!guard->rewardStore_->endReports())return guard->storeFailed();
+            if(!guard->rewardStore_->hasReportCount(state.value("active_lease_count").toInteger(-1)))rw.reportTip.clear();
             rw.ticketsRead=true;guard->nextRewardBlock(token);});
     }
     void nextRewardBlock(quint64 token){
@@ -466,7 +473,16 @@ public:
     std::function<void(QVector<social::ChainGold>)> onChainGolds;
     // New rewards are read. Tab 02 then asks for the tickets it shows, and for nothing else.
     std::function<void()> onRewardsRead;
-    rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
+    rewards::RewardStore::Ticket ticketRewards(const QString& number)const{
+        if(!rewardStore_||rw_.restored)return {};
+        auto out=rewardStore_->ticket(number);
+        if(rw_.ledger&&!number.isEmpty()&&!rw_.reading&&rw_.problem.isEmpty()){
+            const auto published=rw_.ledger->hash()==rw_.reportTip?rw_.ledger->publishedPairs(number):QJsonObject{};
+            out.proofState={{"genesis",rw_.genesis},{"head",rw_.ledger->hash()},
+                            {"published",published},{"paid",rewardStore_->paidPairs(number)}};
+        }
+        return out;
+    }
     QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.restored?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     // Social's Record ranges; nothing before the blocks are read.

@@ -18,6 +18,7 @@ inline constexpr int gapRosetteMeritRole=Qt::UserRole+77;
 // fixed place at the cell's right so ranks line up row after row; a count above 1 is a round badge on its rosette
 // (Material count badge), never a digit column.
 inline constexpr int gapRosetteCountsRole=Qt::UserRole+78;
+inline constexpr int gapRosettePreviewRole=Qt::UserRole+80;
 // The colour of the ticket's stage, a thin edge at the left of its row (Alex 20 Dec 2026).
 inline constexpr int ticketEdgeRole=Qt::UserRole+79;
 inline QIcon gapRosetteIcon(MeritTier tier,bool referenceImprovement);
@@ -73,6 +74,20 @@ public:
         if(amounts.isEmpty())amounts.append(0);
         if(amounts[0]==0&&!goldIcon.isNull())amounts[0]=1;  // a Gold known before its coins are read
         paintGapRosetteCounts(p,slotLeft(0),option.rect.center().y(),icon,amounts,option.font);
+        const auto preview=index.data(gapRosettePreviewRole).toList();
+        if(preview.size()==2){
+            // Only the tooltip separates received and published proofs.
+            const int count=preview.at(0).toInt()+preview.at(1).toInt();
+            p->setPen(QPen(option.palette.color(QPalette::Text),1.5,Qt::DashLine));
+            const int y=option.rect.bottom()-1;
+            p->drawLine(slotLeft(0),y,slotLeft(3)+icon.width(),y);
+            for(int k=0;k<4;++k)if(amounts.value(k)==0){
+                QFont f(option.font);f.setPixelSize(10);p->setFont(f);
+                p->drawText(QRect(slotLeft(k),option.rect.top(),Slot,option.rect.height()),Qt::AlignCenter,
+                            QString("?%1").arg(count));
+                break;
+            }
+        }
         p->restore();
     }
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{

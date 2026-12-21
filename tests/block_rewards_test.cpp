@@ -67,6 +67,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     require(ledger.add(1,QString(64,'1'),1700000000,block1,targets,book,&first),"first Gold refused");
     require(first.gold&&first.explained&&first.awards.size()==1&&first.awards[0].kind==Kind::Gold&&first.awards[0].coin==171*Coin,"first Gold misread");
     require(ledger.pendingClaims()==3,"claims of the first Gold are not waiting for the next one");
+    require(ledger.publishedPairs("7").isEmpty(),"a request-only fallback was presented as a proven report");
     // The second Gold pays the pots of two Golds: Silver 128, Bronze 64, Rust 16, each to its only claim.
     const auto block2=coinbase({{0,opReturn("PGNPROOF-UNAPPROVED-1","proof")},{171*Coin,p2wpkh('c')},{192*Coin,p2wpkh('b')},{16*Coin,p2wpkh('c')},{5*Coin,p2wpkh('f')}});
     require(ledger.add(2,QString(64,'2'),1700000600,block2,targets,book,&second),"second Gold refused");
@@ -107,6 +108,8 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      for(const auto& r:listed)require(again.report(r.request).ticketNumber==r.ticketNumber&&again.report(r.request).detailsRoot==r.detailsRoot&&(r.ticketRequest.isEmpty()||!again.ticketReports(r.ticketRequest).isEmpty()),"a kept report changed");
      require(again.ticketReports({}).isEmpty(),"reports without a ticket request were mixed up");
      rewards::Ledger resumed(*parsed);require(resumed.restore(kept->ledger)&&resumed.height()==1&&resumed.pendingClaims()==3,"the ledger was not restored");
+     require(resumed.publishedPairs("7").isEmpty(),"restoring a payment checkpoint invented a proof link");
+     require(again.hasReportCount(listed.size())&&!again.hasReportCount(listed.size()+1),"incomplete pass not detected");
      require(resumed.add(2,QString(64,'2'),1700000600,block2,lookup(again,2),&k2),"the block after a restart was refused");
      require(k2.explained&&k2.awards.size()==second.awards.size(),"a restart changed the next block");
      for(int i=0;i<k2.awards.size();++i)require(k2.awards[i].coin==second.awards[i].coin&&k2.awards[i].ticketNumber==second.awards[i].ticketNumber&&k2.awards[i].owner==second.awards[i].owner,"a restart changed a payment");
@@ -127,6 +130,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({b,{},Store::Group::Audits},0,100).size()==again.totals({b,{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");
       QList<int> seven{0,0,0,0};for(const auto& a:k2.awards)if(a.ticketNumber=="7")++seven[a.kind==Kind::Silver?1:a.kind==Kind::Bronze?2:a.kind==Kind::Rust?3:0];
       require(again.ticket("7").counts==seven&&again.ticket("7").goldMerit<0&&again.ticket("none").counts==QList<int>{0,0,0,0},"the rosettes of a ticket are wrong");
+      require(again.paidPairs("7").contains(lower+":1266")&&!again.paidPairs("8").contains(lower+":1266"),"paid gap priority crossed ticket boundaries");
       require(again.unexplained()==0,"an explained block is counted as unexplained");}
      // The chat's cards read from a few Golds are those the whole list gives.
      {Store many;require(many.open({},genesis,"policy"),"fixture");QVector<pgn::social::ChainGold> whole;const double merits[]{28,31,29.5,30.2,33,32.9,33,34.25,27,36};

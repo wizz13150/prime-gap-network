@@ -8,6 +8,7 @@
 #include "ui/audit_slot_presentation.h"
 #include "ui/compute_lease_presentation.h"
 #include "ui/gap_rosette.h"
+#include "ui/ticket_rosette_preview.h"
 #include "ui/loading_outline.h"
 #include "ui/public_report_name.h"
 #include "ui/coverage_banner.h"
@@ -111,7 +112,7 @@ private:
     PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;TicketScope* scope_{};QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
 public:
-    struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
+    struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1};QJsonObject proofState; };
 private:
     QHash<QString,TicketRewards> ticketRewards_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};  // of the tickets shown only
     const TicketRewards& rewardsOfTicket(const QString& number){
@@ -635,7 +636,12 @@ private:
                 // Robert 20 Dec 2026, 22:02: the merit and the rosettes in their own column, right of Range start.
                 if(item->data(gapRosetteMeritRole).toString()!=text){item->setData(gapRosetteMeritRole,text);static_cast<WorkTableItem*>(item)->setNumber(text);}
                 if(const auto gold=table_->item(row,0)?table_->item(row,0)->data(Qt::AccessibleDescriptionRole).toString():QString();item->data(Qt::AccessibleDescriptionRole).toString()!=gold){item->setIcon(gold.isEmpty()?QIcon{}:gapRosetteIcon(MeritTier::Gold,false));item->setData(Qt::AccessibleDescriptionRole,gold);}
-                {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
+                auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);
+                const auto preview=ticketRosettePreview(display,lease,auditState,rewardsOfTicket(ticketNumber).proofState);
+                const auto provisional=preview.cells();
+                if(item->data(gapRosettePreviewRole).toList()!=provisional)item->setData(gapRosettePreviewRole,provisional);
+                if(preview.size())tip+="\n"+preview.description();
+                if(item->toolTip()!=tip)item->setToolTip(tip);
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             if(table_->columnCount()>11){const auto counts=rewardsOfTicket(ticketNumber).counts;
                 // One fixed place per colour (Alex 20 Dec, proposal A), in the rosettes column (Robert 20 Dec, 22:02).

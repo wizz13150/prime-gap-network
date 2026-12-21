@@ -7,12 +7,13 @@ a near miss already paid, so a claim held by many nodes is still paid once.
 """
 
 from contextlib import closing
+from hashlib import sha256
 from itertools import chain
 import logging
 import sqlite3
 from time import time
 
-from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
+from gold_audit_proof import GoldReport, MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
 from gold_publication import pushed_payload
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import canonical_hex, compact
@@ -135,6 +136,62 @@ def gold_position(proof):
     return request, lower
 
 
+def _preview_record(entry):
+    """Match the exact committed record. This does not certify primes or payment."""
+    request, slot, record = claim_wire_key(entry)
+    r = Reader(entry)
+    r.take(32)
+    combined = int.from_bytes(r.take(4), "little") >> 31
+    r.count()
+    if slot >= 100 or r.count() != 7:
+        raise ValueError("Invalid rosette inclusion path")
+    path = [r.take(32) for _ in range(7)]
+    raw = r.field(32768)
+    cert = Reader(r.field(MAX_GOLD_SCRIPT_BYTES))
+    cert.domain(b"PGN certified gap V" + (b"2" if cert.data[19:20] == b"2" else b"1") + b"\0")
+    lower, gap = cert.integer(), cert.integer()
+    if lower < 3 or not 0 < gap <= 1 << 32:
+        raise ValueError("Invalid rosette pair")
+    s = Reader(raw)
+    s.domain(b"PGN segment result V1\0")
+    ticket = s.take(32)
+    start, width = s.integer(), s.integer()
+    if not width or s.count() != 100 or s.count() != slot:
+        raise ValueError("Invalid rosette segment")
+    count = s.count()
+    if not record < count <= 100:
+        raise ValueError("Missing rosette record")
+    position = start + width * slot // 100
+    for i in range(count):
+        delta, distance, merit = s.integer(), s.integer(), s.count()
+        position += delta
+        if ((i and not delta) or not distance or merit >= 1 << 32
+                or position >= start + width * (slot + 1) // 100
+                or (i == record and (position, distance) != (lower, gap))):
+            raise ValueError("Rosette does not match the committed record")
+    s.end()
+    node, n = sha256(raw).digest(), 100
+    for sibling in path:
+        if slot + 1 == n and n % 2 and sibling != node:
+            raise ValueError("Noncanonical rosette branch")
+        pair = sibling + node if slot % 2 else node + sibling
+        node = sha256(b"PGN result node V1\0" + pair).digest()
+        slot, n = slot // 2, (n + 1) // 2
+
+    def integer(value):
+        size = (value.bit_length() + 7) // 8
+        return compact(size) + value.to_bytes(size, "big")
+
+    identity = ticket + integer(start) + integer(width) + compact(100)
+    root = sha256(b"PGN range root V1\0" + identity + node).digest()
+    if combined:
+        if r.take(32) != root:
+            raise ValueError("Rosette opening differs from the report")
+        root = sha256(b"PGN/GOLD-SCIENTIFIC-ROOT/2\0" + root + r.take(32)).digest()
+    r.end()
+    return (request[::-1].hex(), ticket.hex(), start, start + width, root.hex()), (lower, gap)
+
+
 class CompactGoldRosettes:
     def __init__(self, gateway, database, *, clock=time):
         self.gateway = gateway
@@ -161,6 +218,106 @@ class CompactGoldRosettes:
             for table in ("claims", "reserve"):
                 db.execute(f"""CREATE INDEX IF NOT EXISTS compact_gold_rosette_{table}_request
                            ON compact_gold_rosette_{table}(genesis,substr(entry,1,32))""")
+
+    def _preview_binding(self, db, state, lease, row, audit):
+        """Use the physical request even when the page presents the owner's audit key."""
+        from ticket_intent import _id, _tagged_hash
+        request = lease.get("ticket_request", lease["request"])
+        owner, root = lease["miner_script"], lease["report_root"]
+        number = int(lease["ticket_number"]) - 1
+        start = int(state["range_origin"]) + number * int(state["ticket_width"])
+        end = min(start + int(state["ticket_width"]), int(state["range_limit"]))
+        ticket = _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request))).hex()
+        if (number < 0 or start >= end or (str(start), str(end)) != (lease["start"], lease["end"])
+                or row.get("ticket_request", request) != request or row.get("ticket", ticket) != ticket
+                or row.get("miner_script") != owner or row.get("report_root") != root or not _hash(root)
+                or audit.get("miner_script", owner) != owner or audit.get("report_root", root) != root):
+            return None
+        if row.get("source") == "gateway_pending":
+            if lease.get("source") != "gateway_pending" or row.get("scientific_accepted") is not False:
+                return None
+            saved = db.execute("""SELECT range_hex,round,actor_script,count_root,scientific_root
+                                  FROM compact_gold_reports WHERE genesis=? AND request_id=?""",
+                               (self.gateway.genesis, request)).fetchone()
+            if not saved or int(saved[0], 16) != number or saved[2] != owner:
+                return None
+            report = GoldReport(self.gateway.genesis, request, number, saved[1], owner, saved[3], saved[4])
+            if report.identity[::-1].hex() != root:
+                return None
+            science = report.scientific_root
+        else:
+            science = audit["details_root"]
+            if (not _hash(science) or row.get("ticket") != ticket or row.get("scientific_accepted") is not True
+                    or row["height"] != lease["settlement_height"] or audit.get("audited") is not True):
+                return None
+        return request, ticket, start, end, science
+
+    def preview(self, view, head):
+        """Read a bounded slice of the existing queues, never taking the writer's lock or calling Core."""
+        import json
+        state = view["state"]
+        if (view.get("kind") != "tickets" or state.get("genesis") != self.gateway.genesis
+                or state.get("bestblockhash") != head["head_hash"] or state.get("height") != head["head_height"]
+                or not 0 < len(view["reports"]) <= 100):
+            return
+        leases = {item["request"]: item for item in state["leases"]}
+        audits = {item["request_id"]: item for item in view["audits"]}
+        bindings, pairs = {}, {}
+        with closing(sqlite3.connect(self.database, timeout=0)) as db:
+            db.execute("BEGIN")
+            for row in view["reports"]:
+                key = row["request_id"]
+                try:
+                    lease = leases[key]
+                    scope = self._preview_binding(db, state, lease, row, audits.get(key, {}))
+                except (KeyError, TypeError, ValueError, OverflowError, sqlite3.Error):
+                    continue
+                if scope:
+                    # A wire entry contains no owner. Never guess between two competing generations.
+                    bindings[scope] = None if scope in bindings else (lease, row)
+            if not bindings:
+                return
+            requests = sorted({key[0] for key in bindings})
+            slots = ",".join("?" * len(requests))
+            claims = db.execute(f"""SELECT entry FROM compact_gold_rosette_claims
+                                    WHERE genesis=? AND substr(entry,1,32) IN ({slots})
+                                    AND length(entry)<=? LIMIT 512""",
+                                (self.gateway.genesis, *(bytes.fromhex(k)[::-1] for k in requests), MAX_GOLD_SCRIPT_BYTES))
+            early = db.execute(f"""SELECT entry FROM compact_gold_rosette_early
+                                   WHERE genesis=? AND request IN ({slots}) AND received BETWEEN ? AND ?
+                                   AND length(entry)<=? LIMIT 512""",
+                               (self.gateway.genesis, *requests, int(self.clock()) - _EARLY_LIFETIME,
+                                int(self.clock()), MAX_GOLD_SCRIPT_BYTES))
+            remaining = 2 * MAX_GOLD_SCRIPT_BYTES
+            for source in (claims, early):
+                for entry, in source:
+                    if type(entry) is not bytes:
+                        continue
+                    remaining -= len(entry)
+                    if remaining < 0:
+                        break
+                    try:
+                        scope, pair = _preview_record(entry)
+                    except (ValueError, OverflowError):
+                        continue
+                    if not bindings.get(scope):
+                        continue
+                    group = pairs.setdefault(scope, {})
+                    if pair in group or len(group) >= 128:
+                        continue
+                    lower, gap = pair
+                    # Inclusion is observable, unlike the identity of the eventual payee.
+                    group[pair] = [str(lower), str(gap)]
+        budget = min(65536, 524288 - len(json.dumps(view, separators=(",", ":"))))
+        for scope, found in pairs.items():
+            lease, row = bindings[scope]
+            preview = dict(genesis=self.gateway.genesis, head=head["head_hash"], request=scope[0],
+                           details_root=scope[4], pairs=list(found.values()),
+                           **{key: lease[key] for key in ("ticket_number", "start", "end", "miner_script", "report_root")})
+            size = len(json.dumps({"rosette_preview": preview}, separators=(",", ":")))
+            if size <= budget:
+                row["rosette_preview"] = preview
+                budget -= size
 
     @staticmethod
     def _confirmed(db, genesis, head, gap, wire, *, staged=False):

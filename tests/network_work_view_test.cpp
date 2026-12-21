@@ -15,6 +15,34 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView view([&](int,NetworkWorkView::Result consume){++pageReads;consume(page,error);},[&](const QString&,NetworkWorkView::Result consume){++detailReads;consume({},"Unexpected per-ticket RPC");});view.resize(1280,800);view.show();app.processEvents();
  auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->rowCount()==100,"100 real widget rows");
  // Report submission and mining lease times describe different events.
+ {
+  const QString owner="0014"+QString(40,'a'),science(64,'e'),root(64,'c');
+  auto row=leases.first().toObject();const auto id=row.value("request").toString();
+  row["state"]="audits_passed";row["settlement_height"]=120;row["miner_script"]=owner;
+  auto report=reports.first().toObject();report["miner_script"]=owner;report["scientific_accepted"]=true;
+  auto audit=audits.first().toObject();audit["details_root"]=science;audit["audited"]=true;
+  const QString lower="150000000000000000011";
+  report["rosette_preview"]=QJsonObject{{"genesis",page.value("genesis")},{"head",page.value("bestblockhash")},
+      {"request",id},{"ticket_number","1"},{"miner_script",owner},{"report_root",root},{"details_root",science},
+      {"start",row.value("start")},{"end",row.value("end")},{"pairs",QJsonArray{QJsonArray{lower,"1250"}}}};
+  auto sample=page;sample["active_lease_count"]=1;sample["leases"]=QJsonArray{row};
+  sample["reports"]=QJsonArray{report};sample["audits"]=QJsonArray{audit};
+  NetworkWorkView::TicketRewards paid;
+  NetworkWorkView check([&](int,NetworkWorkView::Result done){done(sample,{});},
+                        [&](const QString&,NetworkWorkView::Result done){done(sample,{});});
+  check.readTicketRewards=[&](const QString&){return paid;};
+  check.resize(1280,800);check.show();app.processEvents();check.rewardsRead();app.processEvents();
+  auto* grid=check.findChild<QTableWidget*>("pgn-network-ticket-table");
+  need(grid&&grid->rowCount()==1,"preview ticket was lost");
+  auto* cell=grid->item(0,7);
+  need(cell&&cell->data(pgn::ui::gapRosettePreviewRole).toList()==QVariantList{1,0}
+       &&cell->data(pgn::ui::gapRosetteCountsRole).toList()==QVariantList{0,0,0,0},"receipt counted as payment");
+  paid.counts[1]=1;
+  paid.proofState={{"genesis",page.value("genesis")},{"head",page.value("bestblockhash")},{"paid",QJsonObject{{lower+":1250",true}}}};
+  check.rewardsRead();app.processEvents();
+  need(grid->item(0,7)->data(pgn::ui::gapRosettePreviewRole).toList().isEmpty()
+       &&grid->item(0,7)->data(pgn::ui::gapRosetteCountsRole).toList()==QVariantList{0,1,0,0},"paid receipt still shown twice");
+ }
  auto timed=leases[0].toObject();
  const qint64 issuedAt=1796528072, expiresAt=1796531672, reportedAt=1796552755;
  timed.insert("issued_time",issuedAt);timed.insert("deadline_time",expiresAt);

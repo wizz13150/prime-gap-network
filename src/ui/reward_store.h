@@ -24,7 +24,7 @@ public:
     struct Totals { qint64 gold{},rosette{},audit{};qint64 golds{},rosettes{},audits{}; qint64 rows()const{return golds+rosettes+audits;} };
     struct Last { int height{};QString hash;QByteArray ledger; };
     // Gold, Silver, Bronze and Rust paid to one ticket, and the best merit of its Golds (below zero when it has none).
-    struct Ticket { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
+    struct Ticket { QList<int> counts{0,0,0,0};double goldMerit{-1};QJsonObject proofState; };
     RewardStore()=default;
     ~RewardStore(){close();}
     RewardStore(const RewardStore&)=delete;RewardStore& operator=(const RewardStore&)=delete;
@@ -90,6 +90,11 @@ public:
     QVector<Report> ticketReports(const QString& request)const{return request.isEmpty()?QVector<Report>{}:reports("ticket_request",request);}
 
     // ---- What the views show ----
+    bool hasReportCount(qint64 expected)const{
+        if(!open_||expected<0)return false;
+        SqlQuery q(base());
+        return q.exec("SELECT COUNT(*) FROM report")&&q.next()&&q.value(0).toLongLong()==expected;
+    }
     // The last block read, or nothing when the store is empty.
     std::optional<Last> last()const{
         if(!open_)return {};SqlQuery q(base());Last out;if(!q.exec("SELECT height,hash FROM block ORDER BY height DESC LIMIT 1")||!q.next())return {};
@@ -117,6 +122,15 @@ public:
         if(q.exec())while(q.next()){const auto rows=q.value(1).toLongLong(),coin=q.value(2).toLongLong();
             switch(Group(q.value(0).toInt())){case Group::Golds:t.golds=rows;t.gold=coin;break;case Group::Rosettes:t.rosettes=rows;t.rosette=coin;break;default:t.audits=rows;t.audit=coin;}}
         return t;
+    }
+    QJsonObject paidPairs(const QString& number)const{
+        QJsonObject out;if(!open_||number.isEmpty())return out;
+        SqlQuery q(base());
+        // A paid gap in this range is already displayed, regardless of who claimed it.
+        q.prepare("SELECT lower,gap FROM award WHERE ticket_number=? AND grp=?");
+        q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
+        if(q.exec())while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString(),true);
+        return out;
     }
     Ticket ticket(const QString& number)const{
         Ticket t;if(!open_||number.isEmpty())return t;SqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit) FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);

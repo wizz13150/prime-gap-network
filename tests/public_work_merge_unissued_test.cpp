@@ -38,6 +38,44 @@ int main(int argc, char** argv)
     require(merged({source(), source(issuer)}) == QJsonValue(issuer));
     require(merged({source(QJsonArray{"9"}), source(issuer)}) == QJsonValue(QJsonArray{"9"}));
     require(merged({source(), source()}).isUndefined());
+    {
+        const QString genesis(64,'c');
+        const auto peer = [&](char key, int ordinary, int added) {
+            auto view = page();
+            const QString request(64,key);
+            auto state = view.value("state").toObject();
+            state["genesis"] = genesis;
+            state["active_lease_count"] = 1;
+            state["leases"] = QJsonArray{QJsonObject{{"request",request},{"source","gateway_pending"}}};
+            view["state"] = state;
+            view["schema"] = "PGN_WORK_VIEW_V1";
+            view["kind"] = "tickets";
+            view["offset"] = 0;
+            view["limit"] = 100;
+            view["reports"] = QJsonArray{QJsonObject{{"request_id",request},{"report_root",QString(64,'e')},
+                {"source","gateway_pending"},{"scientific_accepted",false},{"ordinary",QString(ordinary,'x')},
+                {"rosette_preview",QJsonObject{{"sample",QString(added,'y')}}}}};
+            require(pgn::wallet::validatePublicWorkSnapshot(view,genesis,"tickets",0,100).isEmpty());
+            pgn::wallet::PublicWorkSource one;
+            one.append(view);
+            return one;
+        };
+        const auto check = [&](int ordinary, int added, bool keep, bool valid) {
+            const pgn::wallet::PublicWorkMerge joined({peer('1',ordinary,added),peer('2',ordinary,added)});
+            const auto view = joined.page(0,100,{});
+            require(pgn::wallet::validatePublicWorkSnapshot(view,genesis,"tickets",0,100).isEmpty() == valid);
+            const auto reports = view.value("reports").toArray();
+            require(reports.size() == 2);
+            for (const auto& value : reports) {
+                require(value.toObject().value("ordinary").toString().size() == ordinary);
+                require(value.toObject().contains("rosette_preview") == keep);
+            }
+        };
+        check(10,100,true,true);
+        check(10,35000,false,true);
+        check(250000,20000,false,true);
+        check(270000,100,false,false);
+    }
     auto backlog = page();
     auto state = backlog["state"].toObject();
     QJsonArray live;
