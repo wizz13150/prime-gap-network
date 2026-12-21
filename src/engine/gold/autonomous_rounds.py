@@ -6,6 +6,7 @@ authority for qualification and settlement. No network enables this by default.
 """
 from contextlib import closing
 from dataclasses import dataclass
+from collections import Counter
 import hashlib
 import json
 import os
@@ -1312,12 +1313,23 @@ class AutonomousRounds:
             rows = self._rows()
             if rows == self._saved:
                 return
+            # Only the rows that changed since the last write (bench 53, 21 Dec 2026: rewriting every row at each
+            # turn took 1.9 s of a 4.2 s turn under load). The first write after a start rewrites them all.
             try:
                 with closing(sqlite3.connect(self.store, timeout=2)) as db, db:
                     db.execute("CREATE TABLE IF NOT EXISTS prior_audits (chain TEXT, request TEXT, script TEXT, state TEXT)")
-                    db.execute("DELETE FROM prior_audits")
-                    db.executemany("INSERT INTO prior_audits VALUES (?,?,?,?)",
-                                   [(self.service.genesis, *row) for row in rows])
+                    if self._saved is None:
+                        db.execute("DELETE FROM prior_audits")
+                        db.executemany("INSERT INTO prior_audits VALUES (?,?,?,?)",
+                                       [(self.service.genesis, *row) for row in rows])
+                    else:
+                        before, after = Counter(self._saved), Counter(rows)
+                        db.executemany(
+                            "DELETE FROM prior_audits WHERE rowid = (SELECT rowid FROM prior_audits WHERE chain=? AND "
+                            "request=? AND script=? AND state=? LIMIT 1)",
+                            [(self.service.genesis, *row) for row in (before - after).elements()])
+                        db.executemany("INSERT INTO prior_audits VALUES (?,?,?,?)",
+                                       [(self.service.genesis, *row) for row in (after - before).elements()])
                 self._saved = rows
             except sqlite3.Error:
                 self.service.stats["errors"] += 1  # written again at the next turn

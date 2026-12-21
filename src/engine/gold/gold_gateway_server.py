@@ -907,9 +907,6 @@ class GoldGatewayServer(_PooledTlsServer):
         if callable(getattr(self.gateway, "watch_head", None)):
             head_watch = Thread(target=self.gateway.watch_head, args=(stop,), name="gold-head-watch", daemon=True)
             head_watch.start()
-            audits = getattr(self.gateway, "open_audits", None)
-            if callable(getattr(audits, "probe_draws_call", None)):
-                audits.probe_draws_call()  # every draw of a block in one Core call, when the Core has it
             if self.parking is not None and self.head_room is None:
                 self.head_room = _HeadRoom(self, self.gateway)  # status-next: new blocks pushed to the miners
                 self.gateway.head_pushed = True
@@ -943,6 +940,9 @@ class GoldGatewayServer(_PooledTlsServer):
             # Phase 6: the open audit dialogue (opening, answers, receipt) travels the same relay.
             from relay_open_audits import add_open_audit_kinds
             add_open_audit_kinds(self.relay, self.gateway)
+            audits = getattr(self.gateway, "open_audits", None)
+            if callable(getattr(audits, "probe_draws_call", None)):
+                audits.probe_draws_call()  # every draw of a block in one Core call, when the Core has it
             # Beta 136: the network index (node_load). Counts this node's load and announces it once a minute.
             try:
                 self._add_network_index()

@@ -1,0 +1,180 @@
+"""The four slow spots bench 53 showed (21 Dec 2026, 25 miners, machine at load 20 to 30), each gone, nothing lost.
+
+1. A miner without work slept 1, 2, 4, 8 then 15 s blind: E02's card waited 30.5 s after the block that gave it
+   work. A new head pushed by its node now ends the wait at once.
+2. The audit state was deleted and written again in full at every turn (1.9 s of a 4.2 s turn): only the rows that
+   changed are written; what a restart reads is the same.
+3. The settled hours asked getblockhash for the same heights about 745 times a minute: once per head now.
+4. The probe of getpgngoldauditdraws ran before the audit service existed, so every draw was asked alone.
+"""
+
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_audit_jamais_double  # noqa: F401  (the engine path, as the other audit tests)
+import autonomous_rounds as ar
+import light_ticket_cycle as ltc
+import light_work_client as lwc
+import planned_work_gateway as pwg
+
+ENGINE = Path(ar.__file__).resolve().parent
+
+
+class MinerWakesOnBlock(unittest.TestCase):
+    def client(self):
+        c = lwc.LightWorkClient.__new__(lwc.LightWorkClient)
+        c._moves, c._moved = 0, threading.Condition(threading.Lock())
+        return c
+
+    def push(self, c):
+        with c._moved:
+            c._moves += 1
+            c._moved.notify_all()
+
+    def test_a_new_head_ends_the_wait_within_milliseconds(self):
+        c = self.client()
+        seen = c.head_moves()
+        threading.Timer(0.2, self.push, (c,)).start()
+        started = time.monotonic()
+        woke = ltc._wait_to_retry(15.0, lambda: False, lambda wait: c.wait_head_move(seen, wait))
+        took = time.monotonic() - started
+        self.assertTrue(woke)
+        self.assertLess(took, 0.35)  # 0.2 s until the block, then at once (was up to 15 s)
+
+    def test_no_head_waits_the_whole_delay(self):
+        c = self.client()
+        started = time.monotonic()
+        woke = ltc._wait_to_retry(0.6, lambda: False, lambda wait: c.wait_head_move(0, wait))
+        self.assertFalse(woke)
+        self.assertGreater(time.monotonic() - started, 0.45)
+
+    def test_a_head_pushed_before_the_wait_is_not_missed(self):
+        c = self.client()
+        seen = c.head_moves()
+        self.push(c)  # the block came while the miner was asking for work
+        started = time.monotonic()
+        self.assertTrue(ltc._wait_to_retry(15.0, lambda: False, lambda wait: c.wait_head_move(seen, wait)))
+        self.assertLess(time.monotonic() - started, 0.05)
+
+    def test_without_pushed_heads_the_wait_is_as_before(self):
+        started = time.monotonic()
+        self.assertTrue(ltc._wait_to_retry(0.4, lambda: False))
+        self.assertGreater(time.monotonic() - started, 0.3)
+        self.assertFalse(ltc._wait_to_retry(5.0, lambda: True))
+
+    def test_the_watcher_counts_only_new_heads(self):
+        source = (ENGINE / "light_work_client.py").read_text(encoding="utf-8")
+        self.assertIn('if before is not None and status.get("head_hash") != before:', source)
+        loop = (ENGINE / "light_ticket_cycle.py").read_text(encoding="utf-8")
+        self.assertIn("self.client.wait_head_move(seen, wait)", loop)
+        self.assertIn("seen = seen if type(seen) is int else None", loop)
+
+
+class StateWrittenByChange(unittest.TestCase):
+    def rounds(self, store):
+        r = ar.AutonomousRounds.__new__(ar.AutonomousRounds)
+        r.store, r._restored, r._save_lock, r._saved = store, True, threading.Lock(), None
+        r.service = SimpleNamespace(genesis="g" * 64, stats=Counter())
+        return r
+
+    def stored(self, store):
+        with closing(sqlite3.connect(store)) as db:
+            return Counter(db.execute("SELECT chain, request, script, state FROM prior_audits").fetchall())
+
+    def test_only_changed_rows_are_written_and_the_table_is_the_same(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = str(Path(folder) / "audits.sqlite")
+            r = self.rounds(store)
+            rows = sorted(("%02x" % n * 32, "0014" + "ab" * 20, '{"n": %d}' % n) for n in range(300))
+            r._rows = lambda: list(rows)
+            r._save()
+            self.assertEqual(self.stored(store), Counter(("g" * 64, *row) for row in rows))
+            changed = rows[:150] + [(rows[150][0], rows[150][1], '{"n": "new"}')] + rows[151:] + [
+                ("ff" * 32, "0014" + "cd" * 20, '{"n": 999}')]
+            changed = sorted(changed)
+            del changed[3]
+            writes = []
+            r._rows = lambda: list(changed)
+            connect = sqlite3.connect
+
+            def traced(*args, **kwargs):
+                db = connect(*args, **kwargs)
+                db.set_trace_callback(writes.append)
+                return db
+            sqlite3.connect = traced
+            try:
+                r._save()
+            finally:
+                sqlite3.connect = connect
+            self.assertEqual(self.stored(store), Counter(("g" * 64, *row) for row in changed))
+            inserts = [w for w in writes if w.startswith("INSERT")]
+            deletes = [w for w in writes if w.startswith("DELETE")]
+            self.assertEqual(len(inserts), 2)  # the changed row and the new one, not 300
+            self.assertEqual(len(deletes), 2)  # the old changed row and the row gone, never the whole table
+
+    def test_nothing_changed_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = str(Path(folder) / "audits.sqlite")
+            r = self.rounds(store)
+            rows = [("aa" * 32, "0014" + "ab" * 20, "{}")]
+            r._rows = lambda: list(rows)
+            r._save()
+            opened = []
+            connect = sqlite3.connect
+            sqlite3.connect = lambda *a, **k: opened.append(a) or connect(*a, **k)
+            try:
+                r._save()
+            finally:
+                sqlite3.connect = connect
+            self.assertEqual(opened, [])
+
+
+class HashesReadOncePerHead(unittest.TestCase):
+    def gateway(self):
+        g = pwg.PlannedWorkGateway.__new__(pwg.PlannedWorkGateway)
+        g.calls, g.head = [], "11" * 32
+        g._remembered = lambda: None if g.head is None else {"head_hash": g.head}
+        g._call = lambda method, params: g.calls.append((method, params)) or "%064x" % params[0]
+        return g
+
+    def test_same_height_same_head_asks_once(self):
+        g = self.gateway()
+        for _ in range(50):
+            self.assertEqual(g._hash_at(7), "%064x" % 7)
+        self.assertEqual(g.calls, [("getblockhash", [7])])
+
+    def test_without_a_head_in_memory_each_read_asks_as_before(self):
+        g = self.gateway()
+        g.head = None
+        g._hash_at(7)
+        g._hash_at(7)
+        self.assertEqual(len(g.calls), 2)
+
+    def test_a_new_head_asks_again(self):
+        g = self.gateway()
+        g._hash_at(7)
+        g.head = "22" * 32  # a reorganisation may change the block at a height: read again on every new head
+        g._hash_at(7)
+        self.assertEqual(len(g.calls), 2)
+
+
+class DrawsProbedAfterTheService(unittest.TestCase):
+    def test_probe_runs_after_the_open_audit_service_exists(self):
+        source = (ENGINE / "gold_gateway_server.py").read_text(encoding="utf-8")
+        service, probe = source.index("add_open_audit_kinds(self.relay, self.gateway)"), source.index(
+            "audits.probe_draws_call()")
+        self.assertLess(service, probe)
+        self.assertEqual(source.count("audits.probe_draws_call()"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

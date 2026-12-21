@@ -11,7 +11,7 @@ import os
 import re
 import ssl
 import struct
-from threading import Lock, Thread
+from threading import Condition, Event, Lock, Thread
 from time import perf_counter, sleep, time
 from urllib.parse import urlsplit
 
@@ -614,6 +614,7 @@ class LightWorkClient:
         self._tls_lock = Lock()
         self._kept_connections = {}  # endpoint -> [(when, context, connection)], the newest last
         self._pushed = {}  # endpoint -> [status, when] kept current by a status-next watcher; None: not served
+        self._moves, self._moved = 0, Condition(Lock())  # new heads pushed by a node: a waiting miner wakes at once
         self._work_route_lock = Lock()
         self._ca_file = ca_file
         self._door_lock = Lock()
@@ -780,7 +781,23 @@ class LightWorkClient:
                     continue
             failures = 0
             with self._tls_lock:
+                before = None if entry[0] is None else entry[0].get("head_hash")
                 entry[0], entry[1] = dict(status), perf_counter()
+            if before is not None and status.get("head_hash") != before:
+                with self._moved:
+                    self._moves += 1
+                    self._moved.notify_all()
+
+    def head_moves(self):
+        """How many new heads the nodes pushed so far (0 when none pushes: older nodes)."""
+        with self._moved:
+            return self._moves
+
+    def wait_head_move(self, seen, seconds):
+        """Wait up to seconds for a new head after the count seen. True when one came (bench 53, 21 Dec 2026: a
+        miner without work slept 1, 2, 4, 8 then 15 s blind, and lost up to 30 s after the block that gave it some)."""
+        with self._moved:
+            return self._moved.wait_for(lambda: self._moves != seen, max(0.0, seconds))
 
     def _kept_connection(self, endpoint, context):
         """The newest connection kept for this node with this TLS context, if it is fresh enough."""
@@ -1342,10 +1359,18 @@ class LightWorkClient:
             payload["deposit"] = deposit
         gateway = self._assigned_work_gateway(head_hash, report)
         params = ("POST", "/v1/planned-report", "PGN_LIGHT_PLANNED_WORK_V1", payload)
-        if gateway is None:
-            result, gateway = self._exchange_with_gateway(*params)  # the door that holds the report gets its end
-        else:
-            result = self._exchange_at(gateway, *params)
+        try:
+            if gateway is None:
+                result, gateway = self._exchange_with_gateway(*params)  # the door that holds the report gets its end
+            else:
+                result = self._exchange_at(gateway, *params)
+        except WorkConnectionError:
+            # The answer may be lost while the door kept the report (bench 53, 21 Dec 2026, E02 ticket 22: the reply
+            # was cut, door A had staged it, no end ever left, nodes B and D held the card's next ticket 64 s). The
+            # end goes now all the same: a door without the report answers "no-report" and it is tried again.
+            if self._door_tickets is not None:
+                self._door_end(report, head_hash, gateway)
+            raise
         assignment = result.get("work")
         if (not result["ready"] or result["head_hash"] != head_hash or result.get("report_staged") is not True
                 or type(assignment) is not dict or assignment.get("anchor") != anchor
@@ -1948,6 +1973,9 @@ class LightWorkClient:
 
     def _door_offer(self, tickets, head_hash, anchor, owner, sign, now, *, existing=None, gateway=None):
         """Ask a full node for a free range, sign the reservation, deposit it. Returns (piece, gateway)."""
+        fence = self.__dict__.get("_end_fences", {}).get(tickets.worker or 0)
+        if fence is not None and not fence.is_set():
+            fence.wait(self.END_FENCE_SECONDS)  # the end of this card's previous lease leaves first
         done = tickets.exclusions(now)
         payload = dict(owner=owner, head_hash=head_hash, done=done)
         if tickets.worker:
@@ -2051,8 +2079,10 @@ class LightWorkClient:
 
     # Attempts to deliver one lease end, seconds after the report (Astra: a signature may wait 15 then 60 s, a door may
     # be busy); never past the lease's hour E, when the end means nothing any more.
-    END_RETRIES = (0, 1, 2, 4, 8, 16, 32, 64)
+    END_RETRIES = (0, 0.5, 1, 2, 4, 8, 16, 32, 64)
     END_MAX = 16  # lease ends in flight at once (one per ticket of each card)
+    END_FENCE_SECONDS = 8.0  # a card's next reservation waits this long at most for the end of its previous lease
+    END_AGAIN = ("unknown", "no-report")  # refusals that change with time: the lease or its report is on its way
 
     def _door_end(self, report, head_hash, gateway):
         """Tell the network this lease is over, its report staged (self_reservations.LeaseEnd): the neighbours free
@@ -2074,6 +2104,9 @@ class LightWorkClient:
             if lease.digest() in ends or len(ends) >= self.END_MAX:
                 return None
             ends.add(lease.digest())
+            # Release before acquire (the client order of Chubby or etcd sessions): this card's next reservation
+            # waits for this end, so every node frees the card before its next ticket reaches it.
+            fence = self.__dict__.setdefault("_end_fences", {})[lease.worker] = Event()
 
         def run():
             try:
@@ -2096,10 +2129,11 @@ class LightWorkClient:
                     result = reply.get("end") if type(reply) is dict else None
                     if type(result) is not dict or result.get("kept") is True:
                         return
-                    if result.get("refusal") != "unknown":
+                    if result.get("refusal") not in self.END_AGAIN:
                         logging.getLogger(__name__).info("The lease end was refused: %s", result.get("refusal"))
                         return
             finally:
+                fence.set()
                 with lock:
                     ends.discard(lease.digest())
         worker = Thread(target=run, name="pgn-lease-end", daemon=True)

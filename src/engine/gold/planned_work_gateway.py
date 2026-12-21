@@ -757,12 +757,28 @@ class PlannedWorkGateway(LightGateway):
             if type(height) is not int or height <= 0 or not isinstance(number, str) or not number.isdigit():
                 continue
             try:
-                hours = self._settled_hours(self._call("getblockhash", [height]))
+                hours = self._settled_hours(self._hash_at(height))
             except (CoreObservationError, CoreRpcError):
                 continue  # asked again on the next page
             deadline = hours.get((int(number) - 1, lease.get("miner_script")))
             if deadline is not None:
                 lease.update(issued_time=deadline - TICKET_HOUR_SECONDS, issued_time_source="issuer_wall")
+
+    def _hash_at(self, height):
+        """The hash of the block at this height on this node's branch, read once per head (bench 53, 21 Dec 2026:
+        about 745 getblockhash a minute for the same settled heights, one per lease of each work view)."""
+        remembered = self._remembered() if callable(getattr(self, "_remembered", None)) else None
+        head = remembered.get("head_hash") if type(remembered) is dict else None
+        if head is None:
+            return self._call("getblockhash", [height])  # no head in memory: asked as before, never one call more
+        kept = self.__dict__.get("_hashes_at")
+        if kept is None or kept[0] != head:
+            kept = self._hashes_at = (head, {})
+        if height not in kept[1]:
+            if len(kept[1]) >= 4096:
+                kept[1].clear()
+            kept[1][height] = self._call("getblockhash", [height])
+        return kept[1][height]
 
     @lru_cache(maxsize=2048)
     def _settled_hours(self, block_hash):

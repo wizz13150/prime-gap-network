@@ -168,13 +168,18 @@ class _OnDemand:
         return value
 
 
-def _wait_to_retry(seconds, stopping):
+def _wait_to_retry(seconds, stopping, woken=None):
+    """Wait before asking again. Without woken: True once waited, False when stopping. With woken (a callable
+    waiting up to n seconds for a new head, True when one came): True only when a new head ended the wait."""
     deadline = monotonic() + seconds * uniform(0.85, 1.15)
     while not stopping():
         remaining = deadline - monotonic()
         if remaining <= 0:
+            return woken is None
+        if woken is None:
+            sleep(min(0.25, remaining))
+        elif woken(min(0.25, remaining)):
             return True
-        sleep(min(0.25, remaining))
     return False
 
 
@@ -494,7 +499,10 @@ class LightTicketCycle:
         observed_computations = self._completed_computations
         waiting_on = None
         owed_until = None
+        head_moves = getattr(self.client, "head_moves", None)
         while not stopping() and not self._drain_finished():
+            seen = head_moves() if callable(head_moves) else None
+            seen = seen if type(seen) is int else None  # a client without pushed heads waits as before
             if self.draining():
                 # A ticket reserved before the drain is computed even through an outage: retried like any ticket,
                 # within its hour. Stop now still ends everything at once.
@@ -553,7 +561,11 @@ class LightTicketCycle:
                     if idle >= 4.0 and reason != waiting_on:
                         self.on_unassigned(reason)
                         waiting_on = reason
-            _wait_to_retry(idle, stopping)
+            if seen is None:
+                _wait_to_retry(idle, stopping)
+            elif _wait_to_retry(idle, stopping, lambda wait: self.client.wait_head_move(seen, wait)):
+                idle = 1.0  # a new block ends the wait at once: its tickets and audits are asked for now
+                continue
             idle = min(RETRY_CEILING_SECONDS, idle * 2)
         if self.draining():
             # Every drained exit, not only the end of one plan's stream (Fable audit 6, S1).
