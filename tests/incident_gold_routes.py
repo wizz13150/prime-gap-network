@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import sqlite3
 import tempfile
-from threading import Lock
+from threading import Condition, Lock
 import unittest
 from unittest.mock import patch
 
@@ -69,6 +69,7 @@ class ForkRoute(unittest.TestCase):
         c.genesis = f.GENESIS
         c._owned_work = None
         c._work_route_lock = Lock()
+        c._moves, c._moved = 0, Condition(Lock())
         c._gateways, c._preferred = (WIZZ, ALEX), WIZZ
         c.status = lambda gateway: dict(self.head, work_issuer_ready=True, work_issuer=gateway)
         c._status_observation = lambda **kwargs: (c.status(WIZZ), WIZZ)

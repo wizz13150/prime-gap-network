@@ -54,6 +54,7 @@ inline QString miningProblem(const QString& reason,bool offline=false)
  }
  text.remove(QRegularExpression("^(((Light Miner|Mining) needs attention|Mining controller|Mining)( ·|:|$) ?)+"));
  text.remove(QRegularExpression(" · retrying automatically$"));
+ text.remove(QRegularExpression("^Waiting for Gold Work · (?!.*HTTP )"));
  text=text.trimmed();
  static const QRegularExpression http("\\b(?:HTTP|Gateway) (\\d{3})\\b");
  if(const auto match=http.match(text);match.hasMatch()){
@@ -62,6 +63,9 @@ inline QString miningProblem(const QString& reason,bool offline=false)
  }
  struct Rule{const char* pattern;const char* name;};
  static const Rule rules[]={
+  {"WorkClockDiffers|Local clock precedes","Check this computer's clock · time differs from the node"},
+  {"Work-service connection ended during the response","Incomplete reply · retrying"},
+  {"WorkServiceUnavailable","Work request failed · see Diagnostics"},
   {"(cuda|gpu|device|vram).*out of memory|out of memory.*(cuda|gpu|device|vram)|CUDA_ERROR_OUT_OF_MEMORY","GPU out of memory"},
   {"out of memory|memoryerror|not enough memory|paging file|cannot allocate memory|winerror (8|14|1455)\\b|errno 12\\b|0xC0000017|0xC000012D","Out of memory"},
   {"disk full|no space left|not enough space|winerror 112\\b|errno 28\\b","Disk full"},
@@ -121,7 +125,7 @@ inline QString miningProblem(const QString& reason,bool offline=false)
   {"^OSError|^File or disk","File or disk error"},
   {"^Reconnecting|^Miner link","Miner link lost · retrying"},
  };
- static const QRegularExpression unreachable("relay unavailable|WorkServiceUnavailable|Work-service connection|gateway not reachable",
+ static const QRegularExpression unreachable("relay unavailable|Work-service connection failed|gateway not reachable",
                                              QRegularExpression::CaseInsensitiveOption);
  for(const auto& rule:rules)
   if(QRegularExpression(rule.pattern,QRegularExpression::CaseInsensitiveOption).match(text).hasMatch())return rule.name+retry;

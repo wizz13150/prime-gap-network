@@ -212,14 +212,64 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
             self.assertTrue(inspected.is_set(), "the old take stopped the scan on the next head")
             self.assertEqual([name for name, _ in miner.events], ["audit", "search"])
 
-    def test_autonomous_audits_stay_free_until_the_card_is_near_the_end(self):
-        # A long ticket must not reserve the next audits while other cards are free.
+    def test_held_audit_keeps_report_current_during_the_ticket(self):
+        # Ticket 122: a report must follow the next head even when the lookup already returned an audit.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            handoff.autonomous = object()
+            del handoff.replay_pending_replies
+            held, scanned = [], []
+            head = [HEAD]
+            miner.miner._ready_head = lambda: head[0]
+
+            def offering(current):
+                # The next block can arrive while the owner answers the old request.
+                if current == HEAD:
+                    handoff._head_moved("b" * 64)
+                if not held and handoff._begin_take():
+                    held.append(current)
+                    return (SimpleNamespace(expires_at=None),)
+                return ()
+
+            def inspect(current, *, rebind, cancelled=None, **options):
+                self.assertTrue(rebind)
+                self.assertFalse(cancelled())
+                scanned.append(current)
+                if len(scanned) == 1:
+                    raise client.WorkServiceUnavailable("reply lost")
+                return iter(())
+
+            handoff.open_audit_round = offering
+            handoff._inspect = inspect
+            handoff.request_lookup()
+            self.assertEqual(len(handoff.prepare_audits(lambda: False, 3)), 1)
+            for _ in range(3):
+                handoff.replay_pending_replies(lambda: False)
+            handoff._head_moved("c" * 64)
+            for _ in range(3):
+                handoff.replay_pending_replies(lambda: False)
+            self.assertEqual(scanned, ["b" * 64, "b" * 64, "c" * 64])
+            self.assertEqual(held, [HEAD])
+            # A second lookup may find another audit immediately, before the next replay.
+            handoff._head_moved("d" * 64)
+            handoff.replay_pending_replies(lambda: True)
+            self.assertEqual(len(scanned), 3)
+            held.clear()
+            head[0] = "d" * 64
+            handoff.request_lookup()
+            self.assertEqual(len(handoff.prepare_audits(lambda: False, 3)), 1)
+            handoff.replay_pending_replies(lambda: False)
+            self.assertEqual(scanned[3:], ["d" * 64])
+
+    def test_autonomous_audits_are_requested_as_the_search_starts(self):
+        # A slow owner can reply while the card works. Never delay the request until the progress hook.
         with tempfile.TemporaryDirectory() as folder:
             miner = Miner(folder)
             miner.handoff.autonomous = mock.Mock()
             miner.handoff.open_audit_round = lambda head: ()
             miner.handoff.prepare_gold_candidates = lambda *a, **k: None
-            calls, near_end = [], Event()
+            calls, held = [], Event()
             ask = miner.handoff.request_lookup
 
             def lookup(**options):
@@ -229,8 +279,9 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
                 return request
 
             def take(*args, **kwargs):
-                if near_end.is_set() and not miner.audit_given:
+                if len(calls) >= 2 and not miner.audit_given:
                     miner.audit_given = True
+                    held.set()
                     return (SimpleNamespace(expires_at=None),)
                 return ()
 
@@ -241,10 +292,9 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
 
             def search(assignment, run_job, on_native_finished=None):
                 if assignment["number"] == 0:
-                    self.assertEqual(len(calls), 1, "a second take opened as the long search began")
-                    near_end.set()
+                    self.assertEqual(len(calls), 2, "the card started without asking for its next audits")
+                    self.assertTrue(held.wait(2))
                     miner.prepare()
-                    self.assertEqual(len(calls), 2)
                 else:
                     self.assertEqual([name for name, _ in miner.events], ["audit"])
                 return assignment, "root"

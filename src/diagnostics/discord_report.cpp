@@ -33,6 +33,50 @@ QString utc(const QJsonValue& value, const char* format)
     return time.isValid() ? time.toUTC().toString(QString::fromLatin1(format)) : QString{};
 }
 
+// crash.txt is local text. Copy only fields emitted by leaveMarker, never a path or an arbitrary module name.
+QString crashSignature(const QJsonObject& crash)
+{
+    const auto detail = crash.value("detail").toString();
+    if (detail == "unhandled C++ error code 0x00000000 in unknown at +0x0") return "unhandled C++ error";
+    static const QRegularExpression marker(
+        R"(\Aexception code (0x[0-9a-f]{8}) in ([A-Za-z0-9_.-]{1,80}) at (\+0x[0-9a-f]{1,16})\z)");
+    static const QStringList known{"PGN-Horizon.exe", "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Network.dll",
+        "ntdll.dll", "kernelbase.dll", "ucrtbase.dll", "vcruntime140.dll", "msvcp140.dll", "nvwgf2umx.dll", "nvoglv64.dll"};
+    const auto match = marker.match(detail);
+    if (!match.hasMatch()) return {};
+    const auto module = match.captured(2);
+    return QStringLiteral("%1 in %2 at %3").arg(match.captured(1),
+        known.contains(module, Qt::CaseInsensitive) ? module : QStringLiteral("unknown"), match.captured(3));
+}
+
+QString workerSignature(const QJsonObject& failure)
+{
+    static const QStringList known{"CalledProcessError", "TimeoutExpired", "BrokenPipeError", "PermissionError",
+        "FileNotFoundError", "OSError", "ValueError", "TypeError", "KeyError", "IndexError", "AttributeError",
+        "JSONDecodeError", "OperationalError", "DatabaseError", "SessionControllerBusy", "WorkConnectionError",
+        "WorkServiceUnavailable", "WorkNotAssigned", "WorkClockDiffers", "WorkHeadChanged", "WorkPlanChanged",
+        "WorkPlanInactive", "_RetryableWorkResponse"};
+    const auto type = failure.value("type").toString();
+    QStringList fields{known.contains(type) ? type : QStringLiteral("other error")};
+    for (const auto* key : {"errno", "winerror", "returncode"})
+        if (failure.value(key).isDouble()) fields << QString::fromLatin1(key) + '=' + QString::number(failure.value(key).toInt());
+    const auto http = failure.value("node_request").toObject().value("http_status").toInt();
+    if (http >= 100 && http <= 599) fields << QStringLiteral("HTTP %1").arg(http);
+    static const QRegularExpression frame(
+        R"(\A((?:desktop_light_worker|light_work_client|light_ticket_cycle|light_owned_progress|compact_audit_worker|)"
+        R"(compact_gold_batches|self_reservations|horizon_gold_candidates)\.py:[1-9][0-9]{0,5}) [A-Za-z_][A-Za-z0-9_.]{0,63}\z)");
+    const auto where = failure.value("where").toArray();
+    for (qsizetype i = where.size(); i-- > 0;) {
+        const auto match = frame.match(where.at(i).toString());
+        if (match.hasMatch()) {
+            fields << match.captured(1);
+            break;
+        }
+    }
+    if (failure.value("retrying").toBool()) fields << "retrying";
+    return fields.join(' ');
+}
+
 // One event in a few words: its time, its kind and two short details.
 QString eventText(const QJsonObject& event)
 {
@@ -121,12 +165,32 @@ QString discordReport(const QList<Check>& checks, const QJsonObject& report, con
     const auto peers = sample.value("network").toObject().value("peers");
     if (peers.isDouble()) facts << QStringLiteral("Core peers %1").arg(peers.toInt());
 
+    // Keep the latest failures even when routine events or long check results fill the message.
+    constexpr auto when = "yyyy-MM-dd HH:mm:ss";
+    QJsonObject crash;
+    auto failure = report.value("miner").toObject().value("last_failure").toObject();
+    auto failed = utc(failure.value("recorded"), when);
     QStringList events;
-    for (qsizetype i = history.size(); i-- > 0 && events.size() < 6;) {
+    for (qsizetype i = history.size(); i-- > 0;) {
         const auto event = history[i].toObject();
-        if (event.value("kind") == "heartbeat") continue;
-        events.prepend(eventText(event));
+        const auto kind = event.value("kind");
+        if (kind == "previous_session_crashed") {
+            if (crash.isEmpty()) crash = event.value("d").toObject();
+        } else if (kind == "miner_failure") {
+            const auto candidate = event.value("d").toObject();
+            const auto at = utc(candidate.value("recorded"), when);
+            if (at > failed) {
+                failure = candidate;
+                failed = at;
+            }
+        } else if (kind != "heartbeat" && events.size() < 6) {
+            events.prepend(eventText(event));
+        }
     }
+    const auto signature = crashSignature(crash);
+    const auto crashed = utc(crash.value("crash_utc"), when);
+    if (!signature.isEmpty() && !crashed.isEmpty()) head << "Horizon crash " + crashed + " UTC: " + publicText(signature);
+    if (!failed.isEmpty()) head << "Last miner error " + failed + " UTC: " + publicText(workerSignature(failure));
 
     // Fit one Discord message: fewer events, then shorter evidence, then fewer lines.
     const auto compose = [&](int eventCount, int evidenceLength, int lineCount) {

@@ -25,7 +25,8 @@ from horizon_gold_proof import build, canonical_hex, scientific_commitment
 from horizon_report_outbox import ReportOutbox
 from lease_epoch import audit_reissue_challenge, epoch_lease_reference, signed_lease_issuer
 from light_work_client import (WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
-                               WorkPlanChanged, WorkPlanInactive, WorkRoundAlreadyAudited, WorkServiceUnavailable)
+                               WorkPlanChanged, WorkPlanInactive, WorkRoundAlreadyAudited, WorkServiceUnavailable,
+                               work_service_reason)
 from merit_policy import minimum_gap_ratio
 from native_ticket_job import prepare_native_ticket
 from pgn_session import atomic_bytes
@@ -562,7 +563,7 @@ class LightTicketCycle:
                     self.on_unassigned(str(error))
                     waiting_on = anchor
                 elif isinstance(error, WorkServiceUnavailable) and self.on_unassigned is not None and not stopping():
-                    reason = f"HTTP {error.http_status}" if error.http_status else str(error)
+                    reason = work_service_reason(error)
                     if idle >= 4.0 and reason != waiting_on:
                         self.on_unassigned(reason)
                         waiting_on = reason
@@ -622,19 +623,27 @@ class LightTicketCycle:
             try:
                 with proof_path(number).open("rb") as stream:
                     saved = json.loads(stream.read(4097))
+                if (type(saved) is not dict or saved.get("lane") != identity
+                        or saved.get("round") != number):
+                    return None
+                piece = SelfReservation.from_wire(saved.get("reservation"))
+                lease = piece.lease_wire()
             except FileNotFoundError:
                 return None
-            if saved.get("lane") != identity or saved.get("round") != number:
+            except (ValueError, RecursionError):
+                # Only a replay hint. Ask the node again and keep the sealed work.
+                if self.on_publication_wait is not None:
+                    self.on_publication_wait("Saved ticket unreadable. Checking with the node.")
                 return None
-            piece = SelfReservation.from_wire(saved["reservation"])
             if (piece.genesis != self.client.genesis or piece.owner != self.script
+                    or piece.worker != getattr(self.client, "worker", 0)
                     or piece.request != lane_request(piece.genesis, anchor, piece.range)
                     or time() >= piece.deadline
                     or not self._planned_report_path(piece.ticket_hex()).is_file()):
                 return None
             if piece.issued > time() + SKEW:
                 raise WorkServiceUnavailable("Local clock precedes the retained ticket's signed hour")
-            return piece
+            return lease, piece.ticket_hex()
 
         def same_or_newer(issued, block, height):
             original, minimum = issued
@@ -655,7 +664,7 @@ class LightTicketCycle:
             if self._drain_refuses(anchor, replay=retained is not None, draining=asked_under_drain):
                 raise DrainComplete("Stopping after the current ticket: no new ticket is asked")
             if retained is not None:
-                observation["assigned_ticket"] = retained.lease_wire()
+                observation["assigned_ticket"] = retained[0]
             height = None
 
             def check_head(status):
@@ -668,8 +677,7 @@ class LightTicketCycle:
             head, planned = self.client.observe_planned_work(
                 anchor, self.script, number, include_head=True, check_head=check_head,
                 engine_contract=True, **plan_requirement, **observation)
-            if retained is not None and (planned.get("assigned_ticket") != retained.lease_wire()
-                                         or planned.get("ticket") != retained.ticket_hex()):
+            if retained is not None and (planned.get("assigned_ticket"), planned.get("ticket")) != retained:
                 raise WorkServiceUnavailable("Expected the retained ticket for publication")
             planned = with_ticket_hour(planned, self.client.genesis)
             ticket = planned.get("ticket")
@@ -903,7 +911,7 @@ class LightTicketCycle:
 
             def prefetch_audits(*, asked=False, take=None):
                 if follow_gold_plan and not asked:
-                    # Keep audits free for other cards until this search is nearly done.
+                    # The card asks for its own next batch when the ticket starts.
                     audit_handoff.withdraw_lookup()
                 return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET,
                                             *(() if take is None else (take,)))
@@ -1118,7 +1126,8 @@ class LightTicketCycle:
                     next_preparation.append(network.submit(prepare_next, following, next_round))
                     # Ask the relays for the next ticket's audits now too, while the GPU still
                     # searches, so that the answer is in when the next ticket is ready.
-                    early_lookup = audit_handoff.request_lookup()
+                    if prepared_audit is None or not prepared_audit.done():
+                        early_lookup = audit_handoff.request_lookup()
 
                 def start_closing_check(*, early=False):
                     if not next_preparation or final_validation or stopping():
@@ -1150,6 +1159,10 @@ class LightTicketCycle:
                         if local_rounds:
                             raise
                 saved = self._planned_report_path(assignment["ticket"])
+                if (follow_gold_plan and prepared_audit is not None and not self.draining()
+                        and getattr(audit_handoff, "autonomous", None) is not None):
+                    # Let the owner decide while the card computes this ticket.
+                    early_lookup = audit_handoff.request_lookup()
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)

@@ -115,6 +115,23 @@ class RetainedReport(unittest.TestCase):
         self.assertEqual(self.f.db.execute("SELECT request_id FROM compact_gold_reports").fetchall(),
                          [(self.win.request,)])
 
+    def test_held_audit_retries_503_on_same_head_before_expiry(self):
+        self.f.now = self.old.deadline - 1
+        self.handoff.autonomous = object()
+        self.handoff._head_moved(exp.PARENT)
+        self.assertTrue(self.handoff._begin_take())
+        send = self.pub.client.stage_compact_report
+        send.side_effect = WorkServiceUnavailable("not admitted", http_status=503).at(
+            ("offline", 0, None), "/v1/planned-report", 503)
+        self.handoff.replay_pending_replies(lambda: False)
+        self.assertEqual(send.call_count, 1)
+        send.side_effect = self.stage
+        self.handoff.replay_pending_replies(lambda: False)
+        self.assertEqual(send.call_count, 2)
+        self.assertTrue(self.batch.inclusion(dict(head_hash=exp.PARENT, request_id=self.old.request))["staged_here"])
+        self.handoff.replay_pending_replies(lambda: False)
+        self.assertEqual(send.call_count, 2)
+
     def test_refused_rebind_kept_for_next_scan_and_does_not_veto_winner(self):
         self.f.now = self.old.deadline - 1
 

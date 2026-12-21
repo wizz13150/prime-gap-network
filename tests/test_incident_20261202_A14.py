@@ -27,7 +27,7 @@ class AuditOnRefusal(WorkResume):
         audit.open_audit_round = available
         audit.compute = compute
         end = perf_counter() + 5
-        with patch.object(fx.cycle, "_wait_to_retry", lambda seconds, stopping: waits.append(seconds)):
+        with patch.object(fx.cycle, "_wait_to_retry", lambda seconds, stopping, woken=None: waits.append(seconds)):
             self.worker.stream_gold_plans(fx.CHAIN, 0, self.engine,
                                           lambda: len(waits) >= 4 or len(heads) > 8 or perf_counter() >= end,
                                           audit_handoff=audit, publish_report=self.publish)

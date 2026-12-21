@@ -25,7 +25,7 @@ from horizon_gold_candidates import retain_gold_candidates
 from light_audit_cycle import LightAuditCycle, ResidentGenesisAudits, run_genesis_audits, run_planned_audit
 from light_audit_handoff import LightAuditHandoff
 from light_work_client import (LightWorkClient, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
-                               WorkServiceUnavailable)
+                               WorkServiceUnavailable, work_service_reason)
 from light_wallet_worker import Wallet, run_wallet
 from pgn_session import SessionControllerBusy, SessionControllerLock, atomic_bytes
 from ticket_intent import early_ticket_challenge
@@ -138,6 +138,8 @@ def store_worker_failure(state, error, *, retrying=False):
 def record_worker_failure(state, error):
     failure = store_worker_failure(state, error)
     detail = str(error) if isinstance(error, WorkNotAssigned) else failure["type"]
+    if isinstance(error, WorkServiceUnavailable):
+        detail = work_service_reason(error)
     status(f"Light Miner needs attention · {detail}")
 
 
@@ -186,7 +188,7 @@ def wait_for_work_network(client, stopping):
         except WorkHeadChanged:
             reason = "relay head changed"
         except WorkServiceUnavailable as error:
-            reason = f"relay returned HTTP {error.http_status}" if error.http_status else "relay unavailable"
+            reason = work_service_reason(error)
         if reason != previous_reason:
             status(f"Waiting for Gold Work · {reason} · retrying automatically")
             previous_reason = reason

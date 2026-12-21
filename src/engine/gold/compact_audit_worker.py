@@ -252,6 +252,7 @@ class CompactAuditHandoff:
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
         self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
         self._handover = None                  # the worker that empties the handover queue
+        self._handover_idle = True
         self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
@@ -265,16 +266,16 @@ class CompactAuditHandoff:
         self._lookup_lock = Lock()
         self._lookup_wake = Event()
         self._head_new = False  # set by _head_moved: the next back-off starts again from 1 s
-        watchers = getattr(self.client, "head_watchers", None)
-        if isinstance(watchers, list):
-            watchers.append(self._head_moved)
         self._lookup_waiting = []
         self._lookup_asked_at = None
-        # An audit is taken when its calculation is next (request_lookup), not a whole ticket before: meanwhile
-        # another miner computes it too, and the slower one works for nothing (17 Dec 2026).
+        # A pushed head can refresh a report without authorizing another take.
         self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
         self._node_reading = False  # the node of the last round had not read the new block yet
         self._lookup_withdrawn = self._taking = False
+        self._held_rebind = None
+        watchers = getattr(self.client, "head_watchers", None)
+        if isinstance(watchers, list):
+            watchers.append(self._head_moved)
 
     def request_lookup(self, *, min_interval=0.0):
         """Ask the background relay lookup (prepare_audits) to look again now, out of its back-off.
@@ -315,6 +316,9 @@ class CompactAuditHandoff:
         """A new head may carry this miner's audits: the lookup looks now, without asking for an audit to take
         (Astra, 20 Dec 2026: request_lookup would allow a take ahead of the ticket loop)."""
         self._head_new = True  # the back-off starts again from 1 s: the block's openings follow within seconds
+        with self._lookup_lock:
+            if self.autonomous is not None:
+                self._held_rebind = (head,)  # a fresh turn even if a reorg returns to the same head
         self._lookup_wake.set()
 
     def _lookup_found_nothing(self, asked):
@@ -504,6 +508,11 @@ class CompactAuditHandoff:
                         if (not reserved or response.get("route") != "/v1/planned-report"
                                 or response.get("http_status") not in (400, 503)):
                             raise
+                        if response["http_status"] == 503:
+                            # Leave this turn pending without displacing a newer block.
+                            with self._lookup_lock:
+                                if self._taking and self._held_rebind == (head,):
+                                    self._held_rebind = (head,)
                         self._attention("Retained report not re-staged. Will recheck inclusion.", error)
                         continue
                     # The request path can be reused by a new lease while the
@@ -618,11 +627,12 @@ class CompactAuditHandoff:
             while len(self._rosettes_handed) > 4096:
                 self._rosettes_handed.popitem(last=False)
             self._handovers.append((key, path, state, report, 0))
-            if self._handover is not None and self._handover.is_alive():
+            if not self._handover_idle and self._handover.is_alive():
                 return  # the worker takes it in turn
             try:
                 self._handover = Thread(target=self._hand_over, daemon=True, name="rosette-handover")
                 self._handover.start()
+                self._handover_idle = False
             except RuntimeError:
                 self._handovers.clear()
                 self._rosettes_handed.pop(key, None)
@@ -631,7 +641,9 @@ class CompactAuditHandoff:
         while True:
             with self._files:
                 if not self._handovers:
-                    return  # under the same lock as the queueing: an item added now starts a new worker
+                    # The thread is still alive as it returns, but it can no longer take another report.
+                    self._handover_idle = True
+                    return
                 key, path, state, report, failures = self._handovers.popleft()
             with self._rosette_lock:  # an ordinary offer finishes first; it skips its turn while this one runs
                 try:
@@ -2523,6 +2535,25 @@ class CompactAuditHandoff:
             for path in [path for path in self._answer_retries if not path.exists()]:
                 del self._answer_retries[path]
         self._catch_up_tickets(stopping)
+        # A reserved audit ends the lookup until the card is free. Its owner's
+        # previous report must still follow new blocks in the meantime.
+        turn = self._held_rebind
+        if turn is not None and self._taking and not stopping():
+            def cancelled():
+                return stopping() or self._held_rebind is not turn or not self._taking
+
+            try:
+                for _ in self._inspect(turn[0], rebind=True, cancelled=cancelled):
+                    pass
+            except WorkServiceUnavailable:
+                return  # retry on the next replay unless another block superseded it
+            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
+                if not cancelled():
+                    self._attention("Retained report needs attention", error)
+                return
+            with self._lookup_lock:
+                if self._held_rebind is turn:
+                    self._held_rebind = None
 
     def _retry_remote(self, path, retained=None):
         """Deliver one retained answer; after a failure, wait longer before the next try.

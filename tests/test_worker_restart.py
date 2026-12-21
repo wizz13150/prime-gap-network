@@ -1,0 +1,156 @@
+"""A Full Node restarting with a sealed report may replay only its own live piece."""
+from base64 import b64encode
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from test_self_reservations import COLOUR_GENESIS as CHAIN, OWNER_ONE
+from light_ticket_cycle import LightTicketCycle
+from light_work_client import WorkClockDiffers, WorkServiceUnavailable
+from self_reservations import HOUR, SelfReservation, lane_request
+
+
+SWITCH = 1797868800
+
+
+class AskedNode(Exception):
+    pass
+
+
+class Restart(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.node = SimpleNamespace(genesis=CHAIN, worker=0, door_dialogue=False,
+                                    observe_planned_work=Mock(side_effect=AskedNode))
+        self.cycle = LightTicketCycle(self.node, actor="miner", actor_script=OWNER_ONE,
+                                      sign=None, state=Path(directory.name))
+        self.pointer = self.cycle._work_route_root / "self-0.json"
+        self.pointer.parent.mkdir(parents=True)
+        self.identity = dict(genesis=CHAIN, anchor=CHAIN, actor=OWNER_ONE)
+        self.saved = {}
+
+    def seal(self, issued, generation="40"):
+        piece = SelfReservation(CHAIN, OWNER_ONE, 42, lane_request(CHAIN, CHAIN, 42), issued + HOUR,
+                                generation * 16, b64encode(bytes(65)).decode())
+        self.pointer.write_text(json.dumps(dict(lane=self.identity, round=0, reservation=piece.wire())))
+        root = self.cycle.outbox.root
+        for path in (self.cycle._planned_report_path(piece.ticket_hex()), root / "compact-audits" / "pending.json",
+                     root / "gold-followups" / "proof.json"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.saved[path] = path.name.encode()
+            path.write_bytes(self.saved[path])
+        return piece
+
+    def start(self, now):
+        self.node.observe_planned_work.reset_mock()
+        with patch("light_ticket_cycle.time", return_value=now), self.assertRaises(AskedNode):
+            self.cycle.stream_planned(CHAIN, 0, None, lambda: False, follow_gold_plan=True, round_limit=1)
+        self.node.observe_planned_work.assert_called_once()
+        self.assertEqual(self.saved, {p: p.read_bytes() for p in self.saved})
+        return self.node.observe_planned_work.call_args.kwargs.get("assigned_ticket")
+
+    def test_expired_across_activation_after_two_or_three_hours_off(self):
+        self.seal(SWITCH - 300, "01")
+        for elapsed in (HOUR, 2 * HOUR, 3 * HOUR):
+            with self.subTest(elapsed=elapsed):
+                self.assertIsNone(self.start(SWITCH - 300 + elapsed))
+
+    def test_live_pre_switch_piece_still_belongs_to_card_zero(self):
+        piece = self.seal(SWITCH - 300, "01")
+        self.assertEqual(piece.lease_wire(), self.start(SWITCH + 10))
+        self.node.worker = 1
+        self.assertIsNone(self.start(SWITCH + 10))
+
+    def test_live_post_switch_piece_only_replayed_on_its_card(self):
+        piece = self.seal(SWITCH, "01")
+        self.assertIsNone(self.start(SWITCH + 10))
+        self.node.worker = 1
+        self.assertEqual(piece.lease_wire(), self.start(SWITCH + 10))
+
+    def test_invalid_replay_hint_never_stops_the_draw(self):
+        piece = self.seal(SWITCH)
+        hint = dict(lane=self.identity, round=0)
+        for raw in (b"{", b"[]", b"[" * 1500, json.dumps(hint).encode(),
+                    json.dumps(dict(hint, reservation={})).encode(),
+                    json.dumps(dict(hint, reservation=dict(piece.wire(), signature="!"))).encode()):
+            with self.subTest(size=len(raw)):
+                self.pointer.write_bytes(raw)
+                self.assertIsNone(self.start(SWITCH + 60))
+
+    def test_future_signed_hour_still_stops_the_draw(self):
+        self.seal(SWITCH + 300)
+        with patch("light_ticket_cycle.time", return_value=SWITCH), self.assertRaisesRegex(
+                WorkServiceUnavailable, "Local clock"):
+            self.cycle.stream_planned(CHAIN, 0, None, lambda: False, follow_gold_plan=True, round_limit=1)
+        self.node.observe_planned_work.assert_not_called()
+        self.assertEqual(self.saved, {p: p.read_bytes() for p in self.saved})
+
+
+class FailureMessages(unittest.TestCase):
+    def setUp(self):
+        import desktop_light_worker as desktop
+        self.desktop = desktop
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = Path(directory.name)
+        (self.state / "supervisor").mkdir()
+
+    def test_user_sees_the_cause_not_the_type_or_private_details(self):
+        cases = [
+            ("Local clock precedes the retained ticket's signed hour", "Check this computer's clock"),
+            ("Expected the retained ticket for publication", "Saved ticket not confirmed"),
+            ("The Gold network is synchronizing", "Node is syncing"),
+            ("Work-service public-key pin differs", "Gateway identity changed"),
+            ("The signed Gold ticket lease expired before calculation", "Ticket expired"),
+            ("Work-service connection ended during the response", "Incomplete reply"),
+            ("Work-service connection failed", "Gateway not reachable"),
+            ("private-test /home/someone/private", "Work request failed"),
+        ]
+        for message, expected in cases:
+            with self.subTest(case=expected), patch.object(self.desktop, "status") as notify:
+                error = WorkServiceUnavailable(message)
+                self.desktop.record_worker_failure(self.state, error)
+                text = notify.call_args.args[0]
+                self.assertIn(expected, text)
+                self.assertNotIn("WorkServiceUnavailable", text)
+                self.assertNotIn("private", text)
+                self.assertNotIn("someone", text)
+                detail = (self.state / "supervisor" / "last-worker-failure.json").read_text()
+                self.assertEqual(json.loads(detail)["type"], "WorkServiceUnavailable")
+                self.assertNotIn("someone", detail)
+
+    def test_http_and_changed_head_are_not_an_unreachable_node(self):
+        for error, expected in [(WorkServiceUnavailable("test", http_status=503), "HTTP 503"),
+                                (self.desktop.WorkHeadChanged("test"), "New block"),
+                                (WorkClockDiffers("private"), "Check this computer's clock"),
+                                (WorkServiceUnavailable("Work-service connection failed").at(
+                                    ("private.invalid", 8443, None), "/v1/status", 200), "Incomplete reply")]:
+            with self.subTest(reason=expected), patch.object(self.desktop, "status") as notify:
+                self.desktop.record_worker_failure(self.state, error)
+                text = notify.call_args.args[0]
+                self.assertIn(expected, text)
+                self.assertNotIn("private", text)
+                self.assertNotIn("not reachable", text)
+
+    def test_network_wait_preserves_cause_and_still_retries(self):
+        client, stop = Mock(), Mock()
+        stop.is_set.return_value = False
+        client.status.side_effect = [WorkServiceUnavailable("The pinned gateways are synchronizing"),
+                                     WorkServiceUnavailable("Work-service connection failed"),
+                                     WorkServiceUnavailable("test", http_status=503), {"ready": True}]
+        with patch.object(self.desktop, "status") as notify:
+            self.assertEqual(self.desktop.wait_for_work_network(client, stop), {"ready": True})
+        messages = [c.args[0] for c in notify.call_args_list]
+        self.assertIn("Node is syncing", messages[0])
+        self.assertIn("Gateway not reachable", messages[1])
+        self.assertIn("HTTP 503", messages[2])
+        self.assertTrue(all("retrying automatically" in m for m in messages))
+        self.assertEqual(stop.wait.call_count, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

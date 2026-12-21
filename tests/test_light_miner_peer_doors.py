@@ -280,11 +280,24 @@ class Mining(PeerCase):
         home, spare = connected()
         self.assertEqual({home, spare}, set(both))
         finder.book.learn([third.core.address], private=True)
-        # Nothing is searched for the next question: the second one is already there.
-        with mock.patch.object(finder, "connect", side_effect=AssertionError("no search is needed")):
-            both[home].core.stop()
-            self.assertEqual(finder.ask("/v1/status")[0], 200, "the very question that met the failure")
-            self.assertEqual(finder.home().port, spare)
+        # The spare serves this very question even while its own replacement is blocked.
+        release, timed_out = Event(), Event()
+        connect = finder.connect
+
+        def delayed(*args, **kwargs):
+            if not release.wait(5):
+                timed_out.set()
+                raise OSError("the request waited for a new connection")
+            return connect(*args, **kwargs)
+
+        with mock.patch.object(finder, "connect", delayed):
+            try:
+                both[home].core.stop()
+                self.assertEqual(finder.ask("/v1/status")[0], 200, "the very question that met the failure")
+                self.assertEqual(finder.home().port, spare)
+                self.assertFalse(timed_out.is_set())
+            finally:
+                release.set()
         finder._next_spare = 0.0
         finder._wake.set()
         wait(lambda: connected() == (spare, third.core.address[1]))

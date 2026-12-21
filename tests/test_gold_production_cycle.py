@@ -521,6 +521,11 @@ class ProductionCycle(unittest.TestCase):
         worker.open_audit_round(paid)
         self.assertEqual(first in worker._rosettes_due, rosettes)
         self.assertTrue(detail.is_file())
+        # A concurrent handover of the second report deliberately skips an ordinary offer.
+        handover = worker._handover
+        if handover is not None:
+            handover.join(3)
+            self.assertFalse(handover.is_alive())
         worker._offer_due_rosettes(lambda: False)
         self.assertNotIn(first, worker._rosettes_due)
         self.core.blocks.pop()

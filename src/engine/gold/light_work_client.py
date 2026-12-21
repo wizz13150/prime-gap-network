@@ -168,6 +168,54 @@ class WorkClockDiffers(WorkServiceUnavailable):
     """This computer's clock is too far from the full node's: a reservation signed now would be refused."""
 
 
+def work_service_reason(error):
+    """Only fixed local messages and HTTP codes may reach the public status line."""
+    if isinstance(error, (WorkHeadChanged, WorkPlanChanged)):
+        return "New block · updating work"
+    if isinstance(error, WorkClockDiffers):
+        return "Check this computer's clock · time differs from the node"
+    code = error.http_status or (error.observation or {}).get("http_status")
+    if type(code) is int and 400 <= code <= 599:
+        return f"HTTP {code}"
+    message = str(error)
+    if message == "Work-service connection failed":
+        return "Incomplete reply · retrying" if code else "Gateway not reachable"
+    if message.startswith("The full node did not keep the reservation ("):
+        return "Ticket not reserved · checking again"
+    return {
+        "No full node that serves Light Miners is reachable": "Gateway not reachable",
+        "Work-service connection ended during the response": "Incomplete reply · retrying",
+        "Work-service public-key pin differs": "Gateway identity changed · check the node",
+        "The pinned gateways are synchronizing": "Node is syncing · waiting",
+        "The Gold network is synchronizing": "Node is syncing · waiting",
+        "The Gold audit gateway is synchronizing": "Node is syncing · waiting",
+        "Gateway is synchronizing": "Node is syncing · waiting",
+        "The active Gold ticket plan is unavailable": "No ticket plan · waiting for a block",
+        "Local clock precedes the retained ticket's signed hour": "Check this computer's clock · ticket starts later",
+        "Invalid native Work clock for the signed ticket": "Check the node clock · ticket time is invalid",
+        "The signed Gold ticket lease expired before calculation": "Ticket expired · asking for a new one",
+        "Expected the retained ticket for publication": "Saved ticket not confirmed · checking again",
+        "Missing self reservation for this chain": "No signed ticket · asking again",
+        "Invalid self reservation deadline": "Invalid ticket deadline · asking again",
+        "The full node has not received this miner's last report yet": "Waiting for the node to receive the last report",
+        "The Gold audit queue moved": "Audit queue changed · checking again",
+        "The Gold report opening queue moved": "Report queue changed · checking again",
+        "The Gold publication queue moved": "Publication queue changed · checking again",
+        "The selected gateway has not verified Gold follow-ups at this head": "Waiting for the node to check Golds",
+        "This Work relay cannot safely retain combined rosette proofs": "Node cannot store rosette proofs · check its version",
+        "The selected Work issuer is unavailable at the current chain tip": "Ticket issuer not ready · checking again",
+        "No independent Work issuer could be reached for a new ticket": "No ticket issuer reachable · retrying",
+        "The issuer retired an unissued Work route": "Ticket issuer changed · checking again",
+        "Waiting for the issuer to confirm replacement of the retained commitment": "Waiting for confirmation of the saved report",
+        "The retained compact report changed during publication": "Saved report changed · checking again",
+        "The relay opening changed while audit evidence was retained": "Saved audit changed · checking again",
+        "Missing the exact Gold parent height": "Waiting for the previous block height",
+        "Open audit not acknowledged": "Waiting for audit confirmation",
+        "The issuing audit gateway is not ready": "Waiting for the audit node",
+        "Audit relays changed during receipt collection": "Audit nodes changed · checking again",
+    }.get(message, "Work request failed · see Diagnostics")
+
+
 class WorkPlanInactive(WorkConnectionError):
     pass
 

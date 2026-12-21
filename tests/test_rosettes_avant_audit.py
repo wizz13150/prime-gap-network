@@ -57,6 +57,41 @@ class OwnerNeverComesBack(early.EarlyRosettes):
         self.assertEqual(self.chain.counted, paid)
         self.assertEqual(self.builds.call_count, len(paid), "each proof is built once")
 
+    def test_arrival_after_queue_drain_starts_a_new_handover(self):
+        from threading import Event
+        from types import SimpleNamespace
+        miner, done = self.new_miner(), []
+        idle, exit_allowed = Event(), Event()
+        run = miner._hand_over
+
+        def draining():
+            run()
+            if not idle.is_set():
+                idle.set()
+                exit_allowed.wait(3)
+
+        def offer(path, state, report, head, detailed, *, handover=False):
+            done.append(report.request)
+
+        def send(request):
+            path = Path(self.root) / "elsewhere" / (request + ".json")
+            state = dict(ticket="aa" * 32, report_root="cc" * 32)
+            miner._handover_rosettes(path, state, SimpleNamespace(request=request), self.core.head)
+            return miner._handover
+
+        miner._hand_over, miner._offer_rosettes = draining, offer
+        first = send("aa" * 32)
+        try:
+            self.assertTrue(idle.wait(2))
+            second = send("bb" * 32)
+        finally:
+            exit_allowed.set()
+            first.join(3)
+        second.join(3)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(done, ["aa" * 32, "bb" * 32])
+        self.assertFalse(miner._handovers)
+
     def test_two_reports_at_once_and_a_transport_failure_are_all_handed_over(self):
         """Astra (20 Dec, 16:16): a thread per report quit when another held the lock; a failure left its mark set."""
         from types import SimpleNamespace
