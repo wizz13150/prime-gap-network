@@ -306,9 +306,17 @@ class SelfReservations:
     def _now(self, now):
         return int(self.clock()) if now is None else now
 
-    def _rows(self, db, now):
-        rows = db.execute("""SELECT owner,range,request,deadline,generation,signature FROM self_reservations
-            WHERE genesis=? AND deadline>?""", (self.genesis, now)).fetchall()
+    def _rows(self, db, now, *, proposal=None):
+        sql = """SELECT owner,range,request,deadline,generation,signature FROM self_reservations
+            WHERE genesis=? AND deadline>?"""
+        args = (self.genesis, now)
+        if proposal is not None:
+            # Rank all rivals on the proposed range and on each range held by its owner.
+            # The second pass chooses between those winners per worker, never across owners.
+            sql += """ AND (range=? OR range IN (
+                SELECT range FROM self_reservations WHERE genesis=? AND owner=? AND deadline>?))"""
+            args += (str(proposal.range), self.genesis, proposal.owner, now)
+        rows = db.execute(sql, args).fetchall()
         return [SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
                 for owner, number, request, deadline, generation, signature in rows]
 
@@ -358,7 +366,15 @@ class SelfReservations:
         """Every range a live reservation kept here names, winner or not."""
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
-            return {piece.range for piece in self._rows(db, now)}
+            return {int(number) for number, in db.execute(
+                "SELECT range FROM self_reservations WHERE genesis=? AND deadline>?", (self.genesis, now))}
+
+    def is_live(self, piece, now=None):
+        """Is this exact piece the live winner? Other workers' unrelated ranges cannot affect it."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = self._rows(db, now, proposal=piece)
+            return piece in rows and self._view(db, rows, now)[0].get(piece.range) == piece
 
     def live(self, now=None):
         """The winning live reservation of each range."""
@@ -391,7 +407,7 @@ class SelfReservations:
         if verdict is not True:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
-            return self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
+            return self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
                                      self._spent(db, piece.owner) | placed)
 
     def authentic(self, piece, now=None):
@@ -446,10 +462,11 @@ class SelfReservations:
             return STALE  # a retired hour cannot be renewed through a different relay
         # A worker of an owner holds one live range; a piece that lost its range, or whose lease ended, no longer
         # counts. Two workers of one owner never share a range (the line above, per owner).
-        winners, ended = self._view(db, known, now)
-        if any(winners.get(other.range) == other and other not in ended
-               for other in same_owner if other.worker == piece.worker):
-            return False
+        if same_owner:
+            winners, ended = self._view(db, known, now)
+            if any(winners.get(other.range) == other and other not in ended
+                   for other in same_owner if other.worker == piece.worker):
+                return False
         rivals = [other for other in known if other.range == piece.range]
         if rivals and piece.issued < now - SKEW and any(piece.rank() < other.rank() for other in rivals):
             return STALE
@@ -472,7 +489,7 @@ class SelfReservations:
                 if piece.deadline <= now:
                     db.execute("ROLLBACK")
                     return STALE
-                verdict = self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
+                verdict = self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
                                             self._spent(db, piece.owner) | placed)
                 if verdict is True:
                     self._keep(db, piece, now, open_ranges, placed=placed)
