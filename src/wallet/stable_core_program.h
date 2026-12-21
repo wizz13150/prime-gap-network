@@ -18,6 +18,19 @@ namespace pgn::wallet {
 // mayReplace: the caller rebinds the profile in this same pass (new launch allowed, nothing pending, previous
 // owner stopped). Without it the copy is never rewritten: bytes changed under a pinned fingerprint would stop the
 // Core (Fable audit, 19 Dec). It is then used only when it already holds this very bundle.
+// The folder that holds the copy. <runtime> carries the chain's genesis, so a chain reset would name a new path
+// and Windows would ask once more (Alex, 21 Dec 2026: never again). The first copy ever made for this network
+// therefore stays the only one: a new chain finds it in the older chain's folder and refreshes it there.
+inline QString stableCoreProgramPlace(const QString& runtime){
+    static const QRegularExpression chainFolder("^[0-9a-f]{64}$");
+    const auto holds=[](const QString& place){return QFileInfo::exists(place+"/program/Core/core-template.json");};
+    const QFileInfo own(runtime);
+    if(holds(runtime)||!chainFolder.match(own.fileName()).hasMatch())return runtime;
+    const QDir family(own.absolutePath());
+    for(const auto& name:family.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks,QDir::Name))
+        if(chainFolder.match(name).hasMatch()&&holds(family.filePath(name)))return family.filePath(name);
+    return runtime;
+}
 inline QString stableCoreProgramRoot(const QString& bundleRoot,const QString& runtime,const QString& chain,bool mayReplace=true){
 #ifndef Q_OS_WIN
     Q_UNUSED(runtime);Q_UNUSED(chain);
@@ -31,11 +44,12 @@ inline QString stableCoreProgramRoot(const QString& bundleRoot,const QString& ru
     };
     const auto wanted=manifest(bundleRoot);
     if(wanted.isEmpty())return bundleRoot;
-    const auto stable=QDir(runtime).filePath("program");
+    const auto place=stableCoreProgramPlace(runtime);
+    const auto stable=QDir(place).filePath("program");
     if(manifest(stable)==wanted&&readCoreBundle(stable,chain).error.isEmpty())return stable;
     if(!mayReplace)return bundleRoot;
     // Build the new copy beside the old one, check it whole, then swap the folders.
-    const auto fresh=QDir(runtime).filePath("program.new"),old=QDir(runtime).filePath("program.old");
+    const auto fresh=QDir(place).filePath("program.new"),old=QDir(place).filePath("program.old");
     QDir(fresh).removeRecursively();QDir(old).removeRecursively();
     const auto abandon=[&]{QDir(fresh).removeRecursively();return bundleRoot;};
     if(!QDir().mkpath(fresh+"/Core"))return abandon();
