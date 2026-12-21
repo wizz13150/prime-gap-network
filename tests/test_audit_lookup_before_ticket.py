@@ -165,6 +165,96 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
     """Bench zero-doublon44 (WIZZ, 20 Dec 2026): E01 took three audits as it began a ticket, held them closed to the
     others, and asked for them a whole ticket later, when others had answered them."""
 
+    def test_a_late_take_does_not_suspend_report_rebinding_for_a_whole_ticket(self):
+        # Bench 122: a report staged just before a block missed its six-block window.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            signing, release, searching, inspected = Event(), Event(), Event(), Event()
+            withdraw = handoff.withdraw_lookup
+
+            def opening(head):
+                if not signing.is_set() and handoff._begin_take():
+                    signing.set()
+                    self.assertTrue(release.wait(3))
+                    return (SimpleNamespace(expires_at=None),)
+                return ()
+
+            def closing():
+                free = withdraw()
+                if not free:
+                    release.set()  # the owner answers just as the card stops waiting
+                return free
+
+            def inspect(head, *, rebind, **options):
+                if rebind and searching.is_set():
+                    inspected.set()
+                return ()
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 0:
+                    miner.note("search")
+                    searching.set()
+                    handoff._head_moved("b" * 64)
+                    inspected.wait(1)
+                    searching.clear()
+                return assignment, "root"
+
+            handoff.open_audit_round = opening
+            handoff.withdraw_lookup = closing
+            del handoff.prepare_gold_candidates  # run the real scan on every head
+            handoff._inspect = inspect
+            handoff.take_gold_batch = lambda *a, **k: ()
+            miner.miner.compute_planned = search
+            with mock.patch.object(cycle, "CARD_WAIT_SECONDS", 0.2):
+                miner.run()
+            self.assertTrue(signing.is_set() and release.is_set())
+            self.assertTrue(inspected.is_set(), "the old take stopped the scan on the next head")
+            self.assertEqual([name for name, _ in miner.events], ["audit", "search"])
+
+    def test_autonomous_audits_stay_free_until_the_card_is_near_the_end(self):
+        # A long ticket must not reserve the next audits while other cards are free.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder)
+            miner.handoff.autonomous = mock.Mock()
+            miner.handoff.open_audit_round = lambda head: ()
+            miner.handoff.prepare_gold_candidates = lambda *a, **k: None
+            calls, near_end = [], Event()
+            ask = miner.handoff.request_lookup
+
+            def lookup(**options):
+                request = ask(**options)
+                if request is not None:
+                    calls.append(request)
+                return request
+
+            def take(*args, **kwargs):
+                if near_end.is_set() and not miner.audit_given:
+                    miner.audit_given = True
+                    return (SimpleNamespace(expires_at=None),)
+                return ()
+
+            @contextmanager
+            def progress(prepare, check):
+                miner.prepare = prepare
+                yield
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 0:
+                    self.assertEqual(len(calls), 1, "a second take opened as the long search began")
+                    near_end.set()
+                    miner.prepare()
+                    self.assertEqual(len(calls), 2)
+                else:
+                    self.assertEqual([name for name, _ in miner.events], ["audit"])
+                return assignment, "root"
+
+            miner.handoff.request_lookup = lookup
+            miner.handoff.take_gold_batch = take
+            miner.miner.compute_planned = search
+            miner.progress = progress
+            miner.run()
+
     def test_a_second_request_never_takes_the_next_ones(self):
         with tempfile.TemporaryDirectory() as folder:
             miner, takes = Miner(folder), []
@@ -279,6 +369,33 @@ class LookupRequest(unittest.TestCase):
 
 class NoTicketWithoutAnAuditWhileReportsWait(unittest.TestCase):
     """WIZZ, 21 December 2026: 62 tickets of 129 started without an audit while finished reports waited."""
+
+    def test_third_take_cannot_overwrite_the_second_refusal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            slots = [SimpleNamespace(expires_at=None, slot=i) for i in range(4)]
+            asked, computed = [], []
+            batches = iter((slots[:3], slots[3:]))
+
+            def batch(cancelled, limit, prepared, *, expected_head=None):
+                asked.append(limit)
+                return next(batches, ())
+
+            def ahead(work):
+                return () if work and work[0] is slots[1] else work
+
+            handoff.open_audit_round = lambda head: ()
+            handoff.prepare_gold_candidates = lambda *a, **k: None
+            handoff.take_gold_batch = batch
+            handoff.taken_ahead = ahead
+            del handoff.compute  # use the real handoff and stub only its native calculation
+            handoff._require_live_lease = lambda job: None
+            handoff._compute = lambda job, **kw: computed.append(job.slot)
+            miner.miner.compute_planned = lambda assignment, *a: (assignment, "root")
+            miner.run()
+            self.assertEqual(computed, [0, 2, 3])
+            self.assertEqual(asked[:2], [3, 1])
 
     def ticket(self, *, reading=None, refused=0, waiting=20):
         """The audits computed and refused between two tickets. `reading`: seconds around the end of the search while

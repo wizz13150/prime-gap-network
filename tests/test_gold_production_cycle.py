@@ -185,6 +185,8 @@ class ProductionCycle(unittest.TestCase):
         reader = object.__new__(exp.LightWorkClient)
         reader.genesis = exp.CHAIN
         reader._exchange = self.request
+        reader._gateways, reader._preferred = (p.client.preferred_gateway,), p.client.preferred_gateway
+        reader._exchange_at = lambda endpoint, *args: self.request(*args)
         reader._assigned_work_gateway = lambda head, report: None
         reader._door_tickets = None
         self.reader = reader

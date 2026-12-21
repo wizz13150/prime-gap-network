@@ -25,7 +25,7 @@ from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAudi
                                WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport, WorkConfirmedReportMismatch,
                                WorkConnectionError, WorkOtherReportIncluded,
                                WorkAuditOfferRejected, WorkPlanInactive, WorkReceiptRejected,
-                               WorkServiceUnavailable)
+                               WorkRoundAlreadyAudited, WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
 from open_gold_audits import OpenGoldAuditOpening, place_from_wire
@@ -493,9 +493,9 @@ class CompactAuditHandoff:
                     try:
                         extras = {"deposit": state["deposit"]} if state.get("deposit") else {}
                         self.client.stage_compact_report(state["anchor"], head, report, signature, **extras)
-                    except WorkPlanInactive:
-                        # Keep the report for a possible reorg, while this plan
-                        # is ineligible at the exact requested head.
+                    except (WorkPlanInactive, WorkRoundAlreadyAudited):
+                        # A spare can see a closed range before its settlement.
+                        # Keep it for a reorg without vetoing another winner.
                         continue
                     except WorkConnectionError as error:
                         # E can pass in flight. A refusal to re-stage this retained
@@ -1392,21 +1392,13 @@ class CompactAuditHandoff:
         return tuple(held + others) if held else ()
 
     def take_following(self, audit):
-        """The audit this card computes next is taken while it computes the current one (compute waits for it)."""
-        def take():
-            try:
-                self.taken_ahead((audit,))
-            except Exception:
-                pass  # asked again when its turn comes, as an audit that was not taken ahead
-        thread = Thread(target=take, name="audit-take-ahead", daemon=True)
-        self._following = audit, thread
-        thread.start()
+        """A refusal goes back to the ticket loop for replacement."""
+        try:
+            return bool(self.taken_ahead((audit,)))
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+            return None  # no decision, ask again before computing
 
     def compute(self, planned, *, submit=None):
-        following = getattr(self, "_following", None)
-        if following is not None and following[0] is planned:
-            self._following = None
-            following[1].join()
         try:
             self._require_live_lease(planned)
             if self.autonomous is not None:

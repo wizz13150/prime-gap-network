@@ -275,6 +275,9 @@ class AutonomousWorker:
         (bench zero-doublon58); the yes is now signed by the one owner of the place, and nobody else has that place
         for TAKE_HOLD_SECONDS."""
         _drop_ahead(worker, AHEAD_SECONDS)
+        with _ahead_lock:
+            if _ahead_key(worker, task) in _ahead:
+                return True  # already taken in this card's batch, on this draw
         claim, decision = _card_claim(worker, task), None
         if claim is False:
             return False

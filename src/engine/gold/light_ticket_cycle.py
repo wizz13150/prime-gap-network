@@ -69,8 +69,7 @@ AUDIT_LOOKUP_WAIT_SECONDS = 20.0
 # Audits that another miner had begun are replaced before the ticket starts: this many lookups at most, 5 s each.
 AUDIT_REPLACEMENT_ROUNDS = 3
 AUDIT_REPLACEMENT_WAIT_SECONDS = 5.0
-# The audits of the next ticket are taken as this one begins and kept until its end. When there was none to take, the
-# card waits this long at most for the last answer (10 ms when its nodes are well; bench zero-doublon65: 38 s).
+# Bound the card's wait for a lookup still in flight at the end of the search.
 CARD_WAIT_SECONDS = 3.0
 # A node keeps a miner's ticket until its report is staged: asked during the search, the next ticket is the one
 # being searched. The loop waits this long at most for the report it has just handed over to be staged, then asks
@@ -904,7 +903,7 @@ class LightTicketCycle:
 
             def prefetch_audits(*, asked=False, take=None):
                 if follow_gold_plan and not asked:
-                    # This look is for the next ticket: it takes nothing before the loop asks, as that ticket begins.
+                    # Keep audits free for other cards until this search is nearly done.
                     audit_handoff.withdraw_lookup()
                 return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET,
                                             *(() if take is None else (take,)))
@@ -953,14 +952,17 @@ class LightTicketCycle:
             def run_audits(prepared):
                 """How many were refused: another miner had begun them, or their search could not be kept."""
                 refused = 0
+                take = None
                 for index, audit in enumerate(prepared):
                     if stopping():
                         break
                     options = {} if submit_audit is None else {"submit": submit_audit}
+                    # Read the second audit's decision before starting the third.
+                    declined = take is not None and take.result() is False
                     if index + 1 < len(prepared) and hasattr(audit_handoff, "take_following"):
-                        audit_handoff.take_following(prepared[index + 1])
-                    kept = audit_handoff.compute(audit, **options)
-                    refused += kept is False
+                        take = audit_network.submit(audit_handoff.take_following, prepared[index + 1])
+                    if declined or audit_handoff.compute(audit, **options) is False:
+                        refused += 1
                 return refused
 
             def lookup_for_this_ticket():
@@ -1018,11 +1020,12 @@ class LightTicketCycle:
                     audit_take_stopped.set()
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
-                if not prepared_audit.done():
-                    # The ticket starts. An audit being taken is kept for the end of it.
-                    if follow_gold_plan:
-                        audit_handoff.withdraw_lookup()
-                    return None
+                while not prepared_audit.done():
+                    # A take already being signed must run first. Keeping its completed future
+                    # through the ticket also stops the scan that rebinds reports on new heads.
+                    if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping():
+                        return None
+                    wait_futures((prepared_audit,), timeout=0.05)
                 prepared = prepared_audit.result()
                 prepared_audit = None
                 if follow_gold_plan:
@@ -1147,11 +1150,6 @@ class LightTicketCycle:
                         if local_rounds:
                             raise
                 saved = self._planned_report_path(assignment["ticket"])
-                if (follow_gold_plan and prepared_audit is not None and not self.draining()
-                        and getattr(audit_handoff, "autonomous", None) is not None):
-                    # The next ticket's audits, asked now: minutes for an answer, and nothing of the card's time. Only
-                    # those whose reservation this miner keeps until then (autonomous_rounds._keep_ahead).
-                    audit_handoff.request_lookup()
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)
@@ -1551,12 +1549,15 @@ class LightTicketCycle:
         report = GoldReport(self.client.genesis, request, int(work["range"]), round_index, self.script,
                             state["count_root"], state["scientific_root"], scope.get("assigned_ticket"))
         if autonomous and retained:
-            from autonomous_deposit import Deposit
-            saved = Deposit.read(report.chain, canonical_hex(state["deposit"]), self.autonomous_curve,
-                                 lambda owner, sig, msg: self.verify(owner, msg, sig))
-            if saved.report != report:
-                raise ValueError("Retained deposit differs from the sealed ticket")
+            self._verify_deposit(report, state)
         return report, path, state
+
+    def _verify_deposit(self, report, state):
+        from autonomous_deposit import Deposit
+        saved = Deposit.read(report.chain, canonical_hex(state["deposit"]), self.autonomous_curve,
+                             lambda owner, sig, msg: self.verify(owner, msg, sig))
+        if saved.report != report:
+            raise ValueError("Retained deposit differs from the sealed ticket")
 
     def _remember_ticket_hour(self, request, hour_ends):
         """Keep the ticket's hour E, as its issuer fixed it, in its retained compact report.
@@ -1684,11 +1685,11 @@ class LightTicketCycle:
         return [retained[key] for key in sorted(retained)]
 
     def _retry_placed_gold(self, parent, intent, builder, audit_handoff, publication_lock, stopping):
-        """A peer may have placed the report during an interrupted first claim.
+        """Recover an interrupted first claim from a live signed report.
 
-        A catalogue alone never authorizes a claim. Require the exact signed
-        generation and explicit first-claim permission from a gateway which
-        checks the placement. Never re-create a retired audit record.
+        A catalogue alone never authorizes a claim. The gateway must accept
+        the exact deposit again or authorize a placed member's first claim.
+        Never re-create a retired audit record.
         """
         chain = self.client.genesis
         rules = rules_for(chain)
@@ -1703,7 +1704,7 @@ class LightTicketCycle:
             return _FOLLOWUP_QUIET
         sealed = intent["sealed"]
         root = hash_text(sealed["report_root"])
-        if ("deposit" in state or state.get("early_pledge")
+        if (state.get("early_pledge")
                 or state.get("assigned_ticket") is None or state.get("round") != 0
                 or any(state.get(k) != v for k, v in dict(genesis=chain, request=request, ticket=ticket,
                        owner=self.script, report_root=root, scientific_root=intent["commitment"],
@@ -1750,13 +1751,16 @@ class LightTicketCycle:
                     start=computed["start"], length=computed["positions"], work_id=body["issue_context"],
                     target_numerator=body["target_numerator"], target_denominator=body["target_denominator"],
                     assigned_ticket=state["assigned_ticket"])
+        autonomous = rules.autonomous_audits_active(view["head_height"] + 1)
         if (body["genesis"] != chain or body["ticket"] != ticket or body["request_id"] != request
-                or rules.autonomous_audits_active(view["head_height"] + 1)):
+                or autonomous != ("deposit" in state)):
             return _FOLLOWUP_QUIET
-        # A relayed Merkle path has no publisher's signature. It may
-        # be absent from inclusion. Re-present the exact same leaf for
-        # stage_report to check report_place(..., strict=True). No new
-        # reservation or local audit record. Never sign a new batch here.
+        options = {}
+        if autonomous:
+            self._verify_deposit(report, state)
+            options["deposit"] = state["deposit"]
+        # Re-present the same leaf. Older placements need an explicit member
+        # retry. A live autonomous deposit must be admitted again on this parent.
         pending = self.outbox.root / "gold-pending-publication.json"
         def stop():
             return stopping() or ticket_hour_over(planned) or time() >= lease.deadline
@@ -1773,17 +1777,26 @@ class LightTicketCycle:
             signature = self.sign(report.challenge(parent))
             if stop():
                 return _FOLLOWUP_QUIET
-            staged = self.client.stage_compact_report(anchor, parent, report, signature)
+            try:
+                staged = self.client.stage_compact_report(anchor, parent, report, signature, **options)
+            except WorkRoundAlreadyAudited:
+                return _FOLLOWUP_QUIET
             if not state.get("staged_parent"):
                 # Only a validated reply restores the worker's audit marker.
                 if staged.get("report_staged") is not True or changed():
                     return _FOLLOWUP_QUIET
                 state = self._merge_compact_report(path, state, staged_parent=parent)
-        if staged.get("report_included") is not True:
+        if autonomous:
+            if (staged.get("report_staged") is not True or staged.get("report_included") is not False
+                    or staged.get("deposit_report") != report.identity[::-1].hex()):
+                return _FOLLOWUP_QUIET
+        elif staged.get("report_included") is not True:
             # A placement may arrive without a change of head. Revisit at
             # the existing assignment check interval, not every second.
             return wait_for_evidence()
-        if staged.get("initial_gold_retry") is not True or stop():
+        elif staged.get("initial_gold_retry") is not True:
+            return _FOLLOWUP_QUIET
+        if stop():
             return _FOLLOWUP_QUIET
         # The slow part runs outside the publisher lock. Another ticket can
         # win or be staged during certification. Recheck all mutable inputs.
@@ -2041,7 +2054,7 @@ class LightTicketCycle:
                 state = self._merge_compact_report(path, state, early_ack=acknowledgement)
             options["early_ack"] = acknowledgement
         # Record intent before the first send. This is not a staging acknowledgement.
-        if (state.get("gold_membership_root") and state.get("assigned_ticket") and not options
+        if (state.get("gold_membership_root") and state.get("assigned_ticket") and pledge is None
                 and not state.get("staged_parent") and not state.get("gold_stage_attempt")
                 and rules_for(owned.chain).report_audits_from):
             state = self._merge_compact_report(path, state, gold_stage_attempt=True)

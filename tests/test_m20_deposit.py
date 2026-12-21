@@ -14,6 +14,7 @@ from autonomous_deposit import Deposit
 from compact_audit_worker import compact_report_path, read_state
 import gold_chain_rules as rules
 from light_ticket_cycle import prepare_inclusion_report
+from light_work_client import WorkRoundAlreadyAudited
 from planned_gold_settlement import PlannedGoldSettlement
 
 
@@ -99,6 +100,97 @@ class ProductionDeposits(unittest.TestCase):
                                 retry[4], retry[5], [(0, bytes.fromhex(s)) for s in retry[14]],
                                 exp.verify, lambda report, lease: lease.issued == exp.ISSUE)
         self.assertEqual({p.deposit.report.range_number for p in placed}, {1466, 1478})
+
+    def test_closed_older_report_on_spare_cannot_veto_the_next_gold(self):
+        # E21 on the bench. A spare sees the first range closed before it
+        # can show its settlement. The next winner still needs its own block.
+        old = self.fx.fixture.old
+        path = self.fx.fixture.old_path
+        before = path.read_bytes()
+        closed = []
+
+        def rebind(anchor, parent, report, signature, **options):
+            if report.request == old.request:
+                closed.append(report.request)
+                raise WorkRoundAlreadyAudited("closed").at(("spare", 0, None), "/v1/planned-report", 409)
+            return self.stage(anchor, parent, report, signature, **options)
+
+        self.p.client.stage_compact_report.side_effect = rebind
+        winner = self.fx.produce(1478)
+        self.assertIn(old.request, closed)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.fx.core.claims[1478][0].request, winner)
+        self.p.client.submit_planned_gold.assert_called_once()
+
+    def test_closed_winner_still_stops_its_own_publication(self):
+        self.p.client.stage_compact_report.side_effect = WorkRoundAlreadyAudited("closed")
+        with self.assertRaises(WorkRoundAlreadyAudited):
+            self.fx.produce(1478)
+        self.p.client.planned_gold_batch.assert_not_called()
+        self.p.client.submit_planned_gold.assert_not_called()
+
+    def interrupt_first_gold(self):
+        with patch.object(self.fx.fixture.handoff, "prepare_batch",
+                          side_effect=production.h440.WorkConnectionError("cut after deposit")):
+            with self.assertRaises(production.h440.WorkConnectionError):
+                self.fx.produce(1478)
+        self.p.client.submit_planned_gold.assert_not_called()
+        request = self.p.work["request_id"]
+        state = read_state(compact_report_path(self.p.root, request))
+        self.assertIn("staged_parent", state)
+        return state
+
+    def test_interrupted_first_gold_reuses_the_live_deposit(self):
+        state = self.interrupt_first_gold()
+        self.restart()
+        result = self.p.miner.publish_audited_gold_followup("offline", audit_handoff=self.fx.fixture.handoff)
+        self.assertTrue(result and result["accepted"])
+        self.assertIn(state["deposit"], self.templates[-1][14])
+        self.assertEqual(self.fx.core.claims[1478][0].request, state["request"])
+        self.p.client.submit_planned_gold.assert_called_once()
+
+    def test_interrupted_first_gold_never_reopens_an_expired_deposit(self):
+        self.interrupt_first_gold()
+        self.f.now += exp.HOUR
+        self.assertIsNone(self.p.miner.publish_audited_gold_followup("offline"))
+        self.p.client.stage_compact_report.assert_called_once()
+        self.p.client.submit_planned_gold.assert_not_called()
+
+    def test_lost_deposit_ack_recovers_the_first_gold(self):
+        def lose_ack(*args, **options):
+            self.stage(*args, **options)
+            raise production.h440.WorkConnectionError("lost deposit reply")
+        self.p.client.stage_compact_report.side_effect = lose_ack
+        with self.assertRaises(production.h440.WorkConnectionError):
+            self.fx.produce(1478)
+        self.p.client.stage_compact_report.side_effect = self.stage
+        result = self.p.miner.publish_audited_gold_followup("offline", audit_handoff=self.fx.fixture.handoff)
+        self.assertTrue(result and result["accepted"])
+        first, retry = [call for call in self.p.client.stage_compact_report.call_args_list
+                        if call.args[2].request == self.p.work["request_id"]]
+        self.assertEqual(first.kwargs["deposit"], retry.kwargs["deposit"])
+        self.p.client.submit_planned_gold.assert_called_once()
+
+    def test_retired_deposit_cannot_trigger_a_first_claim(self):
+        state = self.interrupt_first_gold()
+        path = compact_report_path(self.p.root, state["request"])
+        path.rename(path.with_suffix(".json.settled"))
+        self.assertIsNone(self.p.miner.publish_audited_gold_followup("offline"))
+        self.assertFalse(path.exists())
+        self.p.client.stage_compact_report.assert_called_once()
+        self.p.client.submit_planned_gold.assert_not_called()
+
+    def test_expiry_during_deposit_recovery_stops_before_a_new_quote(self):
+        self.interrupt_first_gold()
+
+        def expire(*args):
+            self.f.now += exp.HOUR
+            return self.p.builder.return_value
+
+        self.p.builder.side_effect = expire
+        self.assertIsNone(self.p.miner.publish_audited_gold_followup("offline"))
+        self.p.client.planned_gold_work.assert_not_called()
+        self.p.client.submit_planned_gold.assert_not_called()
 
     def test_relay_then_restart_and_place_without_origin(self):
         # A and B have different SQLite stores and share only the branch and the signed piece.

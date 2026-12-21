@@ -166,6 +166,19 @@ class APlaceForAMinerWithoutANode(unittest.TestCase):
 
 
 class AnAuditKeptAhead(unittest.TestCase):
+    def test_preparing_the_following_audit_reuses_the_same_live_yes(self):
+        worker = SimpleNamespace()
+        audit = ar.AutonomousWorker(None, None, None)
+        report = SimpleNamespace(request="12" * 32, identity=bytes(32))
+        task = ar.Slot(SimpleNamespace(draw=SimpleNamespace(report=report, beacon="34" * 32)), 0)
+        decision = ("taken", 1000, None)
+        key = ar._ahead_key(worker, task)
+        with patch.dict(ar._ahead, {key: (None, decision, time.monotonic())}), \
+                patch.object(audit, "_take", return_value=None) as ask:
+            self.assertTrue(audit.take_ahead(worker, task))
+            ask.assert_not_called()
+            self.assertIs(ar._ahead[key][1], decision)
+
     def test_silence_cannot_renew_a_search_that_has_not_begun(self):
         worker = SimpleNamespace(cycle=SimpleNamespace(_ready_head=lambda: "head"))
         audit = ar.AutonomousWorker(None, None, None)
