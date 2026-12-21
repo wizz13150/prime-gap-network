@@ -261,6 +261,9 @@ class PoolShort(Exception):
     """A new ticket would be drawn among fewer ranges than the caller asked for: read the chain further up."""
 
 
+_DRAW_TAKEN = object()
+
+
 class SelfReservations:
     """Own and received reservations of one issuer-free chain, kept across restarts."""
 
@@ -860,6 +863,17 @@ class SelfReservations:
         when the chain says more than the drawing list (relay_self_reservations.open_ranges); the
         drawing list itself otherwise. minimum: see draw; a live ticket is kept whatever the pool holds.
         """
+        # A rival may win between the draw and the signature. Re-read once, outside
+        # the writer transaction. All other failures must remain visible to the caller.
+        for _ in range(2):
+            result = self._reserve_once(signer, window, request_for, now, open_ranges, observed_places,
+                                        before_write, minimum, worker)
+            if result is not _DRAW_TAKEN:
+                return result
+        return None
+
+    def _reserve_once(self, signer, window, request_for, now, open_ranges, observed_places,
+                      before_write, minimum, worker):
         issued = self._now(now)
         if signer.chain != self.genesis:
             raise ValueError("The signing identity belongs to another chain")
@@ -939,6 +953,9 @@ class SelfReservations:
                     return None
             if any(p.slot == slot and p not in previous for p in rows):
                 return None  # a different head or concurrent request: let the caller refresh
+            if (piece is not None and piece.deadline > current and number in admitted and number not in spent
+                    and number in winners and winners[number].owner != owner and winners[number] not in ended):
+                return _DRAW_TAKEN
             self._remember_own(db, owner, current)
             # Only this worker's pieces give way: its siblings' live tickets stay (Fable design review, B2).
             for old in (p for p in rows if p.slot == slot):
