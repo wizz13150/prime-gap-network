@@ -197,7 +197,9 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         for(let t=Math.ceil(from/dt)*dt;t<=to;t+=dt){
             line(x(t),top,x(t),rail+4,'#143039');
             const label=date(t,style), half=ctx.measureText(label).width/2;
-            ctx.fillStyle='#96afb1';ctx.fillText(label,Math.max(left+half,Math.min(w-right-half,x(t))),h-2);
+            ctx.fillStyle='#96afb1';// The bar's reset icon (#rail-home, 20 px at 12 px from the right) sits over the bottom right corner (Alex 21 Dec 2026):
+            // a time label never goes under it.
+            ctx.fillText(label,Math.max(left+half,Math.min(w-36-half,x(t))),h-2);
         }
         const curve=(name,color,weight)=>{
             ctx.beginPath();ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.lineJoin='round';
