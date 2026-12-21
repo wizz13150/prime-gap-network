@@ -35,6 +35,7 @@ inline science::ChainBlockSource coreBlockSource(CoreRuntime* core)
             block.hash = value.value("hash").toString();
             block.previous = value.value("previousblockhash").toString();
             block.coinbaseHex = value.value("coinbase_hex").toString();
+            block.targetQ16 = value.value("merit_target_q16").toInt(-1);
             reply(block, {});
         });
     };

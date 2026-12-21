@@ -44,8 +44,10 @@ inline QJsonObject publishedGapMeta(const PublishedGapSnapshot& snapshot)
 {
     QJsonArray unreadable;
     for (const int height : snapshot.unreadableHeights) unreadable.append(height);
+    QJsonArray targets;  // Gold merit target of each block, × 65536, from height 1 (-1: unknown)
+    for (const int target : snapshot.targetsQ16) targets.append(target);
     return {{"genesis", snapshot.genesis}, {"tip", snapshot.tip}, {"height", snapshot.height}, {"gold_blocks", snapshot.goldBlocks},
-            {"without_science", snapshot.blocksWithoutScience}, {"unreadable", unreadable}};
+            {"without_science", snapshot.blocksWithoutScience}, {"unreadable", unreadable}, {"targets_q16", targets}};
 }
 
 inline QList<QJsonObject> publishedGapPackets(const PublishedGapSnapshot& snapshot, int generation, int maxBytes = 200 * 1024)

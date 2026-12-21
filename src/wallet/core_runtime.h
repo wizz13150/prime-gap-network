@@ -88,7 +88,7 @@ public:
  // (science/published_gaps.h, adapter wallet/core_block_source.h).
  void readChainTip(std::function<void(int height,QString hash,QString error)>);
  void readBlockHash(int height,std::function<void(QString hash,QString error)>);
- // {height, hash, previousblockhash, coinbase_hex}: the raw coinbase of one block.
+ // {height, hash, previousblockhash, coinbase_hex, merit_target_q16}: the raw coinbase and Gold target of one block.
  void readCoinbase(int height,std::function<void(QJsonObject,QString)>);
  void readAuditDetails(const QString&,std::function<void(QJsonObject,QString)>);
  void readAuditSnapshot(int offset,std::function<void(QJsonObject,QString)>);

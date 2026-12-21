@@ -1469,7 +1469,7 @@ void CoreRuntime::readCoinbase(int height,std::function<void(QJsonObject,QString
    rpc("getrawtransaction",{transactions.first().toString(),false,hash},[this,owner,block,consume](QJsonValue raw,QString error){
     if(!error.isEmpty()||!owner.matches(epoch())||!raw.isString()){consume({},error.isEmpty()?QString("Core coinbase unavailable"):error);return;}
     consume({{"height",block.value("height")},{"hash",block.value("hash")},{"previousblockhash",block.value("previousblockhash")},
-             {"coinbase_hex",raw}},{});
+             {"coinbase_hex",raw},{"merit_target_q16",block.value("merit_target_q16")}},{});
    },false,3000,{},CoreRpcChannel::General,CoreBlockTransactionResponseBytes);
   },false,3000,{},CoreRpcChannel::General,CoreBlockIdListResponseBytes);
  });

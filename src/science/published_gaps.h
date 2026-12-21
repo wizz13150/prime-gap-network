@@ -331,6 +331,7 @@ struct ChainBlock {
     int height = 0;
     QString hash, previous;
     QString coinbaseHex;
+    int targetQ16 = -1;  // the block's Gold merit target, merit × 65536 (-1: not given)
 };
 
 // Where the blocks come from: a full node's Core, or a test chain.
@@ -347,6 +348,7 @@ struct PublishedGapSnapshot {
     int goldBlocks = 0;
     int blocksWithoutScience = 0;
     QVector<int> unreadableHeights;  // "n blocks with unreadable science data"
+    QVector<int> targetsQ16;         // targetsQ16[i]: Gold target of the block at height i + 1, -1 if unknown
 };
 
 // Memory bound of the index: at most maxBlocks cached blocks (one hash each)
@@ -399,6 +401,7 @@ public:
             else if (science.status == BlockScience::Status::NoScience) ++out.blocksWithoutScience;
             else ++out.goldBlocks;
             out.gaps += science.gaps;
+            out.targetsQ16.append(m_blocks[i].targetQ16);
         }
         return out;
     }
@@ -407,6 +410,7 @@ private:
     struct CachedBlock {
         QString hash;
         BlockScience science;
+        int targetQ16 = -1;
     };
     using Decoded = QVector<std::pair<ChainBlock, BlockScience>>;
 
@@ -521,7 +525,7 @@ private:
             if (m_gapCount + science.gaps.size() > m_limits.maxGaps)
                 return finish(QStringLiteral("The published gap index is full"));
             m_gapCount += int(science.gaps.size());
-            m_blocks.append({block.hash, science});
+            m_blocks.append({block.hash, science, block.targetQ16});
         }
         if (m_progress) m_progress(int(m_blocks.size()), m_tipHeight);
         readNext();
