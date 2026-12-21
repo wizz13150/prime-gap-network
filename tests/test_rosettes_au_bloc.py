@@ -71,6 +71,29 @@ class Lookup(unittest.TestCase):
         self.assertIsNone(self.handoff._lookup_asked_at, "no audit asked for: no take ahead of the ticket loop")
         self.assertEqual(self.handoff._lookup_waiting, [])
 
+    def test_after_a_new_head_the_back_off_starts_again_from_one_second(self):
+        # Bench zero-doublon57 (WIZZ, 21 Dec 2026): during a ticket the empty lookups backed off to 60 s; the block that
+        # opened the miner's own report came meanwhile and its audits began 81 s late.
+        sleeps, stop = [], []
+
+        def round_(head):
+            self.handoff._round_reached = True
+            return []
+        self.handoff.open_audit_round = round_
+        self.handoff.try_one = lambda cancelled, head: None
+
+        def sleep(seconds, cancelled):
+            sleeps.append(seconds)
+            if len(sleeps) == 6:
+                self.work.head_watchers[0]("b" * 64)  # a block pushed by the node during the sixth wait
+            if len(sleeps) == 8:
+                stop.append(True)
+        self.handoff._sleep_until_requested = sleep
+        self.handoff.prepare_audits(lambda: bool(stop), 1)
+        self.assertGreater(sleeps[5], 25, "the back-off had grown: about 32 s")
+        self.assertLess(sleeps[6], 1.2, "the pass after the block waits 1 s, never the grown back-off")
+        self.assertLess(sleeps[7], 2.4)
+
     def test_an_empty_search_offers_every_due_record_beside_the_lookup(self):
         calls, stop = [], []
 
@@ -84,7 +107,7 @@ class Lookup(unittest.TestCase):
         self.handoff._sleep_until_requested = lambda seconds, cancelled: stop.append(True)
         self.handoff.prepare_audits(lambda: bool(stop), 1)
         self.offers_finished()
-        self.assertEqual(calls, ["offer"] * 3, "one attempt for each due record, beside the lookup")
+        self.assertEqual(calls, ["offer"] * 3, "one attempt for each due record before the pass sleeps")
 
     def offers_finished(self):
         import threading

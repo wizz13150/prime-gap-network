@@ -79,6 +79,32 @@ class MinerWakesOnBlock(unittest.TestCase):
         self.assertIn("seen = seen if type(seen) is int else None", loop)
 
 
+class PushedHeadReachesTheWatchers(unittest.TestCase):
+    """Bench zero-doublon57 (21 Dec 2026): the pushed block woke the ticket loop, never the audit lookup."""
+
+    def test_a_pushed_head_calls_the_head_watchers_once(self):
+        c = lwc.LightWorkClient.__new__(lwc.LightWorkClient)
+        c._moves, c._moved = 0, threading.Condition(threading.Lock())
+        c._tls_lock, c._seen_head, seen = threading.Lock(), None, []
+        c.head_watchers = [seen.append]
+        c._pushed = {"node": [dict(ready=True, head_hash="a" * 64), time.perf_counter()]}
+        answers = [dict(ready=True, head_hash="a" * 64), dict(ready=True, head_hash="b" * 64),
+                   dict(ready=True, head_hash="b" * 64)]
+
+        class Done(Exception):
+            pass
+
+        def exchange(endpoint, method, route, schema, body, kept):
+            if not answers:
+                raise Done
+            return answers.pop(0)
+        c._exchange_once = exchange
+        with self.assertRaises(Done):
+            c._head_watcher("node")
+        self.assertEqual(seen, ["b" * 64], "the new head reaches the watchers, once")
+        self.assertEqual(c.head_moves(), 1)
+
+
 class StateWrittenByChange(unittest.TestCase):
     def rounds(self, store):
         r = ar.AutonomousRounds.__new__(ar.AutonomousRounds)

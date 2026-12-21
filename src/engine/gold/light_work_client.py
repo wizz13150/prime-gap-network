@@ -791,6 +791,10 @@ class LightWorkClient:
                 with self._moved:
                     self._moves += 1
                     self._moved.notify_all()
+                # The pushed block reaches the head watchers too, not only the next status call. Bench zero-doublon57
+                # (WIZZ, 21 Dec 2026): the audit lookup of a miner computing its ticket slept up to 60 s past the block
+                # that opened its own report; its audits began 81 s late and the report passed 4 blocks unaudited.
+                self._head_seen(status)
 
     def head_moves(self):
         """How many new heads the nodes pushed so far (0 when none pushes: older nodes)."""

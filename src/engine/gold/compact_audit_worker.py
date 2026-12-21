@@ -258,6 +258,7 @@ class CompactAuditHandoff:
         # Requests from the ticket loop for a relay lookup now (request_lookup).
         self._lookup_lock = Lock()
         self._lookup_wake = Event()
+        self._head_new = False  # set by _head_moved: the next back-off starts again from 1 s
         watchers = getattr(self.client, "head_watchers", None)
         if isinstance(watchers, list):
             watchers.append(self._head_moved)
@@ -306,6 +307,7 @@ class CompactAuditHandoff:
     def _head_moved(self, head):
         """A new head may carry this miner's audits: the lookup looks now, without asking for an audit to take
         (Astra, 20 Dec 2026: request_lookup would allow a take ahead of the ticket loop)."""
+        self._head_new = True  # the back-off starts again from 1 s: the block's openings follow within seconds
         self._lookup_wake.set()
 
     def _lookup_found_nothing(self, asked):
@@ -1351,6 +1353,8 @@ class CompactAuditHandoff:
                 # pass has nothing else to do, and a restart finds the same records.
                 for _ in range(max(1, len(self._rosettes_due))):
                     self._offer_due_rosettes(cancelled)
+            if getattr(self, "_head_new", False):
+                self._head_new, idle = False, 1.0
             remaining = idle * uniform(0.85,1.15)
             idle = min(60.0,idle*2)
             self._sleep_until_requested(remaining, cancelled)
