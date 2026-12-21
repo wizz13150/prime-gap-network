@@ -305,8 +305,10 @@ class Announcement(unittest.TestCase):
 
     def test_one_node_announces_once_a_minute_and_an_old_piece_expires(self):
         self.mine.receive(self.piece)
-        again = signed(dict(self.fields, time=self.fields["time"] + 30))
+        again = signed(dict(self.fields, time=self.fields["time"] + 29))
         self.assertEqual(self.mine.judge(again), STALE)
+        early = signed(dict(self.fields, time=self.fields["time"] + 55))  # the two clocks of a WIZZ node
+        self.assertIs(self.mine.judge(early), True)
         later = signed(dict(self.fields, time=self.fields["time"] + 60))
         self.assertIs(self.mine.judge(later), True)
         self.assertEqual(self.mine.judge(signed(dict(self.fields, time=self.fields["time"] - 301))), STALE)

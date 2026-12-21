@@ -47,6 +47,9 @@ NODE_LOAD = "node_load"
 OLD_SCHEMA, PIECE_SCHEMA = "PGN_NODE_LOAD_V1", "PGN_NODE_LOAD_V2"
 ROUTE_SCHEMA = "PGN_LIGHT_NETWORK_INDEX_V1"
 EVERY = 60.0                 # seconds between two announcements of one node
+# The least a neighbour accepts between two: a node paces itself on one clock and dates the piece on another. On WIZZ
+# (bench zero-doublon60, 21 Dec 2026) they came 55 s apart, every second one was left out, each node heard every 110 s.
+LEAST = EVERY / 2
 FRESH = network_index.FRESH_SECONDS
 FUTURE = 120                 # seconds an announcement may be ahead of this node's clock
 MAX_BYTES = 1024
@@ -307,8 +310,8 @@ class NodeLoadService:
             held = self._held.get((item["owner"], item["node"]))
         if held == item:
             return True   # this very piece is already held (this node's own, when the relay publishes it)
-        if held is not None and item["time"] < held["time"] + EVERY:
-            return STALE  # the same node again within a minute, or an older piece
+        if held is not None and item["time"] < held["time"] + LEAST:
+            return STALE  # the same node again too soon, or an older piece
         if self.verify_signature(item["owner"], item["signature"], challenge(item)) is not True:
             return False
         return True
