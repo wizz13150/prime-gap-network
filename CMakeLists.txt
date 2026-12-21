@@ -1787,6 +1787,12 @@ target_compile_features(pgn-block-explorer-view-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-block-explorer-view-test PRIVATE pgn-wallet-runtime Qt6::Widgets SQLite3::SQLite3)
 add_test(NAME block-explorer-view COMMAND pgn-block-explorer-view-test)
 
+add_executable(pgn-horizon-tray-test tests/horizon_tray_test.cpp)
+target_include_directories(pgn-horizon-tray-test PRIVATE src)
+target_compile_features(pgn-horizon-tray-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-horizon-tray-test PRIVATE Qt6::Widgets)
+add_test(NAME horizon-tray COMMAND pgn-horizon-tray-test)
+
 add_executable(pgn-block-rewards-test tests/block_rewards_test.cpp)
 target_include_directories(pgn-block-rewards-test PRIVATE src)
 target_compile_features(pgn-block-rewards-test PRIVATE cxx_std_20)
