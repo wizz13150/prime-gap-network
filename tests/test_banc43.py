@@ -112,6 +112,32 @@ class DrawChangedWhileTheDoorWaits(jamais.OneSearchPerAudit):
             self.assertFalse(a.autonomous.tell_taken(a, None, (one,), int(ar.time.time())))
         self.assertEqual(len(asked), 2)
 
+    def test_head_change_or_busy_is_not_a_negative_decision(self):
+        from light_work_client import WorkConnectionError, WorkHeadChanged, _RetryableWorkResponse
+        a = self.auditor(self.left, m.A, 20)
+        one = self.takes(a, self.left)[0]
+        since = int(ar.time.time())
+        for status, retry in ((409, True), (429, True), (400, False), (409, False)):
+            with self.subTest(status=status, retry=retry):
+                asked = []
+
+                def transient(head, action, body):
+                    asked.append(body["answers"])
+                    if len(asked) == 1:
+                        raise OSError("no reply")
+                    if len(asked) == 2:
+                        error = WorkConnectionError("rejected")
+                        if retry:
+                            error = (WorkHeadChanged("head moved") if status == 409 else
+                                     _RetryableWorkResponse("busy", http_status=status))
+                        raise error.at(("offline", 0, None), "/v1/open-audit-answer", status)
+                    return {"accepted": True}
+
+                with patch.object(a, "_open_audit_exchange", transient):
+                    self.assertEqual(a.autonomous.tell_taken(a, None, (one,), since), retry)
+                self.assertEqual(len(asked), 3 if retry else 2)
+                self.assertTrue(all(b == asked[0] and b["since"] == since for b in asked))
+
     def test_a_no_never_leaves_the_place_held(self):
         """Whatever the door answers, on every node: yes, or the place is free."""
         a, one, answered = self.started()
@@ -188,6 +214,24 @@ class NodeJournal(unittest.TestCase):
         self.assertFalse(Path(f"{self.path}-wal").exists(), "a closed node leaves one whole file")
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM t").fetchone(), (1,))
+
+    def test_journal_failure_closes_the_unused_connection(self):
+        opened = []
+        connect = sqlite3.connect
+
+        def busy(path, timeout, **kwargs):
+            db = connect(path, timeout=0, **kwargs)
+            opened.append(db)
+            return db
+
+        with closing(connect(self.path, isolation_level=None)) as other:
+            other.execute("BEGIN EXCLUSIVE")
+            with patch.object(server.sqlite3, "connect", busy):
+                self.assertIsNone(server.keep_journal(self.path))
+        self.assertEqual(len(opened), 1)
+        with closing(opened[0]) as unused:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                unused.execute("SELECT 1")
 
     def test_a_busy_database_never_stops_the_node(self):
         with closing(sqlite3.connect(self.path, isolation_level=None)) as other:

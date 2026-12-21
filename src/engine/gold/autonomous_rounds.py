@@ -521,8 +521,12 @@ def _note_redraw(worker, old, new, since):
 
 
 def _refused(error):
-    """Did the door answer no (HTTP 4xx), rather than stay silent or not be ready?"""
+    """Only a decision ends the existing search retry budget."""
     status = getattr(error, "http_status", None) or (getattr(error, "observation", None) or {}).get("http_status")
+    if status in (409, 429):
+        from light_work_client import WorkHeadChanged, WorkServiceUnavailable
+        if isinstance(error, WorkHeadChanged) or (status == 429 and isinstance(error, WorkServiceUnavailable)):
+            return False  # The head moved or the node is busy. No decision on this take yet.
     return type(status) is int and 400 <= status < 500
 
 
