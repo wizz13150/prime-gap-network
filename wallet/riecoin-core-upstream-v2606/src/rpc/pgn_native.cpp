@@ -1300,8 +1300,14 @@ RPCMethod getpgngoldauditdraws()
    "reads it; the chain's history and policies are read once.",{
   {"head_hash",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Exact active chain tip"},
   {"draws",RPCArg::Type::ARR,RPCArg::Optional::NO,"At most 256 draws",{
-   {"draw",RPCArg::Type::OBJ_USER_KEYS,RPCArg::Optional::OMITTED,"{\"range\":n, \"actor\":hex, \"report\":{...}}, the "
-    "arguments of getpgngoldauditdraw"}}}},
+   {"draw",RPCArg::Type::OBJ,RPCArg::Optional::OMITTED,"The arguments of getpgngoldauditdraw",{
+    {"range",RPCArg::Type::NUM,RPCArg::Optional::NO,"Claimed Gold range"},
+    {"actor",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Script to test against the draw"},
+    {"report",RPCArg::Type::OBJ,RPCArg::Optional::OMITTED,"A report of a block's report batch that is not its Gold",{
+     {"block",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"Block whose report batch holds the report"},
+     {"request_id",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's request"},
+     {"report_id",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's identity"},
+     {"owner",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"The report's owner, never drawn"}}}}}}}},
  RPCResult{RPCResult::Type::ANY,"","One entry per draw, in order: the getpgngoldauditdraw result, or {\"error\": message}"},
  RPCExamples{""},
  [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
