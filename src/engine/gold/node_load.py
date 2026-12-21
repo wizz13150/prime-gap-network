@@ -79,6 +79,11 @@ def challenge(fields):
     return signing_message("PGN/GOLD/NODE-LOAD/2", _canonical(unsigned))
 
 
+def kept_node(secret):
+    """This installation's name among the nodes of one owner: drawn from its own TLS key, it survives restarts."""
+    return sha256(b"PGN/GOLD/NODE-NAME/1" + secret).hexdigest()[:16]
+
+
 def _count(value):
     return type(value) is int and 0 <= value <= MAX_COUNT
 
@@ -204,11 +209,13 @@ class NodeLoadService:
     snapshot(): service_load.ServiceLoad.snapshot; places(): ServiceLoad.places. head(): {"head_height", ...}."""
 
     def __init__(self, genesis, owner, sign, verify, load, *, head=lambda: {}, proven=None, audit_age=lambda: None,
-                 wall=time, clock=monotonic):
+                 wall=time, clock=monotonic, node=None):
         self.genesis, self.owner, self.sign, self.verify_signature = genesis, owner, sign, verify
         self.load, self.head, self.proven, self.audit_age = load, head, proven, audit_age
         self.wall, self.clock = wall, clock
-        self.node = token_hex(8)
+        # The same name after a restart (kept_node): under a new one, the old name kept its audits for FRESH seconds
+        # and nobody could say yes to them (bench zero-doublon63, 21 Dec 2026, node D: 11 tickets waited).
+        self.node = node or token_hex(8)
         self._lock, self._sign_lock, self._index_lock = Lock(), Lock(), Lock()
         self._held = {}           # (owner, node) -> fields of the newest piece
         self._own, self._next_sign = None, 0.0
@@ -272,11 +279,12 @@ class NodeLoadService:
 
     def doors(self):
         """The nodes that hand out audits now, alike on every node that hears the same announcements: (owner, node) of
-        each announcement fresher than FRESH, this node's own included once it has announced. Sorted."""
+        each announcement fresher than FRESH, this node's own included once it has announced. Sorted. A node of the
+        first schema cannot say yes to an audit: it owns none, or its places would wait for it."""
         now = self.wall()
         with self._lock:
             return sorted(key for key, fields in self._held.items()
-                          if type(fields.get("time")) is int and now - fields["time"] <= FRESH)
+                          if fields.get("schema") == PIECE_SCHEMA and now - fields["time"] <= FRESH)
 
     def heard(self, door):
         """The second of the newest announcement held from that door; None without one."""

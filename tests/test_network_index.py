@@ -229,6 +229,30 @@ class Announcement(unittest.TestCase):
         self.assertIs(self.mine.judge(self.piece), True)
         self.assertIs(self.mine.judge(self.mine.announcement()), True)  # its own, when the relay publishes it
 
+    def test_a_restarted_node_keeps_its_name(self):
+        """Bench zero-doublon63 (21 Dec 2026): under a new name, its old one kept its audits for five minutes."""
+        name = node_load.kept_node(b"this installation's key")
+        self.assertRegex(name, r"\A[0-9a-f]{16}\Z")
+        self.assertNotEqual(name, node_load.kept_node(b"another key"))
+        signer = FakeSigner()
+        for _ in range(2):  # started, then started again
+            node = NodeLoadService(GENESIS, "0014" + "33" * 20, signer.sign, signer.verify, service().load,
+                                   wall=self.mine.wall, clock=Clock(0.0), node=node_load.kept_node(b"this installation's key"))
+            piece = node.announcement()
+            self.assertIs(self.mine.judge(piece), True)
+            self.mine.receive(piece)
+            self.mine.wall.now += 60
+        self.assertEqual([node for owner, node in self.mine.doors() if owner == "0014" + "33" * 20], [name])
+
+    def test_a_node_that_cannot_say_yes_owns_no_audit(self):
+        """A node not updated yet announces the first schema: it is counted in the index, never as a door."""
+        old = signed(dict(self.fields, schema=node_load.OLD_SCHEMA))
+        self.assertIs(self.mine.judge(old), True)
+        self.mine.receive(old)
+        self.assertEqual(self.mine.doors(), [])
+        self.mine.receive(signed(dict(self.fields, time=self.fields["time"] + 60)))
+        self.assertEqual(self.mine.doors(), [(self.fields["owner"], self.fields["node"])])
+
     def test_a_saturated_node_announces_a_unix_time_its_neighbours_accept(self):
         # The counters run on the monotonic clock (hours since boot); the announcement carries a Unix time.
         monotonic = Clock(5_000.0)

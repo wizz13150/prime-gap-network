@@ -1070,7 +1070,7 @@ class GoldGatewayServer(_PooledTlsServer):
     def _add_network_index(self):
         """Count this node's load (service_load) and, on a chain with a self signer, announce it (node_load)."""
         import loopback_http
-        from node_load import NodeLoadKind, NodeLoadService, ProvenScripts, work_inbound
+        from node_load import NodeLoadKind, NodeLoadService, ProvenScripts, kept_node, work_inbound
         from service_load import ServiceLoad, semaphore_in_use
         gateway = self.gateway
         signer = (None if gateway.ticket_assignments is None
@@ -1078,7 +1078,8 @@ class GoldGatewayServer(_PooledTlsServer):
         if signer is None:
             return None
         rpc = gateway.work_signer.rpc
-        load = self.load = ServiceLoad()
+        load, key = ServiceLoad(), getattr(gateway, "node_key", None)
+        self.load = load
         loopback_http.refusal_counter, loopback_http.served_counter = load.refused, load.served
         lights = self._light_peers()
         if lights is not None:
@@ -1093,7 +1094,8 @@ class GoldGatewayServer(_PooledTlsServer):
             return age if type(age) is int and age >= 0 else None
 
         service = NodeLoadService(gateway.genesis, signer.script, signer.sign, signer.verify, load, head=gateway._head,
-                                  proven=ProvenScripts(rpc.call), audit_age=audit_age)
+                                  proven=ProvenScripts(rpc.call), audit_age=audit_age,
+                                  node=kept_node(key.read_bytes()) if key else None)
         service.start()  # the index is computed off the request path: a Light Miner never waits for Core here
         try:
             if self.relay is not None:
@@ -1500,6 +1502,7 @@ def main(argv=None):
     if open_audit_options is not None:
         gateway.open_audit_options = open_audit_options
     gateway.application_owned_work = config.owned
+    gateway.node_key = config.tls_key  # names this node in the network index (_add_network_index)
     if config.common_owned_work and ticket_assignments is not None:
         # Core refuses native reservations while the node is in initial download,
         # including at genesis. Report the same readiness to the worker.

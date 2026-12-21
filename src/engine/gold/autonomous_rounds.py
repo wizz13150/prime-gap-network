@@ -80,7 +80,11 @@ OWNER_FALLBACK_SECONDS = 3.0
 # Chubby 2006): it says yes to the first search it hears, signed, to every node. Any other door waits for that yes and
 # never takes silence for one: bench zero-doublon58 (21 Dec 2026), a take reached two doors 5 s and 7 s after its
 # signature, they waited 3 s, and one audit was computed twice. No yes in time: the miner goes to other work.
+# The yes is a lease (TAKE_HOLD_SECONDS) that its miner's door prolongs while the miner computes. It lasted an hour,
+# used or not: E02 left after 10 s, the yes came, and the audit was kept for it until 13:35 (bench zero-doublon63).
 GRANT = "audit-grant"
+COMPUTING = "audit-computing"
+COMPUTING_SECONDS = 30  # between two of them for one audit: most audits end before the first
 GRANT_STEPS, GRANT_STEP_SECONDS = 100, 0.1
 # A door may hold a search whose reply was lost: the miner asks again before it leaves, or the audit waits an hour
 # for a miner that went to other work (Astra, 20 Dec 2026, replayed on two doors).
@@ -1172,6 +1176,11 @@ class AutonomousRounds:
                             redraw = self._redraw(*keys[0], actor, since)
                             if redraw is not None:
                                 return dict(request=request, accepted=False, outranked=False, redraw=redraw)
+                        for key, slot, _ in keys if held else ():
+                            grant = self._granted(key, slot)
+                            if grant and grant["until"] - time.monotonic() < TAKE_HOLD_SECONDS - COMPUTING_SECONDS:
+                                self._prolong(key, slot, int(time.time()))
+                                grant["told"] = None  # signed and sent by ComputingKind.pieces
                         return dict(request=request, accepted=held, outranked=outranked)
                 time.sleep(max(0.0, min(settled - time.time(), HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1)))
         accepted, crossed, foreign = True, [], False
@@ -1508,6 +1517,7 @@ class AutonomousRounds:
             last = self.grants.get((report, slot))
             self.grants[report, slot] = dict(
                 seq=last["seq"] + 1 if last else 1, actor=actor, since=began, take=take, by=view[1], piece=None,
+                until=now + TAKE_HOLD_SECONDS,
                 beacon=getattr(self, "drawn_takes", {}).get((report, slot, take), found[1].draw.beacon))
             self._give(report, slot)
             return True
@@ -1515,14 +1525,20 @@ class AutonomousRounds:
 
     def _give(self, report, slot):
         """Hold the search the owner said yes to, and nothing else on that place. Caller holds the lock."""
-        grant = self.grants[report, slot]
-        takes, now = self.held.setdefault(report, {}).setdefault(slot, {}), time.monotonic()
+        grant, takes = self.grants[report, slot], self.held.setdefault(report, {}).setdefault(slot, {})
         spent = (report, grant["beacon"], slot, grant["actor"]) in getattr(self, "given", ())
-        left = min(SEARCH_HOLD_SECONDS, grant["since"] + SEARCH_HOLD_SECONDS - time.time())
         for signature, (who, _, began) in list(takes.items()):
             if began is not None:
                 takes[signature] = who, 0, began
-        takes[grant["take"]] = grant["actor"], 0 if spent else now + left, grant["since"]
+        takes[grant["take"]] = grant["actor"], 0 if spent else grant["until"], grant["since"]
+
+    def _prolong(self, report, slot, at):
+        """The miner told yes still computes at that second: its lease starts again, never past the longest search.
+        Caller holds the lock."""
+        grant = self.grants[report, slot]
+        grant["computing"] = at
+        grant["until"] = time.monotonic() + min(TAKE_HOLD_SECONDS, grant["since"] + SEARCH_HOLD_SECONDS - time.time())
+        self._give(report, slot)
 
     def _await_grants(self, keys):
         """Until the owner decided every one of these places, or GRANT_STEPS are over: that owner is silent."""
@@ -2444,16 +2460,17 @@ class SearchTakenKind(TakenKind):
     held, searching = "searches", True
 
 
-def _grant_challenge(genesis, item):
+def _grant_challenge(genesis, item, kind=None):
     # Bench zero-doublon59 (21 Dec 2026): a message the wallet does not sign, no yes was ever signed, and every take of
     # another door's place was refused after 10 s.
-    fields = json.dumps([genesis] + [item[key] for key in sorted(GrantKind.signed)], separators=(",", ":"))
-    return signing_message("PGN/GOLD/AUDIT-GRANT/1", fields.encode("ascii"))
+    kind = kind or GrantKind
+    fields = json.dumps([genesis] + [item[key] for key in sorted(kind.signed)], separators=(",", ":"))
+    return signing_message(kind.domain, fields.encode("ascii"))
 
 
 class GrantKind:
     """The yes of the door that owns an audit place to one search, signed by that door, for every node."""
-    name = GRANT
+    name, domain = GRANT, "PGN/GOLD/AUDIT-GRANT/1"
     signed = frozenset({"owner", "node", "request", "report", "beacon", "slot", "actor", "since", "take", "seq"})
 
     def __init__(self, rounds):
@@ -2504,11 +2521,12 @@ class GrantKind:
             found = rounds._find(*key[0])
             if found is None:
                 raise ValueError("The report of this grant is not here now")  # offered again by the relay
-            if self._older(key, item, data):
-                return
+            if self._older(key, item, data) or rounds.grants.get(key, {}).get("piece") == data:
+                return  # the same yes again never prolongs it
             rounds.offered.setdefault(found[0], set()).add((item["slot"], item["actor"]))
             rounds.grants[key] = dict({name: item[name] for name in ("seq", "actor", "since", "take", "beacon")},
-                                      by=(item["owner"], item["node"]), piece=data)
+                                      by=(item["owner"], item["node"]), piece=data,
+                                      until=time.monotonic() + TAKE_HOLD_SECONDS)
             rounds.silent.pop((item["owner"], item["node"]), None)
             rounds._give(*key)
             rounds.touched.add(item["request"])
@@ -2531,4 +2549,61 @@ class GrantKind:
                 item["signature"] = service.gateway.node_loads.sign(item["owner"], _grant_challenge(service.genesis, item))
                 grant["piece"] = encode_piece(dict(item, genesis=service.genesis))
             out.append(grant["piece"])
+        return out
+
+
+class ComputingKind(GrantKind):
+    """The door of a miner told yes says that it still computes: every node prolongs its lease (_prolong)."""
+    name, domain = COMPUTING, "PGN/GOLD/AUDIT-COMPUTING/1"
+    signed = frozenset({"owner", "node", "request", "report", "slot", "actor", "since", "at"})
+
+    def _item(self, data):
+        item = decode_piece(data, self.rounds.service.genesis, self.signed | {"genesis", "signature"})
+        for key in ("request", "report"):
+            _id(item[key])
+        _check_since(item["since"])
+        _require(item["slot"] in (0, 1) and type(item["slot"]) is int
+                 and type(item["since"]) is int and type(item["at"]) is int
+                 and all(type(item[key]) is str for key in ("owner", "node", "actor", "signature")),
+                 "Malformed audit being computed")
+        return item, ((item["request"], item["report"]), item["slot"])
+
+    def verify(self, data):
+        rounds = self.rounds
+        try:
+            item, key = self._item(data)
+            challenge = _grant_challenge(rounds.service.genesis, item, ComputingKind)
+        except Exception:
+            return False
+        if not -TAKE_HOLD_SECONDS < item["at"] - time.time() <= SKEW:
+            return STALE
+        with rounds.lock:
+            grant, view = rounds.grants.get(key), rounds._owner_view()
+            if grant is None or view is None or (item["owner"], item["node"]) not in view[0]:
+                return None  # its yes or its door is not known here yet: judged again
+            if (grant["actor"], grant["since"]) != (item["actor"], item["since"]) or grant.get("computing", 0) > item["at"]:
+                return STALE
+        return rounds.service.gateway.node_loads.verify_signature(item["owner"], item["signature"], challenge)
+
+    def deliver(self, data):
+        item, key = self._item(data)
+        with self.rounds.lock:
+            grant = self.rounds.grants.get(key)
+            if (grant and (grant["actor"], grant["since"]) == (item["actor"], item["since"])
+                    and grant.get("computing", 0) < item["at"]):
+                self.rounds._prolong(*key, item["at"])
+
+    def pieces(self):
+        rounds, loads, out = self.rounds, self.rounds.service.gateway.node_loads, []
+        with rounds.lock:
+            view = rounds._owner_view()
+            live = [] if view is None else [(key, grant, grant["computing"]) for key, grant in rounds.grants.items()
+                                            if "told" in grant and rounds._granted(*key) is grant]
+        for ((request, report), slot), grant, at in live:
+            if grant["told"] is None:  # signed outside the lock, as the yes
+                item = dict(owner=view[1][0], node=view[1][1], request=request, report=report, slot=slot,
+                            actor=grant["actor"], since=grant["since"], at=at)
+                item["signature"] = loads.sign(item["owner"], _grant_challenge(rounds.service.genesis, item, ComputingKind))
+                grant["told"] = encode_piece(dict(item, genesis=rounds.service.genesis))
+            out.append(grant["told"])
         return out

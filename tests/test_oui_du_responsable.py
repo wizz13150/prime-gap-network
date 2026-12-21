@@ -29,7 +29,8 @@ def wallet_signature(owner, message):
     wallet.local = lambda operation, vault, data: hashlib.sha256(data).hexdigest()
     return wallet.sign_work(owner, message)
 
-KINDS = [k for k in (ar.TakenKind, ar.SearchTakenKind, getattr(ar, "GrantKind", None)) if k]
+KINDS = [k for k in (ar.TakenKind, ar.SearchTakenKind, getattr(ar, "GrantKind", None),
+                     getattr(ar, "ComputingKind", None)) if k]
 COMPUTE = 20
 
 
@@ -257,6 +258,32 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
                 begun = sorted(place for place, _ in self.starts)
                 self.assertEqual((self.twice, begun), ([], list(range(6))), "every audit is computed, once")
         self.assertEqual(late, 6, "each place of a stopped door goes to the miner that asks later")
+
+    def test_a_yes_that_came_too_late_frees_its_audit(self):
+        """Ticket of E05 (bench zero-doublon63, 21 Dec 2026): E02 asked at 12:35:34, left 10 s later without a yes, and
+        the yes said meanwhile kept the audit for it until 13:35:34. A yes nobody uses lasts one lease."""
+        late, e06 = 0, "0014" + hashlib.sha256(b"E06").hexdigest()[:40]
+        for place in range(6):
+            with self.subTest(place=place):
+                self.begin(lambda i, j, kind: 9.7 if kind == ar.SEARCH_TAKEN and self.vc.now < slow else 0.6, lasts=400)
+                slow = self.vc.now + 60
+                self.miner("E02", 0, place, 0)
+                self.miner("E06", 1, place, 10 + ar.TAKE_HOLD_SECONDS + 15)
+                self.finish()
+                self.assertEqual((self.twice, self.starts[-1:]), ([], [(place, e06)]))
+                late += len(self.starts) == 1
+        self.assertGreater(late, 0, "at least one yes came too late")
+
+    def test_a_long_audit_keeps_its_place_while_its_miner_computes(self):
+        with patch.object(sys.modules[__name__], "COMPUTE", 5 * ar.TAKE_HOLD_SECONDS):
+            for place in range(6):
+                with self.subTest(place=place):
+                    self.begin(lambda i, j, kind: 0.3, lasts=6 * ar.TAKE_HOLD_SECONDS)
+                    self.miner("slow", 0, place, 0)
+                    for n in range(1, 5):
+                        self.miner(f"other{n}", n % 4, place, n * ar.TAKE_HOLD_SECONDS + 5)
+                    self.finish()
+                    self.assertEqual((self.twice, len(self.starts)), ([], 1))
 
     def test_a_card_waits_once_at_most_for_a_door_that_stopped(self):
         """Node A stopped at 09:17 (bench zero-doublon60): the others offered its audits one after the other, and a
