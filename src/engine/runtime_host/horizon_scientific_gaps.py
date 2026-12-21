@@ -90,8 +90,9 @@ def check_descriptor(folder,descriptor,configuration):
     return path
 
 
-def verify(folder,descriptor,configuration):
-    """Fully stream-verify a sidecar before treating work files as redundant."""
+def verify(folder,descriptor,configuration,rows=None):
+    """Fully stream-verify a sidecar before treating work files as redundant. rows: a list that receives every
+    checked row, for a caller that needs them, so that the archive is read once."""
     expected=header(configuration);path=check_descriptor(folder,descriptor,configuration)
     if digest(path)!=descriptor['sha256']:
         raise ValueError('Scientific gap archive fingerprint differs')
@@ -114,6 +115,7 @@ def verify(folder,descriptor,configuration):
                 if lower<=previous or count>MAX_RECORDS:
                     raise ValueError('Duplicate, unordered, or excessive gap observations')
                 previous=lower
+                if rows is not None:rows.append(row)
     except (OSError,EOFError,json.JSONDecodeError)as error:
         raise ValueError('Scientific gap archive cannot be decoded')from error
     if count!=descriptor['records']:raise ValueError('Scientific gap record count differs')
