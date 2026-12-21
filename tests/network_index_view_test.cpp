@@ -43,6 +43,14 @@ static void words(const QJsonObject& cases) {
     check(fluid.at(0).lines.join(' ').contains("+ 1 declared only, not counted"), "the unproven node is shown apart");
     check(fluid.at(1).value == "28 %", "the load is the fuller kind of places (Light Miner places 10 / 36)");
     check(fluid.at(2).lines.join(' ').contains("temporary refusals: 6 (not congestion)"), "temporary refusals are not congestion");
+    auto onePlace = cases.value("fluid").toObject();
+    auto capacity = onePlace.value("capacity").toObject();
+    capacity.insert("light_used", 1);
+    capacity.insert("light_miners_estimate", 1);
+    onePlace.insert("capacity", capacity);
+    const auto one = networkIndexCards(onePlace);
+    check(one.at(1).lines.last().contains("spare unknown"), "one place cannot prove a second connection");
+    check(!fluid.at(1).lines.last().contains("each keeps"), "two places per miner are only an estimate");
     const auto saturated = networkIndexCards(cases.value("saturated").toObject());
     check(saturated.at(2).lines.first() == "2 nodes refusing for lack of room", "the refusing nodes are counted");
     check(networkIndexWord({}).label == "Network · Unknown", "nothing read yet is unknown");

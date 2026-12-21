@@ -82,6 +82,7 @@ static void map(){
  QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(map,&escape);require(map->selectedPeer()==-1,"Esc did not return to the summary");
 
  auto* legend=view->findChild<QLabel*>("pgn-peers-legend");
+ require(legend&&legend->text().contains("Direct connections to this computer"),"Map counts must have local scope");
  emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));
  require(map->shownPeers()==3&&map->peerCenter(3).isNull()&&legend->text().contains("line-through"),"The legend did not hide the Light Miners");
  emit legend->linkActivated(QString("role:%1").arg(int(PeerRole::LightMiner)));require(map->shownPeers()==4,"The legend did not show them again");

@@ -166,7 +166,9 @@ inline QList<NetworkIndexCard> networkIndexCards(const QJsonObject& index)
         QStringLiteral("Light Miner places %1 / %2").arg(number(capacity, "light_used")).arg(number(capacity, "light_places")),
         QStringLiteral("all Work places %1 / %2 (Light included)").arg(number(capacity, "work_used")).arg(number(capacity, "work_places")),
         QStringLiteral("median per node %1").arg(networkIndexPercent(load.value("median_node_ratio"))),
-        QStringLiteral("≈ %1 Light Miners (each keeps 2 nodes)").arg(number(capacity, "light_miners_estimate")),
+        number(capacity, "light_used") == 1
+            ? QStringLiteral("≈ 1 Light Miner · spare unknown")
+            : QStringLiteral("≈ %1 Light Miners · 2 places assumed").arg(number(capacity, "light_miners_estimate")),
     };
     const auto saturatedNodes = number(congestion, "saturated_nodes");
     congestionCard.lines = {
