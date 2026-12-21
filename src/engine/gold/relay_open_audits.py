@@ -143,7 +143,10 @@ def open_audit_route(gateway, action, payload):
             # A historical job already contains both slots. Preserve the old
             # wire response when there are no autonomous reports to process.
             capacity = AUDIT_SLOTS_PER_TICKET - (2 if result["answer"] else 0)
+            reading = service.autonomous.reading(head["head_hash"])  # before the offers: read meanwhile, asked once more
             offers = service.autonomous.offers(actor, head["head_hash"], capacity)
+            if reading and not offers:
+                result["reading"] = True  # an older miner does not look at it
             if offers:
                 result["answer"] = result["answer"][:1]
                 result["autonomous"] = offers

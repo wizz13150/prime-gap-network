@@ -277,5 +277,69 @@ class LookupRequest(unittest.TestCase):
                     looking.join()
 
 
+class NoTicketWithoutAnAuditWhileReportsWait(unittest.TestCase):
+    """WIZZ, 21 December 2026: 62 tickets of 129 started without an audit while finished reports waited."""
+
+    def ticket(self, *, reading=None, refused=0, waiting=20):
+        """The audits computed and refused between two tickets. `reading`: seconds around the end of the search while
+        the node has not read the new block; `refused`: the first audits that another miner had begun."""
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder)
+            queue, left, ends, search = list(range(waiting)), [refused], [], miner.miner.compute_planned
+
+            def searched(assignment, run_job, on_native_finished=None):
+                if not ends:
+                    ends.append(monotonic() + SEARCH)
+                return search(assignment, run_job, on_native_finished)
+
+            def round_(head):
+                now = monotonic()
+                miner.handoff._round_reached, miner.handoff._node_reading = True, False
+                if not ends or now < ends[0] - LEAD or not miner.handoff._may_take():
+                    return ()
+                if reading and ends[0] + reading[0] <= now <= ends[0] + reading[1]:
+                    miner.handoff._node_reading = True
+                    return ()
+                count = min(miner.handoff._take_audits, len(queue))
+                return tuple(SimpleNamespace(expires_at=None, number=queue.pop(0)) for _ in range(count))
+
+            def compute(audit, submit=None):
+                if left[0]:
+                    left[0] -= 1
+                    miner.note("refused")
+                    return False
+                miner.note("audit")
+                return True
+
+            miner.miner.compute_planned = searched
+            miner.handoff.open_audit_round, miner.handoff.compute = round_, compute
+            miner.handoff._offer_rosettes_aside = lambda cancelled: None
+            miner.run()
+            between = [what for what, _ in miner.events[miner.order("ready 1"):miner.order("search 1")]]
+            idle = miner.at("search 1") - miner.at("ready 1")
+            return between.count("audit"), between.count("refused"), idle
+
+    def test_three_audits_when_nothing_is_wrong(self):
+        self.assertEqual(self.ticket()[:2], (3, 0))
+
+    def test_a_node_still_reading_the_block_is_asked_again(self):
+        self.assertEqual(self.ticket(reading=(-LEAD, 1.5))[:2], (3, 0))
+
+    def test_a_node_that_stays_behind_does_not_hold_the_card(self):
+        with mock.patch.object(compact_audit_worker, "NODE_READING_WAIT_SECONDS", 3.0):
+            computed, _, idle = self.ticket(reading=(-LEAD, 60))
+        self.assertEqual(computed, 0)
+        self.assertLess(idle, 3.0)
+
+    def test_audits_begun_by_another_miner_are_replaced(self):
+        self.assertEqual(self.ticket(refused=3)[:2], (3, 3))
+        self.assertEqual(self.ticket(refused=1)[:2], (3, 1), "never more than the audits of one ticket")
+
+    def test_a_node_that_refuses_everything_does_not_hold_the_card(self):
+        computed, refused, idle = self.ticket(refused=99, waiting=99)
+        self.assertEqual((computed, refused), (0, 3 * (1 + cycle.AUDIT_REPLACEMENT_ROUNDS)))
+        self.assertLess(idle, 10)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

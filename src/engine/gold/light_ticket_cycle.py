@@ -66,6 +66,9 @@ TICKET_HOUR_ENDS = "_ticket_hour_ends"
 # such request every 5 s, and a ticket never waits more than 20 s after the request for the answer.
 AUDIT_LOOKUP_INTERVAL_SECONDS = 5.0
 AUDIT_LOOKUP_WAIT_SECONDS = 20.0
+# Audits that another miner had begun are replaced before the ticket starts: this many lookups at most, 5 s each.
+AUDIT_REPLACEMENT_ROUNDS = 3
+AUDIT_REPLACEMENT_WAIT_SECONDS = 5.0
 # A node keeps a miner's ticket until its report is staged: asked during the search, the next ticket is the one
 # being searched. The loop waits this long at most for the report it has just handed over to be staged, then asks
 # again (18 Dec 2026, bench lot131i: replaying that ticket behind a relay look stopped the GPU up to 14 s).
@@ -896,11 +899,12 @@ class LightTicketCycle:
                 # Stop after this ticket: no audit is taken from the moment it is asked; those already taken come back.
                 return audit_take_stopped.is_set() or audit_cancelled.is_set() or stopping() or self.draining()
 
-            def prefetch_audits(*, asked=False):
+            def prefetch_audits(*, asked=False, take=None):
                 if follow_gold_plan and not asked:
                     # This look is for the next ticket: it takes nothing before the loop asks near the end of it.
                     audit_handoff.withdraw_lookup()
-                return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET)
+                return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET,
+                                            *(() if take is None else (take,)))
 
             def refresh_assignment(head, planned, number):
                 status = None
@@ -944,13 +948,17 @@ class LightTicketCycle:
                         or ticket_hour_over(planned))
 
             def run_audits(prepared):
+                """How many were refused: another miner had begun them, or their search could not be kept."""
+                refused = 0
                 for audit in prepared:
                     if stopping():
                         break
                     if submit_audit is None:
-                        audit_handoff.compute(audit)
+                        kept = audit_handoff.compute(audit)
                     else:
-                        audit_handoff.compute(audit, submit=submit_audit)
+                        kept = audit_handoff.compute(audit, submit=submit_audit)
+                    refused += kept is False
+                return refused
 
             def lookup_for_this_ticket():
                 """The relay lookup this ticket must hear back from before it starts, or None."""
@@ -962,22 +970,40 @@ class LightTicketCycle:
                 return audit_handoff.request_lookup(min_interval=AUDIT_LOOKUP_INTERVAL_SECONDS)
 
             def run_prepared_audits():
+                """The audits owed before this ticket. One that another miner had begun is replaced at once by another
+                one (WIZZ, 21 Dec 2026: the ticket started without it, reports waiting), a few times at most."""
+                missing = run_audit_round()
+                for _ in range(AUDIT_REPLACEMENT_ROUNDS):
+                    if not missing or not follow_gold_plan or stopping() or self.draining():
+                        break
+                    missing = run_audit_round(missing)
+                if (follow_gold_plan and prepared_audit is None and missing is not None
+                        and not stopping() and not self.draining()):
+                    start_next_lookup()
+
+            def start_next_lookup():
+                nonlocal prepared_audit
+                prepared_audit = prefetch_audits()
+
+            def run_audit_round(replace=None):
+                """One lookup and its audits: how many were refused, None when nothing was found."""
                 nonlocal prepared_audit
                 if follow_gold_plan and not stopping() and not self.draining():
                     # A ticket never starts on a guess: the background lookup backs off up to a
                     # minute, so the relays are asked again before each ticket, even just after a
                     # restart. An audit they hold then runs before this ticket, not after it.
-                    request = lookup_for_this_ticket()
+                    request = lookup_for_this_ticket() if replace is None else audit_handoff.request_lookup()
                     if request is not None:
                         if prepared_audit is None:
-                            prepared_audit = prefetch_audits(asked=True)
+                            prepared_audit = prefetch_audits(asked=True, take=replace)
                         # A lookup that finds audits completes the future instead of `finished`.
                         prepared_audit.add_done_callback(lambda _: request.finished.set())
-                        deadline = request.asked_at + AUDIT_LOOKUP_WAIT_SECONDS
+                        deadline = request.asked_at + (AUDIT_LOOKUP_WAIT_SECONDS if replace is None
+                                                       else AUDIT_REPLACEMENT_WAIT_SECONDS)
                         while not request.finished.wait(0.05) and not stopping() and monotonic() < deadline:
                             pass
                 if prepared_audit is None:
-                    return
+                    return None
                 if self.draining():
                     # No new audit from the request on, even while an owed ticket computes (Fable audit 7, S3).
                     # The background search takes nothing more: it returns at once, with the audits it had
@@ -988,16 +1014,17 @@ class LightTicketCycle:
                 while not prepared_audit.done():
                     # The ticket starts: an audit found later is not taken. One already being taken is computed first.
                     if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping():
-                        return
+                        return None
                     sleep(0.05)
                 prepared = prepared_audit.result()
                 prepared_audit = None
                 if follow_gold_plan:
                     prepared = tuple(audit for audit in prepared
                                      if audit.expires_at is None or audit.expires_at > time())
-                run_audits(prepared)
-                if prepared and not stopping() and not self.draining():
-                    prepared_audit = prefetch_audits()
+                refused = run_audits(prepared)
+                if not follow_gold_plan and prepared and not stopping() and not self.draining():
+                    start_next_lookup()
+                return refused if prepared else None
 
             def leaving(kind, error, trace):
                 """Whatever ends this plan (a ticket past its hour, a new plan, an outage), the audits already taken are
