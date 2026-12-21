@@ -497,6 +497,56 @@ class OpenAuditService:
         except READ_UNAVAILABLE:
             # One unreadable draw must not hide other tickets or enter the cache.
             return None
+        return self._store_draw(head, key, actor, member, result)
+
+    def _draws_ahead(self, head, wanted):
+        """Read the draws of this tip the cache lacks in one Core call (getpgngoldauditdraws): wanted is
+        [(range_number, member)]. A Core without that call, or a call that fails, leaves them to _draw_at, one by
+        one, as before. Bench 52, 21 Dec 2026: about twenty calls one after another at each block, each one reading
+        the chain's history again under cs_main, took 12 to 14 s under load."""
+        if self.__dict__.get("draws_call") is not True or not wanted:
+            return
+        keys = []
+        with self._lock:
+            if self._draws[0] != head:  # a new tip: its cache starts here, as in _draw_at
+                self._display_members.clear()
+                self._draws = (head, {})
+                self._audited_draws.clear()
+            cache = self._draws[1]
+            for range_number, member in wanted:
+                key = (range_number, None, None if member is None else tuple(sorted(member.items())))
+                if key not in cache and (range_number, member, key) not in keys:
+                    keys.append((range_number, member, key))
+        for start in range(0, len(keys), 256):
+            part = keys[start:start + 256]
+            try:
+                results = self.rpc.call("getpgngoldauditdraws", [head, [
+                    dict(range=n, **({} if member is None else {"report": member})) for n, member, _ in part]])
+            except READ_UNAVAILABLE:
+                return
+            except CoreRpcError:
+                return
+            if type(results) is not list or len(results) != len(part):
+                return
+            for (_, member, key), result in zip(part, results):
+                if type(result) is dict and "error" not in result:
+                    self._store_draw(head, key, None, member, result)
+
+    def probe_draws_call(self):
+        """Does this node's Core answer getpgngoldauditdraws? Asked once when the node starts serving, on a tip no
+        Core holds: a Core that knows the call refuses the tip, an older one does not know the method (-32601) and
+        is asked one draw at a time, as before."""
+        try:
+            self.rpc.call("getpgngoldauditdraws", ["00" * 32, []])
+        except CoreRpcError as error:
+            self.draws_call = error.code != -32601
+        except Exception:
+            self.draws_call = False
+        else:
+            self.draws_call = True
+        return self.draws_call
+
+    def _store_draw(self, head, key, actor, member, result):
         if (type(result) is not dict or type(result.get("audited")) is not bool
                 or any(type(result.get(field)) is not str or not result[field]
                        for field in ("request_id", "owner", "report_id"))):
@@ -1939,15 +1989,27 @@ class OpenAuditService:
                 self.step()
             except Exception:
                 self.stats["errors"] += 1
-            self._stop.wait(1.0)
+            # A new tip wakes the next turn at once (LightGateway.watch_head): course zero-doublon52 saw a block read
+            # up to 1 s plus a turn after it came, and an answer of that block refused meanwhile.
+            self._wake.wait(1.0)
+            self._wake.clear()
 
     def start(self):
         self._stop.clear()
+        self._wake = threading.Event()
+        listeners = getattr(self.gateway, "__dict__", {}).setdefault("tip_listeners", [])
+        listeners.append(self._wake.set)
         self._thread = threading.Thread(target=self._run, name="gold-open-audits", daemon=True)
         self._thread.start()
 
     def stop(self):
         self._stop.set()
+        wake = getattr(self, "_wake", None)
+        if wake is not None:
+            wake.set()
+            listeners = getattr(self.gateway, "__dict__", {}).get("tip_listeners", [])
+            if wake.set in listeners:
+                listeners.remove(wake.set)
         if self._thread is not None:
             self._thread.join(3)
         self._worker.shutdown(wait=False, cancel_futures=True)

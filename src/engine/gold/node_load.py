@@ -261,6 +261,18 @@ class NodeLoadService:
         if old is not None:
             self._retired.append(old)
 
+    def doors(self):
+        """The nodes that hand out audits now, alike on every node that hears the same announcements: (owner, node) of
+        each announcement fresher than FRESH, this node's own included once it has announced. Sorted."""
+        now = self.wall()
+        with self._lock:
+            return sorted(key for key, fields in self._held.items()
+                          if type(fields.get("time")) is int and now - fields["time"] <= FRESH)
+
+    def me(self):
+        """This node's place in doors()."""
+        return self.owner, self.node
+
     def retired(self):
         """The relay ids to withdraw from the relay's store (replaced or expired announcements)."""
         with self._lock:

@@ -77,6 +77,24 @@ def _planned_work_bad_request_code(reply):
     return None
 
 
+# A miner keeps its TLS connections to its node open (HTTP keep-alive; gold_gateway_server parks them): no TCP and
+# TLS handshake for each question. A connection idle longer than this is not used again (the node keeps it 60 s);
+# one the node closed meanwhile is opened again once, before any answer was read.
+CONNECTION_IDLE_SECONDS = 15.0
+CONNECTIONS_KEPT = 4  # per node
+
+
+# Server push (Stratum's model, by long polling): a miner keeps one status-next question open with its node, which
+# answers it when a new block arrives (gold_gateway_server._HeadRoom) or after 4 s. Between two answers the miner reads
+# its node's status from that question's last answer: no exchange at all. A node that does not answer status-next
+# (an older one) is asked /v1/status as before.
+PUSHED_FRESH_SECONDS = 6.0  # the node answers a held question within 4 s: older, the push is not trusted
+PUSH_WATCHERS = 2
+
+
+class _StaleConnection(Exception):
+    """A kept connection the node had closed: the request is sent again on a new one."""
+
 class WorkConnectionError(RuntimeError):
     observation = None
 
@@ -594,6 +612,8 @@ class LightWorkClient:
         self._ca_bytes = _read_trust(ca_file) if ca_file else None
         self._tls_context = ssl.create_default_context(cadata=self._ca_bytes.decode("ascii")) if ca_file else None
         self._tls_lock = Lock()
+        self._kept_connections = {}  # endpoint -> [(when, context, connection)], the newest last
+        self._pushed = {}  # endpoint -> [status, when] kept current by a status-next watcher; None: not served
         self._work_route_lock = Lock()
         self._ca_file = ca_file
         self._door_lock = Lock()
@@ -697,6 +717,91 @@ class LightWorkClient:
         raise last_error
 
     def _exchange_at(self, endpoint, method, route, schema, payload):
+        pushed = route == "/v1/status" and method == "GET" and payload is None
+        if pushed:
+            status = self._pushed_status(endpoint)
+            if status is not None:
+                return status
+        try:
+            response = self._exchange_once(endpoint, method, route, schema, payload, True)
+        except _StaleConnection:
+            response = self._exchange_once(endpoint, method, route, schema, payload, False)
+        if pushed and response.get("status_next") is True:
+            self._watch_head(endpoint, response)
+        return response
+
+    def _pushed_status(self, endpoint):
+        with self._tls_lock:
+            entry = self.__dict__.get("_pushed", {}).get(endpoint)
+            if entry is None or entry[0] is None or perf_counter() - entry[1] > PUSHED_FRESH_SECONDS:
+                return None
+            return dict(entry[0])
+
+    def _watch_head(self, endpoint, status):
+        """Keep a status-next question open with this node, at most PUSH_WATCHERS nodes."""
+        with self._tls_lock:
+            pushed = self.__dict__.setdefault("_pushed", {})
+            if endpoint in pushed or len(pushed) >= PUSH_WATCHERS:
+                return
+            pushed[endpoint] = [dict(status), perf_counter()]
+        Thread(target=self._head_watcher, args=(endpoint,), name="light-head-push", daemon=True).start()
+
+    def _head_watcher(self, endpoint):
+        failures = 0
+        while True:
+            with self._tls_lock:
+                entry = self._pushed[endpoint]
+                after = None if entry[0] is None else entry[0]["head_hash"]
+            if after is None:
+                try:
+                    status = self._exchange_once(endpoint, "GET", "/v1/status", "PGN_LIGHT_STATUS_V1", None, False)
+                except (WorkConnectionError, _StaleConnection):
+                    sleep(min(5.0, 0.5 * 2 ** failures))
+                    failures += 1
+                    continue
+            else:
+                try:
+                    try:
+                        status = self._exchange_once(endpoint, "POST", "/v1/status-next", "PGN_LIGHT_STATUS_V1",
+                                                     {"after": after}, True)
+                    except _StaleConnection:
+                        status = self._exchange_once(endpoint, "POST", "/v1/status-next", "PGN_LIGHT_STATUS_V1",
+                                                     {"after": after}, False)
+                except WorkConnectionError as error:
+                    if (getattr(error, "observation", None) or {}).get("http_status") in (400, 404):
+                        with self._tls_lock:
+                            entry[0] = None
+                            entry[1] = float("-inf")
+                        return  # an older node: /v1/status as before, never asked again
+                    with self._tls_lock:
+                        entry[0] = None
+                    failures += 1
+                    sleep(min(5.0, 0.5 * 2 ** failures))
+                    continue
+            failures = 0
+            with self._tls_lock:
+                entry[0], entry[1] = dict(status), perf_counter()
+
+    def _kept_connection(self, endpoint, context):
+        """The newest connection kept for this node with this TLS context, if it is fresh enough."""
+        now = perf_counter()
+        with self._tls_lock:
+            kept = self._kept_connections.get(endpoint, [])
+            while kept:
+                when, used, connection = kept.pop()
+                if used is context and now - when < CONNECTION_IDLE_SECONDS and connection.sock is not None:
+                    return connection
+                connection.close()
+        return None
+
+    def _keep_connection(self, endpoint, context, connection):
+        with self._tls_lock:
+            kept = self._kept_connections.setdefault(endpoint, [])
+            kept.append((perf_counter(), context, connection))
+            while len(kept) > CONNECTIONS_KEPT:
+                kept.pop(0)[2].close()
+
+    def _exchange_once(self, endpoint, method, route, schema, payload, reuse):
         body = None if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
         headers = {"Accept": "application/json"}
         if body is not None:
@@ -710,11 +815,15 @@ class LightWorkClient:
         if key_changed:
             # Its key already changed: go straight to the public authority's check.
             context = self._public_authority_tls()
-        connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
+        connection = self._kept_connection(endpoint, context) if reuse and not key_changed else None
+        reused = connection is not None
+        if not reused:
+            connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
         http_status = None
         started = perf_counter()
         cut = False
         verdict = False
+        keep = stale = False
 
         def annotate(error):
             error.at(endpoint, route, http_status)
@@ -724,46 +833,47 @@ class LightWorkClient:
             return error
 
         try:
-            try:
-                connection.connect()
-            except ssl.SSLCertVerificationError:
-                renewed = self._reload_trust(context)
-                if renewed is None:
+            if not reused:  # a kept connection was checked when it was opened
+                try:
+                    connection.connect()
+                except ssl.SSLCertVerificationError:
+                    renewed = self._reload_trust(context)
+                    if renewed is None:
+                        with self._tls_lock:
+                            self._key_changed.discard(endpoint)  # The next exchange tries the pinned path again.
+                        raise
+                    # The gateway renewed its own certificate since this miner started: same key, new file.
+                    connection.close()
+                    context = renewed
+                    connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
+                    try:
+                        connection.connect()
+                    except ssl.SSLError:
+                        with self._tls_lock:
+                            self._key_changed.discard(endpoint)
+                        raise
+                except ssl.SSLError:
                     with self._tls_lock:
                         self._key_changed.discard(endpoint)  # The next exchange tries the pinned path again.
                     raise
-                # The gateway renewed its own certificate since this miner started: same key, new file.
-                connection.close()
-                context = renewed
-                connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
-                try:
-                    connection.connect()
-                except ssl.SSLError:
-                    with self._tls_lock:
-                        self._key_changed.discard(endpoint)
-                    raise
-            except ssl.SSLError:
-                with self._tls_lock:
-                    self._key_changed.discard(endpoint)  # The next exchange tries the pinned path again.
-                raise
-            certificate = connection.sock.getpeercert(binary_form=True)
-            if not certificate or not compare_digest(certificate_key_pin(certificate), pin):
-                if endpoint not in self._public_gateways:
-                    raise WorkServiceUnavailable("Work-service public-key pin differs")
-                public = self._public_authority_tls()
-                if context is not public:
-                    # The pinned path may trust a private authority: verify again with public authorities only.
-                    connection.close()
-                    connection = HTTPSConnection(host, port, timeout=self.timeout, context=public)
-                    try:
-                        connection.connect()
-                    except ssl.SSLError as error:
-                        raise WorkServiceUnavailable("Work-service public-key pin differs") from error
-                    if not connection.sock.getpeercert(binary_form=True):
+                certificate = connection.sock.getpeercert(binary_form=True)
+                if not certificate or not compare_digest(certificate_key_pin(certificate), pin):
+                    if endpoint not in self._public_gateways:
                         raise WorkServiceUnavailable("Work-service public-key pin differs")
-                with self._tls_lock:
-                    self._key_changed.add(endpoint)
-                _note_key_change(host, port)
+                    public = self._public_authority_tls()
+                    if context is not public:
+                        # The pinned path may trust a private authority: verify again with public authorities only.
+                        connection.close()
+                        connection = HTTPSConnection(host, port, timeout=self.timeout, context=public)
+                        try:
+                            connection.connect()
+                        except ssl.SSLError as error:
+                            raise WorkServiceUnavailable("Work-service public-key pin differs") from error
+                        if not connection.sock.getpeercert(binary_form=True):
+                            raise WorkServiceUnavailable("Work-service public-key pin differs")
+                    with self._tls_lock:
+                        self._key_changed.add(endpoint)
+                    _note_key_change(host, port)
             connection.request(method, route, body=body, headers=headers)
             with connection.getresponse() as reply:
                 http_status = reply.status
@@ -830,6 +940,7 @@ class LightWorkClient:
                 if len(data) > response_limit:
                     raise WorkConnectionError("Work-service response exceeded its limit")
                 response = json.loads(data)
+                keep = getattr(reply, "will_close", True) is False  # read to its end, and the node keeps it open
                 if receipt_rejected:
                     if response == {"schema": "PGN_LIGHT_ERROR_V1", "error": "invalid_scope"}:
                         raise WorkReceiptRejected("The gateway declined the compact receipt at this head")
@@ -851,6 +962,9 @@ class LightWorkClient:
                         raise WorkPlanInactive("The ticket plan is unavailable at the requested head")
                     raise WorkConnectionError("Work service returned HTTP 403")
         except (OSError, IncompleteRead) as error:
+            if reused and http_status is None:
+                stale = True  # closed by the node while it was idle: asked again on a new connection
+                raise _StaleConnection() from error
             cut = True
             raise annotate(WorkServiceUnavailable("Work-service connection failed")) from error
         except ValueError as error:
@@ -859,8 +973,12 @@ class LightWorkClient:
             annotate(error)
             raise
         finally:
-            connection.close()
-            self._report_exchange(host, port, perf_counter() - started, http_status, cut, route, verdict=verdict)
+            if keep:
+                self._keep_connection(endpoint, context, connection)
+            else:
+                connection.close()
+            if not stale:
+                self._report_exchange(host, port, perf_counter() - started, http_status, cut, route, verdict=verdict)
         if (not isinstance(response, dict) or response.get("schema") != schema
                 or response.get("genesis") != self.genesis
                 or not SHA256_HEX.fullmatch(str(response.get("head_hash", "")))

@@ -932,13 +932,16 @@ class LightTicketCycle:
                         or ticket_hour_over(planned))
 
             def run_audits(prepared):
-                for audit in prepared:
+                for index, audit in enumerate(prepared):
                     if stopping():
                         break
+                    extra = {}
+                    if getattr(audit_handoff, "takes_ahead", False) is True and index + 1 < len(prepared):
+                        extra["following"] = prepared[index + 1]  # taken while this one computes
                     if submit_audit is None:
-                        audit_handoff.compute(audit)
+                        audit_handoff.compute(audit, **extra)
                     else:
-                        audit_handoff.compute(audit, submit=submit_audit)
+                        audit_handoff.compute(audit, submit=submit_audit, **extra)
 
             def lookup_for_this_ticket():
                 """The relay lookup this ticket must hear back from before it starts, or None."""

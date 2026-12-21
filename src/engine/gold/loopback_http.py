@@ -51,7 +51,8 @@ POST_OPERATIONS = {"/v1/reconcile": "reconcile", "/v1/prepare": "prepare", "/v1/
                    "/v1/open-audit-answer": "open_audit_answer",
                    "/v1/self-reservation-offer": "self_reservation_offer",
                    "/v1/self-reservation": "self_reservation",
-                   "/v1/self-reservation-end": "self_reservation_end"}
+                   "/v1/self-reservation-end": "self_reservation_end",
+                   "/v1/status-next": "status"}
 GET_OPERATIONS = {"/v1/status": "status", "/v1/ticket-atlas": "ticket_atlas",
                   "/v1/network-metrics": "network_metrics", "/v1/audit-backlog": "audit_backlog",
                   "/v1/work-peers": "work_peers", "/v1/network-index": "network_index"}
@@ -70,7 +71,7 @@ LOCAL_OPERATIONS = frozenset({"/v1/owned-work-reserve", "/v1/owned-ticket-state"
 # chain, or pass on an event its author signed. Left out on purpose: LOCAL_OPERATIONS and /v1/work-peers (the
 # node's own miner), the replica, plan approval, payment vote and legacy routes.
 LIGHT_MINER_ROUTES = frozenset({
-    "/v1/status", "/v1/network-metrics", "/v1/audit-backlog", "/v1/ticket-atlas",
+    "/v1/status", "/v1/status-next", "/v1/network-metrics", "/v1/audit-backlog", "/v1/ticket-atlas",
     "/v1/self-reservation-offer", "/v1/self-reservation", "/v1/self-reservation-end",
     "/v1/planned-work", "/v1/planned-report", "/v1/planned-gold-work", "/v1/planned-gold-submit",
     "/v1/planned-gold-batch", "/v1/planned-gold-inclusion",
@@ -273,6 +274,21 @@ class _Handler(BaseHTTPRequestHandler):
         self.request.settimeout(2.0)
         super().setup()
 
+    def handle(self):
+        """A listener that parks its idle connections (gold_gateway_server: persistent connections) answers one
+        request per turn: the connection then waits for the next one outside the worker pool."""
+        if not getattr(self.server, "parks", False):
+            return super().handle()
+        self.close_connection = True
+        self.handle_one_request()
+
+    def _keeps_open(self):
+        """Keep this connection for the client's next request: its listener parks idle connections, the client did
+        not ask to close, and the request was read to its end."""
+        return (getattr(self.server, "parks", False) is True and getattr(self, "_body_consumed", True) is True
+                and self.request_version in ("HTTP/1.0", "HTTP/1.1") and self.headers is not None
+                and "close" not in self.headers.get("Connection", "").lower())
+
     def log_message(self, _format, *_args):
         # This harness emits no identities, request bodies, or transport logs.
         pass
@@ -284,12 +300,13 @@ class _Handler(BaseHTTPRequestHandler):
                       and _accepts_gzip(self.headers.get("Accept-Encoding", "")))
         if compressed:
             body = compress(body, compresslevel=1, mtime=0)
-        self.close_connection = True
+        keep = self._keeps_open()
+        self.close_connection = not keep
         self.send_response_only(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
+        self.send_header("Connection", "keep-alive" if keep else "close")
         if work_view:
             self.send_header("Vary", "Accept-Encoding")
         if compressed:
@@ -425,6 +442,9 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             self._error(HTTPStatus.BAD_REQUEST, "invalid_json")
             return
+        if path == "/v1/status-next":
+            self._status_next(payload)
+            return
         operation = getattr(self.server.gateway, POST_OPERATIONS[path], None)
         if (self._local_client() and getattr(self.server.gateway, "application_owned_work", False)
                 and path in OWNED_POST_OPERATIONS):
@@ -433,6 +453,25 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
             return
         self._invoke(operation, payload)
+
+    def _status_next(self, payload):
+        """The node's status once its head is no longer `after` (server push by long polling, as Stratum pushes new
+        work): answered at once when the head already moved, else held outside the worker pool (gold_gateway_server
+        _HeadRoom) and answered when the node's Core wakes it on a new block, or after HEAD_HOLD_SECONDS."""
+        room = getattr(self.server, "head_room", None)
+        if room is None:
+            self._error(HTTPStatus.NOT_FOUND, "capability_unavailable")
+            return
+        after = payload.get("after") if type(payload) is dict and len(payload) == 1 else None
+        if type(after) is not str or len(after) != 64:
+            self._error(HTTPStatus.BAD_REQUEST, "invalid_scope")
+            return
+        status, result = work_operation_result(self.server.gateway.status)
+        if (status == HTTPStatus.OK and result.get("head_hash") == after and self._keeps_open()
+                and room.hold(self.request, self.client_address)):
+            self.close_connection, self._held = False, True
+            return
+        self._send_json(status, result)
 
     def _invoke(self, operation, *args):
         status, result = work_operation_result(operation, *args)

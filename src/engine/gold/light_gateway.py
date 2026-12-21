@@ -28,6 +28,9 @@ REPORT_PROPOSAL_FIELDS = frozenset({
     "genesis", "parent", "request_id", "ticket", "report_root", "report_id", "challenge", "accepted",
 })
 SWEEP_HEAD_SECONDS = 0.5  # see LightGateway.sweep_head
+HEAD_WAIT_MS = 500  # see LightGateway.watch_head
+HEAD_MEMORY_SECONDS = 1.0
+GENESIS_CHECK_SECONDS = 60.0
 ENVELOPE = re.compile(r"(?:[0-9a-f]{2}){1,4096}")
 
 
@@ -259,7 +262,43 @@ class LightGateway:
         finally:
             self._sweep.opening = False
 
+    def watch_head(self, stop):
+        """One thread of a full node keeps Core's head in memory; every other reading of the head takes it from there.
+        Course zero-doublon52 (WIZZ, 20 Dec 2026, 25 miners, load 35 on 8 cores): each node asked its Core for the head
+        2,500 to 4,000 times a minute (getblockchaininfo, getblockhash 0), each call in the queue of the heavy ones
+        (a block template, a ticket plan: up to 4.2 s), and one head read waited up to 3.9 s; the miner asking with it.
+        Here Core is read once, then waitfornewblock (Core's own tip notification, no lock while it waits) answers
+        within milliseconds of a new tip or after HEAD_WAIT_MS: about 240 calls a minute, from one thread. A head older
+        than HEAD_MEMORY_SECONDS (Core silent) is never served: the reading falls back to Core, as before. Nothing is
+        judged on memory alone that was not before: every Core call given a head still refuses a tip that moved."""
+        while not stop.is_set():
+            try:
+                head = self._read_head()
+                before = self.__dict__.get("_memory")
+                self._memory = monotonic(), head
+                if before is None or before[1]["head_hash"] != head["head_hash"]:
+                    for wake in list(self.__dict__.get("tip_listeners", ())):  # the audit service, at once
+                        try:
+                            wake()
+                        except Exception:
+                            pass
+                self._call("waitfornewblock", [HEAD_WAIT_MS, head["head_hash"]])
+            except Exception:
+                self._memory = None
+                stop.wait(0.2)
+        self._memory = None
+
+    def _remembered(self):
+        """The head the watching thread read less than HEAD_MEMORY_SECONDS ago, or None."""
+        memory = self.__dict__.get("_memory")
+        if memory is None or monotonic() - memory[0] >= HEAD_MEMORY_SECONDS:
+            return None
+        return dict(memory[1])
+
     def _head(self):
+        remembered = self._remembered()
+        if remembered is not None:
+            return remembered
         sweep = self._sweep
         if not getattr(sweep, "opening", False):
             return self._read_head()
@@ -286,9 +325,22 @@ class LightGateway:
         }
 
     def status(self):
-        """GET /v1/status. Reporting readiness does not grant mining permission."""
-        _wire(self._call("getblockhash", [0]) == self.genesis, "chain genesis")
-        return {"schema": "PGN_LIGHT_STATUS_V1", **self._head()}
+        """GET /v1/status. Reporting readiness does not grant mining permission.
+        While the head is watched (watch_head), block 0 is read once a minute, never for each question: the 1,538
+        status questions a minute of course zero-doublon52 each read it."""
+        if self._remembered() is not None:
+            self._check_genesis()
+        else:
+            _wire(self._call("getblockhash", [0]) == self.genesis, "chain genesis")
+        status = {"schema": "PGN_LIGHT_STATUS_V1", **self._head()}
+        if self.__dict__.get("head_pushed") is True and self._remembered() is not None:
+            status["status_next"] = True  # this node pushes its next block (loopback_http._status_next)
+        return status
+
+    def _check_genesis(self):
+        if monotonic() - self.__dict__.get("_genesis_checked", -GENESIS_CHECK_SECONDS) >= GENESIS_CHECK_SECONDS:
+            _wire(self._call("getblockhash", [0]) == self.genesis, "chain genesis")
+            self._genesis_checked = monotonic()
 
     def _match_head(self, exact, head):
         _wire(type(exact) is dict and exact.get("genesis") == self.genesis, "native genesis")
@@ -379,7 +431,9 @@ class LightGateway:
         return {"schema": "PGN_LIGHT_RECONCILE_V1", **head, "work_duty": duty, "items": items}
 
     def _ready_head(self, expected_head, operation):
-        status = self.status()
+        # While the head is watched, the head alone: the whole status packet (plan, epoch, door fields) was built
+        # here for each miner request and thrown away but for these four keys.
+        status = self.status() if self._remembered() is None else (self._check_genesis() or self._head())
         head = {key: status[key] for key in ("genesis", "head_hash", "head_height", "ready")}
         if expected_head is not None and expected_head != head["head_hash"]:
             raise HeadChanged("Expected head is no longer current")

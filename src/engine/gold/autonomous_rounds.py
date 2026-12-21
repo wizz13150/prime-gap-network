@@ -67,6 +67,11 @@ HEAD_WAIT_STEPS, HEAD_WAIT_SECONDS = 6, 0.5  # an answer on a block not read yet
 # whose search ranks second stops (Alex 19 Dec 2026: no audit computed twice). It asks its door this often while it
 # computes, as the second miner of a ticket does (light_ticket_cycle TAKEN_CHECK_SECONDS).
 SEARCH_CHECK_SECONDS = 3.0
+# One node hands out each audit place (rendezvous hashing, Thaler and Ravishankar 1996): every node computes the same
+# owner from the doors it hears (node_load). The others offer it only once it stayed free this long (an owner with no
+# free miner, a node that only watches, a node gone): then the takes that may cross are awaited, as before. Safety
+# never rests on it (a crossing is still awaited and ranked): it only says how long an owner keeps its place first.
+OWNER_FALLBACK_SECONDS = 3.0
 # A door may hold a search whose reply was lost: the miner asks again before it leaves, or the audit waits an hour
 # for a miner that went to other work (Astra, 20 Dec 2026, replayed on two doors).
 SEARCH_TRIES = 5
@@ -94,6 +99,11 @@ SEARCH_TAKEN = "taken-audit-search"
 MAX_DISPUTES = 8  # per report: enough to show that an audit failed
 MAX_TAKES = 3 * 8  # per audit: eight successive miners (762d54a6), three takes each; the next ones hold nothing
 MAX_OFFERED = 256  # per report: the miners it was handed to, a bound only
+# The answers kept here, by (report request, slot, miner, proofs): an answer sent again after its block placed the
+# report and its audits is told "accepted" again, as the first time (idempotent submission). Bench 52, 21 Dec 2026:
+# E05's answer to ticket 97 was kept by node A and placed in block 10, but A replied too late; E05 sent it again and was
+# told "Unknown autonomous report at this head", counted as refused and lost.
+MAX_KEPT_ANSWERS = 4096
 
 
 def _search_rank(report, actor, slot, began):
@@ -242,10 +252,13 @@ class AutonomousWorker:
         """The function that gives (count, trace) for each centile of this slot."""
         return self.compute
 
-    def perform(self, worker, task, submit):
+    def perform(self, worker, task, submit, following=None):
         """Voie B: the cards of one machine claim an audit in their shared folder before asking the door, so two
-        cards never begin it, even in the same second (which the door, seeing one identity, cannot tell apart)."""
-        claim = _card_claim(worker, task)
+        cards never begin it, even in the same second (which the door, seeing one identity, cannot tell apart).
+        following: the audit this card computes next. Its claim and its take are made while this one computes
+        (_take_ahead), so the door's wait for crossing takes (note_taken, 3 s) no longer leaves the card idle."""
+        ahead = _taken_ahead(worker, task)
+        claim, taken = ahead if ahead is not None else (_card_claim(worker, task), None)
         if claim is False:
             worker.status("Another card of this miner computes this audit. Moving to other work.")
             return False
@@ -265,7 +278,8 @@ class AutonomousWorker:
                 queue(under_claim)
                 handed.append(under_claim)
         try:
-            return self._perform(worker, task, submit)
+            ahead_args = () if taken is None and following is None else (taken, following)
+            return self._perform(worker, task, submit, *ahead_args)
         finally:
             if claim is not None and not handed:
                 _release_claim(claim)
@@ -320,7 +334,9 @@ class AutonomousWorker:
         # Computed on the old draw while the door said redraw: that answer would be refused, compute the new one.
         return redraw[0] if redraw else (answer, found)
 
-    def _perform(self, worker, task, submit):
+    def _take(self, worker, task):
+        """The door's decision on this card's search of the audit, before it computes: ("kept", since, answer) for an
+        answer computed already, ("taken", since, redraw) once the door holds the search, None otherwise."""
         # The second of a search is kept on disk, under the cards' claim (Astra, 20 Dec 2026, bench zero-doublon31):
         # a miner cut while searching came back with a new second; its own earlier search, still held by its door
         # for an hour, ranked first, and the audit it held stayed blocked. It takes the same search again, never
@@ -329,19 +345,29 @@ class AutonomousWorker:
         if kept and kept.get("answer") is not None and kept.get("beacon") == task.job.draw.beacon:
             # Computed already, its answer not confirmed yet (a cut, a queued send): only sent again, once at a time,
             # never computed twice (Astra, 20 Dec 2026).
-            return self._send_kept(worker, task, since, kept["answer"], submit)
+            return "kept", since, kept["answer"]
         seen = []
         if not self.tell_taken(worker, None, (task,), since, seen):
             # Silence or a refusal keeps the first second until its hour is over: only a door that says it no longer
             # holds this search (forgotten) is asked for a new one.
             if not (kept and seen and isinstance(seen[-1], dict) and seen[-1].get("forgotten") is True):
-                return False  # two miners never compute one audit: decided before the native batch starts
+                return None  # two miners never compute one audit: decided before the native batch starts
             since, _ = _search_second(worker, task, fresh=True)
             if not self.tell_taken(worker, None, (task,), since):
-                return False
+                return None
         redraw = seen[-1].get("redraw") if seen and isinstance(seen[-1], dict) else None
         # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
         self.tell_taken(worker, None, (task,))
+        return "taken", since, redraw
+
+    def _perform(self, worker, task, submit, taken=None, following=None):
+        decision = self._take(worker, task) if taken is None else taken
+        if decision is None or decision[0] == "refused":
+            return False
+        if decision[0] == "kept":
+            return self._send_kept(worker, task, decision[1], decision[2], submit)
+        _, since, redraw = decision
+        _take_ahead(self, worker, following)
         while True:
             outcome = redraw if type(redraw) is dict else self._search(worker, task, since)
             if type(outcome) is not dict:
@@ -495,6 +521,71 @@ def _search_second(worker, task, fresh=False):
 
 
 _sending, _sending_lock = set(), Lock()
+# The next audit of a card, claimed and taken while the card computes the current one: {key: (thread, result)}.
+_ahead, _ahead_lock = {}, Lock()
+
+
+def _ahead_key(worker, task):
+    report = task.job.draw.report
+    return id(worker), report.request, report.identity, task.slot, task.job.draw.beacon
+
+
+def _take_ahead(rounds, worker, task):
+    """Claim (voie B) and take the card's next audit in a thread, while this card computes the current one. Course
+    zero-doublon52 (WIZZ, 20 Dec 2026): each audit computed 2 to 6 s after a take that waited 3 s for crossing takes
+    (note_taken), the card idle meanwhile. The same claim, the same take, the same door decision, only earlier."""
+    if not isinstance(task, Slot):
+        return
+    key = _ahead_key(worker, task)
+    result = []
+
+    def take():
+        claim = _card_claim(worker, task)
+        decision = None
+        if claim is not False:
+            try:
+                decision = rounds._take(worker, task)
+            except Exception:  # the card asks again itself, as it always did
+                decision = "again"
+        result.append((claim, decision))
+    with _ahead_lock:
+        if key in _ahead:
+            return
+        for old in [k for k in _ahead if k[0] == key[0]]:  # one audit ahead per card, never more
+            _drop_ahead(_ahead.pop(old))
+        thread = threading.Thread(target=take, daemon=True, name="audit-take-ahead")
+        _ahead[key] = thread, result
+    thread.start()
+
+
+def _drop_ahead(entry):
+    """An audit taken ahead that this card does not compute next: its claim is let go (the door's take lapses as a
+    stopped miner's does)."""
+    thread, result = entry
+    thread.join()
+    if result and result[0][0] not in (None, False):
+        _release_claim(result[0][0])
+
+
+def _taken_ahead(worker, task):
+    """(claim, decision) of this audit when it was taken ahead, once that take is over; None if it was not. Any
+    other audit taken ahead by this card is let go: the card computes this one."""
+    if not isinstance(task, Slot):
+        return None
+    key = _ahead_key(worker, task)
+    with _ahead_lock:
+        entry = _ahead.pop(key, None)
+        others = [_ahead.pop(k) for k in [k for k in _ahead if k[0] == key[0]]]
+    for other in others:
+        _drop_ahead(other)
+    if entry is None:
+        return None
+    thread, result = entry
+    thread.join()
+    claim, decision = result[0] if result else (False, None)
+    if decision == "again":
+        return claim, None  # the take failed on its way: asked again now, under the claim already held
+    return claim, ("refused",) if decision is None else decision
 
 
 def _keep_answer(worker, task, since, body):
@@ -697,6 +788,9 @@ class AutonomousRounds:
             # Complete only when the last block read is this tip, not its rival of the same height.
             incomplete = not self._index(rules, height) or not self.index.stands_on(tip)
             pending = self.index.pending()
+            ahead = getattr(service, "_draws_ahead", None)
+            if ahead is not None:  # every draw of this tip in one Core call; what it misses is read one by one below
+                ahead(tip, [(placed.deposit.report.range_number, placed.member) for placed in pending.values()])
             for subject, placed in list(pending.items()):
                 r = placed.deposit.report
                 try:
@@ -1117,7 +1211,8 @@ class AutonomousRounds:
                                 return dict(request=request, accepted=False, outranked=False, redraw=redraw)
                         return dict(request=request, accepted=held, outranked=outranked)
                 time.sleep(max(0.0, min(settled - time.time(), HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1)))
-        accepted, crossed = True, []
+        accepted, crossed, foreign = True, [], False
+        view = self._owner_view()
         with self.lock:
             for index, (number, report, beacon, slot) in enumerate(taken):
                 found = self._find(number, report)
@@ -1134,6 +1229,8 @@ class AutonomousRounds:
                     continue
                 if since is not None and self._began((number, report), slot, actor) is None:
                     crossed.append((number, report, slot))
+                    if not self._owned_here(view, found[1], slot):
+                        foreign = True
                 self._hold((number, report), slot, actor, signature, since, beacon)
                 if since is not None and not self._searching((number, report), slot, actor, since):
                     accepted = False  # the place is full of takes (MAX_TAKES): nothing held, no search
@@ -1142,7 +1239,9 @@ class AutonomousRounds:
                                       taken=taken, item=index, signature=signature, **_since(since)))
         if self.announce is not None:
             self.announce()
-        for _ in range(HEAD_WAIT_STEPS if crossed else 0):
+        # Only a take another door may have handed out too waits for the takes that may cross it: a place this door
+        # owns is offered by no other door (_offered_here) within OWNER_FALLBACK_SECONDS.
+        for _ in range(HEAD_WAIT_STEPS if crossed and foreign else 0):
             time.sleep(HEAD_WAIT_SECONDS)
         with self.lock:
             for number, report, slot in crossed:
@@ -1321,10 +1420,50 @@ class AutonomousRounds:
         return (a.placed == b.placed and a.draw.beacon == b.draw.beacon
                 and a.draw.universal == b.draw.universal and a.draw.solo == b.draw.solo)
 
+    def _owner_view(self):
+        """(doors, this door) when this node hears at least one other door that hands out audits; None otherwise:
+        then every door offers every audit, as before."""
+        loads = getattr(getattr(self.service, "gateway", None), "node_loads", None)
+        if loads is None or not callable(getattr(loads, "doors", None)):
+            return None
+        try:
+            doors, me = loads.doors(), loads.me()
+        except Exception:
+            return None
+        return (doors, me) if len(doors) >= 2 and me in doors else None
+
+    @staticmethod
+    def _place(job, slot):
+        r = job.draw.report
+        return r.request, r.identity[::-1].hex(), slot, job.draw.beacon
+
+    @staticmethod
+    def _owner_of(doors, place):
+        """The door that hands out this audit place: the same on every node that hears the same doors (rendezvous
+        hashing: a door that comes or goes moves only the places it owns)."""
+        return max(doors, key=lambda door: hashlib.sha256(repr((place, tuple(door))).encode()).digest())
+
+    def _owned_here(self, view, job, slot):
+        """Is this door the owner of that place: no other door offers it before OWNER_FALLBACK_SECONDS."""
+        return view is not None and self._owner_of(view[0], self._place(job, slot)) == view[1]
+
+    def _offered_here(self, view, job, slot, now):
+        """Does this door offer this place now: its owner, or any door once it stayed free OWNER_FALLBACK_SECONDS
+        since this door first could offer it. Caller holds the lock."""
+        if self._owned_here(view, job, slot):
+            return True
+        seen, place = self.__dict__.setdefault("offerable", {}), self._place(job, slot)
+        if len(seen) > 4096:
+            for old in [k for k, at in seen.items() if now - at > SEARCH_HOLD_SECONDS]:
+                del seen[old]
+        return now - seen.setdefault(place, now) >= OWNER_FALLBACK_SECONDS
+
     def offers(self, actor, tip, limit=AUDIT_SLOTS_PER_TICKET):
+        view = self._owner_view()
         with self.lock:
             if self.head != tip or not limit or time.monotonic() < self.offers_from:
                 return []
+            now = time.monotonic()
             remaining = {}
             every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
                                                for request, (job, draw, _) in self.prior.items()]
@@ -1341,6 +1480,8 @@ class AutonomousRounds:
                     continue  # its draw could not be read at this head: offered again once it is
                 pair = self.answers.get(subject, {})
                 slots = [i for i in (0, 1) if self._free(subject, job, i, actor)]
+                if view is not None:
+                    slots = [i for i in slots if self._offered_here(view, job, i, now)]
                 if not (job.draw.universal or job.draw.solo):
                     # Historical draw during a staggered activation.
                     if actor in authors.get(job.draw.report.request, ()):
@@ -1516,6 +1657,8 @@ class AutonomousRounds:
                 subject, job, draw = next(((s, j, d) for s, (j, d) in self.jobs.items()
                                            if j.draw.report.request == subject), (None, None, None))
                 if job is None:
+                    if self._kept_before(asked, actor, item):
+                        return dict(request=asked, slot=item["slot"], accepted=True)
                     raise InvalidScope("Unknown autonomous report at this head")
         # Its hour was over before its block: Core drew it on that block, and the answer names the anchor before.
         # It is kept on that draw as the relay keeps it (_keep_on), never lost (Fable, 18 Dec 2026).
@@ -1598,7 +1741,8 @@ class AutonomousRounds:
         if known is not None and known.actor != actor:
             self.service.stats["audit_twice"] += 1  # two miners computed one audit (bench counter)
         if points is None:
-            self.answers.setdefault(subject, {}).setdefault(answer.slot, answer)
+            if self.answers.setdefault(subject, {}).setdefault(answer.slot, answer).actor == actor:
+                self._remember_kept(subject, actor, answer)
             return
         held = self.disputes.setdefault(subject, {})
         if (actor, answer.slot) not in held and len(held) < MAX_DISPUTES:
@@ -1608,6 +1752,25 @@ class AutonomousRounds:
             for takes in self.held.get(_report_key(job), {}).values():  # it now needs another auditor, at once
                 takes.update((signature, (who, 0, began)) for signature, (who, _, began) in takes.items()
                              if who == actor)
+
+    def _remember_kept(self, subject, actor, answer):
+        """Lock held."""
+        job = (self.prior.get(subject[len(PRIOR):], (None,))[0] if subject.startswith(PRIOR)
+               else self.jobs.get(subject, (None,))[0])
+        if job is None:
+            return
+        kept = self.__dict__.setdefault("kept_answers", {})
+        kept[(job.draw.report.request, answer.slot, actor, answer.proofs)] = True
+        while len(kept) > MAX_KEPT_ANSWERS:
+            del kept[next(iter(kept))]
+
+    def _kept_before(self, request, actor, item):
+        """Was this very answer (same miner, slot and proofs) kept here before its report left this head? Lock held."""
+        try:
+            key = (request, item["slot"], actor, bytes.fromhex(item["proofs"]))
+        except (KeyError, TypeError, ValueError):
+            return False
+        return key in self.__dict__.get("kept_answers", {})
 
     def placed_ranges(self, tip):
         """The ranges of the reports the blocks of this branch hold and that are not audited yet, as Core confirmed
