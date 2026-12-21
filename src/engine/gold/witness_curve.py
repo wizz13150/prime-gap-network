@@ -149,4 +149,93 @@ def verify_schnorr(public, signature, message):
     return total is not None and not total[1] & 1 and total[0] == r
 
 
-secp256k1 = SimpleNamespace(GE=SimpleNamespace(from_bytes_xonly=_lift_x))
+python_curve = SimpleNamespace(compute_xonly_pubkey=compute_xonly_pubkey, sign_schnorr=sign_schnorr,
+                               verify_schnorr=verify_schnorr, lift_x=_lift_x)
+
+
+def _native():
+    """libsecp256k1, the library of Bitcoin Core, built from the sources of our Core (src/secp256k1), when it is
+    beside the engine: a BIP340 check there takes about 0.05 ms, here about 3 ms (21 Dec 2026). Same answers, byte for
+    byte: tests/test_courbe_native.py compares both. Without the library, the plain Python above is used."""
+    import ctypes
+    import os
+    from pathlib import Path
+    names = ("libsecp256k1.so.6", "libsecp256k1.so", "libsecp256k1-6.dll", "libsecp256k1.dll", "secp256k1.dll")
+    here = Path(__file__).resolve().parent
+    places = [os.environ.get("PGN_SECP256K1", "")]
+    places += [str(folder / name) for folder in (here, here / "native", here.parent / "native") for name in names]
+    for place in places:
+        if place and Path(place).is_file():
+            try:
+                library = ctypes.CDLL(place)
+                break
+            except OSError:
+                continue
+    else:
+        return None
+    pointer, size, buffer = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p
+    for name, arguments in (("secp256k1_context_create", [ctypes.c_uint]),
+                            ("secp256k1_keypair_create", [pointer, buffer, buffer]),
+                            ("secp256k1_keypair_xonly_pub", [pointer, buffer, ctypes.POINTER(ctypes.c_int), buffer]),
+                            ("secp256k1_xonly_pubkey_serialize", [pointer, buffer, buffer]),
+                            ("secp256k1_xonly_pubkey_parse", [pointer, buffer, buffer]),
+                            ("secp256k1_schnorrsig_sign32", [pointer, buffer, buffer, buffer, buffer]),
+                            ("secp256k1_schnorrsig_verify", [pointer, buffer, buffer, size, buffer])):
+        function = getattr(library, name)
+        function.argtypes = arguments
+        function.restype = pointer if name == "secp256k1_context_create" else ctypes.c_int
+    context = library.secp256k1_context_create(1)  # SECP256K1_CONTEXT_NONE
+    if not context:
+        return None
+
+    def keypair(secret):
+        _secret(secret)  # the same refusals as above, before the library sees the bytes
+        pair = ctypes.create_string_buffer(96)
+        if library.secp256k1_keypair_create(context, pair, secret) != 1:
+            raise ValueError("Invalid witness scalar")
+        return pair
+
+    def native_xonly_pubkey(secret):
+        pair, public, parity, out = keypair(secret), ctypes.create_string_buffer(64), ctypes.c_int(), ctypes.create_string_buffer(32)
+        library.secp256k1_keypair_xonly_pub(context, public, ctypes.byref(parity), pair)
+        library.secp256k1_xonly_pubkey_serialize(context, out, public)
+        return out.raw, bool(parity.value)
+
+    def native_sign(secret, message, aux=bytes(32)):
+        if type(message) is not bytes or len(message) != 32 or type(aux) is not bytes or len(aux) != 32:
+            return python_curve.sign_schnorr(secret, message, aux)  # only 32-byte digests are signed here; others stay exact
+        pair, signature = keypair(secret), ctypes.create_string_buffer(64)
+        if library.secp256k1_schnorrsig_sign32(context, signature, message, pair, aux) != 1:
+            raise ValueError("Invalid witness nonce")
+        return signature.raw
+
+    def native_verify(public, signature, message):
+        if type(public) is not bytes or len(public) != 32 or type(signature) is not bytes or len(signature) != 64:
+            return False
+        if type(message) is not bytes:
+            return python_curve.verify_schnorr(public, signature, message)
+        point = ctypes.create_string_buffer(64)
+        if library.secp256k1_xonly_pubkey_parse(context, point, public) != 1:
+            return False
+        return library.secp256k1_schnorrsig_verify(context, signature, message, len(message), point) == 1
+
+    def native_lift(raw):
+        if type(raw) is not bytes or len(raw) != 32:
+            return None
+        point = ctypes.create_string_buffer(64)
+        return raw if library.secp256k1_xonly_pubkey_parse(context, point, raw) == 1 else None
+
+    return SimpleNamespace(compute_xonly_pubkey=native_xonly_pubkey, sign_schnorr=native_sign,
+                           verify_schnorr=native_verify, lift_x=native_lift, library=place)
+
+
+try:
+    native_curve = _native()
+except (AttributeError, OSError, ValueError):
+    native_curve = None
+if native_curve is not None:
+    compute_xonly_pubkey = native_curve.compute_xonly_pubkey
+    sign_schnorr = native_curve.sign_schnorr
+    verify_schnorr = native_curve.verify_schnorr
+secp256k1 = SimpleNamespace(GE=SimpleNamespace(
+    from_bytes_xonly=native_curve.lift_x if native_curve is not None else _lift_x))
