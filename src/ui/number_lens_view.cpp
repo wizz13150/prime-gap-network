@@ -103,6 +103,7 @@ protected:
         else if (event == "shapes-sieve") analyseSieveShapes();
         else if (event == "lineup") analyseLineup(message.value("kind").toString(), message.value("seed").toString());
         else if (event == "surprise") present(science::surpriseFor(message.value("looks").toArray()));
+        else if (event == "export-selection") saveSelection(message.value("rows").toArray());
         else if (event == "export-findings") saveFindings(message.value("findings").toArray());  // Start here: only the reports of this computer
     }
 
@@ -680,6 +681,16 @@ private:
     }
 
     // Findings notebook: the page's pinned findings, checked and cleaned before anything is written.
+    void saveSelection(const QJsonArray& rows) {
+        QString error;
+        const auto bytes = number_lens::selectionCsv(rows, &error);
+        if (!bytes) {
+            present({{"channel", "export"}, {"key", "workbench-selection"}, {"status", "failed"}, {"error", error}});
+            return;
+        }
+        writeFile("workbench-selection", {QStringLiteral("pgn-workbench-selection.csv"), QStringLiteral("text/csv"), *bytes});
+    }
+
     void saveFindings(const QJsonArray& findings) {
         QString error;
         const auto bytes = science::confidence::findingsFile(findings, &error);
