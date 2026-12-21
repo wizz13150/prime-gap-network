@@ -2,6 +2,7 @@
 #include "ui/horizon_tray.h"
 #include <QMainWindow>
 #include <QPolygonF>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -24,12 +25,14 @@ int main(int argc,char** argv){
     const auto& s=card->state();
     require(s.status=="MINING"&&s.live,"a working miner reads MINING");
     bool ticket=false,speed=false,height=false;
-    for(const auto& row:s.rows){ticket|=row.label=="Ticket"&&row.value=="#2,412";speed|=row.label=="Speed"&&row.value=="1.23M/s";height|=row.label=="Chain height"&&row.value=="536";}
-    require(ticket&&speed&&height,"ticket, speed and height read in the card");
+    for(const auto& row:s.rows){speed|=row.label=="Speed"&&row.value=="1.23M/s";height|=row.label=="Chain height"&&row.value=="536";}
+    ticket=s.ticket=="#2,412"&&s.phase=="Searching";require(ticket&&speed&&height,"ticket, speed and height read in the card");
     require(qAbs(s.progress-0.64)<1e-9,"the bar is the ticket progress");
     bool load=false;for(const auto& row:s.rows)load|=row.label=="GPU 0 load"&&row.value=="97 %";require(load,"the card's load stays as a line");
     require(qAbs(pgn::ui::trayCardState(QJsonObject{},0.25).progress-0.25)<1e-9,"the rail of tab 01 wins");
     require(pgn::ui::trayCardState(QJsonObject{}).status=="PAUSED","no sample reads PAUSED, never a crash");
+    if(argc>2)card->setMark(QPixmap(QString(argv[2])));
+    for(int i=0;i<40;++i){rate=1.1e6+2.5e5*std::sin(i/4.0)+i*4000;tray.showCard(QRect(900,1040,24,24));}
     if(argc>1)card->grab().save(QString(argv[1])+"/tray-card.png");
     if(argc>1){  // Mock-up for Alex: the taskbar corner with our icon and the card above it.
         QPixmap shot(760,420);QPainter p(&shot);p.setRenderHint(QPainter::Antialiasing);

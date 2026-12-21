@@ -19,12 +19,14 @@
 #include <QToolButton>
 #include <QWidget>
 #include <cmath>
+#include <QtMath>
 #include <functional>
 
 namespace pgn::ui {
 
 struct TrayCardRow{QString label,value;QColor accent{};};
-struct TrayCardState{QString status;QColor statusColor;bool live{};QList<TrayCardRow> rows;double progress{-1};QString message;};
+struct TrayCardState{QString status;QColor statusColor;bool live{};QString ticket,phase;double rate{};
+    QList<TrayCardRow> rows;double progress{-1};QString message;};
 
 inline QString trayRate(double value){
     if(value<=0)return QStringLiteral("—");
@@ -33,98 +35,130 @@ inline QString trayRate(double value){
     return QLocale(QLocale::English).toString(value,'f',value<10?2:value<100?1:0)+units[unit];
 }
 
-// Everything the card shows comes from the sample the flight recorder already reads every few seconds.
+// Everything the card shows comes from the sample the flight recorder already reads.
 // progress: the fraction the ticket rail of tab 01 shows, so both always say the same; else the frame's positions.
 inline TrayCardState trayCardState(const QJsonObject& sample,double progress=-1){
     TrayCardState s;
     const auto control=sample.value("mining_control").toObject(),ticket=sample.value("ticket").toObject(),
         network=sample.value("network").toObject(),live=sample.value("live").toObject();
     const bool wanted=control.value("desired_on").toBool();
-    const auto phase=ticket.value("phase").toString();
-    if(wanted&&!phase.isEmpty()&&phase.compare("Paused",Qt::CaseInsensitive)!=0){s.status="MINING";s.statusColor=QColor("#69efc5");s.live=true;}
+    s.phase=ticket.value("phase").toString();
+    if(wanted&&!s.phase.isEmpty()&&s.phase.compare("Paused",Qt::CaseInsensitive)!=0){s.status="MINING";s.statusColor=QColor("#69efc5");s.live=true;}
     else if(wanted){s.status="STARTING";s.statusColor=QColor("#f0c060");s.live=true;}
     else{s.status="PAUSED";s.statusColor=QColor("#7fa9ad");}
     const auto number=ticket.value("ticket_number");
-    s.rows.append({"Ticket",number.isUndefined()||number.isNull()?QStringLiteral("—"):"#"+QLocale(QLocale::English).toString(number.toInteger()),{}});
-    s.rows.append({"Phase",phase.isEmpty()?QStringLiteral("—"):phase,{}});
-    const double rate=ticket.value("average_rate").toDouble(ticket.value("speed_rate").toDouble());
-    s.rows.append({"Speed",trayRate(rate),QColor("#69efc5")});
+    s.ticket=number.isUndefined()||number.isNull()?QString():"#"+QLocale(QLocale::English).toString(number.toInteger());
+    s.rate=ticket.value("average_rate").toDouble(ticket.value("speed_rate").toDouble());
+    s.rows.append({"Speed",trayRate(s.rate),QColor("#69efc5")});
     const auto height=network.value("height");
     s.rows.append({"Chain height",height.isUndefined()?QStringLiteral("—"):QLocale(QLocale::English).toString(height.toInteger()),{}});
     const auto peers=network.value("peers");
     s.rows.append({"Peers",peers.isUndefined()?QStringLiteral("—"):QString::number(peers.toInt()),{}});
-    const auto state=network.value("status").toString();
-    if(!state.isEmpty())s.rows.append({"Network",state,{}});
+    int card=0;for(const auto& value:sample.value("hardware").toObject().value("devices").toArray())
+        s.rows.append({QString("GPU %1 load").arg(card++),QString("%1 %").arg(qBound(0,value.toObject().value("utilization_percent").toInt(),100)),{}});
     if(progress<0){const double done=ticket.value("positions").toDouble(-1),total=ticket.value("positions_total").toDouble(0);
         if(done>=0&&total>0)progress=done/total;}
     s.progress=progress<0?-1:qBound(0.0,progress,1.0);
-    int card=0;for(const auto& value:sample.value("hardware").toObject().value("devices").toArray())
-        s.rows.append({QString("GPU %1 load").arg(card++),QString("%1 %").arg(qBound(0,value.toObject().value("utilization_percent").toInt(),100)),{}});
     s.message=live.value("miner_message").toString();
     return s;
 }
 
+// The card, version 2 (Alex 21 Dec 2026: « je ressens pas l'application »): the PGN mark, the ticket in large
+// with a progress ring like a gauge, stat tiles, a live speed curve over the last minute, the miner's message.
 class HorizonTrayCard final:public QWidget{
 public:
     HorizonTrayCard():QWidget(nullptr,Qt::ToolTip|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus){
         setObjectName("pgn-tray-card");setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_ShowWithoutActivating);
-        setFixedWidth(340);clock_.start();
+        setFixedWidth(360);clock_.start();
         auto* pulse=new QTimer(this);pulse->setInterval(40);connect(pulse,&QTimer::timeout,this,[this]{if(isVisible())update();});pulse->start();
     }
-    void setState(const TrayCardState& state){state_=state;setFixedHeight(heightFor(state));update();}
+    void setMark(const QPixmap& mark){mark_=mark;}
+    void setState(const TrayCardState& state){
+        state_=state;history_.append(state.rate);while(history_.size()>60)history_.removeFirst();
+        setFixedHeight(heightFor(state));update();
+    }
     const TrayCardState& state()const{return state_;}
+    const QList<double>& history()const{return history_;}
 protected:
-    static int heightFor(const TrayCardState& s){return 62+int(s.rows.size())*22+(s.progress<0?0:36)+(s.message.isEmpty()?0:26)+12;}
+    static int tilesHeight(const TrayCardState& s){return int((s.rows.size()+1)/2)*54;}
+    static int heightFor(const TrayCardState& s){return 52+96+tilesHeight(s)+70+(s.message.isEmpty()?0:30)+10;}
     void paintEvent(QPaintEvent*)override{
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::SmoothPixmapTransform);
         const QRectF frame=QRectF(rect()).adjusted(1,1,-1,-1);
-        QPainterPath path;path.addRoundedRect(frame,10,10);
-        QLinearGradient back(frame.topLeft(),frame.bottomLeft());back.setColorAt(0,QColor("#0a2830"));back.setColorAt(1,QColor("#061b22"));
-        p.fillPath(path,back);p.setPen(QPen(QColor("#256573"),1));p.drawPath(path);
+        QPainterPath path;path.addRoundedRect(frame,12,12);
+        QLinearGradient back(frame.topLeft(),frame.bottomLeft());back.setColorAt(0,QColor("#0b2c33"));back.setColorAt(1,QColor("#051519"));
+        p.fillPath(path,back);
+        // A soft glow behind the ring, in the miner's colour.
+        QRadialGradient glow(QPointF(width()-72,112),110);QColor halo=state_.statusColor;halo.setAlpha(state_.live?46:18);
+        glow.setColorAt(0,halo);glow.setColorAt(1,QColor(0,0,0,0));p.fillPath(path,glow);
+        p.setPen(QPen(QColor("#256573"),1));p.drawPath(path);
         const double t=clock_.elapsed()/1000.0;
-        // A light band runs along the top edge while the miner works.
-        if(state_.live){const double x=frame.left()+std::fmod(t*120,frame.width()+80)-40;
-            QLinearGradient band(x-40,0,x+40,0);band.setColorAt(0,QColor(105,239,197,0));band.setColorAt(.5,QColor(105,239,197,170));band.setColorAt(1,QColor(105,239,197,0));
-            p.setPen(QPen(QBrush(band),2));p.drawLine(QPointF(frame.left()+10,frame.top()+1),QPointF(frame.right()-10,frame.top()+1));}
+        if(state_.live){const double x=frame.left()+std::fmod(t*140,frame.width()+80)-40;
+            QLinearGradient band(x-50,0,x+50,0);band.setColorAt(0,QColor(105,239,197,0));band.setColorAt(.5,QColor(105,239,197,200));band.setColorAt(1,QColor(105,239,197,0));
+            p.setPen(QPen(QBrush(band),2));p.drawLine(QPointF(frame.left()+12,frame.top()+1),QPointF(frame.right()-12,frame.top()+1));}
+        // Header: mark, name, state pill.
+        if(!mark_.isNull())p.drawPixmap(QRectF(16,14,24,24),mark_,mark_.rect());
         p.setPen(QColor("#e8fffb"));p.setFont(QFont("Segoe UI",11,QFont::DemiBold));
-        p.drawText(QRectF(16,12,180,24),Qt::AlignVCenter|Qt::AlignLeft,"PGN Horizon");
-        // Status pill with a breathing dot.
+        p.drawText(QRectF(mark_.isNull()?16:48,12,170,28),Qt::AlignVCenter|Qt::AlignLeft,"PGN Horizon");
         QFont small("Segoe UI",8,QFont::Bold);p.setFont(small);
         const int pillWidth=QFontMetrics(small).horizontalAdvance(state_.status)+30;
-        const QRectF pill(width()-16-pillWidth,14,pillWidth,20);
+        const QRectF pill(width()-16-pillWidth,16,pillWidth,20);
         QColor fill=state_.statusColor;fill.setAlpha(40);p.setPen(QPen(state_.statusColor,1));p.setBrush(fill);p.drawRoundedRect(pill,10,10);
         QColor dot=state_.statusColor;if(state_.live)dot.setAlphaF(.45+.55*(0.5+0.5*std::sin(t*4)));
         p.setPen(Qt::NoPen);p.setBrush(dot);p.drawEllipse(QPointF(pill.left()+11,pill.center().y()),4,4);
         p.setPen(state_.statusColor);p.drawText(pill.adjusted(20,0,-8,0),Qt::AlignCenter,state_.status);
-        p.setPen(QColor("#17434d"));p.drawLine(QPointF(16,46),QPointF(width()-16,46));
-        int y=54;const QFont label("Segoe UI",9),value("Segoe UI",9,QFont::DemiBold);
-        for(const auto& row:state_.rows){
-            p.setFont(label);p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(16,y,120,20),Qt::AlignVCenter|Qt::AlignLeft,row.label);
-            p.setFont(value);p.setPen(row.accent.isValid()?row.accent:QColor("#e8fffb"));
-            p.drawText(QRectF(130,y,width()-146,20),Qt::AlignVCenter|Qt::AlignRight,QFontMetrics(value).elidedText(row.value,Qt::ElideRight,width()-146));
-            y+=22;
-        }
+        p.setPen(QColor("#17434d"));p.drawLine(QPointF(16,50),QPointF(width()-16,50));
+        // Hero: the ticket in large, its phase, and the progress ring.
+        p.setFont(QFont("Segoe UI",8,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(18,62,180,16),Qt::AlignLeft|Qt::AlignVCenter,"CURRENT TICKET");
+        p.setFont(QFont("Segoe UI",24,QFont::DemiBold));p.setPen(QColor("#ffffff"));
+        p.drawText(QRectF(16,78,220,40),Qt::AlignLeft|Qt::AlignVCenter,state_.ticket.isEmpty()?QStringLiteral("—"):state_.ticket);
+        p.setFont(QFont("Segoe UI",9));p.setPen(QColor("#9fd6cf"));
+        p.drawText(QRectF(18,118,220,20),Qt::AlignLeft|Qt::AlignVCenter,state_.phase.isEmpty()?QStringLiteral("Waiting for a ticket"):state_.phase);
+        const QRectF ring(width()-118,58,84,84);
+        p.setPen(QPen(QColor("#0d3a42"),8,Qt::SolidLine,Qt::RoundCap));p.setBrush(Qt::NoBrush);p.drawEllipse(ring);
         if(state_.progress>=0){
-            // Ticket progress, the same fraction as the ticket rail of tab 01.
-            y+=6;p.setFont(label);p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(16,y,110,14),Qt::AlignVCenter|Qt::AlignLeft,"Ticket progress");
-            p.setFont(value);p.setPen(QColor("#e8fffb"));
-            p.drawText(QRectF(width()-90,y,74,14),Qt::AlignVCenter|Qt::AlignRight,QLocale(QLocale::English).toString(state_.progress*100,'f',1)+" %");
-            const QRectF track(16,y+19,width()-32,8);p.setPen(Qt::NoPen);p.setBrush(QColor("#0d3a42"));p.drawRoundedRect(track,4,4);
-            QRectF used=track;used.setWidth(track.width()*state_.progress);
-            QLinearGradient g(used.topLeft(),used.topRight());g.setColorAt(0,QColor("#2bb3a0"));g.setColorAt(1,QColor("#69efc5"));
-            p.setBrush(g);if(used.width()>0)p.drawRoundedRect(used,4,4);
-            if(state_.live&&used.width()>12){const double x=used.left()+std::fmod(t*90,used.width()+30)-15;
-                QLinearGradient shine(x-15,0,x+15,0);shine.setColorAt(0,QColor(255,255,255,0));shine.setColorAt(.5,QColor(255,255,255,110));shine.setColorAt(1,QColor(255,255,255,0));
-                p.setBrush(shine);p.save();p.setClipRect(used);p.drawRoundedRect(used,4,4);p.restore();}
-            y+=36;
+            QConicalGradient sweep(ring.center(),90);sweep.setColorAt(0,QColor("#69efc5"));sweep.setColorAt(1,QColor("#2bb3a0"));
+            p.setPen(QPen(QBrush(sweep),8,Qt::SolidLine,Qt::RoundCap));p.drawArc(ring,90*16,-int(state_.progress*360*16));
+            if(state_.live){const double a=(90-state_.progress*360)*M_PI/180;  // the head of the arc breathes
+                const QPointF head(ring.center().x()+42*std::cos(a),ring.center().y()-42*std::sin(a));
+                QColor h("#c8fff0");h.setAlphaF(.5+.5*std::sin(t*5));p.setPen(Qt::NoPen);p.setBrush(h);p.drawEllipse(head,5,5);}
         }
+        p.setPen(QColor("#ffffff"));p.setFont(QFont("Segoe UI",13,QFont::DemiBold));
+        p.drawText(ring.adjusted(0,-8,0,-8),Qt::AlignCenter,state_.progress<0?QStringLiteral("—"):QLocale(QLocale::English).toString(state_.progress*100,'f',state_.progress<0.1?1:0)+"%");
+        p.setFont(QFont("Segoe UI",7,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(ring.adjusted(0,22,0,22),Qt::AlignCenter,"PROGRESS");
+        // Tiles, two by row, homogeneous with the cards of tab 01.
+        int y=148;
+        for(int i=0;i<state_.rows.size();++i){
+            const auto& row=state_.rows[i];const double w=(width()-32-8)/2.0;
+            const QRectF tile(16+(i%2)*(w+8),y+(i/2)*54,w,46);
+            p.setPen(QPen(QColor("#17434d"),1));p.setBrush(QColor(13,58,66,120));p.drawRoundedRect(tile,8,8);
+            p.setFont(QFont("Segoe UI",7,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(tile.adjusted(10,5,-8,-24),Qt::AlignLeft|Qt::AlignVCenter,row.label.toUpper());
+            p.setFont(QFont("Segoe UI",12,QFont::DemiBold));p.setPen(row.accent.isValid()?row.accent:QColor("#e8fffb"));
+            p.drawText(tile.adjusted(10,18,-8,-4),Qt::AlignLeft|Qt::AlignVCenter,row.value);
+        }
+        y+=tilesHeight(state_);
+        // Speed over the last minute: a live curve under a light fill.
+        p.setFont(QFont("Segoe UI",7,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(18,y,200,14),Qt::AlignLeft|Qt::AlignVCenter,"SPEED · LAST MINUTE");
+        const QRectF chart(16,y+18,width()-32,44);
+        p.setPen(QPen(QColor("#17434d"),1,Qt::DashLine));p.drawLine(chart.bottomLeft(),chart.bottomRight());
+        double top=0;for(double v:history_)top=std::max(top,v);
+        if(history_.size()>1&&top>0){
+            QPainterPath line,area;const double step=chart.width()/59.0;const double x0=chart.right()-step*(history_.size()-1);
+            for(int i=0;i<history_.size();++i){const QPointF pt(x0+i*step,chart.bottom()-chart.height()*0.9*history_[i]/top);if(i)line.lineTo(pt);else line.moveTo(pt);}
+            area=line;area.lineTo(chart.right(),chart.bottom());area.lineTo(x0,chart.bottom());area.closeSubpath();
+            QLinearGradient under(chart.topLeft(),chart.bottomLeft());under.setColorAt(0,QColor(105,239,197,80));under.setColorAt(1,QColor(105,239,197,0));
+            p.fillPath(area,under);p.setPen(QPen(QColor("#69efc5"),1.8));p.setBrush(Qt::NoBrush);p.drawPath(line);
+            p.setPen(Qt::NoPen);QColor end("#c8fff0");end.setAlphaF(.6+.4*std::sin(t*5));p.setBrush(end);p.drawEllipse(line.currentPosition(),3.5,3.5);
+        }else{p.setFont(QFont("Segoe UI",8));p.setPen(QColor("#5f8a8e"));p.drawText(chart,Qt::AlignCenter,"The curve fills while Horizon runs");}
+        y+=70;
         if(!state_.message.isEmpty()){
+            p.setPen(QColor("#17434d"));p.drawLine(QPointF(16,y),QPointF(width()-16,y));
             p.setFont(QFont("Segoe UI",8));p.setPen(QColor("#9fd6cf"));
-            p.drawText(QRectF(16,y+4,width()-32,18),Qt::AlignVCenter|Qt::AlignLeft,QFontMetrics(p.font()).elidedText(state_.message,Qt::ElideRight,width()-32));
+            p.drawText(QRectF(16,y+6,width()-32,20),Qt::AlignVCenter|Qt::AlignLeft,QFontMetrics(p.font()).elidedText(state_.message,Qt::ElideRight,width()-32));
         }
     }
 private:
-    TrayCardState state_;QElapsedTimer clock_;
+    TrayCardState state_;QList<double> history_;QPixmap mark_;QElapsedTimer clock_;
 };
 
 inline QString HorizonTrayMenuStyle(){
@@ -146,7 +180,7 @@ public:
         QObject::connect(button_,&QToolButton::clicked,this,[this]{hideToTray();});
         if(!QSystemTrayIcon::isSystemTrayAvailable()){button_->setEnabled(false);button_->setToolTip("No notification area on this desktop");return;}
         icon_=new QSystemTrayIcon(window->windowIcon().isNull()?QApplication::windowIcon():window->windowIcon(),this);
-        icon_->setObjectName("pgn-tray-icon");
+        icon_->setObjectName("pgn-tray-icon");card_.setMark(icon_->icon().pixmap(48,48));
         menu_=new QMenu;menu_->setObjectName("pgn-tray-menu");menu_->setStyleSheet(HorizonTrayMenuStyle());
         menu_->addAction("Open Horizon",this,[this]{restore();});
         hideAction_=menu_->addAction("Hide beside the clock",this,[this]{hideToTray();});
@@ -159,7 +193,7 @@ public:
         icon_->show();
         // Windows gives no hover signal for this icon: the pointer is watched, lightly, while the icon is shown.
         hover_.setInterval(150);QObject::connect(&hover_,&QTimer::timeout,this,[this]{watchPointer();});hover_.start();
-        refresh_.setInterval(1000);QObject::connect(&refresh_,&QTimer::timeout,this,[this]{if(card_.isVisible())card_.setState(trayCardState(sample_?sample_():QJsonObject{},railProgress()));});
+        refresh_.setInterval(1000);QObject::connect(&refresh_,&QTimer::timeout,this,[this]{card_.setState(trayCardState(sample_?sample_():QJsonObject{},railProgress()));});
         refresh_.start();
     }
     ~HorizonTray()override{delete menu_;}
