@@ -25,51 +25,70 @@
 namespace pgn::ui {
 
 struct TrayCardRow{QString label,value;QColor accent{};};
-struct TrayCardState{QString status;QColor statusColor;bool live{};QString ticket,phase;double rate{};
-    QList<TrayCardRow> rows;double progress{-1};QString message;};
+struct TrayWorker{QString name,ticket;double progress{-1},rate{};int load{-1};};
+struct TrayCardState{QString status;QColor statusColor;bool live{};double rate{};
+    QList<TrayCardRow> rows;QList<TrayWorker> workers;};
 
 inline QString trayRate(double value){
     if(value<=0)return QStringLiteral("—");
-    const char* units[]={"/s","k/s","M/s","G/s"};int unit=0;
+    const char* units[]={" /s"," k/s"," M/s"," G/s"};int unit=0;
     while(value>=1000&&unit<3){value/=1000;++unit;}
     return QLocale(QLocale::English).toString(value,'f',value<10?2:value<100?1:0)+units[unit];
 }
 
 // Everything the card shows comes from the sample the flight recorder already reads.
 // progress: the fraction the ticket rail of tab 01 shows, so both always say the same; else the frame's positions.
+// One worker per graphics card. A sample that already lists "workers" (one ticket per card, lot 144) is read as
+// it is; before that the miner's one ticket belongs to the first card.
 inline TrayCardState trayCardState(const QJsonObject& sample,double progress=-1){
     TrayCardState s;
     const auto control=sample.value("mining_control").toObject(),ticket=sample.value("ticket").toObject(),
-        network=sample.value("network").toObject(),live=sample.value("live").toObject();
+        network=sample.value("network").toObject();
     const bool wanted=control.value("desired_on").toBool();
-    s.phase=ticket.value("phase").toString();
-    if(wanted&&!s.phase.isEmpty()&&s.phase.compare("Paused",Qt::CaseInsensitive)!=0){s.status="MINING";s.statusColor=QColor("#69efc5");s.live=true;}
+    const auto phase=ticket.value("phase").toString();
+    if(wanted&&!phase.isEmpty()&&phase.compare("Paused",Qt::CaseInsensitive)!=0){s.status="MINING";s.statusColor=QColor("#69efc5");s.live=true;}
     else if(wanted){s.status="STARTING";s.statusColor=QColor("#f0c060");s.live=true;}
     else{s.status="PAUSED";s.statusColor=QColor("#7fa9ad");}
-    const auto number=ticket.value("ticket_number");
-    s.ticket=number.isUndefined()||number.isNull()?QString():"#"+QLocale(QLocale::English).toString(number.toInteger());
-    s.rate=ticket.value("average_rate").toDouble(ticket.value("speed_rate").toDouble());
-    s.rows.append({"Speed",trayRate(s.rate),QColor("#69efc5")});
-    const auto height=network.value("height");
-    s.rows.append({"Chain height",height.isUndefined()?QStringLiteral("—"):QLocale(QLocale::English).toString(height.toInteger()),{}});
-    const auto peers=network.value("peers");
-    s.rows.append({"Peers",peers.isUndefined()?QStringLiteral("—"):QString::number(peers.toInt()),{}});
-    int card=0;for(const auto& value:sample.value("hardware").toObject().value("devices").toArray())
-        s.rows.append({QString("GPU %1 load").arg(card++),QString("%1 %").arg(qBound(0,value.toObject().value("utilization_percent").toInt(),100)),{}});
+    const auto number=[](const QJsonValue& v){return v.isUndefined()||v.isNull()?QString():"#"+QLocale(QLocale::English).toString(v.toInteger());};
     if(progress<0){const double done=ticket.value("positions").toDouble(-1),total=ticket.value("positions_total").toDouble(0);
         if(done>=0&&total>0)progress=done/total;}
-    s.progress=progress<0?-1:qBound(0.0,progress,1.0);
-    s.message=live.value("miner_message").toString();
+    const double minerRate=ticket.value("average_rate").toDouble(ticket.value("speed_rate").toDouble());
+    const auto listed=sample.value("workers").toArray();
+    if(!listed.isEmpty()){
+        for(const auto& value:listed){const auto w=value.toObject();
+            s.workers.append({w.value("name").toString(),number(w.value("ticket_number")),w.value("progress").toDouble(-1),
+                w.value("rate").toDouble(),w.value("load").toInt(-1)});}
+    }else{
+        int index=0;
+        for(const auto& value:sample.value("hardware").toObject().value("devices").toArray()){
+            const auto d=value.toObject();const auto name=d.value("name").toString();
+            TrayWorker w{QString("GPU %1").arg(index)+(name.isEmpty()?QString():" · "+QString(name).remove("NVIDIA ").remove("GeForce ")),{},-1,0,
+                d.value("utilization_percent").isDouble()?qBound(0,d.value("utilization_percent").toInt(),100):-1};
+            if(index==0){w.ticket=number(ticket.value("ticket_number"));w.progress=progress;w.rate=minerRate;}
+            s.workers.append(w);++index;
+        }
+        if(s.workers.isEmpty()&&!number(ticket.value("ticket_number")).isEmpty())
+            s.workers.append({"Miner",number(ticket.value("ticket_number")),progress,minerRate,-1});
+    }
+    for(auto& w:s.workers){if(w.progress>=0)w.progress=qBound(0.0,w.progress,1.0);s.rate+=w.rate;}
+    if(s.rate<=0)s.rate=minerRate;
+    int loads=0,sum=0;for(const auto& w:s.workers)if(w.load>=0){sum+=w.load;++loads;}
+    const auto height=network.value("height");const auto peers=network.value("peers");
+    // Left column: what the miner does (speed, load). Right column: the network (height, peers).
+    s.rows.append({"Speed",trayRate(s.rate),QColor("#69efc5")});
+    s.rows.append({"Chain height",height.isUndefined()?QStringLiteral("—"):QLocale(QLocale::English).toString(height.toInteger()),{}});
+    s.rows.append({loads>1?"Average load":"Load",loads?QString("%1 %").arg(sum/loads):QStringLiteral("—"),{}});
+    s.rows.append({"Peers",peers.isUndefined()?QStringLiteral("—"):QString::number(peers.toInt()),{}});
     return s;
 }
 
-// The card, version 2 (Alex 21 Dec 2026: « je ressens pas l'application »): the PGN mark, the ticket in large
-// with a progress ring like a gauge, stat tiles, a live speed curve over the last minute, the miner's message.
+// The card, version 3 (Alex 21 Dec 2026): the layout of the Windows 11 flyouts and of miner panels such as
+// NiceHash QuickMiner. Four tiles, a speed chart with its scale, one line per graphics card with its ticket.
 class HorizonTrayCard final:public QWidget{
 public:
     HorizonTrayCard():QWidget(nullptr,Qt::ToolTip|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus){
         setObjectName("pgn-tray-card");setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_ShowWithoutActivating);
-        setFixedWidth(360);clock_.start();
+        setFixedWidth(380);clock_.start();
         auto* pulse=new QTimer(this);pulse->setInterval(40);connect(pulse,&QTimer::timeout,this,[this]{if(isVisible())update();});pulse->start();
     }
     void setMark(const QPixmap& mark){mark_=mark;}
@@ -80,81 +99,89 @@ public:
     const TrayCardState& state()const{return state_;}
     const QList<double>& history()const{return history_;}
 protected:
-    static int tilesHeight(const TrayCardState& s){return int((s.rows.size()+1)/2)*54;}
-    static int heightFor(const TrayCardState& s){return 52+96+tilesHeight(s)+70+(s.message.isEmpty()?0:30)+10;}
+    static constexpr int Top=52,Tiles=116,Chart=118,WorkerHead=26,WorkerRow=46;
+    static int heightFor(const TrayCardState& s){return Top+Tiles+Chart+WorkerHead+int(std::max<qsizetype>(1,s.workers.size()))*WorkerRow+10;}
+    static QString axis(double value){
+        if(value<=0)return QStringLiteral("0");
+        const char* units[]={"","k","M","G"};int unit=0;while(value>=1000&&unit<3){value/=1000;++unit;}
+        return QLocale(QLocale::English).toString(value,'f',value<10?1:0)+units[unit];
+    }
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::SmoothPixmapTransform);
         const QRectF frame=QRectF(rect()).adjusted(1,1,-1,-1);
-        QPainterPath path;path.addRoundedRect(frame,12,12);
-        QLinearGradient back(frame.topLeft(),frame.bottomLeft());back.setColorAt(0,QColor("#0b2c33"));back.setColorAt(1,QColor("#051519"));
-        p.fillPath(path,back);
-        // A soft glow behind the ring, in the miner's colour.
-        QRadialGradient glow(QPointF(width()-72,112),110);QColor halo=state_.statusColor;halo.setAlpha(state_.live?46:18);
-        glow.setColorAt(0,halo);glow.setColorAt(1,QColor(0,0,0,0));p.fillPath(path,glow);
-        p.setPen(QPen(QColor("#256573"),1));p.drawPath(path);
+        QPainterPath path;path.addRoundedRect(frame,10,10);
+        QLinearGradient back(frame.topLeft(),frame.bottomLeft());back.setColorAt(0,QColor("#0b2a31"));back.setColorAt(1,QColor("#061a1f"));
+        p.fillPath(path,back);p.setPen(QPen(QColor("#256573"),1));p.drawPath(path);
         const double t=clock_.elapsed()/1000.0;
         if(state_.live){const double x=frame.left()+std::fmod(t*140,frame.width()+80)-40;
             QLinearGradient band(x-50,0,x+50,0);band.setColorAt(0,QColor(105,239,197,0));band.setColorAt(.5,QColor(105,239,197,200));band.setColorAt(1,QColor(105,239,197,0));
             p.setPen(QPen(QBrush(band),2));p.drawLine(QPointF(frame.left()+12,frame.top()+1),QPointF(frame.right()-12,frame.top()+1));}
-        // Header: mark, name, state pill.
+        const QColor dim("#7fa9ad"),text("#e8fffb"),line("#17434d");
+        const QFont caption("Segoe UI",7,QFont::Bold),body("Segoe UI",9),strong("Segoe UI",9,QFont::DemiBold);
+        // Header: mark, name, state.
         if(!mark_.isNull())p.drawPixmap(QRectF(16,14,24,24),mark_,mark_.rect());
-        p.setPen(QColor("#e8fffb"));p.setFont(QFont("Segoe UI",11,QFont::DemiBold));
+        p.setPen(text);p.setFont(QFont("Segoe UI",11,QFont::DemiBold));
         p.drawText(QRectF(mark_.isNull()?16:48,12,170,28),Qt::AlignVCenter|Qt::AlignLeft,"PGN Horizon");
-        QFont small("Segoe UI",8,QFont::Bold);p.setFont(small);
-        const int pillWidth=QFontMetrics(small).horizontalAdvance(state_.status)+30;
+        p.setFont(caption);const int pillWidth=QFontMetrics(caption).horizontalAdvance(state_.status)+30;
         const QRectF pill(width()-16-pillWidth,16,pillWidth,20);
         QColor fill=state_.statusColor;fill.setAlpha(40);p.setPen(QPen(state_.statusColor,1));p.setBrush(fill);p.drawRoundedRect(pill,10,10);
         QColor dot=state_.statusColor;if(state_.live)dot.setAlphaF(.45+.55*(0.5+0.5*std::sin(t*4)));
         p.setPen(Qt::NoPen);p.setBrush(dot);p.drawEllipse(QPointF(pill.left()+11,pill.center().y()),4,4);
         p.setPen(state_.statusColor);p.drawText(pill.adjusted(20,0,-8,0),Qt::AlignCenter,state_.status);
-        p.setPen(QColor("#17434d"));p.drawLine(QPointF(16,50),QPointF(width()-16,50));
-        // Hero: the ticket in large, its phase, and the progress ring.
-        p.setFont(QFont("Segoe UI",8,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(18,62,180,16),Qt::AlignLeft|Qt::AlignVCenter,"CURRENT TICKET");
-        p.setFont(QFont("Segoe UI",24,QFont::DemiBold));p.setPen(QColor("#ffffff"));
-        p.drawText(QRectF(16,78,220,40),Qt::AlignLeft|Qt::AlignVCenter,state_.ticket.isEmpty()?QStringLiteral("—"):state_.ticket);
-        p.setFont(QFont("Segoe UI",9));p.setPen(QColor("#9fd6cf"));
-        p.drawText(QRectF(18,118,220,20),Qt::AlignLeft|Qt::AlignVCenter,state_.phase.isEmpty()?QStringLiteral("Waiting for a ticket"):state_.phase);
-        const QRectF ring(width()-118,58,84,84);
-        p.setPen(QPen(QColor("#0d3a42"),8,Qt::SolidLine,Qt::RoundCap));p.setBrush(Qt::NoBrush);p.drawEllipse(ring);
-        if(state_.progress>=0){
-            QConicalGradient sweep(ring.center(),90);sweep.setColorAt(0,QColor("#69efc5"));sweep.setColorAt(1,QColor("#2bb3a0"));
-            p.setPen(QPen(QBrush(sweep),8,Qt::SolidLine,Qt::RoundCap));p.drawArc(ring,90*16,-int(state_.progress*360*16));
-            if(state_.live){const double a=(90-state_.progress*360)*M_PI/180;  // the head of the arc breathes
-                const QPointF head(ring.center().x()+42*std::cos(a),ring.center().y()-42*std::sin(a));
-                QColor h("#c8fff0");h.setAlphaF(.5+.5*std::sin(t*5));p.setPen(Qt::NoPen);p.setBrush(h);p.drawEllipse(head,5,5);}
-        }
-        p.setPen(QColor("#ffffff"));p.setFont(QFont("Segoe UI",13,QFont::DemiBold));
-        p.drawText(ring.adjusted(0,-8,0,-8),Qt::AlignCenter,state_.progress<0?QStringLiteral("—"):QLocale(QLocale::English).toString(state_.progress*100,'f',state_.progress<0.1?1:0)+"%");
-        p.setFont(QFont("Segoe UI",7,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(ring.adjusted(0,22,0,22),Qt::AlignCenter,"PROGRESS");
-        // Tiles, two by row, homogeneous with the cards of tab 01.
-        int y=148;
+        p.setPen(line);p.drawLine(QPointF(16,50),QPointF(width()-16,50));
+        // Tiles: miner on the left, network on the right.
+        int y=Top+8;const double w=(width()-32-8)/2.0;
         for(int i=0;i<state_.rows.size();++i){
-            const auto& row=state_.rows[i];const double w=(width()-32-8)/2.0;
-            const QRectF tile(16+(i%2)*(w+8),y+(i/2)*54,w,46);
-            p.setPen(QPen(QColor("#17434d"),1));p.setBrush(QColor(13,58,66,120));p.drawRoundedRect(tile,8,8);
-            p.setFont(QFont("Segoe UI",7,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(tile.adjusted(10,5,-8,-24),Qt::AlignLeft|Qt::AlignVCenter,row.label.toUpper());
-            p.setFont(QFont("Segoe UI",12,QFont::DemiBold));p.setPen(row.accent.isValid()?row.accent:QColor("#e8fffb"));
+            const auto& row=state_.rows[i];const QRectF tile(16+(i%2)*(w+8),y+(i/2)*54,w,46);
+            p.setPen(QPen(line,1));p.setBrush(QColor(13,58,66,120));p.drawRoundedRect(tile,8,8);
+            p.setFont(caption);p.setPen(dim);p.drawText(tile.adjusted(10,5,-8,-24),Qt::AlignLeft|Qt::AlignVCenter,row.label.toUpper());
+            p.setFont(QFont("Segoe UI",12,QFont::DemiBold));p.setPen(row.accent.isValid()?row.accent:text);
             p.drawText(tile.adjusted(10,18,-8,-4),Qt::AlignLeft|Qt::AlignVCenter,row.value);
         }
-        y+=tilesHeight(state_);
-        // Speed over the last minute: a live curve under a light fill.
-        p.setFont(QFont("Segoe UI",7,QFont::Bold));p.setPen(QColor("#7fa9ad"));p.drawText(QRectF(18,y,200,14),Qt::AlignLeft|Qt::AlignVCenter,"SPEED · LAST MINUTE");
-        const QRectF chart(16,y+18,width()-32,44);
-        p.setPen(QPen(QColor("#17434d"),1,Qt::DashLine));p.drawLine(chart.bottomLeft(),chart.bottomRight());
+        y=Top+Tiles;
+        // Speed over the last minute, with its scale: values on the left, seconds below.
+        p.setFont(caption);p.setPen(dim);p.drawText(QRectF(16,y,250,14),Qt::AlignLeft|Qt::AlignVCenter,"SPEED · LAST 60 SECONDS");
         double top=0;for(double v:history_)top=std::max(top,v);
+        double scale=top>0?std::pow(10,std::floor(std::log10(top))):1;  // a round top: 1, 2 or 5 times a power of ten
+        for(double m:{1.0,2.0,5.0,10.0})if(top<=m*scale){scale*=m;break;}
+        const QRectF chart(52,y+20,width()-68,70);
+        p.setFont(QFont("Segoe UI",7));
+        for(int i=0;i<=2;++i){const double yy=chart.bottom()-chart.height()*i/2.0;
+            p.setPen(QPen(line,1,i?Qt::DashLine:Qt::SolidLine));p.drawLine(QPointF(chart.left(),yy),QPointF(chart.right(),yy));
+            p.setPen(dim);p.drawText(QRectF(10,yy-7,38,14),Qt::AlignRight|Qt::AlignVCenter,top>0?axis(scale*i/2.0)+"/s":QString(i?"":"0"));}
+        for(int i=0;i<=2;++i){const double xx=chart.left()+chart.width()*i/2.0;
+            p.setPen(dim);p.drawText(QRectF(xx-30,chart.bottom()+4,60,12),Qt::AlignCenter,i==2?QStringLiteral("now"):QString("−%1 s").arg(60-30*i));}
         if(history_.size()>1&&top>0){
-            QPainterPath line,area;const double step=chart.width()/59.0;const double x0=chart.right()-step*(history_.size()-1);
-            for(int i=0;i<history_.size();++i){const QPointF pt(x0+i*step,chart.bottom()-chart.height()*0.9*history_[i]/top);if(i)line.lineTo(pt);else line.moveTo(pt);}
-            area=line;area.lineTo(chart.right(),chart.bottom());area.lineTo(x0,chart.bottom());area.closeSubpath();
-            QLinearGradient under(chart.topLeft(),chart.bottomLeft());under.setColorAt(0,QColor(105,239,197,80));under.setColorAt(1,QColor(105,239,197,0));
-            p.fillPath(area,under);p.setPen(QPen(QColor("#69efc5"),1.8));p.setBrush(Qt::NoBrush);p.drawPath(line);
-            p.setPen(Qt::NoPen);QColor end("#c8fff0");end.setAlphaF(.6+.4*std::sin(t*5));p.setBrush(end);p.drawEllipse(line.currentPosition(),3.5,3.5);
-        }else{p.setFont(QFont("Segoe UI",8));p.setPen(QColor("#5f8a8e"));p.drawText(chart,Qt::AlignCenter,"The curve fills while Horizon runs");}
-        y+=70;
-        if(!state_.message.isEmpty()){
-            p.setPen(QColor("#17434d"));p.drawLine(QPointF(16,y),QPointF(width()-16,y));
-            p.setFont(QFont("Segoe UI",8));p.setPen(QColor("#9fd6cf"));
-            p.drawText(QRectF(16,y+6,width()-32,20),Qt::AlignVCenter|Qt::AlignLeft,QFontMetrics(p.font()).elidedText(state_.message,Qt::ElideRight,width()-32));
+            QPainterPath curve;const double step=chart.width()/59.0;const double x0=chart.right()-step*(history_.size()-1);
+            for(int i=0;i<history_.size();++i){const QPointF pt(x0+i*step,chart.bottom()-chart.height()*history_[i]/scale);if(i)curve.lineTo(pt);else curve.moveTo(pt);}
+            QPainterPath area=curve;area.lineTo(chart.right(),chart.bottom());area.lineTo(x0,chart.bottom());area.closeSubpath();
+            QLinearGradient under(chart.topLeft(),chart.bottomLeft());under.setColorAt(0,QColor(105,239,197,70));under.setColorAt(1,QColor(105,239,197,0));
+            p.fillPath(area,under);p.setPen(QPen(QColor("#69efc5"),1.6));p.setBrush(Qt::NoBrush);p.drawPath(curve);
+            p.setPen(Qt::NoPen);QColor end("#c8fff0");end.setAlphaF(.6+.4*std::sin(t*5));p.setBrush(end);p.drawEllipse(curve.currentPosition(),3,3);
+        }else{p.setFont(body);p.setPen(QColor("#5f8a8e"));p.drawText(chart,Qt::AlignCenter,"Fills while Horizon runs");}
+        y+=Chart;
+        // One line per graphics card: its name, its ticket, its progress, its speed and its load.
+        p.setPen(line);p.drawLine(QPointF(16,y-6),QPointF(width()-16,y-6));
+        p.setFont(caption);p.setPen(dim);
+        p.drawText(QRectF(16,y,200,16),Qt::AlignLeft|Qt::AlignVCenter,QString("GRAPHICS CARDS · %1").arg(state_.workers.size()));
+        y+=WorkerHead;
+        if(state_.workers.isEmpty()){p.setFont(body);p.setPen(QColor("#5f8a8e"));p.drawText(QRectF(16,y,width()-32,WorkerRow-10),Qt::AlignLeft|Qt::AlignVCenter,"No graphics card mining");}
+        for(const auto& worker:state_.workers){
+            p.setFont(strong);p.setPen(text);
+            p.drawText(QRectF(16,y,130,16),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(strong).elidedText(worker.name,Qt::ElideRight,130));
+            p.setFont(body);p.setPen(dim);
+            QStringList facts{worker.ticket.isEmpty()?QStringLiteral("No ticket"):"Ticket "+worker.ticket};
+            if(worker.rate>0)facts<<trayRate(worker.rate);
+            if(worker.load>=0)facts<<QString("load %1 %").arg(worker.load);
+            p.drawText(QRectF(width()-246,y,230,16),Qt::AlignRight|Qt::AlignVCenter,facts.join("  ·  "));
+            const QRectF track(16,y+22,width()-108,6);p.setPen(Qt::NoPen);p.setBrush(QColor("#0d3a42"));p.drawRoundedRect(track,3,3);
+            if(worker.progress>=0){QRectF used=track;used.setWidth(track.width()*worker.progress);
+                QLinearGradient g(used.topLeft(),used.topRight());g.setColorAt(0,QColor("#2bb3a0"));g.setColorAt(1,QColor("#69efc5"));
+                p.setBrush(g);if(used.width()>0)p.drawRoundedRect(used,3,3);}
+            p.setFont(strong);p.setPen(worker.progress>=0?text:dim);
+            p.drawText(QRectF(width()-88,y+16,72,18),Qt::AlignRight|Qt::AlignVCenter,
+                worker.progress<0?QStringLiteral("—"):QLocale(QLocale::English).toString(worker.progress*100,'f',1)+" %");
+            y+=WorkerRow;
         }
     }
 private:

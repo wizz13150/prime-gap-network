@@ -20,24 +20,32 @@ int main(int argc,char** argv){
         {"mining_control",QJsonObject{{"desired_on",true}}},
         {"ticket",QJsonObject{{"phase","Searching"},{"ticket_number",2412},{"average_rate",rate},{"positions",640},{"positions_total",1000}}},
         {"network",QJsonObject{{"height",536},{"peers",4},{"status","GOLD TESTNET · UP TO DATE"}}},
-        {"hardware",QJsonObject{{"devices",QJsonArray{QJsonObject{{"utilization_percent",97}}}}}},
-        {"live",QJsonObject{{"miner_message","Range 18 of 64 · candidate sieve"}}}};});
+        {"hardware",QJsonObject{{"devices",QJsonArray{QJsonObject{{"name","NVIDIA GeForce RTX 3090"},{"utilization_percent",97}}}}}},
+        {"live",QJsonObject{}}};});
     require(tray.hideButton()&&tray.hideButton()->objectName()=="pgn-hide-to-tray","the hide button exists");
     tray.showCard(QRect(900,1040,24,24));
     auto* card=tray.card();
     require(card->isVisible()&&samples==1,"hovering shows the card with a fresh sample");
     const auto& s=card->state();
     require(s.status=="MINING"&&s.live,"a working miner reads MINING");
-    bool ticket=false,speed=false,height=false;
-    for(const auto& row:s.rows){speed|=row.label=="Speed"&&row.value=="1.23M/s";height|=row.label=="Chain height"&&row.value=="536";}
-    ticket=s.ticket=="#2,412"&&s.phase=="Searching";require(ticket&&speed&&height,"ticket, speed and height read in the card");
-    require(qAbs(s.progress-0.64)<1e-9,"the bar is the ticket progress");
-    bool load=false;for(const auto& row:s.rows)load|=row.label=="GPU 0 load"&&row.value=="97 %";require(load,"the card's load stays as a line");
-    require(qAbs(pgn::ui::trayCardState(QJsonObject{},0.25).progress-0.25)<1e-9,"the rail of tab 01 wins");
+    require(s.rows.size()==4&&s.rows[0].label=="Speed"&&s.rows[0].value=="1.23 M/s"&&s.rows[1].label=="Chain height"&&s.rows[1].value=="536"
+        &&s.rows[2].label=="Load"&&s.rows[2].value=="97 %"&&s.rows[3].label=="Peers","tiles: miner on the left, network on the right");
+    require(s.workers.size()==1&&s.workers[0].ticket=="#2,412"&&qAbs(s.workers[0].progress-0.64)<1e-9&&s.workers[0].load==97,"the card's line holds its ticket and progress");
+    require(qAbs(pgn::ui::trayCardState(QJsonObject{{"ticket",QJsonObject{{"ticket_number",1}}}},0.25).workers.value(0).progress-0.25)<1e-9,"the rail of tab 01 wins");
+    {QJsonArray eight;for(int i=0;i<8;++i)eight.append(QJsonObject{{"name",QString("RTX 4090 #%1").arg(i)},{"ticket_number",3000+i},{"progress",i/8.0},{"rate",1e5},{"load",90}});
+     const auto many=pgn::ui::trayCardState(QJsonObject{{"workers",eight}});require(many.workers.size()==8&&many.workers[7].ticket=="#3,007"&&qAbs(many.rate-8e5)<1,"eight cards, eight lines");}
     require(pgn::ui::trayCardState(QJsonObject{}).status=="PAUSED","no sample reads PAUSED, never a crash");
     if(argc>2)card->setMark(QPixmap(QString(argv[2])));
     for(int i=0;i<40;++i){rate=1.1e6+2.5e5*std::sin(i/4.0)+i*4000;tray.showCard(QRect(900,1040,24,24));}
     if(argc>1)card->grab().save(QString(argv[1])+"/tray-card.png");
+    if(argc>1){  // Four cards, one ticket each, as lot 144 will give them.
+        pgn::ui::HorizonTrayCard four;if(argc>2)four.setMark(QPixmap(QString(argv[2])));
+        const char* names[]={"GPU 0 · RTX 3090","GPU 1 · RTX 3090","GPU 2 · RTX 4090","GPU 3 · RTX 3060"};
+        for(int k=0;k<40;++k){QJsonArray w;for(int i=0;i<4;++i)w.append(QJsonObject{{"name",names[i]},{"ticket_number",2412+i*3},
+            {"progress",0.18+0.21*i},{"rate",(i==2?6.1e5:i==3?1.9e5:3.0e5)*(1+0.08*std::sin(k/4.0+i))},{"load",i==3?88:96}});
+          four.setState(pgn::ui::trayCardState(QJsonObject{{"mining_control",QJsonObject{{"desired_on",true}}},{"ticket",QJsonObject{{"phase","Searching"}}},
+            {"network",QJsonObject{{"height",536},{"peers",4}}},{"workers",w}}));}
+        four.grab().save(QString(argv[1])+"/tray-card-4gpu.png");}
     if(argc>1){  // Mock-up for Alex: the taskbar corner with our icon and the card above it.
         QPixmap shot(760,420);QPainter p(&shot);p.setRenderHint(QPainter::Antialiasing);
         QLinearGradient sky(0,0,760,420);sky.setColorAt(0,QColor("#1c3b5a"));sky.setColorAt(1,QColor("#3a6d8c"));p.fillRect(shot.rect(),sky);
