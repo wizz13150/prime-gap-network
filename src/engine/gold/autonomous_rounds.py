@@ -1533,6 +1533,11 @@ class AutonomousRounds:
                 del seen[old]
         return now - seen.setdefault(place, now) >= OWNER_FALLBACK_SECONDS
 
+    def reading(self, tip):
+        """This node has not read the block `tip` yet: its empty list of audits means "ask again", not "nothing"."""
+        with self.lock:
+            return self.head is not None and self.head != tip
+
     def offers(self, actor, tip, limit=AUDIT_SLOTS_PER_TICKET):
         with self.lock:
             view = self._owner_view()

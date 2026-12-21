@@ -193,6 +193,12 @@ class LocalCompactAudit:
     lease_scope: tuple | None = None
 
 
+# A node reads a new block in 3 to 6 s (ALEX, 21 Dec 2026). Past this, its "not read yet" counts as "nothing":
+# a node that stays behind never holds the card longer.
+NODE_READING_WAIT_SECONDS = 8.0
+NODE_READING_RETRY_SECONDS = 0.5
+
+
 class AuditLookupRequest:
     """One request, from the ticket loop, that the relays be asked for audits now.
 
@@ -267,6 +273,7 @@ class CompactAuditHandoff:
         # An audit is taken when its calculation is next (request_lookup), not a whole ticket before: meanwhile
         # another miner computes it too, and the slower one works for nothing (17 Dec 2026).
         self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
+        self._node_reading = False  # the node of the last round had not read the new block yet
         self._lookup_withdrawn = self._taking = False
 
     def request_lookup(self, *, min_interval=0.0):
@@ -1298,16 +1305,17 @@ class CompactAuditHandoff:
             self._attention("Gold audit needs attention", attention)
         return tuple(grants)
 
-    def prepare_audits(self, cancelled, limit):
-        """Prefetch distinct local audits while a native ticket is running."""
-        idle = 1.0
+    def prepare_audits(self, cancelled, limit, take=None):
+        """Prefetch distinct local audits while a native ticket is running. `take`: at most that many of them."""
+        idle, reading_since = 1.0, None
+        take = limit if take is None else min(limit, take)
         warned = False
         while not cancelled():
             prepared = []
             searched = False  # True only when this pass's open audit round got its node's answer (_round_reached)
             with self._lookup_lock:
                 asked = tuple(self._lookup_waiting)
-                self._take_audits = limit if self._lookup_asked_at is None or asked else 0
+                self._take_audits = take if self._lookup_asked_at is None or asked else 0
                 self._left_audits = self._taking = False
             try:
                 prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
@@ -1320,6 +1328,15 @@ class CompactAuditHandoff:
                     return tuple(prepared)
                 if self._left_audits and self._lookup_waiting:
                     continue  # asked during this pass, which left the audits there
+                if self._node_reading and self._lookup_waiting:
+                    # WIZZ, 21 Dec 2026: a block arrived near the end of the ticket, the node had not read it yet and
+                    # its empty list started the next ticket without an audit, reports waiting.
+                    now = monotonic()
+                    reading_since = now if reading_since is None else reading_since
+                    if now - reading_since < NODE_READING_WAIT_SECONDS:
+                        self._sleep_until_requested(NODE_READING_RETRY_SECONDS, cancelled)
+                        continue
+                reading_since = None
                 if limit == 1:
                     audit = self.try_one(cancelled, self.cycle._ready_head())
                     if audit is not None:
@@ -1330,7 +1347,7 @@ class CompactAuditHandoff:
                         return ()
                     head = prepared_batch[0] if prepared_batch is not None else self.cycle._ready_head()
                     if self._may_take():  # the same permission as the audits of open_audit_round
-                        prepared.extend(self.take_gold_batch(lambda: cancelled() or self._lookup_withdrawn, limit,
+                        prepared.extend(self.take_gold_batch(lambda: cancelled() or self._lookup_withdrawn, take,
                                                              prepared_batch, expected_head=head) or ())
                 warned = False
                 searched = reached
@@ -1890,6 +1907,7 @@ class CompactAuditHandoff:
         beacon exists (its count opening, its acknowledgement; the node adds its challenger's pledge), and
         return the drawn audits it should answer, computed later by compute() on the same engine."""
         self._round_reached = False  # A partial scan must not trigger idle rosette offers.
+        self._node_reading = False
         if not rules_for(self.client.genesis).open_audits:
             return ()
         try:
@@ -1901,6 +1919,7 @@ class CompactAuditHandoff:
             held = self._open_audit_reports(archive, remaining=remaining)
             work = self._open_audit_work(head, held)
             self._round_reached = True
+            self._node_reading = work.get("reading") is True
             retried = self._restart_hint.removeprefix("cold:")
             self._restart_hint = ""
             asked = monotonic()
