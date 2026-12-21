@@ -72,7 +72,9 @@ int main(int argc,char** argv){
     before.insert("executable",temp.filePath("other/Core/pgn-core"));
     put(foreign+"/wallet-core.json",QJsonDocument(before).toJson(QJsonDocument::Compact));
     result=prepareManagedCoreProfile(portable,foreign,"test",true,absent,stableCoreProgramRoot(portable,foreign,"test"));
-    need(!result.error.isEmpty(),"an unknown program is still refused");
+    // CoreRuntime launches only when the digest equals the pinned fingerprint.
+    need(result.profile.executable==before.value("executable").toString()&&result.digest!=result.profile.executableSha256&&
+        get(foreign+"/wallet-core.json")==QJsonDocument(before).toJson(QJsonDocument::Compact),"an unknown program is neither adopted nor launchable");
     // A chain reset names a new profile folder: the program keeps the path Windows Firewall already knows.
     const auto chainA=temp.filePath("node/testnet/"+QString(64,'b')),chainB=temp.filePath("node/testnet/"+QString(64,'a')),mainnet=temp.filePath("node/main/"+QString(64,'c'));
     for(const auto& folder:{chainA,chainB,mainnet})QDir().mkpath(folder);
