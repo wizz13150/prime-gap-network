@@ -2405,8 +2405,10 @@ class SearchTakenKind(TakenKind):
 
 
 def _grant_challenge(genesis, item):
-    return "PGN_AUDIT_GRANT_V1\n" + json.dumps([genesis] + [item[key] for key in sorted(GrantKind.signed)],
-                                               separators=(",", ":"))
+    # One line: the wallet signs nothing else (light_wallet_worker.sign_work). Bench zero-doublon59 (21 Dec 2026):
+    # a line break here, no yes was ever signed, and every take of another door's place was refused after 10 s.
+    fields = json.dumps([genesis] + [item[key] for key in sorted(GrantKind.signed)], separators=(",", ":"))
+    return "PGN audit grant " + hashlib.sha256(fields.encode("ascii")).hexdigest()
 
 
 class GrantKind:
