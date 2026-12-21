@@ -21,6 +21,7 @@
 #include <cmath>
 #include <QtMath>
 #include <functional>
+#include <utility>
 
 namespace pgn::ui {
 
@@ -195,15 +196,38 @@ inline QString HorizonTrayMenuStyle(){
            "QMenu::separator{height:1px;background:#17434d;margin:5px 8px;}";
 }
 
+// The hide button's own drawing: a small window with an arrow going down onto the bar by the clock.
+inline QString hideTip(){
+    return "<div style='min-width:260px'><b style='color:#69efc5'>Hide beside the clock</b><br>"
+           "Horizon leaves the screen and <b>keeps mining</b>.<br>"
+           "Its icon waits by the clock, bottom right: hover it to watch your miner live, click it to bring Horizon back, "
+           "right-click for the menu.</div>";
+}
+
+inline QIcon hideIcon(){
+    QIcon icon;
+    for(const auto& [mode,colour]:{std::pair{QIcon::Normal,QColor("#9fd6cf")},std::pair{QIcon::Active,QColor("#ffffff")}}){
+        QPixmap pm(40,40);pm.fill(Qt::transparent);QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(colour,2.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(6,4,28,20),4,4);p.drawLine(QPointF(6,10),QPointF(34,10));       // the window and its title bar
+        p.drawLine(QPointF(20,14),QPointF(20,30));p.drawLine(QPointF(14,24),QPointF(20,30));p.drawLine(QPointF(26,24),QPointF(20,30));  // down
+        QPen bar(QColor("#69efc5"),3.2,Qt::SolidLine,Qt::RoundCap);p.setPen(bar);p.drawLine(QPointF(8,35),QPointF(32,35));  // the taskbar
+        p.end();icon.addPixmap(pm,mode);
+    }
+    return icon;
+}
+
 class HorizonTray final:public QObject{
 public:
     using Sample=std::function<QJsonObject()>;
     HorizonTray(QWidget* window,Sample sample,QObject* parent=nullptr):QObject(parent),window_(window),sample_(std::move(sample)){
-        button_=new QToolButton;button_->setObjectName("pgn-hide-to-tray");button_->setAutoRaise(true);
-        button_->setToolTip("Hide Horizon beside the clock — it keeps running");button_->setFixedSize(30,28);
-        button_->setText(QString::fromUtf8("\xE2\xA4\x93"));  // ⤓ : down to the bar
-        button_->setStyleSheet("QToolButton#pgn-hide-to-tray{color:#9fd6cf;font:16px 'Segoe UI Symbol';border:1px solid transparent;border-radius:6px;}"
-                               "QToolButton#pgn-hide-to-tray:hover{background:#0d4948;border-color:#256573;color:#ffffff;}");
+        button_=new QToolButton;button_->setObjectName("pgn-hide-to-tray");button_->setAutoRaise(true);button_->setFixedSize(34,30);
+        button_->setIcon(hideIcon());button_->setIconSize(QSize(22,22));button_->setCursor(Qt::PointingHandCursor);
+        button_->setToolTip(hideTip());
+        button_->setStyleSheet("QToolButton#pgn-hide-to-tray{border:1px solid #1d4f59;border-radius:7px;background:#08242b;}"
+                               "QToolButton#pgn-hide-to-tray:hover{background:#0d4948;border-color:#69efc5;}"
+                               "QToolButton#pgn-hide-to-tray:pressed{background:#0b3b3b;}"
+                               "QToolTip{background:#061b22;color:#e8fffb;border:1px solid #256573;padding:8px;font:12px 'Segoe UI';}");
         QObject::connect(button_,&QToolButton::clicked,this,[this]{hideToTray();});
         if(!QSystemTrayIcon::isSystemTrayAvailable()){button_->setEnabled(false);button_->setToolTip("No notification area on this desktop");return;}
         icon_=new QSystemTrayIcon(window->windowIcon().isNull()?QApplication::windowIcon():window->windowIcon(),this);

@@ -82,8 +82,14 @@ int main(int argc,char** argv){
         p.drawLine(QPointF(555,11),QPointF(565,21));p.drawLine(QPointF(565,11),QPointF(555,21));  // close
         // Pointer on our button, which shows its hover frame and its tooltip.
         const QRect b=shotTray.hideButton()->geometry().translated(0,32);
-        p.setPen(QPen(QColor("#256573"),1));p.setBrush(QColor("#0d4948"));p.drawRoundedRect(QRectF(b).adjusted(.5,.5,-.5,-.5),6,6);
-        p.setPen(QColor("#ffffff"));p.setFont(QFont("Segoe UI Symbol",13));p.drawText(b,Qt::AlignCenter,QString::fromUtf8("\xE2\xA4\x93"));
+        p.setPen(QPen(QColor("#69efc5"),1));p.setBrush(QColor("#0d4948"));p.drawRoundedRect(QRectF(b).adjusted(.5,.5,-.5,-.5),7,7);
+        p.drawPixmap(QRect(b.center().x()-11,b.center().y()-11,22,22),pgn::ui::hideIcon().pixmap(QSize(40,40),QIcon::Active));
+        // Its tooltip, as Horizon styles it.
+        QLabel tip(pgn::ui::hideTip());tip.setWordWrap(true);tip.setFixedWidth(300);
+        tip.setStyleSheet("QLabel{background:#061b22;color:#e8fffb;border:1px solid #256573;padding:8px;font:12px 'Segoe UI';}");tip.adjustSize();
+        const QPixmap tp=tip.grab();QPixmap tall(shot.width(),b.bottom()+tp.height()+20);tall.fill(QColor("#05161b"));
+        {QPainter q(&tall);q.drawPixmap(0,0,shot);q.drawPixmap(b.right()-tp.width()+4,b.bottom()+8,tp);}
+        p.end();shot=tall;p.begin(&shot);
         p.end();shot.save(QString(argv[1])+"/tray-bouton.png");
         std::printf("button at %d,%d %dx%d\n",b.x(),b.y(),b.width(),b.height());}
     if(QSystemTrayIcon::isSystemTrayAvailable()){tray.hideToTray();require(!window.isVisible(),"the button hides the window");tray.restore();require(window.isVisible(),"the icon brings it back");}
