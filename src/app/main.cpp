@@ -1757,8 +1757,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #endif
    pgn::ui::setDiagnosticDoctorActions(doctor,doctorActions);}
   {pgn::app::HorizonDiagnosticsSources sources{&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment};sources.doctor=doctor;sources.timeline=timelinePage;flightRecorder.attach(std::move(sources));}
-  // Beside the clock (Alex, 21 Dec 2026, task 30): the fourth button ends the top bar, the icon keeps a live card.
-  {auto* tray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);topBox->addWidget(tray->hideButton());}
+  // Beside the clock (Alex, 21 Dec 2026, task 30): the icon keeps a live card and a menu.
+  // Its hide button belongs in the Windows title bar, left of « minimise » (Alex): not shown until that frame work is done.
+  {auto* tray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);tray->hideButton()->setParent(&window);tray->hideButton()->hide();}
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");
