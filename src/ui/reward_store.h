@@ -58,7 +58,8 @@ public:
     // The node lists the newest reports first. A pass over its list ends at the first report a finished pass already
     // brought; a pass that was cut short leaves older reports out, so the next one reads the whole list.
     bool beginReports(bool whole=false){
-        if(!open_)return false;auto db=base();pass_=meta(db,"pass").toLongLong()+1;joins_=!whole&&!meta(db,"pass_open").toBool();
+        if(!open_)return false;auto db=base();pass_=meta(db,"pass").toLongLong()+1;// Until 21 Dec 2026 the reports without a Gold were kept without their ticket number: the list is read whole once.
+        joins_=!whole&&!meta(db,"pass_open").toBool()&&meta(db,"numbered").toBool();
         return setMeta(db,"pass",pass_);
     }
     // joined: this page reached the reports of an earlier pass.
@@ -79,7 +80,7 @@ public:
         if(!open_)return false;auto db=base();if(!db.transaction())return false;SqlQuery q(db);
         if(q.exec("UPDATE award SET ticket_number=(SELECT ticket_number FROM report WHERE report.request=award.request) "
                   "WHERE ticket_number='' AND request<>'' AND EXISTS(SELECT 1 FROM report WHERE report.request=award.request AND ticket_number<>'')")
-           &&setMeta(db,"pass_open",false)&&db.commit())return true;
+           &&setMeta(db,"pass_open",false)&&setMeta(db,"numbered",true)&&db.commit())return true;
         db.rollback();return false;
     }
 

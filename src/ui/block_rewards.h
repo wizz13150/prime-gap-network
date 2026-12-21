@@ -171,7 +171,8 @@ struct ReportBook {
         for(const auto& v:page.value("audits").toArray()){const auto audit=v.toObject();audits.insert(audit.value("request_id").toString(),audit);}
         for(const auto& v:page.value("reports").toArray()){const auto row=v.toObject();Report report;
             report.request=row.value("request_id").toString();report.ticketRequest=row.value("ticket_request").toString();
-            const auto lease=leases.value(report.ticketRequest.isEmpty()?report.request:report.ticketRequest);
+            // CoreRuntime names the row of a report without a Gold by the report; Core itself, by the ticket.
+            const auto lease=report.ticketRequest.isEmpty()||leases.contains(report.request)?leases.value(report.request):leases.value(report.ticketRequest);
             const auto audit=audits.value(report.request);
             report.ticketNumber=lease.value("ticket_number").toString();report.start=lease.value("start").toString();report.end=lease.value("end").toString();
             report.owner=row.value("miner_script").toString();report.ticket=row.value("ticket").toString();report.height=row.value("height").toInt();
