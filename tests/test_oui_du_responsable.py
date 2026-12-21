@@ -17,7 +17,18 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_audit_jamais_double as once
 
+from light_wallet_worker import Wallet  # noqa: E402
+
 m, ar = once.m, once.ar
+
+
+def wallet_signature(owner, message):
+    """The wallet's own rules on what it signs (sign_work); only its helper process is stood in for."""
+    wallet = Wallet.__new__(Wallet)
+    wallet.vault = None
+    wallet.local = lambda operation, vault, data: hashlib.sha256(data).hexdigest()
+    return wallet.sign_work(owner, message)
+
 KINDS = [k for k in (ar.TakenKind, ar.SearchTakenKind, getattr(ar, "GrantKind", None)) if k]
 COMPUTE = 20
 
@@ -67,14 +78,14 @@ class TheOwnerSaysYes(once.OneSearchPerAudit):
             time=lambda: 1.8e9 + self.vc.now, monotonic=lambda: self.vc.now, sleep=self.vc.sleep)))
         self.enterContext(patch.object(ar, "HEAD_WAIT_SECONDS", 0.5))
         self.nodes = [self.left, self.right, self.node(3), self.node(4)]
-        self.every = [(f"owner-{i}", str(i)) for i in range(4)]
+        self.every = [("0014" + f"{i + 1:040x}", str(i)) for i in range(4)]
         for i, node in enumerate(self.nodes):
             node.service.step()
             node.doors = list(self.every)
             node.service.gateway.node_loads = SimpleNamespace(
                 doors=lambda node=node: list(node.doors), me=lambda i=i: self.every[i],
-                sign=lambda owner, msg: hashlib.sha256((owner + msg).encode()).hexdigest(),
-                verify_signature=lambda owner, sig, msg: hashlib.sha256((owner + msg).encode()).hexdigest() == sig)
+                sign=wallet_signature,
+                verify_signature=lambda owner, sig, msg: wallet_signature(owner, msg) == sig)
         self.kinds = [[kind(node.service.autonomous) for kind in KINDS] for node in self.nodes]
         self.reports = [(job.draw.report.request, job.draw.report.identity[::-1].hex(), job.draw.beacon)
                         for job, *_ in self.left.service.autonomous.prior.values()]
