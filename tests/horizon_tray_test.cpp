@@ -12,8 +12,54 @@
 
 static void require(bool ok,const char* what){if(!ok){std::printf("FAIL %s\n",what);std::exit(1);}}
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// With a real icon by the clock (run without the offscreen platform): the messages Windows sends for the icon.
+static int hoverMessages(){
+    int hovers=0;require(!pgn::ui::listenToTrayHover([&]{++hovers;}),"no icon, nothing to listen to");
+    QPixmap pm(16,16);pm.fill(Qt::darkCyan);QSystemTrayIcon icon{QIcon(pm)};
+    icon.show();QCoreApplication::processEvents();
+    require(pgn::ui::listenToTrayHover([&]{++hovers;})&&pgn::ui::listenToTrayHover([&]{++hovers;}),"the icon is listened to, once");
+    HWND window{};EnumThreadWindows(GetCurrentThreadId(),[](HWND h,LPARAM out)->BOOL{wchar_t n[128]{};GetClassNameW(h,n,127);
+        if(!wcsstr(n,L"TrayIconMessageWindow"))return TRUE;*reinterpret_cast<HWND*>(out)=h;return FALSE;},reinterpret_cast<LPARAM>(&window));
+    require(window!=nullptr,"Qt's icon window is found");
+    const auto send=[&](UINT event){SendMessageW(window,WM_APP+101,0,MAKELPARAM(event,0));};
+    const int before=hovers;send(WM_MOUSEMOVE);require(hovers==before+1,"a pointer move on the icon is one hover");
+    SendMessageW(window,WM_NULL,0,WM_MOUSEMOVE);require(hovers==before+1,"another message is no hover");
+    int clicks=0;QObject::connect(&icon,&QSystemTrayIcon::activated,&icon,[&]{++clicks;});
+    send(WM_USER+0);QCoreApplication::processEvents();require(clicks==1,"Qt still receives the click");
+    icon.hide();QCoreApplication::processEvents();icon.show();QCoreApplication::processEvents();
+    require(pgn::ui::listenToTrayHover([&]{++hovers;}),"a new icon window is listened to again");
+    pgn::ui::stopTrayHover();icon.hide();
+    {QWidget host;pgn::ui::HorizonTray t(&host,[]{return QJsonObject{};});QStringList items;
+     for(const auto* a:t.menu()->actions())if(!a->isSeparator())items<<a->text();
+     require(items==QStringList({"Open Horizon","Quit Horizon"}),"the menu opens and quits, nothing else");}
+    std::printf("PASS tray hover messages\n");return 0;
+}
+#endif
+
 int main(int argc,char** argv){
     QApplication app(argc,argv);
+#ifdef _WIN32
+    if(argc>1&&!qstrcmp(argv[1],"--hover-messages"))return hoverMessages();
+#endif
+    {   // The card opens on the icon only, stays while the pointer is there, then leaves.
+        QWidget host;pgn::ui::HorizonTray t(&host,[]{return QJsonObject{};});
+        if(!t.icon()){
+            QCursor::setPos(400,400);for(int i=0;i<5;++i)t.watchPointer();
+            require(!t.card()->isVisible(),"a pointer nobody reported on the icon opens nothing");
+            t.pointerOnIcon();require(t.card()->isVisible(),"the pointer on the icon opens the card");
+            QCursor::setPos(410,408);for(int i=0;i<9;++i)t.watchPointer();
+            require(t.card()->isVisible(),"the card stays while the pointer rests on the icon");
+            QCursor::setPos(t.card()->geometry().center());for(int i=0;i<9;++i)t.watchPointer();
+            require(t.card()->isVisible(),"the card stays while the pointer is on it");
+            QCursor::setPos(5,5);for(int i=0;i<3;++i)t.watchPointer();
+            require(!t.card()->isVisible(),"the card leaves with the pointer");
+        }
+    }
     QMainWindow window;window.resize(800,500);window.show();
     int samples=0;double rate=1234567;
     pgn::ui::HorizonTray tray(&window,[&]{++samples;return QJsonObject{

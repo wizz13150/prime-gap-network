@@ -875,7 +875,7 @@ add_executable(pgn-canvas-smoke tests/canvas_smoke.cpp)
 target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-add_executable(PGN-Horizon WIN32 src/app/main.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp assets/pgn.qrc)
+add_executable(PGN-Horizon WIN32 src/app/main.cpp src/ui/horizon_tray_hover.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp assets/pgn.qrc)
 # main.cpp is one very large file: GCC needs 2.7 GB for it by default, which a 16 GB PC with a
 # browser open does not always have. Collecting the compiler's memory more often keeps the peak
 # near 1.7 GB; only the compile time changes, never the object code.
@@ -1787,7 +1787,7 @@ target_compile_features(pgn-block-explorer-view-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-block-explorer-view-test PRIVATE pgn-wallet-runtime Qt6::Widgets SQLite3::SQLite3)
 add_test(NAME block-explorer-view COMMAND pgn-block-explorer-view-test)
 
-add_executable(pgn-horizon-tray-test tests/horizon_tray_test.cpp)
+add_executable(pgn-horizon-tray-test tests/horizon_tray_test.cpp src/ui/horizon_tray_hover.cpp)
 target_include_directories(pgn-horizon-tray-test PRIVATE src)
 target_compile_features(pgn-horizon-tray-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-horizon-tray-test PRIVATE Qt6::Widgets)
