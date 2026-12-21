@@ -2804,8 +2804,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
-   const auto readHardware=[localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,cardWorkers,cardWorkersLive,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested]{
-    if(*scanInProgress)return;
+   const auto closingForRestart=[alive=QPointer<QWidget>(&window),roleTransition]{
+    return !alive||alive->property("pgn_closing").toBool()||alive->property("pgn_update_shutdown").toBool()||
+           roleTransition->pending(alive->property("pgn_worker_close_epoch").toULongLong());
+   };
+   const auto readHardware=[closingForRestart,localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,cardWorkers,cardWorkersLive,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested]{
+    if(*scanInProgress||closingForRestart())return;
     const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
     if(usesPairedGpu&&!paired){
      pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable","Remote GPU settings missing");
@@ -2819,8 +2823,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     *scanInProgress=true;
     pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
-     [paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested,cardWorkers,cardWorkersLive](QJsonObject value,QString error){
+     [closingForRestart,paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested,cardWorkers,cardWorkersLive](QJsonObject value,QString error){
       *scanInProgress=false;
+      // A late sample belongs to the closing instance. Leave every saved GPU for the next one.
+      if(closingForRestart())return;
       auto sample=pgn::engine::localHardwareSnapshot(value);
       if(!sample){
        const auto reason=value.value("reason").toString();

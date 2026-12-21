@@ -201,7 +201,7 @@ private:
     .arg(off?QStringLiteral("#4f686d"):peerRoleColor(role).name(),off?"line-through":"none",peerRoleGlyph(role),QString(peerRoleName(role)).replace(' ',"&nbsp;")).arg(counts.value(key)));
   }
   QStringList kinds;for(const auto& kind:PeerExchangeKindList)kinds.append(QString("<span style='color:%1'>▬</span>&nbsp;%2").arg(QString::fromLatin1(kind.color),QString::fromLatin1(kind.name).replace(' ',"&nbsp;")));
-  legend_->setText(roles.join(" &nbsp; ")+"<br><span style='color:#7fa9ad'>Closer to this node: faster &nbsp;·&nbsp; ring around a peer: time connected, full at 24&nbsp;h &nbsp;·&nbsp; link: bytes exchanged, by kind</span><br>"+kinds.join(" &nbsp; "));
+  legend_->setText(QStringLiteral("Direct connections to this computer &nbsp;·&nbsp; ")+roles.join(" &nbsp; ")+"<br><span style='color:#7fa9ad'>Closer to this node: faster &nbsp;·&nbsp; ring around a peer: time connected, full at 24&nbsp;h &nbsp;·&nbsp; link: bytes exchanged, by kind</span><br>"+kinds.join(" &nbsp; "));
  }
  // A value never breaks between a number and its unit ("1 h 5 min", "41 ms", "2.3 MB").
  static QString row(const QString& key,const QString& value){
