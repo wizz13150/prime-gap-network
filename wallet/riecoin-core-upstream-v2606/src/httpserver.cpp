@@ -18,6 +18,7 @@
 #include <util/strencodings.h>
 #include <util/threadnames.h>
 #include <util/threadpool.h>
+#include <util/time.h>
 #include <util/translation.h>
 
 #include <condition_variable>
@@ -302,7 +303,14 @@ static void ThreadHTTP(struct event_base* base)
 {
     util::ThreadRename("http");
     LogDebug(BCLog::HTTP, "Entering http event loop\n");
-    event_base_dispatch(base);
+    // One error of the system's wait (Windows select() short of buffers, a socket closed under it) makes libevent leave
+    // for good, without a word: the node kept following the chain but answered nobody (ALEX, 21 Dec 2026). -1 is that
+    // error alone; the interruption below returns 0 or 1. The loop starts again, at most ten times a second.
+    for (int failures = 0; event_base_dispatch(base) == -1; ++failures) {
+        const int error{EVUTIL_SOCKET_ERROR()};
+        if (failures % 600 == 0) LogWarning("HTTP event loop stopped (error %d, %d times), starting again\n", error, failures + 1);
+        UninterruptibleSleep(std::chrono::milliseconds{100});
+    }
     // Event loop will be interrupted by InterruptHTTPServer()
     LogDebug(BCLog::HTTP, "Exited http event loop\n");
 }
