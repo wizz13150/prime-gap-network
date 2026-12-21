@@ -26,6 +26,7 @@ class DrawChangedWhileTheDoorWaits(jamais.OneSearchPerAudit):
         l, r = self.left, self.right
         a, d = self.auditor(l, m.A, 20), self.auditor(r, m.B, 20)
         zero = self.takes(d, r)
+        self.split_draws(l)  # A's door had not drawn the report yet when its block came (bench 54)
         self.blocks[m.HEIGHT], l.height, r.height = m.BLOCK, m.HEIGHT, m.HEIGHT
         l.service.step(), r.service.step()
         one = next(t for t in self.takes(a, l) if t.slot == 1)

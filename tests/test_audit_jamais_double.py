@@ -583,6 +583,15 @@ class OneSearchPerAudit(shown.Bench):
                 node.service.step()
         self.assertEqual([node.service.stats["held_idle"] for node in (self.left, self.right)], [1, 1])
 
+    def split_draws(self, node):
+        """Since bench zero-doublon54 (21 Dec 2026) every node keeps a report's draw from before its block, answered or
+        not: two draws of one report come now only from a node that had not drawn it yet when its block came (the
+        report reached it a moment before the block). This node is made one, so the handling of a second draw stays
+        tested."""
+        rounds = node.service.autonomous
+        with rounds.lock:
+            rounds.prior.clear()
+
     def test_a_draw_changed_by_an_earlier_answer_is_searched_again_on_it(self):
         """WIZZ zero-doublon15, 20 Dec 2026 (Astra's replay): D answers place 0 on the draw before the report's block
         while A searches place 1 on the block's draw. Its answer moves A's door to D's draw: A's search was stopped
@@ -591,6 +600,7 @@ class OneSearchPerAudit(shown.Bench):
         l, r = self.left, self.right
         a, d = l.miner(m.A), r.miner(m.B)
         before = self.takes(d, r)
+        self.split_draws(l)
         self.blocks[m.HEIGHT], l.height, r.height = m.BLOCK, m.HEIGHT, m.HEIGHT
         l.service.step(), r.service.step()
         one = next(t for t in self.takes(a, l) if t.slot == 1)

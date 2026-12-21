@@ -138,6 +138,53 @@ class StateWrittenByChange(unittest.TestCase):
             self.assertEqual(opened, [])
 
 
+class StateWrittenBehind(unittest.TestCase):
+    """Bench 54 (21 Dec 2026): the commit of the audit state still took 1.6 to 2.4 s of a turn under load."""
+
+    def test_the_turn_never_waits_for_the_disk_and_the_latest_state_is_written(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = str(Path(folder) / "audits.sqlite")
+            r = StateWrittenByChange.rounds(None, store)
+            state = {"rows": [("aa" * 32, "0014" + "ab" * 20, '{"n": 1}')]}
+            entered = threading.Event()
+            slow = threading.Event()
+
+            def rows():
+                entered.set()
+                slow.wait(5)  # a disk or a lock that takes its time
+                return list(state["rows"])
+            r._rows = rows
+            r.write_behind()
+            started = time.monotonic()
+            r._save()
+            self.assertLess(time.monotonic() - started, 0.05)  # the turn goes on at once
+            self.assertTrue(entered.wait(2))
+            state["rows"] = [("bb" * 32, "0014" + "ab" * 20, '{"n": 2}')]
+            for _ in range(5):
+                r._save()  # several turns meanwhile: one more write, of the latest state
+            slow.set()
+            for _ in range(100):
+                try:
+                    if StateWrittenByChange.stored(None, store) == Counter([("g" * 64, *state["rows"][0])]):
+                        break
+                except sqlite3.OperationalError:  # not written yet
+                    pass
+                time.sleep(0.05)
+            self.assertEqual(StateWrittenByChange.stored(None, store), Counter([("g" * 64, *state["rows"][0])]))
+
+    def test_without_the_writer_a_save_is_written_at_once_as_before(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = str(Path(folder) / "audits.sqlite")
+            r = StateWrittenByChange.rounds(None, store)
+            r._rows = lambda: [("aa" * 32, "0014" + "ab" * 20, "{}")]
+            r._save()
+            self.assertEqual(sum(StateWrittenByChange.stored(None, store).values()), 1)
+
+    def test_the_node_starts_the_writer(self):
+        source = (ENGINE / "gold_gateway_server.py").read_text(encoding="utf-8")
+        self.assertIn("rounds.write_behind()", source)
+
+
 class HashesReadOncePerHead(unittest.TestCase):
     def gateway(self):
         g = pwg.PlannedWorkGateway.__new__(pwg.PlannedWorkGateway)

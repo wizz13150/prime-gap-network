@@ -42,6 +42,7 @@ def answer_once(node):
     work.compute, work.curve = (lambda *a: None), None
     with mock.patch.object(autonomous_rounds.time, "sleep") as sleep:
         sent = work.perform(worker, SimpleNamespace(job=job, slot=1), None)
+    answer_once.slept = sum(call.args[0] for call in sleep.call_args_list)
     return sent, statuses, sleep.call_count
 
 
@@ -57,8 +58,16 @@ class RefusedAnswerIsSentAgain(unittest.TestCase):
         sent, statuses, waits = answer_once(node)
         self.assertFalse(sent)
         self.assertEqual(node.sent, autonomous_rounds.ANSWER_ATTEMPTS)
-        self.assertEqual(waits * autonomous_rounds.ANSWER_RETRY_SECONDS, 50)
+        self.assertEqual(waits, autonomous_rounds.ANSWER_ATTEMPTS - 1)
+        self.assertGreaterEqual(answer_once.slept, 50, "sent again for about a minute")
         self.assertEqual(statuses, ["Autonomous audit answer not confirmed"])
+
+    def test_the_first_sending_again_comes_within_a_second(self):
+        node = Node(refusals=1)
+        sent, _, waits = answer_once(node)
+        self.assertTrue(sent)
+        self.assertEqual(waits, 1)
+        self.assertLessEqual(answer_once.slept, 1, "the node reads a block within a second: no blind 10 s")
 
 
 if __name__ == "__main__":

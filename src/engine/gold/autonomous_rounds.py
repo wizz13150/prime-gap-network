@@ -53,8 +53,11 @@ def select_slots(remaining, limit=AUDIT_SLOTS_PER_TICKET):
 
 
 PRIOR = "prior:"
-ANSWER_ATTEMPTS = 6  # an answer refused while the node reads a new block is sent again for a minute
-ANSWER_RETRY_SECONDS = 10
+# An answer refused while the node reads a new block is sent again for about a minute, soon first: the node reads a
+# block within a second (bench zero-doublon54, WIZZ, 21 Dec 2026: a fixed 10 s wait left E17's card idle 34.9 s).
+ANSWER_RETRY_DELAYS = (0.5, 1, 2, 4, 8, 10, 10, 10, 10)
+ANSWER_ATTEMPTS = len(ANSWER_RETRY_DELAYS) + 1
+ANSWER_RETRY_SECONDS = 10  # the longest wait between two sendings
 TAKE_HOLD_SECONDS = 120  # an audit a miner took is not handed to another one meanwhile: its answer is being computed
 # An audit whose search began is held for the lease of the audits before them (compact_audit_relay, b5fedb6b): it
 # covers the longest search in one native batch, once, never renewed (93ef19f0). A miner that comes back takes it
@@ -421,7 +424,8 @@ class AutonomousWorker:
             from light_work_client import WorkConnectionError
             for attempt in range(ANSWER_ATTEMPTS):
                 if attempt:
-                    time.sleep(ANSWER_RETRY_SECONDS)
+                    time.sleep(min(ANSWER_RETRY_DELAYS[min(attempt, len(ANSWER_RETRY_DELAYS)) - 1],
+                                   ANSWER_RETRY_SECONDS))
                 try:
                     reply = worker._open_audit_exchange(worker.cycle._ready_head(), "answer", body)
                 except (OSError, ValueError, WorkConnectionError):
@@ -836,7 +840,12 @@ class AutonomousRounds:
                 key = prior_key(placed.deposit.report.request)
                 with self.lock:
                     answers, taken = dict(self.answers.get(key, {})), set(self.offered.get(key, ()))
-                if answers or taken:
+                    refused = (placed.deposit.report.request, held[0].draw.beacon) in self.refused
+                # Always this draw, answered or not (bench 54, 21 Dec 2026): a node that kept it only once it had seen
+                # an answer or a take used Core's draw of the block instead, so two nodes handed the same report on
+                # two draws, one answer was dropped and its audit computed again. The draw a report had before its
+                # block, while the block can still settle it, is the one every node that saw it uses.
+                if not refused:
                     jobs[subject] = held[0].placed_in(placed), held[1]
                     moved[subject], anchors[subject] = (answers, taken, key), held[2]
             if service._head() != tip:
@@ -1029,7 +1038,7 @@ class AutonomousRounds:
             elif kept and rules.prior_anchor_allowed(placed.height, held[2]):
                 key = prior_key(request)
                 answers, taken = dict(self.answers.get(key, {})), set(self.offered.get(key, ()))
-                if answers or taken:
+                if (request, held[0].draw.beacon) not in self.refused:  # answered or not (bench 54, see refresh)
                     jobs[subject] = held[0].placed_in(placed), held[1]
                     moved[subject], anchors[subject] = (answers, taken, key), held[2]
             elif subject in jobs and (request, jobs[subject][0].draw.beacon) in self.refused:
@@ -1306,7 +1315,33 @@ class AutonomousRounds:
                 began=self._began_times(_report_key(job)), drawn=self._drawn_rows(_report_key(job))), sort_keys=True))
                 for key, job, draw, anchor in held if self.answers.get(key) or self.offered.get(key))
 
+    def write_behind(self):
+        """From now on the state is written by a thread of its own, never by the audit turn (bench 54, 21 Dec 2026:
+        waiting on the shared database and its commit was 1.6 to 2.4 s of a turn, the longest turn 12.5 s). Writes
+        coalesce: the thread always writes the latest state. Only a restart reads it; a node that stops between two
+        writes checks its answers again on restart (_restore), as after any interrupted write."""
+        with self._save_lock:
+            if self.__dict__.get("_behind") is None:
+                self._behind = threading.Event()
+                threading.Thread(target=self._write_behind, name="pgn-audit-state", daemon=True).start()
+
+    def _write_behind(self):
+        while True:
+            self._behind.wait()
+            self._behind.clear()
+            try:
+                self._write()
+            except Exception:  # never stops the writer: the next turn asks again
+                self.service.stats["errors"] += 1
+
     def _save(self):
+        behind = self.__dict__.get("_behind")
+        if behind is not None:
+            behind.set()  # the writer thread takes it; the turn goes on at once
+            return
+        self._write()
+
+    def _write(self):
         if self.store is None or not self._restored:
             return
         with self._save_lock:

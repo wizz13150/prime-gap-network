@@ -943,6 +943,9 @@ class GoldGatewayServer(_PooledTlsServer):
             audits = getattr(self.gateway, "open_audits", None)
             if callable(getattr(audits, "probe_draws_call", None)):
                 audits.probe_draws_call()  # every draw of a block in one Core call, when the Core has it
+            rounds = getattr(audits, "autonomous", None)
+            if callable(getattr(rounds, "write_behind", None)):
+                rounds.write_behind()  # the audit turn never waits for the disk
             # Beta 136: the network index (node_load). Counts this node's load and announces it once a minute.
             try:
                 self._add_network_index()

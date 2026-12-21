@@ -11,8 +11,11 @@ auditor personally computed it, or even a KZG opening of a numeric count.
 The test-only curve adapter is test_framework.key. No production imports.
 """
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
+from threading import Lock
 
 from autonomous_opening_proto import _PublicTree, _pack, _public_nodes, _require
 from gold_audit_proof import (GoldReport, MAX_SIGNATURE_BYTES, PARTITION_COUNT, _actor, _digest,
@@ -142,8 +145,39 @@ def answer(curve, draw, actor, slot, samples, sign):
     return sign_answer(draw, actor, slot, proofs, sign)
 
 
+# Checks already passed, as Bitcoin Core's signature cache (CSignatureCache): an answer checked on arrival is not
+# checked again when its pair is assembled into a receipt (bench 54, 21 Dec 2026: a block holding 25 reports made
+# a 12.5 s audit turn). Only successes are kept; the key holds everything the check reads, so a different curve,
+# draw, actor, slot, proof, signature or committed point is checked in full.
+_CHECKED, _CHECKED_MAX = OrderedDict(), 8192
+_CHECKED_LOCK = Lock()
+
+
+def _checked_key(curve, scope, item, slot_keys):
+    return sha256(b"".join([repr(id(curve)).encode(), scope, item.actor.encode(), bytes([item.slot]), item.proofs,
+                            item.signature, b"".join(bytes(k) for k in slot_keys)])).digest()
+
+
 def _check_answer(curve, draw, item, keys, verify):
     scope = draw.scope(item.actor, item.slot)
+    try:
+        key = _checked_key(curve, scope, item, keys[item.slot])
+    except (TypeError, AttributeError, IndexError):
+        key = None
+    if key is not None:
+        with _CHECKED_LOCK:
+            if key in _CHECKED:
+                _CHECKED.move_to_end(key)
+                return
+    _check_answer_fully(curve, draw, item, keys, verify, scope)
+    if key is not None:
+        with _CHECKED_LOCK:
+            _CHECKED[key] = True
+            while len(_CHECKED) > _CHECKED_MAX:
+                _CHECKED.popitem(last=False)
+
+
+def _check_answer_fully(curve, draw, item, keys, verify, scope):
     _require(type(item.proofs) is bytes and len(item.proofs) == 4 * 64 and
              type(item.signature) is bytes and 0 < len(item.signature) <= MAX_SIGNATURE_BYTES and
              verify(item.actor, item.signature, _digest(b"PGN/A2/ANSWER/2", scope, item.proofs)),
