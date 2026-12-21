@@ -2,6 +2,7 @@
 // Two Gold blocks: the first publishes three rosette claims, the second pays them from the pots of their colours.
 #include "social/social_chain_cards.h"
 #include "ui/block_explorer_view.h"
+#include "wallet/public_work_snapshot.h"
 #include <QTemporaryDir>
 #include <iostream>
 #include <stdexcept>
@@ -46,6 +47,17 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     }
     book.addPage(QJsonObject{{"state",QJsonObject{{"leases",leases}}},{"reports",reports},{"audits",audits}});
     require(book.size()==3&&book.reports.value(request('\x33')).ticketNumber=="9"&&book.reports.value(request('\x11')).targetHeight==1,"report book misread");
+    // Tickets without a Gold, as CoreRuntime hands them over; ticket 2490 settled twice, without and with its Gold.
+    {const auto id=[](char c){return QString(64,c);};const auto lease=[&](char r,const char* number,int height,bool gold){return QJsonObject{{"request",id(r)},{"gold",gold},{"ticket_number",number},{"start","150622250000000000000"},{"end","150622500000000000000"},{"settlement_height",height},{"report_root",id(r)},{"miner_script",b}};};
+     const auto row=[&](char k,char r,int height,bool gold){QJsonObject o{{"request_id",id(k)},{"gold",gold},{"report_root",id(r)},{"height",height},{"miner_script",b},{"state","audits_passed"},{"scientific_accepted",true}};if(k!=r)o["ticket_request"]=id(r);return o;};
+     const auto audit=[&](char k,char r){QJsonObject o{{"request_id",id(k)},{"audited",true},{"details_root",id('d')},{"jobs",QJsonArray{}}};if(k!=r)o["ticket_request"]=id(r);return o;};
+     QJsonObject view{{"state",QJsonObject{{"leases",QJsonArray{lease('a',"2490",636,true),lease('a',"2490",635,false),lease('c',"2358",643,false)}}}},
+         {"reports",QJsonArray{row('a','a',636,true),row('b','a',635,false),row('e','c',643,false)}},{"audits",QJsonArray{audit('a','a'),audit('b','a'),audit('e','c')}}};
+     rewards::ReportBook raw;raw.addPage(view);require(raw.reports.value(id('e')).ticketNumber=="2358","a report without a Gold lost its ticket in Core's own page");
+     require(pgn::wallet::bindNativeTicketRows(view,{}),"a ticket settled twice refuses its whole page");
+     rewards::ReportBook bound;bound.addPage(view);require(bound.size()==3,"a report of the page is missing");
+     for(const auto& [k,number]:{std::pair{'a',"2490"},std::pair{'b',"2490"},std::pair{'e',"2358"}})require(bound.reports.value(id(k)).ticketNumber==number&&!bound.reports.value(id(k)).start.isEmpty(),"a report without a Gold is kept without its ticket number");
+     QSet<QString> rows;for(const auto& v:view.value("state").toObject().value("leases").toArray())rows.insert(v.toObject().value("request").toString());require(rows.size()==3,"two reports of one ticket share a row");}
     QHash<int,qint64> targets{{1,28*65536},{2,28*65536}};
     // ln(1.5e20) = 46.457: gap 1266 is merit 27.25 (Silver), 1220 is 26.26 (Bronze), 1174 is 25.27 (Rust).
     const QString lower="150000000000000000039";

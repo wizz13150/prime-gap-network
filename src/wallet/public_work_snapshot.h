@@ -26,6 +26,9 @@ inline bool bindNativeTicketRows(QJsonObject& view,const QString& exact){
   for(qsizetype j=0;j<leases.size();++j){
    const auto lease=leases.at(j).toObject();
    if(lease.value("request")!=physical||lease.value("miner_script")!=owner||lease.value("report_root")!=root)continue;
+   // One ticket can settle twice, with and without its Gold (2490 at 635 and 636, 21 Dec 2026): each report keeps the
+   // row of its own block, and the page stays readable.
+   if(lease.contains("settlement_height")&&lease.value("settlement_height")!=report.value("height"))continue;
    if(li>=0||lease.contains("audit_request"))return false;
    li=j;
   }
