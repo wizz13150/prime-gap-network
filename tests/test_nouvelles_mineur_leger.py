@@ -8,6 +8,7 @@ All is real here (TLS, the P2P link, the full node's frames) but the full node's
 from http.client import HTTPSConnection
 from pathlib import Path
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -128,6 +129,16 @@ class NewsReachTheLightMiner(doors.PeerCase):
         node.head = NEW
         self.assertEqual(self.ask(card)["head_hash"], NEW)
         self.assertNotIn(light_frames.STATUS_NEXT, self.asked)
+
+    def test_a_second_horizon_on_the_usual_port_takes_another_one(self):
+        node, server, client = self.start()
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            port = taken.getsockname()[1]
+            other = local.bind(server.gateway, server.tls, port)
+            self.addCleanup(other.server_close)
+            self.assertNotEqual(other.server_port, port)
 
 
 def load_tests(loader, tests, pattern):

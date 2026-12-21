@@ -90,9 +90,10 @@ class LightLocalServer(_PooledTlsServer):
 
     def __init__(self, gateway, tls, port=0, workers=16):
         self.gateway, self.tls = gateway, tls
+        self._closing = Event()  # before the port: a port already taken closes this server at once (bind)
         super().__init__(("127.0.0.1", port), _LightHandler)
         self._pool(workers, "light-gateway")
-        self.head_room, self._closing = _HeadRoom(self, gateway), Event()
+        self.head_room = _HeadRoom(self, gateway)
         Thread(target=gateway.watch_head, args=(self._closing,), name="light-head-watch", daemon=True).start()
 
     def head_status(self):
