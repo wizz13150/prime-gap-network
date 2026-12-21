@@ -709,8 +709,9 @@ HEAD_HOLD_SECONDS = 4.0  # under the Light Miner's 5 s request timeout
 
 
 class _HeadRoom:
-    """The miners' status-next questions held until a new block (loopback_http._Handler._status_next): no worker
-    waits for them. The node's head watcher (light_gateway.watch_head) wakes the room on each new head."""
+    """The status-next questions held until a new block, over HTTPS (loopback_http._Handler._status_next) or from a
+    Light Miner's link (light_frames.LightPeers): no worker waits for them. The gateway's head watcher
+    (light_gateway.watch_head, light_local_gateway.RemoteGateway.watch_head) wakes the room on each new head."""
 
     def __init__(self, server, gateway):
         self.server, self.gateway, self.lock, self.wake = server, gateway, Lock(), Event()
@@ -719,31 +720,24 @@ class _HeadRoom:
         self.thread = Thread(target=self._run, name="gold-gateway-head-room", daemon=True)
         self.thread.start()
 
-    def hold(self, connection, address):
+    def hold(self, answer, close):
+        """answer(status, value) is called once, on a new head or after HEAD_HOLD_SECONDS; close() if the room stops
+        first."""
         with self.lock:
             if self.stopped or len(self.waiting) >= PARK_MOST:
                 return False
-            self.waiting.append((connection, address, monotonic() + HEAD_HOLD_SECONDS))
+            self.waiting.append((answer, close, monotonic() + HEAD_HOLD_SECONDS))
         return True
 
     def _answer(self, held):
         if not held:
             return
-        status, result = work_operation_result(self.gateway.status)
-        body = json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        reply = (f"HTTP/1.0 {int(status)} {HTTPStatus(status).phrase}\r\nContent-Type: application/json; charset=utf-8\r\n"
-                 f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n"
-                 ).encode("ascii") + body
-        for connection, address, _ in held:
+        status, result = self.server.head_status()
+        for answer, _, _ in held:
             try:
-                connection.sendall(reply)
-            except (OSError, ValueError):
-                self.server.shutdown_request(connection)
-                continue
-            if self.server.parking is not None:
-                self.server.parking.park(connection, address)
-            else:
-                self.server.shutdown_request(connection)
+                answer(status, result)
+            except Exception:  # one lost link never keeps the others from the new block
+                logging.getLogger(__name__).exception("A held status question could not be answered")
 
     def _run(self):
         while True:
@@ -760,8 +754,8 @@ class _HeadRoom:
                     held = [entry for entry in self.waiting if entry[2] <= now]
                     self.waiting = [entry for entry in self.waiting if entry[2] > now]
             self._answer(held)
-        for connection, _, _ in held:
-            self.server.shutdown_request(connection)
+        for _, close, _ in held:
+            close()
 
     def stop(self):
         with self.lock:
@@ -792,6 +786,28 @@ class _PooledTlsServer(HTTPServer):
 
     def finish_request(self, request, client_address):
         return self.RequestHandlerClass(request, client_address, self)
+
+    def head_status(self):
+        """(HTTP status, value) of GET /v1/status."""
+        return work_operation_result(self.gateway.status)
+
+    def hold_until_head(self, request, address):
+        """Keep this status-next question open: the head room answers it on this connection, then parks it."""
+        def answer(status, result):
+            body = json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            reply = (f"HTTP/1.0 {int(status)} {HTTPStatus(status).phrase}\r\n"
+                     f"Content-Type: application/json; charset=utf-8\r\nContent-Length: {len(body)}\r\n"
+                     f"Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n").encode("ascii") + body
+            try:
+                request.sendall(reply)
+            except (OSError, ValueError):
+                self.shutdown_request(request)
+                return
+            if self.parking is not None:
+                self.parking.park(request, address)
+            else:
+                self.shutdown_request(request)
+        return self.head_room.hold(answer, lambda: self.shutdown_request(request))
 
     def _tally(self, cause):
         """A refusal for the network index (service_load); answers are counted in loopback_http only."""
@@ -909,7 +925,7 @@ class GoldGatewayServer(_PooledTlsServer):
             head_watch.start()
             if self.parking is not None and self.head_room is None:
                 self.head_room = _HeadRoom(self, self.gateway)  # status-next: new blocks pushed to the miners
-                self.gateway.head_pushed = True
+                self.gateway.head_pushed, self.gateway.head_room = True, self.head_room
         maintenance = Thread(target=self._maintain_audit_deadlines, args=(stop,),
                              name="gold-audit-deadlines", daemon=True)
         maintenance.start()

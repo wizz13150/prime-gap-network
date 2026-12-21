@@ -27,7 +27,7 @@ from time import monotonic, sleep, time
 
 from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpc
-from light_frames import (LIGHT_ROUTE, MAX_ANSWER_BYTES, MAX_PARTS, SCHEMA, error, inflate, pack, read_json, to_bytes,
+from light_frames import (LIGHT_ROUTE, MAX_ANSWER_BYTES, MAX_PARTS, SCHEMA, STATUS_NEXT, error, inflate, pack, read_json, to_bytes,
                           to_text)
 from pgn_session import atomic_bytes
 
@@ -258,6 +258,8 @@ class PeerConnection:
     def ask(self, route, payload=None, *, timeout=ANSWER_SECONDS):
         """(status, value) of one light route. PeerError when this node cannot answer it."""
         until = monotonic() + timeout
+        if route == STATUS_NEXT:  # the node keeps it open: the fourth exchange, never one of the PARALLEL_CALLS
+            return self._ask(route, payload, until)
         with self._calls:
             if not self._calls.wait_for(lambda: self._running < PARALLEL_CALLS, timeout):
                 raise PeerTimeout("This node is still answering earlier questions")

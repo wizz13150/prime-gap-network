@@ -466,9 +466,9 @@ class _Handler(BaseHTTPRequestHandler):
         if type(after) is not str or len(after) != 64:
             self._error(HTTPStatus.BAD_REQUEST, "invalid_scope")
             return
-        status, result = work_operation_result(self.server.gateway.status)
+        status, result = self.server.head_status()
         if (status == HTTPStatus.OK and result.get("head_hash") == after and self._keeps_open()
-                and room.hold(self.request, self.client_address)):
+                and self.server.hold_until_head(self.request, self.client_address)):
             self.close_connection, self._held = False, True
             return
         self._send_json(status, result)
