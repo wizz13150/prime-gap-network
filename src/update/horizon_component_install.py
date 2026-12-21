@@ -67,8 +67,8 @@ def cohort_in_use(root, files, *, original=None):
         detected_self=0x10  # RmRebootReasonDetectedSelf
         if reboot and (reboot!=detected_self or not any(row.process.pid==os.getpid() for row in rows)):
             return True
-        kernel=ctypes.WinDLL('kernel32.dll',winmode=0x800)
-        kernel.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD];kernel.OpenProcess.restype=w.HANDLE
+        kernel=ctypes.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+        kernel.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD]
         kernel.CloseHandle.argtypes=[w.HANDLE]
         kernel.GetProcessTimes.argtypes=[w.HANDLE,*([ctypes.POINTER(w.FILETIME)]*4)]
         kernel.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,ctypes.POINTER(w.DWORD)]
@@ -80,13 +80,21 @@ def cohort_in_use(root, files, *, original=None):
             return os.path.normcase(os.path.abspath(path))
         prefixes=tuple(normalized(str(path))+os.sep for path in (root,original) if path is not None)
         def inside(path):return normalized(path).startswith(prefixes)
+        kernel.OpenProcess.restype=w.HANDLE
         for row in rows:
             handle=kernel.OpenProcess(0x410,False,row.process.pid)
+            if not handle and ctypes.get_last_error()==87:
+                # ERROR_INVALID_PARAMETER: this process has exited since Windows listed it, so it
+                # uses no file any more. Horizon starts short helpers all the time; one ending
+                # during the check made every cleanup give up (Alex, 21 Dec 2026: 12 of 45 checks).
+                continue
             stage.require(bool(handle),'Shared-code process could not be inspected')
             try:
                 created=w.FILETIME();exited=w.FILETIME();system=w.FILETIME();user=w.FILETIME()
-                stage.require(kernel.GetProcessTimes(handle,ctypes.byref(created),ctypes.byref(exited),ctypes.byref(system),ctypes.byref(user))and
-                    created.dwHighDateTime==row.process.birth.dwHighDateTime and created.dwLowDateTime==row.process.birth.dwLowDateTime,'Shared-code process identity changed')
+                stage.require(kernel.GetProcessTimes(handle,ctypes.byref(created),ctypes.byref(exited),ctypes.byref(system),ctypes.byref(user)),'Shared-code process identity changed')
+                if (created.dwHighDateTime,created.dwLowDateTime)!=(row.process.birth.dwHighDateTime,row.process.birth.dwLowDateTime):
+                    # Another process took the number of the one listed: that one has exited.
+                    continue
                 name=ctypes.create_unicode_buffer(32768);length=w.DWORD(len(name))
                 stage.require(kernel.QueryFullProcessImageNameW(handle,0,name,ctypes.byref(length)),'Shared-code image path unavailable')
                 if inside(name.value):return True
