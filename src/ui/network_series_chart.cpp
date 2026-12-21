@@ -60,14 +60,14 @@ QJsonObject rectJson(const QRectF& r)
 
 QString NetworkRateText(double value)
 {
-    static const char* suffixes[]{"", "k", "M", "G", "T", "P"};
+    static const char* suffixes[]{"", "k", "M", "G", "T", "P", "E"};
     unsigned unit = 0;
-    while (value >= 1000 && unit < 5) {
+    while (value >= 1000 && unit < 6) {
         value /= 1000;
         ++unit;
     }
-    return (value != 0 ? QString("≈ ") : QString{}) + QString::number(value, 'f', value < 10 ? 2 : value < 100 ? 1 : 0)
-           + suffixes[unit] + " pos/s";
+    return (value != 0 ? QString("≈ ") : QString{}) + QString::number(value, 'g', 3)
+           + " " + suffixes[unit] + "pos/s";
 }
 
 NetworkSeriesChart::NetworkSeriesChart(QWidget* parent) : QWidget(parent)
@@ -423,7 +423,7 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
         if (lastY - y < 17.9) continue; // labels never touch; grid lines stay
         painter.setPen(colour);
         const auto label = !rateLabels ? QString::number(value, 'f', precision)
-            : value == 0. ? QString("0") : NetworkRateText(value).remove(" pos/s").remove("≈ ");
+            : value == 0. ? QString("0") : NetworkRateText(value).remove("pos/s").remove("≈ ").simplified();
         if (rateLabels) painter.drawText(QRectF(band.left() - 72., y - 9., 66., 18.), Qt::AlignRight | Qt::AlignVCenter, label);
         else painter.drawText(QRectF(band.right() + 8., y - 9., 64., 18.), Qt::AlignLeft | Qt::AlignVCenter, label);
         lastY = y;

@@ -78,8 +78,7 @@ inline QJsonObject networkMiningCoreSummary(const QJsonObject& metrics,const QSt
         &&exact.match(positions).hasMatch()&&(positions=="0")== (reportCount.toInteger()==0);
     if(liveCounts){
         value.insert("reporting_operators_in_window",miners);
-        value.insert("reported_positions",positions);
-        value.insert("window_seconds",coverage);
+        // The gateway only observes local arrivals. Keep the chain rate and duration.
     }
     auto summary=networkSummaryRows(value);
     if(metrics.contains("gateway_audit_backlog") && summary.value("available")==true){
@@ -91,13 +90,12 @@ inline QJsonObject networkMiningCoreSummary(const QJsonObject& metrics,const QSt
     }
     if(gatewayObserved&&summary.value("available")==true){
         if(liveCounts){
-            summary.insert("scope","Recent signed ticket reports observed by the connected gateway");
+            summary.insert("scope","Reported search from chain reports, reporting miners from the connected gateway");
         }else{
             auto rows=summary.value("rows").toArray();
             rows[1]=QJsonObject{{"label","Reporting miners"},{"value","—"}};
-            rows[2]=QJsonObject{{"label","Reported search"},{"value","—"}};
             summary.insert("rows",rows);
-            summary.insert("scope","Waiting for a recent signed-search observation from the gateway");
+            summary.insert("scope","Reported search from chain reports, waiting for the gateway miner count");
         }
     }
     return summary;

@@ -44,14 +44,17 @@ int main(int argc,char** argv){
    backlog.insert("pending_audits",213);m.insert("gateway_audit_backlog",backlog);need(row().value("value")=="—");
    const auto miningRows=[&]{return networkMiningCoreSummary(m,genesis).value("rows").toArray();};
    need(miningRows()[1].toObject().value("value")=="—");
+   need(miningRows()[2].toObject().value("value")=="1 Tpos/s");
    QJsonObject observed{{"scope","gateway_signed_search_reports"},{"coverage_seconds",60},{"window_seconds",600},
-       {"reports",4},{"reporting_miners",2},{"reported_positions","60000000000000"}};
+       {"reports",4},{"reporting_miners",2},{"reported_positions","180000000000000"}};
    m.insert("gateway_recent_search",observed);
    need(miningRows()[1].toObject().value("value")=="2");
    need(miningRows()[2].toObject().value("value")=="1 Tpos/s");
+   need(networkMiningCoreSummary(m,genesis).value("window_seconds")==600);
    observed.insert("reporting_miners",5);
    m.insert("gateway_recent_search",observed);
-   need(miningRows()[2].toObject().value("value")=="—");
+   need(miningRows()[1].toObject().value("value")=="—");
+   need(miningRows()[2].toObject().value("value")=="1 Tpos/s");
    m.remove("gateway_recent_search");
    backlog.insert("pending_audits",212);
    observed.insert("reporting_miners",2);
