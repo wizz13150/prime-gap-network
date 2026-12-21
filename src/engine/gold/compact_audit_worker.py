@@ -1382,13 +1382,14 @@ class CompactAuditHandoff:
         return ()
 
     def taken_ahead(self, audits):
-        """These audits from the first one this miner holds: it computes that one next, with nothing left to ask.
-        The one after it is taken while the first computes (take_following)."""
+        """These audits, the ones this miner holds first: it computes them with nothing left to ask. The others are
+        asked again when their turn comes, and replaced if another miner has them. () when it holds none."""
         from autonomous_rounds import Slot
-        for index, audit in enumerate(audits):
-            if self.autonomous is None or not isinstance(audit, Slot) or self.autonomous.take_ahead(self, audit):
-                return tuple(audits[index:])
-        return ()
+        held, others = [], []
+        for audit in audits:
+            kept = self.autonomous is None or not isinstance(audit, Slot) or self.autonomous.take_ahead(self, audit)
+            (held if kept else others).append(audit)
+        return tuple(held + others) if held else ()
 
     def take_following(self, audit):
         """The audit this card computes next is taken while it computes the current one (compute waits for it)."""

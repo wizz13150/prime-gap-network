@@ -46,6 +46,7 @@ CALLS_PER_PEER = 4                   # unfinished questions or answers kept for 
 CALL_SECONDS = 30.0
 HELD_BYTES = 16 * 1024 * 1024        # all unfinished questions and answers together
 QUIET_SECONDS = 60.0                 # a Light Miner that asks nothing for this long gives up its place
+SPARE_PLACE_SECONDS = 60.0           # a spare node's place is safe this long, then a newcomer may take it
 _PREFIX = re.compile(r'\{"id":"[0-9a-f]{32}","route":"/v1/light","payload":')
 _CALL = re.compile(r"[0-9a-f]{32}\Z")
 
@@ -118,6 +119,8 @@ class LightPeers:
         self.gateway, self.clock, self.places = gateway, clock, places
         self.load = load   # service_load.ServiceLoad: refusals by cause and exchanges served (network index)
         self._peers = {}   # Core peer id -> last message
+        self._since = {}   # Core peer id -> its first message
+        self._working = set()  # the peers that asked for work: this node is their home, not their spare
         # Released once, not at every message: bench zero-doublon56 (WIZZ, 21 Dec 2026) saw node A call disconnectnode
         # 109 times a minute for the same quiet or refused Light Miners, one Core call on the path of each message.
         self._released = set()
@@ -139,6 +142,8 @@ class LightPeers:
 
     def _leave(self, peer):
         self._peers.pop(peer, None)
+        self._since.pop(peer, None)
+        self._working.discard(peer)
         self._released.discard(peer)
         for key in [key for key in self._calls if key[0] == peer]:
             self._drop(key)
@@ -169,9 +174,23 @@ class LightPeers:
             active = sum(1 for other, seen in self._peers.items() if other != peer and now - seen < QUIET_SECONDS)
             known = peer in self._peers and now - self._peers[peer] < QUIET_SECONDS
             if not known and active >= self.places:
-                self._peers.setdefault(peer, -QUIET_SECONDS + now)  # no place, yet still not a neighbour
-                self._released.add(peer)
-                return False, [peer]
+                # Every miner also holds a place on a spare node. Bench zero-doublon65 (21 Dec 2026): one node of
+                # four cut, 36 places for 25 miners, and one found none for 2 min 30, the spares held them.
+                spares = [other for other, seen in self._peers.items()
+                          if other not in self._working and now - seen < QUIET_SECONDS
+                          and now - self._since.get(other, now) >= SPARE_PLACE_SECONDS]
+                self._peers.setdefault(peer, now - QUIET_SECONDS)  # no place, yet still not a neighbour
+                if not spares:
+                    self._released.add(peer)
+                    return False, [peer]
+                oldest = min(spares, key=self._since.get)
+                self._peers[oldest] = now - QUIET_SECONDS
+                self._released.add(oldest)
+                self._peers[peer] = self._since[peer] = now
+                self._released.discard(peer)
+                return True, [oldest]
+            if not known:
+                self._since[peer] = now
             self._peers[peer] = now
             self._released.discard(peer)
             if len(self._peers) <= self.places:
@@ -240,6 +259,9 @@ class LightPeers:
             return 404, error("capability_unavailable")
         if route not in LIGHT_MINER_ROUTES:
             return 404, error("unknown_route")
+        if route != "/v1/status":
+            with self._lock:
+                self._working.add(peer)
         # Deflated text is never much longer than the text itself: no more parts than the route's own limit.
         limit = body_limit(self.gateway, route)
         if parts > 1 + (limit + limit // 100 + 1024) // CHUNK:

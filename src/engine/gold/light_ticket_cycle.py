@@ -69,6 +69,9 @@ AUDIT_LOOKUP_WAIT_SECONDS = 20.0
 # Audits that another miner had begun are replaced before the ticket starts: this many lookups at most, 5 s each.
 AUDIT_REPLACEMENT_ROUNDS = 3
 AUDIT_REPLACEMENT_WAIT_SECONDS = 5.0
+# The audits of the next ticket are taken as this one begins and kept until its end. When there was none to take, the
+# card waits this long at most for the last answer (10 ms when its nodes are well; bench zero-doublon65: 38 s).
+CARD_WAIT_SECONDS = 3.0
 # A node keeps a miner's ticket until its report is staged: asked during the search, the next ticket is the one
 # being searched. The loop waits this long at most for the report it has just handed over to be staged, then asks
 # again (18 Dec 2026, bench lot131i: replaying that ticket behind a relay look stopped the GPU up to 14 s).
@@ -901,7 +904,7 @@ class LightTicketCycle:
 
             def prefetch_audits(*, asked=False, take=None):
                 if follow_gold_plan and not asked:
-                    # This look is for the next ticket: it takes nothing before the loop asks near the end of it.
+                    # This look is for the next ticket: it takes nothing before the loop asks, as that ticket begins.
                     audit_handoff.withdraw_lookup()
                 return audit_network.submit(audit_handoff.prepare_audits, audit_stopping, AUDIT_SLOTS_PER_TICKET,
                                             *(() if take is None else (take,)))
@@ -971,8 +974,10 @@ class LightTicketCycle:
 
             def run_prepared_audits():
                 """The audits owed before this ticket. One that another miner had begun is replaced at once by another
-                one (WIZZ, 21 Dec 2026: the ticket started without it, reports waiting), a few times at most."""
+                one (WIZZ, 21 Dec 2026: the ticket started without it, reports waiting), a few times at most.
+                True when there were some."""
                 missing = run_audit_round()
+                found = missing is not None
                 for _ in range(AUDIT_REPLACEMENT_ROUNDS):
                     if not missing or not follow_gold_plan or stopping() or self.draining():
                         break
@@ -980,6 +985,7 @@ class LightTicketCycle:
                 if (follow_gold_plan and prepared_audit is None and missing is not None
                         and not stopping() and not self.draining()):
                     start_next_lookup()
+                return found
 
             def start_next_lookup():
                 nonlocal prepared_audit
@@ -998,8 +1004,9 @@ class LightTicketCycle:
                             prepared_audit = prefetch_audits(asked=True, take=replace)
                         # A lookup that finds audits completes the future instead of `finished`.
                         prepared_audit.add_done_callback(lambda _: request.finished.set())
-                        deadline = request.asked_at + (AUDIT_LOOKUP_WAIT_SECONDS if replace is None
-                                                       else AUDIT_REPLACEMENT_WAIT_SECONDS)
+                        deadline = min(monotonic() + CARD_WAIT_SECONDS,
+                                       request.asked_at + (AUDIT_LOOKUP_WAIT_SECONDS if replace is None
+                                                           else AUDIT_REPLACEMENT_WAIT_SECONDS))
                         while not request.finished.wait(0.05) and not stopping() and monotonic() < deadline:
                             pass
                 if prepared_audit is None:
@@ -1011,11 +1018,11 @@ class LightTicketCycle:
                     audit_take_stopped.set()
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
-                while not prepared_audit.done():
-                    # The ticket starts: an audit found later is not taken. One already being taken is computed first.
-                    if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping():
-                        return None
-                    sleep(0.05)
+                if not prepared_audit.done():
+                    # The ticket starts. An audit being taken is kept for the end of it.
+                    if follow_gold_plan:
+                        audit_handoff.withdraw_lookup()
+                    return None
                 prepared = prepared_audit.result()
                 prepared_audit = None
                 if follow_gold_plan:
@@ -1065,11 +1072,13 @@ class LightTicketCycle:
                         run_prepared_audits()
                     audit_cancelled.wait(0.05)
 
+            audited = False  # the audits owed before this ticket ran as soon as the last one ended
             while not stopping():
                 next_round = round_index + 1
                 if audit_handoff:
-                    if follow_gold_plan:
+                    if follow_gold_plan and not audited:
                         run_prepared_audits()
+                    audited = False
                     if prepared_audit is None and not self.draining():
                         prepared_audit = prefetch_audits()
                 if stopping():
@@ -1138,6 +1147,11 @@ class LightTicketCycle:
                         if local_rounds:
                             raise
                 saved = self._planned_report_path(assignment["ticket"])
+                if (follow_gold_plan and prepared_audit is not None and not self.draining()
+                        and getattr(audit_handoff, "autonomous", None) is not None):
+                    # The next ticket's audits, asked now: minutes for an answer, and nothing of the card's time. Only
+                    # those whose reservation this miner keeps until then (autonomous_rounds._keep_ahead).
+                    audit_handoff.request_lookup()
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)
@@ -1210,8 +1224,10 @@ class LightTicketCycle:
                     if audit_handoff is not None:
                         run_prepared_audits()
                     break
-                if not follow_gold_plan:
-                    run_prepared_audits()
+                # The card goes on with the audits it already took while its report is proved, sent and staged: it
+                # waited for that first, 3 to 5 s with nothing to do (bench zero-doublon65, 21 Dec 2026).
+                if not follow_gold_plan or (prepared_audit is not None and prepared_audit.done()):
+                    audited = run_prepared_audits()
                 # Signed receipts advance the cursor in order. Computed reports
                 # stay on disk if publication fails or the worker stops.
                 drain_publications()

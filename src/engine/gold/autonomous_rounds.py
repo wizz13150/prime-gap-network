@@ -285,7 +285,32 @@ class AutonomousWorker:
             return False
         with _ahead_lock:
             _ahead[_ahead_key(worker, task)] = claim, decision, time.monotonic()
+        if decision[0] == "taken":
+            threading.Thread(target=self._keep_ahead, args=(worker, task, claim, decision), daemon=True,
+                             name="audit-kept-ahead").start()
         return True
+
+    def _keep_ahead(self, worker, task, claim, decision):
+        """The yes is a lease: its miner says that it still wants this audit until its card begins it, as it does while
+        it computes (still_first). Without that, an audit taken as a ticket began was lost before its end (bench
+        zero-doublon44), and asked near the end instead, it held the card up to 38 s (bench zero-doublon65)."""
+        key = _ahead_key(worker, task)
+        while True:
+            time.sleep(COMPUTING_SECONDS)
+            with _ahead_lock:
+                if _ahead.get(key, (None, None, 0))[1] is not decision:
+                    return  # begun or dropped
+            held = self.still_first(worker, task, decision[1])
+            with _ahead_lock:
+                if _ahead.get(key, (None, None, 0))[1] is not decision:
+                    return
+                if held is not False:  # a redraw is handed again to the search itself
+                    _ahead[key] = claim, decision, time.monotonic()
+                    continue
+                _ahead.pop(key)
+            if claim is not None:
+                _release_claim(claim)
+            return
 
     def perform(self, worker, task, submit):
         """Voie B: the cards of one machine claim an audit in their shared folder before asking the door, so two

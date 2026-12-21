@@ -691,8 +691,7 @@ class FullNodeFinder:
             if height is not None:
                 self._spare_height = height
                 return
-            self.leave(spare)
-            self._next_spare = 0.0
+            self.leave(spare)  # its node may have given the place to a miner that had none
         now = self.clock()
         if now < self._next_spare:
             return

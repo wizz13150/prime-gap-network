@@ -8,12 +8,14 @@ import sys
 import tempfile
 import threading
 import time
+from time import monotonic, sleep
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_oui_du_responsable as yes
 
 import light_peer_client as peers  # noqa: E402
+from light_frames import LightPeers  # noqa: E402
 from light_gateway import HeadChanged  # noqa: E402
 
 ar, m, once = yes.ar, yes.m, yes.once
@@ -98,6 +100,35 @@ class ASilentNode(unittest.TestCase):
         link, error, _ = self.asked(True)
         self.assertIsInstance(error, peers.PeerTimeout)
         self.assertFalse(link.closed.is_set())
+
+
+class APlaceForAMinerWithoutANode(unittest.TestCase):
+    """Bench zero-doublon65: E06 had no node for 2 min 30, the spares of the others held the places."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.lights = LightPeers(object(), clock=lambda: self.now, places=3)
+        self.addCleanup(self.lights._pool.shutdown)
+        for peer in (1, 2, 3):
+            self.assertEqual(self.lights._admit(peer), (True, []))
+        self.lights._working.update((1, 2))  # 3 only checks this node now and then: its spare
+
+    def test_the_oldest_spare_gives_its_place(self):
+        self.now += 50
+        self.assertEqual(self.lights._admit(9), (False, [9]), "a spare that just came is left alone")
+        for peer in (1, 2, 3):
+            self.lights._admit(peer)
+        self.now += 20
+        self.assertEqual(self.lights._admit(4), (True, [3]))
+        self.assertEqual(self.lights.in_use(), (3, 3), "never more than the places")
+
+    def test_a_miner_at_work_never_gives_its_place(self):
+        self.lights._working.add(3)
+        for _ in range(3):
+            self.now += 50
+            for peer in (1, 2, 3):
+                self.assertEqual(self.lights._admit(peer), (True, []))
+        self.assertEqual(self.lights._admit(4), (False, [4]))
 
 
 class OneDrawPerReport(yes.TheOwnerSaysYes):
@@ -200,7 +231,41 @@ class AnAuditIsNeverWaitedForNorRefused(once.OneSearchPerAudit):
         self.assertTrue(first.autonomous.take_ahead(first, mine[0]))
         self.talk(self.left, self.right)
         left = second.taken_ahead(theirs)
-        self.assertNotIn(once.key(mine[0]), [once.key(task) for task in left])
+        self.assertTrue(left)
+        self.assertNotEqual(once.key(left[0]), once.key(mine[0]), "the card begins with one this miner holds")
+
+    def test_an_audit_taken_as_a_ticket_begins_is_kept_until_its_end(self):
+        """Bench zero-doublon44: its two minutes were over long before the end of the ticket."""
+        worker, asked = self.left.miner(m.A), []
+        task, real = self.takes(worker, self.left)[0], worker.autonomous.still_first
+
+        def still_first(*args):
+            asked.append(real(*args))
+            return asked[-1]
+        with patch.object(ar, "COMPUTING_SECONDS", 0.02), patch.object(worker.autonomous, "still_first", still_first):
+            self.assertTrue(worker.autonomous.take_ahead(worker, task))
+            self.waits(lambda: len(asked) >= 3)
+            self.assertIn(ar._ahead_key(worker, task), ar._ahead)
+            self.assertNotIn(False, asked)
+            self.assertTrue(worker.compute(task))
+            sleep(0.1)
+            before = len(asked)
+            sleep(0.1)
+            self.assertEqual(len(asked), before, "nothing more is said once the card has begun it")
+
+    def test_an_audit_its_door_no_longer_holds_is_let_go(self):
+        worker = self.left.miner(m.A)
+        task = self.takes(worker, self.left)[0]
+        with patch.object(ar, "COMPUTING_SECONDS", 0.02), \
+                patch.object(worker.autonomous, "still_first", lambda *args: False):
+            self.assertTrue(worker.autonomous.take_ahead(worker, task))
+            self.waits(lambda: ar._ahead_key(worker, task) not in ar._ahead)
+
+    def waits(self, reached):
+        until = monotonic() + 5
+        while not reached():
+            self.assertLess(monotonic(), until, "never reached")
+            sleep(0.01)
 
     def test_an_audit_taken_long_ago_is_asked_again(self):
         worker = self.left.miner(m.A)
@@ -214,12 +279,14 @@ class AnAuditIsNeverWaitedForNorRefused(once.OneSearchPerAudit):
 
 def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
-    for case in (TheAddressBook, ASilentNode):
+    for case in (TheAddressBook, ASilentNode, APlaceForAMinerWithoutANode):
         suite.addTests(loader.loadTestsFromTestCase(case))
     suite.addTest(OneDrawPerReport("test_both_audits_begin_on_one_draw"))
     for name in ("test_an_answer_is_accepted_when_a_block_comes_while_it_travels",
                  "test_an_audit_taken_during_the_ticket_begins_with_nothing_to_ask",
                  "test_an_audit_another_miner_holds_is_passed_over_during_the_ticket",
+                 "test_an_audit_taken_as_a_ticket_begins_is_kept_until_its_end",
+                 "test_an_audit_its_door_no_longer_holds_is_let_go",
                  "test_an_audit_taken_long_ago_is_asked_again"):
         suite.addTest(AnAuditIsNeverWaitedForNorRefused(name))
     return suite
