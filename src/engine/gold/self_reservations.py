@@ -56,7 +56,7 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z")
 # Voie B: the signed issue time (deadline - HOUR) from which a piece's worker number counts, per genesis.
 # Judged on the piece itself, identical at every node (not a tip height nor a median time: Fable design review).
 # Absent: never (every piece is worker 0). Set by the delivery that activates the rule, after a public update.
-WORKER_TICKETS_FROM = {}
+WORKER_TICKETS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1797868800}  # 21 Dec 2026 16:00 UTC
 WORKERS = 64  # worker numbers 0..63: the low six bits of the first generation byte (a total function)
 
 

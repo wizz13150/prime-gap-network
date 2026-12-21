@@ -163,7 +163,7 @@ PRIOR_ANCHOR_REACH = 6  # Core PriorAnchorReach
 CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5,
                              prior_anchor_from=PRIOR_ANCHOR_FROM_1B003FB5, prior_anchor_reach=PRIOR_ANCHOR_REACH)
 # Core TicketRosettesFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
-TICKET_ROSETTES_FROM_551F12D3 = 0
+TICKET_ROSETTES_FROM_551F12D3 = 660
 # Core HourlyTenthsFrom551f12d3: the same parent median time past, 18 Dec 2026 20:00 UTC (21:00 in Paris).
 HOURLY_TENTHS_FROM_551F12D3 = 1797624000
 # Core ColourGoldRules (Alex, 17 Dec 2026): the audits of a finished ticket at once, from block 1.

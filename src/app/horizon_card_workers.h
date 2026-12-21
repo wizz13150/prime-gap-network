@@ -33,7 +33,7 @@ namespace pgn::app {
 // card switch keeps the existing behaviour (mining moves to the chosen card).
 struct WorkerTicketsActivation { const char* genesis; qint64 issued; };
 inline constexpr WorkerTicketsActivation workerTicketsActivations[] = {
-    {"", 0},  // WORKER_TICKETS_FROM entries go here, one per genesis: {"<genesis hex>", <unix time>},
+    {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd", 1797868800},  // WORKER_TICKETS_FROM entries go here, one per genesis: {"<genesis hex>", <unix time>},
 };
 inline qint64 workerTicketsFrom(const QString& genesis)
 {
