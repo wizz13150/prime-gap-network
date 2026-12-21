@@ -37,10 +37,14 @@ from time import monotonic, time
 
 import network_index
 from light_gateway import SCRIPT
+from ticket_intent import signing_message
 from work_relay import STALE, piece_id
 
 NODE_LOAD = "node_load"
-PIECE_SCHEMA = "PGN_NODE_LOAD_V1"
+# V1 was signed over "PGN node load <hash>", which the protected Work key never signs (native_work_signer.cpp, SignWork):
+# a node with that key announced nothing. V2 differs by its signed message alone; a node that knows V1 only leaves V2
+# out without a strike (Foreign), and V1 is still heard here.
+OLD_SCHEMA, PIECE_SCHEMA = "PGN_NODE_LOAD_V1", "PGN_NODE_LOAD_V2"
 ROUTE_SCHEMA = "PGN_LIGHT_NETWORK_INDEX_V1"
 EVERY = 60.0                 # seconds between two announcements of one node
 FRESH = network_index.FRESH_SECONDS
@@ -67,7 +71,9 @@ def _canonical(value):
 def challenge(fields):
     """The message the owner signs: the piece without its signature."""
     unsigned = {key: value for key, value in fields.items() if key != "signature"}
-    return "PGN node load " + sha256(_canonical(unsigned)).hexdigest()
+    if fields["schema"] == OLD_SCHEMA:
+        return "PGN node load " + sha256(_canonical(unsigned)).hexdigest()
+    return signing_message("PGN/GOLD/NODE-LOAD/2", _canonical(unsigned))
 
 
 def _count(value):
@@ -95,7 +101,7 @@ def decode(data):
         raise ValueError("Malformed node_load piece")
     if type(item.get("schema")) is not str or not item["schema"].startswith("PGN_NODE_LOAD_"):
         raise ValueError("node_load piece without its schema")
-    if item["schema"] != PIECE_SCHEMA or item.keys() != _FIELDS:
+    if item["schema"] not in (OLD_SCHEMA, PIECE_SCHEMA) or item.keys() != _FIELDS:
         raise Foreign("Another version of node_load")
     if (type(item["genesis"]) is not str or re.fullmatch(r"[0-9a-f]{64}", item["genesis"]) is None
             or not _count(item["height"]) or type(item["owner"]) is not str or SCRIPT.fullmatch(item["owner"]) is None

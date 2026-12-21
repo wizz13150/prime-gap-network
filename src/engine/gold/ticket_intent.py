@@ -50,6 +50,12 @@ def _tagged_hash(tag, serialized):
     return sha256(sha256(tag_hash + tag_hash + serialized).digest()).digest()[::-1].hex()
 
 
+def signing_message(tag, serialized):
+    """A message the protected Work key accepts to sign: its one prefix, then 64 hexadecimal digits (SignWork in
+    native_work_signer.cpp refuses anything else). tag keeps the kinds of messages apart."""
+    return CHALLENGE_TAG + ":" + _tagged_hash(tag, serialized)
+
+
 def planned_report_intent(genesis, anchor, range_number, report_root, actor_script):
     scope = _id(genesis) + _id(anchor)
     domain = b"PGN_TICKET_LANE_REPORT_V1"

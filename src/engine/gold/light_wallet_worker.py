@@ -14,6 +14,7 @@ from pgn_session import SessionControllerBusy, SessionControllerLock, atomic_byt
 
 HASH = re.compile(r"[0-9a-f]{64}")
 SCRIPT = re.compile(r"0014[0-9a-f]{40}")
+SIGNABLE = re.compile(r"PGN/UNAPPROVED/SCRIPT-WORK/1:[0-9a-f]{64}")
 RECIPIENT = re.compile(r"tpgn(?:1[a-z0-9]{8,85}|[1-9A-HJ-NP-Za-km-z]{33})")
 SIGNED = re.compile(r"(?:[0-9a-f]{2}){1,1536}")
 AMOUNT = re.compile(r"(0|[1-9][0-9]{0,18})")
@@ -83,7 +84,8 @@ class Wallet:
         return {"address": address, "script": script}
 
     def sign_work(self, script, challenge):
-        if not SCRIPT.fullmatch(script) or "\n" in challenge or "\r" in challenge:
+        # The key provider's own rule (SignWork in native_work_signer.cpp), told here so that a stand-in cannot hide it.
+        if not SCRIPT.fullmatch(script) or not SIGNABLE.fullmatch(challenge):
             raise ValueError("Invalid protected Work signing scope.")
         try:
             signature = self.local("--sign", self.vault, f"{script}\n{challenge}\n".encode("ascii"))

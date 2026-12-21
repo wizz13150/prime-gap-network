@@ -241,6 +241,25 @@ class Announcement(unittest.TestCase):
         self.assertEqual(fields["saturated_since"], int(self.mine.wall.now) - 200)  # from the start of its first minute (4980)
         self.assertIs(self.mine.judge(busy.announcement()), True)
 
+    def test_a_node_with_the_protected_key_is_heard(self):
+        # 21 Dec 2026: the key provider refused the old message, and such a node never announced itself.
+        from light_wallet_worker import Wallet
+        wallet = Wallet.__new__(Wallet)
+        wallet.vault, wallet.local = None, lambda operation, vault, data: FakeSigner().sign(*data.decode().splitlines())
+        protected = NodeLoadService(GENESIS, "0014" + "33" * 20, wallet.sign_work, FakeSigner().verify, ServiceLoad(),
+                                    wall=self.mine.wall, clock=Clock(0.0))
+        piece = protected.announcement()
+        self.assertIs(self.mine.judge(piece), True)
+        self.mine.receive(piece)
+        self.assertIn(protected.me(), self.mine.doors())
+
+    def test_a_node_of_the_version_before_is_still_heard(self):
+        old = signed(dict(self.fields, schema=node_load.OLD_SCHEMA))
+        self.assertTrue(challenge(json.loads(old)).startswith("PGN node load "))
+        self.assertIs(self.mine.judge(old), True)
+        # Its signature says nothing about a piece of this version.
+        self.assertIs(self.mine.judge(node_load._canonical(dict(json.loads(old), schema=node_load.PIECE_SCHEMA))), False)
+
     def test_a_bad_signature_is_a_strike(self):
         forged = dict(self.fields, signature=FakeSigner().sign(OWNER, challenge(self.fields)))
         self.assertIs(self.mine.judge(node_load._canonical(forged)), False)
@@ -256,14 +275,14 @@ class Announcement(unittest.TestCase):
             self.assertIs(self.mine.judge(signed(dict(self.fields, places=places))), False, places)
 
     def test_a_later_version_of_the_piece_is_stale_never_a_strike(self):
-        self.assertEqual(self.mine.judge(signed(dict(self.fields, schema="PGN_NODE_LOAD_V2"))), STALE)
+        self.assertEqual(self.mine.judge(signed(dict(self.fields, schema="PGN_NODE_LOAD_V3"))), STALE)
         self.assertEqual(self.mine.judge(signed(dict(self.fields, disk_free=3))), STALE)
         self.assertEqual(self.mine.judge(signed({key: value for key, value in self.fields.items()
                                                  if key != "peak_minute_24h"})), STALE)
         with self.assertRaises(node_load.Foreign):
-            decode(signed(dict(self.fields, schema="PGN_NODE_LOAD_V2")))
+            decode(signed(dict(self.fields, schema="PGN_NODE_LOAD_V3")))
         # A later version may also grow the piece beyond 1 KB (the relay bounds every piece itself).
-        bigger = signed(dict(self.fields, schema="PGN_NODE_LOAD_V2", notes="x" * 1200))
+        bigger = signed(dict(self.fields, schema="PGN_NODE_LOAD_V3", notes="x" * 1200))
         self.assertGreater(len(bigger), node_load.MAX_BYTES)
         self.assertEqual(self.mine.judge(bigger), STALE)
 

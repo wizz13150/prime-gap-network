@@ -29,7 +29,7 @@ from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from light_gateway import CoreObservationError, InvalidScope
 from relay_gold import decode_piece, encode_piece
 from self_reservations import SKEW, SelfReservation
-from ticket_intent import _id
+from ticket_intent import _id, signing_message
 from work_relay import STALE
 
 
@@ -2405,10 +2405,10 @@ class SearchTakenKind(TakenKind):
 
 
 def _grant_challenge(genesis, item):
-    # One line: the wallet signs nothing else (light_wallet_worker.sign_work). Bench zero-doublon59 (21 Dec 2026):
-    # a line break here, no yes was ever signed, and every take of another door's place was refused after 10 s.
+    # Bench zero-doublon59 (21 Dec 2026): a message the wallet does not sign, no yes was ever signed, and every take of
+    # another door's place was refused after 10 s.
     fields = json.dumps([genesis] + [item[key] for key in sorted(GrantKind.signed)], separators=(",", ":"))
-    return "PGN audit grant " + hashlib.sha256(fields.encode("ascii")).hexdigest()
+    return signing_message("PGN/GOLD/AUDIT-GRANT/1", fields.encode("ascii"))
 
 
 class GrantKind:
