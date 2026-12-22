@@ -214,6 +214,9 @@ int main(int argc,char** argv){
     view->refresh();const auto oldPage=pgn::test::utc::rankingRead(pending);view->setIdentity(B());oldPage.reply(data,{});check(table->rowCount()==0,"Late old-identity leaderboard page accepted");
     view->setIdentity(A());auto current=snapshot(pending.last().request);current.miners=miners();pending.last().reply(current,{});
     view->refresh();pgn::test::utc::rankingRead(pending).reply({},"Source unavailable");check(table->rowCount()==4&&view->property("pgn_social_state_3")=="error","Error erased known snapshot");
+    view->refresh();pgn::test::utc::rankingRead(pending).reply({},"Core RPC read failed (4): Operation timed out");
+    {bool raw=false;for(const auto* label:view->findChildren<QLabel*>())raw|=label->text().contains("RPC")||label->text().contains("timed out");
+     check(!raw&&table->rowCount()==4&&view->property("pgn_social_state_3")=="loading","a late node shows its technical error, or empties the ranking");}
     view->refresh();{const auto read=pgn::test::utc::rankingRead(pending);read.reply(snapshot(read.request),{});}check(table->rowCount()==0&&view->property("pgn_social_state_3")=="empty","Empty response confused with offline/error");
     {for(const auto& name:{"pgn-social-toggle-members","pgn-social-refresh-0","pgn-social-send-0"})check(!find<QPushButton>(*view,name)->icon().isNull(),"Chat action lacks its native vector icon");}
     view->setIdentity({});check(table->rowCount()==0&&messages->count()==0&&view->property("pgn_social_state_3")=="offline","Signout did not clear data/state");

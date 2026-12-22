@@ -1165,13 +1165,20 @@ void SocialView::read(int i,bool more){
             if((i==3?p.miners.size()+data.miners.size():p.entries.size()+data.entries.size())>LoadedLimit)error="Loaded data limit reached. Refine the filter or refresh.";}
         if(!error.isEmpty()){
             if(i==0){p.canSend=false;p.sendWhy=error;weak->access_.reset();weak->updateChatSend();}
-            if(i==3 && p.leaderboardSaved)weak->pageState(i,"saved","Saved ranking · refresh unavailable", "Last verified "+stamp(p.observedUtc)+". "+error);
+            // Alex, 22 Dec 2026: a node that answers late is no error to read. The ranking stays, and asks again by itself.
+            const bool late=error.startsWith("Core RPC read failed (1):")||error.startsWith("Core RPC read failed (2):")||
+                            error.startsWith("Core RPC read failed (4):")||error.startsWith("Core RPC read failed (7):");
+            const bool again=late&&i==3&&!more;
+            if(again){const auto why=QString("The node is busy and answers late. Horizon asks again by itself.");
+                if(p.leaderboardSaved)weak->pageState(i,"saved","Saved ranking · updating…","Last verified "+stamp(p.observedUtc)+". "+why);
+                else weak->pageState(i,"loading",p.loaded?"Updating ranking…":"Loading "+QString(nouns[i])+"…",why);}
+            else if(late)weak->pageState(i,"error",QString("The node is busy · ")+(p.loaded?"what was loaded is kept":"use Refresh in a moment"),error);
+            else if(i==3 && p.leaderboardSaved)weak->pageState(i,"saved","Saved ranking · refresh unavailable", "Last verified "+stamp(p.observedUtc)+". "+error);
             else weak->pageState(i,"error","Unable to load "+QString(nouns[i])+" · "+error.left(130)+(p.loaded?" · previous snapshot retained":" · retry available"),error);
             if(!p.loaded){p.empty->setText("Unable to load "+QString(nouns[i])+". Use Refresh to retry.");p.dataSlot->setCurrentIndex(1);}
-            if(i==3&&!more&&(!p.loaded||p.leaderboardSaved)&&weak->leaderboardStartupRetries_<2&&
-               (error.startsWith("Core RPC read failed (1):")||error.startsWith("Core RPC read failed (2):")||
-                error.startsWith("Core RPC read failed (4):")||error.startsWith("Core RPC read failed (7):"))){
-                const auto delay=weak->leaderboardStartupRetries_++?8000:2500;
+            if(again){
+                const int tries=weak->leaderboardStartupRetries_;if(tries<2)++weak->leaderboardStartupRetries_;
+                const int delay=tries==0?2500:tries==1?8000:30000;
                 if(!p.loaded)p.empty->setText("Waiting for verified ranking. Retrying automatically.");
                 QTimer::singleShot(delay,weak,[weak,generation]{
                     if(weak&&weak->isVisible()&&weak->tabs_->currentIndex()==3&&
