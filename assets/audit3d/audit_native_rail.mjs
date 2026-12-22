@@ -345,6 +345,9 @@ window.pgnAuditProject=value=>{
  if(value.__ticketGraph){
   if(value.__ticketGraph.action==='show')scene(false);else if(value.__ticketGraph.action==='hide')scene(true);
   ticketGraph.receive(value.__ticketGraph);
+  // Once the graph stands, never before it.
+  const {action,done}=value.__ticketGraph;
+  if(action==='cached'||action==='unavailable'||(action==='blocks'&&done))setTimeout(()=>{if(ticketGraph.visible)window.pgnAuditPrepare()},1500);
   return;
  }
  const projected=endpoints(value);

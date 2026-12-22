@@ -174,6 +174,9 @@ window.pgnAuditScene=on=>{
  for(const node of [actor,document.querySelector('.names')])if(node)node.style.display=on?'':'none';
  if(!on)window.pgnAuditSuspend();
 };
+// Read and decode the 77 MB model behind the graph, out of the layout: the first click on Animation then finds it ready
+// (Alex, 22 Dec 2026: 5 to 6 s when it was only made at that click).
+window.pgnAuditPrepare=()=>{if(!actor&&createActor())for(const node of [actor,document.querySelector('.names')])if(node)node.style.display='none'};
 window.__auditNetwork={resizeVersion:'PROJECTION-01',get ready(){return ready},controllers,model,apply:display,suspend:window.pgnAuditSuspend,observation:null,inspect:()=>[...controllers.values()].map(c=>c.inspect())};
 window.pgnAuditProbe=async()=>{
  if(!ready){createActor();await new Promise(resolve=>{const wait=setInterval(()=>{if(ready){clearInterval(wait);resolve()}},50)})}
