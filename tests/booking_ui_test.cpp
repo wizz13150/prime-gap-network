@@ -76,15 +76,15 @@ int main(int argc,char** argv){
     // Catalogue coordinates retain exact half-open boundary ownership. A page
     // or zone boundary belongs to the preceding row only through end-1.
     const auto wholeZone=pgn::booking::catalogCoordinates("199900000000000000000","200000000000000000000");
-    if(!wholeZone.valid||wholeZone.numberRange!="1.00 – 2.00 ×10²⁰"||wholeZone.cells!="Zone 1000 · Blocks 1–100")return 101;
+    if(!wholeZone.valid||wholeZone.numberRange!="1e20 – 2e20"||wholeZone.cells!="Zone 1000 · Blocks 1–100")return 101;
     const auto single=pgn::booking::catalogCoordinates("199946000000000000000","199947000000000000000");
     if(single.cells!="Zone 1000 · Block 47")return 102;
     const auto tiny=pgn::booking::catalogCoordinates("199946000000000000001","199946000000000000002");
     if(tiny.cells!="Zone 1000 · Block 47 · partial blocks"||pgn::booking::catalogCoordinates("2","2").valid||pgn::booking::catalogCoordinates("-1","2").valid)return 103;
     const auto cross=pgn::booking::catalogCoordinates("199999999999999999999","200000000000000000001");
-    if(cross.numberRange!="1.00 – 3.00 ×10²⁰"||!cross.cells.contains("Range 1 / Zone 1000 / Block 100 → Range 2 / Zone 1 / Block 1"))return 104;
+    if(cross.numberRange!="1e20 – 3e20"||!cross.cells.contains("Range 1 / Zone 1000 / Block 100 → Range 2 / Zone 1 / Block 1"))return 104;
     const auto huge=pgn::booking::catalogCoordinates("79000000000000100000000000000","79000000000002100000000000000");
-    if(!huge.valid||!huge.numberRange.startsWith("790000000.00"))return 105;
+    if(!huge.valid||!huge.numberRange.startsWith("790000000e20"))return 105;
     auto* registerOpen=community->findChild<QPushButton*>("pgn-public-register-open");
     auto* publicRows=community->findChild<QTableWidget*>("pgn-public-register-results");
     auto* publicSearch=community->findChild<QLineEdit*>("pgn-public-register-search");

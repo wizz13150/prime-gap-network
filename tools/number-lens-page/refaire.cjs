@@ -242,8 +242,8 @@ for (const word of ["27,637", "Volume I", "frozenKeys", "synthetic", "simulated 
 html = once(html, `cy="' + Y(x.g).toFixed(1) + '" r="4" fill="'`, `cy="' + Y(x.g).toFixed(1) + '" r="1.6" fill="'`);
 html = once(html, `cy="' + Y(v) + '" r="2.8" fill="' + colors.data + '"><title>Gap '`, `cy="' + Y(v) + '" r="1.6" fill="' + colors.data + '"><title>Gap '`);
 html = once(html, `cy="' + Y(v) + '" r="1.7" fill="' + color + '" opacity=".75"`, `cy="' + Y(v) + '" r="1.1" fill="' + color + '" opacity=".75"`);
-html = once(html, 'const power = l => "10" + sup(Number.isInteger(l) ? l : l.toFixed(1));', 'const power = l => Number.isInteger(l) ? "1e" + l : Number((10 ** (l - Math.floor(l))).toFixed(1)) + "e" + Math.floor(l);');
-html = once(html, /">10' \+\n\s*"<tspan dy=\\"-8\\" font-size=\\"13\\">" \+ fmt\.format\(t\) \+ "<\/tspan><\/text>";/, `">' + (Number.isInteger(t) ? "1e" + t : Number((10 ** (t - Math.floor(t))).toFixed(1)) + "e" + Math.floor(t)) + "</text>";`);
+html = once(html, 'const power = l => "10" + sup(Number.isInteger(l) ? l : l.toFixed(1));', 'const power = l => (10 ** l).toExponential(1).replace(/\\.?0*e\\+?/, "e");');
+html = once(html, /">10' \+\n\s*"<tspan dy=\\"-8\\" font-size=\\"13\\">" \+ fmt\.format\(t\) \+ "<\/tspan><\/text>";/, `">' + (10 ** t).toExponential(1).replace(/\\.?0*e\\+?/, "e") + "</text>";`);
 const digit = c => "⁰¹²³⁴⁵⁶⁷⁸⁹".indexOf(c);
 html = html.replace(/(?:(\d(?:\.\d+)?) ?[×·] ?)?\b10([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (m, before, up) => (before || "1") + "e" + [...up].map(digit).join(""));
 fs.writeFileSync(to, html);

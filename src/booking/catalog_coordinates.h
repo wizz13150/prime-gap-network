@@ -19,7 +19,7 @@ inline CatalogCoordinates catalogCoordinates(const QString& first,const QString&
         const auto zone=[](const QString& n){return n.rightJustified(20,'0').right(20).left(3).toInt()+1;};
         const auto block=[](const QString& n){return n.rightJustified(17,'0').right(17).left(2).toInt()+1;};
         const auto a=page(start),z=page(finalPosition);
-        result.numberRange=QString("%1.00 – %2.00 ×10²⁰").arg(a,addUnsigned(z,"1"));
+        result.numberRange=QString("%1 – %2e20").arg(a=="0"?a:a+"e20",addUnsigned(z,"1"));
         const int firstZone=zone(start),lastZone=zone(finalPosition),firstBlock=block(start),lastBlock=block(finalPosition);
         if(a==z&&firstZone==lastZone)
             result.cells=QString("Zone %1 · %2").arg(firstZone).arg(firstBlock==lastBlock?QString("Block %1").arg(firstBlock):QString("Blocks %1–%2").arg(firstBlock).arg(lastBlock));
