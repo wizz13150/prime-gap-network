@@ -569,12 +569,27 @@ void SocialView::setChainGolds(QVector<social::ChainGold> golds){
         [](const social::ChainGold& a,const social::ChainGold& b){return a.block==b.block&&a.rosettes==b.rosettes;}))return;
     chainGolds_=std::move(golds);rebuildChainCards();
 }
+void SocialView::loadKnownSigners(){
+    const auto namesFile=chainCardsFile().isEmpty()?QString{}:QFileInfo(chainCardsFile()).absolutePath()+"/chain-card-names.json";
+    if(knownSignersGenesis_!=leaderboardCacheGenesis_){knownSigners_.clear();knownSignersGenesis_=leaderboardCacheGenesis_;
+        QFile file(namesFile);if(!namesFile.isEmpty()&&file.open(QIODevice::ReadOnly)&&file.size()<=256*1024){
+            const auto data=QJsonDocument::fromJson(file.readAll()).object();
+            if(data.value("schema")=="PGN_SOCIAL_CHAIN_CARD_NAMES_V1"&&data.value("genesis")==leaderboardCacheGenesis_)
+                for(const auto& entry:data.value("signers").toArray()){const auto o=entry.toObject();const auto script=o.value("script").toString();
+                    if(QRegularExpression("^[0-9a-f]{4,160}$").match(script).hasMatch()&&!o.value("id").toString().isEmpty())knownSigners_.insert(script,{o.value("id").toString(),o.value("name").toString().left(256)});}}}
+}
 QHash<QString,social::Miner> SocialView::signingMiners()const{
     // A reward is paid to one of the miner's signing scripts, not to its social profile script.
     QHash<QString,social::Miner> out;
     for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& miner:snapshot->miners){
         if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)if(!script.isEmpty()&&!out.contains(script))out.insert(script,miner);
         if(!miner.profileScript.isEmpty()&&!out.contains(miner.profileScript))out.insert(miner.profileScript,miner);}
+    // The ranking saved on disk keeps no signing script: after a restart the names learnt from the node before it are
+    // used until the node is read again (Alex, 22 Dec 2026: every row of the Top 100 read "No public name").
+    for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!out.contains(it.key())&&!it.value().second.isEmpty()){
+        social::Miner miner;for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& saved:snapshot->miners)if(saved.id==it.value().first)miner=saved;
+        if(miner.id.isEmpty()){miner.id=it.value().first;miner.name=it.value().second;}
+        out.insert(it.key(),miner);}
     return out;
 }
 void SocialView::setRankedRangeReader(std::function<std::optional<QVector<social::RankedRange>>(qint64)> reader){rankedRangeReader_=std::move(reader);refreshRankedRanges();}
@@ -587,9 +602,9 @@ void SocialView::refreshRankedRanges(){
     if(!ranges_||rangeRows_->isHidden())return;
     const auto window=static_cast<social::Window>(qMax(0,pages_[3].filter->currentIndex()));
     const auto found=rankedRangeReader_?rankedRangeReader_(social::leaderboardWindowStart(window,QDateTime::currentSecsSinceEpoch())):std::nullopt;
-    const auto miners=signingMiners();
+    loadKnownSigners();const auto miners=signingMiners();
     ranges_->setRanges(found.value_or(QVector<social::RankedRange>{}),[&](const QString& script){const auto known=miners.constFind(script);
-        return known==miners.cend()?RankedRangesTable::Who{script,"Miner "+script.left(8),false}:RankedRangesTable::Who{known->id,known->name,ownLeaderboardRow(*known)};});
+        return known==miners.cend()?RankedRangesTable::Who{script,"Miner "+script.left(8),false}:RankedRangesTable::Who{known->id,known->name,ownLeaderboardRow(*known)||(!ownMiningScript_.isEmpty()&&script==ownMiningScript_)};});
     ranges_->setVisible(found&&!found->isEmpty());
     rangesNote_->setText(!found?QString("A full node reads this ranking from the blocks: it appears here once they are read."):found->isEmpty()?QString("No range has earned a rosette in this period yet.")
         :QString("%1 best ranges \u00b7 Gold 8 points, Silver 4, Bronze 2, Rust 1").arg(found->size()));
@@ -608,12 +623,7 @@ void SocialView::rebuildChainCards(){
     // The ranking saved on disk keeps no signing script: the names learnt from the node are kept beside the cards,
     // so a restart (an update) still names the Golds before the node is read again (Alex 20 Dec 2026, 22:55).
     const auto namesFile=chainCardsFile().isEmpty()?QString{}:QFileInfo(chainCardsFile()).absolutePath()+"/chain-card-names.json";
-    if(knownSignersGenesis_!=leaderboardCacheGenesis_){knownSigners_.clear();knownSignersGenesis_=leaderboardCacheGenesis_;
-        QFile file(namesFile);if(!namesFile.isEmpty()&&file.open(QIODevice::ReadOnly)&&file.size()<=256*1024){
-            const auto data=QJsonDocument::fromJson(file.readAll()).object();
-            if(data.value("schema")=="PGN_SOCIAL_CHAIN_CARD_NAMES_V1"&&data.value("genesis")==leaderboardCacheGenesis_)
-                for(const auto& entry:data.value("signers").toArray()){const auto o=entry.toObject();const auto script=o.value("script").toString();
-                    if(QRegularExpression("^[0-9a-f]{4,160}$").match(script).hasMatch()&&!o.value("id").toString().isEmpty())knownSigners_.insert(script,{o.value("id").toString(),o.value("name").toString().left(256)});}}}
+    loadKnownSigners();
     bool learnt=false;
     for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
     for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
@@ -1222,7 +1232,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
          if(data.leaderboardPeriod&&data.leaderboardPeriod->utcStart){const auto start=QDateTime::fromSecsSinceEpoch(*data.leaderboardPeriod->utcStart,Qt::UTC);const auto end=QDateTime::fromSecsSinceEpoch(social::leaderboardWindowEnd(window,*data.leaderboardPeriod->utcStart).value(),Qt::UTC);const auto format=window==social::Window::Hour?QString("yyyy-MM-dd HH:mm"):QString("yyyy-MM-dd");p.windowInfo->setText(start.toString(format)+" → "+end.toString(format)+" · UTC");p.windowInfo->setToolTip("Fixed interval ["+stamp(start)+", "+stamp(end)+"). Canonical block-header time, not physical execution time. Reports and largest gap: disclosure; audits: first PASSED; validated volume: current qualification episode. Anchor: "+data.leaderboardPeriod->anchor);}
          else{p.windowInfo->clear();p.windowInfo->setToolTip({});}
          if(append)p.miners+=data.miners;else{p.miners=data.miners;p.leaderboardRankOffset=rankOffset;}
-         renderMiners();}
+         renderMiners();refreshRankedRanges();}
     else{if(i==0&&p.loaded&&!append&&!p.entries.isEmpty()){
             QSet<QString> old;for(const auto& entry:p.entries)old.insert(entry.id);const auto& tail=p.entries.last();bool fresh=false,own=false;
             QString firstFresh;QDateTime firstFreshTime;

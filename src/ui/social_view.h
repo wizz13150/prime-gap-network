@@ -114,7 +114,7 @@ private:
     void renderMembers();           // people of the channel and miners at work, from data already loaded
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
-    QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);
+    void loadKnownSigners();QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;

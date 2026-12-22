@@ -4,6 +4,8 @@
 #include "social/social_channels.h"
 #include <QApplication>
 #include <QListWidget>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -68,6 +70,13 @@ int main(int argc,char** argv){
          ui::SocialView first(fresh.path()+"/drafts.json",counting);first.setLeaderboardCacheScope(fresh.path()+"/leaderboard",A().genesis);first.resize(1280,760);first.show();first.setIdentity(A());settle(300);
          const int before=rankings;first.setChainGolds(golds);settle(300);first.setChainGolds(golds);settle(200);
          need(rankings==before+1,QString("unnamed Golds asked the ranking %1 times, once expected").arg(rankings-before).toStdString());}
+        // The Top 100 after a restart: the node has given no name yet, the names on disk are shown (Alex, 22 Dec 2026).
+        {QVector<social::RankedRange> ranges(2);ranges[0].owner="0014a43236e5c075e6a142aabe34261a32c2a6c857e6";ranges[1].owner="0014ee5fe2c000fae8b2573d4f80fd08e919509a7198";
+         ui::SocialView restarted(temp.path()+"/drafts-2.json",services);restarted.setLeaderboardCacheScope(temp.path()+"/leaderboard",A().genesis);restarted.resize(1280,760);restarted.show();
+         restarted.setRankedRangeReader([&](qint64){return std::optional(ranges);});restarted.findChild<QPushButton*>("pgn-social-mode-ranges")->click();settle(100);
+         auto* table=restarted.findChild<QTableWidget*>("pgn-social-record-ranges");need(table&&table->rowCount()==2,"no Top 100 rows");
+         QString shown;for(int r=0;r<2;++r)for(int c=0;c<table->columnCount();++c)if(auto* item=table->item(r,c))shown+=item->text()+"|"+item->data(Qt::AccessibleDescriptionRole).toString()+"|";
+         need(shown.contains("Rob44444uk")&&shown.contains("wizz-rtx")&&!shown.contains("Miner 0014"),"Top 100 without its names after a restart: "+shown.toStdString());}
         std::cout<<"PASS "<<checks<<" channel opening checks\n";return 0;
     }catch(const std::exception& e){std::cout<<"FAIL after "<<checks<<": "<<e.what()<<"\n";return 1;}
 }
