@@ -990,30 +990,26 @@ class CompactGoldBatches:
             candidates, following = [], next(staged, None)
             if following is None or following[0] != winner:
                 raise InvalidScope("Missing or expired winning deposit")
-            while following is not None:
-                rows, scripts = [], []
-                while following is not None and len(following[-1]) + 11 <= budget:
+            # A place costs its script, a zero amount and the CompactSize script length.
+            while following is not None and len(following[-1]) + 11 <= budget:
+                # The block carries only what Core accepts on this parent. The others keep their report, and their
+                # room goes to the next ones: a block after a full one carried 14 to 19 reports instead of 42, the
+                # reports of the block before took the other places (same bench). Twice the room is asked at once.
+                rows, scripts, asked = [], [], 2 * budget
+                while following is not None and len(following[-1]) + 11 <= asked:
                     *row, script = following
-                    budget -= len(script) + 11  # zero amount and CompactSize script length
+                    asked -= len(script) + 11
                     rows.append(row)
                     scripts.append(script)
                     following = next(staged, None)
-                if not rows:
-                    break
-                if admits is None:
-                    candidates.extend(rows)
-                    continue
-                # The block carries only what Core accepts on this parent. The others keep their report, and their
-                # room goes to the next ones: a block after a full one carried 14 to 19 reports instead of 42, the
-                # reports of the block before took the other places (same bench).
-                verdicts = admits(parent, height, scripts, winner=None if candidates else 0)
+                verdicts = (admits(parent, height, scripts, winner=None if candidates else 0) if admits
+                            else [True] * len(rows))
                 if not candidates and not verdicts[0]:
                     raise InvalidScope("The winning ticket is no longer open to its owner on this branch")
                 for row, script, admitted in zip(rows, scripts, verdicts, strict=True):
-                    if admitted:
+                    if admitted and len(script) + 11 <= budget:
                         candidates.append(row)
-                    else:
-                        budget += len(script) + 11
+                        budget -= len(script) + 11
             if not candidates:
                 raise InvalidScope("Missing or expired winning deposit")
             batch = self.report_batch(genesis, candidates, owned=True)

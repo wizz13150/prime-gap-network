@@ -73,7 +73,13 @@ class OldestReportsFirst(unittest.TestCase):
         self.stage("bb" * 32, {n: 1000 + n for n in range(1, 121)})
         carried = self.block("bb" * 32, 120)
         self.assertEqual(carried, {120} | set(range(31, 31 + ROOM - 1)))
-        self.assertLessEqual(len(self.asked), 3)
+        self.assertEqual(self.asked, [2 * ROOM])
+
+    def test_a_long_run_of_refused_reports_never_empties_the_block(self):
+        self.included = set(range(1, 201))
+        self.stage("ee" * 32, {n: 1000 + n for n in range(1, 301)})
+        self.assertEqual(self.block("ee" * 32, 300), {300} | set(range(201, 201 + ROOM - 1)))
+        self.assertLessEqual(len(self.asked), 4)
 
     def test_a_hundred_waiting_reports_are_in_after_three_blocks(self):
         waiting, carried = {n: 3000 - n for n in range(1, 121)}, set()
