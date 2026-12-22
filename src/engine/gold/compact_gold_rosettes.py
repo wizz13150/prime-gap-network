@@ -635,17 +635,30 @@ class CompactGoldRosettes:
         return added
 
     def waiting(self, limit):
-        """The unpaid claims held here, oldest first, within a bounded count and size."""
-        entries, size = [], 0
-        with closing(sqlite3.connect(self.database)) as db:
-            for wire, _ in self._oldest(db, self.gateway.genesis, "entry"):
+        """The unpaid claims held here that the neighbours are told of, within a bounded count and size: the oldest
+        and, for half of both bounds, the newest. With the oldest alone, one that arrives behind a long line reaches
+        no other node until the line is paid (testnet, 22 Dec 2026: 3,801 waiting, about a hundred a block)."""
+        def take(rows, limit, room, known=frozenset()):
+            entries, size = [], 0
+            for wire, _ in rows:
                 if type(wire) is not bytes:
                     continue
                 size += len(wire)
-                if len(entries) >= limit or size > _ANNOUNCED_BYTES:
+                if len(entries) >= limit or size > room or wire in known:
                     break
                 entries.append(wire)
-        return entries
+            return entries
+
+        genesis = self.gateway.genesis
+        with closing(sqlite3.connect(self.database)) as db:
+            oldest = take(self._oldest(db, genesis, "entry"), limit, _ANNOUNCED_BYTES)
+            newest = take(db.execute("""SELECT entry,0 FROM compact_gold_rosette_claims NOT INDEXED
+                                        WHERE genesis=? ORDER BY rowid DESC""", (genesis,)),
+                          limit // 2, _ANNOUNCED_BYTES // 2, frozenset(oldest))
+            if not newest:
+                return oldest  # everything fits, or the line is announced to its end
+            kept = take(((wire, 0) for wire in oldest), limit - len(newest), _ANNOUNCED_BYTES - sum(map(len, newest)))
+            return kept + newest[::-1]
 
     @staticmethod
     def _oldest(db, genesis, columns):

@@ -666,6 +666,26 @@ class InvalidRelay(Net):
         self.b.stage(many[7])  # this node's own near miss always enters
         self.assertEqual(self.b.held(), {many[5].entry, many[7].entry})
 
+    def test_a_new_near_miss_behind_a_long_line_reaches_the_neighbours(self):
+        """Testnet, 22 Dec 2026: 3,801 near misses waited at one node, which only told of its 1,024 oldest."""
+        many = self.find("A", 2, *range(12))
+        self.chain.block(audits=[request_of(2)])
+        self.sync()
+        self.enterContext(unittest.mock.patch.object(relay_reports, "HELD_ROSETTES", 4))
+        for claim in many:
+            self.a.stage(claim)
+        self.assertEqual(self.a.queue.waiting(4), [many[i].entry for i in (0, 1, 10, 11)], "the oldest and the newest")
+        self.assertEqual(self.a.queue.waiting(12), [claim.entry for claim in many], "all of them, once each")
+        self.assertEqual(self.a.queue.waiting(11), [claim.entry for claim in many[:10] + many[11:]])
+        size = sum(len(claim.entry) for claim in many)
+        with unittest.mock.patch.object(store, "_ANNOUNCED_BYTES", size // 3):
+            told = self.a.queue.waiting(12)
+            self.assertLessEqual(sum(map(len, told)), size // 3)
+            self.assertEqual((told[0], told[-1]), (many[0].entry, many[-1].entry))
+        self.travel()
+        self.assertIn(many[-1].entry, self.b.held())
+        self.assertIn(many[0].entry, self.c.held())
+
     def test_each_rosette_is_sent_once_to_each_neighbour(self):
         self.chain.block(audits=[request_of(1)])
         self.sync()
