@@ -275,6 +275,7 @@
   // 10 to the power v as Robert writes it, 1.5e20, with the figures a window of this many decades needs.
   const figures = width => Math.max(1, Math.min(8, 1 + Math.ceil(-Math.log10(Math.max(1e-9, 10 ** Math.min(width, 1) - 1)))));
   const tenth = (v, width) => { let e = Math.floor(v + 1e-9), m = (10 ** (v - e)).toFixed(figures(width)); if (Number(m) >= 10) { m = "1"; e++; } return String(Number(m)) + "e" + e; };
+  const windowY = id => { const {d} = frame(id); return d.y[1] - d.y[0]; };
   const windowOf = id => { const {d} = frame(id); return d.x[1] - d.x[0]; };
   const sci = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace(/\.?0*e\+/, "e");
   // Everything the page knows about one gap, from the exact primes that bound it.
@@ -715,6 +716,32 @@
     return tokens([[n0(list.length), "Different lengths found"], [n0(lo) + " – " + n0(hi), "Shortest and longest"], [n0(missing.length), "Even lengths between them not seen yet"], [missing.length ? n0(missing[0]) : "—", "Smallest one missing"]]) +
       chart("first-chain", {title: "Gap lengths found on the chain", h: 320, x: [lo - 4, hi + 4], y: [0, most + 1], xl: "Gap length", yl: "Times found", xWhole: true, yWhole: true, min: .02, pts, keys: [[C.data, "Length divisible by 6"], [C.blue, "Other length"]], draw: (X, Y, d) => list.map(([g, e]) => '<rect x="' + (X(g) - Math.max(.8, (X(2) - X(0)) * .4)).toFixed(1) + '" y="' + Y(e.n).toFixed(1) + '" width="' + Math.max(1.6, (X(2) - X(0)) * .8).toFixed(1) + '" height="' + (Y(0) - Y(e.n)).toFixed(1) + '" fill="' + (g % 6 ? C.blue : C.data) + '"/>').join("")}) +
       table(["Gap", "Times found", "Smallest lower prime on this chain", "First block"], list.slice(-25).reverse().map(([d, e]) => '<tr data-lower="' + e.g.lower + '" tabindex="0"><td>' + n0(d) + "</td><td>" + n0(e.n) + "</td><td>" + code(e.g.lower) + "</td><td>" + (e.g.own ? "—" : n0(e.first)) + "</td></tr>"), "Longest lengths found");
+  }};
+
+  // How close together the large gaps lie (Robert, 22 Dec 2026): the gaps of at least a chosen length, taken two by two along each
+  // ticket. The distance runs from the end of one gap to the start of the next one. For n gaps dropped at random in a ticket of width
+  // W, a given pair of neighbours lies closer than d with probability 1 − (1 − d/W)ⁿ.
+  views["close-pairs"] = {needs: "gaps", draw(s) {
+    const g = grid(); if (!g) return status(s);
+    const typedMin = Number(value("pairs-min", "0")), min = Number.isFinite(typedMin) && typedMin > 0 ? typedMin : 0, far = value("pairs-order", "close") === "far", W = Number(g.w), pairs = [], sizes = [];
+    let used = 0;
+    for (const [t, all] of s.byTicket) {
+      const row = all.filter(x => x.gap >= min).sort((a, b) => a.p < b.p ? -1 : a.p > b.p ? 1 : 0).filter((x, i, l) => !i || l[i - 1].p !== x.p); used += row.length;
+      if (row.length > 1) sizes.push(row.length);
+      for (let i = 1; i < row.length; i++) pairs.push({t, a: row[i - 1], b: row[i], d: Number(row[i].p - row[i - 1].q)});
+    }
+    const shortest = s.gaps.reduce((m, x) => Math.min(m, x.gap), Infinity), longest = s.gaps.reduce((m, x) => Math.max(m, x.gap), 0);
+    if (!pairs.length) return verdict("No ticket holds two gaps of length " + n0(min) + " or more. The gaps read here run from " + n0(shortest) + " to " + n0(longest) + ": choose a smaller length.");
+    pairs.sort((a, b) => far ? b.d - a.d : a.d - b.d);
+    const nearer = d => sum(sizes.map(n => (n - 1) * -Math.expm1(n * Math.log1p(-Math.min(d / W, 1 - 1e-12))))), chance = d => far ? pairs.length - nearer(d) : nearer(d);
+    const times = v => v >= 100 ? n0(Math.round(v)) : v >= 1 ? v.toFixed(1) : Number(v.toPrecision(2)).toString(), top = pairs[0], span = d => d >= 1e6 ? sci(d) : n0(d);
+    const pts = pairs.map(x => ({x: Math.min(x.a.gap, x.b.gap), y: Math.log10(Math.max(1, x.d)), t: "Ticket " + n0(x.t) + " · gaps " + n0(x.a.gap) + " and " + n0(x.b.gap) + " · " + span(x.d) + " apart", gap: x.a.gap >= x.b.gap ? x.a : x.b}));
+    const X0 = pts.reduce((m, p) => Math.min(m, p.x), Infinity), X1 = pts.reduce((m, p) => Math.max(m, p.x), 0), Y0 = pts.reduce((m, p) => Math.min(m, p.y), Infinity), Y1 = pts.reduce((m, p) => Math.max(m, p.y), 0);
+    const words = (far ? "The two neighbours furthest apart lie " : "The two closest gaps lie ") + span(top.d) + " apart, in ticket " + n0(top.t) + ": lengths " + n0(top.a.gap) + " and " + n0(top.b.gap) + ". Random positions would give " + times(chance(top.d)) + (far ? " pairs at least that far apart." : " pairs at least that close.");
+    return verdict(words) + tokens([[n0(used), min ? "Gaps of length " + n0(min) + " or more" : "Gaps of every length read"], [n0(pairs.length), "Pairs of neighbours in the same ticket"], [span(pairs[Math.floor(pairs.length / 2)].d), "Median distance"], [n0(shortest) + " – " + n0(longest), "Lengths read"]]) +
+      chart("pairs", {title: "Distance between neighbours against their size", h: 320, x: [X0 - 4, X1 + 4], y: [Math.max(0, Y0 - .3), Y1 + .3], ylog: true, small: true, zoomY: true, xl: "Length of the smaller gap of the pair", yl: "Distance between the two gaps", xWhole: true, min: 1e-4, yf: v => tenth(v, windowY("pairs")), pts, keys: [[C.data, "Two neighbouring gaps of one ticket"], [C.gold, far ? "The 10 furthest apart" : "The 10 closest"]], draw: (X, Y) => dots(pts.slice(10), X, Y, 1.4, C.data, .8) + dots(pts.slice(0, 10), X, Y, 2.4, C.gold)}) +
+      table(["#", "Ticket", "First gap", "Its lower prime", "Next gap", "Its lower prime", "Distance", far ? "Pairs this far, random positions" : "Pairs this close, random positions"], pairs.slice(0, 50).map((x, i) => '<tr data-lower="' + x.a.lower + '" tabindex="0"><td>' + (i + 1) + "</td><td>" + n0(x.t) + "</td><td>" + n0(x.a.gap) + "</td><td>" + code(x.a.lower) + "</td><td>" + n0(x.b.gap) + "</td><td>" + code(x.b.lower) + "</td><td>" + n0(x.d) + "</td><td>" + times(chance(x.d)) + "</td></tr>"), far ? "Neighbours furthest apart" : "Closest gaps") +
+      meta("The 50 " + (far ? "widest" : "closest") + " pairs. The distance runs from the end of the first gap to the start of the next one. " + (s.source === "own" ? "A report keeps its 100 largest gaps: below that size, neighbours are missing." : "The chain publishes the largest gaps of each ticket only: smaller gaps between two of them are not listed."));
   }};
 
   const seriesOf = (s, what) => what === "registered" || what === "delay" ? tickets().filter(r => what !== "delay" || r.row.settled !== null).map(r => [r.t, what === "delay" ? r.row.settled - r.row.registered : r.row.registered]).sort((a, b) => a[0] - b[0]) :

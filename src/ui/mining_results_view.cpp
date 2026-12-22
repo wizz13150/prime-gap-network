@@ -50,7 +50,22 @@ QString miningArchivePath(const QString& root,bool testnet,const QString& legacy
     }
     return scoped;
 }
-constexpr int StatisticCountRole=Qt::UserRole+2,StatisticBarRole=Qt::UserRole+3;
+constexpr int StatisticCountRole=Qt::UserRole+2,StatisticBarRole=Qt::UserRole+3,StatisticAverageRole=Qt::UserRole+4,StatisticAverageBarRole=Qt::UserRole+5;
+// What this computer finds on average over as many positions as the scope on screen: its whole history, scaled to them
+// (Robert, 22 Dec 2026: the bars of a session say more beside the average than alone).
+struct StatisticAverage {
+    double scale{};QJsonObject statistics;
+    static StatisticAverage of(const QJsonObject& scope,const QJsonObject& history){
+        const double mine=scope.value("positions").toVariant().toString().toDouble(),all=history.value("positions").toVariant().toString().toDouble();
+        const auto statistics=history.value("statistics").toObject();
+        if(!(mine>0)||!(all>mine)||statistics.isEmpty())return {};
+        return {mine/all,statistics};
+    }
+    std::optional<double> count(const char* group,const QString& key={})const{
+        const auto value=key.isEmpty()?statistics.value(QLatin1String(group)):statistics.value(QLatin1String(group)).toObject().value(key);
+        bool ok=false;const double n=value.toVariant().toString().toDouble(&ok);return scale>0&&ok?std::optional<double>(n*scale):std::nullopt;
+    }
+};
 // A translucent bar behind each statistics count, starting right after the
 // threshold column. It takes the colour of its line; a zero count has no bar.
 class StatisticBarDelegate final:public QStyledItemDelegate {
@@ -67,6 +82,12 @@ public:
             painter->drawRoundedRect(QRectF(cell.left(),cell.top(),std::max(2.,cell.width()*share),cell.height()),2,2);
             painter->restore();
         }
+        const auto average=index.data(StatisticAverageBarRole);
+        if(average.isValid()){
+            const QRectF cell=QRectF(option.rect).adjusted(0,2,0,-2);
+            const double x=cell.left()+std::clamp(average.toDouble(),0.,1.)*(cell.width()-2);
+            painter->fillRect(QRectF(x,cell.top(),2,cell.height()),QColor(232,244,242,190));
+        }
         QStyledItemDelegate::paint(painter,option,index);
     }
 };
@@ -79,7 +100,7 @@ class MiningResultsView final:public QWidget {
     MiningSessionSummary* sessionSummary_;QLabel *heading_,*detail_,*state_,*legend_;
     QString scopeKey()const{return QStringLiteral("ticket");}
     QString scopeLabel()const{return QStringLiteral("Selected ticket");}
-    QTableWidget *best_,*recent_,*gapStatistics_,*meritStatistics_;QWidget *bestHeader_{},*recentHeader_{};
+    QTableWidget *best_,*recent_,*gapStatistics_,*meritStatistics_;QLabel *gapTitle_{},*meritTitle_{};QWidget *bestHeader_{},*recentHeader_{};
     QSet<QString> eligibleRecords_;QHash<QString,double> rowTargets_;bool mixedTargets_{};
     science::MiningScopeArchive sessionArchive_,localArchive_,ticketArchive_{QString{},true};
     int fittedRows_{10};bool fittingQueued_{};
@@ -172,28 +193,33 @@ class MiningResultsView final:public QWidget {
         table->setColumnWidth(0,minimum[0]+extra*16/100);table->setColumnWidth(1,minimum[1]+extra*24/100);table->setColumnWidth(2,minimum[2]+extra-extra*16/100-extra*24/100);
         const int available=table->viewport()->height();for(int i=0;i<fittedRows_;++i){const int rowHeight=available/fittedRows_+(i<available%fittedRows_?1:0);if(table->rowHeight(i)!=rowHeight)table->setRowHeight(i,rowHeight);for(int c=0;c<table->columnCount();++c)if(auto* item=table->item(i,c)){QFont font("Consolas");font.setPixelSize(std::max(11,std::min(13,rowHeight-3)));if(c==2){const int limit=std::max(1,table->columnWidth(c)-12);while(font.pixelSize()>11&&QFontMetrics(font).horizontalAdvance(item->text())>limit)font.setPixelSize(font.pixelSize()-1);}if(item->font()!=font)item->setFont(font);}}
     }
-    void presentStatistics(const science::MiningResults& data,const QMap<quint32,qint64>& cumulative,bool mixed,std::optional<double> target,bool direct){
+    void presentStatistics(const science::MiningResults& data,const QMap<quint32,qint64>& cumulative,bool mixed,std::optional<double> target,bool direct,const StatisticAverage& average={}){
         QHash<QTableWidget*,int> nextRows;
         // A zero is always quiet, even on an award-tier line: a tier colour
         // announces discoveries, and there are none to announce.
-        const auto stat=[&nextRows](QTableWidget* table,const QString& title,qint64 n,const QColor& tier=QColor(),const QString& tip=QString()){
+        const auto stat=[&nextRows](QTableWidget* table,const QString& title,qint64 n,const QColor& tier=QColor(),const QString& tip=QString(),std::optional<double> usual=std::nullopt){
             const int row=nextRows[table]++;if(table->rowCount()<=row)table->setRowCount(row+1);
             const QStringList text{title,QString::number(n)};
+            QString note=tip;
+            if(usual){
+                const QString change=*usual>=10?QString(" (%1%2 %)").arg(double(n)>=*usual?"+":"\u2212").arg(std::abs(double(n)/ *usual-1)*100,0,'f',0):QString();
+                note=QString("Here: %1. Your average over as many positions: %2%3").arg(n).arg(*usual,0,'f',*usual<10?2:0).arg(change)+(tip.isEmpty()?QString():"\n"+tip);
+            }
             const QBrush shade=!n?QBrush(QColor("#70918f")):tier.isValid()?QBrush(tier):QBrush{};
             for(int column=0;column<2;++column){
                 auto* item=table->item(row,column);if(!item){item=new QTableWidgetItem;table->setItem(row,column,item);}
                 if(item->text()!=text[column])item->setText(text[column]);
-                item->setForeground(shade);item->setToolTip(tip);
-                if(column==1){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(StatisticCountRole,n);}
+                item->setForeground(shade);item->setToolTip(note);
+                if(column==1){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(StatisticCountRole,n);item->setData(StatisticAverageRole,usual?QVariant(*usual):QVariant{});}
             }
         };
-        stat(gapStatistics_,"Larger gaps",data.points);
+        stat(gapStatistics_,"Larger gaps",data.points,QColor(),QString(),average.count("count_total"));
         if(direct){
             bool ok=false;const double end=end_.toDouble(&ok);const bool tiered=target&&ok&&end>1;
             for(auto it=cumulative.cbegin();it!=cumulative.cend();++it)
                 stat(gapStatistics_,QString("≥ %1").arg(it.key()),it.value(),
                      tiered?meritColor(double(it.key())/std::log(end),target):QColor(),
-                     tiered?QStringLiteral("Cumulative count: all these gaps meet at least the colored tier across the selected scope. Higher award tiers are included."):QString());
+                     tiered?QStringLiteral("Cumulative count: all these gaps meet at least the colored tier across the selected scope. Higher award tiers are included."):QString(),average.count("threshold_counts",QString::number(it.key())));
         }else if(!data.gapSizes.isEmpty()){
             const auto base=minimum_?minimum_:data.gapSizes.firstKey();
             QVector<quint32> thresholds{base};for(quint64 n=(quint64(base)/100+1)*100;n<=std::max(quint32(1500),data.gapSizes.lastKey())&&thresholds.size()<16;n+=100)thresholds.append(quint32(n));
@@ -207,22 +233,27 @@ class MiningResultsView final:public QWidget {
                 const bool tiered=target&&band>=*target-3;
                 stat(meritStatistics_,mixed&&band==first?QString("Below target · %1").arg(label):label,data.meritBands.value(band),
                      tiered?meritColor(band,target):QColor(),
-                     tiered?QStringLiteral("Color indicates the minimum award tier guaranteed by the band lower bound; higher tiers may also occur inside the band."):QString());
+                     tiered?QStringLiteral("Color indicates the minimum award tier guaranteed by the band lower bound; higher tiers may also occur inside the band."):QString(),average.count("merit_band_counts",QString::number(band)));
             }
         }
         if(target||mixed)stat(meritStatistics_,mixed?"Reached issued target":"≥ target",data.atOrAboveTarget,QColor("#ffd700"),
-                              target?QString("Exact target: merit ≥ %1").arg(*target,0,'g',17):QString("Each result is compared with its original ticket target"));
+                              target?QString("Exact target: merit ≥ %1").arg(*target,0,'g',17):QString("Each result is compared with its original ticket target"),average.count("at_or_above_target"));
         for(auto* table:{gapStatistics_,meritStatistics_}){
             if(table->rowCount()!=nextRows.value(table))table->setRowCount(nextRows.value(table));
             // Mini-bars show the shape of the distribution. The scale is
             // logarithmic, so one Gold stays visible next to hundreds of gaps.
-            qint64 largest=0;
-            for(int row=0;row<table->rowCount();++row)largest=std::max(largest,table->item(row,1)->data(StatisticCountRole).toLongLong());
+            double largest=0;
+            for(int row=0;row<table->rowCount();++row)largest=std::max({largest,double(table->item(row,1)->data(StatisticCountRole).toLongLong()),table->item(row,1)->data(StatisticAverageRole).toDouble()});
             for(int row=0;row<table->rowCount();++row){
                 const auto n=table->item(row,1)->data(StatisticCountRole).toLongLong();
-                table->item(row,1)->setData(StatisticBarRole,n>0&&largest>0?std::log1p(double(n))/std::log1p(double(largest)):0.);
+                table->item(row,1)->setData(StatisticBarRole,n>0&&largest>0?std::log1p(double(n))/std::log1p(largest):0.);
+                const auto usual=table->item(row,1)->data(StatisticAverageRole);
+                table->item(row,1)->setData(StatisticAverageBarRole,usual.isValid()&&largest>0?QVariant(std::log1p(usual.toDouble())/std::log1p(largest)):QVariant{});
             }
         }
+        const QString bars=average.scale>0?QStringLiteral("white line: your average"):QStringLiteral("bars on a log scale");
+        gapTitle_->setText("GAP SIZE · cumulative · "+bars);meritTitle_->setText("MERIT · separate bands · "+bars);
+        for(auto* title:{gapTitle_,meritTitle_})title->setToolTip(title->text()+(average.scale>0?"\nThe white line is what this computer finds on average over as many positions, from its whole history.\nBars and line share a log scale.":""));
         fitStatistics();
     }
     void presentStatisticsScope(){
@@ -236,7 +267,8 @@ class MiningResultsView final:public QWidget {
         science::MiningResults results;results.points=stats.value("count_total").toVariant().toLongLong();results.atOrAboveTarget=stats.value("at_or_above_target").toVariant().toLongLong();
         QMap<quint32,qint64> cumulative;const auto thresholds=stats.value("threshold_counts").toObject();for(auto it=thresholds.begin();it!=thresholds.end();++it)cumulative.insert(it.key().toUInt(),it.value().toVariant().toLongLong());
         const auto bands=stats.value("merit_band_counts").toObject();for(auto it=bands.begin();it!=bands.end();++it)if(!it.value().isNull())results.meritBands.insert(it.key().toInt(),it.value().toVariant().toLongLong());
-        const auto target=stats.value("statistics_target");presentStatistics(results,cumulative,stats.value("mixed_targets").toBool(),target.isDouble()?std::optional<double>(target.toDouble()):std::nullopt,true);
+        const auto target=stats.value("statistics_target");presentStatistics(results,cumulative,stats.value("mixed_targets").toBool(),target.isDouble()?std::optional<double>(target.toDouble()):std::nullopt,true,
+            selected=="session"&&!archivedHistory?StatisticAverage::of(data,directPacket_.value("scopes").toObject().value("history").toObject()):StatisticAverage{});
     }
     void present(const ResultsTurn& turn){
         latest_=turn.data;
@@ -293,7 +325,7 @@ public:
             "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none;}");
         panel("BEST · largest gaps",best_);panel("RECENT · latest gaps",recent_);
         auto* statistics=new QGroupBox("STATISTICS · selected scope");statistics->setObjectName("pgn-results-statistics");auto* statLayout=new QHBoxLayout(statistics);statLayout->setContentsMargins(6,12,6,6);statLayout->setSpacing(8);auto* distributions=new QWidget;distributions->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);distributions->setMinimumSize(110,0);auto* column=new QVBoxLayout(distributions);column->setContentsMargins(0,0,0,0);column->setSpacing(4);
-        const auto section=[&](const QString& title,QTableWidget* table){auto* header=new QHBoxLayout;auto* name=new QLabel(title);name->setStyleSheet("color:#69d9d0;font-size:10px;font-weight:600;");name->setMinimumWidth(0);name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);name->setToolTip(title);header->addWidget(name,1);auto* count=new QLabel("COUNT");count->setStyleSheet("color:#93bab6;font-size:9px;");header->addWidget(count);column->addLayout(header);table->horizontalHeader()->hide();column->addWidget(table,table==gapStatistics_?8:10);};
+        const auto section=[&](const QString& title,QTableWidget* table){auto* header=new QHBoxLayout;auto* name=new QLabel(title);name->setStyleSheet("color:#69d9d0;font-size:10px;font-weight:600;");name->setMinimumWidth(0);name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);name->setToolTip(title);header->addWidget(name,1);auto* count=new QLabel("COUNT");count->setStyleSheet("color:#93bab6;font-size:9px;");header->addWidget(count);column->addLayout(header);table->horizontalHeader()->hide();column->addWidget(table,table==gapStatistics_?8:10);(table==gapStatistics_?gapTitle_:meritTitle_)=name;};
         section("GAP SIZE · cumulative · bars on a log scale",gapStatistics_);auto* horizontal=new QFrame;horizontal->setFrameShape(QFrame::HLine);horizontal->setStyleSheet("color:#2b5961;");column->addWidget(horizontal);section("MERIT · separate bands · bars on a log scale",meritStatistics_);statLayout->addWidget(distributions,1);auto* divider=new QFrame;divider->setFrameShape(QFrame::VLine);divider->setStyleSheet("color:#27515b");statLayout->addWidget(divider);sessionSummary_=new MiningSessionSummary;statLayout->addWidget(sessionSummary_);statistics->setTitle("STATISTICS · "+sessionSummary_->selectedScope());sessionSummary_->onScopeChanged=[this,statistics](const QString& selected){statistics->setTitle("STATISTICS · "+selected);presentStatisticsScope();};statistics->setMinimumWidth(330);statistics->setMinimumHeight(0);statistics->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);panels->addWidget(statistics);panels->setSizes({400,400,500});box->addWidget(panels,1);
         state_=new QLabel("Awaiting ticket results");state_->setWordWrap(true);box->addWidget(state_);state_->hide();
         connect(&work_,&QFutureWatcher<ResultsTurn>::finished,this,[this]{const auto result=work_.result();setProperty("pgn_results_loading",false);if(!direct_&&result.key==wantedKey_&&!result.data.cancelled)present(result);if(result.key!=wantedKey_||result.data.cancelled){activeKey_.clear();refresh();}});

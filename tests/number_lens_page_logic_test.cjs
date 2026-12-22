@@ -55,6 +55,17 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
   }
   check(!mistakes.length, "views that fail to draw: " + mistakes.join(" | "));
 
+  // Closest large gaps (Robert, 22 Dec 2026): the first pair is the closest one of a direct count, and a minimum length is obeyed.
+  {
+    const W = 1000000000n, at = r => BigInt(r[3]), by = new Map(); let best = Infinity, pairs = 0;
+    for (const r of rows.filter(r => r[4] >= 900)) { const t = String((at(r) - 1000000000000n) / W); by.set(t, [...(by.get(t) || []), r]); }
+    for (const list of by.values()) { list.sort((a, b) => at(a) < at(b) ? -1 : 1); for (let i = 1; i < list.length; i++) { pairs++; best = Math.min(best, Number(at(list[i]) - at(list[i - 1])) - list[i - 1][4]); } }
+    bodies["pairs-min"] = Object.assign(element("input"), {value: "900"}); context.current = {view: ["close-pairs"]}; win.pgnScienceShow("close-pairs");
+    const drawn = bodies["close-pairs-body"].innerHTML, n = v => new Intl.NumberFormat("en-US").format(v);
+    check(drawn.includes("The two closest gaps lie " + (best >= 1e6 ? "" : n(best)) ) && drawn.includes("<strong>" + n(pairs) + "</strong><span>Pairs of neighbours in the same ticket"), "the closest pair is not the one a direct count finds");
+    bodies["pairs-min"] = undefined;
+  }
+
   // The common chart: range bar, chance model, exact window, kept window, detail, reset.
   context.current = {view: ["range-atlas"]}; win.pgnScienceShow("range-atlas");
   const html = bodies["range-atlas-body"].innerHTML, S = win.pgnScience.store.chain;

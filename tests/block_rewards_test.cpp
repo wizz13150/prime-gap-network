@@ -121,6 +121,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
        const auto best=again.bestRanges(0,100);int last=1<<30;require(!best.isEmpty()&&best.size()==points.size(),"ranges are missing from the ranking");
        for(const auto& r:best){const auto report=again.report(r.request);require(r.points==points.value(r.request)&&r.points==8*r.counts[0]+4*r.counts[1]+2*r.counts[2]+r.counts[3]&&r.time==when.value(r.request)&&r.points<=last,"a range has wrong points, a wrong hour or a wrong place");
         require(r.start==report.start&&r.ticketNumber==report.ticketNumber,"a range lost its ticket");
+        require(r.targetQ16==again.target(report.targetHeight),"a range lost the difficulty of its Gold");
         require(r.quadrigantium==quadrigantium.value(r.request),"a range miscounts its Quadrigantium rosettes");last=r.points;}
        require(again.bestRanges(0,1).size()==1&&again.bestRanges(best.last().time+(qint64(1)<<40),100).isEmpty(),"the ranges ignore their limit or their period");}
       const auto listedRows=again.page({},0,100);require(listedRows.size()==rows&&listedRows.first().height==2&&listedRows.last().height==1&&again.page({},2,1)[0].coin==listedRows[2].coin&&again.page({b,{}},0,100).size()==mine,"the rows are not the newest first, or lost some");

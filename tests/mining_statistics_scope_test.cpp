@@ -7,6 +7,7 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -57,7 +58,11 @@ int main(int argc,char** argv){
   ticket->click();settle(view.get());need(gaps->item(0,1)->text()=="13","Ticket histogram did not advance");
   auto numeric=summary->property("pgn_summary_statistics").toJsonObject();need(numeric.value("positions").toString()=="2000"&&numeric.value("tests").toString()=="200","Ticket numeric values did not advance");need(numeric.value("completed_tickets").toString()=="1","A complete calculation was lost while its report was submitting");
   session->click();settle(view.get());need(gaps->item(0,1)->text()=="20"&&summary->property("pgn_summary_statistics").toJsonObject().value("positions").toString()=="3000","Session failed to advance after a source transition");
+  // The history of this fixture is 28 gaps over 5000 positions: over the 3000 of the session, 16.8 on average.
+  need(gaps->item(0,1)->toolTip().contains("Your average over as many positions: 17 (+19 %)"),"Session bars are not compared with the average of this computer");
+  need(std::abs(gaps->item(0,1)->data(Qt::UserRole+5).toDouble()-std::log1p(16.8)/std::log1p(20.))<1e-9,"The average line is not at its place");
   history->click();settle(view.get());need(gaps->item(0,1)->text()=="28"&&summary->property("pgn_summary_statistics").toJsonObject().value("positions").toString()=="5000","History numeric values did not advance");
+  need(!gaps->item(0,1)->data(Qt::UserRole+5).isValid()&&!gaps->item(0,1)->toolTip().contains("average"),"History is compared with itself");
   view.reset();view.reset(pgn::ui::createMiningResultsView(dir.path()));view->resize(1366,700);view->show();pgn::ui::presentMiningTicketData(view.get(),progress);settle(view.get());gaps=view->findChild<QTableWidget*>("pgn-results-gap-statistics");
   need(view->findChild<QPushButton*>("pgn-summary-session")->isChecked(),"Restart restored History instead of Session");
   view->findChild<QPushButton*>("pgn-summary-history")->click();settle(view.get());

@@ -56,3 +56,4 @@ exact-records-live
 gap-scale-live
 residue-ring-live
 provenance-live
+close-pairs
