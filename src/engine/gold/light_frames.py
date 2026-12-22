@@ -48,9 +48,11 @@ CALL_SECONDS = 30.0
 GIVEN_UP_SECONDS = 10.0              # a Light Miner asks its other node after 11 s: nothing is done for it any more
 HELD_BYTES = 16 * 1024 * 1024        # all unfinished questions and answers together
 QUIET_SECONDS = 60.0                 # a Light Miner that asks nothing for this long gives up its place
-SPARE_PLACE_SECONDS = 60.0           # a spare node's place is safe this long, then a newcomer may take it
+SPARE_PLACE_SECONDS = 60.0           # a spare node's place is safe this long from a newcomer that only looks around
 _PREFIX = re.compile(r'\{"id":"[0-9a-f]{32}","route":"/v1/light","payload":')
 _CALL = re.compile(r"[0-9a-f]{32}\Z")
+# Asked of a home only: a spare node, or one that is only tried, is asked /v1/status and nothing else.
+_AT_HOME = re.compile(r'"route":"/v1/(?!light"|status")')
 
 
 def error(name):
@@ -167,8 +169,9 @@ class LightPeers:
         if held is not None:
             self._bytes -= held.size
 
-    def _admit(self, peer):
-        """(admitted, peers to release): the Light Miners that stay connected never exceed the places."""
+    def _admit(self, peer, looking=True):
+        """(admitted, peers to release): the Light Miners that stay connected never exceed the places.
+        looking: False for one that asks for more than this node's status, so that this node is its home."""
         now = self.clock()
         with self._lock:
             for key in [key for key, held in self._calls.items() if held.until <= now]:
@@ -177,10 +180,12 @@ class LightPeers:
             known = peer in self._peers and now - self._peers[peer] < QUIET_SECONDS
             if not known and active >= self.places:
                 # Every miner also holds a place on a spare node. Bench zero-doublon65 (21 Dec 2026): one node of
-                # four cut, 36 places for 25 miners, and one found none for 2 min 30, the spares held them.
+                # four cut, 36 places for 25 miners, and one found none for 2 min 30, the spares held them. A miner
+                # without a home takes a spare's place at once: with fewer places than homes and spares, every spare
+                # was a young one, and a card stopped 23 s (bench zero-doublon68, 22 Dec 2026).
                 spares = [other for other, seen in self._peers.items()
                           if other not in self._working and now - seen < QUIET_SECONDS
-                          and now - self._since.get(other, now) >= SPARE_PLACE_SECONDS]
+                          and (not looking or now - self._since.get(other, now) >= SPARE_PLACE_SECONDS)]
                 self._peers.setdefault(peer, now - QUIET_SECONDS)  # no place, yet still not a neighbour
                 if not spares:
                     self._released.add(peer)
@@ -207,7 +212,7 @@ class LightPeers:
         """Answer one message through send(status, value), from the Light Miners' own slots.
 
         release(peer) ends the connection of a Light Miner that has no place here."""
-        admitted, leaving = self._admit(peer)
+        admitted, leaving = self._admit(peer, _AT_HOME.search(payload) is None)
         if not admitted:
             self._tally("light_places_full")
             send(503, error("light_places_full"))

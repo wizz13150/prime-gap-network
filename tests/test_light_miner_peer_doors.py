@@ -473,6 +473,41 @@ class FullNode(PeerCase):
         for thread in asking:
             thread.join(5)
 
+    def test_a_miner_without_a_home_goes_before_a_young_spare(self):
+        """Bench zero-doublon68 (22 Dec 2026): a node cut, the others full of spares less than a minute old, and a
+        card stopped 23 s until its miner found a place."""
+        node = self.node()
+        node.head_room = mock.Mock()
+        node.light_peers.places = 2
+        home, spare = self.connect(node), self.connect(node)
+        node.social = lambda payload: {}
+        self.assertEqual(home.ask("/v1/social", {})[0], 200)
+        self.assertEqual(spare.ask("/v1/status")[0], 200)
+        # One that only looks for a spare node takes no young spare's place.
+        looking = self.connect(node)
+        try:
+            self.assertEqual(looking.ask("/v1/status")[0], 503)
+        except PeerError:
+            pass  # released before its answer was read
+        self.assertFalse(spare.closed.is_set())
+        homeless = self.connect(node)
+        finder = FullNodeFinder(CHAIN, mock.Mock())
+        self.assertIsNotNone(finder._status(homeless, homeless=True))
+        self.assertTrue(spare.closed.wait(5), "the spare gave its place")
+        self.assertFalse(home.closed.is_set())
+        # Only homes are left: nobody takes the place of another miner that works here.
+        late = self.connect(node)
+        try:
+            self.assertIsNone(finder._status(late, homeless=True))
+        except PeerError:
+            pass
+        self.assertFalse(home.closed.is_set() or homeless.closed.is_set())
+
+    def test_a_node_without_status_next_still_takes_a_homeless_miner(self):
+        node = self.node()
+        self.assertIsNone(getattr(node, "head_room", None))
+        self.assertIsNotNone(FullNodeFinder(CHAIN, mock.Mock())._status(self.connect(node), homeless=True))
+
     def test_a_question_given_up_while_it_waited_is_not_executed(self):
         node, sent = self.node(), mock.Mock()
         lights = node.light_peers

@@ -39,6 +39,7 @@ MAX_MESSAGE = 4_000_000
 WORK_VERSION, HELLO, OFFER, REPLY, ACK = 1, 0, 1, 2, 3
 WORK_HEADER = 18
 CONNECT_SECONDS = 4.0
+NO_HEAD = "0" * 64              # after no block at all: the node answers its status at once
 ANSWER_SECONDS = 12.0        # under the 15 s Core keeps an exchange
 PARALLEL_CONNECTIONS = 8
 PARALLEL_CALLS = 3           # of the 4 exchanges Core allows one peer
@@ -564,9 +565,13 @@ class FullNodeFinder:
         return 503, error("core_observation_unavailable")
 
     # ------------------------------------------------------------ search
-    def _status(self, connection):
-        """The height of a full node that can serve this Light Miner now, otherwise None."""
-        status, value = connection.ask("/v1/status", timeout=CONNECT_SECONDS)
+    def _status(self, connection, *, homeless=False):
+        """The height of a full node that can serve this Light Miner now, otherwise None. homeless: asked as a
+        home is asked, so that a full node gives it a place before the spares of the others (light_frames._admit)."""
+        status, value = (connection.ask(STATUS_NEXT, {"after": NO_HEAD}, timeout=CONNECT_SECONDS) if homeless
+                         else (404, {}))
+        if status in (400, 404):  # a spare, or an older node
+            status, value = connection.ask("/v1/status", timeout=CONNECT_SECONDS)
         height = value.get("head_height")
         if (status != 200 or value.get("genesis") != self.genesis or value.get("ready") is not True
                 or value.get("light_door") is not True or type(height) is not int):
@@ -604,7 +609,7 @@ class FullNodeFinder:
                     connection = self.connect(*node, on_addresses=announced)
                     with lock:
                         reached.add(node)
-                    height = self._status(connection)
+                    height = self._status(connection, homeless=self._home is None)
                     if height is None or height <= above:
                         done.wait(.5)  # no full node for us, but its address book is on its way
                     else:
