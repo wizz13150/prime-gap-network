@@ -85,7 +85,7 @@ public:
             // The profile and accessible description retain the exact values.
             const bool award=leaderboardAwardColumn(index.column());p->setPen(D::color(award?D::TextMuted:D::TextSoft));
             const auto merit=index.data(LeaderboardMeritRole);
-            if(index.column()==11&&merit.isValid())
+            if(merit.isValid()) // the merit's column differs from Miners to Top 100
                 p->setPen(leaderboardMeritColor(merit.toULongLong(),index.data(LeaderboardMeritAbove40Role).toBool()));
             if(const auto ink=index.data(LeaderboardInkRole);ink.isValid())p->setPen(ink.value<QColor>());
             const QRect textRect=award?summary.adjusted(2,0,-2,0):summary.adjusted(10,0,-14,0);

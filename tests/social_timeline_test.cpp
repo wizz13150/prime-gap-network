@@ -499,6 +499,12 @@ static void recordRanges(){
      check(ha->groups.value(1)=="VALIDATED"&&hb->groups.value(1)=="GOLD"&&hb->captions.value(1)=="Difficulty","the Top 100 names the Gold difficulty where the miners have their positions");
      check(table->item(0,7)->data(ui::LeaderboardInkRole).isValid()&&!table->item(0,6)->data(ui::LeaderboardInkRole).isValid(),"a rosette count is coloured, a zero is quiet");
      check(!table->item(0,3)->data(ui::LeaderboardInkRole).isValid()&&table->item(0,3)->data(ui::LeaderboardMeritRole).toULongLong()==2879,"a best merit wears the miners' merit colours, never its rosette's");
+     // Alex, 22 Dec 2026: from 30 the Top 100 is painted with the ranking's merit colours, as the miners are.
+     const auto painted=[&](QColor ink){table->clearSelection();const auto box=table->visualItemRect(table->item(0,3));const auto image=table->viewport()->grab(box).toImage();
+      int hits=0;for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x){const auto c=image.pixelColor(x,y);hits+=std::abs(c.red()-ink.red())<24&&std::abs(c.green()-ink.green())<24&&std::abs(c.blue()-ink.blue())<24;}return hits>4;};
+     const auto gold=ui::leaderboardMeritColor(3190,false),neutral=ui::leaderboardMeritColor(2879,false);check(painted(neutral)&&!painted(gold),"a merit below 30 is not neutral");
+     auto better=rows;better[0].merit=31.9;view.setRankedRangeReader([&](qint64){return std::optional(better);});settle();check(painted(gold),"a merit from 30 is not painted in the ranking's colours");
+     view.setRankedRangeReader([&](qint64 from)->std::optional<QVector<social::RankedRange>>{asked=from;return from?QVector<social::RankedRange>{}:rows;});settle();
      int lastRight=0;for(int col=0;col<12;++col)if(!b->isSectionHidden(col))lastRight=qMax(lastRight,b->sectionViewportPosition(col)+b->sectionSize(col));
      check(lastRight<=table->viewport()->width(),"the Top 100 fits its width");}
     if(qEnvironmentVariableIsSet("PGN_RANGES_PICTURE"))check(view.grab().save(qEnvironmentVariable("PGN_RANGES_PICTURE")),"The Top 100 picture was not written");
