@@ -705,6 +705,7 @@ void SocialView::rebuildChainCards(){
     for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
     for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
     // Written by another thread than the interface's (Alex, 22 Dec 2026: the window never waits for the disk).
+    if(learnt||!property("pgn_miner_names").isValid()){QVariantHash shown;for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!it.value().second.isEmpty())shown.insert(it.key(),it.value().second);setProperty("pgn_miner_names",shown);}
     if((learnt||namesUnsaved_)&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){
         if(namesWriting_->exchange(true))namesUnsaved_=true;
         else{namesUnsaved_=false;

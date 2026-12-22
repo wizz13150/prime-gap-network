@@ -1,4 +1,4 @@
-// The network index beside the mode switch, and its four cards (Beta 136). The indexes drawn here are the ones the full
+// The network index beside the mode switch, and the window it opens (Beta 136, redrawn 23 Dec 2026). The indexes drawn here are the ones the full
 // node computes: tests/fixtures/network_index_cases.json is written and checked by tests/test_network_index.py from
 // src/engine/gold/network_index.py, so both sides say the same word for the same numbers.
 // Usage: pgn-network-index-view-test <cases.json> [captures folder]
@@ -13,7 +13,6 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMouseEvent>
-#include <QProgressBar>
 #include <iostream>
 
 static int failures = 0;
@@ -34,26 +33,21 @@ static void words(const QJsonObject& cases) {
         const auto word = networkIndexWord(index);
         check(word.label == it.value(), "the word for " + it.key());
         check(word.color == networkIndexColor(it.key()), "the colour for " + it.key());
-        const auto cards = networkIndexCards(index);
-        check(cards.size() == 4, "four cards for " + it.key());
-        check(cards.at(2).value == networkIndexStateName(it.key()), "the congestion card says the word for " + it.key());
-        for (const auto& card : cards) check(!card.accessibleName().isEmpty(), "every card is named for " + it.key());
+        const auto picture = networkIndexPicture(index);
+        check(picture.word == networkIndexStateName(it.key()), "the window says the word for " + it.key());
+        check(picture.health.size() == 3 && !picture.spoken().isEmpty(), "three lamps and a spoken summary for " + it.key());
     }
-    const auto fluid = networkIndexCards(cases.value("fluid").toObject());
-    check(fluid.at(0).value == "3 full nodes", "only the 3 proven nodes are counted");
-    check(fluid.at(0).lines.join(' ').contains("+ 1 declared only, not counted"), "the unproven node is shown apart");
-    check(fluid.at(1).value == "28 %", "the load is the fuller kind of places (Light Miner places 10 / 36)");
-    check(fluid.at(2).lines.join(' ').contains("temporary refusals: 6 (not congestion)"), "temporary refusals are not congestion");
-    auto onePlace = cases.value("fluid").toObject();
-    auto capacity = onePlace.value("capacity").toObject();
-    capacity.insert("light_used", 1);
-    capacity.insert("light_miners_estimate", 1);
-    onePlace.insert("capacity", capacity);
-    const auto one = networkIndexCards(onePlace);
-    check(one.at(1).lines.last().contains("spare unknown"), "one place cannot prove a second connection");
-    check(!fluid.at(1).lines.last().contains("each keeps"), "two places per miner are only an estimate");
-    const auto saturated = networkIndexCards(cases.value("saturated").toObject());
-    check(saturated.at(2).lines.first() == "2 nodes refusing for lack of room", "the refusing nodes are counted");
+    const auto fluid = networkIndexPicture(cases.value("fluid").toObject());
+    check(fluid.counted == 3 && fluid.known == 4 && fluid.nodes.size() == 4, "the 3 proven nodes are counted, all 4 are drawn");
+    check(fluid.nodes.first().own && !fluid.nodes.last().counted, "the reader's own node comes first, the unproven one is marked");
+    check(fluid.used == 19 && fluid.places == 72 && fluid.room() == "74 %" && fluid.roomDetail() == "53 of 72 connections are free",
+          "room left counts every connection once: Light Miners are part of them");
+    check(fluid.nodes.first().used == 6 && fluid.nodes.first().light == 3, "a node's ring shows its Light Miners inside its connections");
+    check(fluid.miners() == "≈ 5" && fluid.minersDetail() == "26 connections still open to them", "Light Miners are an estimate");
+    check(fluid.health.at(0).level == 0 && fluid.health.at(0).title == "Nobody is turned away", "temporary refusals are not congestion");
+    check(fluid.health.at(2).title == "3 of 4 nodes are counted", "the unproven node is not counted");
+    const auto saturated = networkIndexPicture(cases.value("saturated").toObject());
+    check(saturated.health.at(0).level == 1 && saturated.health.at(0).title == "2 nodes are full", "the full nodes are named");
     check(networkIndexWord({}).label == "Network · Unknown", "nothing read yet is unknown");
     check(networkIndexWord(QJsonObject{{"unsupported", true}}).tooltip.contains("older version"), "an older full node is named");
     const auto stale = networkIndexShown(cases.value("fluid").toObject(), 5 * 60 * 1000 + 1);
@@ -74,15 +68,11 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     missing.remove("capacity");
     missing.remove("congestion");
     missing.remove("availability");
-    const auto partial = networkIndexCards(missing);
-    check(!partial.at(1).accessibleName().contains("0 / 0") && !partial.at(1).accessibleName().contains("≈ 0"),
-          "missing places do not become zero miners");
-    check(!partial.at(2).accessibleName().contains("no node refusing") && partial.at(3).value == "—",
-          "missing availability and refusal counters are unmeasured");
+    const auto partial = networkIndexPicture(missing);
+    check(partial.used < 0 && partial.miners() == "—" && partial.room() == "—", "missing places do not become zero miners");
+    check(partial.health.at(0).level == 2 && partial.health.at(2).level == 2, "missing availability and refusal counters are unmeasured");
     auto degraded = cases.value("unknown").toObject();
     degraded.insert("proof_source", "unavailable");
-    check(!networkIndexCards(degraded).at(0).accessibleName().contains("proven in the chain"),
-          "the reporting node can count itself without chain proof");
     const auto degradedTip = networkIndexWord(degraded).tooltip;
     check(!degradedTip.contains("proven") && degradedTip.contains("1 full node counted"),
           "the tooltip also distinguishes a counted node from a proven one");
@@ -91,24 +81,21 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     dialog.present(fluid, 0);
     dialog.show();
     QApplication::processEvents();
-    auto* light = dialog.findChild<QProgressBar*>("pgn-network-index-light");
-    auto* work = dialog.findChild<QProgressBar*>("pgn-network-index-work");
-    check(light && light->isVisible() && light->maximum() == 1000 && light->value() == 278
-              && light->accessibleName().contains("10 / 36"), "Light places are shown as occupancy, with an explicit scale");
-    check(work && work->isVisible() && work->maximum() == 1000 && work->value() == 264
-              && work->accessibleName().contains("19 / 72") && work->accessibleName().contains("Light included"),
-          "Work occupancy includes Light and has its own scale");
-    check(dialog.width() <= 800, "the four cards fit a compact window");
+    auto* view = dynamic_cast<NetworkIndexView*>(dialog.findChild<QWidget*>("pgn-network-index-picture"));
+    check(view && view->picture().live && view->moving(), "a live reading with requests moves");
+    check(dialog.accessibleDescription().contains("53 of 72 connections are free"), "the picture is also said in words");
+    if (!view) return;
+    dialog.setNodeName([](const QString& end) { return end == "abababab" ? QStringLiteral("Rob44444uk") : QString{}; });
     auto present = [&](const QJsonObject& index, qint64 age, const QString& name) {
         dialog.present(index, age);
         QApplication::processEvents();
         if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("cartes-" + name + ".png"));
     };
     present(fluid, 300001, "stale");
-    check(light && work && !light->isVisible() && !work->isVisible(), "old occupancy never looks live");
+    check(!view->moving() && view->picture().room() == "—" && view->picture().requests < 0, "old occupancy never looks live");
     present(degraded, 0, "degraded");
     present(missing, 0, "incomplete");
-    check(light && work && !light->isVisible() && !work->isVisible(), "ratios without place counts do not draw gauges");
+    check(view->picture().used < 0, "ratios without place counts do not draw gauges");
     auto noPlaces = fluid;
     noPlaces.insert("state", "unknown");
     noPlaces.insert("reason", "no_places_announced");
@@ -117,19 +104,41 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
                                             {"work_places", 0}, {"work_used", 0}});
     noPlaces.insert("load", QJsonObject{});
     present(noPlaces, 0, "no-places");
-    check(light && work && !light->isVisible() && !work->isVisible() && !networkIndexCards(noPlaces).at(1).accessibleName().contains("≈ 0"),
-          "zero capacity is not measured occupancy");
+    check(view->picture().used < 0 && view->picture().miners() == "—", "zero capacity is not measured occupancy");
     noPlaces.insert("coverage", QJsonObject{{"proven", 0}, {"known", 0}, {"declared", 0}});
     for (auto reason : {"starting", "stale"}) {
         noPlaces.insert("reason", reason);
-        const auto cards = networkIndexCards(noPlaces);
-        check(cards.at(0).value == "—" && cards.at(3).value == "—" && !networkIndexWord(noPlaces).tooltip.contains("From 0"),
+        const auto empty = networkIndexPicture(noPlaces);
+        check(!empty.live && empty.counted < 0 && empty.room() == "—" && !networkIndexWord(noPlaces).tooltip.contains("From 0"),
               QStringLiteral("the node's placeholder is not a measurement: ") + reason);
     }
     present({}, -1, "empty");
     present({{"unsupported", true}}, 0, "unsupported");
     present(held, 0, "held");
-    check(light && work && light->isVisible() && work->isVisible() && light->value() == 972, "a new measurement restores the gauges");
+    check(view->picture().live && view->picture().used >= 0, "a new measurement restores the gauges");
+    // The network as it was on 23 Dec 2026: four nodes, seven connections, and a crowded one.
+    auto four = fluid;
+    QJsonArray nodes;
+    const int used[] = {2, 3, 1, 1}, asked[] = {143, 61, 48, 35};
+    const char* owners[] = {"abababab", "29a7198f", "abababab", "0c857e60"};
+    for (int n = 0; n < 4; ++n)
+        nodes.append(QJsonObject{{"age_seconds", 15}, {"node", "0"}, {"own", n == 0}, {"owner", owners[n]}, {"proven", true}, {"saturated", false},
+            {"places", QJsonObject{{"light", QJsonArray{0, 12}}, {"work", QJsonArray{used[n], 24}}}}, {"served_last_minute", asked[n]}});
+    four.insert("nodes", nodes);
+    four.insert("coverage", QJsonObject{{"proven", 4}, {"known", 4}, {"declared", 0}});
+    four.insert("capacity", QJsonObject{{"light_places", 48}, {"light_used", 0}, {"light_miners_estimate", 0}, {"work_places", 96}, {"work_used", 7},
+                                        {"served_last_minute", 287}, {"served_per_minute_last_hour", 552}, {"peak_minute_24h", 3577}});
+    present(four, 5000, "quatre");
+    check(view->picture().room() == "93 %" && view->picture().roomDetail() == "89 of 96 connections are free", "four nodes and seven connections");
+    auto crowd = four;
+    for (int n = 4; n < 15; ++n) { auto o = nodes.at(n % 4).toObject(); o.insert("own", false); o.insert("saturated", n == 6);
+        o.insert("places", QJsonObject{{"light", QJsonArray{n % 12, 12}}, {"work", QJsonArray{n == 6 ? 24 : n + 6, 24}}}); nodes.append(o); }
+    crowd.insert("nodes", nodes);
+    present(crowd, 5000, "quinze");
+    dialog.resize(820, 540);
+    present(four, 5000, "petite");
+    dialog.hide();
+    check(!view->moving(), "a hidden window costs nothing");
 }
 
 static QWidget* topBar(HorizonRoleSelector*& selector) {
@@ -212,8 +221,7 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         auto* dialog = host.window()->findChild<QDialog*>("pgn-network-index-details");
         check(dialog && dialog->isVisible(), "a click opens the cards for " + name);
         if (!dialog) continue;
-        auto* congestion = dialog->findChild<QLabel*>("pgn-network-index-value-2");
-        check(congestion && congestion->text() == networkIndexStateName(name), "the cards follow the index for " + name);
+        check(dialog->accessibleName() == "Network, " + networkIndexStateName(name), "the window follows the index for " + name);
         if (!captures.isEmpty()) {
             top->grab().save(QDir(captures).filePath(QStringLiteral("libelle-%1.png").arg(name)));
             dialog->grab().save(QDir(captures).filePath(QStringLiteral("cartes-%1.png").arg(name)));

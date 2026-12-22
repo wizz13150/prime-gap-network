@@ -25,6 +25,7 @@
 #include "app/horizon_diagnostics.h"
 #include "app/paired_report_retry.h"
 #include "ui/horizon_role_selector.h"
+#include "ui/click_focus.h"
 #include "ui/horizon_light_mining_view.h"
 #include "ui/number_lens_view.h"
 #include "app/horizon_update_selector.h"
@@ -325,6 +326,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QApplication app(argc,argv);
  // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
  pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
+ app.installEventFilter(new pgn::ui::ClickFocus(&app));
  QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
  // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.
@@ -1582,6 +1584,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ if(roleSelector)roleSelector->networkNodeName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){
+  if(!weak||end.size()<8)return QString{};
+  const auto names=weak->property("pgn_miner_names").toHash();
+  for(auto it=names.cbegin();it!=names.cend();++it)if(it.key().endsWith(end))return it.value().toString();
+  return QString{};};
  // Something new for this user in the Chat: a dot in the corner of SOCIAL, gone once read (Alex, 10 Dec 2026).
  social->unreadTotalChanged=[socialButton,socialNotification](int count){
    pgn::ui::showNotification(socialButton,socialNotification,count,"Chat and miner ranking. Alt+S opens Social.",count==1?"message":"messages");};

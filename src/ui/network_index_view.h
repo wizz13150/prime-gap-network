@@ -1,23 +1,24 @@
 #pragma once
 
-// The network index (Beta 136): the word for the whole network beside the mode switch, and its four cards.
+// The network index (Beta 136): the word for the whole network beside the mode switch, and the window it opens.
 // Horizon computes nothing here: every number and the word come from the full node's /v1/network-index
 // (src/engine/gold/network_index.py), so the full node and every Horizon reading it say the same thing.
 // The places are the protocol's own (12 Light Miner places, 24 inbound Work places per full node), never a guessed
 // request rate; only full nodes proven in the chain over 24 hours are added up.
 
+#include <QDateTime>
 #include <QDialog>
-#include <QFrame>
-#include <QGridLayout>
-#include <QHBoxLayout>
-#include <QProgressBar>
+#include <QFontMetricsF>
+#include <QJsonArray>
 #include <QJsonObject>
-#include <QLabel>
-#include <QPushButton>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QStringList>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QtGlobal>
 #include <cmath>
+#include <numbers>
 #include <functional>
 
 namespace pgn::ui {
@@ -57,12 +58,12 @@ inline QString networkIndexSentence(const QJsonObject& index)
     if (reason == "starting") return QStringLiteral("The full node is collecting its first announcements.");
     if (reason == "stale")
         return networkIndexPlaceholder(index) ? QStringLiteral("The full node has no recent network reading.")
-                                              : QStringLiteral("Stale data. The figures below are from the last reading.");
-    if (reason == "no_places_announced") return QStringLiteral("No places announced. Occupancy is unknown.");
+                                              : QStringLiteral("The last reading is more than 5 minutes old. Figures come back with the next one.");
+    if (reason == "no_places_announced") return QStringLiteral("The nodes did not say how many connections they can hold.");
     if (index.value("proof_source") == "unavailable")
-        return QStringLiteral("Limited coverage. Without chain proof, only the reporting node can be counted.");
+        return QStringLiteral("Only your own node can be counted for now: the others are not confirmed by the chain yet.");
     if (state == "unknown")
-        return QStringLiteral("Limited coverage. At least two full nodes must report for a network rating.");
+        return QStringLiteral("At least two full nodes must report before the network can be rated.");
 
     // The full node holds the displayed word while a new measurement settles.
     const auto measured = index.value("measured_state").toString();
@@ -70,10 +71,10 @@ inline QString networkIndexSentence(const QJsonObject& index)
         return QStringLiteral("Latest measurement: %1. The node is holding its previous rating.")
             .arg(networkIndexStateName(measured));
     if (reason == "audit_waiting_30_min") return QStringLiteral("An audit has been waiting for at least 30 minutes.");
-    if (reason == "most_nodes_refusing") return QStringLiteral("Most counted nodes have refused requests for lack of room.");
-    if (reason == "places_at_90") return QStringLiteral("Light or Work occupancy has reached at least 90 %.");
-    if (reason == "places_at_70") return QStringLiteral("Light or Work occupancy has reached at least 70 %.");
-    if (reason == "room_left") return QStringLiteral("The reporting full nodes have spare capacity in aggregate.");
+    if (reason == "most_nodes_refusing") return QStringLiteral("Most nodes are turning requests away for lack of room.");
+    if (reason == "places_at_90") return QStringLiteral("Almost no connection is left: at least 90 % are used.");
+    if (reason == "places_at_70") return QStringLiteral("The network is filling up: at least 70 % of its connections are used.");
+    if (reason == "room_left") return QStringLiteral("Everything runs smoothly. New miners can connect.");
     return QStringLiteral("The full node reports this network rating.");
 }
 
@@ -128,277 +129,401 @@ inline NetworkIndexWord networkIndexWord(const QJsonObject& index)
         else
             lines.append(QStringLiteral("From %1 proven full node%2 of %3 known.").arg(counted).arg(counted == 1 ? "" : "s").arg(known));
     }
-    lines.append(QStringLiteral("Click for capacity, load, congestion and availability."));
+    lines.append(QStringLiteral("Click to see the nodes and their connections."));
     word.tooltip = lines.join(u'\n');
     return word;
 }
 
-struct NetworkIndexMetric {
-    QString label;
-    QString value;
-    int permille{-1}; // Only for the two place ratios supplied by the node.
+struct NetworkIndexHealth {
+    int level{};  // 0 good, 1 attention, 2 not measured
+    QString title;
+    QString detail;
 };
 
-struct NetworkIndexCard {
-    QString name;      // object name suffix
-    QString title;
-    QString value;
-    QString valueColor;
-    QStringList lines;
-    QList<NetworkIndexMetric> metrics;
-    QString accessibleName() const {
-        QStringList details;
-        for (const auto& metric : metrics) details.append(metric.label + ": " + metric.value);
-        details.append(lines);
-        return QStringLiteral("%1: %2. %3").arg(title, value, details.join(QStringLiteral(". ")));
+struct NetworkIndexNode {
+    QString owner;
+    bool own{}, counted{}, full{};
+    int used{-1}, places{-1}, light{};
+    qint64 requests{-1}, age{};
+};
+
+// What the window draws, in plain words: every number is the full node's own, nothing is guessed here.
+struct NetworkIndexPicture {
+    QString state, word, color, sentence;
+    bool live{};
+    qint64 used{-1}, places{-1}, lightUsed{-1}, lightPlaces{-1}, lightMiners{-1}, requests{-1}, usual{-1}, counted{-1}, known{-1};
+    QList<NetworkIndexNode> nodes;
+    QList<NetworkIndexHealth> health;
+    QString room() const {
+        return used < 0 ? QStringLiteral("—") : QStringLiteral("%1 %").arg(std::lround(100.0 * double(places - used) / double(places)));
+    }
+    QString roomDetail() const {
+        return used < 0 ? QStringLiteral("Not measured") : QStringLiteral("%1 of %2 connections are free").arg(places - used).arg(places);
+    }
+    QString requestsDetail() const {
+        return usual < 0 ? QStringLiteral("Usual rate not measured") : QStringLiteral("Usually %L1 a minute").arg(usual);
+    }
+    QString miners() const {
+        if (lightUsed < 0 || lightMiners < 0) return QStringLiteral("—");
+        return lightMiners ? QStringLiteral("≈ %1").arg(lightMiners) : QStringLiteral("0");
+    }
+    QString minersDetail() const {
+        if (lightUsed < 0) return QStringLiteral("Not measured");
+        return QStringLiteral("%1 connections still open to them").arg(lightPlaces - lightUsed);
+    }
+    QString spoken() const {
+        QStringList lines{sentence};
+        if (live) {
+            lines << QStringLiteral("Room left: ") + room() + QStringLiteral(", ") + roomDetail()
+                  << QStringLiteral("Requests in the last minute: ") + (requests < 0 ? QStringLiteral("—") : QString::number(requests))
+                         + QStringLiteral(", ") + requestsDetail()
+                  << QStringLiteral("Light Miners connected: ") + miners() + QStringLiteral(", ") + minersDetail();
+            for (const auto& item : health) lines << item.title + QStringLiteral(": ") + item.detail;
+        }
+        return lines.join(QStringLiteral(". "));
     }
 };
 
-inline QList<NetworkIndexCard> networkIndexCards(const QJsonObject& index)
+inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 {
-    const auto state = index.value("state").toString();
+    NetworkIndexPicture out;
+    out.state = index.value("state").toString();
+    out.word = networkIndexStateName(out.state);
+    out.color = networkIndexColor(out.state);
+    out.sentence = networkIndexSentence(index);
+    if (networkIndexPlaceholder(index)) return out;
     const auto coverage = index.value("coverage").toObject();
     const auto capacity = index.value("capacity").toObject();
-    const auto load = index.value("load").toObject();
     const auto congestion = index.value("congestion").toObject();
     const auto availability = index.value("availability").toObject();
-    const auto refused = congestion.value("refused_10_min").toObject();
-    const auto proven = coverage.value("proven").toInteger(-1);
-    const auto known = coverage.value("known").toInteger(-1);
-    const auto answering = availability.value("answering").toInteger(-1);
-    const auto stale = index.value("reason") == "stale";
-    const QString none = QStringLiteral("—");
-    const auto count = [&](const QJsonObject& object, const char* key) {
-        const auto n = object.value(key).toInteger(-1);
-        return n < 0 ? none : QString::number(n);
+    const bool stale = index.value("reason") == "stale";
+    out.live = !stale;
+    out.counted = coverage.value("proven").toInteger(-1);
+    out.known = coverage.value("known").toInteger(-1);
+    const auto pair = [&](const char* usedKey, const char* totalKey, qint64& used, qint64& total) {
+        const auto n = capacity.value(usedKey).toInteger(-1), max = capacity.value(totalKey).toInteger(-1);
+        if (!stale && max > 0 && n >= 0 && n <= max) { used = n; total = max; }
     };
-    const auto normal = stale ? QStringLiteral("#a9c6ca") : QStringLiteral("#d8f3ee");
-    NetworkIndexCard capacityCard{"capacity", QStringLiteral("Capacity"), none, normal, {}, {}};
-    NetworkIndexCard loadCard{"load", QStringLiteral("Load"), none, normal, {}, {}};
-    NetworkIndexCard congestionCard{"congestion", QStringLiteral("Congestion"), networkIndexStateName(state),
-        networkIndexColor(state), {}, {}};
-    NetworkIndexCard availabilityCard{"availability", QStringLiteral("Availability"), none, normal, {}, {}};
-    if (networkIndexPlaceholder(index)) {
-        for (auto* card : {&capacityCard, &loadCard, &congestionCard, &availabilityCard})
-            card->lines = {QStringLiteral("Not measured")};
-        return {capacityCard, loadCard, congestionCard, availabilityCard};
+    pair("work_used", "work_places", out.used, out.places);
+    pair("light_used", "light_places", out.lightUsed, out.lightPlaces);
+    if (out.lightUsed >= 0) out.lightMiners = capacity.value("light_miners_estimate").toInteger(-1);
+    if (!stale) {
+        out.requests = capacity.value("served_last_minute").toInteger(-1);
+        out.usual = capacity.value("served_per_minute_last_hour").toInteger(-1);
+    }
+    for (const auto& value : index.value("nodes").toArray()) {
+        const auto o = value.toObject();
+        const auto work = o.value("places").toObject().value("work").toArray(), light = o.value("places").toObject().value("light").toArray();
+        NetworkIndexNode node;
+        node.owner = o.value("owner").toString();
+        node.own = o.value("own").toBool();
+        node.counted = o.value("proven").toBool();
+        node.full = o.value("saturated").toBool();
+        node.requests = o.value("served_last_minute").toInteger(-1);
+        node.age = o.value("age_seconds").toInteger();
+        if (work.size() == 2 && work.at(1).toInt() > 0 && work.at(0).toInt() >= 0 && work.at(0).toInt() <= work.at(1).toInt()) {
+            node.used = work.at(0).toInt();
+            node.places = work.at(1).toInt();
+            node.light = light.size() == 2 ? qBound(0, light.at(0).toInt(), node.used) : 0;
+        }
+        out.nodes.append(node);
     }
 
-    if (proven >= 0)
-        capacityCard.value = QStringLiteral("%1 full node%2").arg(proven).arg(proven == 1 ? "" : "s");
-    capacityCard.metrics = {
-        {QStringLiteral("Inbound Work places"), count(capacity, "work_places")},
-        {QStringLiteral("Of which Light Miner places"), count(capacity, "light_places")},
-        {QStringLiteral("Exchanges served · last minute"), count(capacity, "served_last_minute")},
-        {QStringLiteral("Average per minute · last hour"), count(capacity, "served_per_minute_last_hour")},
-        {QStringLiteral("Sum of node peaks · 1 min over 24 h"), count(capacity, "peak_minute_24h")},
-    };
-    if (coverage.value("declared").toInteger() > 0)
-        capacityCard.lines.append(QStringLiteral("+ %1 declared only, not counted").arg(count(coverage, "declared")));
-
-    loadCard.value = networkIndexPercent(load.value("ratio"));
-    const auto places = [&](const QString& label, const char* used, const char* total, const char* ratioKey) {
-        const auto ratio = load.value(ratioKey);
-        const auto n = capacity.value(used).toInteger(-1);
-        const auto max = capacity.value(total).toInteger(-1);
-        const bool valid = max > 0 && n >= 0 && n <= max;
-        const int fill = valid && !stale && networkIndexRatio(ratio) ? qRound(1000 * ratio.toDouble()) : -1;
-        loadCard.metrics.append({label, valid ? QStringLiteral("%1 / %2").arg(n).arg(max) : none, fill});
-    };
-    places(QStringLiteral("Light Miner places used"), "light_used", "light_places", "light_ratio");
-    places(QStringLiteral("Work used (Light included)"), "work_used", "work_places", "work_ratio");
-    loadCard.lines = {QStringLiteral("Higher occupancy · median per node %1").arg(networkIndexPercent(load.value("median_node_ratio")))};
-    const auto used = capacity.value("light_used").toInteger(-1);
-    const auto estimate = capacity.value("light_miners_estimate").toInteger(-1);
-    if (used >= 0 && capacity.value("light_places").toInteger() > 0 && estimate >= 0) {
-        loadCard.lines.append(used == 1 ? QStringLiteral("≈ %1 Light Miner · spare unknown").arg(estimate)
-                                       : QStringLiteral("≈ %1 Light Miner%2 · assumes 2 places each")
-                                             .arg(estimate).arg(estimate == 1 ? "" : "s"));
-    } else {
-        loadCard.lines.append(QStringLiteral("Light Miner estimate unavailable"));
-    }
-
-    const auto saturatedNodes = congestion.value("saturated_nodes").toInteger(-1);
+    const auto full = congestion.value("saturated_nodes").toInteger(-1);
+    const auto refused = congestion.value("refused_10_min").toObject().value("saturation").toInteger(-1);
     const auto audit = congestion.value("oldest_audit_seconds").toInteger(-1);
-    congestionCard.metrics = {
-        {QStringLiteral("Capacity refusals · 10 min"), count(refused, "saturation")},
-        {QStringLiteral("Oldest audit waiting"), audit < 0 ? none : networkIndexAge(audit)},
-    };
-    if (saturatedNodes >= 0)
-        congestionCard.lines.append(saturatedNodes ? QStringLiteral("%1 node%2 refusing for lack of room").arg(saturatedNodes).arg(saturatedNodes == 1 ? "" : "s")
-                                                  : QStringLiteral("no node refusing for lack of room"));
-    congestionCard.lines.append(QStringLiteral("temporary refusals: %1 (not congestion)").arg(count(refused, "temporary")));
-
-    if (answering >= 0 && known >= 0) availabilityCard.value = QStringLiteral("%1 / %2 nodes").arg(answering).arg(known);
-    const auto newest = availability.value("newest_seconds").toInteger(-1);
     const auto oldest = availability.value("oldest_seconds").toInteger(-1);
-    availabilityCard.metrics = {
-        {QStringLiteral("Newest announcement"), newest < 0 ? none : networkIndexAge(newest)},
-        {QStringLiteral("Oldest announcement"), oldest < 0 ? none : networkIndexAge(oldest)},
-    };
-    availabilityCard.lines = {QStringLiteral("Counted / known · last 5 min"),
-        index.value("proof_source") == "chain_24h" ? QStringLiteral("Proof from chain activity over 24 h")
-                                                   : QStringLiteral("Chain proof unavailable")};
-    return {capacityCard, loadCard, congestionCard, availabilityCard};
+    const auto unmeasured = [&](const QString& what) { return NetworkIndexHealth{2, what, stale ? QStringLiteral("The last reading is too old") : QStringLiteral("Not measured")}; };
+    if (stale || full < 0 || refused < 0) out.health.append(unmeasured(QStringLiteral("Room on the nodes")));
+    else out.health.append({full || refused ? 1 : 0,
+        full ? QStringLiteral("%1 node%2 full").arg(full).arg(full == 1 ? " is" : "s are")
+             : refused ? QStringLiteral("Some requests were refused") : QStringLiteral("Nobody is turned away"),
+        QStringLiteral("%1 request%2 refused for lack of room in 10 min").arg(refused).arg(refused == 1 ? "" : "s")});
+    if (stale || audit < 0) out.health.append(unmeasured(QStringLiteral("Audits")));
+    else out.health.append({audit >= 1800 ? 1 : 0,
+        audit < 60 ? QStringLiteral("Audits do not wait") : QStringLiteral("An audit has waited %1").arg(networkIndexAge(audit)),
+        QStringLiteral("Longest wait now: %1").arg(networkIndexAge(audit))});
+    if (stale || out.counted < 0 || out.known < 0 || oldest < 0) out.health.append(unmeasured(QStringLiteral("Nodes")));
+    else out.health.append({out.counted < 2 ? 1 : 0,
+        out.counted == out.known ? out.known == 1 ? QStringLiteral("Only one node reports") : QStringLiteral("All %1 nodes report").arg(out.known)
+                                 : QStringLiteral("%1 of %2 nodes are counted").arg(out.counted).arg(out.known),
+        QStringLiteral("Latest news of each: %1 old at most").arg(networkIndexAge(oldest))});
+    return out;
 }
 
-// The same four readings in two columns. Light amber and Work cyan match the Peers legend.
+// One picture instead of four cards of labels (Alex, 23 Dec 2026): the nodes and their connections on the left, three
+// large figures on the right, three lamps below. Teal is a node's connection, amber a Light Miner's.
+class NetworkIndexView final : public QWidget {
+public:
+    std::function<QString(const QString&)> nodeName;
+    explicit NetworkIndexView(QWidget* parent) : QWidget(parent), clock_(this)
+    {
+        setObjectName("pgn-network-index-picture");
+        setMinimumSize(820, 540);
+        clock_.setInterval(40);
+        connect(&clock_, &QTimer::timeout, this, [this] { update(map().toAlignedRect()); });
+    }
+    void present(NetworkIndexPicture picture, qint64 ageMs)
+    {
+        picture_ = std::move(picture);
+        age_ = ageMs;
+        setAccessibleName(QStringLiteral("Network, %1").arg(picture_.word));
+        setAccessibleDescription(picture_.spoken());
+        run();
+        update();
+    }
+    const NetworkIndexPicture& picture() const { return picture_; }
+    bool moving() const { return clock_.isActive(); }
+
+protected:
+    void showEvent(QShowEvent*) override { run(); }
+    void hideEvent(QHideEvent*) override { clock_.stop(); }
+
+    void paintEvent(QPaintEvent* event) override
+    {
+        QPainter p(this);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+        p.fillRect(rect(), QColor("#020f15"));
+        drawMap(p);
+        if (map().contains(event->rect())) return;
+        drawHeader(p);
+        drawFigures(p);
+        drawHealth(p);
+    }
+
+private:
+    static constexpr double Margin = 20, Side = 300, Header = 92, Lamps = 78, Gap = 14;
+    static QColor teal() { return QColor("#69efc5"); }
+    static QColor amber() { return QColor("#ffc66b"); }
+    static QColor ink() { return QColor("#e8fffb"); }
+    static QColor soft() { return QColor("#a9c6ca"); }
+    static QColor track() { return QColor("#1b4650"); }
+
+    void run()
+    {
+        bool traffic = false;
+        for (const auto& node : picture_.nodes) traffic |= node.requests > 0;
+        if (isVisible() && picture_.live && traffic) clock_.start(); else clock_.stop();
+    }
+    QRectF map() const { return {Margin, Header, width() - 2 * Margin - Side - Gap, height() - Header - Lamps - Gap - Margin}; }
+
+    static void text(QPainter& p, const QRectF& r, const QString& s, int px, const QColor& color, int flags = Qt::AlignLeft | Qt::AlignVCenter, int weight = QFont::Normal)
+    {
+        QFont font(QStringLiteral("Segoe UI"));
+        font.setPixelSize(px);
+        font.setWeight(QFont::Weight(weight));
+        p.setFont(font);
+        p.setPen(color);
+        p.drawText(r, flags, flags & Qt::TextWordWrap ? s : QFontMetricsF(font).elidedText(s, Qt::ElideRight, r.width() + 1));
+    }
+    static void panel(QPainter& p, const QRectF& r)
+    {
+        QLinearGradient fill(r.topLeft(), r.bottomLeft());
+        fill.setColorAt(0, QColor("#0d2c34"));
+        fill.setColorAt(1, QColor("#081e25"));
+        p.setPen(QPen(QColor("#1f4a54"), 1));
+        p.setBrush(fill);
+        p.drawRoundedRect(r, 12, 12);
+    }
+    static void bar(QPainter& p, const QRectF& r, double share, const QColor& color)
+    {
+        p.setPen(Qt::NoPen);
+        p.setBrush(track());
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2);
+        if (share <= 0) return;
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(r.left(), r.top(), qMax(r.height(), r.width() * qMin(1.0, share)), r.height()), r.height() / 2, r.height() / 2);
+    }
+
+    void drawHeader(QPainter& p)
+    {
+        const QColor color(picture_.color);
+        const QPointF lamp(Margin + 17, 46);
+        QRadialGradient glow(lamp, 26);
+        QColor light = color;
+        light.setAlpha(110);
+        glow.setColorAt(0, light);
+        light.setAlpha(0);
+        glow.setColorAt(1, light);
+        p.setPen(Qt::NoPen);
+        p.setBrush(glow);
+        p.drawEllipse(lamp, 26, 26);
+        p.setBrush(color);
+        p.drawEllipse(lamp, 9, 9);
+        text(p, {Margin + 48, 14, 340, 40}, picture_.word, 30, color, Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+        text(p, {Margin + 48, 54, width() - 2 * Margin - 48, 22}, picture_.sentence, 14, ink());
+        if (age_ >= 0 && picture_.known >= 0)
+            text(p, {width() - Margin - 260, 20, 260, 22}, QStringLiteral("Updated %1 ago").arg(networkIndexAge(age_ / 1000)), 12,
+                 age_ > 120000 ? QColor("#e8bf72") : soft(), Qt::AlignRight | Qt::AlignVCenter);
+    }
+
+    void drawMap(QPainter& p)
+    {
+        const auto area = map();
+        panel(p, area);
+        text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+        const auto count = qMin<qsizetype>(picture_.nodes.size(), 12);
+        if (!count) {
+            text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
+            return;
+        }
+        const double radius = count <= 4 ? 38 : count <= 7 ? 30 : 22;
+        const QPointF centre(area.center().x(), area.top() + 34 + (area.height() - 34 - 34) / 2 - 12);
+        const double rx = area.width() / 2 - radius - 62, ry = qMax(40.0, (area.height() - 34 - 34) / 2 - radius - 26);
+        QList<QPointF> at;
+        for (qsizetype i = 0; i < count; ++i) {
+            const double angle = (count == 1 ? -90.0 : count == 2 ? 180.0 + 180.0 * i : count == 4 ? -135.0 + 90.0 * i : -90.0 + 360.0 * i / count) * std::numbers::pi / 180;
+            at.append(centre + (count == 1 ? QPointF(-rx * .6, 0) : QPointF(rx * std::cos(angle), ry * std::sin(angle))));
+        }
+        // More dots on a link: more requests answered by that node in the last minute.
+        const double turn = double(QDateTime::currentMSecsSinceEpoch() % 4000) / 4000;
+        for (qsizetype i = 0; i < count; ++i) {
+            const auto& node = picture_.nodes.at(i);
+            p.setPen(QPen(node.counted ? QColor("#2b6470") : QColor("#24434b"), 1.4, node.counted ? Qt::SolidLine : Qt::DashLine));
+            p.drawLine(centre, at.at(i));
+            const int dots = !picture_.live || node.requests <= 0 ? 0 : qBound(1, int(std::ceil(std::log2(double(node.requests) + 1) / 1.5)), 7);
+            p.setPen(Qt::NoPen);
+            for (int d = 0; d < dots; ++d) {
+                const double t = std::fmod(turn + double(d) / dots + .13 * i, 1.0);
+                QColor dot = teal();
+                dot.setAlphaF(.25 + .75 * std::sin(t * std::numbers::pi));
+                p.setBrush(dot);
+                p.drawEllipse(at.at(i) + (centre - at.at(i)) * t, 2.6, 2.6);
+            }
+        }
+        p.setPen(QPen(QColor("#3b8290"), 1.4));
+        p.setBrush(QColor("#0b2a33"));
+        p.drawEllipse(centre, 33, 33);
+        text(p, {centre.x() - 33, centre.y() - 18, 66, 20}, QStringLiteral("PGN"), 15, ink(), Qt::AlignCenter, QFont::DemiBold);
+        text(p, {centre.x() - 33, centre.y() + 1, 66, 16}, QStringLiteral("network"), 11, soft(), Qt::AlignCenter);
+        for (qsizetype i = 0; i < count; ++i) drawNode(p, picture_.nodes.at(i), at.at(i), radius);
+
+        double x = area.left() + 16;
+        const double y = area.bottom() - 26;
+        const auto key = [&](const QColor& color, const QString& label) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(color);
+            p.drawRoundedRect(QRectF(x, y + 5, 14, 7), 3, 3);
+            QFont font(QStringLiteral("Segoe UI"));
+            font.setPixelSize(12);
+            const double w = QFontMetricsF(font).horizontalAdvance(label) + 2;
+            text(p, {x + 20, y - 1, w, 18}, label, 12, soft());
+            x += 20 + w + 18;
+        };
+        key(teal(), QStringLiteral("used by a node"));
+        key(amber(), QStringLiteral("used by a Light Miner"));
+        key(track(), QStringLiteral("free"));
+        if (picture_.nodes.size() > count)
+            text(p, {area.right() - 116, y - 1, 100, 18}, QStringLiteral("+ %1 more").arg(picture_.nodes.size() - count), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+    }
+
+    // One segment of the ring is one connection the node can hold.
+    void drawNode(QPainter& p, const NetworkIndexNode& node, const QPointF& at, double radius)
+    {
+        const bool faded = !picture_.live || !node.counted;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#061a20"));
+        p.drawEllipse(at, radius + 5, radius + 5);
+        const int places = qBound(1, node.places, 64);
+        const double step = 360.0 / places, gap = places > 1 ? qMin(4.0, step * .3) : 0;
+        const QRectF ring(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius);
+        for (int i = 0; i < places; ++i) {
+            QColor color = i >= node.used ? track() : i < node.light ? amber() : teal();
+            if (node.full && i < node.used) color = QColor("#ff9d77");
+            if (faded && i < node.used) color = QColor("#5f8790");
+            p.setPen(QPen(color, radius > 30 ? 7 : 5, Qt::SolidLine, Qt::FlatCap));
+            p.setBrush(Qt::NoBrush);
+            p.drawArc(ring, qRound((90 - i * step - gap / 2) * 16), qRound(-(step - gap) * 16));
+        }
+        text(p, {at.x() - radius, at.y() - radius * .58, 2 * radius, radius * .72}, node.used < 0 ? QStringLiteral("—") : QString::number(node.used),
+             radius > 30 ? 21 : 15, faded ? soft() : ink(), Qt::AlignCenter, QFont::DemiBold);
+        if (node.places > 0)
+            text(p, {at.x() - radius, at.y() + radius * .1, 2 * radius, radius * .45}, QStringLiteral("of %1").arg(node.places), radius > 30 ? 11 : 9, soft(), Qt::AlignCenter);
+        const auto known = nodeName ? nodeName(node.owner) : QString{};
+        const auto name = node.own ? QStringLiteral("Your node") : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
+        text(p, {at.x() - 82, at.y() + radius + 8, 164, 17}, name, 13, node.own ? QColor("#fff1b8") : ink(), Qt::AlignCenter, QFont::DemiBold);
+        text(p, {at.x() - 82, at.y() + radius + 24, 164, 15},
+             !node.counted ? QStringLiteral("not counted yet") : node.requests < 0 ? QString{} : QStringLiteral("%L1 requests / min").arg(node.requests), 11, soft(), Qt::AlignCenter);
+    }
+
+    void drawFigures(QPainter& p)
+    {
+        const double left = width() - Margin - Side, total = map().height(), h = (total - 2 * Gap) / 3;
+        const auto figure = [&](int i, const QString& title, const QString& value, const QString& detail) {
+            const QRectF r(left, Header + i * (h + Gap), Side, h);
+            panel(p, r);
+            text(p, {r.left() + 16, r.top() + 9, r.width() - 32, 18}, title, 12, soft(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+            text(p, {r.left() + 16, r.top() + 27, r.width() - 32, 38}, value, 30, value == QStringLiteral("—") ? soft() : ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+            text(p, {r.left() + 16, r.bottom() - 27, r.width() - 32, 18}, detail, 12, soft());
+            return QRectF(r.left() + 16, r.bottom() - 42, r.width() - 32, 8);
+        };
+        auto line = figure(0, QStringLiteral("ROOM LEFT"), picture_.room(), picture_.roomDetail());
+        if (picture_.used >= 0) bar(p, line, double(picture_.places - picture_.used) / double(picture_.places), QColor(picture_.color));
+        line = figure(1, QStringLiteral("REQUESTS IN THE LAST MINUTE"), picture_.requests < 0 ? QStringLiteral("—") : QStringLiteral("%L1").arg(picture_.requests), picture_.requestsDetail());
+        if (picture_.requests >= 0 && picture_.usual > 0) {
+            const double scale = 1.25 * double(qMax(picture_.requests, picture_.usual));
+            bar(p, line, double(picture_.requests) / scale, teal());
+            const double mark = line.left() + line.width() * double(picture_.usual) / scale;
+            p.setPen(QPen(ink(), 2));
+            p.drawLine(QPointF(mark, line.top() - 5), QPointF(mark, line.bottom() + 5));
+            text(p, {mark - 40, line.top() - 21, 80, 15}, QStringLiteral("usual"), 11, soft(), Qt::AlignCenter);
+        }
+        line = figure(2, QStringLiteral("LIGHT MINERS CONNECTED"), picture_.miners(), picture_.minersDetail());
+        if (picture_.lightUsed >= 0) bar(p, line, double(picture_.lightUsed) / double(picture_.lightPlaces), amber());
+    }
+
+    void drawHealth(QPainter& p)
+    {
+        const double top = height() - Margin - Lamps, w = (width() - 2 * Margin - 2 * Gap) / 3;
+        for (int i = 0; i < 3; ++i) {
+            const QRectF r(Margin + i * (w + Gap), top, w, Lamps);
+            panel(p, r);
+            const auto item = picture_.health.value(i, {2, i == 0 ? QStringLiteral("Room on the nodes") : i == 1 ? QStringLiteral("Audits") : QStringLiteral("Nodes"), QStringLiteral("Not measured")});
+            const QColor color = item.level == 0 ? teal() : item.level == 1 ? QColor("#ffb36b") : QColor("#5f8790");
+            const QPointF c(r.left() + 32, r.center().y());
+            QColor back = color;
+            back.setAlpha(38);
+            p.setPen(QPen(color, 1.6));
+            p.setBrush(back);
+            p.drawEllipse(c, 15, 15);
+            p.setPen(QPen(color, 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            if (item.level == 0) p.drawPolyline(QPolygonF{{c.x() - 6, c.y() + .5}, {c.x() - 1.5, c.y() + 5}, {c.x() + 6.5, c.y() - 5}});
+            else if (item.level == 1) { p.drawLine(QPointF(c.x(), c.y() - 7), QPointF(c.x(), c.y() + 1.5)); p.drawPoint(QPointF(c.x(), c.y() + 6.5)); }
+            else p.drawLine(QPointF(c.x() - 5, c.y()), QPointF(c.x() + 5, c.y()));
+            text(p, {r.left() + 58, r.top() + 15, r.width() - 68, 22}, item.title, 14, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+            text(p, {r.left() + 58, r.top() + 38, r.width() - 66, 28}, item.detail, 12, soft(), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap);
+        }
+    }
+
+    NetworkIndexPicture picture_;
+    qint64 age_{-1};
+    QTimer clock_;
+};
+
 class NetworkIndexDialog final : public QDialog {
 public:
     explicit NetworkIndexDialog(QWidget* parent) : QDialog(parent)
     {
         setObjectName("pgn-network-index-details");
-        setWindowTitle(QStringLiteral("Network index"));
-        setStyleSheet(QStringLiteral(
-            "QDialog#pgn-network-index-details{background:#020f15;}"
-            "QFrame[pgnIndexCard=\"true\"]{background:#0b252c;border:1px solid #27525b;border-radius:8px;}"
-            "QLabel{background:transparent;border:0;color:#cfe3e6;font:12px 'Segoe UI';}"
-            "QLabel[pgnRole=\"title\"]{font:600 11px 'Segoe UI';color:#a9c6ca;letter-spacing:1px;}"
-            "QLabel[pgnRole=\"line\"]{color:#a9c6ca;}"
-            "QLabel[pgnRole=\"number\"]{font:600 13px 'Segoe UI';color:#e8fffb;}"
-            "QLabel#pgn-network-index-heading{font:600 18px 'Segoe UI';color:#e8fffb;}"
-            "QLabel#pgn-network-index-footer{color:#9fc4c4;}"
-            "QLabel#pgn-network-index-sentence{font:13px 'Segoe UI';color:#d8f3ee;}"
-            "QProgressBar{border:0;background:#173f49;border-radius:3px;}"
-            "QProgressBar::chunk{border-radius:3px;background:#69efc5;}"
-            "QProgressBar#pgn-network-index-light::chunk{background:#ffc66b;}"));
+        setWindowTitle(QStringLiteral("Network"));
         auto* box = new QVBoxLayout(this);
-        box->setContentsMargins(16, 12, 16, 12);
-        box->setSpacing(8);
-        auto* heading = new QHBoxLayout;
-        auto* name = new QLabel(QStringLiteral("Network index"), this);
-        name->setObjectName("pgn-network-index-heading");
-        heading->addWidget(name, 1);
-        age_ = new QLabel(this);
-        age_->setObjectName("pgn-network-index-age");
-        heading->addWidget(age_);
-        box->addLayout(heading);
-        sentence_ = new QLabel(this);
-        sentence_->setObjectName("pgn-network-index-sentence");
-        sentence_->setWordWrap(true);
-        box->addWidget(sentence_);
-
-        auto* grid = new QGridLayout;
-        grid->setSpacing(10);
-        grid->setColumnStretch(0, 1);
-        grid->setColumnStretch(1, 1);
-        for (int i = 0; i < 4; ++i) {
-            auto* frame = new QFrame(this);
-            frame->setProperty("pgnIndexCard", true);
-            auto* inner = new QGridLayout(frame);
-            inner->setContentsMargins(14, 9, 14, 10);
-            inner->setVerticalSpacing(3);
-            inner->setColumnStretch(0, 1);
-            auto* title = new QLabel(frame);
-            title->setProperty("pgnRole", "title");
-            auto* value = new QLabel(frame);
-            value->setObjectName(QStringLiteral("pgn-network-index-value-%1").arg(i));
-            inner->addWidget(title, 0, 0);
-            inner->addWidget(value, 0, 1, Qt::AlignRight);
-            auto* lines = new QLabel(frame);
-            lines->setProperty("pgnRole", "line");
-            lines->setWordWrap(true);
-            Card card{frame, title, value, lines, {}};
-            int row = 1;
-            for (int j = 0; j < (i == 0 ? 5 : 2); ++j) {
-                auto* label = new QLabel(frame);
-                auto* number = new QLabel(frame);
-                label->setWordWrap(true);
-                number->setProperty("pgnRole", "number");
-                inner->addWidget(label, row, 0);
-                inner->addWidget(number, row++, 1, Qt::AlignRight);
-                QProgressBar* bar = nullptr;
-                if (i == 1) {
-                    const bool light = j == 0;
-                    bar = new QProgressBar(frame);
-                    bar->setObjectName(light ? "pgn-network-index-light" : "pgn-network-index-work");
-                    bar->setRange(0, 1000);
-                    bar->setTextVisible(false);
-                    bar->setFixedHeight(6);
-                    inner->addWidget(bar, row++, 0, 1, 2);
-                    const auto style = QStringLiteral("QLabel{font:600 13px 'Segoe UI';color:%1;}").arg(light ? "#ffc66b" : "#69efc5");
-                    label->setStyleSheet(style);
-                    number->setStyleSheet(style);
-                }
-                card.metrics.append({label, number, bar});
-            }
-            inner->addWidget(lines, row, 0, 1, 2);
-            inner->setRowStretch(row + 1, 1);
-            grid->addWidget(frame, i / 2, i < 2 ? 1 - i : i % 2);
-            cards_.append(card);
-        }
-        box->addLayout(grid, 1);
-        auto* bottom = new QHBoxLayout;
-        bottom->setSpacing(14);
-        auto* footer = new QLabel(QStringLiteral("The index combines signed announcements. Peers shows direct connections."), this);
-        footer->setObjectName("pgn-network-index-footer");
-        footer->setWordWrap(true);
-        bottom->addWidget(footer, 1);
-        auto* close = new QPushButton(QStringLiteral("Close"), this);
-        close->setObjectName("pgn-network-index-close");
-        close->setStyleSheet(QStringLiteral(
-            "QPushButton{min-height:0;min-width:0;background:#0c2a2c;color:#c9eee7;border:1px solid #397781;"
-            "border-radius:6px;padding:5px 16px;font:600 12px 'Segoe UI';}"
-            "QPushButton:hover,QPushButton:focus{background:#12373d;border-color:#69efc5;color:#e8fffb;}"));
-        connect(close, &QPushButton::clicked, this, &QDialog::close);
-        bottom->addWidget(close);
-        box->addLayout(bottom);
-        resize(744, 432);
+        box->setContentsMargins(0, 0, 0, 0);
+        view_ = new NetworkIndexView(this);
+        box->addWidget(view_);
+        resize(960, 620);
     }
-
+    void setNodeName(std::function<QString(const QString&)> name) { view_->nodeName = std::move(name); }
     void present(const QJsonObject& index, qint64 receivedAgeMs)
     {
-        const auto shown = networkIndexShown(index, receivedAgeMs);
-        const auto state = shown.value("state").toString();
-        const auto cards = networkIndexCards(shown);
-        for (qsizetype i = 0; i < cards.size() && i < cards_.size(); ++i) {
-            const auto& card = cards.at(i);
-            auto& widgets = cards_[i];
-            widgets.frame->setObjectName(QStringLiteral("pgn-network-index-%1").arg(card.name));
-            widgets.title->setText(card.title.toUpper());
-            widgets.value->setText(card.value);
-            widgets.value->setStyleSheet(QStringLiteral("QLabel{font:600 20px 'Segoe UI';color:%1;}").arg(card.valueColor));
-            widgets.lines->setText(card.lines.join(u'\n'));
-            widgets.lines->setVisible(!card.lines.isEmpty());
-            widgets.frame->setAccessibleName(card.accessibleName());
-            for (qsizetype j = 0; j < widgets.metrics.size(); ++j) {
-                const auto& row = widgets.metrics.at(j);
-                const auto metric = card.metrics.value(j);
-                row.label->setText(metric.label);
-                row.value->setText(metric.value);
-                row.label->setVisible(!metric.label.isEmpty());
-                row.value->setVisible(!metric.label.isEmpty());
-                if (row.bar) {
-                    row.bar->setAccessibleName(metric.label + ": " + metric.value);
-                    row.bar->setVisible(metric.permille >= 0);
-                    row.bar->setValue(metric.permille);
-                }
-            }
-        }
-        sentence_->setText(networkIndexSentence(shown));
-        age_->setText(receivedAgeMs >= 0 && !networkIndexPlaceholder(shown)
-                          ? QStringLiteral("Received %1 ago").arg(networkIndexAge(receivedAgeMs / 1000)) : QString{});
-        age_->setStyleSheet(receivedAgeMs > 2 * 60 * 1000 ? QStringLiteral("QLabel{color:#e8bf72;}") : QString{});
-        setAccessibleName(QStringLiteral("Network index, %1").arg(networkIndexStateName(state)));
-        setAccessibleDescription(sentence_->text());
+        const auto picture = networkIndexPicture(networkIndexShown(index, receivedAgeMs));
+        setAccessibleName(QStringLiteral("Network, %1").arg(picture.word));
+        setAccessibleDescription(picture.spoken());
+        view_->present(picture, receivedAgeMs);
     }
 
 private:
-    struct Metric {
-        QLabel* label;
-        QLabel* value;
-        QProgressBar* bar;
-    };
-    struct Card {
-        QFrame* frame;
-        QLabel* title;
-        QLabel* value;
-        QLabel* lines;
-        QList<Metric> metrics;
-    };
-    QList<Card> cards_;
-    QLabel* sentence_{};
-    QLabel* age_{};
+    NetworkIndexView* view_{};
 };
 
 } // namespace pgn::ui
