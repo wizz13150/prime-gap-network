@@ -1,13 +1,10 @@
 #pragma once
 // Copyright (c) 2026 The PGN developers. MIT.
-// The steady Gold target ("version 4", 21 Dec 2026): Robert's rule, six Golds an hour from the audited tickets,
-// M = max(27.5, 24 + ln(C x H) / ln 3), with three changes:
-//   - H is read over the last hours, a ticket weighing e^(-age / 4 h), and M follows at every block by 0.01;
-//   - the Golds check the tickets: H stays within 1/2 to 2 times the rate that the Golds of six hours prove, then
-//     within 1/2 to 2 times the rate of the last hour, itself within 1/3 to 3 times what its Golds prove;
-//   - C = 36.9, measured on the 648 first blocks of 551f12d3 (30 before: a Gold every 8 minutes, not 10).
-// The target depends on the parent's branch only. Integers only: every node finds the same target, bit for bit.
-// Not active on any chain (GoldChainRules.steady_target_from is 0) until Robert and Alex choose it and a bench wins.
+// Steady Gold target, private candidate. One ticket contains 250 T positions.
+// Robert's count at merit 25 is 15,400 gaps in 2,557 tickets. One more merit divides the rate by 3.05.
+// Six Golds per hour, rounded to the nearest tenth of merit. Recompute on each parent, without a timer.
+// V4 keeps its four-hour decay and the two checks against the work proved by the Golds.
+// Activation is separate and remains off.
 #include <pgn/hourly_gold_target.h>
 #include <pgn/hourly_target_quote.h>
 #include <algorithm>
@@ -22,9 +19,8 @@ using discussion::Integer;
 
 inline constexpr int64_t Hour{3600}, Spacing{600}, Decay{4 * Hour}, Memory{6 * Decay}, Proof{6 * Hour};
 inline constexpr size_t MaxBlocks{2000};      // At most this many blocks are read, however fast they came.
-inline constexpr unsigned CalibrationTenths{369}; // C = 36.9.
-inline constexpr unsigned TicketT{250};       // Positions of one ticket, in T.
-inline constexpr unsigned Reference{2400};    // Merit 24, in hundredths.
+inline constexpr unsigned ObservedGaps{15400}, ObservedTickets{2557};
+inline constexpr unsigned Reference{2500};   // Merit 25, in hundredths.
 
 /** One block: the date of its parent and its own, the audited tickets it settles, and its target (Q16). */
 struct Step {
@@ -33,20 +29,20 @@ struct Step {
     uint32_t target_q16;
 };
 
-// Rates are Q64 multiples of "one gap of merit 24 every ten minutes": 3^(M - 24) is the rate that M asks for.
+// Q64 rates are measured in gaps of merit 25 per ten minutes.
 inline constexpr unsigned Q{64}, P{120};
 
-/** 3^(k / 200) in Q120, k >= 0: half hundredths of merit. */
-inline Integer Power3(unsigned k)
+/** (61 / 20)^(k / 100) in Q120. Retain the hundredths of historical targets. */
+inline Integer RobertPower(unsigned k)
 {
     static const auto table = [] {
-        std::array<Integer, 200> t;
-        const Integer root{"1336549617486867559124902899715623471"}; // floor(3^(1/200) x 2^120)
+        std::array<Integer, 100> t;
+        const Integer root{"1344133725530590546898625815436336401"}; // floor((61/20)^(1/100) x 2^120)
         t[0] = Integer{1} << P;
         for (size_t i = 1; i < t.size(); ++i) t[i] = (t[i - 1] * root) >> P;
         return t;
     }();
-    return table[k % 200] * discussion::Power(3, k / 200);
+    return (table[k % 100] * discussion::Power(61, k / 100)) / discussion::Power(20, k / 100);
 }
 
 /** e^(-seconds / 4 h) in Q120. */
@@ -68,11 +64,11 @@ inline Integer Weight(int64_t seconds)
 /** Rate of `weighted` tickets known over a weight `known`. */
 inline Integer TicketRate(const Integer& weighted, const Integer& known)
 {
-    return known > 0 ? Integer{weighted * CalibrationTenths * TicketT / (10 * known)} : Integer{0};
+    return known > 0 ? Integer{weighted * ObservedGaps * Spacing / (ObservedTickets * known)} : Integer{0};
 }
 
-/** Hundredths of merit after the newest of `steps` (newest first, contiguous). */
-inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsigned maximum)
+/** Tenths of merit after the newest of `steps` (newest first, contiguous). */
+inline unsigned Tenths(std::span<const Step> steps, unsigned minimum, unsigned maximum)
 {
     if (steps.empty()) return minimum;
     const auto now = steps.front().until;
@@ -96,7 +92,7 @@ inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsign
         }
         // A Gold proves the work of its target.
         const auto merit = (uint64_t(s.target_q16) * 100 + 32768) / 65536;
-        const Integer work = merit > Reference ? Integer{Power3(unsigned(merit - Reference) * 2) >> (P - Q)} : Integer{1} << Q;
+        const Integer work = merit > Reference ? Integer{RobertPower(unsigned(merit - Reference)) >> (P - Q)} : Integer{1} << Q;
         if (newest || (golds && s.until > now - std::max(Proof, elapsed))) proved += work; else golds = false;
         if (newest || s.until > now - recent) proved_recent += work;
         newest = false;
@@ -109,11 +105,11 @@ inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsign
     const Integer hour = within(TicketRate(fast, fast_known), proved_recent, 3);
     const Integer rate = within(within(TicketRate(slow, slow_known), proved, 2), hour, 2) << (P - Q);
 
-    // The nearest hundredth: the greatest one whose lower half step, M - 0.005, the rate still reaches.
+    // The nearest tenth: the greatest one whose lower half step, M - 0.05, the rate still reaches.
     unsigned low = minimum, high = maximum;
     while (low < high) {
         const auto middle = low + (high - low + 1) / 2;
-        if (Power3((middle - Reference) * 2 - 1) <= rate) low = middle; else high = middle - 1;
+        if (RobertPower(middle * 10 - Reference - 5) <= rate) low = middle; else high = middle - 1;
     }
     return low;
 }
@@ -123,9 +119,9 @@ inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsign
 template <typename Index, typename Tickets>
 std::optional<discussion::HourlyTargetQuote> Quote(const Index& parent, uint32_t minimum_q16, uint32_t maximum_q16, Tickets&& tickets)
 {
-    const auto minimum = unsigned((uint64_t(minimum_q16) * 100 + 65535) / 65536);
-    const auto maximum = unsigned(uint64_t(maximum_q16) * 100 / 65536);
-    if (minimum <= Reference || maximum < minimum) return {};
+    const auto minimum = unsigned((uint64_t(minimum_q16) * 10 + 65535) / 65536);
+    const auto maximum = unsigned(uint64_t(maximum_q16) * 10 / 65536);
+    if (minimum <= Reference / 10 || maximum < minimum) return {};
     std::vector<Step> steps;
     const int64_t now = parent.GetBlockTime();
     for (const auto* block = &parent; block->nHeight > 0 && steps.size() < MaxBlocks; block = block->pprev) {
@@ -135,10 +131,10 @@ std::optional<discussion::HourlyTargetQuote> Quote(const Index& parent, uint32_t
         if (!count) return {};
         steps.push_back({block->pprev->GetBlockTime(), block->GetBlockTime(), *count, block->nBits});
     }
-    const auto merit = Hundredths(steps, minimum, maximum);
+    const auto merit = Tenths(steps, minimum, maximum);
     // The header and the proof carry the same Q16 threshold.
-    const auto q16 = std::min(maximum_q16, uint32_t((uint64_t(merit) * 65536 + 99) / 100));
+    const auto q16 = std::min(maximum_q16, uint32_t((uint64_t(merit) * 65536 + 9) / 10));
     const auto divisor = std::gcd(q16, 65536U);
-    return discussion::HourlyTargetQuote{merit / 10, q16, q16 / divisor, 65536U / divisor};
+    return discussion::HourlyTargetQuote{merit, q16, q16 / divisor, 65536U / divisor};
 }
 } // namespace pgn::core::steady_gold

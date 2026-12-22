@@ -137,7 +137,7 @@ struct GoldChainRules {
     int64_t hourly_tenths_from{0};
     // Which rule sets the target of the hourly chains. 0: the hour alone (gold_hourly_target.h).
     // > 0: from this median time past of the parent on, the steady target (gold_steady_target.h, 21 Dec 2026): the
-    //    audited tickets of the last hours, checked by the Golds, at every block, by 0.01. A Core update sets it: every
+    //    audited tickets of the last hours, checked by the Golds, at every block, by 0.1. A Core update sets it: every
     //    node must run that Core before the time, an older one refuses the blocks.
     int64_t steady_target_from{0};
 
