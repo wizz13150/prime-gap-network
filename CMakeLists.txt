@@ -2251,6 +2251,11 @@ target_include_directories(pgn-network-work-view-test PRIVATE src)
 target_compile_features(pgn-network-work-view-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-network-work-view-test PRIVATE Qt6::Widgets pgn-booking)
 add_test(NAME network-work-view COMMAND pgn-network-work-view-test)
+# Tab 02, the evidence panel across a new block, picture by picture (Alex, 22 Dec 2026).
+add_executable(pgn-network-work-evidence-block-test tests/network_work_evidence_block_test.cpp src/ui/scientific_coverage_presentation.cpp)
+target_include_directories(pgn-network-work-evidence-block-test PRIVATE src)
+target_compile_features(pgn-network-work-evidence-block-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-network-work-evidence-block-test PRIVATE Qt6::Widgets pgn-booking)
 # Every reading of a view is told on its button (Alex, 20 Dec 2026).
 add_executable(pgn-loading-steps-test tests/loading_steps_test.cpp)
 target_include_directories(pgn-loading-steps-test PRIVATE src)

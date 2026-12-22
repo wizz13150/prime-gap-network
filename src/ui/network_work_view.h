@@ -41,6 +41,7 @@
 #include <QScrollBar>
 #include <QSplitter>
 #include <QSettings>
+#include <memory>
 #include <QStackedWidget>
 #include <QResizeEvent>
 #include <QFontMetrics>
@@ -135,6 +136,8 @@ private:
     static constexpr int PageRows=100;
     TablePager* pager_{};QLabel* pageTotal_{};
     FoldChevron* fold_{};QVBoxLayout* filterLines_{};QHBoxLayout* filterTop_{};
+    // The evidence is written here first, never shown; only what differs reaches the panel (Alex, 22 Dec 2026).
+    std::unique_ptr<QTreeWidget> evidenceDraft_;
     // Folded, one thin line is left: the chevron, the count of tickets and Refresh (Alex, 22 Dec 2026).
     void foldFilters(bool folded,bool remember){
         search_->setVisible(!folded);scope_->setVisible(!folded);stages_->setVisible(!folded);
@@ -387,6 +390,28 @@ private:
                 self->refreshIssuedDetail();
             });
         });
+    }
+    // Alex 22 Dec 2026: the panel right of the table "reloads very, very violently" at each block. A new block now changes
+    // its values in place: a row keeps its place while its name stays, and only a row that is no longer there goes. What
+    // is open, chosen or scrolled stays as it was.
+    static void adoptEvidenceRow(QTreeWidgetItem* to,const QTreeWidgetItem* from){
+        for(int column=0;column<2;++column){
+            const bool look=to->data(column,Qt::DisplayRole)!=from->data(column,Qt::DisplayRole)||to->data(column,Qt::ForegroundRole)!=from->data(column,Qt::ForegroundRole);
+            for(const int role:{int(Qt::DisplayRole),int(Qt::UserRole),int(Qt::UserRole+1),int(Qt::ToolTipRole),int(Qt::FontRole),int(Qt::ForegroundRole)})
+                if(to->data(column,role)!=from->data(column,role))to->setData(column,role,from->data(column,role));
+            if(look||to->icon(column).isNull()!=from->icon(column).isNull())to->setIcon(column,from->icon(column));
+        }
+    }
+    static void adoptEvidence(QTreeWidgetItem* to,const QTreeWidgetItem* from){
+        int row=0;
+        for(;row<from->childCount();++row){
+            const auto* source=from->child(row);
+            int match=-1;for(int at=row;at<to->childCount();++at)if(to->child(at)->text(0)==source->text(0)){match=at;break;}
+            if(match<0){to->insertChild(row,source->clone());continue;}
+            while(match>row){delete to->takeChild(row);--match;}
+            adoptEvidenceRow(to->child(row),source);adoptEvidence(to->child(row),source);
+        }
+        while(to->childCount()>row)delete to->takeChild(row);
     }
     void refreshIssuedDetail(){
         const auto leases=selected_.value("leases").toArray(),reports=selected_.value("reports").toArray();
@@ -783,9 +808,9 @@ private:
                     const int total=std::max(1,int(guard->snapshot_.value("active_lease_count").toInteger()));
                     guard->seekTicketPage(id,generation,item,0,(total-1)/PageRows);
                 }
-            }if(same){guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));return;}const int scroll=guard->details_->verticalScrollBar()->value();guard->details_->setUpdatesEnabled(false);guard->details_->clear();guard->setProperty("pgn_ticket_detail_rebuilds",guard->property("pgn_ticket_detail_rebuilds").toInt()+1);guard->details_->setProperty("pgn_evidence_id",id);const auto leases=value.value("leases").toArray();const auto lease=leases.isEmpty()?QJsonObject{}:leases.first().toObject();
+            }if(same){guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));return;}const int scroll=guard->details_->verticalScrollBar()->value();guard->evidenceDraft_->clear();guard->setProperty("pgn_ticket_detail_rebuilds",guard->property("pgn_ticket_detail_rebuilds").toInt()+1);guard->details_->setProperty("pgn_evidence_id",id);const auto leases=value.value("leases").toArray();const auto lease=leases.isEmpty()?QJsonObject{}:leases.first().toObject();
             const bool staged=stagedReport(value,lease);
-            const auto field=[guard](const QString& name,const QString& text){return new QTreeWidgetItem(guard->details_,QStringList{name,text});};
+            const auto field=[guard](const QString& name,const QString& text){return new QTreeWidgetItem(guard->evidenceDraft_.get(),QStringList{name,text});};
             const auto first=lease.value("start").toString(),last=lease.value("end").toString();
                 const auto coordinates=positionRangeFormats(first,last);
                 field("Ticket request",lease.value("ticket_request").toString(id));
@@ -838,9 +863,11 @@ private:
                 }
             }
             const auto audits=value.value("audits").toArray();if(audits.isEmpty())field("Audits",staged?"No audit recorded":"Waiting for a committed report");else{const auto audit=audits.first().toObject();presentAuditStatus(field("Audit verdict",{}),auditReportPresentation(audit));const auto jobs=audit.value("jobs").toArray();if(jobs.isEmpty())field("Audit allocation","No auditor assigned");for(const auto& item:jobs){const auto job=item.toObject();auto* parent=field(QString("Audit %1 · attempt %2").arg(job.value("slot").toInt()+1).arg(job.value("attempt").toInt()+1),job.value("state").toString());presentAuditStatus(parent,auditStatusPresentation(job.value("state").toString()));new QTreeWidgetItem(parent,{"Auditor",job.value("actor").toString()});const auto leaseLine=auditAssignmentLeaseLine(job);new QTreeWidgetItem(parent,{leaseLine.first,leaseLine.second});for(const auto& r:job.value("ranges").toArray()){const auto range=r.toObject();positionRangeItem(parent,QString("Partition %1").arg(range.value("index").toInt()),range.value("start").toString(),range.value("end").toString(),true);}parent->setExpanded(true);}}
-            {QString number,status;for(int i=0;i<guard->details_->topLevelItemCount();++i){auto* row=guard->details_->topLevelItem(i);if(row->text(0)=="Ticket")number=row->text(1);else if(row->text(0)=="Report status")status=row->text(1);}
+            {QString number,status;for(int i=0;i<guard->evidenceDraft_->topLevelItemCount();++i){auto* row=guard->evidenceDraft_->topLevelItem(i);if(row->text(0)=="Ticket")number=row->text(1);else if(row->text(0)=="Report status")status=row->text(1);}
              // The panel's title says what it is about (Alex, mockup v3.2): "Ticket 667 · Settled".
-             guard->details_->setHeaderLabels({number.isEmpty()?QStringLiteral("Evidence"):"Ticket "+number,status.isEmpty()?QStringLiteral("Value"):status});}
+             const QStringList labels{number.isEmpty()?QStringLiteral("Evidence"):"Ticket "+number,status.isEmpty()?QStringLiteral("Value"):status};
+             if(guard->details_->headerItem()->text(0)!=labels[0]||guard->details_->headerItem()->text(1)!=labels[1])guard->details_->setHeaderLabels(labels);}
+            guard->details_->setUpdatesEnabled(false);adoptEvidence(guard->details_->invisibleRootItem(),guard->evidenceDraft_->invisibleRootItem());guard->evidenceDraft_->clear();
             guard->details_->verticalScrollBar()->setValue(scroll);guard->details_->setUpdatesEnabled(true);guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));
         };
         // The atomic page already carries the matching reports and audit jobs.
@@ -856,7 +883,8 @@ private:
         const auto cached=detailCache_.value(id);
         if(!tip.isEmpty()&&cached.value("bestblockhash")==tip){consume(cached,{});return;}
         detailCache_.remove(id);
-        if(!selected_.isEmpty()&&(changed||selected_.value("bestblockhash")!=tip))clearEvidence();
+        // Same ticket, new block: what is shown stays until its new evidence is read (Alex, 22 Dec 2026).
+        if(!selected_.isEmpty()&&changed)clearEvidence();
         detailReader_(id,[guard,id,generation,consume](QJsonObject value,QString error){
             if(!guard||!guard->currentSelection(id,generation))return;
             const auto tip=guard->snapshot_.value("bestblockhash").toString();
@@ -1057,10 +1085,13 @@ public:
         details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
         // The eye goes first to what a beginner needs (Alex, 13 Dec 2026): the ticket, its stage, the audits and who ran
         // them stand out; long proofs and hashes stay readable but quiet.
-        connect(details_->model(),&QAbstractItemModel::rowsInserted,details_,[this](const QModelIndex& parent,int first,int last){
+        evidenceDraft_=std::make_unique<QTreeWidget>();evidenceDraft_->setColumnCount(2);
+        const auto styleEvidence=[](QTreeWidget* tree,const QModelIndex& parent,int first,int last){
             for(int row=first;row<=last;++row){
-                auto* item=parent.isValid()?details_->itemFromIndex(parent)->child(row):details_->topLevelItem(row);
-                if(!item)continue;
+                auto* item=parent.isValid()?tree->itemFromIndex(parent)->child(row):tree->topLevelItem(row);
+                // A row written in the draft comes styled; its look is kept as it is.
+                if(!item||item->data(0,Qt::UserRole+1).toBool())continue;
+                item->setData(0,Qt::UserRole+1,true);
                 const auto name=item->text(0),value=item->text(1);
                 static const QStringList key{"Ticket","Stage","Owned interval","Audit 1","Audit 2","Auditor","Owner","Miner","Result"};
                 const bool proof=value.size()>=32&&QRegularExpression("^[0-9a-fA-F]+$").match(value).hasMatch();
@@ -1072,7 +1103,10 @@ public:
                     item->setData(1,Qt::DisplayRole,shown);item->setData(1,Qt::UserRole,value);item->setToolTip(1,value);}
                 else if(parent.isValid())item->setForeground(0,QColor("#8aa7ab"));
             }
-        });content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
+        };
+        for(auto* tree:{details_,evidenceDraft_.get()})
+            connect(tree->model(),&QAbstractItemModel::rowsInserted,tree,[tree,styleEvidence](const QModelIndex& parent,int first,int last){styleEvidence(tree,parent,first,last);});
+        content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
         // Alex 22 Dec 2026: the pager is centred under the table, thinner, and a field replaces each "…". The count of pages
         // on the left is gone: the last page number says it. Its text stays, unseen, for the checks that read it.
         pager_=new TablePager;pager_->setObjectName("pgn-work-pager");pager_->setCompact(22);pager_->setGapFields(true);pager_->onPage=[this](int page){openPage(page);};
