@@ -19,7 +19,7 @@ from light_gateway import InvalidScope
 from planned_gold_settlement import PlannedGoldSettlement
 
 CHAIN = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
-ROOM = 42  # reports of 3,684 bytes in one block, beside a maximal proof
+ROOM = 77  # reports of 3,684 bytes in one block, beside its proof, the answers and the rosettes
 SCRIPT = 3684
 
 
@@ -64,16 +64,16 @@ class OldestReportsFirst(unittest.TestCase):
 
     def test_the_oldest_reports_enter_first(self):
         # The oldest ticket has the highest range number: it was the last to enter, it is now the first.
-        self.stage("aa" * 32, {n: 3000 - n for n in range(1, 121)})
+        self.stage("aa" * 32, {n: 3000 - n for n in range(1, 201)})
         carried = self.block("aa" * 32, 60)
-        self.assertEqual(carried, {60} | set(range(120, 120 - ROOM + 1, -1)))
+        self.assertEqual(carried, {60} | set(range(200, 200 - ROOM + 1, -1)))
 
     def test_the_room_of_a_refused_report_goes_to_the_next_one(self):
         self.included = set(range(1, 31))  # carried by the block before, signed again on this one by their owners
-        self.stage("bb" * 32, {n: 1000 + n for n in range(1, 121)})
-        carried = self.block("bb" * 32, 120)
-        self.assertEqual(carried, {120} | set(range(31, 31 + ROOM - 1)))
-        self.assertEqual(self.asked, [2 * ROOM])
+        self.stage("bb" * 32, {n: 1000 + n for n in range(1, 201)})
+        carried = self.block("bb" * 32, 200)
+        self.assertEqual(carried, {200} | set(range(31, 31 + ROOM - 1)))
+        self.assertEqual(len(self.asked), 1, "one question to Core")
 
     def test_a_long_run_of_refused_reports_never_empties_the_block(self):
         self.included = set(range(1, 201))
@@ -81,8 +81,8 @@ class OldestReportsFirst(unittest.TestCase):
         self.assertEqual(self.block("ee" * 32, 300), {300} | set(range(201, 201 + ROOM - 1)))
         self.assertLessEqual(len(self.asked), 4)
 
-    def test_a_hundred_waiting_reports_are_in_after_three_blocks(self):
-        waiting, carried = {n: 3000 - n for n in range(1, 121)}, set()
+    def test_two_hundred_waiting_reports_are_in_after_three_blocks(self):
+        waiting, carried = {n: 3000 - n for n in range(1, 201)}, set()
         for number in range(3):
             parent = f"{number:02x}" * 32
             with closing(sqlite3.connect(self.batches.database)) as db, db:

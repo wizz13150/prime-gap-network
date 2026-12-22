@@ -968,10 +968,9 @@ class CompactGoldBatches:
                             (genesis,parent)).fetchone()
         early = _early_pledges(self.gateway)
         if rules_for(genesis).autonomous_audits_active(height):
-            # Freeze only a batch that fits with a maximal proof, claim and payment reserve.
-            from gold_audit_proof import GOLD_BLOCK_RESERVE_BYTES, GOLD_MAX_BASE_BYTES
-            from gold_publication import MAX_PROOF_HEX
-            budget = GOLD_MAX_BASE_BYTES - GOLD_BLOCK_RESERVE_BYTES - (MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX) // 2
+            # Freeze only a batch that fits with the proof, a maximal claim and the payment reserve.
+            from gold_audit_proof import GOLD_BATCH_REST_BYTES, GOLD_BLOCK_RESERVE_BYTES, GOLD_MAX_BASE_BYTES
+            budget = GOLD_MAX_BASE_BYTES - GOLD_BLOCK_RESERVE_BYTES - GOLD_BATCH_REST_BYTES - MAX_GOLD_CLAIM_HEX // 2
             now = int(getattr(self.gateway.ticket_assignments, "clock", time)())
             limit = 1 if frozen or early else MAX_REPORT_BATCH
             settlement = getattr(self.gateway, "gold_settlement", None)

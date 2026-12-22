@@ -57,6 +57,10 @@ MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK = 2_500
 # CompactSize-prefixed script) plus the remaining header and coinbase fields.
 GOLD_MAX_BASE_BYTES = 2_000_000 // 4
 GOLD_BLOCK_RESERVE_BYTES = 4096 + 128 * (8 + 3 + MAX_SCRIPT_WORK_BYTES)
+# What the reports of a new batch leave to the Gold proof (about 5 KB, never more than 6 on the bench of 22 Dec 2026),
+# to the answers of the reports before (0.6 KB each) and to the rosettes. The longest proof accepted anywhere, 262 KB,
+# left room for 42 reports, while 25 miners finish 70 tickets in ten minutes: 77 fit now.
+GOLD_BATCH_REST_BYTES = 128 * 1024
 
 
 def publication_receipt_budget(proof, claim):
