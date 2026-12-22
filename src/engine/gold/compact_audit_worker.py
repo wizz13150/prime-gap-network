@@ -1927,12 +1927,13 @@ class CompactAuditHandoff:
         card = getattr(self.client, "worker", 0)
         if card:
             body["worker"] = card  # voie B: this card asks for its own audits; the number is signed with the request
-        # A work reply can assign an existing job to this card, even before
-        # any autonomous offer is signed. A withdrawn lookup must not ask.
+        # The reply to an opened Gold can assign a job to this card before anything is signed: a withdrawn lookup must
+        # not ask. An autonomous audit is only offered. The node is still told of this miner's reports while its card
+        # computes: that hands their rosettes over (bench zero-doublon41) and retires the settled ones.
         guarded = self._lookup_asked_at is not None
         held_before = self._taking
         if guarded and not self._begin_take():
-            return None
+            return None if self.autonomous is None else self._open_audit_exchange(head, "work", body)
         work = None
         try:
             work = self._open_audit_exchange(head, "work", body)
