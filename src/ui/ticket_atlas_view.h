@@ -22,7 +22,7 @@
 
 namespace pgn::ui {
 inline QString atlasSuperscript(int value){const QString digits="⁰¹²³⁴⁵⁶⁷⁸⁹";QString result;for(const auto c:QString::number(value))result+=digits[c.digitValue()];return result;}
-inline QString atlasScientificLabel(const pgn::wallet::AtlasInteger& n){const auto digits=QString::fromStdString(n.str());return "≈ "+digits.left(1)+"."+digits.mid(1,3)+" × 10"+atlasSuperscript(digits.size()-1);}
+inline QString atlasScientificLabel(const pgn::wallet::AtlasInteger& n){const auto digits=QString::fromStdString(n.str());return "≈ "+digits.left(1)+"."+digits.mid(1,3)+"e"+QString::number(digits.size()-1);}
 inline constexpr qint64 AtlasBitUnit=qint64(1)<<40;
 inline qint64 atlasBitCoordinate(const pgn::wallet::AtlasInteger& n){if(n<=0)return 0;const int k=boost::multiprecision::msb(n);const pgn::wallet::AtlasInteger base=pgn::wallet::AtlasInteger(1)<<k;return qint64(k)*AtlasBitUnit+((n-base)*AtlasBitUnit/base).convert_to<qint64>();}
 inline pgn::wallet::AtlasInteger atlasBitInteger(qint64 coordinate){coordinate=std::max(qint64(0),coordinate);const int k=int(coordinate/AtlasBitUnit);const pgn::wallet::AtlasInteger base=pgn::wallet::AtlasInteger(1)<<k;return base+base*(coordinate%AtlasBitUnit)/AtlasBitUnit;}
@@ -30,7 +30,7 @@ inline QString ticketAtlasCoordinateLabel(const pgn::wallet::AtlasInteger& posit
     const auto digits=QString::fromStdString(position.str());if(span<1000000000000LL)return digits;
     if(position>0&&(position&(position-1))==0)return "2"+atlasSuperscript(boost::multiprecision::msb(position));
     const int significant=std::clamp(int(digits.size()-QString::fromStdString(span.str()).size()+3),5,16);
-    return "≈ "+digits.left(1)+"."+digits.mid(1,significant-1)+" × 10"+atlasSuperscript(digits.size()-1);
+    return "≈ "+digits.left(1)+"."+digits.mid(1,significant-1)+"e"+QString::number(digits.size()-1);
 }
 // Stage colours and titles for the embedded rail, from the same presentation as
 // the ticket table. The rail carries no palette of its own.

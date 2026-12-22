@@ -39,7 +39,7 @@ inline QString reportedRateText(const QString& positions,qint64 seconds){
         while(numerator>=denominator*1000&&unit<6){denominator*=1000;++unit;}
         if(unit==6&&numerator>=denominator*1000){
             const int exponent=int((numerator/seconds).convert_to<std::string>().size())-1;
-            return fixed(numerator,Integer(seconds)*power(exponent),2,true)+" × 10^"+QString::number(exponent)+" pos/s";
+            return fixed(numerator,Integer(seconds)*power(exponent),2,true)+"e"+QString::number(exponent)+" pos/s";
         }
         // Three significant decimal digits; include leading fractional zeros.
         Integer whole=numerator/denominator;

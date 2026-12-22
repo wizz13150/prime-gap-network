@@ -10,6 +10,7 @@ struct RankedRange {
     qint64 time{};                      // block time of its first reward
     int points{},counts[4]{};           // Gold, Silver, Bronze, Rust
     int quadrigantium{};                // Quadrigantium rosettes (merit 40), counted apart as in the miners' table
+    qint64 targetQ16{-1};               // the Gold merit target its report was judged by, x 65536; -1: not known
     double merit{std::nan("")};         // its best rosette
 };
 }

@@ -14,7 +14,7 @@
   const hashIs = key => location.hash.slice(1) === key;
   const win = id => window.pgnLensChart?.window(id) || null;
   const chosen = id => document.getElementById(id)?.value;
-  const sci3 = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace("e+", " × 10^");
+  const sci3 = x => x < 1e6 ? n0(Math.round(x)) : x.toExponential(2).replace(/\.?0*e\+/, "e");
   const quote = sel => { const t = document.querySelector(sel)?.textContent.trim(); return t ? '<blockquote>' + E(t) + '</blockquote>' : ""; };
   const chain = id => chosen(id + "-source") === undefined || chosen(id + "-source") === "chain" ? true : "Choose “Published on the chain” as the source of this view.";
   const ready = () => S().status === "ready" && gaps().length ? true : S().status === "unavailable" ? "The published gaps are unavailable: " + (S().error || "no answer") + "." : "Reading the published gaps of this chain…";

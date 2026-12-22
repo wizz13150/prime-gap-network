@@ -73,7 +73,7 @@ function lanes(){return states.filter(s=>atlas.totals[s]?.tickets>0||
  markers.some(row=>row.stage===s)||s==='audits_assigned'||s==='audits_passed')}
 function y(state){const list=lanes();return 4+(Math.max(0,list.indexOf(state))+.5)*27/list.length}
 function make(name,attrs,parent){const n=document.createElementNS(NS,name);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,String(v));parent?.append(n);return n}
-function label(n){const s=n.toString();return '≈ '+s[0]+'.'+s.slice(1,5)+' × 10^'+(s.length-1).toString()}
+function label(n){const s=n.toString();return '≈ '+s[0]+'.'+s.slice(1,5)+'e'+(s.length-1)}
 function ticketLabel(n){
  const {range_origin:origin,ticket_width:width}=atlas;
  if(typeof origin!=='string'||typeof width!=='string'||BigInt(width)<=0n)return '';
@@ -288,7 +288,7 @@ function drawAxis(view,width){
     make('text',{x,y:37,'text-anchor':anchor,class:'atlas-axis','data-ticket-tick':ticket},axisLayer).textContent=ticket;
    previousTicket=ticket;
    const text=make('text',{x,y:firstTicket?55:45,'text-anchor':anchor,class:'atlas-axis'},axisLayer);
-   text.textContent='≈ '+s[0]+'.'+s.slice(1,5)+' × 10';make('tspan',{'baseline-shift':'super','font-size':8},text).textContent=String(s.length-1);
+   text.textContent='≈ '+s[0]+'.'+s.slice(1,5)+'e'+(s.length-1);
   }
  }
 }

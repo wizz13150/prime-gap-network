@@ -33,7 +33,7 @@ inline QString vanityCount(double value){
  const QLocale english(QLocale::English);
  if(value<1e12)return english.toString(value,'f',0);
  const int power=int(std::floor(std::log10(value)));
- return QString("%1 × 10^%2").arg(value/std::pow(10.,power),0,'f',1).arg(power);
+ return QString("%1e%2").arg(value/std::pow(10.,power),0,'f',1).arg(power);
 }
 inline QString vanityDuration(double seconds){
  if(!std::isfinite(seconds)||seconds<0)return QString("an unknown time");

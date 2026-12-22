@@ -54,7 +54,7 @@ const V = [
  ["compare","residue-flows","Residue flows","residues","From the residue of the first prime, through the gap, to the residue of the next prime.","chain","","From the residue of the first prime, through the gap, to the residue of the next prime."],
  ["compare","residue-ring-live","Residue ring","residues",null,"chain","","Where gaps start around the residues modulo q, and where the next prime lands."],
  ["compare","residue-ring","Residue wheel","residues","How often each allowed residue starts or ends a published gap, against an even spread.","chain","Even spread","How often each allowed residue starts or ends a published gap. The circle is an even spread."],
- ["compare","field-test","Tests on this chain","trust","Six tests of the published gaps, each with its result or the sample it still needs.","chain","Six laws","Six tests of the published gaps, corrected together, each with its result or the sample it still needs."],
+ ["compare","field-test","Tests on this chain","trust","Six checks of the published gaps against random primes, each with its result or the sample it still needs.","chain","Six checks","Six checks of the published gaps, corrected together, each with its result or the sample it still needs."],
  // sources
  ["sources","source-export","Source + Export","sources","Save the revealed reports, the published gaps and the exact sieve to your computer.","all","","Save the data behind these views to your computer."],
  ["sources","data-access","Extended data","sources","Each source Horizon reads, what it has given so far, and how to read it again.","all","","Each source Horizon reads, what it has given so far, and how to read it again."],
@@ -86,7 +86,7 @@ const R = {
  "delays-v2":["One bar per ticket from its registration to the block that settled its two audits.","Long bars side by side: the audits were waiting.","A bar without an end is still under audit, not failed."],
  "residue-flows":["Ribbons from the residue of p, through the gap, to the residue of the next prime; thickness is the number of gaps.","A ribbon to a class that shares a factor with q: no prime can end there.","With few gaps, uneven ribbons are normal; Residue maps measures it."],
  "residue-ring":["One spoke per allowed residue, as long as its count; the dashed circle is an even spread.","A spoke more than three standard deviations from the circle.","Starts and ends are linked by the gap: they are not two independent tests."],
- "field-test":["Six laws the published gaps should follow, with the measure, what is expected, and the distance in standard deviations.","A line marked rare or check twice after the correction for six tests.","A test without enough gaps gives no verdict, and says how many it needs."],
+ "field-test":["Six checks: what each one counts, on which gaps, what random primes would give, and the difference in standard deviations.","A line marked differs after the correction for six checks.","A test without enough gaps gives no verdict, and says how many it needs."],
  "cap2":null,
  "source-export":["One card per data set on this computer, with what it holds now and a button to save it.","A file whose counts differ from the card: save it again after a refresh.","Exact primes are written as text: import them as text in a spreadsheet."],
  "data-access":["Each source, whether it answers on this computer, and the number of items read.","A source that stays unavailable while the others answer.","A Light Miner has no blocks of its own: the gaps published on chain need a full node."],

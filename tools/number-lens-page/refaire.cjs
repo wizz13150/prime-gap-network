@@ -196,7 +196,7 @@ html = once(html, '  pick.axis.addEventListener("change", draw);\n  pick.refresh
 html = once(html, '    if (x1 - x0 < 2) { const c = (x0 + x1) / 2; x0 = c - 1; x1 = c + 1; }\n    x0 = Math.max(1, x0 - 0.3); x1 += 0.3;',
   '    const near = pick.span.value === "explored" && x1 - x0 < 0.5 && x1 > x0;\n    if (near) { const m = (x1 - x0) * 0.03; x0 -= m; x1 += m; }\n    else { if (x1 - x0 < 2) { const c = (x0 + x1) / 2; x0 = c - 1; x1 = c + 1; } x0 = Math.max(1, x0 - 0.3); x1 += 0.3; }\n    const decade = Math.floor(x0 + 1e-9);');
 html = once(html, '    for (const t of nice(x0, x1, 8)) svg +=', '    if (near) for (const t of nice(Math.pow(10, x0 - decade), Math.pow(10, x1 - decade), 7)) svg += \'<text x="\' + X(Math.log10(t) + decade).toFixed(1) + \'" y="\' + (B + 26) + \'" text-anchor="middle" fill="#a5c2c1" font-size="13">\' + String(+t.toFixed(8)) + "</text>";\n    else for (const t of nice(x0, x1, 8)) svg +=');
-html = once(html, 'font-size="13">size of the lower prime p</text>\';', 'font-size="13">lower prime p\' + (near ? ", in units of 10" + String(decade).replace(/\\d/g, d => "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]) : "") + "</text>";');
+html = once(html, 'font-size="13">size of the lower prime p</text>\';', 'font-size="13">lower prime p\' + (near ? ", in units of 1e" + decade : "") + "</text>";');
 // Noms des verdicts en clair, et « Your » seulement pour les rapports de cet ordinateur.
 html = once(html, 'num(p.ln_x) ? p.ln_x.toFixed(2) : "—", "ln x, the height"', 'num(p.ln_x) ? p.ln_x.toFixed(2) : "—", "Height of the tickets, ln p"');
 html = once(html, '"Your most unusual ticket, as the best of "', '(p.source === "own" ? "Your most" : "Most") + " unusual ticket, as the best of "');
@@ -238,5 +238,13 @@ html = once(html, '    if (packet?.channel === "lineup") {\n', '    if (packet?.
 html = require("./expert.cjs")(html);
 for (const word of ["27,637", "Volume I", "frozenKeys", "synthetic", "simulated coverage", "Previous test chain", "previous test chain", "route-context", "reportIndex", "@@"])
   if (html.includes(word)) { const i = html.indexOf(word); console.log("RESTE", word, "…", html.slice(i - 80, i + 80).replace(/\n/g, "⏎")); }
+// Robert, 22 Dec 2026: really small dots in "Sizes and extremes", and one notation for large numbers everywhere, 1.5e20.
+html = once(html, `cy="' + Y(x.g).toFixed(1) + '" r="4" fill="'`, `cy="' + Y(x.g).toFixed(1) + '" r="1.6" fill="'`);
+html = once(html, `cy="' + Y(v) + '" r="2.8" fill="' + colors.data + '"><title>Gap '`, `cy="' + Y(v) + '" r="1.6" fill="' + colors.data + '"><title>Gap '`);
+html = once(html, `cy="' + Y(v) + '" r="1.7" fill="' + color + '" opacity=".75"`, `cy="' + Y(v) + '" r="1.1" fill="' + color + '" opacity=".75"`);
+html = once(html, 'const power = l => "10" + sup(Number.isInteger(l) ? l : l.toFixed(1));', 'const power = l => Number.isInteger(l) ? "1e" + l : Number((10 ** (l - Math.floor(l))).toFixed(1)) + "e" + Math.floor(l);');
+html = once(html, /">10' \+\n\s*"<tspan dy=\\"-8\\" font-size=\\"13\\">" \+ fmt\.format\(t\) \+ "<\/tspan><\/text>";/, `">' + (Number.isInteger(t) ? "1e" + t : Number((10 ** (t - Math.floor(t))).toFixed(1)) + "e" + Math.floor(t)) + "</text>";`);
+const digit = c => "⁰¹²³⁴⁵⁶⁷⁸⁹".indexOf(c);
+html = html.replace(/(?:(\d(?:\.\d+)?) ?[×·] ?)?\b10([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (m, before, up) => (before || "1") + "e" + [...up].map(digit).join(""));
 fs.writeFileSync(to, html);
 console.log("ecrit", html.length, "octets ; volets neufs :", missing.join(" "));

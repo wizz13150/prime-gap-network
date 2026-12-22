@@ -11,7 +11,7 @@ int main(){
  require(vanityChance(0,3364)==0&&vanityChance(1e9,1)==1,"Chance bounds are wrong");
  require(std::abs(vanityChance(vanityTriesFor(0.5,3364),3364)-0.5)<1e-9,"Tries for 50% do not give 50%");
  require(std::abs(vanityTriesFor(0.5,1e12)-std::log(2.)*1e12)/1e12<1e-6,"Large odds lose precision");
- require(vanityCount(3364)=="3,364"&&vanityCount(4.3e17)=="4.3 × 10^17","Counts are not readable");
+ require(vanityCount(3364)=="3,364"&&vanityCount(4.3e17)=="4.3e17","Counts are not readable");
  require(vanityDuration(0.2)=="under a second"&&vanityDuration(12.4)=="12 s"&&vanityDuration(600)=="10 min"&&vanityDuration(5400)=="1.5 h"
   &&vanityDuration(86400*3)=="3 days"&&vanityDuration(86400*365.25*20)=="20 years"&&vanityDuration(1e13)=="thousands of years"&&vanityDuration(NAN)=="an unknown time",
   "Durations are not readable");

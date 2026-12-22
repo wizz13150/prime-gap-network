@@ -1,5 +1,7 @@
 # Number Lens page: sources
 
+**Read first:** since the Workbench (21 Dec 2026) the page also holds work written straight into `assets/number-lens.html`. Running `regenerer.sh` over it deletes that work: generate the page before and after your change, then merge the difference (`git merge-file`).
+
 `assets/number-lens.html` is generated. Run `tools/number-lens-page/regenerer.sh` (Node only) after changing a source here.
 
 - `refaire.cjs`: builds the page from the Beta 130 page (git history) and the files below.

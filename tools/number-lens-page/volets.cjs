@@ -60,7 +60,7 @@ const exportsBody = `<div class="export-grid">` +
 const start = `<div class="start-steps">
 <div class="plate start-step"><h3>The best gap so far</h3><div id="start-gap"></div><a class="action" href="#gap-section-live">Look inside it</a></div>
 <div class="plate start-step"><h3>Your gaps</h3><div id="start-own"></div><a class="action" href="#your-gaps">Your gaps at a glance</a></div>
-<div class="plate start-step"><h3>Is it surprising?</h3><div id="start-tests"></div><a class="action" href="#field-test">The six tests</a></div>
+<div class="plate start-step"><h3>Is it surprising?</h3><div id="start-tests"></div><a class="action" href="#field-test">The six checks</a></div>
 </div>
 <div class="plate start-lessons"><h3>Learn by doing</h3><p>Short guided lessons on the real data of this chain: you zoom, click and read, and the page checks your answers against the published gaps.</p><button type="button" class="action" data-open-lessons>Open the lessons</button></div>
 <h3>Eight questions</h3>

@@ -4,28 +4,30 @@
 #include "ui/gap_rosette.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/range_start_text.h"
+#include "ui/rational_formats.h"
 #include "ui/social_leaderboard_table.h"
 #include <QDateTime>
 #include <QLocale>
 namespace pgn::ui {
 // Robert, 12 Dec 2026: the 100 best ranges of a period, in the rows, columns and colours of the Leaderboard.
 // Alex 20 Dec 2026, 23:55: its left part IS the miners' one, column for column and width for width: Miner, the five
-// rosettes Q G S B R, VALIDATED Positions (here the positions of the range). Then what only a range has: Points, Best
+// rosettes Q G S B R, then a column as wide as VALIDATED Positions. Robert, 22 Dec 2026: every range has the same
+// positions, so that column gives the Gold difficulty the range was judged by. Then what only a range has: Points, Best
 // merit, Date, Range start, Ticket. Switching between Miners and Top 100 moves none of the shared columns.
-// Logical columns, as in the miners' table: 0 Miner, 1 Positions, 2 Points, 3 Best merit, 4 Date, 5 Range start,
+// Logical columns, as in the miners' table: 0 Miner, 1 Gold difficulty, 2 Points, 3 Best merit, 4 Date, 5 Range start,
 // 6..10 rosettes Q G S B R, 11 Ticket.
 class RankedRangesTable final:public QTableWidget {
 public:
     static constexpr int Rows=100;
-    enum Column { Miner=0,Positions=1,Points=2,BestMerit=3,Date=4,RangeStart=5,Quadrigantium=6,Gold=7,Silver=8,Bronze=9,Rust=10,Ticket=11 };
+    enum Column { Miner=0,GoldDifficulty=1,Points=2,BestMerit=3,Date=4,RangeStart=5,Quadrigantium=6,Gold=7,Silver=8,Bronze=9,Rust=10,Ticket=11 };
     struct Who { QString id,name;bool own{}; };
     // Whether the miners' table shows its Largest gap column: its Miner column is narrower then, and so is this one.
     std::function<bool()> minersShowGap;
     explicit RankedRangesTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){
         setObjectName("pgn-social-record-ranges");setAccessibleName("The 100 best ranges by rosette points");setProperty("leaderboardHoverRow",-1);setItemDelegate(new LeaderboardDelegate(this));
         auto* header=new LeaderboardHeader(this);setHorizontalHeader(header);header->setObjectName("pgn-social-record-ranges-header");header->setAccessibleName("Record ranges columns");header->setFocusPolicy(Qt::NoFocus);header->setSectionsClickable(false);
-        header->captions=QStringList{"Miner","Positions","Points","Best merit","Date","Range start","Ticket"};header->groups=QStringList{"","VALIDATED","","","","",""};header->bands={{{Quadrigantium,Rust},"ROSETTES"}};
-        setHorizontalHeaderLabels({"Miner","Validated positions","Points","Best merit","Date","Range start","Quadrigantium","Gold","Silver","Bronze","Rust","Ticket"});
+        header->captions=QStringList{"Miner","Difficulty","Points","Best merit","Date","Range start","Ticket"};header->groups=QStringList{"","GOLD","","","","",""};header->bands={{{Quadrigantium,Rust},"ROSETTES"}};
+        setHorizontalHeaderLabels({"Miner","Gold difficulty","Points","Best merit","Date","Range start","Quadrigantium","Gold","Silver","Bronze","Rust","Ticket"});
         const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* worth[]{"8 points","4 points","2 points","1 point"};
         {auto* item=horizontalHeaderItem(Quadrigantium);item->setIcon(quadrigantiumRosetteIcon());item->setToolTip(QString::fromUtf8("Quadrigantium — merit 40, counted apart from G/S/B/R"));item->setSizeHint(QSize(LeaderboardAwardWidth,58));}
         for(int k=0;k<4;++k){auto* item=horizontalHeaderItem(Gold+k);item->setIcon(gapRosetteIcon(tiers[k],false));item->setToolTip(item->text()+": "+worth[k]+" each");item->setSizeHint(QSize(LeaderboardAwardWidth,58));}
@@ -39,11 +41,11 @@ public:
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         layoutColumns();
     }
-    // Miner and Positions as wide as in the miners' table, each rosette 44 like there; the rest shares what remains.
+    // Miner and Gold difficulty as wide as Miner and Positions in the miners' table, each rosette 44 like there; the rest shares what remains.
     void layoutColumns(){
         const int inner=leaderboardInnerWidth(this);
         const auto shared=leaderboardTextWidths(inner,minersShowGap?minersShowGap():true);
-        auto* header=horizontalHeader();header->resizeSection(Miner,shared[0]);header->resizeSection(Positions,shared[1]);
+        auto* header=horizontalHeader();header->resizeSection(Miner,shared[0]);header->resizeSection(GoldDifficulty,shared[1]);
         for(int col=Quadrigantium;col<=Rust;++col)header->resizeSection(col,LeaderboardAwardWidth);
         const int own[]{Points,BestMerit,Date,RangeStart,Ticket},base[]{92,116,146,146,96};
         const int rest=qMax(0,viewport()->width()-shared[0]-shared[1]-5*LeaderboardAwardWidth);int given=0;
@@ -55,8 +57,8 @@ public:
         const auto dash=QString(QChar(0x2014));
         for(int row=0;row<ranges.size();++row){const auto& r=ranges[row];const auto miner=who(r.owner);
             auto* name=put(row,Miner,miner.name,QString(miner.own?"You\n":"")+"Miner identity: "+miner.id);name->setData(Qt::UserRole,miner.id);name->setData(LeaderboardRankRole,row+1);name->setData(LeaderboardOwnRole,miner.own);
-            const auto size=rangePositions(r.start,r.end);
-            put(row,Positions,size.isEmpty()?dash:social::leaderboardNumber(size),size.isEmpty()?QString("The report of this range is not settled yet"):"Validated positions of the range: "+size);
+            const bool judged=r.targetQ16>0;
+            put(row,GoldDifficulty,judged?meritTargetText(r.targetQ16):dash,judged?QString("The merit a gap of this range had to reach to be a Gold"):QString("The Gold difficulty of this range is not known yet"));
             const auto at=QDateTime::fromSecsSinceEpoch(r.time);put(row,Date,at.toString("yyyy-MM-dd HH:mm"),"Block that paid its first reward\n"+at.toUTC().toString("yyyy-MM-dd HH:mm 'UTC'"));
             put(row,RangeStart,r.start.isEmpty()?dash:ticketRangeStartText(r.start),r.start.isEmpty()?QString("The report of this range is not settled yet"):"["+r.start+", "+r.end+")");
             put(row,Ticket,r.ticketNumber.isEmpty()?dash:r.ticketNumber);
@@ -71,13 +73,6 @@ public:
             const int best=r.counts[0]?0:r.counts[1]?1:r.counts[2]?2:3;merit->setData(LeaderboardInkRole,known&&r.merit<30.0?QVariant(meritColor(tiers[best])):QVariant{});
             for(int col=0;col<12;++col)if(auto* cell=item(row,col))cell->setData(LeaderboardOwnRole,miner.own);}
         setUpdatesEnabled(true);layoutColumns();
-    }
-    // end - start of a settled range, in decimal; empty when either end is unknown.
-    static QString rangePositions(const QString& start,const QString& end){
-        if(start.isEmpty()||end.isEmpty()||start.size()>38||end.size()>38)return {};
-        unsigned __int128 a=0,b=0;for(const auto c:start){if(c<'0'||c>'9')return {};a=a*10+unsigned(c.unicode()-'0');}
-        for(const auto c:end){if(c<'0'||c>'9')return {};b=b*10+unsigned(c.unicode()-'0');}
-        if(b<=a)return {};unsigned __int128 d=b-a;QString out;while(d){out.prepend(QChar('0'+int(d%10)));d/=10;}return out;
     }
 protected:
     void resizeEvent(QResizeEvent* event)override{QTableWidget::resizeEvent(event);layoutColumns();}

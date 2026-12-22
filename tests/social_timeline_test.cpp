@@ -477,7 +477,7 @@ static void chainGoldCards(){
 // Robert's record ranges: shown in place of the miners, over the same periods; without blocks the view says why.
 static void recordRanges(){
     QTemporaryDir dir;ui::SocialView view(dir.filePath("ranges.json"));qint64 asked=-1;QVector<social::RankedRange> rows(2);
-    rows[0].owner="0014ee5f";rows[0].points=14;rows[0].counts[0]=1;rows[0].counts[1]=1;rows[0].counts[2]=1;rows[0].start="150474000000000000000";rows[0].end="150474250000000000000";rows[0].ticketNumber="1894";rows[0].merit=28.799;rows[0].time=1797790000;
+    rows[0].owner="0014ee5f";rows[0].points=14;rows[0].counts[0]=1;rows[0].counts[1]=1;rows[0].counts[2]=1;rows[0].start="150474000000000000000";rows[0].end="150474250000000000000";rows[0].ticketNumber="1894";rows[0].merit=28.799;rows[0].targetQ16=1814365;rows[0].time=1797790000;
     rows[1].owner="0014a432";rows[1].points=1;rows[1].counts[3]=1;rows[1].time=1797780000;
     view.resize(1380,820);view.show();view.selectSection(social::Section::Miners);settle();
     auto* table=view.findChild<QTableWidget*>("pgn-social-record-ranges");auto* miners=view.findChild<QTableWidget*>("pgn-social-miners");auto* note=view.findChild<QLabel*>("pgn-social-record-ranges-note");
@@ -486,7 +486,7 @@ static void recordRanges(){
     view.setRankedRangeReader([&](qint64 from)->std::optional<QVector<social::RankedRange>>{asked=from;return from?QVector<social::RankedRange>{}:rows;});settle();
     check(asked==0&&table->isVisible()&&!miners->isVisible()&&table->rowCount()==2,"the ranges take the place of the miners");
     check(table->item(0,2)->text()=="14"&&table->item(0,5)->text()=="1.50474e20"&&table->item(0,11)->text()=="1894"&&table->item(0,7)->text()=="1"&&table->item(1,10)->text()=="1"&&table->item(0,6)->text()=="0","a row tells its range, its ticket, its points and its five rosettes");
-    check(table->item(0,1)->text()=="2.500e14"&&table->item(1,1)->text()==QString(QChar(0x2014)),"a settled range tells its validated positions");
+    check(table->item(0,1)->text()==ui::meritTargetText(1814365)&&table->item(0,1)->text().contains("27.6")&&table->item(1,1)->text()==QString(QChar(0x2014)),"a range tells the Gold difficulty it was judged by");
     check(table->item(1,5)->text()==QString(QChar(0x2014))&&table->item(1,3)->text()==QString(QChar(0x2014)),"an unknown start or merit is not invented");
     {// Alex 20 Dec 2026, 23:55: the columns both tables share have the same place, the same width and the same titles.
      auto* a=miners->horizontalHeader();auto* b=table->horizontalHeader();bool same=true;
@@ -494,9 +494,9 @@ static void recordRanges(){
      const auto shared=ui::leaderboardTextWidths(ui::leaderboardInnerWidth(table),!miners->isColumnHidden(11));
      same=b->sectionSize(0)==shared[0]&&b->sectionSize(1)==shared[1];
      for(const int col:{0,1,6,7,8,9,10})same&=a->visualIndex(col)==b->visualIndex(col)&&(col<6||b->sectionSize(col)==ui::LeaderboardAwardWidth);
-     check(same,"Miner, the rosettes Q G S B R and Positions keep their place and width from Miners to Top 100");
+     check(same,"Miner, the rosettes Q G S B R and the column after them keep their place and width from Miners to Top 100");
      const auto* ha=static_cast<ui::LeaderboardHeader*>(a);const auto* hb=static_cast<ui::LeaderboardHeader*>(b);
-     check(ha->captions.value(1)==hb->captions.value(1)&&ha->groups.value(1)==hb->groups.value(1)&&hb->groups.value(1)=="VALIDATED","Positions is VALIDATED in both tables");
+     check(ha->groups.value(1)=="VALIDATED"&&hb->groups.value(1)=="GOLD"&&hb->captions.value(1)=="Difficulty","the Top 100 names the Gold difficulty where the miners have their positions");
      check(table->item(0,7)->data(ui::LeaderboardInkRole).isValid()&&!table->item(0,6)->data(ui::LeaderboardInkRole).isValid(),"a rosette count is coloured, a zero is quiet");
      int lastRight=0;for(int col=0;col<12;++col)if(!b->isSectionHidden(col))lastRight=qMax(lastRight,b->sectionViewportPosition(col)+b->sectionSize(col));
      check(lastRight<=table->viewport()->width(),"the Top 100 fits its width");}
