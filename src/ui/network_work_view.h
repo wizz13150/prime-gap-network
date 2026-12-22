@@ -255,6 +255,16 @@ private:
     }
     int returnOffset_{-1};QString returnId_; // Page shown before a point of the map led to another one.
     bool rowLayoutPending_{};
+    // What the table's model really did, to draw again only when a cell changed (Alex, 22 Dec 2026).
+    quint64 tableWrites_{},sortedWrites_{};int renders_{};
+    // A presentation is first written on a loose cell; only the roles that differ reach the table's cell.
+    static void adoptCell(QTableWidgetItem* to,const QTableWidgetItem& from){
+        const bool look=to->data(Qt::ForegroundRole)!=from.data(Qt::ForegroundRole)||to->data(Qt::UserRole+2)!=from.data(Qt::UserRole+2)||
+                        to->data(Qt::UserRole+3)!=from.data(Qt::UserRole+3)||to->icon().isNull()!=from.icon().isNull();
+        for(const int role:{int(Qt::DisplayRole),int(Qt::ToolTipRole),int(Qt::ForegroundRole),int(Qt::TextAlignmentRole),int(Qt::AccessibleTextRole),int(Qt::UserRole+2),int(Qt::UserRole+3)})
+            if(to->data(role)!=from.data(role))to->setData(role,from.data(role));
+        if(look)to->setIcon(from.icon());
+    }
     void compactRows(){
         rowLayoutPending_=false;if(!table_||!table_->rowCount())return;
         const auto metrics=table_->fontMetrics();const bool updates=table_->updatesEnabled();table_->setUpdatesEnabled(false);
@@ -593,6 +603,7 @@ private:
         if(numberReader_&&table_->rowCount()&&selectedId_.isEmpty())table_->selectRow(0);
     }
     void render(){
+        setProperty("pgn_work_renders",++renders_);const auto writes=tableWrites_,sortedWrites=sortedWrites_;const int rowsBefore=table_->rowCount();
         const QSignalBlocker selectionGuard(table_);table_->setUpdatesEnabled(false);const bool sorting=table_->isSortingEnabled();table_->setSortingEnabled(false);
         const int scroll=table_->verticalScrollBar()->value();
         const auto query=search_->text().trimmed(),number=exactWorkTicketNumber(query);
@@ -649,7 +660,7 @@ private:
             const auto& issued=issuedCell.text;if(lease.value("issued_time").toInteger()<=0&&issuedCell.text!=QString("Ledger record %1").arg(lease.value("issued").toInteger(-1)))++withoutHour;
             const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,ticketRangeStartText(lease.value("start").toString()),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
-            for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool changed=!item||item->text()!=cells[col];if(!item){item=new WorkTableItem;table_->setItem(row,col,item);if(col==1||col>=5)item->setTextAlignment(Qt::AlignCenter);}if(changed)item->setText(cells[col]);
+            for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool presented=col>=2&&col<=4;const bool changed=!item||(!presented&&item->text()!=cells[col]);if(!item){item=new WorkTableItem;table_->setItem(row,col,item);if(col==1||col>=5)item->setTextAlignment(Qt::AlignCenter);}if(changed)item->setText(cells[col]);
                 auto flags=item->flags();
                 flags.setFlag(Qt::ItemIsSelectable,!exactSummary);
                 if(item->flags()!=flags)item->setFlags(flags);
@@ -659,11 +670,12 @@ private:
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto tip="Exact request: "+lease.value("ticket_request").toString(id)+"\nOwned lower-prime interval: ["+lease.value("start").toString()+", "+lease.value("end").toString()+")";if(col==5)tip+="\n"+issuedCell.tooltip;
                 if(col==0){if(!goldText.isEmpty())tip=goldText+"\n"+tip;
                     if(item->data(Qt::AccessibleDescriptionRole).toString()!=goldText)item->setData(Qt::AccessibleDescriptionRole,goldText);}
-                if(item->toolTip()!=tip)item->setToolTip(tip);
-                if(col==4)presentAuditStatus(item,staged
+                if(!presented&&item->toolTip()!=tip)item->setToolTip(tip);
+                if(col==4){QTableWidgetItem stage;presentAuditStatus(&stage,staged
                     ?stagedReportPresentation()
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
-                if(col==4&&item->text()=="Assigned audits passed")item->setText("Passed"); // the switch above says the same
+                    if(stage.text()=="Assigned audits passed")stage.setText("Passed"); // the switch above says the same
+                    adoptCell(item,stage);}
                 if(col==4)if(auto* ticket=table_->item(row,0))if(const auto ink=item->foreground().color();ticket->data(ticketEdgeRole).value<QColor>()!=ink)ticket->setData(ticketEdgeRole,ink);
             }
             if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
@@ -685,16 +697,20 @@ private:
                     if(item->toolTip()!=tip)item->setToolTip(tip);
                     if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}}
             for(int slot=0;slot<2;++slot){
-                auto* item=table_->item(row,2+slot);
-                presentAuditSlot(item,auditState,slot,submitted,staged?QStringLiteral("pending_audits"):railStage);
-                if(staged)item->setToolTip(QString("Audit %1: available to the next miners.").arg(slot+1));
+                auto* item=table_->item(row,2+slot);QTableWidgetItem audit;
+                presentAuditSlot(&audit,auditState,slot,submitted,staged?QStringLiteral("pending_audits"):railStage);
+                if(staged)audit.setToolTip(QString("Audit %1: available to the next miners.").arg(slot+1));
+                adoptCell(item,audit);
             }
         }
         rowsWithoutHour_=withoutHour;
         table_->setRowCount(renderedRows);
         if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString());
-        table_->setSortingEnabled(sorting);
-        compactRows();
+        // Sorting again re-lays every row out: only when a row came or went or a value of the sorted column changed.
+        const bool touched=tableWrites_!=writes||rowsBefore!=renderedRows;
+        if(sorting){if(touched&&(sortedWrites_!=sortedWrites||rowsBefore!=renderedRows))table_->setSortingEnabled(true);
+            else{const QSignalBlocker quiet(table_->model());table_->setSortingEnabled(true);}}
+        if(touched)compactRows();
         bool selectedVisible=false;for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->data(Qt::UserRole).toString()==selectedId_){table_->selectRow(row);selectedVisible=true;break;}
         if(!selectedVisible)table_->clearSelection();
         table_->verticalScrollBar()->setValue(scroll);
@@ -961,6 +977,9 @@ private:
             previous.value("ticket_count_minimum")!=state.value("ticket_count_minimum")||
             previous.value("active_lease_count")!=state.value("active_lease_count")||previous.value("leases")!=state.value("leases")||
             previous.value("reports")!=state.value("reports")||previous.value("audits")!=state.value("audits");
+        const bool tipOnly=changed&&!turned&&oldConflicts==guard->ownConflicts_&&
+            previous.value("ticket_count_minimum")==state.value("ticket_count_minimum")&&previous.value("active_lease_count")==state.value("active_lease_count")&&
+            previous.value("leases")==state.value("leases")&&previous.value("reports")==state.value("reports")&&previous.value("audits")==state.value("audits");
         // Gateway work can arrive, finish or expire while the Gold tip stays fixed.
         if(changed)guard->exactTicketCache_.clear();
         guard->snapshot_=state;guard->renderedOffset_=page;
@@ -978,7 +997,8 @@ private:
         const bool retryTimes=!guard->missingBlockTimes_.isEmpty();
         guard->missingBlockTimes_.clear();
         if(exact&&(changed||retryExact))guard->searchChanged(true);
-        else if(changed||retryTimes)guard->render();
+        // A new block that changes nothing on this page draws nothing again (Alex, 22 Dec 2026): its evidence is checked below.
+        else if((changed&&!tipOnly)||retryTimes)guard->render();
         if(turned&&!exact)guard->table_->verticalScrollBar()->setValue(0);
         if(guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount()){guard->table_->selectRow(0);}
         else if(!exact&&(changed||guard->retryDetail_)&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);
@@ -1025,7 +1045,24 @@ public:
     // Only the tickets of the page are asked, when they are drawn: a long chain changes nothing here (Alex 20 Dec 2026).
     std::function<TicketRewards(const QString&)> readTicketRewards;
     std::function<QList<qint64>(const QString&)> readGoldBlocks;  // by report request
-    void rewardsRead(){meritsRead_=true;ticketRewards_.clear();goldBlocks_.clear();render();}
+    // The merits are read again at each block (cc4bee1a). Only the tickets of this page are read again, nothing is cleared
+    // before their new values are in hand, and the table is drawn again only when one of them changed (Alex, 22 Dec 2026).
+    void rewardsRead(){
+        const bool first=!meritsRead_;meritsRead_=true;
+        QHash<QString,TicketRewards> rewards;QHash<QString,QList<qint64>> golds;
+        for(const auto* page:{&snapshot_,&exactSnapshot_}){
+            for(const auto& value:page->value("leases").toArray()){const auto number=value.toObject().value("ticket_number").toString();
+                if(!number.isEmpty()&&!rewards.contains(number))rewards.insert(number,readTicketRewards?readTicketRewards(number):TicketRewards{});}
+            if(readGoldBlocks)for(const auto& value:page->value("reports").toArray()){const auto report=value.toObject();const auto request=report.value("request_id").toString();
+                if(report.value("gold").toBool()&&!request.isEmpty()&&!golds.contains(request))golds.insert(request,readGoldBlocks(request));}
+        }
+        bool changed=first;
+        for(auto it=rewards.cbegin();!changed&&it!=rewards.cend();++it){const auto old=ticketRewards_.constFind(it.key());
+            changed=old==ticketRewards_.cend()||old->counts!=it->counts||old->goldMerit!=it->goldMerit;}
+        for(auto it=golds.cbegin();!changed&&it!=golds.cend();++it){const auto old=goldBlocks_.constFind(it.key());changed=old==goldBlocks_.cend()?!it->isEmpty():*old!=*it;}
+        ticketRewards_=std::move(rewards);goldBlocks_=std::move(golds);
+        if(changed)render();
+    }
     // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
     std::function<void()> onShown;
     // The tip of each page read: the merits and rosettes of the table follow the chain while this tab stays open.
@@ -1072,7 +1109,11 @@ public:
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
-        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new GapRosetteDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(24);table_->horizontalHeader()->setFixedHeight(28);table_->setItemDelegateForColumn(4,new TicketStageDelegate(table_));table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");
+        connect(table_->model(),&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& from,const QModelIndex& to){++tableWrites_;
+            const int sorted=table_->horizontalHeader()->sortIndicatorSection();if(sorted>=from.column()&&sorted<=to.column())++sortedWrites_;});
+        for(const auto signal:{&QAbstractItemModel::rowsInserted,&QAbstractItemModel::rowsRemoved})connect(table_->model(),signal,this,[this]{++tableWrites_;++sortedWrites_;});
+searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new GapRosetteDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(24);table_->horizontalHeader()->setFixedHeight(28);table_->setItemDelegateForColumn(4,new TicketStageDelegate(table_));table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
         table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-top:0;border-bottom-left-radius:10px;border-bottom-right-radius:10px;selection-background-color:#1c525b;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView{background:#0a2a30;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-top:1px solid #17434d;border-right:1px solid #1d4b52;border-bottom:1px solid #2b6f78;padding:2px 8px;} QTableWidget#pgn-network-ticket-table QHeaderView::section:last{border-right:0;} QTableWidget#pgn-network-ticket-table::item{padding:0px 6px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#1c525b;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(0);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,22);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);
         // One block (Alex, 20 Dec 2026): what to look for, whose tickets, which stages, then the rows.
