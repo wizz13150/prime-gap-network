@@ -79,11 +79,15 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
     document.body.appendChild(host);
     const canvas=host.querySelector('canvas'), ctx=canvas.getContext('2d');
     let told='';
-    const say=text=>{if(text!==told)tell?.(told=text);};
+    // ink: the colour of the best merit the line ends with, when it names one.
+    const say=(text,ink='')=>{if(text!==told)tell?.(told=text,ink);};
     let period=7*86400, local=false, from=0, to=1, first=0, last=1;
     let message='Waiting for the verified chain…', hover=null, dragging=null, frame=0;
     let winnerTimer=0, selectedBlock=0;
     const winners=new Map();
+    // Blocks whose Gold beat the best merit of the chain when it was found: height -> merit as shown and its colour
+    // in the ranking. The tab sends the whole list; a light node sends none and every block stays gold.
+    const records=new Map();
     function focusBlock(height=0) {
         if(height===selectedBlock)return;
         selectedBlock=height;
@@ -135,6 +139,13 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
                 if(winners.size>128)winners.delete(winners.keys().next().value);
                 repaint();
             }
+            return;
+        }
+        if(m.action==='records'){
+            records.clear();
+            for(const [height,merit,color] of m.records??[])
+                if(Number.isInteger(height)&&/^#[0-9a-f]{6}$/i.test(color))records.set(height,{merit:String(merit),color});
+            repaint();
             return;
         }
         focusBlock();
@@ -218,6 +229,11 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             dot(px,rail,2.6,'#ffd700');// The app's Gold: a block is a Gold's (Alex, 22 Dec 2026), never the grey of a ticket being searched (Robert).
             lastDot=px;
         }
+        // The records over the ordinary blocks, each one drawn whatever its neighbours.
+        if(records.size)for(let i=start;i<end;i++){
+            const record=records.get(pts[i].height);
+            if(record)dot(x(pts[i].time),rail,3.2,record.color);
+        }
         curve('average','#06161b',4.5);
         curve('average','#fff',2.2);
         if(end===start+1)dot(x(pts[start].time),y(pts[start].average),2.2,'#fff');
@@ -234,9 +250,11 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         dot(px,y(p.rate),3,'#5fd3a8');dot(px,y(p.average),3,'#fff');
         focusBlock(onRail?p.height:0);
         if(onRail)dot(px,rail,4.5,'white');
+        const record=records.get(p.height);
         say('Block '+p.height+' · '+date(p.time,'full')+(onRail?
             ' · Tickets settled '+p.count+' · Winner '+(winners.get(p.height)??'…'):
-            ' · Rate '+p.rate+' tickets/h · 2 h average '+p.average.toFixed(1)+' tickets/h'));
+            ' · Rate '+p.rate+' tickets/h · 2 h average '+p.average.toFixed(1)+' tickets/h')+
+            (record?' · Best merit '+record.merit:''),record?.color);
     }
     const custom=(begin,span)=>{
         if(period!==null)choosePeriod?.(null);

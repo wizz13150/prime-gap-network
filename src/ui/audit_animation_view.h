@@ -15,6 +15,9 @@ public:
  AuditAnimationView(Reader,Projection,QWidget* parent=nullptr);
  ~AuditAnimationView()override;
  void setTicketSeriesReader(TicketSeriesReader::Read read);
+ // The blocks whose Gold beat the best merit of the chain, for the graph: rows [height, merit as shown, colour "#rrggbb"].
+ // Sent to the page only when the list changed, and again each time the graph is shown.
+ void setRecordBlocks(const QJsonArray& records);
  void preview();
  // What the graph is still waiting for, empty once it is drawn.
  QString loadingStep()const;

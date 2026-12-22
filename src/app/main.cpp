@@ -53,6 +53,8 @@
 #include <QElapsedTimer>
 #include "ui/vanity_view.h"
 #include "ui/social_view.h"
+#include "ui/social_leaderboard_table.h"
+#include <cmath>
 #include "ui/social_access_session.h"
 #include "ui/social_remote_access_signer.h"
 #include "ui/social_display_session.h"
@@ -1148,6 +1150,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       current->tipHash==snapshot.value("bestblockhash").toString()&&
       current->height==snapshot.value("height").toInteger(-1);
   });community=networkWork;}else community=pgn::ui::createCommunityView(bookings,nullptr,[canvas](const QString& id){return pgn::ui::miningDeviceAccent(canvas,id);});tabs->addTab(community,testnetMode?"Network work":"Community");
+ // The graph of tab 02 colours the blocks whose Gold beat the best merit of the chain (Alex, 22 Dec 2026).
+ std::function<void(const QJsonArray&)> showRecordBlocks;
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  if(networkWork){auto* animation=new pgn::ui::AuditAnimationView([&inspectWallet,useLocalCore,gatewayStatus,goldOnlyTestnet](qint64 height,const QString& hash,const QJsonArray& watched,auto done){
   if(useLocalCore){
@@ -1187,6 +1191,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   done({},QStringLiteral("Waiting for the ticket series source"));
  });
+ showRecordBlocks=[animation=QPointer<pgn::ui::AuditAnimationView>(animation)](const QJsonArray& records){if(animation)animation->setRecordBlocks(records);};
  networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);networkWork->graphStep=[graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{return graph?graph->loadingStep():QString{};};auditAnimation=animation;}
 #endif
  bookings->onSelect=[tabs,community](const QString& id){tabs->setCurrentWidget(community);pgn::ui::selectCommunityBooking(community,id);};
@@ -1600,7 +1605,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(networkWork)explorer->onRewardsStep=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QString step){if(work)work->setRosetteStep(step);};
   // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.
   social->setRankedRangeAsyncReader([weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](qint64 from,pgn::ui::SocialView::RankedRangeAnswer done){if(weak)weak->readBestRanges(from,std::move(done));else done({},false);});
-  explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social)](QVector<pgn::social::ChainGold> golds){if(weak)weak->setChainGolds(std::move(golds));};
+  // The same Golds, at the same moment, give the chat its cards and the graph of tab 02 its record blocks: a record
+  // is judged as the card judges it, and wears the colour of its merit in the ranking.
+  explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social),showRecordBlocks](QVector<pgn::social::ChainGold> golds){
+   if(showRecordBlocks){QJsonArray records;
+    for(const auto& gold:golds)if(gold.judged&&std::isfinite(gold.merit)&&gold.best>=0&&gold.merit>gold.best&&gold.merit>=pgn::social::MeritRecordFloor)
+     records.append(QJsonArray{gold.height,QString::number(gold.merit,'f',2),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()});
+    showRecordBlocks(records);}
+   if(weak)weak->setChainGolds(std::move(golds));};
   explorer->wantRewards();
  }
  std::function<QString()> currentNameTip;
