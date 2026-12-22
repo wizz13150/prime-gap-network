@@ -164,7 +164,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
         new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];
             // The chat before its first messages: while they are read, and while the node that will give them starts.
-            if(i==0&&!page.loaded&&(page.busy||(nodeState_==NodeState::Starting&&!(identity_.valid()&&services_.read))))return QString("Loading messages")+QChar(0x2026);
+            if(i==0&&!page.loaded&&(page.busy||((nodeState_==NodeState::Starting||nodeState_==NodeState::Silent)&&!(identity_.valid()&&services_.read))))return QString("Loading messages")+QChar(0x2026);
             // The Top 100 read beside the interface: named when it was asked for or never shown yet, silent otherwise.
             if(i==3){if(!rangesBusy_)rangesAsked_=false;else if((rangesAsked_||!rangesRead_)&&rangeRows_&&!rangeRows_->isHidden())return QString("Reading best ranges")+QChar(0x2026);}
             if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
@@ -442,7 +442,7 @@ struct SocialView::ChatCacheWriter{std::atomic_bool writing{false};QMutex guard;
 QString SocialView::savedChatStatus()const{
     const QString saved=QString::fromUtf8("Saved messages \u00b7 ");
     if(identity_.valid()&&services_.read)return saved+QString::fromUtf8("updating\u2026");
-    return saved+(nodeState_==NodeState::Starting?QString::fromUtf8("the node is starting\u2026"):nodeState_==NodeState::Absent?QString("the node is not running"):QString("social service not connected"));
+    return saved+(nodeState_==NodeState::Starting?QString::fromUtf8("the node is starting\u2026"):nodeState_==NodeState::Silent?QString("the node does not answer, trying again"):nodeState_==NodeState::Absent?QString("the node is not running"):QString("social service not connected"));
 }
 void SocialView::setNodeState(NodeState state,QString why){
     if(state==nodeState_&&why==nodeWhy_)return;nodeState_=state;nodeWhy_=std::move(why);
@@ -564,6 +564,7 @@ void SocialView::updateAccess(){
         p.count->setText(p.loaded?QString("%1 %2 loaded").arg(count).arg(nouns[i]):QString{});
         if(i==0&&chatSaved_){pageState(0,"saved",savedChatStatus());continue;}
         if(!connected&&nodeState_==NodeState::Starting){pageState(i,"loading",QString::fromUtf8("The node is starting \u00b7 ")+QString(nouns[i])+" load as soon as it answers");p.empty->setText("The node is starting. Nothing to do: the "+QString(nouns[i])+" load as soon as it answers.");p.dataSlot->setCurrentIndex(1);}
+        else if(!connected&&nodeState_==NodeState::Silent){pageState(i,"loading","The node does not answer, trying again");p.empty->setText("The node does not answer. Nothing to do: the "+QString(nouns[i])+" load as soon as it does.");p.dataSlot->setCurrentIndex(1);}
         else if(!connected&&nodeState_==NodeState::Absent){pageState(i,"offline","The node is not running"+(nodeWhy_.isEmpty()?QString{}:QString::fromUtf8(" \u00b7 ")+nodeWhy_.left(120)),nodeWhy_);p.empty->setText("The node is not running: the "+QString(nouns[i])+" cannot be loaded.");p.dataSlot->setCurrentIndex(1);}
         else if(!connected){pageState(i,"offline","Offline · social service not connected");p.empty->setText("Connect an authenticated social service to load "+QString(nouns[i])+".");p.dataSlot->setCurrentIndex(1);}
         else if(!p.loaded){pageState(i,"ready","Ready to load "+QString(nouns[i]));p.empty->setText("No "+QString(nouns[i])+" loaded yet.");p.dataSlot->setCurrentIndex(1);}
@@ -876,6 +877,10 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
                     weak->leaderboardWindows_={social::Window::AllTime,social::Window::Day};
             }
         }
+        // The node may still be computing the ranking it did not answer in time. Another period asked for at once would
+        // wait behind it and hold one more of its sixteen readers, until the wallet and the chat find none left
+        // (ALEX, 23 Dec 2026, 3 min 30): the periods read ahead wait a minute.
+        if(!error.isEmpty())for(auto& after:weak->leaderboardWarmAfter_)after=qMax(after,QDateTime::currentSecsSinceEpoch()+60);
         for(auto& completion:replies){
             if(!weak||weak->leaderboardIdentityGeneration_!=identityGeneration)return;
             completion(snapshot,error);
@@ -1548,6 +1553,7 @@ void SocialView::updateChatSend(){
     if(services_.sendChat){reason=!p.sendWhy.isEmpty()?p.sendWhy:"Sending unavailable · authenticated availability required.";
         if(connected)reason=p.sendNotice.isEmpty()?"Enter to send · Shift+Enter for a new line":p.sendNotice;}
     if(!identity_.valid()&&nodeState_==NodeState::Starting)reason="Sending opens once the node has started.";
+    if(!identity_.valid()&&nodeState_==NodeState::Silent)reason="Sending opens again once the node answers.";
     if(!identity_.valid()&&nodeState_==NodeState::Absent)reason="Sending unavailable · the node is not running.";
     if(!error.isEmpty())reason=error;
     p.reason->setText(reason.left(256));p.reason->setToolTip(safeTip(reason));

@@ -1100,7 +1100,9 @@ private:
         // Rosettes reach this node after their report, while the rows stay the same (Alex, 22 Dec 2026).
         else if(!exact)guard->askWaitingRosettes(guard->waitingPage_);
         if(turned&&!exact)guard->table_->verticalScrollBar()->setValue(0);
-        if(guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount()){guard->table_->selectRow(0);}
+        // No ticket is chosen for the reader: the table opens at its top with nothing selected (Alex, 23 Dec 2026). Only a
+        // number searched for selects the ticket found.
+        if(exact&&guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount())guard->table_->selectRow(0);
         else if(!exact&&(changed||guard->retryDetail_)&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);
         if(!exact&&guard->isVisible())guard->prefetchVisible();
     });}

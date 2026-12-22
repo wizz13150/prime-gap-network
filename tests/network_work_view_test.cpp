@@ -3,6 +3,7 @@
 #include "ui/render/horizon_workspace_style.h"
 #include <QDir>
 #include <QEventLoop>
+#include <QScrollBar>
 #include <QTimer>
 #include <iostream>
 #include <memory>
@@ -13,7 +14,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QJsonArray leases,reports,audits;for(int i=1;i<=100;++i){const auto id=QString::number(i,16).rightJustified(64,'0');leases.append(QJsonObject{{"request",id},{"ticket_number",QString::number(i)},{"start","150000000000000000000"},{"end","150000200000000000000"},{"state","reported"},{"issued",i},{"report_root",QString(64,'c')}});reports.append(QJsonObject{{"request_id",id},{"report_root",QString(64,'c')},{"block",QString(64,'d')},{"height",120}});audits.append(QJsonObject{{"request_id",id},{"jobs",QJsonArray{QJsonObject{{"slot",0},{"attempt",0},{"state","assigned"}}}}});}
  QJsonObject page{{"leases",leases},{"reports",reports},{"audits",audits},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",100}};int pageReads=0,detailReads=0;QString error;
  NetworkWorkView view([&](int,NetworkWorkView::Result consume){++pageReads;consume(page,error);},[&](const QString&,NetworkWorkView::Result consume){++detailReads;consume({},"Unexpected per-ticket RPC");});view.resize(1280,800);view.show();app.processEvents();
- auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->rowCount()==100,"100 real widget rows");
+ auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->selectedItems().isEmpty()&&table->verticalScrollBar()->value()==0&&view.property("pgn_selected_ticket_evidence").toJsonObject().isEmpty(),"the table opens with a ticket chosen for the reader");table->selectRow(0);app.processEvents();need(table->rowCount()==100,"100 real widget rows");
  // Report submission and mining lease times describe different events.
  auto timed=leases[0].toObject();
  const qint64 issuedAt=1796528072, expiresAt=1796531672, reportedAt=1796552755;
@@ -832,6 +833,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   filter->click();app.processEvents();
   const auto evidence=[&](){return mine.property("pgn_selected_ticket_evidence").toJsonObject();};
   const auto refreshMine=[&](){reload->click();app.processEvents();};
+  need(evidence().isEmpty()&&visible->selectedItems().isEmpty(),"My tickets chose a ticket for the reader");visible->selectRow(0);app.processEvents();
   need(visible->rowCount()==2&&!evidence().isEmpty()&&reads==0,"my tickets control evidence");
   for(int n=0;n<2;++n){auto row=rows[n].toObject();row.insert("report_root",QString(64,'d'));rows[n]=row;}
   refreshMine();

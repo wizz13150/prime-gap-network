@@ -49,7 +49,7 @@ public:
     void refreshExpiredLeaderboardWindow(qint64 nowMs=QDateTime::currentMSecsSinceEpoch());
     // What the node this Horizon reads is doing while no social service answers yet: the chat then says that it is
     // starting, or that it is not running, instead of "not connected" (Alex, 23 Dec 2026). Unknown keeps the plain text.
-    enum class NodeState{Unknown,Starting,Absent};
+    enum class NodeState{Unknown,Starting,Silent,Absent};  // Silent: it runs and does not answer
     void setNodeState(NodeState state,QString why={});
 private:
     // The chat kept between two openings (social_chat_cache.h): shown until the node answers, read and written beside

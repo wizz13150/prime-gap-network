@@ -579,6 +579,10 @@ static void savedChat(const QString& folder){
     QSet<QString> ids;for(int row=0;row<list->count();++row)ids.insert(ui::SocialMessageDelegate::row(list->model()->index(row,0)).id);
     check(list->count()==60&&ids.size()==60&&!ids.contains("m0000")&&ids.contains("m0060")&&second.property("pgn_social_state_0")!="saved","the node's messages did not replace the ones kept");
     check(unread==-1,"the chat kept raised a count of unread messages");
+    // The node stops answering while the chat is open: its last messages stay on screen (Alex, 23 Dec 2026).
+    QThreadPool::globalInstance()->waitForDone();
+    second.setIdentity({});second.setNodeState(ui::SocialView::NodeState::Silent);settle(80);
+    check(list->count()==60&&second.property("pgn_social_state_0")=="saved","the chat was emptied when the node stopped answering");
     QThreadPool::globalInstance()->waitForDone();
 }
 int main(int argc,char** argv){
