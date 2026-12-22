@@ -126,6 +126,24 @@ inline QRect HorizonTitleButtonRect(QRect buttons, QRect frame, QRect client, in
     return QRect(left, buttons.top(), width, height);
 }
 
+// The look of the button laid on the title bar: its ground is the title bar itself. Alpha 2 of 255 cannot be seen and still
+// receives the pointer: a fully clear pixel would let the click through. Never an alpha of 1 here: a style sheet reads it
+// as 100 percent, and the button was a white square (Alex, 22 Dec 2026).
+inline void HorizonTitleButtonLook(QToolButton* button)
+{
+    button->setAttribute(Qt::WA_TranslucentBackground);
+    button->setStyleSheet("QToolButton{border:0;border-radius:0;padding:0;background:rgba(255,255,255,2);}"
+                          "QToolButton:hover{background:#203740;}QToolButton:pressed{background:#0d4948;}");
+    QPixmap line(24, 24);
+    line.setDevicePixelRatio(2);
+    line.fill(Qt::transparent);
+    QPainter painter(&line);
+    painter.fillRect(QRectF(1, 9.5, 10, 1.5), QColor("#a0f4e3"));
+    painter.end();
+    button->setIcon(QIcon(line));
+    button->setIconSize(QSize(12, 12));
+}
+
 // The main window keeps its own Windows title bar (theme, drag, Snap, system buttons). The hide button of the top bar is
 // shown there by a small owned window laid on the caption; whenever it cannot be placed, the one in the top bar stays.
 class HorizonMainWindow final : public QMainWindow {
@@ -139,23 +157,12 @@ public:
         title_ = new QToolButton(this);
         title_->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint | Qt::WindowDoesNotAcceptFocus);
         title_->setAttribute(Qt::WA_ShowWithoutActivating);
-        title_->setAttribute(Qt::WA_TranslucentBackground);
         title_->setObjectName("pgn-hide-to-tray-title");
         title_->setAccessibleName(button->accessibleName());
         title_->setToolTip(button->toolTip());
         title_->setFocusPolicy(Qt::NoFocus);
         title_->setMinimumSize(1, 1);
-        // Alpha 1 is invisible and still receives the pointer: a fully clear pixel would let the click through.
-        title_->setStyleSheet("QToolButton{border:0;border-radius:0;padding:0;background:rgba(255,255,255,1);}"
-                              "QToolButton:hover{background:#203740;}QToolButton:pressed{background:#0d4948;}");
-        QPixmap line(24, 24);
-        line.setDevicePixelRatio(2);
-        line.fill(Qt::transparent);
-        QPainter painter(&line);
-        painter.fillRect(QRectF(1, 9.5, 10, 1.5), QColor("#a0f4e3"));
-        painter.end();
-        title_->setIcon(QIcon(line));
-        title_->setIconSize(QSize(12, 12));
+        HorizonTitleButtonLook(title_);
         connect(title_, &QToolButton::clicked, button, &QToolButton::click);
 #endif
     }

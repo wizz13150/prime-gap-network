@@ -2,6 +2,7 @@
 #include "ui/horizon_tray.h"
 #include "ui/render/horizon_native_frame.h"
 #include <QHBoxLayout>
+#include <QImage>
 #include <QMainWindow>
 #include <cstdio>
 #include <cstdlib>
@@ -27,11 +28,28 @@ static void geometry()
     require(HorizonTitleButtonRect(buttons, frame, {-5992, 205, 1200, 640}, 350).isEmpty(), "never over the content");
 }
 
+static void look()
+{
+    QToolButton button;
+    HorizonTitleButtonLook(&button);
+    button.setFixedSize(48, 30);
+    QImage drawn(48, 30, QImage::Format_ARGB32);
+    drawn.fill(Qt::transparent);
+    button.render(&drawn, {}, {}, QWidget::DrawChildren);
+    const int ground = qAlpha(drawn.pixel(3, 3));
+    std::printf("title button ground: alpha %d of 255\n", ground);
+    require(ground >= 1 && ground <= 4, "the ground of the title button is the title bar, and still takes the pointer");
+    int bright = 0;
+    for (int y = 0; y < 30; ++y) for (int x = 0; x < 48; ++x) bright += qAlpha(drawn.pixel(x, y)) > 150;
+    require(bright >= 8 && bright <= 60, "only its low line is drawn");
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
     require(app.platformName() == "offscreen", "run this test with -platform offscreen");
     geometry();
+    look();
     HorizonMainWindow host;
     auto* bar = new QWidget;
     auto* top = new QHBoxLayout(bar);

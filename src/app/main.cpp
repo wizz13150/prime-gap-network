@@ -105,6 +105,7 @@
 #include "ui/component_status_strip.h"
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
+#include "ui/remembered_work_page.h"
 #include "ui/audit_animation_view.h"
 #include "ui/audit_explorer_view.h"
 #include "ui/network_metrics_view.h"
@@ -1048,8 +1049,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::ui::NetworkWorkView* networkWork=nullptr;pgn::ui::AuditAnimationView* auditAnimation=nullptr;
  if(testnetMode){
   const auto seenWorkPage=std::make_shared<bool>(false);
+  // Until this node's service answers, the Core's page is completed by the last one the service gave (Alex, 22 Dec 2026).
+  const auto lastWorkPage=std::make_shared<pgn::ui::RememberedWorkPage>(pgn::app::mutableDataRoot(root)+"/runtime/last-ticket-page.json");
   const auto workReader=[&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
-                         seenWorkPage]
+                         seenWorkPage,lastWorkPage]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume,bool newestOnly=false){
    // Said to the diagnostics: which source served the page, and why the gateway did not when it did not.
    const auto note=[shell=QPointer<QWidget>(&window)](const char* source,const QString& reason){
@@ -1057,9 +1060,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     shell->setProperty("pgn_work_page_source",QString::fromLatin1(source));
     shell->setProperty("pgn_work_page_reason",reason);
    };
-   const auto local=[&inspectWallet,offset,id](auto done){
-    if(id.isEmpty())pgn::ui::readWalletTicketPage(inspectWallet,offset,std::move(done));
-    else pgn::ui::readWalletTicketDetails(inspectWallet,id,std::move(done));
+   const auto local=[&inspectWallet,offset,id,lastWorkPage,goldOnlyTestnet](std::function<void(QJsonObject,QString)> done){
+    if(id.isEmpty())pgn::ui::readWalletTicketPage(inspectWallet,offset,[offset,lastWorkPage,goldOnlyTestnet,done=std::move(done)](QJsonObject page,QString error){
+     if(goldOnlyTestnet&&offset==0&&error.isEmpty())page=lastWorkPage->complete(std::move(page),QDateTime::currentSecsSinceEpoch());
+     done(std::move(page),std::move(error));
+    });
+    else pgn::ui::readWalletTicketDetails(inspectWallet,id,[id,lastWorkPage,done=std::move(done)](QJsonObject ticket,QString error){
+     if(!error.isEmpty())if(auto kept=lastWorkPage->ticket(id);!kept.isEmpty()){done(std::move(kept),{});return;}
+     done(std::move(ticket),std::move(error));
+    });
    };
    // The Core can open the table with historical rows. Once the live view is
    // loaded, keep its pending rows and dates during a temporary relay outage.
@@ -1068,8 +1077,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    if(workGateway&&workGateway->ready()){
     workGateway->readWorkView("tickets",offset,id.isEmpty()?100:1,id,
-      [mayReadLocal,local,note,workGateway,seenWorkPage,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
+      [mayReadLocal,local,note,workGateway,seenWorkPage,lastWorkPage,offset,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
        if(error.isEmpty()&&page)*seenWorkPage=true;
+       if(error.isEmpty()&&page&&offset==0)lastWorkPage->keep(view,QDateTime::currentSecsSinceEpoch());
        const bool fallBack=!error.isEmpty()&&mayReadLocal();
        const auto detail=error.isEmpty()?QString{}:workGateway->workFailure();
        note(fallBack?"core":"gateway",detail.isEmpty()?error:error+QStringLiteral(" (")+detail+QLatin1Char(')'));

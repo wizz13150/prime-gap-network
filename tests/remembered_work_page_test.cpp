@@ -1,0 +1,65 @@
+// Tab 02 at opening: the page of the Core alone, completed by the last page of the node's service (Alex, 22 Dec 2026).
+#include "ui/remembered_work_page.h"
+#include <QCoreApplication>
+#include <QTemporaryDir>
+#include <iostream>
+using pgn::ui::RememberedWorkPage;
+
+int main(int argc,char** argv){
+    QCoreApplication app(argc,argv);
+    int checks=0,failures=0;
+    const auto check=[&](bool yes,const char* why){++checks;if(!yes){++failures;std::cout<<"FAIL "<<why<<std::endl;}};
+    constexpr qint64 now=1797966000;
+    const QString chain(64,'a');
+    const auto id=[](int n){return QString::number(n,16).rightJustified(64,'0');};
+    const auto settled=[&](int n,qint64 issued){
+        QJsonObject lease{{"request",id(n)},{"ticket_number",QString::number(n)},{"start",QString::number(n*10)},{"end",QString::number(n*10+10)},
+            {"miner_script","0014aa"},{"report_root",id(n+5000)},{"settlement_height",800}};
+        if(issued>0){lease.insert("issued_time",issued);lease.insert("issued_time_source","issuer_wall");}
+        return lease;};
+    const auto pending=[&](int n,qint64 issued,bool report=true){
+        QJsonObject lease{{"request",id(n)},{"ticket_number",QString::number(n)},{"start",QString::number(n*10)},{"end",QString::number(n*10+10)},
+            {"miner_script","0014aa"},{"source","gateway_pending"},{"state",report?"report_submitted":"assigned"}};
+        if(report)lease.insert("report_root",id(n+5000));
+        if(issued>0){lease.insert("issued_time",issued);lease.insert("deadline_time",issued+3600);}
+        return lease;};
+    const auto page=[&](const QJsonArray& leases,int total,const QString& genesis){
+        QJsonArray reports;for(const auto& value:leases)if(value.toObject().contains("report_root"))reports.append(QJsonObject{{"request_id",value.toObject().value("request")}});
+        return QJsonObject{{"genesis",genesis},{"height",843},{"bestblockhash",id(9)},{"active_lease_count",total},{"leases",leases},{"reports",reports},{"audits",QJsonArray{}}};};
+    const auto lease=[](const QJsonObject& from,int row){return from.value("leases").toArray().at(row).toObject();};
+    QTemporaryDir folder;const auto file=folder.filePath("last-tickets.json");
+
+    const auto core=page({settled(10,0),settled(11,0),settled(12,0),settled(13,0)},4,chain);
+    RememberedWorkPage first(file);
+    check(first.complete(core,now)==core,"nothing kept yet: the page of the Core as it is");
+
+    // The last session: 20 searching, 21 reported, 22 past its hour, 12 not settled yet, 10 and 11 settled.
+    const auto last=page({pending(20,now-600,false),pending(21,now-1200),pending(22,now-3600),pending(12,now-3000),settled(10,now-9000),settled(11,now-9100)},6,chain);
+    check(first.keep(last,now-120),"the page of the service is kept");
+    check(!first.keep(page({pending(23,now-10)},1,chain),now-100),"not written again within 30 s");
+    check(!first.keep(last,now-60),"nor when no ticket changed");
+
+    RememberedWorkPage next(file);const auto done=next.complete(core,now);
+    check(done.value("leases").toArray().size()==6,"the two tickets still in their hour, then the four of the chain");
+    check(lease(done,0).value("ticket_number")=="20"&&lease(done,1).value("ticket_number")=="21","the tickets under way stand first");
+    check(lease(done,2).value("ticket_number")=="10"&&lease(done,2).value("issued_time").toInteger()==now-9000&&lease(done,3).value("issued_time").toInteger()==now-9100,"a settled ticket has its hour at once");
+    check(lease(done,4).value("ticket_number")=="12"&&lease(done,4).contains("settlement_height")&&lease(done,4).value("issued_time").toInteger()==now-3000,"settled while Horizon was closed: settled, with its hour");
+    check(!lease(done,5).contains("issued_time"),"an hour nobody gave is not invented");
+    check(done.value("active_lease_count").toInteger()==6&&done.value("height")==core.value("height")&&done.value("bestblockhash")==core.value("bestblockhash"),"the head stays the one of the Core");
+    check(done.value("reports").toArray().size()==5,"with their reports");
+    const auto evidence=next.ticket(id(21));
+    check(evidence.value("leases").toArray().size()==1&&lease(evidence,0).value("ticket_number")=="21"&&evidence.value("reports").toArray().size()==1,"a click on a ticket under way shows its evidence");
+    check(next.ticket(id(10)).isEmpty()&&next.ticket(id(77)).isEmpty(),"every other ticket is still read from the chain");
+    check(next.complete(core,now+4000).value("leases").toArray().size()==4,"an hour later no old ticket comes back");
+    const auto other=page({settled(10,0)},1,QString(64,'b'));
+    check(next.complete(other,now)==other,"another chain takes nothing");
+
+    auto foreign=settled(12,0);foreign.insert("miner_script","0014bb");
+    check(!lease(next.complete(page({foreign},1,chain),now),2).contains("issued_time"),"the hour of one miner is never given to another");
+    QJsonArray full;for(int n=100;n<200;++n)full.append(settled(n,0));
+    check(next.complete(page(full,3000,chain),now).value("leases").toArray().size()==100,"a page stays a page");
+    {QFile broken(file);check(broken.open(QIODevice::WriteOnly)&&broken.write("{\"schema\":")>0,"broken file written");}
+    check(RememberedWorkPage(file).complete(core,now)==core,"a damaged file changes nothing");
+    std::cout<<(failures?"FAIL ":"PASS ")<<checks<<" checks, "<<failures<<" failures"<<std::endl;
+    return failures?1:0;
+}
