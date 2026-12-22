@@ -717,6 +717,118 @@ class OneSearchPerAudit(shown.Bench):
     def test_a_search_begun_in_the_block_that_lost_is_kept_out_of_a_block(self):
         self.replaced_block(holds=False, begun_in_it=True)
 
+    def gold_after_ticket(self, later, under_way=False, begun_in_it=False, refused=False):
+        """Bench zero-doublon73, 22 Dec 2026, ticket 906: a report whose Gold still waited for its block was held by
+        another Gold's block, then won one 10 s later (or once its ticket was settled). Core reads a second audit
+        there, of the same report: its draw, answers and searches follow it, nobody computes them again."""
+        number, member = next((n, p) for n, p in sorted(self.placed.items()) if p.path)
+        at, nodes = m.HEIGHT + later, (self.left, self.right)
+        request = member.deposit.report.request
+        gold = replace(member, height=at, block=m.vectors.beacon(80 + later), position=0, path=())
+
+        def second_place(node):
+            index, rpc = node.service.autonomous.index, node.gateway.rpc.call
+            advance = index.advance
+
+            def advanced(*args):
+                done = advance(*args)
+                if at in index.blocks:
+                    index.blocks[at] = gold.block, (gold,)
+                return done
+
+            def core(method, args):
+                if method == "getpgngoldauditdraw" and args[0] == number and len(args) == 2:  # the Gold's own; the
+                    # ticket's, asked with its block, says audited: settled, or superseded by this Gold
+                    return dict(rpc(method, args), claim_block=gold.block, beacon=gold.block, seed=m.open_audit_seed(
+                        m.CHAIN, gold.block, request, member.deposit.report.identity[::-1].hex()), audited=False,
+                        window=shown.RULES.draw.window(node.height - at))
+                if method == "pgnpreviewearlyaudit" and node.height >= at:
+                    for height, beacon in self.blocks.items():
+                        if not refused and shown.RULES.prior_anchor_allowed(at, height):
+                            job = ar.AuditJob.from_prior_draw(
+                                shown.RULES, ar.Placed(gold.deposit, None, None, 0, ()), height,
+                                dict(node.draw(gold, beacon), prior=True, universal=True)).placed_in(gold)
+                            try:
+                                job.verify(m.key, bytes.fromhex(args[7]), m.verify)
+                            except ValueError:
+                                continue
+                            return dict(answers_verified=True, autonomous_opening_verified=True, request_id=request,
+                                        report_id=gold.deposit.report.identity[::-1].hex(), challenge_anchor=beacon,
+                                        receipt_hex=args[7])
+                    raise shown.CoreRpcError(-25, "Early audit author outside the draw")
+                return rpc(method, args)
+            index.advance, node.gateway.rpc.call = advanced, core
+
+        def blocks(first, last):
+            for height in range(first, last + 1):
+                self.blocks[height] = m.BLOCK if height == m.HEIGHT else m.vectors.beacon(80 + height - m.HEIGHT)
+                for node in nodes:
+                    node.height = height
+                    node.service.step()
+                self.talk(*nodes)
+        for node in nodes:
+            second_place(node)
+        moved = []
+
+        def meanwhile():
+            if under_way and not moved and key(task)[0] == request:
+                moved.append(key(task))
+                blocks(m.HEIGHT + begun_in_it, at)
+                for node in nodes:
+                    self.assertNotIn(moved[0], [key(t) for t in self.takes(node.miner(m.OWNER), node)],
+                                     "an audit under way is handed to nobody else")
+        worker = self.auditor(self.left, m.A, 18, meanwhile)
+        if begun_in_it:  # nodes that see this report in the block only: its audits are drawn on the block itself
+            for node in nodes:
+                with closing(sqlite3.connect(node.database)) as db, db:
+                    db.execute("DELETE FROM compact_gold_deposits")
+                node.service.step()
+            blocks(m.HEIGHT, m.HEIGHT)
+            self.assertFalse(any(job.prior for job, _ in self.left.service.autonomous.jobs.values()))
+        while tasks := self.takes(worker, self.left):
+            for task in tasks:  # the other tickets are settled by those blocks: a search of theirs may stop
+                self.assertTrue(worker.compute(task) or key(task)[0] != request, self.events)
+        if not under_way:
+            blocks(m.HEIGHT + begun_in_it, at)
+        for node in nodes:
+            node.service.step()
+            if refused:
+                node.service.step()
+                self.assertEqual(node.service.autonomous.jobs[request][0].draw.beacon, gold.block, "Core's own draw")
+                self.assertNotIn(request, node.service.autonomous.answers, "its audits are open again")
+                continue
+            self.assertIn(request, node.service.autonomous.jobs, "the Gold waits for its audit")
+            self.assertEqual(len(node.service.autonomous.answers[request]), 2, "the two answers it already had")
+            self.assertFalse(self.takes(node.miner(m.OWNER), node))
+            self.assertIn(request, node.service.receipt_pieces, "Core accepts these two answers for the Gold")
+        self.assertEqual([] if refused else [self.searched[request, slot] for slot in (0, 1)],
+                         [] if refused else [1, 1], "each audit is computed once")
+
+    def test_a_ticket_then_gold_of_the_next_block_keeps_its_audits(self):
+        self.gold_after_ticket(1)
+
+    def test_a_ticket_then_gold_of_the_next_block_keeps_its_searches(self):
+        self.gold_after_ticket(1, under_way=True)
+
+    def test_a_settled_ticket_then_gold_keeps_its_audits(self):
+        self.gold_after_ticket(2)
+
+    def test_audits_drawn_on_the_ticket_s_own_block_follow_its_gold(self):
+        self.gold_after_ticket(1, begun_in_it=True)
+
+    def test_searches_drawn_on_the_ticket_s_own_block_follow_its_gold(self):
+        self.gold_after_ticket(1, under_way=True, begun_in_it=True)
+
+    def test_audits_drawn_on_a_settled_ticket_s_own_block_follow_its_gold(self):
+        self.gold_after_ticket(2, begun_in_it=True)
+
+    def test_answers_core_refuses_for_the_gold_are_not_kept(self):
+        """Fable, 22 Dec 2026: other auditors drawn for the Gold on the same block. Its audits are done again."""
+        self.gold_after_ticket(1, begun_in_it=True, refused=True)
+
+    def test_answers_core_refuses_for_the_gold_of_a_settled_ticket_are_not_kept(self):
+        self.gold_after_ticket(2, begun_in_it=True, refused=True)
+
     def test_an_answer_to_a_report_out_of_its_hour_then_placed_is_kept(self):
         """Fable, 18 Dec 2026: A searches a report not yet in a block; its hour ends, then a block that was mined
         before holds it. Core draws it on that block; A's answer, drawn on the anchor before, is never lost."""

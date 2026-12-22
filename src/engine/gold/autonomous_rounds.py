@@ -744,6 +744,9 @@ class AutonomousRounds:
         # audits deviennent affectables dès que la ligne est orange"): request -> (job, draw, anchor height).
         # Their answers are kept under prior_key(request) until a block holds the report.
         self.prior = {}
+        # Tickets settled on a draw from before their block: request -> (job, draw, anchor height, answers). The Gold of
+        # such a ticket can still win a later block, where Core reads its audits again (_follow_places).
+        self.settled_draws = {}
         self.offered = {}  # subject or prior_key(request) -> {(slot, actor)}: who an audit was handed to, never shown
         self.anchors = {}  # subject -> anchor height of a placed report audited before its block
         # The ticket table is the same on every node (Alex, 17 Dec 2026): the audits taken and answered before a
@@ -850,7 +853,7 @@ class AutonomousRounds:
                     incomplete = True
             # A report audited before its block keeps its draw and its answers once a block holds it.
             moved, anchors = {}, {}
-            silent = self._leave_lost_blocks(pending)
+            silent = self._follow_places(rules, height, pending)
             incomplete |= bool(silent)
             jobs.update(silent)
             with self.lock:
@@ -1050,28 +1053,53 @@ class AutonomousRounds:
         except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
             return None
 
-    def _leave_lost_blocks(self, pending):
+    def _follow_places(self, rules, height, pending):
         """A report audited before its block, whose block left the branch, is a finished report in no block again: its
         draw, its answers and the searches under way stay with it, whatever block holds it next. Two blocks 71 (bench
         zero-doublon66, 22 Dec 2026): in the other one, the report was taken for a new one, drawn again, and its audit
-        under way for 51 s was handed to a second miner. Returns the jobs Core could not place: kept as they are."""
+        under way for 51 s was handed to a second miner. The same for a ticket held by another Gold's block whose own
+        Gold wins a later one: Core reads its audits again there, under another subject, and ticket 906, answered 90 s
+        before, was drawn again and computed twice (bench zero-doublon73, 22 Dec 2026, blocks 45 and 46, 10 s apart).
+        Returns the jobs Core could not place: kept as they are."""
+        golds = {p.deposit.report.request for p in pending.values() if not p.path}
         with self.lock:
-            held = [(subject, job, draw, self.anchors[subject]) for subject, (job, draw) in self.jobs.items()
-                    if job.prior and subject in self.anchors]
+            self.settled_draws = {request: kept for request, kept in self.settled_draws.items()
+                                  if rules.prior_anchor_allowed(height + 1, kept[2])}
+            for request in golds & self.settled_draws.keys() - self.prior.keys():
+                job, draw, anchor, self.answers[prior_key(request)] = self.settled_draws.pop(request)
+                self.prior[request] = job, draw, anchor
+                self.adopted.add((request, job.draw.beacon))  # Core judges it for the Gold (_leave)
+            held = [(subject, job, draw, self.anchors[subject] if job.prior else
+                     rules.audit_anchor_height(job.placed.height)) for subject, (job, draw) in self.jobs.items()
+                    if (subject in self.anchors if job.prior else job.placed.path and rules.prior_anchor_allowed(
+                        job.placed.height + 1, rules.audit_anchor_height(job.placed.height)))]
         silent = {}
         for subject, job, draw, anchor in held:
             placed = pending.get(subject)
             here = placed == job.placed if placed is not None else self._on_branch(job.placed.block, job.placed.height)
+            request = job.draw.report.request
+            if job.placed.path and here:
+                if request in golds:
+                    here = False
+                elif placed is None:
+                    prior, drawn = self._drawn_on(job, draw, job.draw.beacon, anchor)
+                    with self.lock:
+                        self.settled_draws[request] = (_unplaced(prior), drawn, anchor,
+                                                       dict(self.answers.get(subject, {})))
             drawn = here is False and self._on_branch(job.draw.beacon, anchor)
             if here is None or drawn is None:
                 silent[subject] = job, draw
             if here is not False or not drawn:
                 continue
-            request = job.draw.report.request
+            prior, draw = self._drawn_on(job, draw, job.draw.beacon, anchor)
             with self.lock:
                 if request in self.prior or self.jobs.get(subject, (None,))[0] is not job:
                     continue
-                self.prior[request] = _unplaced(job), self.jobs.pop(subject)[1], self.anchors.pop(subject)
+                del self.jobs[subject]
+                self.anchors.pop(subject, None)
+                self.prior[request] = _unplaced(prior), draw, anchor
+                if request in golds:
+                    self.adopted.add((request, prior.draw.beacon))
                 self.service._drop_receipt(subject)
                 for kept in (self.answers, self.offered, self.disputes):
                     if subject in kept:
@@ -1965,9 +1993,10 @@ class AutonomousRounds:
                 # Not caught up with that block yet (the indexer took more than HEAD_WAIT under 25 miners, WIZZ
                 # bench 19 Dec 2026): "try again", like the changed-head case below, never "unknown report".
                 raise CoreObservationError("Audit head not read yet")
-            if subject not in self.jobs and subject not in self.prior:  # named by its place in a block that lost
-                subject = next((request for request, (job, _, _) in self.prior.items()
-                                if ticket_subject(request, job.draw.report.owner) == subject), subject)
+            if subject not in self.jobs and subject not in self.prior:  # named by a place it left (_follow_places)
+                subject = next((r.request for r in (job.draw.report for job, *_ in (*self.prior.values(),
+                                                                                   *self.jobs.values()))
+                                if ticket_subject(r.request, r.owner) == subject), subject)
             if subject not in self.jobs and subject in self.prior:
                 (job, draw, _), subject = self.prior[subject], prior_key(subject)
             elif subject in self.jobs:
