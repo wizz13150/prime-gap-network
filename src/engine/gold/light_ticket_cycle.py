@@ -25,7 +25,7 @@ from horizon_gold_candidates import combined_scientific_root, iter_gold_candidat
 from horizon_gold_proof import build, canonical_hex, scientific_commitment
 from horizon_report_outbox import ReportOutbox
 from lease_epoch import audit_reissue_challenge, epoch_lease_reference, signed_lease_issuer
-from light_work_client import (WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
+from light_work_client import (AHEAD_WORKERS, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
                                WorkPlanChanged, WorkPlanInactive, WorkRoundAlreadyAudited, WorkServiceUnavailable,
                                work_service_reason)
 from merit_policy import minimum_gap_ratio
@@ -653,7 +653,7 @@ class LightTicketCycle:
                     self.on_publication_wait("Saved ticket unreadable. Checking with the node.")
                 return None
             if (piece.genesis != self.client.genesis or piece.owner != self.script
-                    or piece.worker != getattr(self.client, "worker", 0)
+                    or piece.worker % AHEAD_WORKERS != getattr(self.client, "worker", 0) % AHEAD_WORKERS
                     or piece.request != lane_request(piece.genesis, anchor, piece.range)
                     or time() >= piece.deadline
                     or not self._planned_report_path(piece.ticket_hex()).is_file()):

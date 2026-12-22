@@ -23,8 +23,8 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
-from self_reservations import (HOUR, SKEW, LeaseEnd, SelfReservation, lane_request, lease_end_challenge,
-                               reservation_challenge, worker_generation)
+from self_reservations import (HOUR, SKEW, WORKERS, LeaseEnd, SelfReservation, lane_request, lease_end_challenge,
+                               reservation_challenge, worker_generation, workers_active)
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
                            validate_report_challenge, validate_ticket_challenge, worker_ticket_challenge)
@@ -367,6 +367,15 @@ def _note_key_change(host, port):
     logging.getLogger("light_work_client").warning("%s (%s)", KEY_CHANGED_MESSAGE, origin)
 
 
+# A card holds its next ticket while it computes the present one, each under a worker number of its own: its number and
+# this many above. The nodes already keep one live ticket per worker (voie B): nothing changes for them.
+AHEAD_WORKERS = WORKERS // 2
+
+
+def ahead_name(card):
+    return f"light-reservations-w{card + AHEAD_WORKERS}.json"
+
+
 class LightReservations:
     """A Light Miner's own tickets, kept on its disk (issuer-free chain, no local node).
 
@@ -379,11 +388,13 @@ class LightReservations:
     SCHEMA = "PGN_LIGHT_RESERVATIONS_V1"
     NAME = "light-reservations.json"
 
-    def __init__(self, folder, genesis, owner, worker=0, card_root=None):
+    def __init__(self, folder, genesis, owner, worker=0, card_root=None, card=None):
         # Voie B: one file per worker, so that two cards never share a ticket (worker 0 keeps the old name).
+        # card: whose folder this is, when the card holds its next ticket under a second number (AHEAD_WORKERS).
         name = self.NAME if not worker else f"light-reservations-w{worker}.json"
         self.path = None if folder is None else folder / name
         self.genesis, self.owner, self.worker = genesis, owner, worker
+        self.card = worker if card is None else card
         # The identity's state folder: worker 0 there, worker N in worker-N below it (desktop_light_worker).
         self.card_root = None if card_root is None else Path(card_root)
         self.anchor = self.piece = self.gold = None
@@ -488,16 +499,18 @@ class LightReservations:
     def _sibling_files(self):
         if self.card_root is None or self.path is None:
             return []
-        own_base = self.card_root if not self.worker else self.card_root / f"worker-{self.worker}"
+        own_base = self.card_root if not self.card else self.card_root / f"worker-{self.card}"
         try:
             relative = self.path.parent.relative_to(own_base)
         except ValueError:
             return []
-        files = [self.card_root / relative / self.NAME]
+        files = [self.card_root / relative / self.NAME, self.card_root / relative / ahead_name(0)]
         for folder in sorted(self.card_root.glob("worker-*")):
             number = folder.name[len("worker-"):]
             if number.isdigit() and 0 < int(number) < 64:
                 files.append(folder / relative / f"light-reservations-w{int(number)}.json")
+                if int(number) < AHEAD_WORKERS:
+                    files.append(folder / relative / ahead_name(int(number)))
         return [path for path in files if path != self.path]
 
     def proven_gold(self):
@@ -670,7 +683,8 @@ class LightWorkClient:
         self._work_route_lock = Lock()
         self._ca_file = ca_file
         self._door_lock = Lock()
-        self._door_tickets = None
+        self._door_tickets = None  # the reservations last used, among those of this card's two numbers
+        self._door_stores = {}
         # Voie B: the card this client mines for (0..63). Each worker keeps its own ticket under the same identity.
         self.worker = 0
         self._door_signer = None  # the ticket signer of the door dialogue: it also signs the end of each lease
@@ -1439,7 +1453,8 @@ class LightWorkClient:
                 or (deposit is not None and result.get("deposit_report") != report.identity[::-1].hex())):
             raise WorkConnectionError("Compact report confirmation differs from the signed commitment")
         if self._door_tickets is not None:
-            self._door_tickets.reported(report.request, report.assigned_ticket)
+            for tickets in list(self._door_stores.values()):
+                tickets.reported(report.request, report.assigned_ticket)
             self._door_end(report, head_hash, gateway)
         if early_ack is not None:
             opening = result.get("early_audit")
@@ -1905,7 +1920,8 @@ class LightWorkClient:
                 or not SHA256_HEX.fullmatch(result["block"])):
             raise WorkConnectionError("Gold admission receipt differs from the signed request")
         if self._door_tickets is not None:
-            self._door_tickets.accepted_gold(request_id)
+            for tickets in list(self._door_stores.values()):
+                tickets.accepted_gold(request_id)
         return result
 
     def submit_planned_audit_message(self, head_hash, request_id, phase, slot, message, *, batch_anchor=None):
@@ -2007,11 +2023,24 @@ class LightWorkClient:
         return self._work_issuer_gateway(head_hash, epoch, issuer)
 
     # ------------------------------------------------------------------ the door dialogue (Light Miner alone)
-    def _door_state(self, folder, owner):
-        tickets = self._door_tickets
-        if tickets is None or tickets.owner != owner or tickets.worker != self.worker:
-            tickets = self._door_tickets = LightReservations(folder, self.genesis, owner, self.worker,
-                                                             getattr(self, "card_root", None))
+    def ticket_worker(self, round_index):
+        """The worker number of this round's ticket. The rounds alternate between the card's two numbers, so the next
+        ticket is reserved while the present one is computed. One number only before the rule of the tickets per card,
+        and while a card of this miner uses the second one as its own."""
+        ahead, root = self.worker + AHEAD_WORKERS, getattr(self, "card_root", None)
+        if (type(round_index) is not int or not round_index & 1 or ahead >= WORKERS
+                or not workers_active(self.genesis, int(time()))
+                or (root is not None and (Path(root) / f"worker-{ahead}").is_dir())):
+            return self.worker
+        return ahead
+
+    def _door_state(self, folder, owner, worker=None):
+        worker = self.worker if worker is None else worker
+        tickets = self._door_stores.get(worker)
+        if tickets is None or tickets.owner != owner:
+            tickets = self._door_stores[worker] = LightReservations(folder, self.genesis, owner, worker,
+                                                                    getattr(self, "card_root", None), self.worker)
+        self._door_tickets = tickets
         return tickets
 
     def _door_exchange(self, gateway, route, payload, head_hash, key):
@@ -2209,13 +2238,13 @@ class LightWorkClient:
             return None
         return worker
 
-    def _door_planned_work(self, head, anchor, owner, sign, folder, options):
+    def _door_planned_work(self, head, anchor, owner, sign, folder, options, round_index=0):
         """The planned work of a Light Miner alone: its own signed reservation, kept by a full node, then the
         range Core resolves for it. The hour is the one this miner signed."""
         self._door_signer = sign
         head_hash = head["head_hash"]
         with self._door_lock:
-            tickets = self._door_state(folder, owner)
+            tickets = self._door_state(folder, owner, self.ticket_worker(round_index))
             now = int(time())
             gateway = None
             piece = tickets.current(anchor, now)
@@ -2272,7 +2301,7 @@ class LightWorkClient:
     def leave_ticket(self, piece):
         """A Light Miner that stopped on a ticket another miner reserved first never takes it up again."""
         with self._door_lock:
-            tickets = self._door_tickets
+            tickets = self._door_stores.get(piece.worker)
             if tickets is not None and tickets.owner == piece.owner:
                 tickets.leave(piece.range)
 
@@ -2341,7 +2370,7 @@ class LightWorkClient:
                 if head.get("light_door") is not True:
                     raise WorkServiceUnavailable("No full node that serves Light Miners is reachable")
                 quote = self._door_planned_work(head, anchor, actor_script, ticket_signer,
-                                                None if route_root is None else route_root.parent, options)
+                                                None if route_root is None else route_root.parent, options, round_index)
                 return (head["head_hash"], quote) if include_head else quote
             journal = None
             issuer = None
@@ -2350,11 +2379,12 @@ class LightWorkClient:
             wire_round = self._wire_round(round_index)
             if ticket_signer is not None and head.get("early_gold_audits") is True:
                 epoch = head.get("work_epoch")
-                if epoch is None and self.worker and wire_round == 0:
+                worker = self.ticket_worker(round_index)
+                if epoch is None and worker and wire_round == 0:
                     # Voie B: the card's number is signed with the request for its own ticket (S2).
                     challenge = worker_ticket_challenge(self.genesis, anchor, head["head_hash"], actor_script,
-                                                        self.worker)
-                    authorization["worker"] = self.worker
+                                                        worker)
+                    authorization["worker"] = worker
                 elif epoch is None:
                     challenge = early_ticket_challenge(self.genesis, anchor, wire_round, head["head_hash"], actor_script)
                 else:
