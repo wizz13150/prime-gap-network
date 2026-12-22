@@ -272,7 +272,7 @@ private:
     void addExchangeHint(QHBoxLayout* row) {
         const auto summary = QStringLiteral("How the whole network is doing: Fluid, Busy, Saturated or Unknown.");
         const auto detail = QStringLiteral(
-            "Full nodes sign their usage and refusal counts every minute, or sooner when Light occupancy changes. "
+            "Full nodes sign their usage and refusal counts once a minute. "
             "The index counts this node and others seen in the chain over 24 hours. With fewer than two, it shows Unknown. "
             "The waits in the tooltip are this computer's own: a slow answer can come from the internet connection "
             "or from a busy full node.");

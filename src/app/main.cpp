@@ -1830,7 +1830,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::setDiagnosticDoctorActions(doctor,doctorActions);}
   {pgn::app::HorizonDiagnosticsSources sources{&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment};sources.doctor=doctor;sources.timeline=timelinePage;flightRecorder.attach(std::move(sources));}
   // Beside the clock (Alex, 21 Dec 2026, task 30): the icon keeps a live card and a menu.
-  // The same button stays in the top bar when the native caption cannot safely host it.
+  // Shown on the Windows title bar, left of Minimise; in the top bar wherever that is not possible (Alex, 21 Dec 2026).
   {auto* tray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);window.attachTrayButton(tray->hideButton(),topBox);}
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){

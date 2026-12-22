@@ -100,6 +100,7 @@ static const Case cases[] = {
     {"Report ready", "Waiting for a Gold ticket · HTTP 403", "ready", "", "Gateway 403: access refused"},
     {"Report ready", "Waiting for a Gold ticket · HTTP 500", "ready", "", "Gateway 500: internal error"},
     {"Report ready", "Waiting for a Gold ticket · WorkServiceUnavailable", "ready", "", "Gateway not reachable"},
+    {"Report ready", "Waiting for a Gold ticket · Work-service connection ended during the response", "ready", "", "Incomplete reply · retrying"},
     {"Report ready", "Waiting for a Gold ticket · The Gold plan has no assignment for this wallet and round", "ready", "", "No ticket for this wallet yet"},
     {"Report ready", "Waiting for a Gold ticket · All 512 rounds are finished. Waiting for the next Gold plan", "ready", "", "All tickets done · waiting for a block"},
     {"Report ready", "Waiting for a Gold ticket · The selected Work issuer is unavailable at the current chain tip", "ready", "", "Ticket issuer not reachable"},
