@@ -1,4 +1,5 @@
 #include "app/horizon_user_paths.h"
+#include <QFontMetricsF>
 #include <QFileInfo>
 #include "ui/mining_results_view.h"
 #include "ui/merit_palette.h"
@@ -91,7 +92,11 @@ public:
         if(average.isValid()){
             const QRectF cell=QRectF(option.rect).adjusted(0,2,0,-2);
             const double x=cell.left()+std::clamp(average.toDouble(),0.,1.)*(cell.width()-2);
-            painter->fillRect(QRectF(x,cell.top(),2,cell.height()),QColor(232,244,242,190));
+            // Over the digits of the count the line keeps only its two ends, so the number stays readable.
+            const auto font=index.data(Qt::FontRole).isValid()?index.data(Qt::FontRole).value<QFont>():option.font;
+            const double digits=cell.right()-QFontMetricsF(font).horizontalAdvance(index.data().toString())-8,end=std::min(3.,cell.height()/4);const QColor ink(232,244,242,190);
+            if(x+2<digits)painter->fillRect(QRectF(x,cell.top(),2,cell.height()),ink);
+            else for(const double y:{cell.top(),cell.bottom()-end})painter->fillRect(QRectF(x,y,2,end),ink);
         }
         QStyledItemDelegate::paint(painter,option,index);
     }

@@ -500,6 +500,7 @@ static void recordRanges(){
      check(table->item(0,7)->data(ui::LeaderboardInkRole).isValid()&&!table->item(0,6)->data(ui::LeaderboardInkRole).isValid(),"a rosette count is coloured, a zero is quiet");
      int lastRight=0;for(int col=0;col<12;++col)if(!b->isSectionHidden(col))lastRight=qMax(lastRight,b->sectionViewportPosition(col)+b->sectionSize(col));
      check(lastRight<=table->viewport()->width(),"the Top 100 fits its width");}
+    if(qEnvironmentVariableIsSet("PGN_RANGES_PICTURE"))check(view.grab().save(qEnvironmentVariable("PGN_RANGES_PICTURE")),"The Top 100 picture was not written");
     {// Alex 20 Dec 2026, 23:30: under its rows the Top 100 had a white background; it has the miners' dark one.
      const auto empty=table->viewport()->grab().toImage();const auto below=empty.pixelColor(empty.width()/2,empty.height()-8);
      check(empty.height()>table->rowViewportPosition(1)+120&&below.lightness()<60,"the empty part of the Top 100 is dark like the miners' table");}
