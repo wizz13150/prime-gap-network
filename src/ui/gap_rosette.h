@@ -6,7 +6,6 @@
 #include <QPainterPath>
 #include <QFontMetrics>
 #include <QPolygonF>
-#include <QScopeGuard>
 #include <QStyledItemDelegate>
 #include <QStyle>
 #include <QWidget>
@@ -19,7 +18,7 @@ inline constexpr int gapRosetteMeritRole=Qt::UserRole+77;
 // fixed place at the cell's right so ranks line up row after row; a count above 1 is a round badge on its rosette
 // (Material count badge), never a digit column.
 inline constexpr int gapRosetteCountsRole=Qt::UserRole+78;
-// The same four places for the rosettes found and not paid yet (Alex, 22 Dec 2026): paler until the first is paid.
+// The same four places for the rosettes found and not paid yet (Alex, 22 Dec 2026): a paler rosette and a hollow badge until the first is paid.
 inline constexpr int gapRosetteWaitingRole=Qt::UserRole+81;
 // The colour of the ticket's stage, a thin edge at the left of its row (Alex 20 Dec 2026).
 inline constexpr int ticketEdgeRole=Qt::UserRole+79;
@@ -32,19 +31,20 @@ inline void paintGapRosetteCounts(QPainter* p,int left,int middle,const QSize& i
     for(int k=0;k<4;++k){
         const int paid=k<counts.size()?counts.at(k):0,n=paid+(k<waiting.size()?waiting.at(k):0);
         if(n<=0)continue;
-        const double opacity=p->opacity();if(paid<=0)p->setOpacity(opacity*.55);
-        const auto restore=qScopeGuard([&]{p->setOpacity(opacity);});
         const QRect at(left+k*GapRosetteSlot,top,icon.width(),icon.height());
-        gapRosetteIcon(tiers[k],false).paint(p,at);
+        const bool waits=paid<=0;const double opacity=p->opacity();if(waits)p->setOpacity(opacity*.55);
+        gapRosetteIcon(tiers[k],false).paint(p,at);p->setOpacity(opacity);
         if(n<2)continue;
         const QString text=QString::number(n);  // always the exact amount (Robert, 20 Dec 2026)
         QFont f(font);f.setPixelSize(9);f.setBold(true);p->setFont(f);
         const double d=std::max(13.0,QFontMetricsF(f).horizontalAdvance(text)+5.0);
         const QRectF badge(at.left()+GapRosetteSlot-2-d,at.top()-2,d,13);
-        p->setPen(QPen(QColor("#0b1d22"),1.6));p->setBrush(meritColor(tiers[k]));p->drawRoundedRect(badge,6.5,6.5);
+        // A full badge is paid; a hollow one, just as readable, still waits.
+        const QColor dark("#0b1d22"),colour=meritColor(tiers[k]);
+        p->setPen(waits?QPen(colour,1):QPen(dark,1.6));p->setBrush(waits?dark:colour);p->drawRoundedRect(badge,6.5,6.5);
         // The digits themselves are centred, not their line box (Alex, 20 Dec 2026).
         QPainterPath digits;digits.addText(0,0,f,text);digits.translate(badge.center()-digits.boundingRect().center());
-        p->fillPath(digits,QColor("#0b1d22"));
+        p->fillPath(digits,waits?colour:dark);
     }
 }
 class GapRosetteDelegate final:public QStyledItemDelegate {
