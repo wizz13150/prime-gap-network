@@ -450,6 +450,34 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
             self.assertEqual(handoff.prepare_audits(lambda: len(passes) > 3, 3), ("audit",))
         self.assertEqual(seen, [False, False], "a request was answered by a pass that began before it")
 
+    def test_the_same_refused_audits_never_hold_the_card(self):
+        """Benches 72 and 73 (22 Dec 2026): refused and offered again every 0.25 s, for the 3 s a card may wait."""
+        from autonomous_rounds import Slot
+
+        def audit(n):
+            report = SimpleNamespace(identity=bytes([n]) * 32)
+            return Slot(SimpleNamespace(draw=SimpleNamespace(report=report, beacon="b" * 64)), 0)
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            offers, passes, stop = [(audit(1),), (audit(1), audit(2)), (audit(2),)], [], Event()
+
+            def look(head):
+                passes.append(head)
+                return offers[min(len(passes), len(offers)) - 1]
+            handoff.autonomous = mock.Mock(take_ahead=lambda *a: False)
+            handoff.open_audit_round, handoff.take_gold_batch = look, lambda *a, **k: ()
+            handoff.prepare_gold_candidates = lambda cancelled: (HEAD, {}, [])
+            request = handoff.request_lookup()
+            looking = Thread(target=handoff.prepare_audits, args=(stop.is_set, 3))
+            looking.start()
+            try:
+                self.assertTrue(request.finished.wait(1.5), "the ticket waits although nothing else is offered")
+                self.assertGreaterEqual(len(passes), 3, "a new one is still asked for at once")
+            finally:
+                stop.set()
+                handoff._lookup_wake.set()
+                looking.join(5)
+
     def test_audits_taken_are_computed_when_the_ticket_ends_past_its_hour(self):
         for error in (cycle.TicketHourOver, cycle.WorkPlanChanged):
             with self.subTest(error=error.__name__), tempfile.TemporaryDirectory() as folder:

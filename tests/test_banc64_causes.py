@@ -305,6 +305,28 @@ class AnAuditIsNeverWaitedForNorRefused(once.OneSearchPerAudit):
         self.assertTrue(left)
         self.assertNotEqual(once.key(left[0]), once.key(mine[0]), "the card begins with one this miner holds")
 
+    def test_the_cards_of_one_miner_are_offered_different_audits(self):
+        """Benches 72 and 73 (22 Dec 2026): the second card was offered what the first one held, again and again. It
+        waited 3 s before its ticket and began it without an audit, while other reports waited."""
+        worker, rounds = self.left.miner(m.A), self.left.service.autonomous
+        head = self.left.head()
+
+        def offered(card):
+            offers = rounds.offers(m.A, head["head_hash"], card=card)
+            return worker.autonomous.assignments(worker, head["head_hash"], dict(head, autonomous=offers))
+        cards = {}
+        for card in (0, 1):
+            tasks = offered(card)
+            self.assertEqual(len(tasks), 3)
+            for task in tasks:
+                self.assertTrue(worker.autonomous.take_ahead(worker, task))
+            cards[card] = {once.key(task) for task in tasks}
+        self.assertFalse(cards[0] & cards[1])
+        for card in (0, 1):
+            self.assertEqual({once.key(t) for t in offered(card)}, cards[card], "a card that restarts finds its own")
+        self.assertEqual(len(offered(2)), 3, "nothing else is left: one of those cards may have stopped")
+        self.assertEqual({once.key(t) for t in offered(0)}, cards[0], "still its own")
+
     def test_an_audit_taken_as_a_ticket_begins_is_kept_until_its_end(self):
         """Bench zero-doublon44: its two minutes were over long before the end of the ticket."""
         worker, asked = self.left.miner(m.A), []

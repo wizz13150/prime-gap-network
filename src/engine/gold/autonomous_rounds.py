@@ -1730,13 +1730,17 @@ class AutonomousRounds:
         with self.lock:
             return self.head is not None and self.head != tip
 
-    def offers(self, actor, tip, limit=AUDIT_SLOTS_PER_TICKET):
+    def offers(self, actor, tip, limit=AUDIT_SLOTS_PER_TICKET, card=0):
+        """card: which card of this miner asks (voie B). An audit that a sibling card searches or keeps ahead comes only
+        when nothing else is left (that card may have stopped): offered first, it was refused again and again, and the
+        card waited 3 s and began its ticket without an audit (benches 72 and 73, 22 Dec 2026)."""
         with self.lock:
+            cards = self.__dict__.setdefault("cards", {})  # (place, actor) -> card, for the cards other than 0
             view = self._owner_view()
             if self.head != tip or not limit or time.monotonic() < self.offers_from:
                 return []
             now = time.monotonic()
-            remaining = {}
+            remaining, siblings = {}, {}
             every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
                                                for request, (job, draw, _) in self.prior.items()]
             # The report this door has known longest first: both tables are filled again at each block, in no order of
@@ -1763,9 +1767,11 @@ class AutonomousRounds:
                     if actor in authors.get(job.draw.report.request, ()):
                         continue
                     slots = slots[:1]
-                remaining[subject] = slots
+                siblings[subject] = [i for i in slots if self._began(_report_key(job), i, actor) is not None
+                                     and cards.get((self._place(job, i), actor), 0) != card]
+                remaining[subject] = [i for i in slots if i not in siblings[subject]]
             offers = []
-            for subject, slots in select_slots(remaining, limit):
+            for subject, slots in select_slots(remaining, limit) or select_slots(siblings, limit):
                 job, draw = (self.jobs[subject] if subject in self.jobs else
                              self.prior[subject[len(PRIOR):]][:2])
                 p = job.placed
@@ -1776,6 +1782,15 @@ class AutonomousRounds:
                 if len(handed) >= MAX_OFFERED:
                     handed.clear()
                 handed.update((slot, actor) for slot in slots)
+                for slot in slots:
+                    if slot in siblings[subject]:
+                        continue  # still its sibling's
+                    if card:
+                        cards[self._place(job, slot), actor] = card
+                    else:
+                        cards.pop((self._place(job, slot), actor), None)
+                while len(cards) > 4096:
+                    cards.pop(next(iter(cards)))
                 offers.append(dict(deposit=p.deposit.script().hex(), block=p.block, height=p.height,
                                    position=p.position, path=list(p.path), draw=draw, slots=slots))
             return offers

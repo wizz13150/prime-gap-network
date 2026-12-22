@@ -1355,7 +1355,7 @@ class CompactAuditHandoff:
 
     def prepare_audits(self, cancelled, limit, take=None):
         """Prefetch distinct local audits while a native ticket is running. `take`: at most that many of them."""
-        idle, reading_since = 1.0, None
+        idle, reading_since, refused = 1.0, None, set()
         take = limit if take is None else min(limit, take)
         warned = False
         while not cancelled():
@@ -1369,9 +1369,13 @@ class CompactAuditHandoff:
                 found = self.open_audit_round(self.cycle._ready_head())[:limit]
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
                 prepared.extend(self.taken_ahead(found))
-                if found and not prepared and self._lookup_waiting:
+                passed = {(audit.job.draw.report.identity, audit.job.draw.beacon, audit.slot)
+                          for audit in (() if prepared else found)}
+                if passed - refused and self._lookup_waiting:
+                    refused |= passed
                     sleep(0.25)
                     continue  # another miner had them: the next ones, while the ticket still computes
+                refused = set()  # the same ones again: the node has nothing else, the ticket starts at once
                 if prepared:
                     with self._lookup_lock:
                         # Open jobs already belong to this card when the gateway replies.
