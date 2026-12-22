@@ -253,6 +253,7 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 
 // One picture instead of four cards of labels (Alex, 23 Dec 2026): the nodes and their connections on the left, three
 // large figures on the right, three lamps below. Teal is a node's connection, amber a Light Miner's.
+// A Light Miner holds one of the 24 connections of its node (light_frames.py, MAX_LIGHT_PEERS): it is drawn among them.
 class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
@@ -363,7 +364,7 @@ private:
         const auto area = map();
         panel(p, area);
         text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
-        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("One segment = one connection. Nodes connect to each other too."), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is one connection"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
         const auto count = qMin<qsizetype>(picture_.nodes.size(), 12);
         if (!count) {
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
