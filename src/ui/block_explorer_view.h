@@ -40,6 +40,8 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QThreadPool>
+#include <atomic>
+#include <memory>
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -470,18 +472,27 @@ public:
     std::function<void()> onRewardsRead;
     rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
     // The rosettes these tickets found and are not paid yet, read from this node's own file beside the interface. done
-    // is called once, later, and only when the file could be read.
+    // is called once, later, and only when the file could be read. One reading at a time: on a slow disk they would
+    // pile up, so a request made during a reading is left unanswered and its view asks again. When what is already paid
+    // cannot be read, nothing is answered either and the reason is kept in pgn_waiting_rosettes_problem.
+    std::shared_ptr<std::atomic_bool> waitingReading_{std::make_shared<std::atomic_bool>(false)};
     void readWaitingRosettes(const QString& file,const QJsonArray& leases,std::function<void(QHash<QString,QList<int>>)> done){
         if(file.isEmpty()||!rewardStore_||rw_.restored||!done)return;
-        const auto kept=rewardStore_->file();const auto inMemory=kept.isEmpty()?waitingTickets(*rewardStore_,leases):QVector<rewards::WaitingTicket>{};
-        if(kept.isEmpty()&&inMemory.isEmpty())return;
-        QThreadPool::globalInstance()->start([file,kept,inMemory,leases,genesis=rw_.genesis,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
-            auto tickets=inMemory;if(!kept.isEmpty()){rewards::RewardStore store;if(!store.openToRead(kept))return;tickets=waitingTickets(store,leases);}
+        if(waitingReading_->exchange(true))return;
+        const auto reading=waitingReading_;bool paidRead=true;
+        const auto kept=rewardStore_->file();const auto inMemory=kept.isEmpty()?waitingTickets(*rewardStore_,leases,&paidRead):QVector<rewards::WaitingTicket>{};
+        if(!paidRead)setProperty("pgn_waiting_rosettes_problem","The rosettes already paid could not be read");
+        if(kept.isEmpty()&&(inMemory.isEmpty()||!paidRead)){reading->store(false);return;}
+        QThreadPool::globalInstance()->start([file,kept,inMemory,leases,reading,genesis=rw_.genesis,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            struct Over{std::shared_ptr<std::atomic_bool> flag;~Over(){flag->store(false);}} over{reading};
+            auto tickets=inMemory;bool read=true;if(!kept.isEmpty()){rewards::RewardStore store;if(!store.openToRead(kept))return;tickets=waitingTickets(store,leases,&read);}
+            if(!read){if(auto* app=QCoreApplication::instance())QMetaObject::invokeMethod(app,[guard]{if(guard)guard->setProperty("pgn_waiting_rosettes_problem","The rosettes already paid could not be read");},Qt::QueuedConnection);return;}
             if(tickets.isEmpty())return;const auto found=rewards::waitingRosettes(file,genesis,tickets);auto* app=QCoreApplication::instance();if(!found||!app)return;
             QMetaObject::invokeMethod(app,[guard,done,counts=*found]{if(guard)done(counts);},Qt::QueuedConnection);});
     }
     // What the store knows of each ticket handed back: its report once settled, its Gold target, what is already paid.
-    static QVector<rewards::WaitingTicket> waitingTickets(const rewards::RewardStore& store,const QJsonArray& leases){
+    // read, when given, is set to false if what is already paid could not be read for one of them.
+    static QVector<rewards::WaitingTicket> waitingTickets(const rewards::RewardStore& store,const QJsonArray& leases,bool* read=nullptr){
         QVector<rewards::WaitingTicket> tickets;const auto last=store.last();if(!last)return tickets;const auto today=store.target(last->height);
         for(const auto& value:leases){const auto lease=value.toObject();if(lease.value("report_root").toString().isEmpty())continue;
             rewards::WaitingTicket t;t.number=lease.value("ticket_number").toString();t.request=lease.value(lease.contains("ticket_request")?"ticket_request":"request").toString();
@@ -489,7 +500,7 @@ public:
             auto reports=store.ticketReports(t.request);if(reports.isEmpty())if(const auto one=store.report(t.request);!one.request.isEmpty())reports.append(one);
             for(const auto& report:reports)if(report.owner==lease.value("miner_script").toString()&&!report.ticket.isEmpty()&&!report.detailsRoot.isEmpty()){
                 t.report=report;if(const auto target=store.target(report.targetHeight);target>0)t.target=target;break;}
-            t.paid=store.paidRosettes(t.number);tickets.append(t);}
+            t.paid=store.paidRosettes(t.number,read);tickets.append(t);}
         return tickets;
     }
     QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.restored?rewardStore_->goldBlocks(request):QList<qint64>{};}

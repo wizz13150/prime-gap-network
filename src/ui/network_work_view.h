@@ -134,7 +134,12 @@ private:
         waitingPage_=page;if(!readWaitingRosettes||!meritsRead_)return;QJsonArray leases;QString asked=page.value("bestblockhash").toString();
         for(const auto& value:page.value("leases").toArray()){const auto lease=value.toObject();if(lease.value("report_root").toString().isEmpty())continue;
             leases.append(lease);asked+=";"+lease.value("ticket_number").toString()+(lease.value("source")=="gateway_pending"?"-":"+");}
-        if(leases.isEmpty()||(asked==waitingAsked_&&waitingAge_.isValid()&&waitingAge_.elapsed()<15000))return;
+        if(leases.isEmpty()){
+            // No row handed back is left on the page: the rosettes kept belong to rows that are gone.
+            if(!waitingRosettes_.isEmpty()){waitingRosettes_.clear();waitingAsked_.clear();QTimer::singleShot(0,this,[this]{render();});}
+            return;
+        }
+        if(asked==waitingAsked_&&waitingAge_.isValid()&&waitingAge_.elapsed()<15000)return;
         waitingAsked_=asked;waitingAge_.start();const QPointer<NetworkWorkView> guard(this);
         readWaitingRosettes(leases,[guard,asked](QHash<QString,QList<int>> found){
             if(!guard||guard->waitingAsked_!=asked||guard->waitingRosettes_==found)return;guard->waitingRosettes_=std::move(found);guard->render();});

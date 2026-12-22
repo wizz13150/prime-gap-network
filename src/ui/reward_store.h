@@ -129,9 +129,14 @@ public:
     // "lower:gap" of every rosette the chain paid to this ticket.
     // Named index: left to itself the planner walks every rosette of the chain for each ticket (22 Dec 2026: 10 s for 200
     // tickets, 15 ms with it).
-    QSet<QString> paidRosettes(const QString& number)const{
-        QSet<QString> out;if(!open_||number.isEmpty())return out;SqlQuery q(base());q.prepare("SELECT lower,gap FROM award INDEXED BY award_ticket WHERE ticket_number=? AND grp=?");q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
-        if(q.exec())while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString());return out;
+    // read, when given, is set to false if the store could not answer (closed, or without its index): an empty answer
+    // then never means "nothing paid", which would count every paid rosette as waiting.
+    QSet<QString> paidRosettes(const QString& number,bool* read=nullptr)const{
+        QSet<QString> out;if(!open_){if(read)*read=false;return out;}if(number.isEmpty())return out;
+        SqlQuery q(base());if(!q.prepare("SELECT lower,gap FROM award INDEXED BY award_ticket WHERE ticket_number=? AND grp=?")){if(read)*read=false;return out;}
+        q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
+        if(!q.exec()){if(read)*read=false;return out;}
+        while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString());return out;
     }
     Ticket ticket(const QString& number)const{
         Ticket t;if(!open_||number.isEmpty())return t;SqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit) FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);

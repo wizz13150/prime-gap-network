@@ -132,6 +132,8 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
        Store beside;require(!beside.openToRead({})&&beside.openToRead(again.file())&&beside.last()&&beside.last()->height==again.last()->height,"the store cannot be read beside the interface");
        QSet<QString> seven;for(const auto& a:k2.awards)if(a.ticketNumber=="7"&&a.gap>0&&(a.kind==Kind::Silver||a.kind==Kind::Bronze||a.kind==Kind::Rust))seven.insert(a.lower+":"+QString::number(a.gap));
        require(!seven.isEmpty()&&beside.paidRosettes("7")==seven&&again.paidRosettes("7")==seven&&again.paidRosettes("none").isEmpty(),"the paid rosettes of a ticket are wrong");
+       {bool read=true;require(beside.paidRosettes("7",&read)==seven&&read,"a reading that worked is said to have failed");
+        Store closed;read=true;require(closed.paidRosettes("7",&read).isEmpty()&&!read,"a store that cannot answer says nothing is paid");}
        require(!beside.beginReports(),"the reader beside the interface can write");}
       require(again.unexplained()==0,"an explained block is counted as unexplained");}
      {// Ticket 392, 22 Dec 2026: a range without a Gold is paid under the request of its ticket, and still finds its report.

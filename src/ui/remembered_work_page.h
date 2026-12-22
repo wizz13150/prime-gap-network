@@ -4,6 +4,7 @@
 // The last page the service gave is kept on this computer. It gives back what cannot have changed, the hour a ticket was
 // issued, and the tickets under way whose hour is not over. The chain keeps the last word: a ticket it settled is settled.
 #include "wallet/public_work_merge.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,10 +14,11 @@
 #include <QSet>
 #include <QThreadPool>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace pgn::ui {
-class RememberedWorkPage {
+class RememberedWorkPage:public std::enable_shared_from_this<RememberedWorkPage> {
 public:
     static constexpr int PageRows=100;
     static constexpr qint64 MostBytes=8*1024*1024;
@@ -27,13 +29,15 @@ public:
 
     // The first page, as the service gave it. Written at most every 30 s, and only when its tickets changed.
     bool keep(const QJsonObject& page,qint64 now){
+        // A write beside the interface that failed: the page is offered again at this reading, not half a minute later.
+        if(failed_->exchange(false)){kept_=0;leases_={};}
         const auto leases=page.value("leases").toArray();
         if(leases.isEmpty()||page.value("genesis").toString().isEmpty()||(kept_>0&&now>=kept_&&now-kept_<EverySeconds)||leases==leases_)return false;
         if(beside_){
             // One write at a time: while the last one waits for the disk, this page is offered again at the next reading.
             if(writing_->exchange(true))return false;
             kept_=now;leases_=leases;
-            QThreadPool::globalInstance()->start([file=file_,page,writing=writing_]{write(file,page);writing->store(false);});
+            QThreadPool::globalInstance()->start([file=file_,page,writing=writing_,failed=failed_]{if(!write(file,page))failed->store(true);writing->store(false);});
             return true;
         }
         if(!write(file_,page))return false;
@@ -48,10 +52,28 @@ public:
         QSaveFile file(path);
         return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
     }
+    static QJsonObject readKept(const QString& path){
+        QFile file(path);
+        return file.size()>0&&file.size()<=MostBytes&&file.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(file.readAll()).object():QJsonObject{};
+    }
+    // then() runs on the interface's thread once the kept file is read. A page written beside the interface and held by
+    // a shared pointer reads it beside the interface too, once; any other runs then() at once and complete() reads it.
+    void whenRead(std::function<void()> then){
+        const auto self=weak_from_this().lock();auto* app=QCoreApplication::instance();
+        if(read_||!beside_||!self||!app){then();return;}
+        pending_.append(std::move(then));if(pending_.size()>1)return;
+        QThreadPool::globalInstance()->start([self,app,file=file_]{
+            const auto last=readKept(file);
+            QMetaObject::invokeMethod(app,[self,last]{
+                if(!self->read_){self->read_=true;self->last_=last;}
+                const auto pending=self->pending_;self->pending_.clear();
+                for(const auto& then:pending)then();
+            },Qt::QueuedConnection);});
+    }
     // The page of the Core, completed. The page itself when nothing usable is kept.
     QJsonObject complete(QJsonObject page,qint64 now){
         using Source=pgn::wallet::PublicWorkSource;
-        if(!read_){read_=true;QFile file(file_);if(file.size()>0&&file.size()<=MostBytes&&file.open(QIODevice::ReadOnly))last_=QJsonDocument::fromJson(file.readAll()).object();}
+        if(!read_){read_=true;last_=readKept(file_);}
         const auto& last=last_;
         if(last.value("schema")!="PGN_LAST_TICKET_PAGE_V1"||last.value("genesis").toString().isEmpty()||last.value("genesis")!=page.value("genesis"))return page;
         const auto rows=[](const QJsonObject& from){return Source::rows({{"state",from},{"reports",from.value("reports")},{"audits",from.value("audits")}});};
@@ -106,6 +128,8 @@ private:
     QJsonArray leases_;
     QJsonObject last_,shown_;
     bool read_{},beside_{};
+    QList<std::function<void()>> pending_;
+    std::shared_ptr<std::atomic_bool> failed_{std::make_shared<std::atomic_bool>(false)};
     std::shared_ptr<std::atomic_bool> writing_{std::make_shared<std::atomic_bool>(false)};
     qint64 kept_{};
 };

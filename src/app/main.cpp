@@ -1062,7 +1062,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    const auto local=[&inspectWallet,offset,id,lastWorkPage,goldOnlyTestnet](std::function<void(QJsonObject,QString)> done){
     if(id.isEmpty())pgn::ui::readWalletTicketPage(inspectWallet,offset,[offset,lastWorkPage,goldOnlyTestnet,done=std::move(done)](QJsonObject page,QString error){
-     if(goldOnlyTestnet&&offset==0&&error.isEmpty())page=lastWorkPage->complete(std::move(page),QDateTime::currentSecsSinceEpoch());
+     // The kept page is read from the disk beside the interface, once; the Core's page waits for it and is then shown.
+     if(goldOnlyTestnet&&offset==0&&error.isEmpty()){lastWorkPage->whenRead([lastWorkPage,page,done]{done(lastWorkPage->complete(page,QDateTime::currentSecsSinceEpoch()),{});});return;}
      done(std::move(page),std::move(error));
     });
     else pgn::ui::readWalletTicketDetails(inspectWallet,id,[id,lastWorkPage,done=std::move(done)](QJsonObject ticket,QString error){
