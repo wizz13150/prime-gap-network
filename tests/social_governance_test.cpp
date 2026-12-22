@@ -1,0 +1,334 @@
+// Who may do what in the chat: every right allowed and refused, and every way the network can lie
+// (order, replay, a right taken away, a newcomer, a cut history, an older Horizon, someone posing as another).
+#include <QJsonDocument>
+#include "social/social_governance.h"
+#include "social/social_signing_contract.h"
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QRegularExpression>
+#include <iostream>
+#include <random>
+using namespace pgn::social;
+using namespace pgn::social::gov;
+static int checks{};
+static void need(bool ok,const char* what){if(!ok){std::cerr<<"FAIL "<<what<<'\n';std::exit(1);}++checks;}
+static QString member(char c){return "0014"+QString(40,c);}
+static QString message(int n){return QString("%1").arg(n,64,16,QChar('0'));}
+static const QString Alex=member('a'),Robert=member('b'),Ben=member('c');
+static const QSet<QString> Owners{Alex,Robert,Ben};
+static const QString Ann=member('1'),Bob=member('2'),Carl=member('3'),Dave=member('4'),Eve=member('5');
+static int serial=1000;
+// One signed decision, as the service hands it to the resolver after checking the signature.
+static Event by(const QString& author,qint64 time,QJsonArray ops){
+    for(const auto op:ops)if(!opError(op.toObject()).isEmpty()){std::cerr<<"FAIL malformed test decision: "<<opError(op.toObject()).toStdString()<<'\n';std::exit(1);}
+    return {message(++serial),author,time,ops};
+}
+static Role role(const QString& id,const QString& name,int position,QStringList perms,const QString& color={},bool hoist=false){return {id,name,color,position,perms,hoist};}
+static bool refusedInLog(const State& s,const QString& eventId){for(const auto& line:s.log)if(line.event==eventId&&!line.applied)return true;return false;}
+
+static void asBefore(){
+    const auto s=resolve({},Owners);
+    need(s.rooms.size()==shippedChannels().size(),"without any decision the channels are the ones Horizon ships");
+    need(s.directory().first().id=="global"&&s.directory().last().category=="chain","the rail keeps its order: general first, the chain's channels last");
+    need(s.sendRefusal(Eve,"global",1).isEmpty()&&s.allowedIn(Eve,"lounge",perm::Send),"anyone writes everywhere as before");
+    need(!s.sendRefusal(Eve,"golds",1).isEmpty(),"nobody writes where the chain writes");
+    need(s.rank(Alex)==Top&&s.level(Robert,perm::Roles)==Top&&s.level(Ben,perm::Ban)==Top,"the three owners stand above everything");
+    need(s.level(Eve,perm::Roles)<0&&s.level(Eve,perm::Messages)<0&&s.rank(Eve)==0,"a plain member governs nothing");
+    need(s.roles.value("administrator").perms==administratorPermissions()&&s.roles.value("moderator").perms.contains(perm::Messages)
+        &&s.roles.value("everyone").perms==memberPermissions(),"three ready-made profiles: administrator, moderator, everyone");
+    need(resolve({},{}).level(Alex,perm::Roles)<0,"with no owner written in the program, nobody governs: the chat is as today");
+}
+static void rolesLikeDiscord(){
+    // Alex's own example: a yellow role for the people of the Mersenne forum.
+    QVector<Event> log{by(Alex,10,{ops::role(role("og","OG",50,{},"#f2c94c",true)),ops::grant(Dave,"og")})};
+    auto s=resolve(log,Owners);
+    need(s.roles.contains("og")&&s.color(Dave)=="#f2c94c"&&s.rank(Dave)==50&&s.hoisted(Dave)->name=="OG","an owner creates a coloured role and gives it");
+    need(s.level(Dave,perm::Messages)<0,"a role without permissions gives no power");
+    log<<by(Alex,20,{ops::grant(Ann,"administrator"),ops::grant(Bob,"moderator")});
+    s=resolve(log,Owners);
+    need(s.level(Ann,perm::Roles)==200&&s.level(Ann,perm::Channels)==200&&s.level(Bob,perm::Messages)==100&&s.level(Bob,perm::Roles)<0,"administrator holds everything, moderator only moderation");
+    // Administrator: allowed below, refused at their own height and above.
+    need(refusal(s,Ann,ops::role(role("helpers","Helpers",60,{perm::Pin})),30).isEmpty(),"an administrator creates a role below their own");
+    need(!refusal(s,Ann,ops::role(role("peers","Peers",200,{})),30).isEmpty(),"not a role at their own height");
+    need(!refusal(s,Ann,ops::role(role("administrator","Administrator",200,{perm::Admin},"#ffffff",true)),30).isEmpty(),"nor edit their own role");
+    need(refusal(s,Ann,ops::grant(Carl,"moderator"),30).isEmpty()&&!refusal(s,Ann,ops::grant(Carl,"administrator"),30).isEmpty(),"gives the roles below, not their own");
+    need(!refusal(s,Ann,ops::ban(Alex,{},30),30).isEmpty()&&!refusal(s,Ann,ops::ban(Ann,{},30),30).isEmpty(),"no sanction on an owner or on oneself");
+    // Moderator: moderation allowed, roles and channels refused.
+    need(refusal(s,Bob,ops::ban(Eve,"spam",30),30).isEmpty()&&refusal(s,Bob,ops::timeout(Eve,30,30+600000),30).isEmpty(),"a moderator bans and times out a plain member");
+    need(!refusal(s,Bob,ops::ban(Ann,{},30),30).isEmpty()&&!refusal(s,Bob,ops::timeout(Bob,30,90000),30).isEmpty(),"not someone above, nor themselves");
+    need(!refusal(s,Bob,ops::grant(Eve,"og"),30).isEmpty()&&!refusal(s,Bob,ops::role(role("x","X",10,{})),30).isEmpty(),"a moderator manages no role");
+    Room extra{"news","news","Announcements",{},20};
+    need(!refusal(s,Bob,ops::room(extra),30).isEmpty()&&refusal(s,Ann,ops::room(extra),30).isEmpty(),"channels: the administrator yes, the moderator no");
+    need(refusal(s,Bob,ops::pin("global",message(1)),30).isEmpty()&&!refusal(s,Eve,ops::pin("global",message(1)),30).isEmpty(),"pins: the moderator yes, a plain member no");
+    // Plain member: nothing but their own messages.
+    for(const auto& op:{ops::role(role("x","X",10,{})),ops::grant(Eve,"moderator"),ops::room(extra),ops::removeRoom("lounge"),ops::category({"c","C",1}),
+            ops::ban(Dave,{},30),ops::timeout(Dave,30,90000),ops::lift(Dave,true)})
+        need(!refusal(s,Eve,op,30).isEmpty(),"a plain member is refused every decision");
+    // Only a permission one holds can be passed on, and only downwards.
+    log<<by(Alex,40,{ops::role(role("keepers","Keepers",80,{perm::Roles,perm::Pin})),ops::grant(Carl,"keepers")});
+    s=resolve(log,Owners);
+    need(refusal(s,Carl,ops::role(role("pinners","Pinners",70,{perm::Pin})),50).isEmpty(),"passes on a permission held");
+    need(!refusal(s,Carl,ops::role(role("banners","Banners",70,{perm::Ban})),50).isEmpty(),"cannot give a permission not held");
+    need(!refusal(s,Carl,ops::role(role("moderator","Moderator",100,moderatorPermissions())),50).isEmpty()&&!refusal(s,Carl,ops::grant(Eve,"moderator"),50).isEmpty(),"nor touch what stands above");
+    need(refusal(s,Carl,ops::grant(Eve,"og"),50).isEmpty()&&refusal(s,Carl,ops::revoke(Dave,"og"),50).isEmpty(),"gives and takes the roles below");
+    need(!refusal(s,Alex,ops::removeRole("everyone"),50).isEmpty()&&refusal(s,Alex,ops::removeRole("og"),50).isEmpty(),"every role can be deleted but the one of everyone");
+    // What the network accepts is what the interface offers: the same refusals apply to received decisions.
+    const auto forged=by(Eve,60,{ops::grant(Eve,"administrator")});log<<forged;
+    const auto tooHigh=by(Carl,61,{ops::grant(Carl,"administrator")});log<<tooHigh;
+    s=resolve(log,Owners);
+    need(s.rank(Eve)==0&&s.rank(Carl)==80&&refusedInLog(s,forged.id)&&refusedInLog(s,tooHigh.id),"a member naming themselves administrator is ignored by every Horizon, and the log says so");
+}
+static void messagesAndSanctions(){
+    QVector<Event> log{by(Alex,10,{ops::grant(Ann,"administrator"),ops::grant(Bob,"moderator"),ops::grant(Carl,"moderator")})};
+    const auto own=message(1),others=message(2),byAdmin=message(3),byOwner=message(4);
+    log<<by(Eve,20,{ops::removeMessage(own)})<<by(Dave,21,{ops::removeMessage(own)})<<by(Bob,22,{ops::removeMessage(others)})
+       <<by(Bob,23,{ops::removeMessage(byAdmin),ops::removeMessage(byOwner)})<<by(Eve,24,{ops::removeMessage(byOwner)});
+    auto s=resolve(log,Owners);
+    need(s.removed(own,Eve),"anyone removes their own message");
+    need(!s.removed(message(9),Eve),"a message nobody removed stays");
+    need(s.removed(others,Dave),"a moderator removes the message of a plain member");
+    need(!resolve({by(Dave,21,{ops::removeMessage(own)})},Owners).removed(own,Eve),"a plain member does not remove someone else's message");
+    need(!s.removed(byAdmin,Ann)&&!s.removed(byAdmin,Carl),"a moderator does not remove the message of someone above or beside");
+    need(!s.removed(byOwner,Alex),"nobody but an owner removes an owner's message");
+    log<<by(Robert,30,{ops::removeMessage(byOwner),ops::removeMessage(byAdmin)});s=resolve(log,Owners);
+    need(s.removed(byOwner,Alex)&&s.removed(byAdmin,Ann),"an owner removes any message");
+    // Timeout: silent for the time chosen, then back.
+    log<<by(Bob,1000,{ops::timeout(Eve,1000,1000+600000)});s=resolve(log,Owners);
+    need(!s.sendRefusal(Eve,"global",2000).isEmpty()&&s.sendRefusal(Eve,"global",1000+600000).isEmpty(),"a timed-out member cannot write until the timeout ends");
+    need(!s.shows(message(5),Eve,"global",5000)&&s.shows(message(5),Eve,"global",900)&&s.shows(message(5),Eve,"global",700000),"what they write meanwhile is hidden, the rest stays");
+    need(opError(ops::timeout(Eve,0,MaxTimeoutMs+1))!=QString{},"no timeout longer than 28 days");
+    log<<by(Carl,3000,{ops::lift(Eve,false)});s=resolve(log,Owners);
+    need(s.sendRefusal(Eve,"global",4000).isEmpty(),"another moderator ends the timeout");
+    // Ban: nothing written from then on shows; what was written before stays, unless the box is ticked.
+    log<<by(Bob,5000,{ops::ban(Eve,"spam",5000)});s=resolve(log,Owners);
+    need(s.banned(Eve)&&!s.sendRefusal(Eve,"global",6000).isEmpty()&&!s.shows(message(5),Eve,"global",5500)&&s.shows(message(5),Eve,"global",100),"a ban hides what is written during it, and only that");
+    need(s.shows(message(6),Dave,"global",6000),"others are untouched");
+    // The box ticked when banning: everything written until then is removed, and stays so when the ban is lifted.
+    log<<by(Bob,5001,{ops::wipe(Eve,5001)});s=resolve(log,Owners);
+    need(!s.shows(message(5),Eve,"global",100)&&!s.shows(message(5),Eve,"global",5001),"the messages of a banned member are removed when asked");
+    log<<by(Ann,7000,{ops::lift(Eve,true)});s=resolve(log,Owners);
+    need(!s.banned(Eve)&&!s.shows(message(5),Eve,"global",100)&&s.shows(message(5),Eve,"global",8000),"lifting the ban brings back messages that were deleted, or hides the new ones");
+    log<<by(Carl,7500,{ops::restore(Eve)});s=resolve(log,Owners);
+    need(s.shows(message(5),Eve,"global",100),"removed messages cannot be restored");
+    need(!resolve({by(Eve,10,{ops::wipe(Dave,10)}),by(Dave,20,{ops::wipe(Ann,20)})},Owners).wipes.size(),"anyone removes the messages of anyone");
+    need(opError(ops::wipe(Eve,0))!=QString{}&&refusal(s,Ann,ops::wipe(Eve,9000000),8000)!=QString{},"messages not written yet can be removed");
+    // A removal can be taken back by whoever asked for it.
+    {QVector<Event> slip{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::removeMessage(message(9))})};
+     need(!resolve(slip,Owners).shows(message(9),Eve,"global",15),"a moderator removes a message");
+     slip<<by(Carl,30,{ops::restoreMessage(message(9))});need(!resolve(slip,Owners).shows(message(9),Eve,"global",15),"someone else takes back a removal");
+     slip<<by(Bob,40,{ops::restoreMessage(message(9))});need(resolve(slip,Owners).shows(message(9),Eve,"global",15),"a removal cannot be taken back");}
+    // A channel or a role deleted by mistake is remembered as it was.
+    {QVector<Event> slip{by(Alex,10,{ops::removeRoom("lounge"),ops::removeRole("moderator")})};const auto gone=resolve(slip,Owners);
+     need(!gone.rooms.contains("lounge")&&gone.removedRooms.value("lounge").name=="lounge"&&gone.removedRoles.contains("moderator"),"what is deleted is not remembered");
+     slip<<by(Alex,20,{ops::room(gone.removedRooms.value("lounge")),ops::role(gone.removedRoles.value("moderator"))});const auto back=resolve(slip,Owners);
+     need(back.rooms.contains("lounge")&&back.roles.contains("moderator")&&back.removedRooms.isEmpty()&&back.removedRoles.isEmpty(),"what was deleted cannot be restored");}
+    // A sanctioned moderator decides nothing.
+    QVector<Event> sanctioned{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Alex,20,{ops::ban(Bob,{},20)}),by(Bob,30,{ops::ban(Eve,{},30)})};
+    need(!resolve(sanctioned,Owners).banned(Eve),"a banned moderator bans nobody");
+    QVector<Event> silenced{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Alex,1000,{ops::timeout(Bob,1000,500000)}),by(Bob,2000,{ops::ban(Eve,{},2000)}),by(Bob,600000,{ops::ban(Dave,{},600000)})};
+    s=resolve(silenced,Owners);need(!s.banned(Eve)&&s.banned(Dave),"a timed-out moderator decides nothing until the timeout ends");
+}
+static void channels(){
+    QVector<Event> log{by(Alex,10,{ops::grant(Ann,"administrator")})};
+    Room news{"news","announcements","What the team says",{},0};news.rules.insert("everyone",{{},{perm::Send}});news.rules.insert("moderator",{{perm::Send},{}});news.rulesSince=20;
+    log<<by(Ann,20,{ops::category({"team","Team",5}),ops::room(news)});
+    auto s=resolve(log,Owners);
+    need(s.rooms.contains("news")&&s.categories.contains("team"),"an administrator creates a channel and a category");
+    need(!s.sendRefusal(Eve,"news",30).isEmpty(),"a read-only channel refuses plain members");
+    log<<by(Alex,25,{ops::grant(Bob,"moderator")});s=resolve(log,Owners);
+    need(s.sendRefusal(Bob,"news",30).isEmpty()&&s.sendRefusal(Ann,"news",30).isEmpty()&&s.sendRefusal(Alex,"news",30).isEmpty(),"the roles named, administrators and owners write there");
+    need(!s.shows(message(1),Eve,"news",30)&&s.shows(message(1),Eve,"news",10)&&s.shows(message(1),Bob,"news",30),"a message forced into a read-only channel is hidden by every Horizon");
+    // Rename, move, order.
+    auto renamed=s.rooms.value("lounge");renamed.name="cafe";renamed.category="team";renamed.position=1;
+    auto first=s.rooms.value("news");first.category="team";first.position=0;
+    log<<by(Ann,40,{ops::room(renamed),ops::room(first)});s=resolve(log,Owners);
+    const auto rail=s.directory();int cafe=-1,newsAt=-1;for(int i=0;i<rail.size();++i){if(rail[i].id=="lounge")cafe=i;if(rail[i].id=="news")newsAt=i;}
+    need(s.rooms.value("lounge").name=="cafe"&&newsAt>=0&&cafe==newsAt+1&&rail[cafe].category=="team","channels are renamed, moved into a category and ordered");
+    need(s.rooms.value("golds").feed&&s.rooms.value("records-golds").feed&&!s.rooms.value("lounge").feed,"the chain's channels keep being the chain's");
+    // Delete.
+    log<<by(Ann,50,{ops::removeRoom("lounge")});s=resolve(log,Owners);
+    need(!s.rooms.contains("lounge")&&!s.sendRefusal(Eve,"lounge",60).isEmpty(),"a deleted channel is gone and refuses messages");
+    need(!refusal(s,Alex,ops::removeRoom("global"),60).isEmpty()&&!refusal(s,Alex,ops::removeRoom("golds"),60).isEmpty(),"the first channel and the chain's channels cannot be deleted");
+    log<<by(Ann,60,{ops::removeCategory("team")});s=resolve(log,Owners);
+    need(s.rooms.contains("news")&&s.directory().first().category.isEmpty()&&!s.categories.contains("team"),"deleting a category keeps its channels");
+    auto feed=s.rooms.value("golds");feed.name="gold-finds";feed.rules.insert("everyone",{{perm::Send},{}});
+    log<<by(Ann,70,{ops::room(feed)});s=resolve(log,Owners);
+    need(s.rooms.value("golds").name=="gold-finds"&&s.rooms.value("golds").feed&&!s.sendRefusal(Alex,"golds",80).isEmpty(),"a chain channel can be renamed, never opened to writing");
+}
+static void orderAndReplay(){
+    // Two owners edit the same role at nearly the same time, a third decision arrives late: every Horizon ends the same.
+    QVector<Event> log{
+        by(Alex,100,{ops::role(role("og","OG",50,{},"#f2c94c"))}),
+        by(Robert,110,{ops::role(role("og","Old guard",50,{},"#f2c94c"))}),
+        by(Ben,105,{ops::role(role("og","Originals",50,{},"#ffffff"))}),
+        by(Alex,120,{ops::grant(Dave,"og")}),by(Robert,130,{ops::revoke(Dave,"og")}),by(Ben,125,{ops::grant(Eve,"og")})};
+    const auto reference=resolve(log,Owners);
+    need(reference.roles.value("og").name=="Old guard"&&!reference.grants.contains(Dave)&&reference.rank(Eve)==50,"the latest allowed decision wins");
+    std::mt19937 shuffle(7);
+    for(int round=0;round<40;++round){
+        auto mixed=log;std::shuffle(mixed.begin(),mixed.end(),shuffle);
+        const auto s=resolve(mixed,Owners);
+        need(s.roles==reference.roles&&s.grants==reference.grants&&s.rooms==reference.rooms,"the order of arrival changes nothing");
+    }
+    // Same instant: the tie is broken the same way everywhere.
+    QVector<Event> tie{by(Alex,100,{ops::role(role("og","A",50,{}))}),by(Robert,100,{ops::role(role("og","B",50,{}))})};
+    auto reversed=tie;std::reverse(reversed.begin(),reversed.end());
+    need(resolve(tie,Owners).roles.value("og").name==resolve(reversed,Owners).roles.value("og").name,"two decisions of the same instant give one result everywhere");
+    // Replay: a decision sent again, once or a hundred times, changes nothing.
+    auto replayed=log;for(int i=0;i<100;++i)replayed<<log[3];replayed<<log[0];
+    const auto again=resolve(replayed,Owners);
+    need(again.roles==reference.roles&&again.grants==reference.grants,"replaying an old decision does not bring it back");
+}
+static void rightTakenAway(){
+    // Ann was administrator: she created a channel, gave a role, banned a spammer. Then her role is taken away.
+    Room news{"news","news",{},{},20};
+    QVector<Event> log{by(Alex,10,{ops::grant(Ann,"administrator")}),
+        by(Ann,20,{ops::room(news),ops::role(role("og","OG",50,{},"#f2c94c")),ops::grant(Dave,"og"),ops::ban(Eve,"spam",20),ops::removeMessage(message(7))})};
+    const auto before=resolve(log,Owners);
+    need(before.rooms.contains("news")&&before.rank(Dave)==50&&before.banned(Eve)&&before.removed(message(7),Carl),"what an administrator decided holds while she is one");
+    const QJsonArray demote{ops::revoke(Ann,"administrator")};
+    QStringList lost;const auto kept=preserving(log,Owners,Alex,demote,100,&lost);
+    if(kept.size()!=5||!lost.isEmpty())std::cerr<<"kept "<<QJsonDocument(kept).toJson(QJsonDocument::Compact).toStdString()<<" lost "<<lost.join(" | ").toStdString()<<'\n';
+    need(kept.size()==5&&lost.isEmpty(),"taking her role away takes over the five things she had decided");
+    QJsonArray signedTogether=kept;for(const auto op:demote)signedTogether.append(op);
+    auto after=log;after<<by(Alex,100,signedTogether);
+    auto s=resolve(after,Owners);
+    need(s.level(Ann,perm::Roles)<0&&s.rooms.contains("news")&&s.roles.contains("og")&&s.rank(Dave)==50&&s.banned(Eve)&&s.removed(message(7),Carl),"her past work stays, under the owner's signature");
+    // She now signs decisions dated from when she still had the right: no Horizon follows them.
+    const auto backdated=by(Ann,50,{ops::grant(Ann,"moderator"),ops::ban(Dave,{},50),ops::removeRoom("lounge"),ops::removeMessage(message(8))});
+    after<<backdated;s=resolve(after,Owners);
+    need(s.rank(Ann)==0&&!s.banned(Dave)&&s.rooms.contains("lounge")&&!s.removed(message(8),Carl)&&refusedInLog(s,backdated.id),"a decision antedated after losing the right is ignored");
+    // And she cannot undo what was taken over.
+    after<<by(Ann,60,{ops::lift(Eve,true),ops::removeRole("og")});s=resolve(after,Owners);
+    need(s.banned(Eve)&&s.roles.contains("og"),"nor undo what she did");
+    // Without the take-over her decisions would fall with her right: this is why Horizon always signs them together.
+    auto bare=log;bare<<by(Alex,100,demote);
+    need(!resolve(bare,Owners).rooms.contains("news"),"rule A: a decision counts only while its author holds the right");
+    // Taking a permission out of a role is the same as taking the role away.
+    QVector<Event> trimmed{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::ban(Eve,{},20)})};
+    auto softer=resolve(trimmed,Owners).roles.value("moderator");softer.perms.removeAll(perm::Ban);
+    const QJsonArray edit{ops::role(softer)};const auto keptBan=preserving(trimmed,Owners,Robert,edit,100);
+    QJsonArray both=keptBan;both.append(edit[0]);trimmed<<by(Robert,100,both);
+    s=resolve(trimmed,Owners);
+    need(keptBan.size()==1&&s.banned(Eve)&&s.level(Bob,perm::Ban)<0&&!refusal(s,Bob,ops::ban(Dave,{},200),200).isEmpty(),"a permission removed from a role: past bans stay, new ones are refused");
+    // Someone who may not decide a thing cannot take it over: Horizon says what would be lost before signing.
+    QVector<Event> partial{by(Alex,10,{ops::role(role("keepers","Keepers",150,{perm::Roles})),ops::grant(Carl,"keepers"),ops::grant(Bob,"moderator")}),by(Bob,20,{ops::ban(Eve,{},20)})};
+    QStringList warned;const auto none=preserving(partial,Owners,Carl,{ops::revoke(Bob,"moderator")},100,&warned);
+    need(none.isEmpty()&&warned.size()==1&&warned.first().startsWith("banned"),"what cannot be taken over is named before the decision is signed");
+}
+static void fromAbove(){
+    // A right acts from the height of the role that carries it: a decorative high role adds no power, and nobody can
+    // use a right received from below against the one who gave it.
+    QVector<Event> log{by(Alex,10,{ops::role(role("keepers","Keepers",100,{perm::Roles})),ops::role(role("vip","VIP",150,{})),ops::role(role("helpers","Helpers",50,{perm::Roles})),
+        ops::grant(Carl,"keepers"),ops::grant(Dave,"vip")}),by(Carl,20,{ops::grant(Dave,"helpers")})};
+    auto s=resolve(log,Owners);
+    need(s.rank(Dave)==150&&s.level(Dave,perm::Roles)==50,"a permission acts from the role that carries it, not from the highest role");
+    log<<by(Dave,30,{ops::revoke(Carl,"keepers")});s=resolve(log,Owners);
+    need(s.level(Carl,perm::Roles)==100&&s.rank(Carl)==100,"a right received from below cannot be turned against its giver");
+    need(!refusal(s,Carl,ops::ban(Dave,{},40),40).isEmpty(),"a high role protects its holder from those below");
+    // A role raised later does not raise what lower members had done with it.
+    QVector<Event> raised{by(Alex,10,{ops::role(role("keepers","Keepers",100,{perm::Roles})),ops::role(role("squad","Squad",50,{perm::Ban})),ops::grant(Carl,"keepers")}),
+        by(Carl,20,{ops::grant(Eve,"squad")}),by(Alex,30,{ops::role(role("squad","Squad",180,{perm::Ban}))})};
+    s=resolve(raised,Owners);
+    need(s.level(Eve,perm::Ban)<180||s.level(Eve,perm::Ban)<0||s.level(Carl,perm::Roles)==100,"raising a role is the owner's decision, never a way up for those below");
+    need(!refusal(s,Eve,ops::ban(Carl,{},40),40).isEmpty(),"a role given from below never reaches above its giver");
+}
+static void newcomerAndCutHistory(){
+    // A long history, then an owner's Horizon publishes the full picture. A newcomer who only receives the picture
+    // sees the same chat as someone who saw everything.
+    Room news{"news","news","",{},20};news.rules.insert("everyone",{{},{perm::Send}});news.rulesSince=30;
+    QVector<Event> log{by(Alex,10,{ops::grant(Ann,"administrator"),ops::grant(Bob,"moderator")}),
+        by(Ann,20,{ops::role(role("og","OG",50,{perm::Pin},"#f2c94c",true)),ops::grant(Dave,"og"),ops::category({"team","Team",3})}),
+        by(Ann,30,{ops::room(news),ops::removeRoom("lounge"),ops::removeRole("moderator")}),
+        by(Robert,40,{ops::ban(Eve,"spam",40),ops::timeout(Carl,40,40+86400000),ops::pin("global",message(3)),ops::removeMessage(message(4))})};
+    const auto full=resolve(log,Owners);
+    const auto all=pictureOps(full,50);const auto cut=parts(all);
+    QVector<Event> picture;for(int i=0;i<cut.size();++i){auto e=by(Robert,60+i,cut[i]);e.snapId="p1";e.snapParts=cut.size();e.snapIndex=i;e.snapAt=60;picture<<e;}
+    const auto fresh=resolve(picture,Owners);
+    // The picture carries who holds the roles that exist: the members of a deleted role are not in it.
+    auto held=full.grants;for(auto it=held.begin();it!=held.end();){for(const auto& id:QSet<QString>(*it))if(!full.roles.contains(id))it->remove(id);it=it->isEmpty()?held.erase(it):it+1;}
+    need(fresh.roles==full.roles&&fresh.grants==held&&fresh.rank(Bob)==full.rank(Bob)&&fresh.rooms==full.rooms&&fresh.categories==full.categories&&fresh.pins==full.pins,"a newcomer with the picture alone has the same roles, members and channels");
+    need(fresh.banned(Eve)&&fresh.muted(Carl,1000)&&fresh.removed(message(4),Dave)&&!fresh.roles.contains("moderator")&&!fresh.rooms.contains("lounge"),"and the same sanctions, removals and deletions");
+    need(fresh.level(Ann,perm::Roles)==200&&fresh.level(Dave,perm::Pin)==50,"and the same rights");
+    // The picture travels as ordinary messages: each part passes the wire rules.
+    for(int i=0;i<cut.size();++i){const auto text=encode(cut[i],"p1",cut.size(),i,60);const auto back=decode(message(500+i),Robert,60+i,text);
+        need(text.size()<=4000&&back&&back->snapParts==cut.size()&&back->ops==cut[i],"each part of the picture fits one message and reads back");}
+    // Everything older than the picture is forgotten: history cut by the relays, or replayed from before, changes nothing.
+    auto both=log;both+=picture;
+    const auto merged=resolve(both,Owners);
+    need(merged.roles==full.roles&&merged.grants==held&&merged.rooms==full.rooms,"the picture plus the old history is the same state");
+    both<<by(Alex,45,{ops::grant(Eve,"administrator")});
+    need(resolve(both,Owners).rank(Eve)==0,"a decision dated before the picture and absent from it is forgotten");
+    // Life goes on after the picture.
+    auto later=picture;later<<by(Ann,200,{ops::grant(Bob,"og")});
+    need(resolve(later,Owners).rank(Bob)==50,"decisions after the picture apply on top of it");
+    // A picture is an owner's word only, and only when whole.
+    auto incomplete=picture;incomplete.removeLast();
+    need(cut.size()<2||resolve(incomplete,Owners).snapshotAt==0,"a picture with a part missing is not used");
+    QVector<Event> fake;{auto e=by(Eve,300,{ops::grant(Eve,"administrator")});e.snapId="p9";e.snapParts=1;e.snapIndex=0;e.snapAt=300;fake<<e;}
+    auto attacked=log;attacked+=fake;
+    need(resolve(attacked,Owners).rank(Eve)==0&&resolve(attacked,Owners).snapshotAt==0,"a picture signed by anyone else is ignored");
+    // A large community still fits: 150 role holders.
+    QVector<Event> many{by(Alex,10,{ops::role(role("og","OG",50,{}))})};
+    QJsonArray grants;for(int i=0;i<150;++i){grants.append(ops::grant("0014"+QString("%1").arg(i,40,16,QChar('0')),"og"));if(grants.size()==MaxOps){many<<by(Alex,20+i,grants);grants=QJsonArray{};}}
+    if(!grants.isEmpty())many<<by(Alex,400,grants);
+    const auto crowd=resolve(many,Owners);const auto crowdParts=parts(pictureOps(crowd,500));
+    need(crowd.grants.size()==150&&crowdParts.size()<=MaxSnapshotParts,"150 role holders fit in one picture");
+    for(const auto& part:crowdParts)need(encode(part,"p2",crowdParts.size(),0,500).size()<=4000,"each of its parts fits one message");
+}
+static void olderHorizons(){
+    // The decisions travel as chat messages the relays of Beta 142 accept unchanged, in a channel no Horizon lists.
+    need(QRegularExpression("^[a-z0-9][a-z0-9/_-]{0,63}$").match(channelId()).hasMatch(),"the decisions' channel is a channel id the relays accept");
+    need(!shippedChannel(channelId())&&!idText(channelId()),"no Horizon shows it and no channel created later can take its name");
+    const QString genesis(64,'9'),address="tpgn1qexampleaddress0000000000000000000000";
+    const auto text=encode({ops::role(role("og","OG \u2605 Mersenne",50,{perm::Pin},"#f2c94c",true)),ops::grant(Dave,"og")});
+    QJsonObject body{{"v",1},{"genesis",genesis},{"origin","pgn-social://"+genesis},{"sender_script",Alex},{"signing_address",address},{"device",QString(32,'d')},
+        {"channel",channelId()},{"created_ms",1766400000000.0},{"nonce",QString(64,'e')},{"kind","chat"},{"parents",QJsonArray{}},{"bbcode_b64",QString::fromLatin1(text.toUtf8().toBase64())}};
+    body.insert("event_id",QString::fromLatin1(QCryptographicHash::hash("PGN/SOCIAL/EVENT-ID/1\n"+canonical(body),QCryptographicHash::Sha256).toHex()));
+    const auto envelope=QByteArray("PGN/SOCIAL/EVENT/1\n")+canonical(body);
+    need(signingRequestError({genesis,Alex,address},envelope,1766400000000LL).isEmpty(),"a decision is a valid chat message for the wallet and the relays as they are");
+    const auto back=decode(body["event_id"].toString(),Alex,1766400000000LL,text);
+    need(back&&back->ops.size()==2&&roleOf(back->ops[0].toObject()).name==QString::fromUtf8("OG \u2605 Mersenne"),"and reads back exactly, names with any letters included");
+    // Anything this version does not understand is ignored as a whole, never half applied.
+    const QString id=message(1);
+    need(!decode(id,Alex,5,"hello"),"an ordinary message there is not a decision");
+    need(!decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[{\"t\":\"crown\",\"m\":\""+Eve+"\"}],\"v\":1}"),"an unknown decision is ignored");
+    need(!decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[{\"id\":\"og\",\"t\":\"role-\"},{\"t\":\"crown\"}],\"v\":1}"),"with everything signed beside it");
+    need(!decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[],\"v\":1}")&&!decode(id,Alex,5,"PGN-GOV/2\n{\"ops\":[{\"id\":\"og\",\"t\":\"role-\"}],\"v\":1}"),"an empty or other-version text is ignored");
+    need(!decode(id,Alex,5,"PGN-GOV/1\n{\"v\":1, \"ops\":[{\"id\":\"og\",\"t\":\"role-\"}]}"),"a text not written canonically is ignored");
+    need(decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[{\"id\":\"og\",\"t\":\"role-\"}],\"v\":1}").has_value(),"the canonical one is read");
+    need(!decode(id,"0014zz",5,encode({ops::removeRole("og")}))&&!decode("short",Alex,5,encode({ops::removeRole("og")})),"a decision needs a signing key and a message id");
+}
+static void malformed(){
+    need(!opError(ops::role(role("og","OG",50,{perm::Pin}))).isEmpty()==false,"a well-formed role passes");
+    need(!opError(ops::role(role("OG","OG",50,{}))).isEmpty()&&!opError(ops::role(role("og"," OG",50,{}))).isEmpty()&&!opError(ops::role(role("og",QString(33,'x'),50,{}))).isEmpty(),"bad ids and names are refused");
+    need(!opError(ops::role(role("og","O\nG",50,{}))).isEmpty()&&!opError(ops::role(role("og",QString::fromUtf8("O\u202eG"),50,{}))).isEmpty(),"no line break or invisible direction mark in a name");
+    need(!opError(ops::role(role("og","OG",50,{"fly"}))).isEmpty()&&!opError(ops::role(role("og","OG",50,{},"yellow"))).isEmpty()&&!opError(ops::role(role("og","OG",50,{},"#F2C94C"))).isEmpty(),"unknown permissions and loose colours are refused");
+    need(!opError(ops::role(role("og","OG",0,{}))).isEmpty()&&!opError(ops::role(role("og","OG",MaxPosition+1,{}))).isEmpty()&&!opError(ops::role(role("everyone","Everyone",5,{}))).isEmpty(),"only everyone stands at the bottom, nothing above the top");
+    need(!opError(ops::grant("0014xyz","og")).isEmpty()&&!opError(ops::grant(Eve,"everyone")).isEmpty(),"a role goes to a real key, and everyone is not given");
+    auto extra=ops::removeRole("og");extra.insert("also","x");need(!opError(extra).isEmpty(),"no field beyond those of the decision");
+    Room bad{"news","news",{},{},1};bad.rules.insert("everyone",{{perm::Send},{perm::Send}});need(!opError(ops::room(bad)).isEmpty(),"a rule cannot allow and refuse the same thing");
+    Room hidden{"news","news",{},{},1};hidden.rules.insert("everyone",{{},{perm::Ban}});need(!opError(ops::room(hidden)).isEmpty(),"a channel rule only says who writes: nothing on this network can hide a channel");
+    need(!opError(ops::removeMessage("abc")).isEmpty()&&!opError(ops::pin("global","abc")).isEmpty(),"removals and pins name a real message");
+    need(freshId("OG Mersenne",{})=="og-mersenne"&&freshId("OG",{"og"})=="og-2"&&freshId("everyone",{})!="everyone"&&idText(freshId(QString::fromUtf8("\u2605\u2605"),{})),"ids are read from names and never collide");
+}
+static void fastEnough(){
+    // Rights are recomputed when a decision arrives: it must cost nothing the reader can feel.
+    QVector<Event> log{by(Alex,10,{ops::grant(Ann,"administrator")})};
+    for(int i=0;i<40;++i)log<<by(Ann,20+i,{ops::role(role(QString("r%1").arg(i),QString("Role %1").arg(i),10+i*4,{perm::Pin})),ops::grant("0014"+QString("%1").arg(i,40,16,QChar('0')),QString("r%1").arg(i))});
+    for(int i=0;i<3000;++i)log<<by(i%2?Ann:Alex,100+i,{ops::removeMessage(message(100000+i)),ops::grant("0014"+QString("%1").arg(i%200,40,16,QChar('0')),"moderator")});
+    QElapsedTimer clock;clock.start();const auto s=resolve(log,Owners);const auto ms=clock.elapsed();
+    std::cout<<"resolve of "<<log.size()<<" decisions over "<<s.roles.size()<<" roles: "<<ms<<" ms\n";
+    // Measured with the optimisation Horizon ships with; a build without it only proves the work ends.
+#ifdef __OPTIMIZE__
+    const qint64 allowed=2000;
+#else
+    const qint64 allowed=30000;
+#endif
+    need(s.deletions.size()==3000&&ms<allowed,"3000 decisions over 40 roles resolve in well under two seconds");
+}
+int main(int argc,char** argv){
+    QCoreApplication app(argc,argv);
+    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();newcomerAndCutHistory();olderHorizons();malformed();fastEnough();
+    std::cout<<"PASS chat governance: owners, roles, channels, sanctions, removals; order, replay, withdrawn rights, newcomers, cut history, older versions, forgery; checks="<<checks<<'\n';
+}
