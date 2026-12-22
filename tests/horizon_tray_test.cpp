@@ -29,6 +29,8 @@ static int hoverMessages(){
     const auto send=[&](UINT event){SendMessageW(window,WM_APP+101,0,MAKELPARAM(event,0));};
     const int before=hovers;send(WM_MOUSEMOVE);require(hovers==before+1,"a pointer move on the icon is one hover");
     SendMessageW(window,WM_NULL,0,WM_MOUSEMOVE);require(hovers==before+1,"another message is no hover");
+    {POINT at{};GetCursorPos(&at);const auto away=[](LONG v){return static_cast<WORD>(static_cast<short>(v+600));};SendMessageW(window,WM_APP+101,MAKEWPARAM(away(at.x),away(at.y)),MAKELPARAM(WM_MOUSEMOVE,0));
+     require(!pgn::ui::trayPointerStillOnIcon(),"a report handled late, the pointer far from the icon, opens no card");}
     int clicks=0;QObject::connect(&icon,&QSystemTrayIcon::activated,&icon,[&]{++clicks;});
     send(WM_USER+0);QCoreApplication::processEvents();require(clicks==1,"Qt still receives the click");
     icon.hide();QCoreApplication::processEvents();icon.show();QCoreApplication::processEvents();

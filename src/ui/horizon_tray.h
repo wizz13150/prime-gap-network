@@ -290,7 +290,7 @@ public:
         if(++away_>=3)card_.hide();
     }
 private:
-    void listen(){listenToTrayHover([this]{QMetaObject::invokeMethod(this,[this]{pointerOnIcon();},Qt::QueuedConnection);});}
+    void listen(){listenToTrayHover([this]{QMetaObject::invokeMethod(this,[this]{if(trayPointerStillOnIcon())pointerOnIcon();},Qt::QueuedConnection);});}
     double railProgress()const{
         const auto* rail=window_?window_->findChild<QWidget*>("pgn-ticket-progress-rail"):nullptr;
         bool ok=false;const double value=rail?rail->property("pgn_ticket_progress_fraction").toDouble(&ok):-1;

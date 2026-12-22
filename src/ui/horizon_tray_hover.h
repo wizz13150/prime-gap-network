@@ -10,5 +10,8 @@ namespace pgn::ui {
 // attaches once, and attaches anew if Qt made its window again. False when there is no icon to listen to.
 bool listenToTrayHover(std::function<void()> hovered);
 void stopTrayHover();
+// True only while the pointer is still on the notification area, next to where Windows last reported it on the icon.
+// A slow PC handles the report late: by then the pointer may be anywhere, and the card must not open there.
+bool trayPointerStillOnIcon();
 
 }
