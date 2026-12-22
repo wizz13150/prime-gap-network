@@ -93,6 +93,11 @@ class GoldChainRules:
     # follows the audited tickets of the last hours at every block, checked by the Golds. The engine reads it from Core.
     steady_target_from: int = 0
 
+    def one_payment_per_gap(self, parent_median_time):
+        """Core OnePaymentPerGap: a gap is paid once only, as a Gold or as a rosette."""
+        return (type(parent_median_time) is int and 0 < self.steady_target_from <= parent_median_time
+                and 0 < self.hourly_target_from <= parent_median_time)
+
     def ticket_rosettes_active(self, carrier_height):
         """Core TicketRosettesActive."""
         return (type(carrier_height) is int and 0 < self.ticket_rosettes_from <= carrier_height

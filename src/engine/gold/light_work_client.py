@@ -678,6 +678,7 @@ class LightWorkClient:
         self._audit_paired_batches = {}
         self._local_audit_progress = {}
         self._gold_followup_heads = {}
+        self.settled_tickets = {}  # request: (head, the owner and roots of its audit) of a ticket settled without a Gold
         # Told of each new head the status calls see (about 40 a minute already): the audit worker looks for its
         # audited reports at once, their rosettes leave before the next Gold (banc zero-doublon21, 20 Dec 2026:
         # posted 32 to 90 s after the block, two Golds had passed). No call is added for it.
@@ -1715,6 +1716,10 @@ class LightWorkClient:
                 raise WorkConfirmedReportMismatch("Invalid confirmed Gold report")
             self._verify_confirmed_report(confirmed, result["head_height"], owner,
                                           early_anchor=confirmed.get("challenge_anchor"))
+        elif type(result.get("unbound_ticket")) is dict and result.get("one_payment_per_gap") is True:
+            self.settled_tickets[request] = head_hash, result["unbound_ticket"]  # see _offer_raised_gold
+            while len(self.settled_tickets) > 256:
+                self.settled_tickets.pop(next(iter(self.settled_tickets)), None)
         return confirmed
 
     def observe_compact_report(self, head_hash, report, *, retained=None, early_anchor=None,

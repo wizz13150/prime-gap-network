@@ -1470,6 +1470,10 @@ class CompactGoldBatches:
                   "audit_anchor_recovery": recoverable}
         if unbound is not None and inclusion is None:
             result["unbound_ticket"] = unbound
+            rules = rules_for(g.genesis)
+            if rules.steady_target_from:
+                header = g._call("getblockheader", [head["head_hash"]])
+                result["one_payment_per_gap"] = rules.one_payment_per_gap(header.get("mediantime"))
         if early:
             result["early_receipt"] = early_receipt
         return result

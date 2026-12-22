@@ -311,13 +311,13 @@ class GoldBeforeStage(unittest.TestCase):
         self.miner.publish_audited_gold_followup("native")
         self.assertEqual(self.client.submit_planned_gold.call_args.args[1], later["request_id"])
 
-    def raised(self, blocks, *answers, one_payment=True):
+    def raised(self, blocks, *answers, one_payment=True, settled=None):
         """A Gold found at 26, its ticket audited, the target now 35. Returns the rosettes sent, one look per block."""
         self.miner._retain_gold_followups(self.work, self.sealed, dict(numerator="26", denominator="1"),
                                           "33" * 32, "33" * 32, None, None)
         self.builder.return_value = dict(self.evidence, network_accepted=False, segment_index=0, record_index=0, siblings=[],
                                          segment_bytes="01", scientific_bytes="02")
-        self.client.settled_compact_report = Mock(return_value=dict(details_root="33" * 32))
+        self.client.settled_compact_report = settled or Mock(return_value=dict(details_root="33" * 32))
         work = self.client.planned_gold_work.return_value["work"]
         work["target_numerator"] = "35"
         if one_payment:
@@ -335,6 +335,21 @@ class GoldBeforeStage(unittest.TestCase):
         sent, = self.raised(3)
         self.assertEqual(sent.args[0], f"{1:064x}")
         self.assertIn(bytes.fromhex(self.work["request_id"])[::-1].hex(), sent.args[1])
+
+    def test_one_whose_report_a_block_took_without_a_gold_is_offered_too(self):
+        """Bench zero-doublon72, 22 Dec 2026: ranges 100, 135 and 148, raised before their report left, never paid."""
+        def settled(head, request, owner):
+            self.client.settled_tickets = {request: (head, dict(owner=self.miner.script, details_root="33" * 32))}
+
+        sent, = self.raised(3, settled=settled)
+        self.assertIn(bytes.fromhex(self.work["request_id"])[::-1].hex(), sent.args[1])
+        self.client.planned_gold_work.assert_not_called()
+
+    def test_one_whose_ticket_belongs_to_another_miner_is_not(self):
+        def settled(head, request, owner):
+            self.client.settled_tickets = {request: (head, dict(owner="0014" + "99" * 20, details_root="33" * 32))}
+
+        self.assertEqual(self.raised(2, settled=settled), [])
 
     def test_a_chain_that_could_pay_it_twice_never_receives_it(self):
         self.assertEqual(self.raised(2, one_payment=False), [])

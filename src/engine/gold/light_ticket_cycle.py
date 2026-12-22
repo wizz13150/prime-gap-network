@@ -1930,8 +1930,14 @@ class LightTicketCycle:
             except WorkConfirmedReportMismatch:
                 # The hour of this ticket ran out here and another miner finished it.
                 return _FOLLOWUP_QUIET
+            raised = False
             if confirmed is None:
-                return self._retry_placed_gold(parent, intent, builder, audit_handoff, publication_lock, stopping)
+                # The target rose above its Gold before its report left: a block took it as a ticket without a Gold.
+                # Core gives no Gold work for it any more, and judges each of its gaps as a rosette.
+                head, confirmed = getattr(self.client, "settled_tickets", {}).pop(request, (None, {}))
+                raised = head == parent and confirmed.get("owner") == self.script
+                if not raised:
+                    return self._retry_placed_gold(parent, intent, builder, audit_handoff, publication_lock, stopping)
             if confirmed["details_root"] != root:
                 raise ValueError("The audited report has a different Gold catalogue")
 
@@ -1961,6 +1967,9 @@ class LightTicketCycle:
                 if stopping():
                     return None
                 lower = row["lower_prime"]
+                if raised:
+                    self._offer_raised_gold(parent, intent, root, body, lower, builder)
+                    continue
                 candidate = dict(lower_prime=lower, gap=str(row["gap"]))
                 try:
                     offer = self.client.planned_gold_work(parent, request, scientific_root=root,
