@@ -6,6 +6,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/panel_style.h"
 #include "ui/mining_session_summary.h"
+#include "ui/range_start_text.h"
 #include "science/mining_results.h"
 #include "science/mining_scope_archive.h"
 #include "booking/range_identity.h"
@@ -411,7 +412,7 @@ public:
         ticketTargetKnown_=target_.has_value();if(!target_)target_=networkTarget_;
         if(!target_)legend_->setText("Merit colors appear when the ticket target is available.");
         heading_->setText(packet.value("title").toString("Network ticket"));heading_->setToolTip("Request identity: "+request_);
-        detail_->setText(QString("%1 bits · %2 positions · %3").arg(packet.value("bits").toInt()).arg(packet.value("positions_label").toString(),packet.value("phase").toString()));
+        detail_->setToolTip({});detail_->setText(QString("%1 bits · %2 positions · %3").arg(packet.value("bits").toInt()).arg(packet.value("positions_label").toString(),packet.value("phase").toString()));
         if(target_&&!ticketTargetKnown_){showNetworkTarget();return;}
         if(target_)legend_->setText(QString("<span style='color:#ffd700'>● Gold ≈ %1</span> &nbsp; <span style='color:#c0c0c0'>● Silver ≈ %2</span> &nbsp; <span style='color:#cd7f32'>● Bronze ≈ %3</span> &nbsp; <span style='color:#ff6474'>● Rust ≈ %4</span>").arg(*target_,0,'f',1).arg(*target_-1,0,'f',1).arg(*target_-2,0,'f',1).arg(*target_-3,0,'f',1));
         if(target_)legend_->setToolTip(QString("Exact ticket thresholds: Gold ≥ %1; Silver ≥ %2; Bronze ≥ %3; Rust ≥ %4").arg(*target_,0,'g',17).arg(*target_-1,0,'g',17).arg(*target_-2,0,'g',17).arg(*target_-3,0,'g',17));
@@ -432,7 +433,9 @@ public:
         target_=(ok&&denominatorOk&&numerator>0&&denominator>0&&std::isfinite(numerator/denominator))?std::optional<double>(numerator/denominator):std::nullopt;
         ticketTargetKnown_=target_.has_value();if(!target_)target_=networkTarget_;  // Fable audit: a lane's ticket target wins
         heading_->setText("TICKET · "+booking::rangeDisplayTitle(start_,end_));heading_->setToolTip(request_.isEmpty()?QStringLiteral("Local source range; no network ticket has been established."):"Request identity: "+request_);
-        detail_->setText(QString("%1 bits · min_gap %2 · target merit ≈ %3 · [%4, %5)").arg(lane.numberBits?QString::number(*lane.numberBits):QStringLiteral("—")).arg(minimum_?QString::number(minimum_):QStringLiteral("—")).arg(target_?QString::number(*target_,'f',0):QStringLiteral("—"),start_,end_));
+        detail_->setText(QString("%1 bits · min_gap %2 · target merit ≈ %3 · [%4, %5)").arg(lane.numberBits?QString::number(*lane.numberBits):QStringLiteral("—")).arg(minimum_?QString::number(minimum_):QStringLiteral("—")).arg(target_?QString::number(*target_,'f',0):QStringLiteral("—"),ticketRangeStartText(start_),ticketRangeStartText(end_)));
+        // Robert, 22 Dec 2026: a range reads 1.5e20 here too; its exact ends stay one hover away.
+        detail_->setToolTip("["+start_+", "+end_+")");
         legend_->setText(target_?QString("<span style='color:#ffd700'>● Gold ≈ %1</span> &nbsp; <span style='color:#c0c0c0'>● Silver ≈ %2</span> &nbsp; <span style='color:#cd7f32'>● Bronze ≈ %3</span> &nbsp; <span style='color:#ff6474'>● Rust ≈ %4</span> · ticket merit tiers").arg(*target_,0,'f',0).arg(*target_-1,0,'f',0).arg(*target_-2,0,'f',0).arg(*target_-3,0,'f',0):QStringLiteral("Target unavailable · no medal is inferred"));
         const auto exact=target_?QString("Exact thresholds: Gold ≥ %1; Silver ≥ %2; Bronze ≥ %3; Rust ≥ %4. Display labels are rounded; classification uses these unrounded values. Source observations are not network acceptance.").arg(*target_,0,'g',17).arg(*target_-1,0,'g',17).arg(*target_-2,0,'g',17).arg(*target_-3,0,'g',17):QStringLiteral("Exact target unavailable");legend_->setToolTip(exact);detail_->setToolTip(exact);
         refresh();

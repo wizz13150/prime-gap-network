@@ -19,7 +19,7 @@
   const tokens = items => '<div class="tokens">' + items.map(([v, l]) => "<div><strong>" + esc(v) + "</strong><span>" + esc(l) + "</span></div>").join("") + "</div>";
   const meta = text => '<p class="meta">' + text + "</p>";
   const verdict = text => '<p class="live">' + esc(text) + "</p>";
-  const code = p => "<code>" + p + "</code>";
+  const code = p => "<code>" + p + "</code>", spot = p => window.pgnPlaceCode(p);
   // The verdict at the head of a view: one sentence, a tone, three figures. Same cards as the rest of the page.
   const MARK = {above: "▲", chance: "≈", below: "▼", gold: "★", check: "!", note: "●"};
   const WHY = {above: "Above chance", chance: "Like chance", below: "Below chance", gold: "Gold", check: "Look closer", note: "Reading"};
@@ -611,7 +611,7 @@
         chance: {draw: (X, Y, d) => { const b = cb; return bandPath(X, Y, d.x[0], d.x[1], () => b.low, () => b.high, () => b.mid); },
           note: () => { const b = cb; return (model ? "Chance for a listed ticket (it holds a Gold gap; about " + (100 * b.share).toFixed(1) + " % of its " + sciN(primesIn(t, g)) + " primes searched): the best merit has median " + f2(b.mid) + "; 90 % of listed tickets lie between " : "Chance (Cramér model): the best merit among the " + sciN(primesIn(t, g)) + " primes of a ticket has median " + f2(b.mid) + "; 90 % of tickets lie between ") + f2(b.low) + " and " + f2(b.high) + " (pink band). This ticket's best merit is " + f2(top) + "."; }}, keys: [[C.data, "Near miss"], [C.gold, "Gold gap"]],
         xf: v => v >= 1e12 ? (v / 1e12).toFixed(0) + " T" : v >= 1e9 ? (v / 1e9).toFixed(1) + " G" : n0(Math.round(v)), draw: (X, Y, d) => pts.map(p => '<path d="M' + X(p.x).toFixed(1) + " " + Y(d.y[0]).toFixed(1) + "V" + Y(p.y).toFixed(1) + '" stroke="' + (p.gap.gold ? C.gold : C.data) + '" stroke-width="' + Math.max(1.4, X(p.x + p.gap.gap) - X(p.x)).toFixed(1) + '"/>').join("") + dots(pts.filter(p => !p.gap.gold), X, Y, 3, C.data) + dots(pts.filter(p => p.gap.gold), X, Y, 4.5, C.gold)}) +
-      '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + code(start) + " → " + code(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
+      '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + spot(start) + " → " + spot(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
       table(GapHeads, gaps.map((x, i) => gapRow(x, i + 1)), "Gaps of this ticket");
   }};
 
@@ -820,7 +820,7 @@
       tokens([[n0(n), "Reports read"], [n0(total), "Gaps declared"], [n0(kept), "Gaps kept"], [n0(full), "Lists at the ceiling of 100"]]) +
       chart("ceiling", {title: "Declared and kept, report by report", h: 320, x: [0, n + 1], y: [0, Math.max(top, 100) * 1.08], xl: "Reports, ordered along the number line", yl: "Gaps", xWhole: true, yWhole: true, min: .03, pts: high.concat(low),
         keys: [[C.data, "Declared by the report"], [C.gold, "Kept in its list"], [C.pink, "Ceiling: 100"]], draw: (X, Y) => path([[0, 100], [n + 1, 100]], X, Y, C.pink, 'stroke-dasharray="6 4"') + dots(high, X, Y, 3, C.data, .9) + dots(low, X, Y, 3, C.gold, .9)}) +
-      table(["Report starts at", "Declared", "Kept", "Share kept"], rows.map(r => "<tr><td>" + code(r.start) + "</td><td>" + n0(r.declared) + "</td><td>" + n0(r.kept) + "</td><td>" + pct(r.declared ? r.kept / r.declared : 0) + "</td></tr>"), "Declared and kept gaps of each report") +
+      table(["Report starts at", "Declared", "Kept", "Share kept"], rows.map(r => "<tr><td>" + spot(r.start) + "</td><td>" + n0(r.declared) + "</td><td>" + n0(r.kept) + "</td><td>" + pct(r.declared ? r.kept / r.declared : 0) + "</td></tr>"), "Declared and kept gaps of each report") +
       meta("Reports of this computer on the current chain (genesis " + esc(String(declared.genesis).slice(0, 8)) + "…). Declared: the sum of the 100 counts of the report, one per hundredth of its ticket. Kept: the exact pairs of its list." + (declared.more ? " The first 512 reports are shown." : "") + (declared.skipped ? " " + n0(declared.skipped) + " unreadable files are left out." : ""));
   }};
 
@@ -919,7 +919,7 @@
       chart("ledger", {title: "Gaps published in each block", h: 240, x: [1, tip + 1], y: [0, top * 1.08], xl: "Block", yl: "Gaps", xWhole: true, yWhole: true, min: .02, pts, keys: [[C.gold, "Gold gap"], [C.data, "Near misses"]], draw: (X, Y) => [...by].map(([h, e]) => { const w = Math.max(.8, X(1) - X(0) - 1).toFixed(1), g = e.gold ? 1 : 0; return (e.near ? '<rect x="' + X(h).toFixed(1) + '" y="' + Y(g + e.near).toFixed(1) + '" width="' + w + '" height="' + (Y(g) - Y(g + e.near)).toFixed(1) + '" fill="' + C.data + '"/>' : "") + (g ? '<rect x="' + X(h).toFixed(1) + '" y="' + Math.min(Y(1), Y(0) - 3).toFixed(1) + '" width="' + w + '" height="' + Math.max(3, Y(0) - Y(1)).toFixed(1) + '" fill="' + C.gold + '"/>' : ""); }).join("")}) +
       table(["Block", "Gold gap", "Merit", "Ticket", "Lower prime p", "Near misses", "Best near miss"], heights.map(h => { const e = by.get(h), g = e?.gold; return "<tr" + (g ? ' data-lower="' + g.lower + '" tabindex="0"' : "") + "><td>" + n0(h) + "</td>" + (bad.has(h) ? '<td colspan="6">Unreadable science data</td>' : "<td>" + (g ? n0(g.gap) : "—") + "</td><td>" + (g ? f2(g.merit) : "—") + "</td><td>" + (g?.ticket ? n0(g.ticket) : "—") + "</td><td>" + (g ? code(g.lower) : "—") + "</td><td>" + n0(e?.near || 0) + "</td><td>" + (e?.near ? f2(e.best) : "—") + "</td>") + "</tr>"; }), "Blocks") +
       '<div class="tools pager"><button type="button" data-ledger="-1"' + (ledger.page ? "" : " disabled") + ">Newer</button><span>Page " + n0(ledger.page + 1) + " of " + n0(pages) + '</span><button type="button" data-ledger="1"' + (ledger.page + 1 < pages ? "" : " disabled") + ">Older</button></div>" +
-      '<section class="aside"><dl class="pairs"><dt>Genesis</dt><dd>' + code(esc(s.meta.genesis || "—")) + "</dd><dt>Tip read</dt><dd>" + code(esc(s.meta.tip || "—")) + "</dd>" + (grid() ? "<dt>Ticket grid</dt><dd>" + code(grid().o) + " + " + n0(grid().w) + " per ticket</dd>" : "") + "</dl></section>";
+      '<section class="aside"><dl class="pairs"><dt>Genesis</dt><dd>' + code(esc(s.meta.genesis || "—")) + "</dd><dt>Tip read</dt><dd>" + code(esc(s.meta.tip || "—")) + "</dd>" + (grid() ? "<dt>Ticket grid</dt><dd>" + spot(grid().o) + " + " + n0(grid().w) + " per ticket</dd>" : "") + "</dl></section>";
   }};
 
   views["data-access"] = {needs: "", draw() {

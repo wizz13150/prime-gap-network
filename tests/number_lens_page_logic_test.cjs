@@ -26,6 +26,17 @@ const context = {current: {view: ["range-atlas"]}, window: win, document, consol
   byId: id => bodies[id] ??= Object.assign(element("div"), {querySelectorAll: sel => sel === "svg[data-chart]" ? [...bodies[id].innerHTML.matchAll(/data-chart="([^"]+)"/g)].map(m => ({dataset: {chart: m[1]}})) : []})};
 context.globalThis = context; Object.assign(win, context); win.window = win;
 vm.createContext(context);
+// The common writing of a place comes from the page itself (Robert, 22 Dec 2026: 1.5e20, not twenty-one digits).
+{
+  const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
+  const from = html.indexOf("window.pgnPlace = "), to = html.indexOf("const payload", from);
+  check(from > 0 && to > from, "the page has no common writing of a place");
+  new Function("window", html.slice(from, to))(win);
+  const written = [150000000000000000000n, 150438750000000000000n, 150439000000000000000n, 166131424316656451584n, 123456n].map(win.pgnPlace).join(" ");
+  check(written === "1.5e20 1.5043875e20 1.50439e20 ~1.66131424316e20 123456", "places are written " + written);
+  check(win.pgnNumber.format(250000000000000n) === "2.5e14" && win.pgnNumber.format(2.5e14) === "2.5e14" && win.pgnNumber.format(23312) === "23,312", "a count is not written as expected");
+  check(!/\.length > 23 \?|\.length>23 \?/.test(html), "a view still writes a place in full");
+}
 for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   try { vm.runInContext(page(file), context, {filename: file}); } catch (error) { check(false, `${file} does not load: ${error.message}`); }
 }

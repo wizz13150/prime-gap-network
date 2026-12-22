@@ -5,7 +5,7 @@
   const sci = window.pgnScience;
   if (!sci) return;
   const E = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-  const n0 = v => Number(v).toLocaleString("en-US"), f2 = (v, d = 2) => Number(v).toFixed(d);
+  const n0 = v => fmt.format(Number(v)), f2 = (v, d = 2) => Number(v).toFixed(d);
   const S = () => sci.store.chain;
   const gaps = () => S().gaps;
   const best = () => gaps().reduce((b, g) => !b || g.merit > b.merit ? g : b, null);

@@ -414,6 +414,18 @@ tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{backg
 "use strict";
 
 const byId = id => document.getElementById(id);
+// A place on the number line, or any count too long to read, is written 1.5e20 in every view (Robert, 22 Dec 2026): exact
+// when twelve digits are enough, "~" when digits are cut. A prime that bounds a gap stays whole: it is a value to copy.
+window.pgnPlace = v => {
+  const s = String(v);
+  if (!/^\d{7,}$/.test(s)) return s;
+  const digits = s.replace(/0+$/, ""), kept = digits.slice(0, 12).replace(/0+$/, "");
+  return (digits.length > 12 ? "~" : "") + kept[0] + (kept.length > 1 ? "." + kept.slice(1) : "") + "e" + (s.length - 1);
+};
+window.pgnPlaceCode = v => '<code title="' + v + '">' + window.pgnPlace(v) + "</code>";
+const plainNumber = new Intl.NumberFormat("en-US");
+window.pgnNumber = {format: v => typeof v === "bigint" ? v >= 1000000000000n ? window.pgnPlace(v) : plainNumber.format(v) :
+  Number.isInteger(v) && v >= 1e12 ? window.pgnPlace(BigInt(v)) : plainNumber.format(v)};
 const payload = JSON.parse(byId("lens-data").textContent);
 const {groups, data, exports} = payload;
 const lensHost = window.chrome?.webview;
@@ -837,7 +849,7 @@ document.addEventListener("click", ev => {
   go(target.hash.slice(1),true);
 });
 
-const fmt = new Intl.NumberFormat("en-US");
+const fmt = window.pgnNumber;
 let laneShown = "live";
 function showLane(which) {
   laneShown = which === true ? "registry" : which === false ? "live" : which;
@@ -903,10 +915,7 @@ show(location.hash.slice(1));
     return n;
   };
   const hash = s => typeof s==="string" && /^[a-f0-9]{64}$/.test(s) && !/^0+$/.test(s);
-  const axisValue=n=>{
-    const value=String(n);
-    return value.length>23 ? value.slice(0,12)+"…"+value.slice(-8) : value;
-  };
+  const axisValue=window.pgnPlace;
 
   function parse(input) {
     if (input?.schema!=="PGN_TICKET_ATLAS_V1" || input.current_assignments_complete!==true ||
@@ -967,9 +976,9 @@ show(location.hash.slice(1));
     byId("registry-prev").disabled=picked===0;
     byId("registry-next").disabled=picked===atlas.bins.length-1;
     detail.innerHTML='<h3>Bin '+(picked+1)+' of '+atlas.bins.length+'</h3>'+
-      '<p class="meta">Interval [start, end)<br><code>'+current.a+'<br>'+current.b+'</code></p>'+
+      '<p class="meta">Interval [start, end)<br>'+window.pgnPlaceCode(current.a)+'<br>'+window.pgnPlaceCode(current.b)+'</p>'+
       '<div class="table-scroll" tabindex="0" aria-label="Exact atlas bin counts"><table><thead><tr><th scope="col">Stage</th><th scope="col">Tickets</th><th scope="col">Positions</th></tr></thead>'+
-      '<tbody>'+modes.map(([,label],i)=>'<tr><th scope="row">'+label+'</th><td>'+current.values[i].tickets+'</td><td>'+current.values[i].positions+'</td></tr>').join("")+'</tbody></table></div>';
+      '<tbody>'+modes.map(([,label],i)=>'<tr><th scope="row">'+label+'</th><td>'+current.values[i].tickets+'</td><td>'+window.pgnNumber.format(current.values[i].positions)+'</td></tr>').join("")+'</tbody></table></div>';
   }
   function pick(i) {
     if (!atlas || !Number.isInteger(i) || i<0 || i>=atlas.bins.length) return;
@@ -1051,7 +1060,7 @@ show(location.hash.slice(1));
   };
   const hex = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
   const short = s => typeof s === "string" && s.length > 20 ? s.slice(0, 10) + "…" + s.slice(-8) : (s || "");
-  const axisValue = n => { const v = String(n); return v.length > 23 ? v.slice(0, 12) + "…" + v.slice(-8) : v; };
+  const axisValue = window.pgnPlace;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 
   function accept(pending) {
@@ -1276,7 +1285,7 @@ show(location.hash.slice(1));
     if (!row) { box.innerHTML = ""; return; }
     const delay = row.settled === null ? "" : " (" + fmt.format(row.settled - row.registered) + " blocks)";
     box.innerHTML = '<h3>' + (row.ticket ? "Ticket " + esc(row.ticket) : "Revealed report") + '</h3>' +
-      '<dl><dt>Interval [start, end)</dt><dd><code>' + row.a + '<br>' + row.b + '</code></dd></dl>' +
+      '<dl><dt>Interval [start, end)</dt><dd>' + window.pgnPlaceCode(row.a) + '<br>' + window.pgnPlaceCode(row.b) + '</dd></dl>' +
       '<p class="live">Revealed · audits ' + esc(row.audits.join(" / ") || "unknown") + '</p>' +
       '<dl><dt>Registered → audits settled</dt><dd>block ' + fmt.format(row.registered) + ' → ' +
       (row.settled === null ? "not settled" : "block " + fmt.format(row.settled)) + delay + '</dd>' +
@@ -1321,7 +1330,7 @@ show(location.hash.slice(1));
   svg.addEventListener("pointermove", ev => {
     if (grab || live.status !== "ready" || !live.rows.length) return;
     const p = placeOf(ev), row = p && live.rows[p.hit];
-    window.pgnLensTip?.(!p ? "" : row ? (row.ticket ? "Ticket " + row.ticket : "Revealed report") + "\n[" + row.a + ", " + row.b + ")\naudits " + (row.audits.join(" / ") || "unknown") + " · registered in block " + fmt.format(row.registered) + (row.settled === null ? "" : ", settled in block " + fmt.format(row.settled)) : "No revealed report here\nposition " + p.at, ev);
+    window.pgnLensTip?.(!p ? "" : row ? (row.ticket ? "Ticket " + row.ticket : "Revealed report") + "\n[" + axisValue(row.a) + ", " + axisValue(row.b) + ")\naudits " + (row.audits.join(" / ") || "unknown") + " · registered in block " + fmt.format(row.registered) + (row.settled === null ? "" : ", settled in block " + fmt.format(row.settled)) : "No revealed report here\nposition " + axisValue(p.at), ev);
   });
   svg.addEventListener("pointerleave", () => window.pgnLensTip?.(""));
   svg.addEventListener("pointerdown", ev => { if (ev.button === 0 && live.status === "ready" && windowSize() < live.cells) { grab = {x: ev.clientX, low}; moved = false; } });
@@ -1352,7 +1361,7 @@ show(location.hash.slice(1));
 (() => {
   const live = window.pgnLive;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-  const axisValue = n => { const v = String(n); return v.length > 23 ? v.slice(0, 12) + "…" + v.slice(-8) : v; };
+  const axisValue = window.pgnPlace;
   const frac = (n, from, span) => span > 0n ? Number((n - from) * 1000000n / span) / 1000000 : 0;
   const median = list => { const s = [...list].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : 0; };
   const quantile = (list, q) => { const s = [...list].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
@@ -1478,7 +1487,7 @@ show(location.hash.slice(1));
       '<rect x="28" y="40" width="924" height="46" fill="url(#span-hatch)" stroke="#2b4b4e"/><path d="' + marks + '" fill="#69efc5"/>' +
       '<text class="axis" x="28" y="110">' + axisValue(live.origin) + '</text><text class="axis" x="952" y="110" text-anchor="end">' + axisValue(live.end) + '</text></svg>';
     const table = breaks.length ? '<div class="table-scroll"><table><thead><tr><th scope="col">Break [start, end)</th><th scope="col">Ticket widths</th></tr></thead><tbody>' +
-      breaks.slice(0, 8).map(([a, b]) => '<tr><td><code>' + a + ' → ' + b + '</code></td><td>' + fmt.format((b - a) / live.unit) + '</td></tr>').join("") + '</tbody></table></div>' :
+      breaks.slice(0, 8).map(([a, b]) => '<tr><td>' + window.pgnPlaceCode(a) + ' → ' + window.pgnPlaceCode(b) + '</td><td>' + fmt.format((b - a) / live.unit) + '</td></tr>').join("") + '</tbody></table></div>' :
       note("No break: the revealed reports cover the span without a gap.");
     // Against chance: Horizon places the same revealed work (in ticket widths) at random over the same span.
     const wide = breaks.filter(([a, b]) => b - a >= live.unit);
@@ -1697,7 +1706,7 @@ show(location.hash.slice(1));
   const card = byId("corpus-card"), tools = byId("corpus-tools"), meta = byId("corpus-meta");
   const buttons = {build: byId("corpus-build"), cancel: byId("corpus-cancel"), folder: byId("corpus-folder"), remove: byId("corpus-delete")};
   if (!card || !tools || !meta || Object.values(buttons).some(b => !b)) return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const size = bytes => bytes < 1024 ? fmt.format(bytes) + " bytes" :
     bytes < 1048576 ? (bytes / 1024).toFixed(1) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
   const send = event => window.chrome?.webview?.postMessage(JSON.stringify({event}));
@@ -1783,7 +1792,7 @@ show(location.hash.slice(1));
   const pane = byId("native-extremes-live"), body = byId("extremes-body"), banner = byId("extremes-banner");
   const pick = {source: byId("extremes-source"), r: byId("extremes-r"), nulls: byId("extremes-null"), refresh: byId("extremes-refresh")};
   if (!pane || !body || !banner || Object.values(pick).some(x => !x) || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -2080,7 +2089,7 @@ show(location.hash.slice(1));
   if (body) new MutationObserver(() => { if (!body.firstChild) window.pgnVerdict?.("gap-lengths", null); }).observe(body, {childList: true});
   const pick = {source: byId("lengths-source"), refresh: byId("lengths-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -2286,7 +2295,7 @@ show(location.hash.slice(1));
   const pane = byId("native-jumping-champions"), body = byId("champions-body"), banner = byId("champions-banner");
   const refresh = byId("champions-refresh");
   if (!pane || !body || !banner || !refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -2488,7 +2497,7 @@ show(location.hash.slice(1));
   const pane = byId("native-residue-maps"), body = byId("residues-body"), banner = byId("residues-banner");
   const pick = {source: byId("residues-source"), q: byId("residues-q"), model: byId("residues-model"), refresh: byId("residues-refresh")};
   if (!pane || !body || !banner || Object.values(pick).some(e => !e) || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -2658,7 +2667,7 @@ show(location.hash.slice(1));
     boardBody: byId("board-body"), boardBanner: byId("board-banner"), boardRefresh: byId("board-refresh"),
     notesBody: byId("notes-body"), notesBanner: byId("notes-banner"), notesExport: byId("notes-export")};
   if (Object.values(el).some(e => !e) || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -2928,7 +2937,7 @@ show(location.hash.slice(1));
     "persistence-diagram": {pane: byId("native-persistence-diagram"), body: byId("pers-body"), banner: byId("pers-banner"), source: byId("pers-source"), refresh: byId("pers-refresh"), world: byId("pers-world")},
   };
   if (Object.values(views).some(v => Object.values(v).some(e => !e)) || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -3115,7 +3124,7 @@ show(location.hash.slice(1));
   const pane = byId("native-ulam-spirals"), body = byId("spirals-body"), banner = byId("spirals-banner");
   const pick = {centre: byId("spirals-centre"), layout: byId("spirals-layout"), show: byId("spirals-show"), gaps: byId("spirals-gaps"), lines: byId("spirals-lines")};
   if (!pane || !body || !banner || Object.values(pick).some(e => !e) || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -3291,7 +3300,7 @@ show(location.hash.slice(1));
   const pane = byId("native-gap-spacing"), body = byId("spacing-body"), banner = byId("spacing-banner");
   const pick = {source: byId("spacing-source"), refresh: byId("spacing-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -3430,7 +3439,7 @@ show(location.hash.slice(1));
   };
   const middle = byId("three-middle");
   if (!middle || Object.values(parts).some(part => Object.values(part).some(e => !e)) || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -3622,7 +3631,7 @@ show(location.hash.slice(1));
     if (Object.values(parts[key]).some(e => !e)) return;
   }
   if (typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -3866,7 +3875,7 @@ show(location.hash.slice(1));
   const pane = byId("native-merit-series"), body = byId("merits-body"), banner = byId("merits-banner");
   const pick = {source: byId("merits-source"), refresh: byId("merits-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -4013,7 +4022,7 @@ show(location.hash.slice(1));
   const pane = byId("native-your-gaps"), body = byId("glance-body"), banner = byId("glance-banner");
   const pick = {source: byId("glance-source"), refresh: byId("glance-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -4216,7 +4225,7 @@ show(location.hash.slice(1));
   const pane = byId("native-gap-section-live"), body = byId("section-body"), banner = byId("section-banner");
   const pick = {source: byId("section-source"), gap: byId("section-gap"), refresh: byId("section-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.gap || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -4352,7 +4361,7 @@ show(location.hash.slice(1));
   const pane = byId("native-exact-records-live"), body = byId("records-live-body"), banner = byId("records-live-banner");
   const pick = {source: byId("records-live-source"), order: byId("records-live-order"), refresh: byId("records-live-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.order || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -4455,7 +4464,7 @@ show(location.hash.slice(1));
   const pane = byId("native-gap-scale-live"), body = byId("scale-live-body"), banner = byId("scale-live-banner");
   const pick = {source: byId("scale-live-source"), axis: byId("scale-live-axis"), span: byId("scale-live-span"), refresh: byId("scale-live-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.axis || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const num = v => typeof v === "number" && Number.isFinite(v);
@@ -4590,7 +4599,7 @@ show(location.hash.slice(1));
                 blo: byId("workbench-blo"), bhi: byId("workbench-bhi"), q: byId("workbench-q"), clear: byId("workbench-clear"), csv: byId("workbench-csv")};
   if (!pane || !banner || Object.values(pick).some(e => !e) || typeof window.pgnLensChannel !== "function") return;
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
-  const fmt = new Intl.NumberFormat("en-US"), tip = byId("workbench-tip");
+  const fmt = window.pgnNumber, tip = byId("workbench-tip");
   const SMALL = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47];
   // Singular series of a pair at distance h; the second form drops the primes of q, whose factor is already
   // settled once the residue of the lower prime mod q is known.
@@ -4866,7 +4875,7 @@ show(location.hash.slice(1));
   const pane = byId("native-residue-ring-live"), body = byId("ring-live-body"), banner = byId("ring-live-banner");
   const pick = {source: byId("ring-live-source"), q: byId("ring-live-q"), refresh: byId("ring-live-refresh")};
   if (!pane || !body || !banner || !pick.source || !pick.q || !pick.refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const data = {chain: {source: "chain", status: "waiting"}, own: {source: "own", status: "waiting"}};
@@ -4990,7 +4999,7 @@ show(location.hash.slice(1));
   const pane = byId("native-provenance-live"), body = byId("prov-live-body"), banner = byId("prov-live-banner");
   const refresh = byId("prov-live-refresh");
   if (!pane || !body || !banner || !refresh || typeof window.pgnLensChannel !== "function") return;
-  const fmt = new Intl.NumberFormat("en-US");
+  const fmt = window.pgnNumber;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const names = {
@@ -5088,7 +5097,7 @@ show(location.hash.slice(1));
   const tokens = items => '<div class="tokens">' + items.map(([v, l]) => "<div><strong>" + esc(v) + "</strong><span>" + esc(l) + "</span></div>").join("") + "</div>";
   const meta = text => '<p class="meta">' + text + "</p>";
   const verdict = text => '<p class="live">' + esc(text) + "</p>";
-  const code = p => "<code>" + p + "</code>";
+  const code = p => "<code>" + p + "</code>", spot = p => window.pgnPlaceCode(p);
   // The verdict at the head of a view: one sentence, a tone, three figures. Same cards as the rest of the page.
   const MARK = {above: "▲", chance: "≈", below: "▼", gold: "★", check: "!", note: "●"};
   const WHY = {above: "Above chance", chance: "Like chance", below: "Below chance", gold: "Gold", check: "Look closer", note: "Reading"};
@@ -5681,7 +5690,7 @@ show(location.hash.slice(1));
         chance: {draw: (X, Y, d) => { const b = cb; return bandPath(X, Y, d.x[0], d.x[1], () => b.low, () => b.high, () => b.mid); },
           note: () => { const b = cb; return (model ? "Chance for a listed ticket (it holds a Gold gap; about " + (100 * b.share).toFixed(1) + " % of its " + sciN(primesIn(t, g)) + " primes searched): the best merit has median " + f2(b.mid) + "; 90 % of listed tickets lie between " : "Chance (Cramér model): the best merit among the " + sciN(primesIn(t, g)) + " primes of a ticket has median " + f2(b.mid) + "; 90 % of tickets lie between ") + f2(b.low) + " and " + f2(b.high) + " (pink band). This ticket's best merit is " + f2(top) + "."; }}, keys: [[C.data, "Near miss"], [C.gold, "Gold gap"]],
         xf: v => v >= 1e12 ? (v / 1e12).toFixed(0) + " T" : v >= 1e9 ? (v / 1e9).toFixed(1) + " G" : n0(Math.round(v)), draw: (X, Y, d) => pts.map(p => '<path d="M' + X(p.x).toFixed(1) + " " + Y(d.y[0]).toFixed(1) + "V" + Y(p.y).toFixed(1) + '" stroke="' + (p.gap.gold ? C.gold : C.data) + '" stroke-width="' + Math.max(1.4, X(p.x + p.gap.gap) - X(p.x)).toFixed(1) + '"/>').join("") + dots(pts.filter(p => !p.gap.gold), X, Y, 3, C.data) + dots(pts.filter(p => p.gap.gold), X, Y, 4.5, C.gold)}) +
-      '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + code(start) + " → " + code(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
+      '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + spot(start) + " → " + spot(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
       table(GapHeads, gaps.map((x, i) => gapRow(x, i + 1)), "Gaps of this ticket");
   }};
 
@@ -5890,7 +5899,7 @@ show(location.hash.slice(1));
       tokens([[n0(n), "Reports read"], [n0(total), "Gaps declared"], [n0(kept), "Gaps kept"], [n0(full), "Lists at the ceiling of 100"]]) +
       chart("ceiling", {title: "Declared and kept, report by report", h: 320, x: [0, n + 1], y: [0, Math.max(top, 100) * 1.08], xl: "Reports, ordered along the number line", yl: "Gaps", xWhole: true, yWhole: true, min: .03, pts: high.concat(low),
         keys: [[C.data, "Declared by the report"], [C.gold, "Kept in its list"], [C.pink, "Ceiling: 100"]], draw: (X, Y) => path([[0, 100], [n + 1, 100]], X, Y, C.pink, 'stroke-dasharray="6 4"') + dots(high, X, Y, 3, C.data, .9) + dots(low, X, Y, 3, C.gold, .9)}) +
-      table(["Report starts at", "Declared", "Kept", "Share kept"], rows.map(r => "<tr><td>" + code(r.start) + "</td><td>" + n0(r.declared) + "</td><td>" + n0(r.kept) + "</td><td>" + pct(r.declared ? r.kept / r.declared : 0) + "</td></tr>"), "Declared and kept gaps of each report") +
+      table(["Report starts at", "Declared", "Kept", "Share kept"], rows.map(r => "<tr><td>" + spot(r.start) + "</td><td>" + n0(r.declared) + "</td><td>" + n0(r.kept) + "</td><td>" + pct(r.declared ? r.kept / r.declared : 0) + "</td></tr>"), "Declared and kept gaps of each report") +
       meta("Reports of this computer on the current chain (genesis " + esc(String(declared.genesis).slice(0, 8)) + "…). Declared: the sum of the 100 counts of the report, one per hundredth of its ticket. Kept: the exact pairs of its list." + (declared.more ? " The first 512 reports are shown." : "") + (declared.skipped ? " " + n0(declared.skipped) + " unreadable files are left out." : ""));
   }};
 
@@ -5989,7 +5998,7 @@ show(location.hash.slice(1));
       chart("ledger", {title: "Gaps published in each block", h: 240, x: [1, tip + 1], y: [0, top * 1.08], xl: "Block", yl: "Gaps", xWhole: true, yWhole: true, min: .02, pts, keys: [[C.gold, "Gold gap"], [C.data, "Near misses"]], draw: (X, Y) => [...by].map(([h, e]) => { const w = Math.max(.8, X(1) - X(0) - 1).toFixed(1), g = e.gold ? 1 : 0; return (e.near ? '<rect x="' + X(h).toFixed(1) + '" y="' + Y(g + e.near).toFixed(1) + '" width="' + w + '" height="' + (Y(g) - Y(g + e.near)).toFixed(1) + '" fill="' + C.data + '"/>' : "") + (g ? '<rect x="' + X(h).toFixed(1) + '" y="' + Math.min(Y(1), Y(0) - 3).toFixed(1) + '" width="' + w + '" height="' + Math.max(3, Y(0) - Y(1)).toFixed(1) + '" fill="' + C.gold + '"/>' : ""); }).join("")}) +
       table(["Block", "Gold gap", "Merit", "Ticket", "Lower prime p", "Near misses", "Best near miss"], heights.map(h => { const e = by.get(h), g = e?.gold; return "<tr" + (g ? ' data-lower="' + g.lower + '" tabindex="0"' : "") + "><td>" + n0(h) + "</td>" + (bad.has(h) ? '<td colspan="6">Unreadable science data</td>' : "<td>" + (g ? n0(g.gap) : "—") + "</td><td>" + (g ? f2(g.merit) : "—") + "</td><td>" + (g?.ticket ? n0(g.ticket) : "—") + "</td><td>" + (g ? code(g.lower) : "—") + "</td><td>" + n0(e?.near || 0) + "</td><td>" + (e?.near ? f2(e.best) : "—") + "</td>") + "</tr>"; }), "Blocks") +
       '<div class="tools pager"><button type="button" data-ledger="-1"' + (ledger.page ? "" : " disabled") + ">Newer</button><span>Page " + n0(ledger.page + 1) + " of " + n0(pages) + '</span><button type="button" data-ledger="1"' + (ledger.page + 1 < pages ? "" : " disabled") + ">Older</button></div>" +
-      '<section class="aside"><dl class="pairs"><dt>Genesis</dt><dd>' + code(esc(s.meta.genesis || "—")) + "</dd><dt>Tip read</dt><dd>" + code(esc(s.meta.tip || "—")) + "</dd>" + (grid() ? "<dt>Ticket grid</dt><dd>" + code(grid().o) + " + " + n0(grid().w) + " per ticket</dd>" : "") + "</dl></section>";
+      '<section class="aside"><dl class="pairs"><dt>Genesis</dt><dd>' + code(esc(s.meta.genesis || "—")) + "</dd><dt>Tip read</dt><dd>" + code(esc(s.meta.tip || "—")) + "</dd>" + (grid() ? "<dt>Ticket grid</dt><dd>" + spot(grid().o) + " + " + n0(grid().w) + " per ticket</dd>" : "") + "</dl></section>";
   }};
 
   views["data-access"] = {needs: "", draw() {
@@ -6390,7 +6399,7 @@ show(location.hash.slice(1));
   const sci = window.pgnScience;
   if (!sci) return;
   const E = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-  const n0 = v => Number(v).toLocaleString("en-US"), f2 = (v, d = 2) => Number(v).toFixed(d);
+  const n0 = v => fmt.format(Number(v)), f2 = (v, d = 2) => Number(v).toFixed(d);
   const S = () => sci.store.chain;
   const gaps = () => S().gaps;
   const best = () => gaps().reduce((b, g) => !b || g.merit > b.merit ? g : b, null);
