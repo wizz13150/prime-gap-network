@@ -155,12 +155,29 @@ static void inbound_limit()
     require(transport.Judge(101, span(control(HELLO)), true) == Verdict::ACCEPTED, "a freed inbound place is reused");
 }
 
+// Bench zero-doublon66 (22 Dec 2026): at a new block, 20 questions of Light Miners and the neighbours' own offers
+// were open on one node; the next questions were dropped without a word and each miner waited 11 s for nothing.
+static void full_house()
+{
+    Transport transport;
+    for (PeerId peer = 0; peer < static_cast<PeerId>(MAX_PEERS); ++peer) negotiate(transport, peer, peer < static_cast<PeerId>(MAX_INBOUND_PEERS));
+    for (unsigned char n = 1; n <= MAX_PER_PEER; ++n) {
+        for (PeerId peer = 0; peer < static_cast<PeerId>(MAX_PEERS); ++peer) {
+            require(transport.Judge(peer, span(offer(n, "{}")), true) == Verdict::ACCEPTED, "every peer keeps its own questions, whatever the others ask");
+            require(transport.Send(peer, id(n), false, "{}"), "and this node can ask every peer");
+        }
+    }
+    require(transport.Judge(0, span(offer(9, "{}")), true) == Verdict::REFUSED, "one peer never has more than its own");
+    require(!transport.Send(0, id(9), false, "{}"), "nor does this node ask it more");
+}
+
 int main()
 {
     utf8();
     verdicts();
     drain_fairness();
     inbound_limit();
+    full_house();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

@@ -85,7 +85,9 @@ OWNER_FALLBACK_SECONDS = 3.0
 GRANT = "audit-grant"
 COMPUTING = "audit-computing"
 COMPUTING_SECONDS = 30  # between two of them for one audit: most audits end before the first
-GRANT_STEPS, GRANT_STEP_SECONDS = 100, 0.1
+# 4 s, not 10: of 11,131 answers on benches 66 and 67 (22 Dec 2026), 11,102 came within 3 s, 7 within 6 s, and the 22
+# others were a whole wait on a node that was gone, one card stopped each time.
+GRANT_STEPS, GRANT_STEP_SECONDS = 40, 0.1
 # A door may hold a search whose reply was lost: the miner asks again before it leaves, or the audit waits an hour
 # for a miner that went to other work (Astra, 20 Dec 2026, replayed on two doors).
 SEARCH_TRIES = 5

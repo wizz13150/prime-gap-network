@@ -30,7 +30,10 @@ inline constexpr unsigned char VERSION{1};
 inline constexpr unsigned char HELLO{0}, OFFER{1}, REPLY{2}, ACK{3};
 inline constexpr size_t MAX_PAYLOAD{64 * 1024};
 inline constexpr size_t FRAME_HEADER{2 + RequestId{}.size()};
-inline constexpr size_t MAX_EXCHANGES{64}, MAX_PER_PEER{4}, MAX_PEERS{32}, MAX_COMPLETED{128};
+// Every peer has its own exchanges and no other bound: with 32 for all, a node at a new block dropped the questions
+// of peers that had asked almost nothing, silently (bench zero-doublon66, 22 Dec 2026). At most MAX_PEERS *
+// MAX_PER_PEER each way, 8 MiB of payloads.
+inline constexpr size_t MAX_PER_PEER{4}, MAX_PEERS{32}, MAX_COMPLETED{128};
 // Inbound peers may hold at most this many Work peer places: the rest stay free for
 // the peers this node chose itself (outbound and manual), so inbound connections
 // alone cannot take every place (hostile-peer audit, I1).
@@ -268,13 +271,10 @@ private:
 
     bool HasCapacity(const Key& key) const
     {
-        size_t direction{0}, peer{0};
-        for (const Exchange& entry : m_exchanges) {
-            if (entry.initiated_here != key.initiated_here) continue;
-            ++direction;
-            if (entry.message.peer == key.peer) ++peer;
-        }
-        return direction < MAX_EXCHANGES / 2 && peer < MAX_PER_PEER;
+        const auto open = std::count_if(m_exchanges.begin(), m_exchanges.end(), [&](const Exchange& entry) {
+            return entry.initiated_here == key.initiated_here && entry.message.peer == key.peer;
+        });
+        return static_cast<size_t>(open) < MAX_PER_PEER;
     }
 
     bool Completed(const Key& key) const

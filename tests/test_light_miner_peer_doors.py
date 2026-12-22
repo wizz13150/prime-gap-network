@@ -478,9 +478,11 @@ class FullNode(PeerCase):
         text = (Path(light_frames.__file__).parents[3] / "wallet/riecoin-core-upstream-v2606/src/pgn"
                 / "work_transport.h").read_text(encoding="utf-8")
         inbound = int(re.search(r"MAX_INBOUND_PEERS\{(\d+)\}", text).group(1))
-        exchanges = int(re.search(r"MAX_EXCHANGES\{(\d+)\}", text).group(1)) // 2  # each way
+        each = int(re.search(r"MAX_PER_PEER\{(\d+)\}", text).group(1))
         self.assertLessEqual(light_frames.MAX_LIGHT_PEERS, inbound // 2)
-        self.assertLessEqual(light_frames.LIGHT_SLOTS, exchanges // 2)
+        # Every question Core takes from a Light Miner with a place has its slot: none is turned away at a new block.
+        self.assertEqual(light_frames.CALLS_PER_PEER, each)
+        self.assertEqual(light_frames.LIGHT_SLOTS, light_frames.MAX_LIGHT_PEERS * each)
         self.assertLess(light_peer_client.CHECK_SECONDS * 1.5, light_frames.QUIET_SECONDS)
 
     def test_a_light_miner_without_a_place_keeps_none_in_the_core(self):

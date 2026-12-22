@@ -37,12 +37,13 @@ SCHEMA = "PGN_LIGHT_PEER_V1"
 CHUNK = 45_000                       # deflated bytes per message: 60,000 characters of base64
 MAX_ANSWER_BYTES = 8 * 1024 * 1024   # JSON text of one answer
 MAX_PARTS = 64                       # of one question or one answer, deflated (2.9 MB)
-# Core shares its Work places and exchanges between all peers (work_transport.h: 24 inbound places, 32 exchanges
-# each way). Light Miners never hold more than half of either: the rest stays free for full nodes.
+# Core shares its inbound Work places between all peers (work_transport.h: 24). Light Miners never hold more than
+# half of them: the rest stays free for full nodes. Each has its own exchanges in Core, and as many slots here: a
+# question that Core took is never turned away because other Light Miners ask at the same new block.
 MAX_LIGHT_PEERS = 12
 LIGHT_WORKERS = 4
-LIGHT_SLOTS = 16
-CALLS_PER_PEER = 4                   # unfinished questions or answers kept for one Light Miner
+CALLS_PER_PEER = 4                   # unfinished questions or answers kept for one Light Miner (Core MAX_PER_PEER)
+LIGHT_SLOTS = MAX_LIGHT_PEERS * CALLS_PER_PEER
 CALL_SECONDS = 30.0
 HELD_BYTES = 16 * 1024 * 1024        # all unfinished questions and answers together
 QUIET_SECONDS = 60.0                 # a Light Miner that asks nothing for this long gives up its place
