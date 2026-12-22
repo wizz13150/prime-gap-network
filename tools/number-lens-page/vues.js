@@ -214,6 +214,8 @@
   const charts = {}, zooms = {};
   const L = 62, RIGHT = 18, TOP = 16, BOTTOM = 42, WIDE = 980;
   const sup = n => String(n).replace(/[-0-9]/g, c => "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"["-0123456789".indexOf(c)]);
+  // On a log axis less than about a decade wide, the marks fall on round numbers: 1.502e20, 1.504e20.
+  const marks = (a, b, count, whole, log) => log && b - a < .8 ? steps(10 ** a, 10 ** b, count, false).map(v => Math.log10(v)) : steps(a, b, count, whole);
   function steps(a, b, count, whole) {
     const raw = (b - a) / count, power = 10 ** Math.floor(Math.log10(raw)), unit = [1, 2, 5, 10].find(m => m * power >= raw) * power;
     const step = whole ? Math.max(1, Math.round(unit)) : unit, out = [];
@@ -296,8 +298,8 @@
     if (!svg) return;
     const {o, d, X, Y} = frame(id), bottom = o.h - BOTTOM;
     let s = '<defs><clipPath id="clip-' + id + '"><rect x="' + L + '" y="' + TOP + '" width="' + (o.w - L - RIGHT) + '" height="' + (bottom - TOP) + '"/></clipPath></defs><rect width="' + o.w + '" height="' + o.h + '" rx="6" fill="' + C.plate + '"/>';
-    for (const v of steps(d.y[0], d.y[1], 5, o.yWhole)) s += '<path d="M' + L + " " + Y(v).toFixed(1) + "H" + (o.w - RIGHT) + '" stroke="' + C.grid + '"/><text class="axis" x="' + (L - 8) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + esc(label(v, o.yf)) + "</text>";
-    for (const v of steps(d.x[0], d.x[1], Math.max(3, Math.round(o.w / 120)), o.xWhole)) s += '<path d="M' + X(v).toFixed(1) + " " + bottom + 'v5" stroke="' + C.line + '"/><text class="axis" x="' + X(v).toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="middle">' + esc(label(v, o.xf)) + "</text>";
+    for (const v of marks(d.y[0], d.y[1], 5, o.yWhole, o.ylog)) s += '<path d="M' + L + " " + Y(v).toFixed(1) + "H" + (o.w - RIGHT) + '" stroke="' + C.grid + '"/><text class="axis" x="' + (L - 8) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + esc(label(v, o.yf)) + "</text>";
+    for (const v of marks(d.x[0], d.x[1], Math.max(3, Math.round(o.w / 120)), o.xWhole, o.xlog)) s += '<path d="M' + X(v).toFixed(1) + " " + bottom + 'v5" stroke="' + C.line + '"/><text class="axis" x="' + X(v).toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="' + (X(v) > o.w - RIGHT - 24 ? "end" : "middle") + '">' + esc(label(v, o.xf)) + "</text>";
     s += '<path d="M' + L + " " + TOP + "V" + bottom + "H" + (o.w - RIGHT) + '" fill="none" stroke="' + C.line + '"/>';
     s += '<text class="axis strong" x="' + (o.w - RIGHT) + '" y="' + (o.h - 6) + '" text-anchor="end">' + esc(o.xl) + '</text><text class="axis strong" x="' + L + '" y="' + (o.h - 6) + '">↑ ' + esc(o.yl) + "</text>";
     s += '<g clip-path="url(#clip-' + id + ')">' + o.draw(X, Y, d) + (o.chance && chanceOn(id) ? o.chance.draw(X, Y, d) : "") + pinned(o, X, Y) + '</g>' + notes(o, X, Y, d) + '<path class="cross" d="" fill="none" stroke="#f8f2d6" stroke-opacity=".35" stroke-dasharray="3 4" visibility="hidden"/><circle class="ring" r="7" fill="none" stroke="#f8f2d6" stroke-width="1.6" visibility="hidden"/>';
@@ -861,7 +863,7 @@
   // Six checks of the published gaps against random primes (Robert, 22 Dec 2026: each says what it counts, on which gaps).
   // The result is corrected for the six checks made together.
   const usedGaps = s => { const p = s.gaps.map(g => Number(g.p)), low = p.reduce((a, b) => Math.min(a, b)), high = p.reduce((a, b) => Math.max(a, b)); let k = 2; while (k < 8 && low.toExponential(k) === high.toExponential(k)) k++; const at = v => v.toExponential(k).replace(/\.?0*e\+/, "e"); return "Gaps used: the " + n0(s.gaps.length) + (s.source === "own" ? " gaps reported by this computer" : " gaps published in the blocks, rosettes and Golds") + ", merit " + f2(floor(s)) + " or more, from " + plural(s.byTicket.size, "ticket") + " between " + at(low) + " and " + at(high) + "."; };
-  const checkRule = n => "A check fails when the difference is larger than chance gives about once in 20 times, all " + n + " checks counted together.";
+  const checkRule = n => "A check fails when the difference is larger than chance gives about once in 20 times, all " + n + " checks counted together. When one differs a lot, look for a mistake in the data first.";
   function tests(s) {
     const out = [], add = (name, asks, need, n, unit, run, goes) => out.push({name, asks, need, n, unit, goes, ...(n >= need ? run() : {})}), g = s.gaps, done = sample(s).by, law = excess(s);
     const place = g.filter(x => x.at !== null).map(x => x.at % 1).sort((a, b) => a - b), pairs = seriesOf(s, "merit").map(x => x[1]);
@@ -878,13 +880,13 @@
   const tail = z => { const t = 1 / (1 + .5 * z / Math.SQRT2), x = z / Math.SQRT2; return Math.min(1, t * Math.exp(-x * x - 1.26551223 + t * (1.00002368 + t * (.37409196 + t * (.09678418 + t * (-.18628806 + t * (.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-.82215223 + t * .17087277)))))))))); };
   const normal = p => { let a = 0, b = 40; for (let i = 0; i < 60; i++) { const c = (a + b) / 2; if (tail(c) > p) a = c; else b = c; } return a; };
   const divides = t => t.goes === "first-known" || t.goes === "residue-ring";
-  const result = z => Math.abs(z) < 2 ? "agrees" : Math.abs(z) < 3 ? "differs a little" : Math.abs(z) < 5 ? "differs" : "differs a lot: check for a mistake first";
+  const result = z => Math.abs(z) < 2 ? "agrees" : Math.abs(z) < 3 ? "differs a little" : Math.abs(z) < 5 ? "differs" : "differs a lot";
   views["field-test"] = {needs: "gaps", draw(s) {
     const list = tests(s), ran = list.filter(t => num(t.z)), loud = ran.filter(t => zone(t.fixed) !== "ordinary"), W1 = 980;
     const ruler = '<svg viewBox="0 0 ' + W1 + " " + (34 + ran.length * 30) + '" role="img" aria-label="Difference of each check from random primes"><rect width="' + W1 + '" height="' + (34 + ran.length * 30) + '" rx="6" fill="' + C.plate + '"/>' + (() => { const X = z => 660 + Math.max(-6, Math.min(6, z)) * 48; return '<rect x="' + X(-2) + '" y="22" width="' + (X(2) - X(-2)) + '" height="' + ran.length * 30 + '" fill="#5aa9e6" fill-opacity=".18"/>' + [-5, -3, -2, 0, 2, 3, 5].map(v => '<text class="axis" x="' + X(v) + '" y="15" text-anchor="middle">' + v + " σ</text>").join("") + ran.map((t, i) => '<text class="axis strong" x="16" y="' + (42 + i * 30) + '">' + esc(t.name) + '</text><path d="M' + X(0) + " " + (37 + i * 30) + "H" + X(t.z).toFixed(1) + '" stroke="' + C.line + '" stroke-width="3"/><circle cx="' + X(t.z).toFixed(1) + '" cy="' + (37 + i * 30) + '" r="6" fill="' + (zone(t.fixed) === "ordinary" ? C.data : C.warm) + '"/>').join(""); })() + "</svg>";
     return verdict(!ran.length ? "Not enough published gaps for a first check yet." : loud.length ? n0(loud.length) + " of " + ran.length + (loud.length === 1 ? " checks differs" : " checks differ") + " from random primes: " + loud.map(t => t.name.toLowerCase()).join("; ") + "." : "All " + ran.length + " checks agree with random primes.") + "<p>" + esc(usedGaps(s) + (ran.length ? " " + checkRule(ran.length) : "")) + "</p>" + (ran.length ? '<section class="plate"><h3>Difference from random primes, in standard deviations</h3>' + ruler + "</section>" : "") +
       [["How many gaps, how large and where", t => !divides(t)], ["Divisibility of the gaps and of their primes", divides]].map(([title, keep]) => '<section class="plate"><h3>' + title + "</h3>" +
-      table(["Check", "What is counted", "Rests on", "Measured", "Random primes", "Difference", "Result"], list.filter(keep).map(t => '<tr><td><a href="#' + t.goes + '">' + esc(t.name) + "</a></td><td>" + esc(t.asks) + "</td><td>" + plural(t.n, t.unit.slice(0, -1), t.unit) + "</td>" + (num(t.z) ? "<td>" + esc(t.seen) + "</td><td>" + esc(t.expected) + "</td><td>" + signed(t.z) + "</td><td>" + result(t.fixed) + "</td>" : '<td colspan="4">Needs ' + n0(t.need) + " " + t.unit + "</td>") + "</tr>"), title) + "</section>").join("");
+      table(["Check", "What is counted", "Rests on", "Measured", "Random primes", "Difference", "Result"], list.filter(keep).map(t => '<tr><td><a href="#' + t.goes + '">' + esc(t.name) + "</a></td><td style=\"white-space:normal;min-width:15rem;line-height:1.35\">" + esc(t.asks) + "</td><td>" + plural(t.n, t.unit.slice(0, -1), t.unit) + "</td>" + (num(t.z) ? "<td>" + esc(t.seen) + "</td><td>" + esc(t.expected) + "</td><td>" + signed(t.z) + "</td><td>" + result(t.fixed) + "</td>" : '<td colspan="4">Needs ' + n0(t.need) + " " + t.unit + "</td>") + "</tr>"), title) + "</section>").join("");
   }};
 
   // Exact checks, a few milliseconds at a time.
