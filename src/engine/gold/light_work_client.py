@@ -2379,8 +2379,8 @@ class LightWorkClient:
             wire_round = self._wire_round(round_index)
             if ticket_signer is not None and head.get("early_gold_audits") is True:
                 epoch = head.get("work_epoch")
-                worker = self.ticket_worker(round_index)
-                if epoch is None and worker and wire_round == 0:
+                worker = self.ticket_worker(round_index) if epoch is None and wire_round == 0 else 0
+                if worker:
                     # Voie B: the card's number is signed with the request for its own ticket (S2).
                     challenge = worker_ticket_challenge(self.genesis, anchor, head["head_hash"], actor_script,
                                                         worker)

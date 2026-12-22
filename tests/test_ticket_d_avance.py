@@ -3,11 +3,13 @@ le ticket suivant, toute attente sera complètement invisible »).
 
 A node keeps one live ticket per worker number (voie B). A card has two numbers, its own and the one 32 above, and its
 rounds alternate between them. Nothing changes for the nodes: these tests ask the real door over HTTP."""
+import tempfile
 import unittest
 from unittest import mock
 
 import test_light_miner_door_client as base  # sets the engine path
 import self_reservations  # noqa: E402
+import test_pause_entre_deux_tickets as pause  # noqa: E402
 from light_work_client import AHEAD_WORKERS  # noqa: E402
 
 
@@ -79,6 +81,59 @@ class NextTicket(base.ClientCase):
         client = self.client(door)
         _, present = self.ticket(client, 0)
         self.assertEqual(self.ticket(client, 1)[1]["assigned_ticket"], present["assigned_ticket"])
+
+
+class TwoNumbers(pause.Node):
+    """One live ticket per worker number, as the nodes keep it (self_reservations)."""
+
+    def __init__(self):
+        super().__init__()
+        self.slots = {}
+
+    def observe(self, anchor, script, number, **ignored):
+        with self.lock:
+            held = self.slots.get(number & 1)
+            if held is None or held in self.staged:
+                self.number += 1
+                held = self.slots[number & 1] = f"{self.number:064x}"
+                self.drawn[held] = pause.monotonic()
+            return pause.HEAD, {"ticket": held, "number": int(held, 16)}
+
+
+class TheCardNeverWaits(unittest.TestCase):
+    """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
+    ANSWER = 2.0
+
+    def run_miner(self, stage_seconds=3.0):
+        with tempfile.TemporaryDirectory() as folder:
+            def stage(ticket):
+                pause.sleep(stage_seconds)
+                miner.node.stage(ticket)
+            miner = pause.Miner(folder, stage=stage)
+            miner.node = TwoNumbers()
+
+            def slow(*args, **options):
+                pause.sleep(self.ANSWER)
+                return miner.node.observe(*args, **options)
+            miner.miner.client.observe_planned_work = slow
+            miner.miner.client.ticket_worker = lambda number: AHEAD_WORKERS * (number & 1)
+            return miner.run()
+
+    def test_a_slow_node_and_a_slow_report_never_stop_the_card(self):
+        miner = self.run_miner()
+        idle = miner.at("search 1") - miner.at("end 0")
+        print(f"\nGPU idle between two tickets: {idle:.2f} s")
+        self.assertLess(idle, 0.5)
+        self.assertEqual([name for name, _ in miner.events if name.startswith("replay")], [])
+
+    def test_the_next_ticket_is_asked_as_the_present_one_starts(self):
+        miner = self.run_miner()
+        second = miner.node.drawn[f"{1:064x}"]
+        self.assertLess(second - miner.at("search 0"), self.ANSWER + 1)
+
+    def test_never_two_tickets_ahead(self):
+        """Alex, 16 Dec 2026: one ticket reserved before the end of the present one, not two."""
+        self.assertLessEqual(len(self.run_miner().node.drawn), 3)  # the one done, the one begun and the next
 
 
 if __name__ == "__main__":

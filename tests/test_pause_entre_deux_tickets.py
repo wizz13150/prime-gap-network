@@ -157,7 +157,8 @@ class NextTicketRightAfterTheReport(unittest.TestCase):
         self.assertEqual([name for name, _ in self.miner.events if name.startswith("replay")], [])
 
     def test_the_next_ticket_is_drawn_only_after_the_report_is_staged(self):
-        # One live ticket per miner (Alex, 16 Dec 2026: never two tickets reserved ahead).
+        # A card with one worker number holds one live ticket. Alex, 16 Dec 2026: one ticket reserved ahead, not two;
+        # a card with two numbers does so (test_ticket_d_avance).
         first, second = sorted(self.miner.node.drawn, key=self.miner.node.drawn.get)[:2]
         self.assertGreaterEqual(self.miner.node.drawn[second], self.miner.node.staged[first])
 
