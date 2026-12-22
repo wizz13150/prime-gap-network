@@ -24,10 +24,13 @@ inline QString fixed(const Integer& numerator,const Integer& denominator,int pla
     return (remainder!=0?QString("≈ "):QString{})+digits;
 }
 }
-// The approximation marker describes rounding, never changes the source ratio.
 inline QString meritTargetText(qint64 q16){
     if(q16<=0||q16>64*65536)return "—";
-    return rational_detail::fixed(q16,65536,q16*10000<65536?8:4,false);
+    // Alex, 22 Dec 2026: the difficulty moves by tenths, so it reads 27.6, without "≈" nor idle zeros. The chain keeps it in
+    // 65,536ths: one unit of rounding is still that tenth, and a finer value keeps up to four digits.
+    const qint64 tenths=(q16*10+32768)/65536,off=q16*10-tenths*65536;
+    if(tenths>0&&off>=-10&&off<=10)return QString::number(tenths/10)+"."+QString::number(tenths%10);
+    return rational_detail::fixed(q16,65536,q16*10000<65536?8:4,true).remove(QStringLiteral("≈ "));
 }
 inline QString reportedRateText(const QString& positions,qint64 seconds){
     try{

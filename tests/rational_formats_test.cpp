@@ -20,8 +20,9 @@ int main(int argc,char** argv){
   need(reportedRateText("1",86400)=="≈ 0.0000116 pos/s");
   need(reportedRateText("3",30)=="0.1 pos/s");need(reportedRateText("0",600)=="0 pos/s");
   need(reportedRateText("01",600)=="—");need(reportedRateText("1",0)=="—");
-  need(meritTargetText(29*65536)=="29.0000");need(meritTargetText(29*65536+137)=="≈ 29.0021");
-  need(meritTargetText(1)=="≈ 0.00001526");need(meritTargetText(64*65536)=="64.0000");
+  need(meritTargetText(29*65536)=="29.0");need(meritTargetText(29*65536+137)=="29.0021");
+  need(meritTargetText(1802240)=="27.5");need(meritTargetText(1808793)=="27.6");need(meritTargetText(1808794)=="27.6");need(meritTargetText(1821901)=="27.8");
+  need(meritTargetText(1)=="0.00001526");need(meritTargetText(64*65536)=="64.0");
   need(meritTargetText(0)=="—");need(meritTargetText(64*65536+1)=="—");
   std::cout<<"PASS "<<checks<<" bounded rational display checks; exact source ratios retained\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
