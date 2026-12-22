@@ -238,11 +238,11 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
     else out.health.append({full || refused ? 1 : 0,
         full ? QStringLiteral("%1 node%2 full").arg(full).arg(full == 1 ? " is" : "s are")
              : refused ? QStringLiteral("Some requests were refused") : QStringLiteral("Nobody is turned away"),
-        QStringLiteral("%1 request%2 refused for lack of room in 10 min").arg(refused).arg(refused == 1 ? "" : "s")});
+        QStringLiteral("%1 refused in the last 10 minutes").arg(refused)});
     if (stale || audit < 0) out.health.append(unmeasured(QStringLiteral("Audits")));
     else out.health.append({audit >= 1800 ? 1 : 0,
-        audit < 60 ? QStringLiteral("Audits do not wait") : QStringLiteral("An audit has waited %1").arg(networkIndexAge(audit)),
-        QStringLiteral("Longest wait now: %1").arg(networkIndexAge(audit))});
+        audit >= 1800 ? QStringLiteral("Audits are late") : QStringLiteral("Audits keep up"),
+        audit < 60 ? QStringLiteral("None has waited for a minute") : QStringLiteral("Longest wait now: %1").arg(networkIndexAge(audit))});
     if (stale || out.counted < 0 || out.known < 0 || oldest < 0) out.health.append(unmeasured(QStringLiteral("Nodes")));
     else out.health.append({out.counted < 2 ? 1 : 0,
         out.counted == out.known ? out.known == 1 ? QStringLiteral("Only one node reports") : QStringLiteral("All %1 nodes report").arg(out.known)
@@ -350,7 +350,8 @@ private:
         p.drawEllipse(lamp, 26, 26);
         p.setBrush(color);
         p.drawEllipse(lamp, 9, 9);
-        text(p, {Margin + 48, 14, 340, 40}, picture_.word, 30, color, Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+        text(p, {Margin + 48, 14, 520, 40}, picture_.state == "fluid" || picture_.state == "busy" || picture_.state == "saturated"
+                 ? QStringLiteral("The network is ") + picture_.word.toLower() : QStringLiteral("The network is not rated yet"), 28, color, Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
         text(p, {Margin + 48, 54, width() - 2 * Margin - 48, 22}, picture_.sentence, 14, ink());
         if (age_ >= 0 && picture_.known >= 0)
             text(p, {width() - Margin - 260, 20, 260, 22}, QStringLiteral("Updated %1 ago").arg(networkIndexAge(age_ / 1000)), 12,
@@ -362,16 +363,28 @@ private:
         const auto area = map();
         panel(p, area);
         text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("One segment = one connection. Nodes connect to each other too."), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
         const auto count = qMin<qsizetype>(picture_.nodes.size(), 12);
         if (!count) {
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
             return;
         }
-        const double radius = count <= 4 ? 38 : count <= 7 ? 30 : 22;
-        const QPointF centre(area.center().x(), area.top() + 34 + (area.height() - 34 - 34) / 2 - 12);
-        const double rx = area.width() / 2 - radius - 62, ry = qMax(40.0, (area.height() - 34 - 34) / 2 - radius - 26);
+        const bool rows = count > 6;  // two rows, so that no name covers another
+        const double radius = count <= 4 ? 38 : count <= 6 ? 31 : 24;
         QList<QPointF> at;
+        const QRectF inside(area.left(), area.top() + 36, area.width(), area.height() - 36 - 34);
+        const QPointF centre = inside.center();
+        const double rx = area.width() / 2 - radius - 62, ry = qMax(40.0, inside.height() / 2 - radius - 44);
+        const auto above = [&](qsizetype i) { return at.at(i).y() < centre.y() - 1; };
+        const qsizetype top = (count + 1) / 2;
+        const double column = area.width() / double(top), nameWidth = rows ? column - 6 : 164;
         for (qsizetype i = 0; i < count; ++i) {
+            if (rows) {
+                const bool first = i < top;
+                const auto n = first ? top : count - top, k = first ? i : i - top;
+                at.append({area.left() + area.width() * (double(k) + .5) / double(n), centre.y() + (first ? -ry : ry)});
+                continue;
+            }
             const double angle = (count == 1 ? -90.0 : count == 2 ? 180.0 + 180.0 * i : count == 4 ? -135.0 + 90.0 * i : -90.0 + 360.0 * i / count) * std::numbers::pi / 180;
             at.append(centre + (count == 1 ? QPointF(-rx * .6, 0) : QPointF(rx * std::cos(angle), ry * std::sin(angle))));
         }
@@ -396,7 +409,7 @@ private:
         p.drawEllipse(centre, 33, 33);
         text(p, {centre.x() - 33, centre.y() - 18, 66, 20}, QStringLiteral("PGN"), 15, ink(), Qt::AlignCenter, QFont::DemiBold);
         text(p, {centre.x() - 33, centre.y() + 1, 66, 16}, QStringLiteral("network"), 11, soft(), Qt::AlignCenter);
-        for (qsizetype i = 0; i < count; ++i) drawNode(p, picture_.nodes.at(i), at.at(i), radius);
+        for (qsizetype i = 0; i < count; ++i) drawNode(p, picture_.nodes.at(i), at.at(i), radius, above(i), nameWidth);
 
         double x = area.left() + 16;
         const double y = area.bottom() - 26;
@@ -413,12 +426,16 @@ private:
         key(teal(), QStringLiteral("used by a node"));
         key(amber(), QStringLiteral("used by a Light Miner"));
         key(track(), QStringLiteral("free"));
+        p.setPen(Qt::NoPen);
+        p.setBrush(teal());
+        for (int d = 0; d < 3; ++d) p.drawEllipse(QPointF(x + 3 + 6 * d, y + 8.5), 2, 2);
+        text(p, {x + 24, y - 1, 90, 18}, QStringLiteral("requests"), 12, soft());
         if (picture_.nodes.size() > count)
             text(p, {area.right() - 116, y - 1, 100, 18}, QStringLiteral("+ %1 more").arg(picture_.nodes.size() - count), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
     // One segment of the ring is one connection the node can hold.
-    void drawNode(QPainter& p, const NetworkIndexNode& node, const QPointF& at, double radius)
+    void drawNode(QPainter& p, const NetworkIndexNode& node, const QPointF& at, double radius, bool above, double nameWidth)
     {
         const bool faded = !picture_.live || !node.counted;
         p.setPen(Qt::NoPen);
@@ -441,8 +458,9 @@ private:
             text(p, {at.x() - radius, at.y() + radius * .1, 2 * radius, radius * .45}, QStringLiteral("of %1").arg(node.places), radius > 30 ? 11 : 9, soft(), Qt::AlignCenter);
         const auto known = nodeName ? nodeName(node.owner) : QString{};
         const auto name = node.own ? QStringLiteral("Your node") : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
-        text(p, {at.x() - 82, at.y() + radius + 8, 164, 17}, name, 13, node.own ? QColor("#fff1b8") : ink(), Qt::AlignCenter, QFont::DemiBold);
-        text(p, {at.x() - 82, at.y() + radius + 24, 164, 15},
+        const double under = above ? at.y() - radius - 41 : at.y() + radius + 8;
+        text(p, {at.x() - nameWidth / 2, under, nameWidth, 17}, name, 13, node.own ? QColor("#fff1b8") : ink(), Qt::AlignCenter, QFont::DemiBold);
+        text(p, {at.x() - nameWidth / 2, under + 16, nameWidth, 15},
              !node.counted ? QStringLiteral("not counted yet") : node.requests < 0 ? QString{} : QStringLiteral("%L1 requests / min").arg(node.requests), 11, soft(), Qt::AlignCenter);
     }
 
