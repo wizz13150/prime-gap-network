@@ -58,6 +58,12 @@
     const o = JSON.parse(svg.dataset.lensBox), [w, h] = [Math.min(o[2], Math.max(o[2] * MIN, win[2])), Math.min(o[3], Math.max(o[3] * MIN, win[3]))];
     const x = Math.max(o[0], Math.min(o[0] + o[2] - w, win[0])), y = Math.max(o[1], Math.min(o[1] + o[3] - h, win[1]));
     svg.setAttribute("viewBox", [x, y, w, h].map(v => +v.toFixed(4)).join(" "));
+    // The dots stay small when the picture is enlarged, so that a zoom tells crowded dots apart (Robert, 22 Dec 2026).
+    const small = (w / o[2]) ** 0.7;
+    for (const c of svg.querySelectorAll("circle")) {
+      const r = +(c.dataset.r ??= c.getAttribute("r"));
+      if (r > 0 && r <= 5) c.setAttribute("r", +(r * small).toFixed(4));
+    }
     const whole = w >= o[2] && h >= o[3], pane = paneOf(svg), key = keyOf(pane, svg);
     if (whole) shown.delete(key); else shown.set(key, {orig: o.join(" "), win: [x, y, w, h]});
     const bar = svg.lensBar, state = bar?.querySelector(".state");

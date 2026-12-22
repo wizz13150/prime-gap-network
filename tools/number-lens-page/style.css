@@ -139,7 +139,7 @@ svg[data-chart]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 .svg-tools .hint{margin-left:auto;font-size:11px;color:#75979b}
 svg[data-lens]{cursor:grab;touch-action:pan-y}
 svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
-.lens-hot{stroke:#f8f2d6!important;stroke-width:2px!important;paint-order:stroke}
+.lens-hot{stroke:#f8f2d6!important;stroke-width:2px!important;paint-order:stroke;vector-effect:non-scaling-stroke}
 #lens-tip{position:fixed;z-index:50;max-width:min(420px,80vw);padding:6px 10px;border:1px solid #27525b;border-radius:6px;background:#0b252c;color:#ffe98a;font:12px/1.4 "Segoe UI",system-ui,sans-serif;pointer-events:none;box-shadow:0 4px 14px #0009;overflow-wrap:anywhere;white-space:pre-line}
 #lens-tip[hidden]{display:none}
 .kit-foot{margin:14px 0 0;font-size:11px;color:#75979b}
@@ -175,7 +175,7 @@ svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 .picked span{white-space:pre-line;overflow-wrap:anywhere}.picked b{color:#ffe98a;margin-right:6px}
 .picked button{margin-left:8px;padding:2px 9px;border:1px solid #27525b;border-radius:4px;background:#061b22;color:#d8f3ee;font:11px "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .picked button:hover{border-color:#63dfb3}
-.lens-picked{stroke:#ffd479!important;stroke-width:2.5px!important;paint-order:stroke}
+.lens-picked{stroke:#ffd479!important;stroke-width:2.5px!important;paint-order:stroke;vector-effect:non-scaling-stroke}
 .start-lessons{margin:0 0 14px}.start-lessons p{margin:0 0 8px;font-size:13px;color:#a7c8d1}
 .lesson.compact{padding:8px 14px}.lesson.compact>header{margin:0;align-items:center}
 .rec-pair{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
