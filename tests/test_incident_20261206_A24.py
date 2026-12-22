@@ -17,8 +17,8 @@ class Disconnection(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertNotEqual(live[label], '—')
                 self.assertEqual(lost[label], live[label])
-        self.assertIn('Verified UTC', lost)
-        stamp = datetime.fromisoformat(lost['Verified UTC'] + '+00:00')
+        self.assertIn('UTC', lost)
+        stamp = datetime.fromisoformat(lost['UTC'] + '+00:00')
         self.assertLessEqual(datetime.fromisoformat(net['startUtc']), stamp)
         self.assertLessEqual(stamp, datetime.fromisoformat(net['beforeLossUtc']))
 
@@ -28,7 +28,7 @@ class Disconnection(unittest.TestCase):
         self.assertTrue(returned['available'])
         self.assertFalse(returned['delayed'])
         self.assertEqual(returned['Reporting miners'], '5')
-        self.assertNotIn('Verified UTC', returned)
+        self.assertNotIn('UTC', returned)
         self.assertFalse(replaced['available'])
         self.assertEqual(replaced['Reporting miners'], '—')
-        self.assertNotIn('Verified UTC', replaced)
+        self.assertNotIn('UTC', replaced)

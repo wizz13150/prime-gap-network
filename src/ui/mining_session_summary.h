@@ -235,7 +235,7 @@ protected:
         const QString networkTitle=networkDelayed?QString("Network · last verified"):
             !networkAvailable?QString("Network · unavailable"):QString("Network · %1 min").arg(seconds/60.);
         p.drawText(QRectF(left,y,usable,18),Qt::AlignVCenter,p.fontMetrics().elidedText(networkTitle,Qt::ElideRight,int(usable)));region("Network",networkTitle,QRectF(left,y,usable,18),font.pixelSize());y+=18;
-        if(networkDelayed)row("Verified UTC",verifiedUtc_,18,QColor("#edc17c"));
+        if(networkDelayed)row("UTC",verifiedUtc_,18,QColor("#edc17c"));
         QJsonArray networkRegions;
         if(rows.isEmpty())for(const auto* label:{"Registered operators","Reporting miners","Reported search","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
         if(networkTickets_>=0){
