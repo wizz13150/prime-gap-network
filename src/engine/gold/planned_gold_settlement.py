@@ -1131,7 +1131,7 @@ class PlannedGoldSettlement:
                             remaining -= (len(witness) // 2 + 9 + 3) // 4
                     if self.rosettes is not None and remaining > 0:
                         try:
-                            rosette_script = self.rosettes.for_block(parent, remaining)
+                            rosette_script = self.rosettes.for_block(parent, remaining, proof=proof)
                         except CoreObservationError:
                             # A relay fault leaves its claims queued for a later Gold.
                             rosette_script = None

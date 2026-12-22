@@ -12,13 +12,14 @@ from random import uniform
 from subprocess import SubprocessError
 from threading import Event, Lock, Thread, local
 from time import monotonic, sleep, time
+from types import SimpleNamespace
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS
 from compact_audit_worker import compact_report_path, read_state
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_dialogue import sign_report_release
 from gold_audit_proof import (CountCommitment, EarlyAuditScope, EarlyGoldAudit, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES,
-                              publication_receipt_budget)
+                              publication_receipt_budget, rosette_batch, rosette_claim)
 from gold_publication import MAX_PROOF_HEX, catalogue_evidence_input, sign_publication, validate_gold_candidate
 from horizon_gold_candidates import combined_scientific_root, iter_gold_candidates, prove_gold_candidate, qualified_gold_frontier
 from horizon_gold_proof import build, canonical_hex, scientific_commitment
@@ -1713,6 +1714,28 @@ class LightTicketCycle:
                 retained[lower, gap] = dict(lower_prime=str(lower), gap=gap)
         return [retained[key] for key in sorted(retained)]
 
+    def _offer_raised_gold(self, parent, intent, root, body, lower, builder):
+        """The target rose above this gap while its ticket ran: it is no longer a Gold, and a rosette if its audit opened
+        under the new target (bench zero-doublon68, 22 Dec 2026: 27.767 found at 27.5, audited at 27.9, never paid).
+        Core judges it, and pays a gap once only (OnePaymentPerGap)."""
+        offered = self.__dict__.setdefault("_raised_golds", set())
+        if (intent["request"], lower) in offered:
+            return
+        roots = None if intent["membership_root"] is None else (intent["rosette_root"], intent["membership_root"])
+        computed = body["computed"]
+        start, end = int(computed["start"]), int(computed["end"])
+        try:
+            evidence = build(builder, dict(ticket=body["ticket"], start=str(start), length=str(end - start)), computed, lower)
+            claim = rosette_claim(SimpleNamespace(request=intent["request"], scientific_root=root),
+                                  dict(evidence, rosette_opened_roots=roots))
+            self.client.stage_rosette_claims(parent, rosette_batch([claim]))
+        except WorkConnectionError as error:
+            if (error.observation or {}).get("http_status") != 400:
+                return  # an outage: offered again at the next block
+        except (OSError, RuntimeError, SubprocessError, WorkServiceUnavailable):
+            return
+        offered.add((intent["request"], lower))
+
     def _retry_placed_gold(self, parent, intent, builder, audit_handoff, publication_lock, stopping):
         """Recover an interrupted first claim from a live signed report.
 
@@ -1957,6 +1980,8 @@ class LightTicketCycle:
                 if row["gap"] < target_gap:
                     # Keep it in the original audited catalogue and allow
                     # later candidates that meet the current native target.
+                    if contract.get("one_payment_per_gap") is True:
+                        self._offer_raised_gold(parent, intent, root, body, lower, builder)
                     continue
                 membership = None
                 if not legacy:

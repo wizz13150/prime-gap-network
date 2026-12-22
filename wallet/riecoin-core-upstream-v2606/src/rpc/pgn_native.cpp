@@ -445,6 +445,7 @@ RPCMethod getpgnscientificwork(){
   {RPCResult::Type::OBJ,"gold_candidate",true,"Exact individual Gold included in the signing challenge",{
    {RPCResult::Type::STR,"lower_prime","Canonical lower endpoint"},{RPCResult::Type::STR,"gap","Canonical gap width"}}},
   {RPCResult::Type::STR_HEX,"claimed_gold_block",true,"Block that already claimed this gap at the accepted parent"},
+  {RPCResult::Type::BOOL,"one_payment_per_gap",true,"The next block pays a gap once only, as a Gold or as a rosette"},
   {RPCResult::Type::NUM,"header_time",true,"Exact candidate timestamp used for the merit quote"},
   {RPCResult::Type::STR_HEX,"science_policy_script","Canonical complete current science policy for exact builder decoding"},
   {RPCResult::Type::OBJ,"native_audit_service",/*optional=*/true,"Confirmed request's native service accounting; no new audit assignment",{
@@ -537,8 +538,12 @@ RPCMethod getpgnscientificwork(){
    out.pushKV("gold_candidate",candidate);
    const auto fact=ScientificGapFactKey(ReadGoldCandidateInteger(candidate["lower_prime"]),
       ReadGoldCandidateInteger(candidate["gap"]),context->policy.encoding);
-   if(const auto existing=active.CoinsTip().GetPgnFact(fact))
-    out.pushKV("claimed_gold_block",existing->block.GetHex());
+   auto existing=active.CoinsTip().GetPgnFact(fact);
+   if(OnePaymentPerGap(GoldChainRulesFor(context->chain),tip.GetMedianTimePast())){
+    out.pushKV("one_payment_per_gap",true);
+    if(!existing)existing=active.CoinsTip().GetPgnFact(GoldRosetteFactKey(context->chain,fact));
+   }
+   if(existing)out.pushKV("claimed_gold_block",existing->block.GetHex());
   }
   if(planned)return out;
   const auto& owner=allocation.reservation->Lease().owner.Request();

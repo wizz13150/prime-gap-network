@@ -37,12 +37,14 @@ RPCMethod getpgnrosetteclaims()
                     &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip).policy;
             });
             if (!verified) throw JSONRPCError(RPC_VERIFY_ERROR,"Rosette claim does not match settled audit history");
+            const bool one_payment=OnePaymentPerGap(GoldChainRulesFor(chain),tip.GetMedianTimePast());
             UniValue items{UniValue::VARR};
             for (size_t i=0;i<verified->size();++i) {
                 const auto& item=verified->at(i);
                 const auto bytes=EncodeGoldRosetteClaims(std::span{*encoded}.subspan(i,1),limits);
                 if (!bytes) throw JSONRPCError(RPC_INTERNAL_ERROR,"Verified rosette claim could not be encoded");
-                const auto accepted=view.GetPgnFact(GoldRosetteFactKey(chain,item.claim.gap_id));
+                auto accepted=view.GetPgnFact(GoldRosetteFactKey(chain,item.claim.gap_id));
+                if (!accepted && one_payment) accepted=view.GetPgnFact(item.claim.gap_id);
                 UniValue row{UniValue::VOBJ};
                 row.pushKV("gap",item.claim.gap_id.GetHex());
                 row.pushKV("request",item.request.GetHex());

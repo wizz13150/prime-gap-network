@@ -776,18 +776,25 @@ class CompactGoldRosettes:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
         return selected, returning
 
-    def for_block(self, head, max_bytes, gold=None):
+    def for_block(self, head, max_bytes, gold=None, proof=None):
         """The claims of all finders this Gold block carries, oldest first; the rest waits for the next Gold.
 
         gold: the (request, native proof) of a further Gold of an already audited range. A range's first Gold
-        needs none: Core takes the near misses of a range only once a block carries its audit."""
+        needs none: Core takes the near misses of a range only once a block carries its audit.
+        proof: the native proof of this block's Gold, never carried as a rosette too."""
         if max_bytes <= 0:
             self._nothing_carried(head, max_bytes, None, "no room left")
             return None
+        proof = gold[1] if gold is not None else proof
+        try:
+            # The target fell back: a gap waiting as a rosette can be a Gold again.
+            itself = None if proof is None else gold_position(proof)
+        except ValueError:
+            itself = None
         if gold is not None:
-            request, proof = canonical_hex(gold[0], 32)[::-1], gold[1]
+            request = canonical_hex(gold[0], 32)[::-1]
             try:
-                owner, position = gold_position(proof)
+                owner, position = gold_position(gold[1])
                 if owner != request:
                     position = None
             except ValueError:
@@ -813,7 +820,7 @@ class CompactGoldRosettes:
                 break  # what is verified already still rides
             before = len(claims)
             for gap, key, wire, seen in verified:
-                if not seen and gap not in gaps:
+                if not seen and gap not in gaps and (itself is None or claim_position(wire) != itself):
                     claims[key] = wire
                     body += len(wire)
                 gaps.add(gap)  # carried here or paid already: no other proof of it rides in this block

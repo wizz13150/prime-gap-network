@@ -192,6 +192,14 @@ constexpr bool SteadyTargetActive(const GoldChainRules& rules, int64_t parent_me
            parent_median_time >= rules.steady_target_from;
 }
 
+// True when a block on top of `parent_median_time` pays a gap once only, as a Gold or as a rosette. The steady target
+// moves by hundredths, during a ticket too: a gap above the target of its ticket can lie below the one of its audit,
+// where it is a rosette, and meet the target again later. Both payments have their fact, and each refuses the other.
+constexpr bool OnePaymentPerGap(const GoldChainRules& rules, int64_t parent_median_time)
+{
+    return SteadyTargetActive(rules, parent_median_time);
+}
+
 // True when the hourly target of a block on top of `parent_median_time` is rounded to the nearest tenth.
 constexpr bool HourlyTenthsActive(const GoldChainRules& rules, int64_t parent_median_time)
 {

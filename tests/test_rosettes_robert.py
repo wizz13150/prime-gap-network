@@ -470,6 +470,17 @@ class SeveralGoldsInOneRange(Net):
         # What follows the last Gold of the range waits for the next Gold, here another miner's.
         self.assertEqual(same(self.gold(b)), same(after))
 
+    def test_a_gap_that_is_the_gold_of_this_block_is_not_carried_as_a_rosette(self):
+        """The target rose, the gap waits as a rosette; it falls back, and the gap wins a block as a Gold."""
+        a, _ = self.line(2)
+        found = self.find("A", 1, 100, 400)
+        self.chain.block(audits=[request_of(1)])
+        self.sync()
+        a.stage(*found)
+        self.travel()
+        carried = self.gold(a, gold=(request_of(1), gold_proof(1, 400)))
+        self.assertEqual(Counter(c.entry for c in carried), Counter(same(found[:1])))
+
     def test_the_gold_of_another_range_is_not_held_back(self):
         a, b = self.line(2)
         found = self.find("A", 1, 900)
