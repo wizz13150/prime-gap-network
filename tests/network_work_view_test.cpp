@@ -348,7 +348,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(pgn::ui::workPageWithGoldBlocks(goldPage,{})==goldPage,"without Rewards the page is unchanged");
   broad.readGoldBlocks=[](const QString&){return QList<qint64>{112};};broad.rewardsRead();app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");
   {// Read beside the interface: what is shown stays until the new values, one reading at a time, then one drawing.
-   using Batch=pgn::ui::NetworkWorkView::RewardsBatch;QList<std::function<void(Batch)>> waiting;QStringList numbers;
+   using Batch=pgn::ui::NetworkWorkView::RewardsBatch;QList<std::function<void(Batch)>> waiting;QStringList numbers;const auto number=broadLease.value("ticket_number").toString();
    broad.readRewardsBatch=[&](const QStringList& asked,const QStringList&,std::function<void(Batch)> done){numbers=asked;waiting.append(std::move(done));};
    const auto before=broadTable->item(0,8)->text();broad.rewardsRead();broad.rewardsRead();app.processEvents();
    need(waiting.size()==1&&numbers.contains(number)&&broadTable->item(0,8)->text()==before,"a new block keeps the rosettes shown while they are read, one reading at a time");
