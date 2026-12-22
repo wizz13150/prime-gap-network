@@ -506,6 +506,20 @@ public:
             auto* app=QCoreApplication::instance();if(!app)return;
             QMetaObject::invokeMethod(app,[guard,done,found,read]{if(guard)done(read?std::optional(found):std::nullopt,read);},Qt::QueuedConnection);});
     }
+    // What tab 02 shows of its tickets, by ticket number, and the Gold blocks of their reports, by request: read in one
+    // go beside the interface by a connection that only reads. false: the file could not be read now.
+    void readTicketsRewards(const QStringList& numbers,const QStringList& requests,std::function<void(QHash<QString,rewards::RewardStore::Ticket>,QHash<QString,QList<qint64>>,bool)> done){
+        if(!done)return;if(!rewardStore_||rw_.restored){done({},{},true);return;}
+        using Found=std::pair<QHash<QString,rewards::RewardStore::Ticket>,QHash<QString,QList<qint64>>>;
+        const auto all=[numbers,requests](const rewards::RewardStore& store){Found found;
+            for(const auto& number:numbers)found.first.insert(number,store.ticket(number));
+            for(const auto& request:requests)found.second.insert(request,store.goldBlocks(request));return found;};
+        const auto kept=rewardStore_->file();if(kept.isEmpty()){const auto found=all(*rewardStore_);done(found.first,found.second,true);return;}
+        QThreadPool::globalInstance()->start([kept,all,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            Found found;bool read=false;{rewards::RewardStore store;read=store.openToRead(kept);if(read)found=all(store);}
+            auto* app=QCoreApplication::instance();if(!app)return;
+            QMetaObject::invokeMethod(app,[guard,done,found,read]{if(guard)done(found.first,found.second,read);},Qt::QueuedConnection);});
+    }
     void wantRewards(){rewardsWanted_=true;startRewards();}
     // Tab 02 sees the new blocks while this view is hidden and its own snapshot stays old (Alex, 21 Dec 2026: Golds of the
     // last blocks without their merit).

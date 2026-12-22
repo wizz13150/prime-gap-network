@@ -1580,8 +1580,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
   if(networkWork){
-   networkWork->readTicketRewards=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& number){pgn::ui::NetworkWorkView::TicketRewards out;if(weak){const auto paid=weak->ticketRewards(number);out.counts=paid.counts;out.goldMerit=paid.goldMerit;}return out;};
-   networkWork->readGoldBlocks=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& request){return weak?weak->goldBlocksOf(request):QList<qint64>{};};
+   // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).
+   networkWork->readRewardsBatch=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QStringList& numbers,const QStringList& requests,std::function<void(pgn::ui::NetworkWorkView::RewardsBatch)> done){
+    if(!weak){pgn::ui::NetworkWorkView::RewardsBatch none;none.read=false;done(none);return;}
+    weak->readTicketsRewards(numbers,requests,[done=std::move(done)](QHash<QString,pgn::ui::rewards::RewardStore::Ticket> paid,QHash<QString,QList<qint64>> golds,bool read){
+     pgn::ui::NetworkWorkView::RewardsBatch batch;batch.read=read;batch.golds=std::move(golds);
+     for(auto it=paid.cbegin();it!=paid.cend();++it){pgn::ui::NetworkWorkView::TicketRewards out;out.counts=it->counts;out.goldMerit=it->goldMerit;batch.rewards.insert(it.key(),out);}
+     done(batch);
+    });
+   };
    // A full node keeps the rosettes of every miner until they are paid (Alex, 22 Dec 2026). Read only, beside the interface.
    if(useLocalCore)networkWork->readWaitingRosettes=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer),file=QDir(ownedGatewayDirectory).filePath("publications.sqlite")](const QJsonArray& leases,auto done){if(weak)weak->readWaitingRosettes(file,leases,std::move(done));};
    explorer->onRewardsRead=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{if(work)work->rewardsRead();};

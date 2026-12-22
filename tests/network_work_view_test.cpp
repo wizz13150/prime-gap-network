@@ -346,7 +346,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(rows[0].toObject().value("gold_blocks").toArray()==QJsonArray{112,173,176}&&rows[0].toObject().value("height").toInt()==120,"a Gold report gets the blocks it found and keeps its settling height");
   need(!rows[1].toObject().contains("gold_blocks")&&rows[2].toObject().value("gold_blocks").toArray()==QJsonArray{9},"other reports and blocks the page already gives are left alone");
   need(pgn::ui::workPageWithGoldBlocks(goldPage,{})==goldPage,"without Rewards the page is unchanged");
-  broad.readGoldBlocks=[](const QString&){return QList<qint64>{112};};broad.rewardsRead();app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");}
+  broad.readGoldBlocks=[](const QString&){return QList<qint64>{112};};broad.rewardsRead();app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");
+  {// Read beside the interface: what is shown stays until the new values, one reading at a time, then one drawing.
+   using Batch=pgn::ui::NetworkWorkView::RewardsBatch;QList<std::function<void(Batch)>> waiting;QStringList numbers;
+   broad.readRewardsBatch=[&](const QStringList& asked,const QStringList&,std::function<void(Batch)> done){numbers=asked;waiting.append(std::move(done));};
+   const auto before=broadTable->item(0,8)->text();broad.rewardsRead();broad.rewardsRead();app.processEvents();
+   need(waiting.size()==1&&numbers.contains(number)&&broadTable->item(0,8)->text()==before,"a new block keeps the rosettes shown while they are read, one reading at a time");
+   Batch batch;pgn::ui::NetworkWorkView::TicketRewards more;more.counts={3,0,0,0};more.goldMerit=29.5;batch.rewards.insert(number,more);
+   waiting.takeFirst()(batch);app.processEvents();
+   need(waiting.size()==1&&broadTable->item(0,8)->text()=="3","the values just read are shown, and a block that came meanwhile is read once more");
+   Batch failed;failed.read=false;waiting.takeFirst()(failed);app.processEvents();
+   need(waiting.isEmpty()&&broadTable->item(0,8)->text()=="3","a reading that failed empties nothing");
+   broad.readRewardsBatch={};broad.rewardsRead();app.processEvents();}}
  auto* mockAnimation=new QWidget;mockAnimation->setMinimumHeight(220);view.setAuditAnimation(mockAnimation);view.resize(1280,900);app.processEvents();auto* split=view.findChild<QSplitter*>("pgn-network-map-split");split->setSizes({450,200});app.processEvents();const int changedHeight=mockAnimation->height();const auto chosen=view.property("pgn_selected_ticket_evidence");const int beforeResetReads=pageReads;view.atlasCommand(QJsonObject{{"action","reset_layout"}});app.processEvents();need(changedHeight!=mockAnimation->height()&&mockAnimation->height()==290,"Reset view restores exact default animation height");need(view.property("pgn_selected_ticket_evidence")==chosen&&pageReads==beforeResetReads,"Reset view preserves selected evidence and does no RPC");
 
  {

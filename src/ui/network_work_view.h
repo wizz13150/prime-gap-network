@@ -120,6 +120,11 @@ private:
     QElapsedTimer lastPageRequest_;
 public:
     struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
+    // The merits, rosettes and Gold blocks of all the tickets of a page at once, read beside the interface and answered
+    // later on its thread. read false: the store could not be read now, what is shown stays. When set, readTicketRewards
+    // and readGoldBlocks are not used and nothing of the store is read on the interface's thread.
+    struct RewardsBatch { QHash<QString,TicketRewards> rewards;QHash<QString,QList<qint64>> golds;bool read{true}; };
+    std::function<void(const QStringList&,const QStringList&,std::function<void(RewardsBatch)>)> readRewardsBatch;
 private:
     // Rosettes found and not paid yet, by ticket number; asked again for other rows, at each block and every 15 s.
     QHash<QString,QList<int>> waitingRosettes_;QString waitingAsked_;QElapsedTimer waitingAge_;QJsonObject waitingPage_;
@@ -138,12 +143,55 @@ private:
     }
     QHash<QString,TicketRewards> ticketRewards_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};  // of the tickets shown only
     const TicketRewards& rewardsOfTicket(const QString& number){
+        if(readRewardsBatch){
+            // Never read here, on the interface's thread: a ticket not read yet is asked for with its page and shows
+            // nothing until then.
+            static const TicketRewards none;const auto known=ticketRewards_.constFind(number);
+            if(known!=ticketRewards_.cend())return *known;
+            if(meritsRead_&&!number.isEmpty())wantRewards();
+            return none;
+        }
         auto found=ticketRewards_.find(number);if(found==ticketRewards_.end())found=ticketRewards_.insert(number,meritsRead_&&readTicketRewards&&!number.isEmpty()?readTicketRewards(number):TicketRewards{});
         return *found;
     }
+    // The merits and Gold blocks of the tickets shown, read beside the interface (Alex, 22 Dec 2026: the window never
+    // waits for a reading). One reading at a time; a block or a page that comes meanwhile is read once it ends. What is
+    // shown stays until the new values are here, and the table is drawn once, only when one of them changed.
+    bool rewardsBusy_{},rewardsAgain_{},rewardsQueued_{};
+    void wantRewards(){
+        if(rewardsBusy_){rewardsAgain_=true;return;}
+        if(rewardsQueued_)return;rewardsQueued_=true;
+        QTimer::singleShot(0,this,[this]{rewardsQueued_=false;askRewards();});
+    }
+    void askRewards(){
+        if(!readRewardsBatch)return;
+        if(rewardsBusy_){rewardsAgain_=true;return;}
+        QStringList numbers,requests;
+        for(const auto* page:{&snapshot_,&exactSnapshot_}){
+            for(const auto& value:page->value("leases").toArray()){const auto number=value.toObject().value("ticket_number").toString();if(!number.isEmpty()&&!numbers.contains(number))numbers.append(number);}
+            for(const auto& value:page->value("reports").toArray()){const auto report=value.toObject();const auto request=report.value("request_id").toString();
+                if(report.value("gold").toBool()&&!request.isEmpty()&&!requests.contains(request))requests.append(request);}
+        }
+        rewardsBusy_=true;rewardsAgain_=false;const QPointer<NetworkWorkView> guard(this);
+        readRewardsBatch(numbers,requests,[guard,numbers,requests](RewardsBatch batch){
+            if(!guard)return;guard->rewardsBusy_=false;
+            if(!batch.read){if(guard->rewardsAgain_)guard->askRewards();return;}
+            bool changed=!guard->meritsRead_;guard->meritsRead_=true;
+            if(guard->ticketRewards_.size()>4000)guard->ticketRewards_.clear();
+            if(guard->goldBlocks_.size()>4000)guard->goldBlocks_.clear();
+            for(const auto& number:numbers){const auto fresh=batch.rewards.value(number),old=guard->ticketRewards_.value(number);
+                changed|=old.counts!=fresh.counts||old.goldMerit!=fresh.goldMerit;guard->ticketRewards_.insert(number,fresh);}
+            for(const auto& request:requests){const auto fresh=batch.golds.value(request);
+                changed|=guard->goldBlocks_.value(request)!=fresh;guard->goldBlocks_.insert(request,fresh);}
+            guard->waitingAsked_.clear();
+            if(guard->rewardsAgain_)guard->askRewards();
+            if(changed)guard->render();else guard->askWaitingRosettes(guard->waitingPage_);
+        });
+    }
     QJsonObject pageWithGoldBlocks(const QJsonObject& page){
-        if(!meritsRead_||!readGoldBlocks)return page;QHash<QString,QList<qint64>> found;
+        if(!meritsRead_||(!readGoldBlocks&&!readRewardsBatch))return page;QHash<QString,QList<qint64>> found;
         for(const auto& value:page.value("reports").toArray()){const auto report=value.toObject();const auto request=report.value("request_id").toString();if(!report.value("gold").toBool()||request.isEmpty())continue;
+            if(readRewardsBatch){const auto known=goldBlocks_.constFind(request);if(known==goldBlocks_.cend())wantRewards();else if(!known->isEmpty())found.insert(request,*known);continue;}
             auto it=goldBlocks_.find(request);if(it==goldBlocks_.end())it=goldBlocks_.insert(request,readGoldBlocks(request));if(!it->isEmpty())found.insert(request,*it);}
         return workPageWithGoldBlocks(page,found);
     }
@@ -1095,6 +1143,7 @@ public:
     // The merits are read again at each block (cc4bee1a). Only the tickets of this page are read again, nothing is cleared
     // before their new values are in hand, and the table is drawn again only when one of them changed (Alex, 22 Dec 2026).
     void rewardsRead(){
+        if(readRewardsBatch){askRewards();return;}
         const bool first=!meritsRead_;meritsRead_=true;
         QHash<QString,TicketRewards> rewards;QHash<QString,QList<qint64>> golds;
         for(const auto* page:{&snapshot_,&exactSnapshot_}){
