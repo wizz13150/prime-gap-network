@@ -522,7 +522,7 @@ private:
     }
     void clearInspection(){
         ++selectionGeneration_;
-        selectedId_.clear();seekRequest_.clear();revealRequested_=false;retryDetail_=false;
+        selectedId_.clear();seekRequest_.clear();revealRequested_=false;retryDetail_=false;evidenceAsked_.clear();
         clearEvidence();
     }
     void dismissSelection(){
@@ -936,7 +936,11 @@ private:
         detailCache_.remove(id);
         // Same ticket, new block: what is shown stays until its new evidence is read (Alex, 22 Dec 2026).
         if(!selected_.isEmpty()&&changed)clearEvidence();
+        // A ticket just chosen whose evidence must be read from the node: the Refresh button says so until it is here.
+        // The same ticket read again at a new block stays silent, like the refresh of the table.
+        if(changed)evidenceAsked_=id;
         detailReader_(id,[guard,id,generation,consume](QJsonObject value,QString error){
+            if(guard&&guard->evidenceAsked_==id)guard->evidenceAsked_.clear();
             if(!guard||!guard->currentSelection(id,generation))return;
             const auto tip=guard->snapshot_.value("bestblockhash").toString();
             if(error.isEmpty()&&!tip.isEmpty()&&value.value("bestblockhash")!=tip){
@@ -964,11 +968,12 @@ private:
     // What the tab is still reading, in the order it is needed. The first opening names every step until the last one is
     // done; later only what the user asked for is named, never the silent refresh every few seconds.
     static constexpr int OpeningLimitMs=120000; // an hour no node knows must not keep the button busy for ever
-    bool opening_{true},asked_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_;
+    bool opening_{true},asked_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_,evidenceAsked_;
     QString loadingStep(){
         if(snapshot_.isEmpty())return mine_&&ownScript_.isEmpty()?QString{}:waitingHead_?QString("Waiting for the node\u2026"):QString("Reading tickets\u2026");
         if(!openedFor_.isValid())openedFor_.start();
         if(asked_&&busy_)return "Reading tickets\u2026";
+        if(!evidenceAsked_.isEmpty()&&evidenceAsked_==selectedId_)return "Reading evidence\u2026";
         const bool late=openedFor_.hasExpired(OpeningLimitMs);
         if((opening_||asked_)&&(!blockTimesPending_.isEmpty()||(opening_&&!late&&rowsWithoutHour_>0)))return "Reading issue hours\u2026";
         asked_=false;
