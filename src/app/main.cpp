@@ -1572,6 +1572,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(networkWork){
    networkWork->readTicketRewards=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& number){pgn::ui::NetworkWorkView::TicketRewards out;if(weak){const auto paid=weak->ticketRewards(number);out.counts=paid.counts;out.goldMerit=paid.goldMerit;}return out;};
    networkWork->readGoldBlocks=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& request){return weak?weak->goldBlocksOf(request):QList<qint64>{};};
+   // A full node keeps the rosettes of every miner until they are paid (Alex, 22 Dec 2026). Read only, beside the interface.
+   if(useLocalCore)networkWork->readWaitingRosettes=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer),file=QDir(ownedGatewayDirectory).filePath("publications.sqlite")](const QJsonArray& leases,auto done){if(weak)weak->readWaitingRosettes(file,leases,std::move(done));};
    explorer->onRewardsRead=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{if(work)work->rewardsRead();};
   }
   if(networkWork)networkWork->onShown=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)]{if(weak)weak->wantRewards();};

@@ -6,6 +6,7 @@
 #include <QPainterPath>
 #include <QFontMetrics>
 #include <QPolygonF>
+#include <QScopeGuard>
 #include <QStyledItemDelegate>
 #include <QStyle>
 #include <QWidget>
@@ -18,17 +19,21 @@ inline constexpr int gapRosetteMeritRole=Qt::UserRole+77;
 // fixed place at the cell's right so ranks line up row after row; a count above 1 is a round badge on its rosette
 // (Material count badge), never a digit column.
 inline constexpr int gapRosetteCountsRole=Qt::UserRole+78;
+// The same four places for the rosettes found and not paid yet (Alex, 22 Dec 2026): paler until the first is paid.
+inline constexpr int gapRosetteWaitingRole=Qt::UserRole+81;
 // The colour of the ticket's stage, a thin edge at the left of its row (Alex 20 Dec 2026).
 inline constexpr int ticketEdgeRole=Qt::UserRole+79;
 inline QIcon gapRosetteIcon(MeritTier tier,bool referenceImprovement);
 // Gold, Silver, Bronze and Rust, one fixed place per colour from `left`, with the exact amount beside the icon from two on.
 inline constexpr int GapRosetteSlot=27;  // room for a two-digit badge beside the rosette (Robert, 20 Dec 2026)
-inline void paintGapRosetteCounts(QPainter* p,int left,int middle,const QSize& icon,const QList<int>& counts,const QFont& font){
+inline void paintGapRosetteCounts(QPainter* p,int left,int middle,const QSize& icon,const QList<int>& counts,const QFont& font,const QList<int>& waiting={}){
     static const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
     const int top=middle-icon.height()/2;
     for(int k=0;k<4;++k){
-        const int n=k<counts.size()?counts.at(k):0;
+        const int paid=k<counts.size()?counts.at(k):0,n=paid+(k<waiting.size()?waiting.at(k):0);
         if(n<=0)continue;
+        const double opacity=p->opacity();if(paid<=0)p->setOpacity(opacity*.55);
+        const auto restore=qScopeGuard([&]{p->setOpacity(opacity);});
         const QRect at(left+k*GapRosetteSlot,top,icon.width(),icon.height());
         gapRosetteIcon(tiers[k],false).paint(p,at);
         if(n<2)continue;
@@ -72,7 +77,8 @@ public:
         QList<int> amounts;for(const auto& count:counts)amounts.append(count.toInt());
         if(amounts.isEmpty())amounts.append(0);
         if(amounts[0]==0&&!goldIcon.isNull())amounts[0]=1;  // a Gold known before its coins are read
-        paintGapRosetteCounts(p,slotLeft(0),option.rect.center().y(),icon,amounts,option.font);
+        QList<int> waiting;for(const auto& count:index.data(gapRosetteWaitingRole).toList())waiting.append(count.toInt());
+        paintGapRosetteCounts(p,slotLeft(0),option.rect.center().y(),icon,amounts,option.font,waiting);
         p->restore();
     }
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{

@@ -17,6 +17,7 @@
 #include "social/social_mining_operator.h"
 #include "ui/block_rewards.h"
 #include "ui/reward_store.h"
+#include "ui/waiting_rosettes.h"
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/quadrigantium_rosette.h"
@@ -38,6 +39,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <QThreadPool>
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -467,6 +469,23 @@ public:
     // New rewards are read. Tab 02 then asks for the tickets it shows, and for nothing else.
     std::function<void()> onRewardsRead;
     rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
+    // The rosettes these tickets found and are not paid yet, read from this node's own file beside the interface. done
+    // is called once, later, and only when the file could be read.
+    void readWaitingRosettes(const QString& file,const QJsonArray& leases,std::function<void(QHash<QString,QList<int>>)> done){
+        if(file.isEmpty()||!rewardStore_||rw_.restored||!done)return;const auto last=rewardStore_->last();if(!last)return;
+        const auto today=rewardStore_->target(last->height);QVector<rewards::WaitingTicket> tickets;
+        for(const auto& value:leases){const auto lease=value.toObject();if(lease.value("report_root").toString().isEmpty())continue;
+            rewards::WaitingTicket t;t.number=lease.value("ticket_number").toString();t.request=lease.value(lease.contains("ticket_request")?"ticket_request":"request").toString();
+            t.start=lease.value("start").toString();t.end=lease.value("end").toString();t.target=today;if(t.number.isEmpty())continue;
+            auto reports=rewardStore_->ticketReports(t.request);if(reports.isEmpty())if(const auto one=rewardStore_->report(t.request);!one.request.isEmpty())reports.append(one);
+            for(const auto& report:reports)if(report.owner==lease.value("miner_script").toString()&&!report.ticket.isEmpty()&&!report.detailsRoot.isEmpty()){
+                t.report=report;if(const auto target=rewardStore_->target(report.targetHeight);target>0)t.target=target;break;}
+            t.paid=rewardStore_->paidRosettes(t.number);tickets.append(t);}
+        if(tickets.isEmpty())return;
+        QThreadPool::globalInstance()->start([file,genesis=rw_.genesis,tickets,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            const auto found=rewards::waitingRosettes(file,genesis,tickets);auto* app=QCoreApplication::instance();if(!found||!app)return;
+            QMetaObject::invokeMethod(app,[guard,done,counts=*found]{if(guard)done(counts);},Qt::QueuedConnection);});
+    }
     QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.restored?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     // Social's Record ranges; nothing before the blocks are read.

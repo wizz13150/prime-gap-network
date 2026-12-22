@@ -115,6 +115,21 @@ private:
 public:
     struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
 private:
+    // Rosettes found and not paid yet, by ticket number; asked again for other rows, at each block and every 15 s.
+    QHash<QString,QList<int>> waitingRosettes_;QString waitingAsked_;QElapsedTimer waitingAge_;QJsonObject waitingPage_;
+    void askWaitingRosettes(const QJsonObject page){
+        waitingPage_=page;if(!readWaitingRosettes||!meritsRead_)return;QJsonArray leases;QString asked=page.value("bestblockhash").toString();
+        for(const auto& value:page.value("leases").toArray()){const auto lease=value.toObject();if(lease.value("report_root").toString().isEmpty())continue;
+            leases.append(lease);asked+=";"+lease.value("ticket_number").toString()+(lease.value("source")=="gateway_pending"?"-":"+");}
+        if(leases.isEmpty()||(asked==waitingAsked_&&waitingAge_.isValid()&&waitingAge_.elapsed()<15000))return;
+        waitingAsked_=asked;waitingAge_.start();const QPointer<NetworkWorkView> guard(this);
+        readWaitingRosettes(leases,[guard,asked](QHash<QString,QList<int>> found){
+            if(!guard||guard->waitingAsked_!=asked||guard->waitingRosettes_==found)return;guard->waitingRosettes_=std::move(found);guard->render();});
+    }
+    static QString waitingText(const QList<int>& waiting,bool settled){
+        static const char* names[]{"Gold","Silver","Bronze","Rust"};QStringList parts;for(int k=1;k<4;++k)if(waiting.value(k)>0)parts<<QString("%1 %2").arg(waiting.value(k)).arg(names[k]);
+        return parts.isEmpty()?QString{}:QString("Found, waiting for payment: %1%2").arg(parts.join(", "),settled?QString{}:QString(" (colours at today's Gold target)"));
+    }
     QHash<QString,TicketRewards> ticketRewards_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};  // of the tickets shown only
     const TicketRewards& rewardsOfTicket(const QString& number){
         auto found=ticketRewards_.find(number);if(found==ticketRewards_.end())found=ticketRewards_.insert(number,meritsRead_&&readTicketRewards&&!number.isEmpty()?readTicketRewards(number):TicketRewards{});
@@ -683,7 +698,9 @@ private:
                 // Robert 20 Dec 2026, 22:02: the merit and the rosettes in their own column, right of Range start.
                 if(item->data(gapRosetteMeritRole).toString()!=text){item->setData(gapRosetteMeritRole,text);static_cast<WorkTableItem*>(item)->setNumber(text);}
                 if(const auto gold=table_->item(row,0)?table_->item(row,0)->data(Qt::AccessibleDescriptionRole).toString():QString();item->data(Qt::AccessibleDescriptionRole).toString()!=gold){item->setIcon(gold.isEmpty()?QIcon{}:gapRosetteIcon(MeritTier::Gold,false));item->setData(Qt::AccessibleDescriptionRole,gold);}
-                {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);if(item->toolTip()!=tip)item->setToolTip(tip);}
+                {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);
+                    const auto waiting=waitingRosettes_.value(ticketNumber);const auto more=waitingText(waiting,settled(lease));const auto whole=more.isEmpty()?tip:tip+"\n"+more;if(item->toolTip()!=whole)item->setToolTip(whole);
+                    QVariantList cells;if(!waiting.isEmpty())for(const int n:waiting)cells<<n;if(item->data(gapRosetteWaitingRole).toList()!=cells)item->setData(gapRosetteWaitingRole,cells);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}
             if(table_->columnCount()>11){const auto counts=rewardsOfTicket(ticketNumber).counts;
                 // One fixed place per colour (Alex 20 Dec, proposal A), in the rosettes column (Robert 20 Dec, 22:02).
@@ -703,6 +720,7 @@ private:
                 adoptCell(item,audit);
             }
         }
+        askWaitingRosettes(display);
         rowsWithoutHour_=withoutHour;
         table_->setRowCount(renderedRows);
         if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString());
@@ -1045,6 +1063,8 @@ public:
     // Only the tickets of the page are asked, when they are drawn: a long chain changes nothing here (Alex 20 Dec 2026).
     std::function<TicketRewards(const QString&)> readTicketRewards;
     std::function<QList<qint64>(const QString&)> readGoldBlocks;  // by report request
+    // The rosettes the rows shown found and are not paid yet: {Gold, Silver, Bronze, Rust} by ticket number, answered later.
+    std::function<void(const QJsonArray&,std::function<void(QHash<QString,QList<int>>)>)> readWaitingRosettes;
     // The merits are read again at each block (cc4bee1a). Only the tickets of this page are read again, nothing is cleared
     // before their new values are in hand, and the table is drawn again only when one of them changed (Alex, 22 Dec 2026).
     void rewardsRead(){
@@ -1060,8 +1080,8 @@ public:
         for(auto it=rewards.cbegin();!changed&&it!=rewards.cend();++it){const auto old=ticketRewards_.constFind(it.key());
             changed=old==ticketRewards_.cend()||old->counts!=it->counts||old->goldMerit!=it->goldMerit;}
         for(auto it=golds.cbegin();!changed&&it!=golds.cend();++it){const auto old=goldBlocks_.constFind(it.key());changed=old==goldBlocks_.cend()?!it->isEmpty():*old!=*it;}
-        ticketRewards_=std::move(rewards);goldBlocks_=std::move(golds);
-        if(changed)render();
+        ticketRewards_=std::move(rewards);goldBlocks_=std::move(golds);waitingAsked_.clear();
+        if(changed)render();else askWaitingRosettes(waitingPage_);
     }
     // Asks the Wallet explorer to read the Gold merits from the chain (Fable audit of lots 141-142).
     std::function<void()> onShown;

@@ -176,6 +176,33 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       view.followTip(tip);view.followTip(tip-1);QApplication::processEvents();require(coinbases==3,"the same tip is read twice");}
      tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
      tip=36;require(opened()==0,"a node that caught up read everything again");}
+    // Rosettes found and not paid yet, read from the node's own file: every miner's, each counted once, none already paid.
+    {QTemporaryDir folder;const auto file=folder.filePath("publications.sqlite"),genesis=QString(64,'7');const qint64 target=28*65536;
+     const auto ticket=[&](char fill,const char* number){rewards::WaitingTicket t;t.number=number;t.request=request(fill);t.start="150000000000000000000";t.end="150000250000000000000";t.target=target;return t;};
+     require(!rewards::waitingRosettes(file,genesis,{ticket('\x11',"7")}),"a missing file is read as no rosette");
+     sqlite3* raw{};require(sqlite3_open(file.toUtf8().constData(),&raw)==SQLITE_OK,"fixture file");
+     {const rewards::SqlBase db(raw);rewards::SqlQuery q(db);
+      for(const auto* sql:{"CREATE TABLE compact_gold_rosette_claims(genesis TEXT,entry BLOB)","CREATE TABLE compact_gold_rosette_reserve(genesis TEXT,entry BLOB)"})require(q.exec(sql),"fixture tables");
+      const auto put=[&](const char* table,const QString& chain,const QByteArray& entry){require(q.prepare(QString("INSERT INTO %1(genesis,entry) VALUES(?,?)").arg(table)),"fixture insert");q.bindValue(0,chain);q.bindValue(1,entry);require(q.exec(),"fixture row");};
+      put("compact_gold_rosette_claims",genesis,claim('\x11',lower,1266));put("compact_gold_rosette_reserve",genesis,claim('\x11',lower,1266));
+      put("compact_gold_rosette_claims",genesis,claim('\x11',"150000000000000000141",1220));put("compact_gold_rosette_claims",genesis,claim('\x11',"150000000000000000261",1174));
+      put("compact_gold_rosette_claims",genesis,claim('\x11',"150000000000000000301",1174));
+      put("compact_gold_rosette_claims",genesis,claim('\x11',"150000300000000000001",1266));  // outside its range
+      put("compact_gold_rosette_claims",genesis,claim('\x11',"150000000000000000401",1100));  // four merits below
+      put("compact_gold_rosette_claims",genesis,claim('\x11',"150000000000000000501",1400));  // a Gold is not a rosette
+      put("compact_gold_rosette_claims",QString(64,'8'),claim('\x11',"150000000000000000601",1266));  // another chain
+      put("compact_gold_rosette_claims",genesis,QByteArray(32,'\x11')+"damaged");
+      put("compact_gold_rosette_claims",genesis,claim('\x33',lower,1220));}
+     auto found=rewards::waitingRosettes(file,genesis,{ticket('\x11',"7"),ticket('\x22',"8"),ticket('\x33',"9")});
+     require(found&&found->size()==2&&found->value("7")==QList<int>{0,1,1,2}&&found->value("9")==QList<int>{0,0,1,0},"waiting rosettes of two miners misread");
+     auto partly=ticket('\x11',"7");partly.paid={rewards::pairKey(lower,1266)};found=rewards::waitingRosettes(file,genesis,{partly});
+     require(found&&found->value("7")==QList<int>{0,0,1,2},"a paid rosette still waits");
+     auto foreign=ticket('\x11',"7");foreign.report=book.reports.value(request('\x11'));found=rewards::waitingRosettes(file,genesis,{foreign});
+     require(found&&found->isEmpty(),"a near miss that is not in the settled report is shown");
+     {const rewards::SqlBase db(raw);rewards::SqlQuery q(db);require(q.exec("CREATE TABLE compact_gold_rosette_early(genesis TEXT,request TEXT,entry BLOB,received INTEGER)")&&q.prepare("INSERT INTO compact_gold_rosette_early VALUES(?,?,?,0)"),"fixture early");
+      q.bindValue(0,genesis);q.bindValue(1,request('\x22'));q.bindValue(2,claim('\x22',lower,1266));require(q.exec(),"fixture early row");}
+     found=rewards::waitingRosettes(file,genesis,{ticket('\x22',"8")});require(found&&found->value("8")==QList<int>{0,1,0,0},"a rosette handed over before the audits is not shown");
+     sqlite3_close_v2(raw);}
     // Presentation helpers.
     require(explorerScientific("150167000000000000000")=="1.50167e20"&&explorerScientific("150000000000000000000")=="1.5e20","scientific notation of a range start");
     require(explorerShortHash(QString(64,'a'),4)=="aaaa…aaaa","hash shortened in its middle");

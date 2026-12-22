@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include "ui/reward_sqlite.h"
+#include <QSet>
 #include <QVariant>
 #include <algorithm>
 
@@ -117,6 +118,11 @@ public:
         if(q.exec())while(q.next()){const auto rows=q.value(1).toLongLong(),coin=q.value(2).toLongLong();
             switch(Group(q.value(0).toInt())){case Group::Golds:t.golds=rows;t.gold=coin;break;case Group::Rosettes:t.rosettes=rows;t.rosette=coin;break;default:t.audits=rows;t.audit=coin;}}
         return t;
+    }
+    // "lower:gap" of every rosette the chain paid to this ticket.
+    QSet<QString> paidRosettes(const QString& number)const{
+        QSet<QString> out;if(!open_||number.isEmpty())return out;SqlQuery q(base());q.prepare("SELECT lower,gap FROM award WHERE ticket_number=? AND grp=?");q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
+        if(q.exec())while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString());return out;
     }
     Ticket ticket(const QString& number)const{
         Ticket t;if(!open_||number.isEmpty())return t;SqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit) FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);
