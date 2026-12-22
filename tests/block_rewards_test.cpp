@@ -118,18 +118,26 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       require(his.rows()==mine&&his.gold+his.rosette+his.audit==mineCoins,"the sums of a miner are wrong");
       {// Robert's ranges: Gold 8, Silver 4, Bronze 2, Rust 1, each reward of a report counted once, best first.
        QHash<QString,int> points,quadrigantium;QHash<QString,qint64> when;for(const auto& block:{k1,k2})for(const auto& a:block.awards){if(a.kind==rewards::Kind::Quadrigantium&&!a.request.isEmpty())++quadrigantium[a.request];if(const int n=Store::pointsOf(a.kind);n&&!a.request.isEmpty()){points[a.request]+=n;if(!when.contains(a.request))when[a.request]=block.time;}}
-       const auto best=again.bestRanges(0,100);int last=1<<30,byTickets=0;require(!best.isEmpty()&&best.size()==points.size(),"ranges are missing from the ranking");
-       for(const auto& r:best){auto report=again.report(r.request);if(report.request.isEmpty())if(const auto byTicket=again.ticketReports(r.request);!byTicket.isEmpty()){report=byTicket.first();++byTickets;}require(r.points==points.value(r.request)&&r.points==8*r.counts[0]+4*r.counts[1]+2*r.counts[2]+r.counts[3]&&r.time==when.value(r.request)&&r.points<=last,"a range has wrong points, a wrong hour or a wrong place");
+       const auto best=again.bestRanges(0,100);int last=1<<30;require(!best.isEmpty()&&best.size()==points.size(),"ranges are missing from the ranking");
+       for(const auto& r:best){const auto report=again.report(r.request);require(r.points==points.value(r.request)&&r.points==8*r.counts[0]+4*r.counts[1]+2*r.counts[2]+r.counts[3]&&r.time==when.value(r.request)&&r.points<=last,"a range has wrong points, a wrong hour or a wrong place");
         require(r.start==report.start&&r.ticketNumber==report.ticketNumber,"a range lost its ticket");
         require(r.targetQ16==again.target(report.targetHeight),"a range lost the difficulty of its Gold");
         require(r.quadrigantium==quadrigantium.value(r.request),"a range miscounts its Quadrigantium rosettes");last=r.points;}
-       require(byTickets>0,"no range without a Gold was checked");
        require(again.bestRanges(0,1).size()==1&&again.bestRanges(best.last().time+(qint64(1)<<40),100).isEmpty(),"the ranges ignore their limit or their period");}
       const auto listedRows=again.page({},0,100);require(listedRows.size()==rows&&listedRows.first().height==2&&listedRows.last().height==1&&again.page({},2,1)[0].coin==listedRows[2].coin&&again.page({b,{}},0,100).size()==mine,"the rows are not the newest first, or lost some");
       require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({b,{},Store::Group::Audits},0,100).size()==again.totals({b,{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");
       QList<int> seven{0,0,0,0};for(const auto& a:k2.awards)if(a.ticketNumber=="7")++seven[a.kind==Kind::Silver?1:a.kind==Kind::Bronze?2:a.kind==Kind::Rust?3:0];
       require(again.ticket("7").counts==seven&&again.ticket("7").goldMerit<0&&again.ticket("none").counts==QList<int>{0,0,0,0},"the rosettes of a ticket are wrong");
       require(again.unexplained()==0,"an explained block is counted as unexplained");}
+     {// Ticket 392, 22 Dec 2026: a range without a Gold is paid under the request of its ticket, and still finds its report.
+      Store store;require(store.open({},genesis,"policy"),"fixture");const auto id=[](char c){return QString(64,c);};
+      const auto report=[&](char request,char ticket,const char* number){rewards::Report r;r.request=id(request);if(ticket)r.ticketRequest=id(ticket);r.ticketNumber=number;r.owner=b;r.start="150097750000000000000";r.end="150098000000000000000";r.height=1;r.targetHeight=1;return r;};
+      require(store.beginReports()&&store.addReports({report('a','b',"392"),report('c',0,"393")})&&store.endReports(),"fixture");
+      rewards::BlockRewards block;block.height=1;block.hash=id('1');for(const char request:{'b','c','d'}){rewards::Award silver;silver.kind=Kind::Silver;silver.owner=b;silver.request=id(request);silver.merit=27.38;block.awards<<silver;}
+      require(store.add(block,1802240,"l"),"fixture");QHash<QString,pgn::social::RankedRange> found;for(const auto& r:store.bestRanges(0,100))found.insert(r.request,r);require(found.size()==3,"a report doubled or hid a range");
+      const auto byTicket=found.value(id('b')),byReport=found.value(id('c')),unknown=found.value(id('d'));
+      require(byTicket.ticketNumber=="392"&&byTicket.start=="150097750000000000000"&&byTicket.targetQ16==1802240,"a range without a Gold lost its ticket, its start or its difficulty");
+      require(byReport.ticketNumber=="393"&&byReport.targetQ16==1802240&&unknown.ticketNumber.isEmpty()&&unknown.targetQ16<0,"another range changed, or an unknown one was invented");}
      // The chat's cards read from a few Golds are those the whole list gives.
      {Store many;require(many.open({},genesis,"policy"),"fixture");QVector<pgn::social::ChainGold> whole;const double merits[]{28,31,29.5,30.2,33,32.9,33,34.25,27,36};
       for(int h=1;h<=40;++h){rewards::BlockRewards block;block.height=h;block.hash=QString::number(h).rightJustified(64,'0');block.gold=true;rewards::Award gold;gold.kind=Kind::Gold;gold.owner=QString::number(h*h%7);gold.request=block.hash;gold.ticketNumber=QString::number(h);gold.gap=1300+h;
