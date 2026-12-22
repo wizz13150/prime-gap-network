@@ -146,7 +146,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     await shows("gap-scale", "4771.7", "4127.1", "3875.8", "4701.6", "4698.3", "4697.3");
     // The ticket registry is cut on the explored range, one bin per ticket, not on the whole 68 to 95-bit domain.
     await open("barcode"); await run(`document.getElementById("barcode-registry")?.click()`);
-    check((await run(`document.getElementById("registry-lane")?.innerText || ""`)).includes("150059000000000000000"), "barcode: the registry does not show the explored range");
+    check((await run(`document.getElementById("registry-lane")?.innerText || ""`)).includes("1.50059e20"), "barcode: the registry does not show the explored range");
     check(await until(`/Ticket registry[^\\n]*\\tRead\\t/.test(document.getElementById("native-data-access")?.innerText || "") || (location.hash = "#data-access", false)`, 8000), "data-access: the registry is shown as not read");
     // A verdict names its own source: a sieve result is never said to come from the chain.
     await open("surprise-board");
