@@ -128,6 +128,11 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({b,{},Store::Group::Audits},0,100).size()==again.totals({b,{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");
       QList<int> seven{0,0,0,0};for(const auto& a:k2.awards)if(a.ticketNumber=="7")++seven[a.kind==Kind::Silver?1:a.kind==Kind::Bronze?2:a.kind==Kind::Rust?3:0];
       require(again.ticket("7").counts==seven&&again.ticket("7").goldMerit<0&&again.ticket("none").counts==QList<int>{0,0,0,0},"the rosettes of a ticket are wrong");
+      {// Read beside the interface, by a thread of its own, while the store stays open.
+       Store beside;require(!beside.openToRead({})&&beside.openToRead(again.file())&&beside.last()&&beside.last()->height==again.last()->height,"the store cannot be read beside the interface");
+       QSet<QString> seven;for(const auto& a:k2.awards)if(a.ticketNumber=="7"&&a.gap>0&&(a.kind==Kind::Silver||a.kind==Kind::Bronze||a.kind==Kind::Rust))seven.insert(a.lower+":"+QString::number(a.gap));
+       require(!seven.isEmpty()&&beside.paidRosettes("7")==seven&&again.paidRosettes("7")==seven&&again.paidRosettes("none").isEmpty(),"the paid rosettes of a ticket are wrong");
+       require(!beside.beginReports(),"the reader beside the interface can write");}
       require(again.unexplained()==0,"an explained block is counted as unexplained");}
      {// Ticket 392, 22 Dec 2026: a range without a Gold is paid under the request of its ticket, and still finds its report.
       Store store;require(store.open({},genesis,"policy"),"fixture");const auto id=[](char c){return QString(64,c);};

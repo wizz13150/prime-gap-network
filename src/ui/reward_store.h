@@ -42,6 +42,13 @@ public:
         close();for(const auto* end:{"","-wal","-shm"})QFile::remove(path_+QString::fromLatin1(end));
         return attach();
     }
+    // The same file, read beside the interface by the thread that opens it here. Nothing for a store kept in memory.
+    QString file()const{return path_==":memory:"?QString{}:path_;}
+    bool openToRead(const QString& file){
+        close();if(file.isEmpty())return false;path_=file;
+        if(sqlite3_open_v2(file.toUtf8().constData(),&db_,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
+        sqlite3_busy_timeout(db_,1000);return open_=true;
+    }
     void close(){open_=false;if(!db_)return;sqlite3_close_v2(db_);db_=nullptr;}
     QString lastError()const{return error_;}
     void clear(){if(!open_)return;auto db=base();db.transaction();SqlQuery q(db);
@@ -120,8 +127,10 @@ public:
         return t;
     }
     // "lower:gap" of every rosette the chain paid to this ticket.
+    // Named index: left to itself the planner walks every rosette of the chain for each ticket (22 Dec 2026: 10 s for 200
+    // tickets, 15 ms with it).
     QSet<QString> paidRosettes(const QString& number)const{
-        QSet<QString> out;if(!open_||number.isEmpty())return out;SqlQuery q(base());q.prepare("SELECT lower,gap FROM award WHERE ticket_number=? AND grp=?");q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
+        QSet<QString> out;if(!open_||number.isEmpty())return out;SqlQuery q(base());q.prepare("SELECT lower,gap FROM award INDEXED BY award_ticket WHERE ticket_number=? AND grp=?");q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
         if(q.exec())while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString());return out;
     }
     Ticket ticket(const QString& number)const{

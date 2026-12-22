@@ -472,19 +472,25 @@ public:
     // The rosettes these tickets found and are not paid yet, read from this node's own file beside the interface. done
     // is called once, later, and only when the file could be read.
     void readWaitingRosettes(const QString& file,const QJsonArray& leases,std::function<void(QHash<QString,QList<int>>)> done){
-        if(file.isEmpty()||!rewardStore_||rw_.restored||!done)return;const auto last=rewardStore_->last();if(!last)return;
-        const auto today=rewardStore_->target(last->height);QVector<rewards::WaitingTicket> tickets;
+        if(file.isEmpty()||!rewardStore_||rw_.restored||!done)return;
+        const auto kept=rewardStore_->file();const auto inMemory=kept.isEmpty()?waitingTickets(*rewardStore_,leases):QVector<rewards::WaitingTicket>{};
+        if(kept.isEmpty()&&inMemory.isEmpty())return;
+        QThreadPool::globalInstance()->start([file,kept,inMemory,leases,genesis=rw_.genesis,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            auto tickets=inMemory;if(!kept.isEmpty()){rewards::RewardStore store;if(!store.openToRead(kept))return;tickets=waitingTickets(store,leases);}
+            if(tickets.isEmpty())return;const auto found=rewards::waitingRosettes(file,genesis,tickets);auto* app=QCoreApplication::instance();if(!found||!app)return;
+            QMetaObject::invokeMethod(app,[guard,done,counts=*found]{if(guard)done(counts);},Qt::QueuedConnection);});
+    }
+    // What the store knows of each ticket handed back: its report once settled, its Gold target, what is already paid.
+    static QVector<rewards::WaitingTicket> waitingTickets(const rewards::RewardStore& store,const QJsonArray& leases){
+        QVector<rewards::WaitingTicket> tickets;const auto last=store.last();if(!last)return tickets;const auto today=store.target(last->height);
         for(const auto& value:leases){const auto lease=value.toObject();if(lease.value("report_root").toString().isEmpty())continue;
             rewards::WaitingTicket t;t.number=lease.value("ticket_number").toString();t.request=lease.value(lease.contains("ticket_request")?"ticket_request":"request").toString();
             t.start=lease.value("start").toString();t.end=lease.value("end").toString();t.target=today;if(t.number.isEmpty())continue;
-            auto reports=rewardStore_->ticketReports(t.request);if(reports.isEmpty())if(const auto one=rewardStore_->report(t.request);!one.request.isEmpty())reports.append(one);
+            auto reports=store.ticketReports(t.request);if(reports.isEmpty())if(const auto one=store.report(t.request);!one.request.isEmpty())reports.append(one);
             for(const auto& report:reports)if(report.owner==lease.value("miner_script").toString()&&!report.ticket.isEmpty()&&!report.detailsRoot.isEmpty()){
-                t.report=report;if(const auto target=rewardStore_->target(report.targetHeight);target>0)t.target=target;break;}
-            t.paid=rewardStore_->paidRosettes(t.number);tickets.append(t);}
-        if(tickets.isEmpty())return;
-        QThreadPool::globalInstance()->start([file,genesis=rw_.genesis,tickets,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
-            const auto found=rewards::waitingRosettes(file,genesis,tickets);auto* app=QCoreApplication::instance();if(!found||!app)return;
-            QMetaObject::invokeMethod(app,[guard,done,counts=*found]{if(guard)done(counts);},Qt::QueuedConnection);});
+                t.report=report;if(const auto target=store.target(report.targetHeight);target>0)t.target=target;break;}
+            t.paid=store.paidRosettes(t.number);tickets.append(t);}
+        return tickets;
     }
     QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.restored?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
