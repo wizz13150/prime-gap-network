@@ -391,7 +391,7 @@ private:
             if(report.value("commitment_height").toInteger()==height)hash=report.value("commitment_block").toString();
             if(hash.isEmpty()&&report.value("height").toInteger()==height)hash=report.value("block").toString();
         }
-        const auto zone=QTimeZone::systemTimeZone();
+        const auto zone=leaseLocalZone();
         if(hash.size()!=64)return ticketIssuedPresentation(lease,report,zone);
         const auto cached=blockTimes_.value(height);
         if(cached.first==hash)return ticketIssuedPresentation(lease,report,zone,{{height,cached.second}});
@@ -650,16 +650,27 @@ private:
             if(block>=0)std::stable_sort(from,to,[&](const QJsonObject& a,const QJsonObject& b){return hour(a)>hour(b);});
             from=to;}
         int renderedRows=0,withoutHour=0;QJsonArray railStages;
+        // The reports and audits of each ticket are found once for the page. Every row read them all again, five times:
+        // 50 000 rows read to draw 100 (Alex, 22 Dec 2026: the window held at each drawing).
+        const auto allReports=display.value("reports").toArray(),allAudits=display.value("audits").toArray();const bool auditsGiven=display.value("audits").isArray();
+        QHash<QString,QJsonArray> reportsOf,auditsOf;
+        const auto byRequest=[](const QJsonArray& rows,QHash<QString,QJsonArray>& found){for(const auto& value:rows){const auto row=value.toObject();
+            const auto id=row.value("request_id").toString(),ticket=row.value("ticket_request").toString();
+            if(!id.isEmpty())found[id].append(value);if(!ticket.isEmpty()&&ticket!=id)found[ticket].append(value);}};
+        byRequest(allReports,reportsOf);byRequest(allAudits,auditsOf);
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();
             if(mine_&&!myLease(display,lease))continue;
+            // Same rows, in the same order, as workRowForRequest keeps; a ticket without a request still reads them all.
+            const auto requestKey=lease.value("request").toString();
+            const auto ownReports=requestKey.isEmpty()?allReports:reportsOf.value(requestKey),ownAudits=requestKey.isEmpty()?allAudits:auditsOf.value(requestKey);
             if(!number.isEmpty()&&ticketNumber!=number)continue;
             const auto summaryStage=exactSummary?lease.value("stage").toString():QString{};
-            QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(workRowForLease(check.toObject(),lease)){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
+            QJsonObject auditState;for(const auto& check:ownAudits)if(workRowForLease(check.toObject(),lease)){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
             const bool audited=exactSummary?summaryStage=="audits_passed":
                 lease.value("audited").toBool()||auditState.value("audited").toBool();
             // The rail shows each ticket of this page in the very stage its Stage cell shows: a finished ticket is
             // orange there too (Alex, 17 Dec 2026).
-            const bool staged=!exactSummary&&stagedReport(display,lease);
+            const bool staged=!exactSummary&&auditsGiven&&stagedReport(QJsonObject{{"audits",ownAudits},{"reports",ownReports}},lease);
             const auto railStage=staged?QStringLiteral("pending_audits"):ticketStageForTicket(summaryStage,auditState,audited,submitted);
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
@@ -675,11 +686,11 @@ private:
                !lease.value("start").toString().contains(query)&&!lease.value("end").toString().contains(query)&&
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
-            QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
+            QJsonObject reportRow;for(const auto& report:ownReports)if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
             const auto issuedCell=issuedFor(lease,reportRow,true);
-            const auto goldText=ticketGoldText(ticketGold(display.value("reports").toArray(),lease));
+            const auto goldText=ticketGoldText(ticketGold(ownReports,lease));
             const auto& issued=issuedCell.text;if(lease.value("issued_time").toInteger()<=0&&issuedCell.text!=QString("Ledger record %1").arg(lease.value("issued").toInteger(-1)))++withoutHour;
-            const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
+            const auto deadlineText=ticketExpiryText(lease,leaseLocalZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,ticketRangeStartText(lease.value("start").toString()),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool presented=col>=2&&col<=4;const bool changed=!item||(!presented&&item->text()!=cells[col]);if(!item){item=new WorkTableItem;table_->setItem(row,col,item);if(col==1||col>=5)item->setTextAlignment(Qt::AlignCenter);}if(changed)item->setText(cells[col]);
                 auto flags=item->flags();
@@ -869,7 +880,7 @@ private:
                      item->setData(0,Qt::UserRole,"ticket-issued");item->setToolTip(1,issued.tooltip);}
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
-                        field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
+                        field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,leaseLocalZone()).toString("yyyy-MM-dd HH:mm:ss"));
                     // Report status (Alex, 10 Dec 2026): the only time shown is E, the ticket's hour.
                     if(const auto deadline=lease.contains("report_root")?ticketHour(lease):0;lease.contains("report_root")){
                         bool audited=lease.value("audited").toBool();
@@ -879,7 +890,7 @@ private:
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
                             :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
-                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · not audited by then, it returns to the pool"
+                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,leaseLocalZone()).toString("yyyy-MM-dd HH:mm")+" · not audited by then, it returns to the pool"
                             :QStringLiteral("Awaiting audits"));
                     }
                     field("Owner signing script",lease.value("miner_script").toString());
