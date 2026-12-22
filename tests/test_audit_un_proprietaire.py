@@ -56,6 +56,29 @@ class OneDoorPerPlace(once.OneSearchPerAudit):
         self.now += ar.OWNER_FALLBACK_SECONDS
         self.assertEqual(self.places(self.right), self.places(self.left), "every place, at the first request")
 
+    def test_the_report_known_longest_is_offered_first(self):
+        """Bench zero-doublon69 (22 Dec 2026): a second audit waited up to 13 min while cards took newer reports."""
+        self.now += ar.OWNER_FALLBACK_SECONDS
+        rounds = self.left.service.autonomous
+        order = lambda: [o["deposit"] for o in rounds.offers(m.A, rounds.head, 3)]  # noqa: E731
+        before = order()
+        self.assertGreater(len(before), 1)
+        with rounds.lock:
+            last = next(job for job, _, _ in rounds.prior.values() if job.placed.deposit.script().hex() == before[-1])
+            for slot in (0, 1):
+                rounds.offerable[rounds._place(last, slot)] -= 60
+        self.assertEqual(order()[0], before[-1])
+
+    def test_a_report_first_met_in_a_block_keeps_its_turn_too(self):
+        """Fable, 22 Dec 2026: without its own arrival it came behind every newer report, at each request."""
+        rounds = self.left.service.autonomous
+        with rounds.lock:
+            job, draw, _ = next(iter(rounds.prior.values()))
+            rounds.offerable = {}
+            with patch.object(rounds, "prior", {}), patch.object(rounds, "jobs", {"in a block": (job, draw)}):
+                rounds._note_arrivals()
+            self.assertEqual(set(rounds.offerable), {rounds._place(job, slot) for slot in (0, 1)})
+
     def settle(self):
         """Both doors have known each other for longer than a change of owner takes, and the reports arrive now."""
         for node in (self.left, self.right):

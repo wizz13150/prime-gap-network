@@ -471,6 +471,36 @@ class OneSearchPerAudit(shown.Bench):
         self.assertFalse(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
         self.assertTrue(first.autonomous.tell_taken(first, None, (mine,)), "a take alone only paints the tables")
 
+    def test_a_node_reading_two_close_blocks_never_holds_the_card_for_seconds(self):
+        """Bench zero-doublon72, 22 Dec 2026, E07: two blocks 2 s apart, the card waited 9.1 s for its audit. Each head
+        read by the node half a second late cost a fixed 3 s."""
+        from light_work_client import WorkServiceUnavailable
+        first = self.left.miner(m.A)
+        mine, exchange, slept, refused = self.takes(first, self.left)[0], first._open_audit_exchange, [], []
+
+        def door(head, action, payload):  # still reading until 0.6 s of waiting have passed
+            if sum(slept) < 0.6:
+                refused.append(head)
+                raise WorkServiceUnavailable("Gateway is synchronizing")
+            return exchange(head, action, payload)
+        first._open_audit_exchange = door
+        since = int(ar.time.time())
+        with patch.object(ar.time, "sleep", slept.append):
+            self.assertTrue(first.autonomous.tell_taken(first, None, (mine,), since))
+        self.assertGreaterEqual(len(refused), 3)
+        self.assertLessEqual(sum(slept[:len(refused)]), 1.0, slept)
+
+    def test_a_silent_node_is_still_asked_for_nine_seconds(self):
+        first, slept = self.left.miner(m.A), []
+        mine = self.takes(first, self.left)[0]
+
+        def silent(*_):
+            raise OSError("no door answers")
+        first._open_audit_exchange = silent
+        with patch.object(ar.time, "sleep", slept.append):
+            self.assertFalse(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
+        self.assertGreaterEqual(sum(slept), 9)
+
     def test_a_miner_told_to_stop_while_computing_sends_no_answer(self):
         """The native batch stops on the event its thread watches (desktop_light_worker.run_jobs): no answer is sent,
         the next work starts."""

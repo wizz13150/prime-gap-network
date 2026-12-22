@@ -91,7 +91,10 @@ COMPUTING_SECONDS = 30  # between two of them for one audit: most audits end bef
 GRANT_STEPS, GRANT_STEP_SECONDS = 40, 0.1
 # A door may hold a search whose reply was lost: the miner asks again before it leaves, or the audit waits an hour
 # for a miner that went to other work (Astra, 20 Dec 2026, replayed on two doors).
-SEARCH_TRIES = 5
+# Soon first, as for an answer (ANSWER_RETRY_DELAYS): the node reads a new block within a second. A fixed 3 s between
+# two tries kept a card idle 6 to 9 s when blocks came close together (benches 71 and 72, 22 Dec 2026).
+SEARCH_RETRY_DELAYS = (0.25, 0.5, 1, 2, 3, 3)
+SEARCH_TRIES = 2 + len(SEARCH_RETRY_DELAYS)
 
 
 def prior_key(request):
@@ -215,7 +218,7 @@ class AutonomousWorker:
             tries = [(at, dict(answers, since=since)) for at, answers in tries + tries[1:] * (SEARCH_TRIES - 2)]
         for number, (at, answers) in enumerate(tries):
             if number > 1:
-                time.sleep(SEARCH_CHECK_SECONDS)
+                time.sleep(SEARCH_RETRY_DELAYS[number - 2])
             try:
                 reply = worker._open_audit_exchange(at or worker.cycle._ready_head(), "answer",
                                                     dict(request=taken[0][0], answers=answers))
@@ -1704,7 +1707,7 @@ class AutonomousRounds:
         """The fallback counts from the second a report arrives, not from the first miner that asks: that one left
         for a ticket with nothing (bench zero-doublon62, 21 Dec 2026). Caller holds the lock."""
         now, seen = time.monotonic(), self.__dict__.setdefault("offerable", {})
-        for job, _, _ in self.prior.values():
+        for job, *_ in (*self.jobs.values(), *self.prior.values()):
             for slot in (0, 1):
                 seen.setdefault(self._place(job, slot), now)
 
@@ -1736,6 +1739,10 @@ class AutonomousRounds:
             remaining = {}
             every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
                                                for request, (job, draw, _) in self.prior.items()]
+            # The report this door has known longest first: both tables are filled again at each block, in no order of
+            # age, and a second audit waited up to 13 min behind newer reports (bench zero-doublon69, 22 Dec 2026).
+            known = self.__dict__.get("offerable", {})
+            every.sort(key=lambda row: min(known.get(self._place(row[1][0], slot), now) for slot in (0, 1)))
             # The authors of a report, wherever its answers sit (prior key or its block's job): during a turn the
             # same report shows under both (bench zero-doublon39, 20 Dec 2026).
             authors = {}
