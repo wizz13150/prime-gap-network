@@ -9,8 +9,11 @@
 #include <QVector>
 #include <functional>
 #include <optional>
+#include <memory>
+#include <QJsonArray>
 #include <limits>
 namespace pgn::social {
+namespace gov { struct State; }   // roles, channels and sanctions as every Horizon computes them (social_governance.h)
 enum class Section { Chat, Publications, Forum, Miners };
 enum class Window { AllTime, Day, Week, Month, Hour };
 inline QString windowLabel(Window w) {
@@ -102,7 +105,12 @@ struct Entry {
     std::optional<QVector<Reaction>> reactions;bool bbcode{};
     std::optional<QVector<Contributor>> contributors;QString lastContributor;bool pinned{};
     QStringList parents; // chat: the messages this one answers (first = the one replied to)
+    QString nameColor;   // chat: the colour of the author's highest coloured role, "#rrggbb"; empty without one
+    bool edited{};       // chat: the author corrected this message; body is the latest text
 };
+// A member corrects their own message with an ordinary signed message that answers it and starts with this mark.
+// Horizons of this version show the new text in place of the old one; older ones show it as a reply.
+inline QString chatEditMark(){return QStringLiteral("[edit]");}
 struct Provenance { QString genesis, source; QDateTime observedUtc; bool authenticated{}; };
 struct Counter { std::optional<QString> value; Provenance provenance; };
 struct Activity { std::optional<QDateTime> value; Provenance provenance; };
@@ -147,6 +155,11 @@ struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringLi
 // Waiting: not settled, the service keeps sending it and answers again with the final outcome.
 enum class SendOutcome {Accepted,Posted,Rejected,Uncertain,Waiting};
 struct SendResult {Identity identity;QString channel,requestId;SendOutcome outcome{SendOutcome::Uncertain};QString messageId,reason;};
+// A decision about the chat (a role, a channel, a sanction, a removed message): signed by this identity and read by
+// every Horizon. lost: what the decision undoes of other members' work and its author may not take over.
+// preview: nothing is signed or sent; the answer says whether it would be accepted and what could not be kept.
+struct GovernRequest {Identity identity;QString requestId;QJsonArray decisions;bool preview{};};
+struct GovernResult {Identity identity;QString requestId;bool accepted{};QString reason;QStringList lost;};
 struct LeaderboardPeriod {
     QString anchor;qint64 height{-1};std::optional<qint64> utcStart;qint64 total{-1};QString profileRevision;
     bool operator==(const LeaderboardPeriod&)const=default;
@@ -175,6 +188,10 @@ struct Snapshot {
     QString chatHistoryGeneration;
     // Authenticated community projection; applied after retained-history merge.
     QStringList removedContent,pinnedContent;
+    // Chat: who may do what, computed from the signed decisions read so far; and everyone those decisions or the
+    // conversations name, for the settings window.
+    std::shared_ptr<const gov::State> governance;
+    QVector<Participant> people;
 };
 struct ThreadRequest {Identity identity;QString topic,cursor;int limit{50};};
 struct ThreadSnapshot {Identity identity;QString topic,source;bool authenticated{};QDateTime observedUtc;QVector<Reply> replies;QString nextCursor;};
@@ -199,6 +216,9 @@ struct Services {
     // requestId is stable across retries of this operation, including lost replies.
     // The adapter/service must enforce idempotence. No optimistic message insertion.
     std::function<void(SendRequest,std::function<void(SendResult)>)> sendChat;
+    // Answers once: accepted when this node has read the signed decision back, otherwise why not. Nothing is shown
+    // as done before that. No authority lives in the interface: every Horizon judges the decision again.
+    std::function<void(GovernRequest,std::function<void(GovernResult)>)> govern;
     // Public display consent only; never grants roles or proves a human identity.
     std::function<void(Identity,QStringList)> publicNameLink;
 };
