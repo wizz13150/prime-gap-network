@@ -370,25 +370,24 @@ private:
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
             return;
         }
-        const double radius = count <= 4 ? 38 : count <= 6 ? 31 : 21;
+        const bool rows = count > 6;  // two rows, so that no name covers another
+        const double radius = count <= 4 ? 38 : count <= 6 ? 31 : 24;
         QList<QPointF> at;
         const QRectF inside(area.left(), area.top() + 36, area.width(), area.height() - 36 - 34);
         const QPointF centre = inside.center();
-        const double nameWidth = count <= 6 ? 164 : 94;
-        const double rx = area.width() / 2 - (count <= 4 ? 100 : count <= 6 ? 90 : nameWidth / 2 + 6), ry = qMax(40.0, inside.height() / 2 - radius - 44);
+        const double rx = area.width() / 2 - radius - 62, ry = qMax(40.0, inside.height() / 2 - radius - 44);
         const auto above = [&](qsizetype i) { return at.at(i).y() < centre.y() - 1; };
-        // Around an ellipse at equal distances along it, not at equal angles: no name covers another.
-        constexpr int Steps = 720;
-        QList<double> along{0};
-        const auto round = [&](int step) { const double a = (-90.0 + 360.0 * step / Steps) * std::numbers::pi / 180; return QPointF(rx * std::cos(a), ry * std::sin(a)); };
-        for (int step = 1; step <= Steps; ++step) { const auto move = round(step) - round(step - 1); along.append(along.last() + std::hypot(move.x(), move.y())); }
+        const qsizetype top = (count + 1) / 2;
+        const double column = area.width() / double(top), nameWidth = rows ? column - 6 : 164;
         for (qsizetype i = 0; i < count; ++i) {
-            if (count == 1) { at.append(centre - QPointF(rx * .6, 0)); continue; }
-            if (count == 2) { at.append(centre + QPointF(i ? rx : -rx, 0)); continue; }
-            const double shift = count == 4 ? .5 : 0, wanted = along.last() * std::fmod((double(i) + shift) / double(count) + (count == 4 ? .75 : 0), 1.0);
-            int step = 0;
-            while (step < Steps && along.at(step) < wanted) ++step;
-            at.append(centre + round(step));
+            if (rows) {
+                const bool first = i < top;
+                const auto n = first ? top : count - top, k = first ? i : i - top;
+                at.append({area.left() + area.width() * (double(k) + .5) / double(n), centre.y() + (first ? -ry : ry)});
+                continue;
+            }
+            const double angle = (count == 1 ? -90.0 : count == 2 ? 180.0 + 180.0 * i : count == 4 ? -135.0 + 90.0 * i : -90.0 + 360.0 * i / count) * std::numbers::pi / 180;
+            at.append(centre + (count == 1 ? QPointF(-rx * .6, 0) : QPointF(rx * std::cos(angle), ry * std::sin(angle))));
         }
         // More dots on a link: more requests answered by that node in the last minute.
         const double turn = double(QDateTime::currentMSecsSinceEpoch() % 4000) / 4000;
