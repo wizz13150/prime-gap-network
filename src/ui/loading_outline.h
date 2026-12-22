@@ -5,6 +5,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QStringList>
 #include <QTimer>
 #include <QWidget>
 #include <cmath>
@@ -24,6 +25,8 @@ public:
         setObjectName("pgn-loading-outline");
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setFocusPolicy(Qt::NoFocus);
+        // The panels give every plain widget a dark background: here it showed as four black corners (Alex, 23 Dec 2026).
+        setStyleSheet("QWidget#pgn-loading-outline{background:transparent;border:0;}");
         hide();
         button->installEventFilter(this);
         poll_.setInterval(PollMs);
@@ -49,7 +52,9 @@ public:
             text_ = button_->text();
             tip_ = button_->toolTip();
             minimum_ = button_->minimumWidth();
+            sheet_ = button_->styleSheet();
             since_.start();
+            clearButton();
         }
         shown_ = step;
         if (!text_.isEmpty()) {
@@ -111,8 +116,19 @@ protected:
     }
 
 private:
+    // The outline takes the place of the button's own frame, whose corners are not as round and would show around it.
+    void clearButton()
+    {
+        const auto name = button_->objectName();
+        QStringList rules;
+        for (const auto& base : name.isEmpty() ? QStringList{"QPushButton"} : QStringList{"QPushButton", "QPushButton#" + name})
+            for (const auto* state : {"", ":hover", ":focus", ":pressed", ":disabled"}) rules << base + state;
+        const auto own = sheet_.isEmpty() || sheet_.contains('{') ? sheet_ : "QPushButton{" + sheet_ + "}";
+        button_->setStyleSheet(own + rules.join(',') + "{background:transparent;border-color:transparent;}");
+    }
     void finish()
     {
+        button_->setStyleSheet(sheet_);
         frame_.stop();
         hide();
         shown_.clear();
@@ -128,7 +144,7 @@ private:
     Step step_;
     QTimer poll_, frame_;
     QElapsedTimer since_;
-    QString shown_, text_, tip_;
+    QString shown_, text_, tip_, sheet_;
     int minimum_{};
 };
 } // namespace pgn::ui
