@@ -11,6 +11,9 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSet>
+#include <QThreadPool>
+#include <atomic>
+#include <memory>
 
 namespace pgn::ui {
 class RememberedWorkPage {
@@ -18,20 +21,32 @@ public:
     static constexpr int PageRows=100;
     static constexpr qint64 MostBytes=8*1024*1024;
     static constexpr qint64 EverySeconds=30;
-    explicit RememberedWorkPage(QString file):file_(std::move(file)){}
+    // beside: the file is written by another thread than the interface's. A write waits for the disk (flush, then rename):
+    // on a loaded PC it held the whole window (Alex, 22 Dec 2026).
+    explicit RememberedWorkPage(QString file,bool beside=false):file_(std::move(file)),beside_(beside){}
 
     // The first page, as the service gave it. Written at most every 30 s, and only when its tickets changed.
     bool keep(const QJsonObject& page,qint64 now){
         const auto leases=page.value("leases").toArray();
         if(leases.isEmpty()||page.value("genesis").toString().isEmpty()||(kept_>0&&now>=kept_&&now-kept_<EverySeconds)||leases==leases_)return false;
-        const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_LAST_TICKET_PAGE_V1"},{"genesis",page.value("genesis")},{"leases",leases},
-            {"reports",page.value("reports")},{"audits",page.value("audits")}}).toJson(QJsonDocument::Compact);
-        if(bytes.size()>MostBytes)return false;
-        QDir().mkpath(QFileInfo(file_).path());
-        QSaveFile file(file_);
-        if(!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit())return false;
+        if(beside_){
+            // One write at a time: while the last one waits for the disk, this page is offered again at the next reading.
+            if(writing_->exchange(true))return false;
+            kept_=now;leases_=leases;
+            QThreadPool::globalInstance()->start([file=file_,page,writing=writing_]{write(file,page);writing->store(false);});
+            return true;
+        }
+        if(!write(file_,page))return false;
         kept_=now;leases_=leases;
         return true;
+    }
+    static bool write(const QString& path,const QJsonObject& page){
+        const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_LAST_TICKET_PAGE_V1"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
+            {"reports",page.value("reports")},{"audits",page.value("audits")}}).toJson(QJsonDocument::Compact);
+        if(bytes.size()>MostBytes)return false;
+        QDir().mkpath(QFileInfo(path).path());
+        QSaveFile file(path);
+        return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
     }
     // The page of the Core, completed. The page itself when nothing usable is kept.
     QJsonObject complete(QJsonObject page,qint64 now){
@@ -90,7 +105,8 @@ private:
     QString file_;
     QJsonArray leases_;
     QJsonObject last_,shown_;
-    bool read_{};
+    bool read_{},beside_{};
+    std::shared_ptr<std::atomic_bool> writing_{std::make_shared<std::atomic_bool>(false)};
     qint64 kept_{};
 };
 }

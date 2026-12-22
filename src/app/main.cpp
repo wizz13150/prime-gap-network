@@ -1050,7 +1050,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(testnetMode){
   const auto seenWorkPage=std::make_shared<bool>(false);
   // Until this node's service answers, the Core's page is completed by the last one the service gave (Alex, 22 Dec 2026).
-  const auto lastWorkPage=std::make_shared<pgn::ui::RememberedWorkPage>(pgn::app::mutableDataRoot(root)+"/runtime/last-ticket-page.json");
+  const auto lastWorkPage=std::make_shared<pgn::ui::RememberedWorkPage>(pgn::app::mutableDataRoot(root)+"/runtime/last-ticket-page.json",true);
   const auto workReader=[&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
                          seenWorkPage,lastWorkPage]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume,bool newestOnly=false){

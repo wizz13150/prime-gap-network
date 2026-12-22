@@ -60,6 +60,14 @@ int main(int argc,char** argv){
     check(next.complete(page(full,3000,chain),now).value("leases").toArray().size()==100,"a page stays a page");
     {QFile broken(file);check(broken.open(QIODevice::WriteOnly)&&broken.write("{\"schema\":")>0,"broken file written");}
     check(RememberedWorkPage(file).complete(core,now)==core,"a damaged file changes nothing");
+    {   // Written by another thread than the interface's (Alex, 22 Dec 2026: the window must never wait for the disk).
+        const auto elsewhere=file+".beside";RememberedWorkPage beside(elsewhere,true);
+        check(beside.keep(page({settled(10,0)},1,chain),now),"the page is taken");QThreadPool::globalInstance()->waitForDone();
+        check(QFile::exists(elsewhere)&&!RememberedWorkPage(elsewhere).ticket(id(10)).contains("error"),"the page is on the disk");
+        QFile written(elsewhere);check(written.open(QIODevice::ReadOnly)&&QJsonDocument::fromJson(written.readAll()).object().value("leases").toArray().size()==1,"and it is whole");
+        check(!beside.keep(page({settled(11,0)},1,chain),now+5),"still one write per half minute");
+        check(beside.keep(page({settled(11,0)},1,chain),now+31),"and the next one follows");QThreadPool::globalInstance()->waitForDone();
+    }
     std::cout<<(failures?"FAIL ":"PASS ")<<checks<<" checks, "<<failures<<" failures"<<std::endl;
     return failures?1:0;
 }
