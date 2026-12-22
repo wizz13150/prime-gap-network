@@ -144,7 +144,8 @@ struct ReadRequest { Section section; Identity identity; Window window{Window::A
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
 struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringList parents;};
-enum class SendOutcome {Accepted,Posted,Rejected,Uncertain};
+// Waiting: not settled, the service keeps sending it and answers again with the final outcome.
+enum class SendOutcome {Accepted,Posted,Rejected,Uncertain,Waiting};
 struct SendResult {Identity identity;QString channel,requestId;SendOutcome outcome{SendOutcome::Uncertain};QString messageId,reason;};
 struct LeaderboardPeriod {
     QString anchor;qint64 height{-1};std::optional<qint64> utcStart;qint64 total{-1};QString profileRevision;

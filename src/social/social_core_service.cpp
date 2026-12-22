@@ -145,7 +145,10 @@ struct CoreSocialService::Impl {
   // the outbox: restart revalidates the operation against the current Core.
   operations[request.requestId].rejected=false;
   auto* timer=new QTimer(owner);timer->setSingleShot(true);waiting[request.requestId].append({request,std::move(done),timer});
-  QObject::connect(timer,&QTimer::timeout,owner,[this,id=request.requestId]{finish(id,SendOutcome::Uncertain,"Local publication not verified yet; retry keeps the same message.");});timer->start(12000);submitted(request.requestId);
+  QObject::connect(timer,&QTimer::timeout,owner,[this,id=request.requestId,timer]{
+   // A node that answers late cancels nothing: retry() keeps sending the same signed message, and finish() answers again
+   // once it is read back (Alex, 22 Dec 2026).
+   for(const auto& w:waiting.value(id))if(w.timer==timer){const auto done=w.done;const auto r=w.request;done({r.identity,r.channel,r.requestId,SendOutcome::Waiting,{},"Your node is busy: Horizon keeps sending it."});break;}});timer->start(12000);submitted(request.requestId);
  }
  void receiptFor(const Record& record){
   const auto& v=record.object;if(v.value("kind").toString()!="chat"||v.value("sender_script").toString()==context.identity.subject)return;

@@ -94,6 +94,14 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   Node missing;missing.submitState="queued";CoreSocialService service(context,missing.crypto(),missing.rpc(),path);service.start();bool falseSuccess=false,unknown=false;
   service.services().sendChat(request,[&](SendResult r){falseSuccess=r.outcome==SendOutcome::Posted||r.outcome==SendOutcome::Accepted;unknown=r.outcome==SendOutcome::Uncertain;});assert(!falseSuccess);service.stop();assert(unknown&&!falseSuccess);
  }
+ // A node that answers late (Alex, 22 Dec 2026): after 12 s the message is still on its way, and the final answer follows.
+ {
+  QTemporaryDir slowDir;Node slow;slow.submitState="queued";CoreSocialService service(context,slow.crypto(),slow.rpc(),slowDir.path()+"/outbox.json");service.start();
+  auto late=request;late.requestId="33333333-3333-4333-8333-333333333333";QVector<SendOutcome> answers;
+  service.services().sendChat(late,[&](SendResult r){answers.append(r.outcome);});
+  assert(waitFor([&]{return !answers.isEmpty();},14000));assert(answers.size()==1&&answers[0]==SendOutcome::Waiting);
+  slow.submitState="accepted_local";assert(waitFor([&]{return answers.size()==2;},8000));assert(answers[1]==SendOutcome::Posted&&slow.rows.size()==1);service.stop();assert(answers.size()==2);
+ }
  // One-user channels keep working after the retained operation window fills;
  // each evicted operation was read back with its exact verified native proof.
  {

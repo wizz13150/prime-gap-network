@@ -683,7 +683,10 @@ void SocialView::filter(int i){
     p.dataSlot->setCurrentIndex(visible||emptyRanking?0:1);
     if(!visible&&total)p.empty->setText(i==2?"No topics match this category or filter.":"No matches in loaded "+QString(nouns[i])+". Change the filter.");
     else if(!visible&&p.loaded)p.empty->setText("No "+QString(nouns[i])+" in this snapshot.");
-    p.count->setText(p.loaded?QString("%1 of %2 %3 loaded").arg(visible).arg(total).arg(nouns[i]):QString{});
+    if(i==0){ // the rows also hold cards and messages on their way: only the messages are counted
+        int messages=0,matching=0;for(int row=0;row<p.list->count();++row)if(SocialMessageDelegate::row(p.list->model()->index(row,0)).kind==social::TimelineRow::Kind::Message){++messages;if(!p.list->item(row)->isHidden())++matching;}
+        p.count->setText(!p.loaded?QString{}:query.isEmpty()?QString("%1 message%2 loaded").arg(messages).arg(messages==1?"":"s"):QString("%1 of %2 messages match").arg(matching).arg(messages));}
+    else p.count->setText(p.loaded?QString("%1 of %2 %3 loaded").arg(visible).arg(total).arg(nouns[i]):QString{});
     if(i==3&&p.loaded)p.count->setText(p.count->text()+" · Sorted by "+p.ranking->horizontalHeaderItem(sortColumn_)->text()+(sortDescending_?" (descending)":" (ascending)"));
     p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&total<LoadedLimit);
 }
@@ -1496,7 +1499,7 @@ void SocialView::sendChat(){
     static_cast<SocialChatList*>(p.list)->followPublished();renderChat();updateChatSend();
     const QPointer<SocialView> weak(this);const auto completed=std::make_shared<bool>(false);
     services_.sendChat(request,[weak,request,epoch,completed](social::SendResult result){
-        if(!weak||*completed||weak->sendEpoch_!=epoch||weak->identity_!=request.identity)return;*completed=true;auto& page=weak->pages_[0];
+        if(!weak||*completed||weak->sendEpoch_!=epoch||weak->identity_!=request.identity)return;auto& page=weak->pages_[0];
         const auto waiting=[&]{return std::find_if(weak->pendingMessages_.begin(),weak->pendingMessages_.end(),[&](const auto& item){return item.requestId==request.requestId;});};
         const auto failed=[&](const QString& note){
             if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->delivery=social::Delivery::Failed;row->note=note;}
@@ -1505,6 +1508,11 @@ void SocialView::sendChat(){
             if(editor->isEnabled()&&editor->wireSource().isEmpty()&&weak->currentChannel()==request.channel){editor->setWireSource(request.bbcode);weak->draftChanged(0);}
             if(weak->currentChannel()==request.channel)page.sendNotice=note;weak->renderChat();
         };
+        if(result.outcome==social::SendOutcome::Waiting&&result.identity==request.identity&&result.channel==request.channel&&result.requestId==request.requestId){
+            // Still on its way, not refused: the row stays as it is and the box stays free (Alex, 22 Dec 2026).
+            if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->note=result.reason.left(120);weak->renderChat();}
+            return;}
+        *completed=true;
         if(result.identity!=request.identity||result.channel!=request.channel||result.requestId!=request.requestId){
             failed("Not sent · the answer did not match this message.");
             page.canSend=false;page.sendWhy="Send response scope mismatch · message kept.";weak->updateChatSend();return;}

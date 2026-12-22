@@ -282,7 +282,7 @@ public:
             painter->drawText(nameRect,Qt::AlignLeft|Qt::AlignVCenter,name);
             QString stamp=social::timelineStamp(message.time,now,zone);
             if(message.pinned)stamp+=QString::fromUtf8(" · pinned");
-            if(message.delivery==social::Delivery::Sending)stamp=QString::fromUtf8("sending…");
+            if(message.delivery==social::Delivery::Sending)stamp=message.deliveryNote.isEmpty()?QString::fromUtf8("sending…"):QString::fromUtf8("sending… your node is busy");
             else if(message.delivery==social::Delivery::Failed)stamp="not sent";
             painter->setFont(face(11));painter->setPen(D::color(message.delivery==social::Delivery::Failed?D::Danger:D::TextFaint));
             painter->drawText(QRect(nameRect.right()+8,top-1,220,M::NameLine),Qt::AlignLeft|Qt::AlignVCenter,stamp);

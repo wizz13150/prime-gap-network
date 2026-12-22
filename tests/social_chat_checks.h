@@ -204,6 +204,9 @@ inline void run(const QString& path){
     expect(list()->count()==1&&shown(0).delivery==Delivery::Sending&&shown(0).body==source&&shown(0).own,"A sent message is not in the conversation at once, marked as on its way");
     expect(body()->toPlainText().isEmpty()&&!send()->isEnabled(),"Sending did not free the message box");
     send()->click();expect(pending.size()==1,"An empty box sent a message");
+    // A node that answers late: the message stays on its way, the box stays free, and the final answer still counts.
+    complete(first,SendOutcome::Waiting,{},"Your node is busy");
+    expect(list()->count()==1&&shown(0).delivery==Delivery::Sending&&shown(0).deliveryNote.contains("busy")&&body()->toPlainText().isEmpty(),"A message still on its way was given back or marked as not sent");
     complete(first,SendOutcome::Uncertain,{},"Connection lost");
     expect(list()->count()==1&&shown(0).delivery==Delivery::Failed&&shown(0).deliveryNote.contains("Connection lost"),"An unconfirmed message is not marked as not sent, with the reason");
     expect(body()->toPlainText()==visible&&send()->isEnabled(),"An unconfirmed message did not hand its words back for a retry");
