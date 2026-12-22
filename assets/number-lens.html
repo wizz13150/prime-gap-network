@@ -1851,8 +1851,8 @@ show(location.hash.slice(1));
     return out;
   };
   const sci = x => {
-    const e = Math.floor(x / Math.LN10), m = Math.exp(x - e * Math.LN10);
-    return m.toFixed(2) + "·10" + String(e).split("").map(c => "⁰¹²³⁴⁵⁶⁷⁸⁹"[c]).join("");
+    const e = Math.floor(x / Math.LN10), m = Math.exp(x - e * Math.LN10).toFixed(2);
+    return m === "10.00" ? "1.00e" + (e + 1) : m + "e" + e;  // 1.50e20, as everywhere else (Robert, 22 Dec 2026)
   };
 
   function draw() {
