@@ -47,26 +47,30 @@ inline std::optional<QHash<QString,QList<int>>> waitingRosettes(const QString& f
     SqlQuery claims(db),reserve(db),early(db);
     const QString byTicket(" WHERE genesis=? AND substr(entry,1,32)=?");
     if(!claims.prepare("SELECT entry FROM compact_gold_rosette_claims"+byTicket)||!reserve.prepare("SELECT entry FROM compact_gold_rosette_reserve"+byTicket))return {};
-    const bool hasEarly=early.prepare("SELECT entry FROM compact_gold_rosette_early WHERE genesis=? AND request=?");
+    // That last table has no index by ticket: it is read once for all the rows, not once for each.
+    QHash<QString,QVector<QByteArray>> handedOver;QSet<QString> asked;for(const auto& ticket:tickets)asked.insert(ticket.request);
+    if(early.prepare("SELECT request,entry FROM compact_gold_rosette_early WHERE genesis=?")){
+        early.bindValue(0,genesis);if(!early.exec())return {};
+        while(early.next())if(const auto request=early.value(0).toString();asked.contains(request))handedOver[request].append(early.value(1).toByteArray());
+        early.finish();}
     using boost::multiprecision::cpp_int;
     for(const auto& ticket:tickets){
         auto wire=QByteArray::fromHex(ticket.request.toLatin1());if(wire.size()!=32||ticket.start.isEmpty()||ticket.end.isEmpty())continue;
         std::reverse(wire.begin(),wire.end());
         QList<int> counts{0,0,0,0};QSet<QString> seen=ticket.paid;const cpp_int start(ticket.start.toStdString()),end(ticket.end.toStdString());
-        for(auto* query:{&claims,&reserve,hasEarly?&early:nullptr}){
-            if(!query)continue;
-            query->bindValue(0,genesis);query->bindValue(1,query==&early?QVariant(ticket.request):QVariant(wire));
-            if(!query->exec())return {};
-            while(query->next()){
-                const auto claim=waitingClaim(query->value(0).toByteArray());if(!claim)continue;
-                const auto key=pairKey(claim->lower,claim->gap);if(seen.contains(key))continue;
-                const cpp_int lower(claim->lower.toStdString());if(lower<start||lower>=end)continue;
-                if(ticket.report&&!detail::inReport(*claim,*ticket.report))continue;
-                const auto colour=rosetteColour(claim->gap,claim->lower,ticket.target);if(!colour)continue;
-                seen.insert(key);++counts[*colour==Kind::Silver?1:*colour==Kind::Bronze?2:3];
-            }
+        const auto count=[&](const QByteArray& entry){
+            const auto claim=waitingClaim(entry);if(!claim)return;
+            const auto key=pairKey(claim->lower,claim->gap);if(seen.contains(key))return;
+            const cpp_int lower(claim->lower.toStdString());if(lower<start||lower>=end)return;
+            if(ticket.report&&!detail::inReport(*claim,*ticket.report))return;
+            const auto colour=rosetteColour(claim->gap,claim->lower,ticket.target);if(!colour)return;
+            seen.insert(key);++counts[*colour==Kind::Silver?1:*colour==Kind::Bronze?2:3];};
+        for(auto* query:{&claims,&reserve}){
+            query->bindValue(0,genesis);query->bindValue(1,wire);if(!query->exec())return {};
+            while(query->next())count(query->value(0).toByteArray());
             query->finish();
         }
+        for(const auto& entry:handedOver.value(ticket.request))count(entry);
         if(counts!=QList<int>{0,0,0,0})out.insert(ticket.number,counts);
     }
     return out;
