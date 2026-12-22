@@ -3,6 +3,8 @@
 #include "ui/render/horizon_workspace_style.h"
 #include <QDir>
 #include <QEventLoop>
+#include <QImage>
+#include <QPainter>
 #include <QTimer>
 #include <iostream>
 #include <memory>
@@ -37,6 +39,20 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   auto* cell=grid->item(0,7);
   need(cell&&cell->data(pgn::ui::gapRosettePreviewRole).toList()==QVariantList{1,0}
        &&cell->data(pgn::ui::gapRosetteCountsRole).toList()==QVariantList{0,0,0,0},"receipt counted as payment");
+  {// No colour is known before the payment: the count stays left of the four rosettes, and stays readable beside a merit.
+   const auto drawn=[&]{QImage image(260,34,QImage::Format_ARGB32);image.fill(Qt::black);QPainter p(&image);QStyleOptionViewItem o;
+    o.initFrom(grid);o.widget=nullptr;o.rect=image.rect();o.font=grid->font();o.decorationSize=QSize(17,20);
+    grid->itemDelegateForColumn(7)->paint(&p,o,grid->model()->index(0,7));p.end();return image;};
+   const int first=260-7-4*pgn::ui::GapRosetteSlot;
+   for(const QString merit:{QString(),QString("28.888")}){
+    cell->setData(pgn::ui::gapRosetteMeritRole,merit);cell->setData(pgn::ui::gapRosettePreviewRole,QVariantList{1,0});const auto with=drawn();
+    cell->setData(pgn::ui::gapRosettePreviewRole,QVariant{});const auto without=drawn();
+    const QRect colours(first,0,260-first,30),left(0,0,first,30);
+    need(with.copy(colours)==without.copy(colours),"an unknown colour is shown as a rosette");
+    need(with.copy(left)!=without.copy(left),"the received proofs are not shown");
+   }
+   cell->setData(pgn::ui::gapRosetteMeritRole,QVariant{});
+  }
   paid.counts[1]=1;
   paid.proofState={{"genesis",page.value("genesis")},{"head",page.value("bestblockhash")},{"paid",QJsonObject{{lower+":1250",true}}}};
   check.rewardsRead();app.processEvents();

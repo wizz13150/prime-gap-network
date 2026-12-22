@@ -81,12 +81,11 @@ public:
             p->setPen(QPen(option.palette.color(QPalette::Text),1.5,Qt::DashLine));
             const int y=option.rect.bottom()-1;
             p->drawLine(slotLeft(0),y,slotLeft(3)+icon.width(),y);
-            for(int k=0;k<4;++k)if(amounts.value(k)==0){
-                QFont f(option.font);f.setPixelSize(10);p->setFont(f);
-                p->drawText(QRect(slotLeft(k),option.rect.top(),Slot,option.rect.height()),Qt::AlignCenter,
-                            QString("?%1").arg(count));
-                break;
-            }
+            // Left of the four colours: none of them is known yet.
+            QFont f(option.font);f.setPixelSize(10);p->setFont(f);
+            const int right=slotLeft(0)-4-(merit.isEmpty()?0:QFontMetrics(option.font).horizontalAdvance(merit)+6);
+            p->drawText(QRect(option.rect.left(),option.rect.top(),right-option.rect.left(),option.rect.height()),
+                        Qt::AlignRight|Qt::AlignVCenter,QString("?%1").arg(count));
         }
         p->restore();
     }
