@@ -30,6 +30,7 @@ from binascii import Error as Base64Error
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 import re
 from secrets import SystemRandom, token_hex
 import sqlite3
@@ -264,6 +265,14 @@ class PoolShort(Exception):
 _DRAW_TAKEN = object()
 
 
+def _at_once(db, columns, rest, args):
+    """The rows of `SELECT columns` + rest, read as one row. sqlite3 gives the interpreter away at each row and takes it
+    back only after the threads that compute: a node read the leases of its hour for seconds at each reservation, after
+    a block (bench zero-doublon71, 22 Dec 2026: 5.4 s to offer a ticket; same cause as autonomous_rounds._staged)."""
+    (rows,), = db.execute("SELECT json_group_array(json_array(" + columns + "))" + rest, args)
+    return json.loads(rows)
+
+
 class SelfReservations:
     """Own and received reservations of one issuer-free chain, kept across restarts."""
 
@@ -307,8 +316,7 @@ class SelfReservations:
         return int(self.clock()) if now is None else now
 
     def _rows(self, db, now, *, proposal=None):
-        sql = """SELECT owner,range,request,deadline,generation,signature FROM self_reservations
-            WHERE genesis=? AND deadline>?"""
+        sql = " FROM self_reservations WHERE genesis=? AND deadline>?"
         args = (self.genesis, now)
         if proposal is not None:
             # Rank all rivals on the proposed range and on each range held by its owner.
@@ -316,9 +324,9 @@ class SelfReservations:
             sql += """ AND (range=? OR range IN (
                 SELECT range FROM self_reservations WHERE genesis=? AND owner=? AND deadline>?))"""
             args += (str(proposal.range), self.genesis, proposal.owner, now)
-        rows = db.execute(sql, args).fetchall()
         return [SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
-                for owner, number, request, deadline, generation, signature in rows]
+                for owner, number, request, deadline, generation, signature
+                in _at_once(db, "owner,range,request,deadline,generation,signature", sql, args)]
 
     @staticmethod
     def _winners(pieces, ended=frozenset()):
@@ -551,11 +559,11 @@ class SelfReservations:
         if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
             return set()
-        rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?", (self.genesis,)).fetchall()
+        rows = _at_once(db, "range_hex", " FROM compact_gold_reports WHERE genesis=?", (self.genesis,))
         if self.rules.report_audits_from and db.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name='expired_self_reports'").fetchone():
-            rows.extend(db.execute("""SELECT range_hex FROM expired_self_reports
-                                      WHERE genesis=? AND included_in IS NOT NULL""", (self.genesis,)))
+            rows += _at_once(db, "range_hex",
+                             " FROM expired_self_reports WHERE genesis=? AND included_in IS NOT NULL", (self.genesis,))
         return {int(value, 16) for value, in rows}
 
     def _ended_set(self, db, now):
@@ -566,9 +574,9 @@ class SelfReservations:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ended_self_leases'").fetchone() is None:
             return frozenset()
         return frozenset(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
-                         for owner, number, request, deadline, generation, signature in db.execute(
-                             """SELECT owner,range,request,deadline,generation,lease_signature FROM ended_self_leases
-                                WHERE genesis=? AND deadline>?""", (self.genesis, now)))
+                         for owner, number, request, deadline, generation, signature in _at_once(
+                             db, "owner,range,request,deadline,generation,lease_signature",
+                             " FROM ended_self_leases WHERE genesis=? AND deadline>?", (self.genesis, now)))
 
     # ------------------------------------------------------------ lease ends (LeaseEnd)
     def judge_end(self, end, now=None):
@@ -669,9 +677,9 @@ class SelfReservations:
         """The lease ends kept here whose lease is not over yet: what this node announces."""
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
-            rows = db.execute("""SELECT owner,range,request,deadline,generation,lease_signature,report,signature
-                FROM ended_self_leases WHERE genesis=? AND deadline>? ORDER BY deadline""",
-                              (self.genesis, now)).fetchall()
+            rows = _at_once(db, "owner,range,request,deadline,generation,lease_signature,report,signature",
+                            " FROM ended_self_leases WHERE genesis=? AND deadline>?", (self.genesis, now))
+        rows.sort(key=lambda row: row[3])
         return [LeaseEnd(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, lease),
                          report, signature)
                 for owner, number, request, deadline, generation, lease, report, signature in rows]
