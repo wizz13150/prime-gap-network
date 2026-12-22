@@ -40,6 +40,7 @@
 #include <QSignalBlocker>
 #include <QScrollBar>
 #include <QSplitter>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QResizeEvent>
 #include <QFontMetrics>
@@ -133,6 +134,16 @@ private:
     QSplitter *content_{},*workspace_{};
     static constexpr int PageRows=100;
     TablePager* pager_{};QLabel* pageTotal_{};
+    FoldChevron* fold_{};QVBoxLayout* filterLines_{};QHBoxLayout* filterTop_{};
+    // Folded, one thin line is left: the chevron, the count of tickets and Refresh (Alex, 22 Dec 2026).
+    void foldFilters(bool folded,bool remember){
+        search_->setVisible(!folded);scope_->setVisible(!folded);stages_->setVisible(!folded);
+        filterLines_->setContentsMargins(12,folded?4:7,12,folded?4:7);
+        filterTop_->setStretch(3,folded?0:1);filterTop_->setStretch(5,folded?1:0);  // the count moves next to the chevron
+        summary_->setAlignment((folded?Qt::AlignLeft:Qt::AlignRight)|Qt::AlignVCenter);
+        setProperty("pgn_work_filters_folded",folded);
+        if(remember){QSettings settings;settings.setValue("network-work/filters-folded",folded);}
+    }
     QString ownScript_,ownGenesis_;
     bool mine_{};
     quint64 scopeGeneration_{};
@@ -948,7 +959,7 @@ private:
 
 protected:
     bool eventFilter(QObject* watched,QEvent* event)override{
-        if(watched==table_->viewport()&&(event->type()==QEvent::Resize||event->type()==QEvent::FontChange))scheduleCompactRows();
+        if(watched==table_->viewport()&&((event->type()==QEvent::Resize&&static_cast<QResizeEvent*>(event)->oldSize().width()!=static_cast<QResizeEvent*>(event)->size().width())||event->type()==QEvent::FontChange))scheduleCompactRows();
         if(watched==table_&&event->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape&&!selectedId_.isEmpty()){
             dismissSelection();
             return true;
@@ -1011,7 +1022,9 @@ public:
         return atlas_->auditProjection(audits,surface);
     }
     void resetAuditLayout(){if(!workspace_||workspace_->count()<2)return;QList<int> sizes;for(int i=0;i<workspace_->count();++i)sizes.append(0);sizes[0]=290;sizes.last()=std::max(1,workspace_->height()-290-(workspace_->count()-1)*workspace_->handleWidth());workspace_->setSizes(sizes);}
-    void atlasCommand(const QJsonObject& command){if(command.value("action")=="reset_layout"){resetAuditLayout();return;}if(atlas_)atlas_->embeddedCommand(command);}
+    void atlasCommand(const QJsonObject& command){if(command.value("action")=="reset_layout"){resetAuditLayout();return;}
+        if(command.value("reset_split").toBool())resetAuditLayout(); // the bar's reset arrow (Alex, 22 Dec 2026)
+        if(atlas_)atlas_->embeddedCommand(command);}
     void setAuditAnimation(QWidget* view){if(!view)return;workspace_->insertWidget(0,view);
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
         if(atlas_)atlas_->embed();workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(workspace_->count()-1,1);workspace_->setSizes({290,0,600});
@@ -1020,9 +1033,12 @@ public:
 #endif
     }
     NetworkWorkView(PageReader pageReader,DetailReader details,QWidget* parent=nullptr,TicketAtlasView::Reader atlas={}):QWidget(parent),pageReader_(std::move(pageReader)),detailReader_(std::move(details)){
-        setObjectName("pgn-network-work-explorer");auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,14);coverage_=new CoverageBanner;coverage_->setObjectName("pgn-scientific-coverage");coverage_->setAccessibleName("Scientific coverage");box->addWidget(coverage_);search_=new QLineEdit;search_->setObjectName("pgn-work-ticket-search");search_->setPlaceholderText("Find a ticket number");search_->setToolTip("A ticket number is looked up on the whole network; any other text filters this page");search_->setClearButtonEnabled(true);search_->setMaximumWidth(320);search_->setFixedHeight(32);
+        setObjectName("pgn-network-work-explorer");auto* box=new QVBoxLayout(this);box->setContentsMargins(18,14,18,10);coverage_=new CoverageBanner;coverage_->setObjectName("pgn-scientific-coverage");coverage_->setAccessibleName("Scientific coverage");box->addWidget(coverage_);search_=new QLineEdit;search_->setObjectName("pgn-work-ticket-search");search_->setPlaceholderText("Find a ticket number");search_->setToolTip("A ticket number is looked up on the whole network; any other text filters this page");search_->setClearButtonEnabled(true);search_->setMaximumWidth(320);search_->setFixedHeight(28);
         search_->setStyleSheet("QLineEdit#pgn-work-ticket-search{background:#041418;border:1px solid #1d4b52;border-radius:8px;color:#e8fffb;padding:0 10px;font:12px 'Segoe UI';min-height:0;} QLineEdit#pgn-work-ticket-search:focus{border-color:#4bc9b0;}");
-        auto* refreshButton=new QPushButton("Refresh");refreshButton->setObjectName("pgn-work-refresh");refreshButton->setFixedHeight(32);refreshButton->setStyleSheet("QPushButton{min-height:0;min-width:0;background:#0d3a40;border:1px solid #2b8a7c;border-radius:8px;color:#d7fff5;font:600 12px 'Segoe UI';padding:0 16px;} QPushButton:hover{background:#12525a;} QPushButton:pressed{background:#082d31;}");
+        auto* refreshButton=new QPushButton("Refresh");refreshButton->setObjectName("pgn-work-refresh");
+        // Alex 22 Dec 2026: the circular arrow of the reset key under the graph, and only the height of its icon and text.
+        refreshButton->setIcon(refreshArrow(QColor("#d7fff5")));refreshButton->setIconSize({14,14});refreshButton->setFixedHeight(22);
+        refreshButton->setStyleSheet("QPushButton{min-height:0;min-width:0;background:#0d3a40;border:1px solid #2b8a7c;border-radius:7px;color:#d7fff5;font:600 12px 'Segoe UI';padding:0 12px 0 9px;} QPushButton:hover{background:#12525a;} QPushButton:pressed{background:#082d31;}");
         search_->addAction(searchGlass(),QLineEdit::LeadingPosition);
         scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new QLabel;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
@@ -1030,11 +1046,14 @@ public:
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new GapRosetteDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(24);table_->horizontalHeader()->setFixedHeight(28);table_->setItemDelegateForColumn(4,new TicketStageDelegate(table_));table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
-        table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-top:0;border-bottom-left-radius:10px;border-bottom-right-radius:10px;selection-background-color:#1c525b;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView{background:#0a2a30;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-top:1px solid #17434d;border-right:1px solid #1d4b52;border-bottom:1px solid #2b6f78;padding:2px 8px;} QTableWidget#pgn-network-ticket-table QHeaderView::section:last{border-right:0;} QTableWidget#pgn-network-ticket-table::item{padding:0px 6px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#1c525b;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(0);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,30);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);
+        table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-top:0;border-bottom-left-radius:10px;border-bottom-right-radius:10px;selection-background-color:#1c525b;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView{background:#0a2a30;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-top:1px solid #17434d;border-right:1px solid #1d4b52;border-bottom:1px solid #2b6f78;padding:2px 8px;} QTableWidget#pgn-network-ticket-table QHeaderView::section:last{border-right:0;} QTableWidget#pgn-network-ticket-table::item{padding:0px 6px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#1c525b;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(0);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,22);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);
         // One block (Alex, 20 Dec 2026): what to look for, whose tickets, which stages, then the rows.
         auto* bar=new QFrame;bar->setObjectName("pgn-work-table-bar");bar->setStyleSheet("#pgn-work-table-bar{background:#0a2a30;border:1px solid #17434d;border-bottom:0;border-top-left-radius:10px;border-top-right-radius:10px;} #pgn-work-table-bar QLabel,#pgn-network-status-slot,#pgn-network-state-legend{background:transparent;}");
-        auto* lines=new QVBoxLayout(bar);lines->setContentsMargins(12,8,12,8);lines->setSpacing(7);auto* top=new QHBoxLayout;top->setSpacing(10);top->addWidget(search_,100);top->addWidget(scope_);top->addStretch(1);top->addWidget(statusSlot_);top->addWidget(refreshButton);lines->addLayout(top);
+        auto* lines=new QVBoxLayout(bar);lines->setSpacing(6);auto* top=new QHBoxLayout;top->setSpacing(10);fold_=new FoldChevron;top->addWidget(fold_);top->addWidget(search_,100);top->addWidget(scope_);top->addStretch(1);top->addWidget(statusSlot_);top->addStretch(0);top->addWidget(refreshButton);lines->addLayout(top);
         stages_=new StageSwitches;stages_->onToggle=[this](const QString& stage){toggleStage(stage);};lines->addWidget(stages_);tableBox->addWidget(bar);tableBox->addWidget(table_,1);content_->addWidget(tablePanel);
+        // Alex 22 Dec 2026: the filters fold away behind the chevron, and stay folded the next time.
+        filterLines_=lines;filterTop_=top;fold_->setChecked(QSettings().value("network-work/filters-folded").toBool());foldFilters(fold_->isChecked(),false);
+        connect(fold_,&QToolButton::toggled,this,[this](bool folded){foldFilters(folded,true);});
         details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
         // The eye goes first to what a beginner needs (Alex, 13 Dec 2026): the ticket, its stage, the audits and who ran
         // them stand out; long proofs and hashes stay readable but quiet.
@@ -1054,18 +1073,19 @@ public:
                 else if(parent.isValid())item->setForeground(0,QColor("#8aa7ab"));
             }
         });content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
-        auto* footer=new QGridLayout;footer->setContentsMargins(0,0,0,0);footer->setHorizontalSpacing(10);footer->setColumnStretch(0,1);footer->setColumnStretch(2,1);
-        pageTotal_=new QLabel;pageTotal_->setObjectName("pgn-work-page-total");pageTotal_->setStyleSheet("color:#7fa9ad;font:12px 'Segoe UI';");footer->addWidget(pageTotal_,0,0);
-        pager_=new TablePager;pager_->setObjectName("pgn-work-pager");pager_->onPage=[this](int page){openPage(page);};footer->addWidget(pager_,0,1);
+        // Alex 22 Dec 2026: the pager is centred under the table, thinner, and a field replaces each "…". The count of pages
+        // on the left is gone: the last page number says it. Its text stays, unseen, for the checks that read it.
+        pager_=new TablePager;pager_->setObjectName("pgn-work-pager");pager_->setCompact(22);pager_->setGapFields(true);pager_->onPage=[this](int page){openPage(page);};
+        auto* footer=new TableFooter(tablePanel,pager_);
+        pageTotal_=new QLabel(footer);pageTotal_->setObjectName("pgn-work-page-total");pageTotal_->hide();
         openBlock_=new QPushButton("Open block");openBlock_->setToolTip("Open the selected report's confirming block");copy_=new QPushButton("Copy evidence");auto* audits=new QPushButton("Audit explorer");
-        auto* actions=new QHBoxLayout;actions->setSpacing(6);actions->addStretch(1);
         for(auto* b:{openBlock_,copy_,audits}){
             b->setStyleSheet("QPushButton{min-height:0;min-width:0;background:transparent;color:#a9d8d2;border:1px solid #23525a;border-radius:5px;padding:3px 10px;font:12px 'Segoe UI';}"
                              "QPushButton:hover{background:#0d3a40;color:#ffffff;border-color:#4bc9b0;} QPushButton:pressed{background:#082d31;}"
                              "QPushButton:disabled{color:#3c5d64;border-color:#163239;background:transparent;}");
-            b->setFixedHeight(pager_->sizeHint().height());actions->addWidget(b);
+            b->setFixedHeight(pager_->sizeHint().height());footer->addAction(b);
         }
-        footer->addLayout(actions,0,2);box->addLayout(footer);openBlock_->setEnabled(false);copy_->setEnabled(false);
+        box->addWidget(footer);openBlock_->setEnabled(false);copy_->setEnabled(false);
         connect(table_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{prefetchVisible();});
         auto* header=table_->horizontalHeader();
         header->setSectionsClickable(true);

@@ -2,11 +2,14 @@
 // Tab 02's ticket table and the bar above it, drawn as one block (Alex, 20 Dec 2026): whose tickets, which stages,
 // and the stage of every row in the same colour.
 #include "ui/audit_status_presentation.h"
+#include "ui/table_pager.h"
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
+#include <QPainterPath>
+#include <QToolButton>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSet>
@@ -41,6 +44,72 @@ inline QIcon searchGlass(){
     QPixmap image(32,32);image.setDevicePixelRatio(2);image.fill(Qt::transparent);QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);
     p.setPen(QPen(QColor("#8fb3b6"),1.6,Qt::SolidLine,Qt::RoundCap));p.drawEllipse(QPointF(7,7),4.5,4.5);p.drawLine(QPointF(10.5,10.5),QPointF(14,14));return QIcon(image);
 }
+
+// The circular arrow of the bar's reset key under the graph (#rail-home in audit_native_rail.mjs), drawn the same
+// way: a 14 px box, an open circle, its corner, 1.5 px round strokes (Alex, 22 Dec 2026: on Refresh).
+inline QIcon refreshArrow(const QColor& ink){
+    QIcon icon;
+    for(const int scale:{2,3}){
+        QPixmap image(14*scale,14*scale);image.setDevicePixelRatio(scale);image.fill(Qt::transparent);QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(ink,1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.setBrush(Qt::NoBrush);
+        // SVG "M2.6 5.2A4.8 4.8 0 1 1 2.2 7.6M2.2 2.4v3h3": the circle of centre (7, 7), clockwise from 157.7 to 187.1 degrees.
+        QPainterPath path;const QRectF circle(2.2,2.2,9.6,9.6);path.arcMoveTo(circle,157.7);path.arcTo(circle,157.7,-330.6);
+        path.moveTo(2.2,2.4);path.lineTo(2.2,5.4);path.lineTo(5.2,5.4);p.drawPath(path);p.end();icon.addPixmap(image);
+    }
+    return icon;
+}
+
+// The key that folds tab 02's filters away (Alex, 22 Dec 2026): the pager's chevron in a small rounded key, like the + and
+// − of tab 01's device cards. Down: the filters are folded and come back with it. Up: they fold away.
+class FoldChevron final:public QToolButton {
+public:
+    explicit FoldChevron(QWidget* parent=nullptr):QToolButton(parent){
+        setObjectName("pgn-work-filters-fold");setCheckable(true);setCursor(Qt::PointingHandCursor);setAttribute(Qt::WA_Hover);setFixedSize(20,20);
+        setFocusPolicy(Qt::TabFocus);describe(false);connect(this,&QToolButton::toggled,this,[this](bool folded){describe(folded);update();});
+    }
+protected:
+    void paintEvent(QPaintEvent*)override{
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const bool hot=underMouse()||hasFocus();const QRectF key=QRectF(rect()).adjusted(1.5,1.5,-1.5,-1.5);
+        p.setBrush(hot?QColor("#0d3a40"):QColor(4,24,31,235));p.setPen(QPen(QColor(hot?"#4bc9b0":"#2b6f78"),1));p.drawRoundedRect(key,7,7);
+        // The chevron's point sits a quarter pixel off its middle: half a pixel back keeps it centred in the key.
+        paintPagerChevron(p,key.center()+QPointF(0,isChecked()?-.25:.25),isChecked()?90:-90,hot?QColor("#ffffff"):QColor("#8fe6d6"));
+    }
+private:
+    void describe(bool folded){const auto tip=folded?QStringLiteral("Show the search and the filters"):QStringLiteral("Fold the search and the filters away");setToolTip(tip);setAccessibleName(tip);}
+};
+
+// The line under tab 02's table (Alex, 22 Dec 2026): the pager centred under the table, which the split beside it may make
+// narrower than the window, and the actions at the right end. The pager gives way to the actions, never covers them.
+class TableFooter final:public QWidget {
+public:
+    TableFooter(QWidget* table,QWidget* pager,QWidget* parent=nullptr):QWidget(parent),table_(table),pager_(pager){
+        setObjectName("pgn-work-footer");pager->setParent(this);table->installEventFilter(this);setFixedHeight(pager->sizeHint().height());
+    }
+    void addAction(QWidget* action){action->setParent(this);actions_.append(action);}
+    // Never narrower than the smallest pager beside the actions: the window grows rather than one covering the other.
+    QSize minimumSizeHint()const override{int wide=pager_->minimumSizeHint().width()+Gap;for(auto* action:actions_)wide+=action->sizeHint().width()+Between;return {wide,height()};}
+    QSize sizeHint()const override{int wide=pager_->sizeHint().width()+Gap;for(auto* action:actions_)wide+=action->sizeHint().width()+Between;return {wide,height()};}
+protected:
+    bool eventFilter(QObject* watched,QEvent* event)override{
+        if(watched==table_&&(event->type()==QEvent::Resize||event->type()==QEvent::Move))place();
+        return QWidget::eventFilter(watched,event);
+    }
+    bool event(QEvent* event)override{if(event->type()==QEvent::LayoutRequest)place();return QWidget::event(event);}
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);place();}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);place();}
+private:
+    static constexpr int Gap=12,Between=6;
+    QWidget *table_,*pager_;QList<QWidget*> actions_;
+    void place(){
+        int right=width();
+        for(qsizetype i=actions_.size()-1;i>=0;--i){auto* action=actions_[i];if(action->isHidden())continue;
+            const int wide=action->sizeHint().width();right-=wide;action->setGeometry(right,(height()-action->height())/2,wide,action->height());right-=Between;}
+        const int room=std::max(0,right+Between-Gap);
+        const int centre=mapFromGlobal(table_->mapToGlobal(QPoint(table_->width()/2,0))).x();
+        const int wide=std::min(pager_->sizeHint().width(),room);
+        pager_->setGeometry(std::clamp(centre-wide/2,0,std::max(0,room-wide)),(height()-pager_->sizeHint().height())/2,wide,pager_->sizeHint().height());
+    }
+};
 
 // One switch per stage: a click hides or shows its tickets (Alex, 16 Dec 2026). It is also the table's legend.
 class StageSwitches final:public QWidget {
@@ -93,7 +162,7 @@ public:
                       "#pgn-work-scope QPushButton:hover{color:#f1fbf7;} #pgn-work-scope QPushButton:checked{background:#12454e;color:#f1fbf7;border-color:#2b6f78;}");
         auto* box=new QHBoxLayout(this);box->setContentsMargins(2,2,2,2);box->setSpacing(2);auto* group=new QButtonGroup(this);
         for(const bool mine:{false,true}){auto* button=new QPushButton(mine?"My tickets":"All tickets");button->setObjectName(mine?"pgn-work-scope-mine":"pgn-work-scope-all");
-            button->setCheckable(true);button->setChecked(!mine);button->setFixedHeight(28);button->setCursor(Qt::PointingHandCursor);group->addButton(button);box->addWidget(button);(mine?mine_:all_)=button;
+            button->setCheckable(true);button->setChecked(!mine);button->setFixedHeight(24);button->setCursor(Qt::PointingHandCursor);group->addButton(button);box->addWidget(button);(mine?mine_:all_)=button;
             connect(button,&QPushButton::clicked,this,[this,mine]{if(onScope)onScope(mine);});}
     }
     void setMine(bool mine){(mine?mine_:all_)->setChecked(true);}

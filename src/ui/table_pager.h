@@ -41,7 +41,21 @@ inline QList<int> pagerPlaces(int page, int pages, int places)
     return result;
 }
 
-// Drawn rather than typed or loaded, so that it looks the same on every system.
+// The pager's chevron, drawn rather than typed or loaded, so that it looks the same on every system. Tab 02's fold
+// draws the same one, turned down or up (Alex, 22 Dec 2026).
+inline void paintPagerChevron(QPainter& painter, QPointF centre, double degrees, const QColor& color, bool toEnd = false)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.translate(centre);
+    painter.rotate(degrees);
+    painter.setPen(QPen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const double x = toEnd ? -3.5 : -2;
+    painter.drawPolyline(QPolygonF{{x, -4.5}, {x + 4.5, 0}, {x, 4.5}});
+    if (toEnd) painter.drawLine(QPointF(4, -4.5), QPointF(4, 4.5));
+    painter.restore();
+}
+
 class PagerArrow final : public QToolButton
 {
 public:
@@ -52,14 +66,9 @@ protected:
     {
         QToolButton::paintEvent(event);
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.translate(width() / 2., height() / 2.);
-        if (!forward_) painter.scale(-1, 1);
         const QColor color = !isEnabled() ? QColor("#2f5058") : underMouse() ? QColor("#ffffff") : QColor("#8fe6d6");
-        painter.setPen(QPen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        const double x = toEnd_ ? -3.5 : -2;
-        painter.drawPolyline(QPolygonF{{x, -4.5}, {x + 4.5, 0}, {x, 4.5}});
-        if (toEnd_) painter.drawLine(QPointF(4, -4.5), QPointF(4, 4.5));
+        // Symmetric across its axis: half a turn is the mirror of the forward arrow.
+        paintPagerChevron(painter, QPointF(width() / 2., height() / 2.), forward_ ? 0 : 180, color, toEnd_);
     }
 
 private:
@@ -87,6 +96,11 @@ public:
             "QLineEdit:hover{border-color:#7fffe0;}"
             "QLineEdit:focus{background:#051b22;border-color:#69efc5;}"
             "QLineEdit:disabled{background:#06171e;color:#52757d;border-color:#23424a;}"
+            // A field in place of "…" (tab 02): as quiet as the dots until it is pointed at or typed in.
+            "QLineEdit#pgn-work-page-jump{background:#041418;color:#f1fffc;border:1px solid #1d4b52;font:12px 'Segoe UI';}"
+            "QLineEdit#pgn-work-page-jump:hover{border-color:#2f7d80;}"
+            "QLineEdit#pgn-work-page-jump:focus{background:#051b22;border-color:#69efc5;}"
+            "QLineEdit#pgn-work-page-jump:disabled{background:transparent;border-color:#163239;}"
             "QLabel{color:#5d8a8f;background:transparent;font:12px 'Segoe UI';}");
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         first_ = arrow(false, true, "pgn-work-page-first", "First page", [this] { go(0); });
@@ -101,18 +115,41 @@ public:
             connect(number, &QToolButton::clicked, this, [this, number] { go(number->property("page").toInt()); });
             numbers_.append(number);
         }
+        static const QRegularExpression digits(QStringLiteral("[0-9]{0,9}"));
         for (int i = 0; i < 2; ++i) {
             auto* gap = new QLabel(QStringLiteral("…"), this);
             gap->setAlignment(Qt::AlignCenter);
             gap->hide();
             gaps_.append(gap);
+            // Typed, then Enter: only then is a page opened, never at each key.
+            auto* jump = new QLineEdit(this);
+            jump->setObjectName("pgn-work-page-jump");
+            jump->setAccessibleName("Go to page");
+            jump->setToolTip("Type a page number and press Enter");
+            jump->setPlaceholderText(QStringLiteral("…"));
+            jump->setAlignment(Qt::AlignCenter);
+            jump->setContextMenuPolicy(Qt::NoContextMenu);
+            jump->setValidator(new QRegularExpressionValidator(digits, jump));
+            {
+                auto palette = jump->palette();
+                palette.setColor(QPalette::PlaceholderText, QColor("#5d8a8f"));
+                jump->setPalette(palette);
+            }
+            jump->installEventFilter(this);
+            jump->hide();
+            connect(jump, &QLineEdit::returnPressed, this, [this, jump] {
+                bool typed = false;
+                const int wanted = jump->text().toInt(&typed);
+                jump->clear();
+                if (typed && wanted > 0) go(std::min(wanted, pages_) - 1);
+            });
+            jumps_.append(jump);
         }
         field_ = new QLineEdit(QStringLiteral("1"), this);
         field_->setObjectName("pgn-work-page-input");
         field_->setAccessibleName("Page number");
         field_->setAlignment(Qt::AlignCenter);
         field_->setContextMenuPolicy(Qt::NoContextMenu);
-        static const QRegularExpression digits(QStringLiteral("[0-9]{0,9}"));
         field_->setValidator(new QRegularExpressionValidator(digits, field_));
         field_->installEventFilter(this);
         connect(field_, &QLineEdit::returnPressed, this, [this] {
@@ -128,6 +165,19 @@ public:
 
     int page() const { return page_; }
     int pages() const { return pages_; }
+
+    // Tab 02 (Alex, 22 Dec 2026): a thinner line, and a small field in place of each "…" to go to any page.
+    void setCompact(int height)
+    {
+        height_ = arrow_ = height;
+        updateGeometry();
+        refreshPlaces();
+    }
+    void setGapFields(bool on)
+    {
+        gapFields_ = on;
+        refreshPlaces();
+    }
 
     void setPages(int page, int pages, bool available)
     {
@@ -146,8 +196,8 @@ public:
         refreshPlaces();
     }
 
-    QSize sizeHint() const override { return {span(std::min(pages_, MostPlaces)), Height}; }
-    QSize minimumSizeHint() const override { return {span(std::min(pages_, FewestPlaces)), Height}; }
+    QSize sizeHint() const override { return {span(std::min(pages_, MostPlaces)), height_}; }
+    QSize minimumSizeHint() const override { return {span(std::min(pages_, FewestPlaces)), height_}; }
 
 protected:
     void resizeEvent(QResizeEvent* event) override
@@ -167,6 +217,15 @@ protected:
 
     bool eventFilter(QObject* watched, QEvent* event) override
     {
+        if (jumps_.contains(watched)) {
+            auto* jump = static_cast<QLineEdit*>(watched);
+            if (event->type() == QEvent::FocusOut) jump->clear();
+            if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+                jump->clear();
+                jump->clearFocus();
+                return true;
+            }
+        }
         if (watched == field_) {
             if (event->type() == QEvent::FocusIn) QTimer::singleShot(0, field_, [field = field_] { field->selectAll(); });
             if (event->type() == QEvent::FocusOut) showPageNumber();
@@ -180,7 +239,10 @@ protected:
     }
 
 private:
-    static constexpr int Height = 26, Arrow = 26, Space = 3, MostPlaces = 9, FewestPlaces = 5;
+    static constexpr int Space = 3, MostPlaces = 9, FewestPlaces = 5;
+    int height_ = 26, arrow_ = 26;
+    bool gapFields_ = false;
+    QList<QLineEdit*> jumps_;
 
     QToolButton *first_{}, *previous_{}, *next_{}, *last_{};
     QList<QToolButton*> numbers_;
@@ -208,7 +270,7 @@ private:
         bold.setBold(true);
         return std::max(30, QFontMetrics(bold).horizontalAdvance(QString::number(pages_)) + 14);
     }
-    int span(int places) const { return 4 * (Arrow + Space) + places * (placeWidth() + Space) - Space + 2 * Space; }
+    int span(int places) const { return 4 * (arrow_ + Space) + places * (placeWidth() + Space) - Space + 2 * Space; }
 
     void showPageNumber()
     {
@@ -229,18 +291,20 @@ private:
         const auto shown = pagerPlaces(page_, pages_, places);
         const int cell = placeWidth();
         int x = std::max(0, (width() - span(int(shown.size()))) / 2);
-        const auto put = [&x](QWidget* widget, int size) {
-            widget->setGeometry(x, 0, size, Height);
+        const auto put = [&x, this](QWidget* widget, int size) {
+            widget->setGeometry(x, 0, size, height_);
             widget->show();
             x += size + Space;
         };
-        put(first_, Arrow);
-        put(previous_, Arrow);
+        put(first_, arrow_);
+        put(previous_, arrow_);
         x += Space;
         qsizetype number = 0, gap = 0;
         for (const int page : shown) {
             if (page < 0) {
-                put(gaps_[gap++], cell);
+                if (gapFields_) jumps_[gap]->setEnabled(available_);
+                put(gapFields_ ? static_cast<QWidget*>(jumps_[gap]) : gaps_[gap], cell);
+                ++gap;
             } else if (page == page_) {
                 put(field_, cell);
             } else {
@@ -253,10 +317,13 @@ private:
             }
         }
         while (number < numbers_.size()) numbers_[number++]->hide();
-        while (gap < gaps_.size()) gaps_[gap++]->hide();
+        for (qsizetype unused = 0; unused < gaps_.size(); ++unused) {
+            if (unused >= gap || gapFields_) gaps_[unused]->hide();
+            if (unused >= gap || !gapFields_) jumps_[unused]->hide();
+        }
         x += Space;
-        put(next_, Arrow);
-        put(last_, Arrow);
+        put(next_, arrow_);
+        put(last_, arrow_);
         for (auto* button : {first_, previous_}) button->setEnabled(available_ && page_ > 0);
         for (auto* button : {next_, last_}) button->setEnabled(available_ && page_ < pages_ - 1);
         field_->setEnabled(available_);

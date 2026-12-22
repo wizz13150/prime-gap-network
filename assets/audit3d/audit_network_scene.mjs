@@ -1,5 +1,8 @@
 import{AuditActivityModel,canCompleteLanding}from'./audit_activity_model.mjs';
-const entities=['michael','helel','boshel','kitabel'],model=new AuditActivityModel(),actor=document.querySelector('#actor');
+const entities=['michael','helel','boshel','kitabel'],model=new AuditActivityModel();
+// Alex 22 Dec 2026: while the graph is shown the animation does not exist. Its 77 MB model, its WebGL renderer and its
+// frames are made the first time the animation is asked for; switched off again, it is neither laid out nor painted.
+let actor=null,pendingPreview=null;
 let scene,controllers=new Map(),ready=false,shown=false,lastRender=0,motionCarry=0,preview=false,latest=null,projection={};
 const motionStep=1/60, maxMotionFrame=.2;
 let frameRequest = null;
@@ -144,7 +147,9 @@ async function initialize(){
  staging();await actor.updateComplete;actor.jumpCameraToGoal();
  const prototype=scene.getObjectByName('ReportFromMining');if(!prototype)throw Error('Report geometry unavailable');prototype.visible=false;prototype.scale.setScalar(1);
  for(const entity of entities)controllers.set(entity,window.pgnCreateAuditController(scene,entity,prototype));
- ready=true;scene.queueRender();names();new ResizeObserver(()=>requestLayout()).observe(actor);native({event:'ready'});if(latest)display(latest);
+ ready=true;scene.queueRender();names();new ResizeObserver(()=>requestLayout()).observe(actor);
+ // The page said ready when it opened (audit_native_rail.mjs); a preview asked before the model was here runs now.
+ if(pendingPreview){const points=pendingPreview;pendingPreview=null;window.pgnAuditPreview(points)}else if(latest)display(latest);
  }finally{initializing=false;}
 }
 window.pgnAuditApply=value=>{latest=value;if(ready)display(value)};
@@ -153,9 +158,25 @@ window.pgnAuditSuspend=()=>{shown=false;preview=false;stopFrame();resetMotionClo
 const id=n=>n.toString(16).padStart(64,'0');
 function fixture(height,jobs,rebase=false){return{schema:'PGN_AUDIT_ACTIVITY_V1',state:{genesis:id(1),bestblockhash:id(height+100),height},scope:'global_counts_with_bounded_public_job_rows',rebase,truncated:false,totals:{active_reports:4,active_jobs:4,recent_reports:0,passed_audits_since_height:0,selected_active_reports:4,selected_recent_reports:0},audits:jobs.map((job,i)=>({request_id:id(i+1),audited:false,jobs:[job]}))}}
 function previewStart(nativePoints={}){resetMotionClock();model.suspend();for(const controller of controllers.values())controller.clear();shown=true;preview=true;const projections={},points=Object.values(nativePoints);const rows=entities.map((entity,i)=>{projections[id(i+1)]=points[i]||{source:{x:[.08,.43,.65,.83][i],y:1.08},target:{x:[.08,.43,.65,.83][i],y:1.08}};return{slot:0,attempt:0,state:'assigned',actor:'0014'+(i+1).toString(16).padStart(2,'0'),issued:2}});display({view:fixture(1,[],true),projection:projections,reset:true,preview:true});display({view:fixture(2,rows),projection:projections,preview:true});preview=true;return rows}
-window.pgnAuditPreview=points=>{previewStart(points);window.__auditNetwork.previewStarted=performance.now()};
+window.pgnAuditPreview=points=>{if(!ready){pendingPreview=points??{};createActor();return}previewStart(points);window.__auditNetwork.previewStarted=performance.now()};
+function createActor(){
+ if(actor)return actor;
+ const template=document.querySelector('#actor-template');if(!template)return null;
+ template.replaceWith(document.importNode(template.content,true));actor=document.querySelector('#actor');
+ actor.addEventListener('pointerdown',()=>{dragging=true});for(const e of['pointerup','pointercancel','lostpointercapture'])actor.addEventListener(e,()=>{dragging=false});
+ actor.addEventListener('camera-change',()=>{syncLayoutProjection();names()});
+ actor.addEventListener('load',()=>initialize().catch(e=>native({event:'error',message:String(e)})));if(actor.loaded)initialize().catch(e=>native({event:'error',message:String(e)}));
+ return actor;
+}
+// On: the animation is made if it is not yet, and shown. Off: suspended, and out of the layout so nothing of it is drawn.
+window.pgnAuditScene=on=>{
+ if(on)createActor();
+ for(const node of [actor,document.querySelector('.names')])if(node)node.style.display=on?'':'none';
+ if(!on)window.pgnAuditSuspend();
+};
 window.__auditNetwork={resizeVersion:'PROJECTION-01',get ready(){return ready},controllers,model,apply:display,suspend:window.pgnAuditSuspend,observation:null,inspect:()=>[...controllers.values()].map(c=>c.inspect())};
 window.pgnAuditProbe=async()=>{
+ if(!ready){createActor();await new Promise(resolve=>{const wait=setInterval(()=>{if(ready){clearInterval(wait);resolve()}},50)})}
  const rows=previewStart();for(let n=0;n<1800;n++)for(const c of controllers.values())c.step(1/60);
  const held=[...controllers.values()].map(c=>c.inspect()),{auditMeshClearance}=await import('./audit_mesh_clearance.mjs'),meshClearance=auditMeshClearance(scene,controllers);
  const passed=rows.map(j=>({...j,state:'passed',passed_height:3}));display({view:fixture(3,passed),projection,reset:false});
@@ -184,8 +205,7 @@ window.pgnAuditTrajectoryProbe=async()=>{
  const minimum=Math.min(...cases.flatMap(c=>(c.clearance||[]).map(m=>m.triangle_clearance))),context=document.createElement('canvas').getContext('webgl2'),extension=context?.getExtension('WEBGL_debug_renderer_info');
  native({event:'probe',PASS:minimum>=0&&cases.filter(c=>c.stage==='held').every(c=>c.phases.every(p=>p==='examine'))&&cases.filter(c=>c.stage==='complete').every(c=>c.complete),trajectory_cases:cases,minimum_exact_mesh_clearance:minimum,scope:'Eight actual rig/origin cases,32 sampled posed-mesh states; not a universal continuous surface proof',renderer:extension?context.getParameter(extension.UNMASKED_RENDERER_WEBGL):null});window.pgnAuditSuspend();
 };
-let dragging=false,home={theta:0,phi:84*Math.PI/180,radius:13};actor.addEventListener('pointerdown',()=>{dragging=true});for(const e of['pointerup','pointercancel','lostpointercapture'])actor.addEventListener(e,()=>{dragging=false});
-actor.addEventListener('camera-change',()=>{syncLayoutProjection();names()});
+let dragging=false,home={theta:0,phi:84*Math.PI/180,radius:13};
 document.addEventListener('visibilitychange',()=>{
  resetMotionClock();
  if (!document.hidden) requestFrame();
@@ -214,7 +234,6 @@ function tick(now){
  if (!document.hidden) captureLayoutTrace(now);
  requestFrame();
 }
-actor.addEventListener('load',()=>initialize().catch(e=>native({event:'error',message:String(e)})));if(actor.loaded)initialize().catch(e=>native({event:'error',message:String(e)}));
 
 window.pgnProjectedActorBounds=()=>{const camera=scene.getCamera();return entities.map(entity=>{const root=scene.getObjectByName("Actor"+entity[0].toUpperCase()+entity.slice(1)),b=meshBounds(root),p=root.position.clone(),xy=[];for(const x of[b.min.x,b.max.x])for(const y of[b.min.y,b.max.y])for(const z of[b.min.z,b.max.z]){const v=p.clone().set(x,y,z).project(camera);xy.push({x:(v.x+1)*actor.clientWidth/2,y:(1-v.y)*actor.clientHeight/2})}return{entity,left:Math.min(...xy.map(v=>v.x)),right:Math.max(...xy.map(v=>v.x)),top:Math.min(...xy.map(v=>v.y)),bottom:Math.max(...xy.map(v=>v.y))}})};
 

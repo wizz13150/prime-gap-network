@@ -56,7 +56,7 @@ struct AuditAnimationView::Impl{
   title->setVisible(!graphShown());status->setVisible(!graph);if(graphInfo)graphInfo->setVisible(graph);
  }
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
- bool busy{},reset{true},started{},ready{},preview{},warming{},graphRead{};quint64 generation{};int fastReplies{};
+ bool busy{},reset{true},started{},ready{},preview{},warming{},graphRead{};quint64 generation{};int fastReplies{};QTimer reprojectSoon;
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  pgn::audit3d::Surface* surface{};
 #endif
@@ -116,6 +116,7 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
 #endif
  impl_->timer.setInterval(auditPollMs);connect(&impl_->timer,&QTimer::timeout,this,[this]{refresh();});impl_->timer.start();
  QTimer::singleShot(1200,this,[this]{prepareRenderer();});
+ impl_->reprojectSoon.setSingleShot(true);impl_->reprojectSoon.setInterval(120);connect(&impl_->reprojectSoon,&QTimer::timeout,this,[this]{reproject();});
 }
 void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -255,7 +256,9 @@ void AuditAnimationView::hideEvent(QHideEvent* event){impl_->series.stop();++imp
  impl_->surface->suspend();
 #endif
  QWidget::hideEvent(event);}
-void AuditAnimationView::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);QTimer::singleShot(0,this,[this]{reproject();});}
+// A drag of the split resizes this view at each move. The page follows by itself; the map is projected again once the
+// drag rests, not at each move (Alex, 22 Dec 2026: "ultra fluide").
+void AuditAnimationView::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);impl_->reprojectSoon.start();}
 void AuditAnimationView::reproject(){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  if(impl_->ready&&(isVisible()||impl_->warming)&&impl_->projection){const auto projected=impl_->projection(auditAnimationRows(impl_->last),impl_->surface);impl_->surface->project(projected);if(!impl_->last.isEmpty()&&!projected.value("__atlas").toObject().isEmpty())setProperty("pgn_audit_initial_map_queued",true);}

@@ -2,6 +2,9 @@
 #include "ui/render/horizon_workspace_style.h"
 
 #include <QPixmap>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QToolButton>
 
 #include <iostream>
 #include <stdexcept>
@@ -545,25 +548,104 @@ void sizes()
     for (const int total : {42, 450, 1150, 11950, 1000000}) {
         for (const int width : {640, 760, 900, 1050, 1366, 1920}) {
             Screen s(total, width);
-            QList<QWidget*> line{s.view.findChild<QWidget*>("pgn-work-page-total")};
+            QList<QWidget*> line;
+            need(!s.view.findChild<QWidget*>("pgn-work-page-total")->isVisibleTo(&s.view), "no count of pages left of the pager (Alex, 22 Dec 2026)");
             for (auto* child : s.pager()->findChildren<QWidget*>())
                 if (child->isVisibleTo(&s.view)) line.append(child);
             for (auto* button : s.view.findChildren<QPushButton*>())
                 if (QStringList{"Open block", "Copy evidence", "Audit explorer"}.contains(button->text())) line.append(button);
-            need(line.size() >= 9, "the whole bar is measured");
+            need(line.size() >= 8, "the whole bar is measured");  // the pager (5 at least) and the 3 actions
             QList<QRect> boxes;
             for (auto* widget : line) {
                 const QRect box(widget->mapTo(&s.view, QPoint()), widget->size());
                 need(box.left() >= 0 && box.right() < s.view.width() && box.bottom() < s.view.height(), "every control is inside the window");
-                need(box.height() <= 28, "the bar is thin");
+                need(box.height() <= 22, "the bar is thin (22 px since Alex, 22 Dec 2026)");
                 for (const auto& other : boxes) need(!box.intersects(other), "controls never overlap");
                 boxes.append(box);
             }
             if (width >= 1366) {
+                // Alex 22 Dec 2026: under the table, not in the window; the evidence beside the table takes the rest.
                 const int middle = s.pager()->mapTo(&s.view, s.pager()->rect().center()).x();
-                need(std::abs(middle - s.view.width() / 2) <= 12, "the pager is centred");
+                const int table = s.table()->mapTo(&s.view, s.table()->rect().center()).x();
+                need(std::abs(middle - table) <= 12, "the pager is centred under the table");
+                need(std::abs(middle - s.view.width() / 2) > 40, "the table is not the whole window here");
             }
         }
+    }
+}
+
+// Alex 22 Dec 2026: a small field in place of each "…". A page opens on Enter only, never at each key.
+void gapFields()
+{
+    Screen s(2900);
+    const auto visibleJumps = [&s] {
+        QList<QLineEdit*> shown;
+        for (auto* field : s.view.findChildren<QLineEdit*>("pgn-work-page-jump"))
+            if (field->isVisibleTo(&s.view)) shown.append(field);
+        return shown;
+    };
+    for (auto* label : s.pager()->findChildren<QLabel*>())
+        need(!label->isVisibleTo(&s.view), "no dots between the page numbers");
+    need(s.at(1) && visibleJumps().size() == 1, "page 1 of 29: one field between 7 and 29");
+    auto* jump = visibleJumps().first();
+    need(jump->x() > s.number(7)->x() && jump->x() < s.number(29)->x(), "the field sits where the dots were");
+    const auto press = [&](int code, const QString& text = {}) {
+        for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+            QKeyEvent event(type, code, Qt::NoModifier, text);
+            QApplication::sendEvent(jump, &event);
+        }
+        Screen::settle();
+    };
+    jump->setFocus();
+    press('1', "1");
+    press('7', "7");
+    need(s.at(1) && jump->text() == "17", "typing alone opens no page");
+    press(Qt::Key_Return, "\r");
+    need(s.at(17), "Enter opens the page typed");
+    need(visibleJumps().size() == 2, "in the middle, a field on each side");
+    jump = visibleJumps().first();
+    jump->setFocus();
+    press('5', "5");
+    press(Qt::Key_Escape);
+    need(s.at(17) && jump->text().isEmpty(), "Escape forgets the number");
+    jump->setFocus();
+    press('9', "9");
+    press('9', "9");
+    press(Qt::Key_Return, "\r");
+    need(s.at(29), "past the last page, the last page");
+    for (auto* field : visibleJumps()) need(field->text().isEmpty(), "the fields are empty again");
+}
+
+// Alex 22 Dec 2026: the search, the scope and the legend fold away behind a chevron; one thin line is left with the count
+// of tickets and Refresh. The fold is remembered.
+void folds()
+{
+    const auto search = [](Screen& s) { return s.view.findChild<QWidget*>("pgn-work-ticket-search"); };
+    {
+        Screen s(2900);
+        auto* fold = s.view.findChild<QToolButton*>("pgn-work-filters-fold");
+        auto* bar = s.view.findChild<QWidget*>("pgn-work-table-bar");
+        auto* refresh = s.view.findChild<QWidget*>("pgn-work-refresh");
+        need(fold && bar && refresh && !fold->isChecked() && search(s)->isVisible(), "the filters start unfolded");
+        need(refresh->height() <= 22, "Refresh is only as high as its icon and text");
+        const int open = bar->height(), top = s.table()->mapTo(&s.view, QPoint()).y();
+        s.click(fold);
+        need(!search(s)->isVisible() && !s.view.findChild<QWidget*>("pgn-work-scope")->isVisible() &&
+             !s.view.findChild<QWidget*>("pgn-network-state-legend")->isVisible(), "folded, the search, the scope and the legend are gone");
+        auto* slot = s.view.findChild<QStackedWidget*>("pgn-network-status-slot");
+        const auto* count = static_cast<QLabel*>(slot->currentWidget());
+        need(refresh->isVisible() && slot->isVisible() && count->text() == "2900 tickets on the network", "folded, the count and Refresh stay");
+        need(slot->x() < fold->x() + fold->width() + 20, "the count follows the chevron");
+        need(bar->height() <= 32 && bar->height() < open - 30, "folded, the bar is one thin line");
+        need(s.table()->mapTo(&s.view, QPoint()).y() <= top - (open - bar->height()), "the table takes the room");
+        need(QSettings().value("network-work/filters-folded").toBool(), "the fold is remembered");
+    }
+    {
+        Screen s(2900);
+        auto* fold = s.view.findChild<QToolButton*>("pgn-work-filters-fold");
+        need(fold->isChecked() && !search(s)->isVisible(), "the next start keeps the filters folded");
+        s.click(fold);
+        need(search(s)->isVisible() && !QSettings().value("network-work/filters-folded").toBool(), "unfolded again, and remembered");
     }
 }
 
@@ -581,6 +663,10 @@ void pictures(const QString& folder)
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    // The fold of the filters is remembered: here in a folder of this run, never in the user's settings.
+    QTemporaryDir home;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
     try {
         if (argc > 1) {
             pictures(QString::fromLocal8Bit(argv[1]));
@@ -592,6 +678,8 @@ int main(int argc, char** argv)
         clicks();
         typing();
         jumps();
+        gapFields();
+        folds();
         refreshes();
         ownHistory();
         sizes();
