@@ -93,6 +93,8 @@ class Surface final:public QWidget{
       if(!guard||!guard->environment_){if(stream)stream->Release();return;}
       ICoreWebView2WebResourceResponse* response{};
       if(stream&&SUCCEEDED(guard->environment_->CreateWebResourceResponse(stream,200,L"OK",headers.c_str(),&response))&&response){args->put_Response(response);response->Release();}
+      // No stream or no response: the page is told so, as for a resource it may not read, never left without an answer.
+      else{ICoreWebView2WebResourceResponse* denied{};if(SUCCEEDED(guard->environment_->CreateWebResourceResponse(nullptr,403,L"Forbidden",L"Content-Type: text/plain",&denied))&&denied){args->put_Response(denied);denied->Release();}}
       if(stream)stream->Release();
       deferral->Complete();deferral->Release();args->Release();
      },Qt::QueuedConnection);

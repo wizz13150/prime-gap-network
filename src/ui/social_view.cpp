@@ -643,10 +643,15 @@ void SocialView::rebuildChainCards(){
     bool learnt=false;
     for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
     for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
-    if(learnt&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){QJsonArray signers;
-        for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)signers.append(QJsonObject{{"script",it.key()},{"id",it.value().first},{"name",it.value().second}});
-        const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARD_NAMES_V1"},{"genesis",leaderboardCacheGenesis_},{"signers",signers}}).toJson(QJsonDocument::Compact);
-        QDir().mkpath(QFileInfo(namesFile).absolutePath());QSaveFile file(namesFile);if(file.open(QIODevice::WriteOnly)){file.write(bytes);file.commit();}}
+    // Written by another thread than the interface's (Alex, 22 Dec 2026: the window never waits for the disk).
+    if((learnt||namesUnsaved_)&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){
+        if(namesWriting_->exchange(true))namesUnsaved_=true;
+        else{namesUnsaved_=false;
+            QThreadPool::globalInstance()->start([namesFile,known=knownSigners_,genesis=leaderboardCacheGenesis_,writing=namesWriting_]{QJsonArray signers;
+                for(auto it=known.cbegin();it!=known.cend();++it)signers.append(QJsonObject{{"script",it.key()},{"id",it.value().first},{"name",it.value().second}});
+                const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARD_NAMES_V1"},{"genesis",genesis},{"signers",signers}}).toJson(QJsonDocument::Compact);
+                QDir().mkpath(QFileInfo(namesFile).absolutePath());QSaveFile file(namesFile);if(file.open(QIODevice::WriteOnly)){file.write(bytes);file.commit();}
+                writing->store(false);});}}
     // A Gold whose miner is still unknown: the ranking is read once, it gives each miner's signing scripts.
     if(!askedSigners_&&identity_.valid()&&identity_.genesis==leaderboardCacheGenesis_)
         for(const auto& gold:*chainGolds_)if(!gold.owner.isEmpty()&&!names.contains(gold.owner)){askedSigners_=true;

@@ -13,7 +13,9 @@
 #include <QMap>
 #include <QPointer>
 #include <array>
+#include <atomic>
 #include <functional>
+#include <memory>
 class QLabel;class QLineEdit;class QPlainTextEdit;class QPushButton;class QTabWidget;
 class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QStackedWidget;
 class QDialog;
@@ -143,6 +145,8 @@ private:
     QString chainCardsFile() const;void restoreChainCards();void saveChainCards();
     // Alex 20 Dec 2026, 22:55: a Gold card names its miner from the start, not only after the ranking is read again.
     QHash<QString,QPair<QString,QString>> knownSigners_;QString knownSignersGenesis_;bool askedSigners_{};
+    // The names file is written beside the interface, one write at a time; names learnt meanwhile go with the next one.
+    std::shared_ptr<std::atomic_bool> namesWriting_{std::make_shared<std::atomic_bool>(false)};bool namesUnsaved_{};
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);
     void resolveLeaderboardNames(social::Snapshot snapshot, social::Services::Reply reply);
     void reuseLeaderboardNames(social::Snapshot& snapshot) const;
