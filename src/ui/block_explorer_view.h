@@ -16,6 +16,7 @@
 #include "social/social_chain_gold.h"
 #include "social/social_mining_operator.h"
 #include "ui/block_rewards.h"
+#include "ui/compute_lease_presentation.h"
 #include "ui/reward_store.h"
 #include "ui/waiting_rosettes.h"
 #include "ui/gap_rosette.h"
@@ -282,9 +283,9 @@ class BlockExplorerView final:public QWidget {
     }
     void setRewardRow(QTableWidget* table,int row,const rewards::Award& a){
         const auto meritText=std::isfinite(a.merit)?QString::number(a.merit,'f',3):QString("—");
-        const QStringList cells{QString::number(a.height),QDateTime::fromSecsSinceEpoch(a.time).toLocalTime().toString("MM-dd HH:mm"),rewards::kindName(a.kind)+(a.shares>1?QString(" · 1/%1 of the pot").arg(a.shares):QString()),a.ticketNumber.isEmpty()?QString("—"):"Ticket "+a.ticketNumber,minerText(a.owner),a.gap?QString::number(a.gap):QString("—"),meritText,wallet::formatAtomicPgn(a.coin,true)};
+        const QStringList cells{QString::number(a.height),leaseDateText(a.time,rewardZone_.isValid()?rewardZone_:leaseLocalZone()).mid(5),rewards::kindName(a.kind)+(a.shares>1?QString(" · 1/%1 of the pot").arg(a.shares):QString()),a.ticketNumber.isEmpty()?QString("—"):"Ticket "+a.ticketNumber,minerText(a.owner),a.gap?QString::number(a.gap):QString("—"),meritText,wallet::formatAtomicPgn(a.coin,true)};
         for(int c=0;c<cells.size();++c){auto* item=table->item(row,c);if(!item){item=new QTableWidgetItem;table->setItem(row,c,item);}item->setText(cells[c]);
-            if(c==0||c>=5)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);if(c==7)item->setFont(QFont("Consolas"));}
+            if(c==0||c>=5)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);if(c==7){static const QFont mono("Consolas");item->setFont(mono);}}
         auto* kind=table->item(row,2);kind->setIcon(rewardIcon(a.kind));kind->setForeground(a.kind==rewards::Kind::Audit?QColor("#9fc4c4"):meritColor(rewards::kindTier(a.kind)));
         kind->setToolTip(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?QString("Won block %1").arg(a.height):a.kind==rewards::Kind::Audit?QString("A payment of this block that is neither its Gold nor a rosette: audit pay"):QString("Claimed by the Gold of block %1, paid by block %2").arg(a.claimedAt).arg(a.height));
         // Robert, 7 Dec 2026: an amount such as 85.33 or 256 must say where it comes from.
@@ -296,7 +297,39 @@ class BlockExplorerView final:public QWidget {
         if(a.owner==mineScript_&&!mineScript_.isEmpty())table->item(row,4)->setForeground(QColor("#69efc5"));else table->item(row,4)->setData(Qt::ForegroundRole,QVariant{});
         resolveAddress(a.owner);
     }
+    // The Rewards list holds up to 2000 rows. Measured on the testnet store, 22 Dec 2026: its reading takes 9 to 14 ms,
+    // and each row then asks eight cells, a date and a width of the interface's thread. So it is read and drawn a slice
+    // at a time, the window answering between two slices; the rows shown stay until theirs comes. A list that is not on
+    // screen is neither read nor drawn: it is filled when it is shown (Alex, 22 Dec 2026: the window never waits).
+    static constexpr int RewardSliceRows=100;
+    quint64 rewardFill_{};bool rewardsStale_{},rewardsFilling_{},rewardsAsked_{};QTimeZone rewardZone_;
+    bool rewardsOnScreen()const{return stack_&&stack_->currentIndex()==1&&isVisible();}
+    void fillRewards(bool asked=true){
+        ++rewardFill_;rewardsFilling_=false;
+        if(!rewardsOnScreen()){rewardsStale_=true;return;}
+        rewardsStale_=false;rewardsAsked_=asked;
+        const bool unknownMiner=myMiner_->isChecked()&&mineScript_.isEmpty();const auto filter=rewardFilter();
+        presentRewardsSummary(rewardStore_&&!unknownMiner?rewardStore_->totals(filter):rewards::RewardStore::Totals{});
+        fillRewardSlice(rewardFill_,filter,0,!rewardStore_||unknownMiner);
+    }
+    void fillRewardSlice(quint64 fill,const rewards::RewardStore::Filter& filter,int from,bool none){
+        if(fill!=rewardFill_)return;
+        const int wanted=std::min(RewardSliceRows,RewardRowsShown-from);
+        const auto shown=none||!rewardStore_||wanted<=0?QVector<rewards::Award>{}:rewardStore_->page(filter,from,wanted);
+        const int upTo=from+int(shown.size());const bool last=none||shown.size()<RewardSliceRows||upTo>=RewardRowsShown;
+        rewardZone_=leaseLocalZone();
+        rewards_->setUpdatesEnabled(false);
+        if(rewards_->rowCount()<upTo||last)rewards_->setRowCount(upTo);
+        for(int i=0;i<shown.size();++i)setRewardRow(rewards_,from+i,shown[i]);
+        // Alex 20 Dec 2026: the Reward text in full, never cut (« Rust rosette · 1/8 of the pot »).
+        if(from==0||last){rewards_->resizeColumnToContents(2);rewards_->setColumnWidth(2,std::max(rewards_->columnWidth(2)+12,160));}
+        rewards_->setUpdatesEnabled(true);
+        rewardsFilling_=!last;if(last){rewardsAsked_=false;return;}
+        QTimer::singleShot(0,this,[this,fill,filter,upTo]{fillRewardSlice(fill,filter,upTo,false);});
+    }
     void fillRewardTable(QTableWidget* table,int onlyHeight=-1,const QString& onlyHash={}){
+        if(table==rewards_&&onlyHeight<0){fillRewards();return;}
+        rewardZone_=leaseLocalZone();
         // Only the rows shown are read (Alex 20 Dec 2026: the same speed after three years of blocks).
         const bool unknownMiner=onlyHeight<0&&myMiner_->isChecked()&&mineScript_.isEmpty();QVector<rewards::Award> shown;const auto filter=rewardFilter();
         if(rewardStore_&&!unknownMiner){if(onlyHeight<0)shown=rewardStore_->page(filter,0,RewardRowsShown);else if(auto block=rewardStore_->block(onlyHeight,onlyHash))shown=std::move(block->awards);}
@@ -333,6 +366,7 @@ class BlockExplorerView final:public QWidget {
     QString loadingStep()const{
         if(pageBusy_)return "Reading blocks\u2026";
         if(detailBusy_)return "Reading details\u2026";
+        if(rewardsFilling_&&rewardsAsked_)return "Reading rewards\u2026";
         return rewardsStep_;
     }
     std::unique_ptr<rewards::RewardStore> rewardStore_;bool rewardsInMemory_{};QByteArray genesisCoinbase_;
@@ -420,7 +454,7 @@ class BlockExplorerView final:public QWidget {
         rewardsInMemory_=true;++rewardsGeneration_;rewardStore_.reset();resetRewards();openRewardStore(genesisCoinbase_);startRewards();
     }
     void rewardsRead(){
-        fillRewardTable(rewards_);refreshBlockRosettes();
+        fillRewards(false);refreshBlockRosettes();
         if(!selected_.isEmpty())presentBlockFacts(selected_);
         emitGoldMerits();
     }
@@ -462,7 +496,9 @@ class BlockExplorerView final:public QWidget {
     }
 protected:
     void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);const auto orientation=width()<1120?Qt::Vertical:Qt::Horizontal;if(!splitInitialized_||body_->orientation()!=orientation){body_->setOrientation(orientation);body_->setSizes(orientation==Qt::Horizontal?QList<int>{width()*40/100,width()*60/100}:QList<int>{height()*40/100,height()*60/100});splitInitialized_=true;}}
-    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);startRewards();}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);startRewards();
+        // The list left alone while it was out of sight is filled now, after this event.
+        if(rewardsStale_)QTimer::singleShot(0,this,[this]{if(rewardsStale_)fillRewards();});}
 
 public:
     // "Reading rosettes · 120 of 495" during the first reading of the chain, empty once done.
