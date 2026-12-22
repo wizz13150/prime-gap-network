@@ -649,6 +649,9 @@ class FullNodeFinder:
             with lock:
                 idle = pending[0] == 0
             if idle and answers.empty():
+                if full and not best and self._home is None:
+                    best = self._take_a_place(full, above)  # before the first contacts, which can take 25 s
+                    full.clear()
                 if best or not contacts:
                     break
                 contact = contacts.pop(0)  # nobody known answers
@@ -665,8 +668,6 @@ class FullNodeFinder:
                 best.append(answers.get())
             gone = silent - reached if reached else ()  # nobody reached at all: this computer is offline
         self.book.forget(gone)
-        if not best and self._home is None:
-            best = self._take_a_place(full, above)
         if self._stop.is_set():
             for connection, _ in best:
                 connection.close()

@@ -9,6 +9,7 @@ a near miss already paid, so a claim held by many nodes is still paid once.
 from contextlib import closing
 from hashlib import sha256
 from itertools import chain
+import json
 import logging
 import sqlite3
 from time import time
@@ -510,8 +511,11 @@ class CompactGoldRosettes:
         from ticket_intent import _id, _script, _tagged_hash
         genesis, audited = self.gateway.genesis, set()
         with closing(sqlite3.connect(self.database)) as db:
-            owners = {request: owner for request in requests for owner, in db.execute(
-                "SELECT actor_script FROM compact_gold_reports WHERE genesis=? AND request_id=?", (genesis, request))}
+            # In one row: a question a request keeps this thread waiting among busy ones (autonomous_rounds._staged).
+            (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,actor_script)) FROM compact_gold_reports
+                                     WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))""",
+                                  (genesis, json.dumps(list(requests))))
+            owners = dict(json.loads(rows))
         for start in range(0, len(requests), _EARLY_STATES // 2):
             keys = {}
             for request in requests[start:start + _EARLY_STATES // 2]:

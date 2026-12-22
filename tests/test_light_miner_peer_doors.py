@@ -489,8 +489,9 @@ class FullNode(PeerCase):
         looking._home = mock.Mock()
         self.assertIsNone(looking.search(first_contacts=False))
         self.assertFalse(any(spare.closed.is_set() for spare in spares))
-        homeless = FullNodeFinder(CHAIN, self.book(*nodes, name="homeless.json"))
-        connection, _ = homeless.search(first_contacts=False)
+        contact = mock.Mock(side_effect=AssertionError("a place comes before the first contacts, up to 25 s"))
+        homeless = FullNodeFinder(CHAIN, self.book(*nodes, name="homeless.json"), first_contacts=[contact])
+        connection, _ = homeless.search()
         self.addCleanup(connection.close)
         until = monotonic() + 5
         while not any(spare.closed.is_set() for spare in spares) and monotonic() < until:
