@@ -14,8 +14,9 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    bits of the first byte of the signed generation, counted only for pieces issued at or after the genesis'
    WORKER_TICKETS_FROM time (before it, every piece is worker 0: one per owner, as before). Still per owner:
    no second piece for the same range before E, the retained hours, and no two workers on one range.
-   A received piece issued more than SKEW seconds before its reception cannot displace a known
-   reservation (no backdating).
+   A received piece issued more than SKEW seconds before its reception cannot displace a reservation
+   this node knew in time, or for more than SKEW seconds (no backdating). Two that reach it late and
+   together, as at a node that just joined, are ranked by rule 4: their order of arrival proves nothing.
 6. Every active staged report spends its range here for every owner (one request id per
    range). On report-audited chains, settlement retires an expired, unplaced report
    before a new draw. Its old signed hour never becomes a new reservation.
@@ -476,8 +477,13 @@ class SelfReservations:
                    for other in same_owner if other.worker == piece.worker):
                 return False
         rivals = [other for other in known if other.range == piece.range]
-        if rivals and piece.issued < now - SKEW and any(piece.rank() < other.rank() for other in rivals):
-            return STALE
+        if rivals and piece.issued < now - SKEW:
+            # Received within SKEW of its issue, or more than SKEW ago: an older piece no longer displaces it.
+            settled = set(db.execute("""SELECT owner,generation FROM self_reservations
+                WHERE genesis=? AND range=? AND received<=MAX(deadline-?,?)""",
+                                     (self.genesis, str(piece.range), HOUR - SKEW, now - SKEW)))
+            if any(piece.rank() < other.rank() and (other.owner, other.generation) in settled for other in rivals):
+                return STALE
         return True
 
     def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset(), wait=30):

@@ -572,6 +572,26 @@ class SelfReservationTest(unittest.TestCase):
             SelfReservation.from_wire(dict(held.wire(), range="-1"))
         self.assertEqual(SelfReservation.from_wire(held.wire()), held)
 
+    def test_a_newcomer_ranks_two_rivals_it_learns_late(self):
+        """Trial of 22 Dec 2026, 15 miners switched on together: two of them drew one ticket in the same second. Nodes
+        that joined minutes later and heard the loser first refused the winner as backdated: for an hour they took the
+        loser's worker as busy and refused its next tickets."""
+        winner, loser = piece(OWNER_ONE, 1000, NOW + HOUR), piece(OWNER_TWO, 1000, NOW + HOUR + 1)
+        after = piece(OWNER_TWO, 1001, NOW + HOUR + 2 * SKEW, "07" * 16)
+        joined = NOW + 2 * SKEW
+        for order in ((winner, loser), (loser, winner)):
+            store = self.store()
+            for rival in order:
+                self.assertIs(store.receive(rival, joined), True)
+            self.assertEqual(store.live(joined), {1000: winner})
+            self.assertIs(store.receive(after, joined), True)
+        # A holder known in time, or for more than SKEW, is never displaced by an older piece.
+        for known, late in ((NOW + 1 + SKEW, joined), (joined, joined + SKEW)):
+            store = self.store()
+            self.assertIs(store.receive(loser, known), True)
+            self.assertEqual(store.receive(winner, late), STALE)
+            self.assertEqual(store.live(late), {1000: loser})
+
     def test_concurrent_receptions_judge_in_the_write_transaction(self):
         # Two pieces of one owner on two ranges, received at once (two relay threads, or two processes on the
         # same file): each is valid alone, only one may be kept. Both pass the signature check together, then
