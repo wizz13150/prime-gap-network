@@ -68,6 +68,7 @@ class Surface final:public QWidget{
   setProperty("pgn_audit3d_resource_requests",property("pgn_audit3d_resource_requests").toInt()+1);setProperty("pgn_audit3d_last_resource",text);
   const QUrl url(text);static const QSet<QString> names{"ticket_rate_graph.mjs","audit_native_rail.mjs","audit_mesh_clearance.mjs","network-animation.html","audit_network_controller.js","audit_network_scene.mjs","audit_activity_model.mjs","four-audit-entities.glb","assets.json","WEBVIEW2-LICENSE.txt"};
   const auto name=url.path().mid(1);
+  if(name==QStringLiteral("four-audit-entities.glb"))setProperty("pgn_audit3d_model_requests",property("pgn_audit3d_model_requests").toInt()+1);
    const auto expectedHost=numberLens_ ? QStringLiteral("pgn-number-lens.invalid") : QStringLiteral("pgn-audit.invalid");
    const bool permitted=numberLens_ ? name==entry_ && !url.hasQuery() : names.contains(name);
    if(url.scheme()!="https"||url.host()!=expectedHost||url.port()!=-1||!url.userInfo().isEmpty()||!permitted)return E_INVALIDARG;
@@ -181,6 +182,12 @@ public:
  void present(const QJsonObject& value){latest_=value;if(!loaded_||!web_)return;const auto script=(QString("window.pgnAuditApply?.(")+QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact))+QStringLiteral(");")).toStdWString();web_->ExecuteScript(script.c_str(),nullptr);}
  void preview(const QJsonObject& points={}){if(web_){const auto script=(QString("window.pgnAuditPreview?.(")+QString::fromUtf8(QJsonDocument(points).toJson(QJsonDocument::Compact))+QStringLiteral(");")).toStdWString();web_->ExecuteScript(script.c_str(),nullptr);}}
  void probe(){if(web_)web_->ExecuteScript(L"window.pgnAuditProbe?.()",nullptr);}
+ // QA only (tab 02 harness): a script of the native side, its JSON result back. The page never calls native code.
+ void evaluate(const QString& script,std::function<void(QString)> done){
+  if(!web_){done({});return;}
+  auto callback=new Callback<ICoreWebView2ExecuteScriptCompletedHandler,HRESULT,LPCWSTR>([done](HRESULT hr,LPCWSTR json){done(SUCCEEDED(hr)&&json?QString::fromWCharArray(json):QString{});return S_OK;});
+  const auto text=script.toStdWString();if(FAILED(web_->ExecuteScript(text.c_str(),callback)))done({});callback->Release();
+ }
  void probePaths(){if(web_)web_->ExecuteScript(L"window.pgnAuditTrajectoryProbe?.()",nullptr);}
  void project(const QJsonObject& value){if(loaded_&&web_){const auto script=(QString("window.pgnAuditProject?.(")+QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact))+QStringLiteral(");")).toStdWString();web_->ExecuteScript(script.c_str(),nullptr);}}
  void capture(const QString& path,std::function<void(bool)> done){
