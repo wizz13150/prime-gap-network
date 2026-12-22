@@ -473,6 +473,15 @@ class FullNode(PeerCase):
         for thread in asking:
             thread.join(5)
 
+    def test_a_question_given_up_while_it_waited_is_not_executed(self):
+        node, sent = self.node(), mock.Mock()
+        lights = node.light_peers
+        with mock.patch.object(lights, "answer") as answer:
+            lights._slots.acquire()
+            lights._serve(7, "00" * 16, "", sent, lights.clock() - light_frames.GIVEN_UP_SECONDS - 1)
+        answer.assert_not_called()
+        sent.assert_called_once_with(503, light_frames.error("work_queue_full"))
+
     def test_light_miners_leave_half_of_the_core_to_the_neighbours(self):
         import re
         text = (Path(light_frames.__file__).parents[3] / "wallet/riecoin-core-upstream-v2606/src/pgn"

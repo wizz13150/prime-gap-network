@@ -45,6 +45,7 @@ LIGHT_WORKERS = 4
 CALLS_PER_PEER = 4                   # unfinished questions or answers kept for one Light Miner (Core MAX_PER_PEER)
 LIGHT_SLOTS = MAX_LIGHT_PEERS * CALLS_PER_PEER
 CALL_SECONDS = 30.0
+GIVEN_UP_SECONDS = 10.0              # a Light Miner asks its other node after 11 s: nothing is done for it any more
 HELD_BYTES = 16 * 1024 * 1024        # all unfinished questions and answers together
 QUIET_SECONDS = 60.0                 # a Light Miner that asks nothing for this long gives up its place
 SPARE_PLACE_SECONDS = 60.0           # a spare node's place is safe this long, then a newcomer may take it
@@ -219,12 +220,16 @@ class LightPeers:
             send(503, error("work_queue_full"))
             return
         try:
-            self._pool.submit(self._serve, peer, identity, payload, send)
+            self._pool.submit(self._serve, peer, identity, payload, send, self.clock())
         except RuntimeError:
             self._slots.release()
 
-    def _serve(self, peer, identity, payload, send):
+    def _serve(self, peer, identity, payload, send, asked):
         try:
+            if self.clock() - asked > GIVEN_UP_SECONDS:
+                self._tally("work_queue_full")
+                send(503, error("work_queue_full"))
+                return
             try:
                 held = self.answer(peer, identity, payload, send)
                 if held is None:

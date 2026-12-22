@@ -635,6 +635,58 @@ class OneSearchPerAudit(shown.Bench):
         self.assertNotEqual(lines[0]["beacon_before"], lines[0]["beacon_after"])
         self.assertEqual(lines[0]["request_id"], str(one.job.draw.report.request))
 
+    def replaced_block(self, holds, begun_in_it=False):
+        """Bench zero-doublon66, 22 Dec 2026, ticket 378: two blocks 71. The report was in the one that lost, 35 s
+        after its audit began; the other one held it too. A search of it goes on, and nobody else is handed it."""
+        rival, moved = m.vectors.beacon(99), []
+
+        def losing_block():
+            self.blocks[m.HEIGHT] = m.BLOCK
+            for node in (self.left, self.right):
+                node.height = m.HEIGHT
+                node.service.step()
+            self.talk(self.left, self.right)
+
+        def meanwhile():
+            if not moved:
+                moved.append(key(task))
+                if not begun_in_it:
+                    losing_block()
+                self.assertNotIn(moved[0][0], self.left.service.autonomous.prior, "in a block")
+                self.blocks[m.HEIGHT] = rival
+                if holds:
+                    self.block = dict(self.block, hash=rival)
+                    self.enterContext(patch.object(m, "BLOCK", rival))
+                for node in (self.left, self.right):
+                    node.service.step()
+                self.talk(self.left, self.right)
+                for node in (self.left, self.right):
+                    self.assertNotIn(moved[0], [key(t) for t in self.takes(node.miner(m.OWNER), node)],
+                                     "an audit under way is handed to nobody else")
+        worker = self.auditor(self.left, m.A, 18, meanwhile)
+        if begun_in_it:
+            losing_block()
+        task = self.takes(worker, self.left)[0]
+        self.assertEqual(task.job.placed.block, m.BLOCK if begun_in_it else None)
+        self.assertTrue(worker.compute(task), self.events)
+        self.assertTrue(moved)
+        for node in (self.left, self.right):
+            node.service.step()
+            self.assertNotIn(moved[0], [key(t) for t in self.takes(node.miner(m.OWNER), node)], "it has its answer")
+        self.once(1)
+
+    def test_a_report_whose_block_is_replaced_keeps_its_searches(self):
+        self.replaced_block(holds=True)
+
+    def test_a_report_back_out_of_a_block_keeps_its_searches(self):
+        self.replaced_block(holds=False)
+
+    def test_a_search_begun_in_the_block_that_lost_is_kept_in_the_other(self):
+        self.replaced_block(holds=True, begun_in_it=True)
+
+    def test_a_search_begun_in_the_block_that_lost_is_kept_out_of_a_block(self):
+        self.replaced_block(holds=False, begun_in_it=True)
+
     def test_an_answer_to_a_report_out_of_its_hour_then_placed_is_kept(self):
         """Fable, 18 Dec 2026: A searches a report not yet in a block; its hour ends, then a block that was mined
         before holds it. Core draws it on that block; A's answer, drawn on the anchor before, is never lost."""

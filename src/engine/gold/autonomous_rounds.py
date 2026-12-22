@@ -17,6 +17,7 @@ import threading
 import time
 
 from autonomous_audits import AuditJob, Placed, reservation
+from open_gold_audits import ticket_subject
 from autonomous_deposit import Deposit
 from autonomous_index import VALIDATED, ReportIndex, validated
 from autonomous_opening_proto import _require
@@ -846,6 +847,9 @@ class AutonomousRounds:
                     incomplete = True
             # A report audited before its block keeps its draw and its answers once a block holds it.
             moved, anchors = {}, {}
+            silent = self._leave_lost_blocks(pending)
+            incomplete |= bool(silent)
+            jobs.update(silent)
             with self.lock:
                 prior, kept = dict(self.prior), {s: (self.jobs.get(s), a) for s, a in self.anchors.items()}
 
@@ -855,6 +859,7 @@ class AutonomousRounds:
                 found = self._on_branch(block, at)
                 incomplete |= found is None
                 return found is not False
+            anchors.update((subject, kept[subject][1]) for subject in silent if subject in kept)
             for subject, placed in pending.items():
                 old, anchor = kept.get(subject, (None, None))
                 if (old is not None and old[0].prior and old[0].placed == placed and
@@ -1041,6 +1046,34 @@ class AutonomousRounds:
             return self.service.rpc.call("getblockhash", [height]) == block
         except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
             return None
+
+    def _leave_lost_blocks(self, pending):
+        """A report audited before its block, whose block left the branch, is a finished report in no block again: its
+        draw, its answers and the searches under way stay with it, whatever block holds it next. Two blocks 71 (bench
+        zero-doublon66, 22 Dec 2026): in the other one, the report was taken for a new one, drawn again, and its audit
+        under way for 51 s was handed to a second miner. Returns the jobs Core could not place: kept as they are."""
+        with self.lock:
+            held = [(subject, job, draw, self.anchors[subject]) for subject, (job, draw) in self.jobs.items()
+                    if job.prior and subject in self.anchors]
+        silent = {}
+        for subject, job, draw, anchor in held:
+            placed = pending.get(subject)
+            here = placed == job.placed if placed is not None else self._on_branch(job.placed.block, job.placed.height)
+            drawn = here is False and self._on_branch(job.draw.beacon, anchor)
+            if here is None or drawn is None:
+                silent[subject] = job, draw
+            if here is not False or not drawn:
+                continue
+            request = job.draw.report.request
+            with self.lock:
+                if request in self.prior or self.jobs.get(subject, (None,))[0] is not job:
+                    continue
+                self.prior[request] = _unplaced(job), self.jobs.pop(subject)[1], self.anchors.pop(subject)
+                self.service._drop_receipt(subject)
+                for kept in (self.answers, self.offered, self.disputes):
+                    if subject in kept:
+                        kept[prior_key(request)] = kept.pop(subject)
+        return silent
 
     # ------------------------------------------------------- audits of finished reports, between neighbours
     def _merge_touched(self, rules, pending, jobs, moved, anchors):
@@ -1908,6 +1941,9 @@ class AutonomousRounds:
                 # Not caught up with that block yet (the indexer took more than HEAD_WAIT under 25 miners, WIZZ
                 # bench 19 Dec 2026): "try again", like the changed-head case below, never "unknown report".
                 raise CoreObservationError("Audit head not read yet")
+            if subject not in self.jobs and subject not in self.prior:  # named by its place in a block that lost
+                subject = next((request for request, (job, _, _) in self.prior.items()
+                                if ticket_subject(request, job.draw.report.owner) == subject), subject)
             if subject not in self.jobs and subject in self.prior:
                 (job, draw, _), subject = self.prior[subject], prior_key(subject)
             elif subject in self.jobs:
@@ -1936,8 +1972,9 @@ class AutonomousRounds:
                 if type(height) is not int:
                     raise InvalidScope("Unknown autonomous report at this head")
                 job, _ = self._drawn_on(job, draw, beacon, height)
-            unplaced = job.prior and type(item) is dict and item.get("block") is None
-            answer, points = self._judge(_unplaced(job) if unplaced else job, actor, item)
+            if job.prior and type(item) is dict:  # signed on the draw: its report may have changed block since
+                item = dict(item, block=job.placed.block)
+            answer, points = self._judge(job, actor, item)
         except (KeyError, ValueError, TypeError) as error:
             raise InvalidScope("Invalid autonomous answer") from error
         if self.service._head() != tip:

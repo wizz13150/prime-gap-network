@@ -36,7 +36,7 @@ MAX_EARLY = 4096
 MAX_EARLY_BYTES = 16 << 20
 MAX_EARLY_REPORT_BYTES = 2 * MAX_GOLD_SCRIPT_BYTES  # what one rosette-claims call can carry
 _EARLY_LIFETIME = 2 * 3600  # the ticket hour, then as long again for its audit to reach a block
-_EARLY_STATES = 100         # requests per getpgnauditstate call (Core's batch bound)
+_EARLY_STATES = 100         # keys per getpgnauditstate call (Core's batch bound)
 _EARLY_JUDGED = 64          # audited reports whose early claims are judged in one relay turn
 _GOLD_DOMAINS = {b"PGN/SCIENCE-BLOCK/1\0": False, b"PGN/SCIENCE-BLOCK/2\0": True}  # -> individual membership proof
 
@@ -504,17 +504,27 @@ class CompactGoldRosettes:
                               (self.gateway.genesis, *requests)).fetchone()[0]
 
     def _audited(self, head, requests):
-        """The requests whose audit a block of this branch carries: Core judges their near misses from then on. One
-        call per hundred requests, Core's own batch bound."""
-        audited = set()
-        for start in range(0, len(requests), _EARLY_STATES):
-            rows = self.gateway._call("getpgnauditstate", [0, _EARLY_STATES, None, requests[start:start + _EARLY_STATES],
-                                                           head])
+        """The requests whose audit a block of this branch carries: Core judges their near misses from then on. Core
+        lists the audit of a Gold under its request, and the one of a ticket without a Gold under a key of its own
+        (planned_gold_settlement asks both too): fifty requests a call, Core's own batch bound being a hundred."""
+        from ticket_intent import _id, _script, _tagged_hash
+        genesis, audited = self.gateway.genesis, set()
+        with closing(sqlite3.connect(self.database)) as db:
+            owners = {request: owner for request in requests for owner, in db.execute(
+                "SELECT actor_script FROM compact_gold_reports WHERE genesis=? AND request_id=?", (genesis, request))}
+        for start in range(0, len(requests), _EARLY_STATES // 2):
+            keys = {}
+            for request in requests[start:start + _EARLY_STATES // 2]:
+                keys[request] = request
+                if request in owners:
+                    subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owners[request]))
+                    keys[_tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(genesis) + _id(subject))] = request
+            rows = self.gateway._call("getpgnauditstate", [0, len(keys), None, list(keys), head])
             if type(rows) is not list:
                 raise CoreObservationError("Unreadable audit state")
-            audited.update(row["request_id"] for row in rows
-                           if type(row) is dict and row.get("audited") is True and type(row.get("request_id")) is str)
-        return audited & set(requests)
+            audited.update(keys[row["request_id"]] for row in rows
+                           if type(row) is dict and row.get("audited") is True and row.get("request_id") in keys)
+        return audited
 
     def _judge(self, head, requests):
         """Core's verdict at this head on the early claims of these audited reports: (verified rows, judged wires).
@@ -552,7 +562,7 @@ class CompactGoldRosettes:
 
     def _ripen(self, head):
         """At each new head, once: drop the early claims past their lifetime, read the audit state of every waiting
-        report (at most MAX_EARLY, a hundred per call: none waits unseen, Astra point 2) and judge those a block now
+        report (at most MAX_EARLY, fifty per call: none waits unseen, Astra point 2) and judge those a block now
         carries, the oldest first, _EARLY_JUDGED per relay turn. Never from the Gold block's
         preparation (Astra, point a). A turn that could not finish tries again at the next relay turn."""
         if self._ripened == head:
@@ -568,7 +578,7 @@ class CompactGoldRosettes:
             self._ripened = head
             return
         try:
-            known = self._audited(head, requests)  # once: one call per hundred requests
+            known = self._audited(head, requests)  # once: one call per fifty requests
             audited = [request for request in requests if request in known]
             rows, processed = self._judge(head, audited[:_EARLY_JUDGED])
             self.gateway._ready_head(head, "early rosette claims")

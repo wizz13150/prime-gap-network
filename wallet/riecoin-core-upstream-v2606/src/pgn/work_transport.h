@@ -32,7 +32,7 @@ inline constexpr size_t MAX_PAYLOAD{64 * 1024};
 inline constexpr size_t FRAME_HEADER{2 + RequestId{}.size()};
 // Every peer has its own exchanges and no other bound: with 32 for all, a node at a new block dropped the questions
 // of peers that had asked almost nothing, silently (bench zero-doublon66, 22 Dec 2026). At most MAX_PEERS *
-// MAX_PER_PEER each way, 8 MiB of payloads.
+// MAX_PER_PEER each way, 8 MiB of payloads each.
 inline constexpr size_t MAX_PER_PEER{4}, MAX_PEERS{32}, MAX_COMPLETED{128};
 // Inbound peers may hold at most this many Work peer places: the rest stay free for
 // the peers this node chose itself (outbound and manual), so inbound connections
