@@ -69,6 +69,10 @@ class NoWorkReply(PeerTimeout):
     """A question went out, as opposed to waiting for a free local exchange."""
 
 
+class NodeFull(PeerError):
+    """Every Light Miner place of this node is taken."""
+
+
 def _checksum(payload):
     return sha256(sha256(payload).digest()).digest()[:4]
 
@@ -567,11 +571,11 @@ class FullNodeFinder:
     # ------------------------------------------------------------ search
     def _status(self, connection, *, homeless=False):
         """The height of a full node that can serve this Light Miner now, otherwise None. homeless: asked as a
-        home is asked, so that a full node gives it a place before the spares of the others (light_frames._admit)."""
-        status, value = (connection.ask(STATUS_NEXT, {"after": NO_HEAD}, timeout=CONNECT_SECONDS) if homeless
-                         else (404, {}))
-        if status in (400, 404):  # a spare, or an older node
-            status, value = connection.ask("/v1/status", timeout=CONNECT_SECONDS)
+        home is asked, so that a node without room gives it the place of a spare (light_frames._admit)."""
+        question = (STATUS_NEXT, {"after": NO_HEAD}) if homeless else ("/v1/status",)
+        status, value = connection.ask(*question, timeout=CONNECT_SECONDS)
+        if status == 503 and value.get("error") == "light_places_full":
+            raise NodeFull("This node has no place left")
         height = value.get("head_height")
         if (status != 200 or value.get("genesis") != self.genesis or value.get("ready") is not True
                 or value.get("light_door") is not True or type(height) is not int):
@@ -584,7 +588,7 @@ class FullNodeFinder:
         Nodes are tried several at a time; each gives the addresses it knows, which are tried in turn."""
         waiting, seen, lock = queue.Queue(), set(known), Lock()
         answers = queue.SimpleQueue()
-        done, pending, reached, silent = Event(), [0], set(), set()
+        done, pending, reached, silent, full = Event(), [0], set(), set(), []
 
         def add(nodes):
             with lock:
@@ -609,7 +613,7 @@ class FullNodeFinder:
                     connection = self.connect(*node, on_addresses=announced)
                     with lock:
                         reached.add(node)
-                    height = self._status(connection, homeless=self._home is None)
+                    height = self._status(connection)
                     if height is None or height <= above:
                         done.wait(.5)  # no full node for us, but its address book is on its way
                     else:
@@ -617,6 +621,8 @@ class FullNodeFinder:
                             if not done.is_set():
                                 answers.put((connection, height))
                                 kept = connection
+                except NodeFull:
+                    full.append(node)
                 except OSError:
                     with lock:
                         silent.add(node)
@@ -659,6 +665,8 @@ class FullNodeFinder:
                 best.append(answers.get())
             gone = silent - reached if reached else ()  # nobody reached at all: this computer is offline
         self.book.forget(gone)
+        if not best and self._home is None:
+            best = self._take_a_place(full, above)
         if self._stop.is_set():
             for connection, _ in best:
                 connection.close()
@@ -667,6 +675,24 @@ class FullNodeFinder:
         for connection, _ in best[1:]:
             connection.close()
         return best[0] if best else None
+
+    def _take_a_place(self, full, above):
+        """Every node was full, of homes and of spares: one of them gives this miner a spare's place. One node at a
+        time, so that one spare at most is sent away for a miner that found a home."""
+        for node in full:
+            if self._stop.is_set():
+                break
+            connection = None
+            try:
+                connection = self.connect(*node)
+                height = self._status(connection, homeless=True)
+                if height is not None and height > above:
+                    return [(connection, height)]
+            except OSError:
+                pass
+            if connection is not None:
+                connection.close()
+        return []
 
     def _check(self, home):
         """Keep the home node only while it is ready and its chain moves."""

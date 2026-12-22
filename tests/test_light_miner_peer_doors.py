@@ -476,37 +476,43 @@ class FullNode(PeerCase):
     def test_a_miner_without_a_home_goes_before_a_young_spare(self):
         """Bench zero-doublon68 (22 Dec 2026): a node cut, the others full of spares less than a minute old, and a
         card stopped 23 s until its miner found a place."""
+        nodes = [self.node(name) for name in ("first", "second")]
+        homes, spares = [], []
+        for node in nodes:
+            node.light_peers.places, node.social, node.head_room = 2, lambda payload: {}, mock.Mock()
+            homes.append(self.connect(node))
+            self.assertEqual(homes[-1].ask("/v1/social", {})[0], 200)
+            spares.append(self.connect(node))
+            self.assertEqual(spares[-1].ask("/v1/status")[0], 200)
+        # One that has a home and looks for a spare node takes no young spare's place.
+        looking = FullNodeFinder(CHAIN, self.book(*nodes, name="looking.json"))
+        looking._home = mock.Mock()
+        self.assertIsNone(looking.search(first_contacts=False))
+        self.assertFalse(any(spare.closed.is_set() for spare in spares))
+        homeless = FullNodeFinder(CHAIN, self.book(*nodes, name="homeless.json"))
+        connection, _ = homeless.search(first_contacts=False)
+        self.addCleanup(connection.close)
+        until = monotonic() + 5
+        while not any(spare.closed.is_set() for spare in spares) and monotonic() < until:
+            sleep(.02)
+        self.assertEqual(sum(spare.closed.is_set() for spare in spares), 1, "one spare gave its place, not one a node")
+        # Homes are never sent away, whoever asks.
+        for node in nodes:
+            node.light_peers._working.update(node.light_peers._peers)
+        late = FullNodeFinder(CHAIN, self.book(*nodes, name="late.json"))
+        self.assertIsNone(late.search(first_contacts=False))
+        self.assertFalse(connection.closed.is_set() or any(home.closed.is_set() for home in homes))
+
+    def test_an_unknown_route_takes_nobodys_place(self):
         node = self.node()
-        node.head_room = mock.Mock()
-        node.light_peers.places = 2
-        home, spare = self.connect(node), self.connect(node)
-        node.social = lambda payload: {}
-        self.assertEqual(home.ask("/v1/social", {})[0], 200)
+        node.light_peers.places = 1
+        spare = self.connect(node)
         self.assertEqual(spare.ask("/v1/status")[0], 200)
-        # One that only looks for a spare node takes no young spare's place.
-        looking = self.connect(node)
         try:
-            self.assertEqual(looking.ask("/v1/status")[0], 503)
+            self.assertEqual(self.connect(node).ask("/v1/nothing")[0], 503)
         except PeerError:
             pass  # released before its answer was read
         self.assertFalse(spare.closed.is_set())
-        homeless = self.connect(node)
-        finder = FullNodeFinder(CHAIN, mock.Mock())
-        self.assertIsNotNone(finder._status(homeless, homeless=True))
-        self.assertTrue(spare.closed.wait(5), "the spare gave its place")
-        self.assertFalse(home.closed.is_set())
-        # Only homes are left: nobody takes the place of another miner that works here.
-        late = self.connect(node)
-        try:
-            self.assertIsNone(finder._status(late, homeless=True))
-        except PeerError:
-            pass
-        self.assertFalse(home.closed.is_set() or homeless.closed.is_set())
-
-    def test_a_node_without_status_next_still_takes_a_homeless_miner(self):
-        node = self.node()
-        self.assertIsNone(getattr(node, "head_room", None))
-        self.assertIsNotNone(FullNodeFinder(CHAIN, mock.Mock())._status(self.connect(node), homeless=True))
 
     def test_a_question_given_up_while_it_waited_is_not_executed(self):
         node, sent = self.node(), mock.Mock()

@@ -51,8 +51,7 @@ QUIET_SECONDS = 60.0                 # a Light Miner that asks nothing for this 
 SPARE_PLACE_SECONDS = 60.0           # a spare node's place is safe this long from a newcomer that only looks around
 _PREFIX = re.compile(r'\{"id":"[0-9a-f]{32}","route":"/v1/light","payload":')
 _CALL = re.compile(r"[0-9a-f]{32}\Z")
-# Asked of a home only: a spare node, or one that is only tried, is asked /v1/status and nothing else.
-_AT_HOME = re.compile(r'"route":"/v1/(?!light"|status")')
+_HOMELESS = '"route":"/v1/status-next"'  # first asked by a Light Miner that found no other place (light_peer_client.search)
 
 
 def error(name):
@@ -171,7 +170,7 @@ class LightPeers:
 
     def _admit(self, peer, looking=True):
         """(admitted, peers to release): the Light Miners that stay connected never exceed the places.
-        looking: False for one that asks for more than this node's status, so that this node is its home."""
+        looking: False for one without a home, that found every node full."""
         now = self.clock()
         with self._lock:
             for key in [key for key, held in self._calls.items() if held.until <= now]:
@@ -212,7 +211,7 @@ class LightPeers:
         """Answer one message through send(status, value), from the Light Miners' own slots.
 
         release(peer) ends the connection of a Light Miner that has no place here."""
-        admitted, leaving = self._admit(peer, _AT_HOME.search(payload) is None)
+        admitted, leaving = self._admit(peer, _HOMELESS not in payload)
         if not admitted:
             self._tally("light_places_full")
             send(503, error("light_places_full"))
