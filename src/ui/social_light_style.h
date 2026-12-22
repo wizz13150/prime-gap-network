@@ -64,6 +64,25 @@ QMenu::item:pressed {background:#2a7480;color:#ffffff;}
 QMenu::item:disabled {color:#5f7f85;background:transparent;}
 QMenu::separator {height:1px;background:#244b52;margin:4px 8px;}
 )QSS");}
+// A question asked from the chat (delete, ban, a name to type): the colours and large buttons of the profile's own
+// questions (styleProfileDialog in public_profile_button.h), the button that acts standing out.
+inline QString SocialQuestionStyle(){return QStringLiteral(R"QSS(
+QDialog,QMessageBox,QInputDialog {background:#0b1d24;}
+QLabel {color:#d8f1ee;font:13px "Segoe UI";background:transparent;}
+QLineEdit {background:#091b23;color:#dff5f2;border:1px solid #2f5560;border-radius:7px;padding:6px 8px;font:13px "Segoe UI";min-width:280px;}
+QLineEdit:focus {border-color:#4bc9b0;}
+QPlainTextEdit {background:#091b23;color:#dff5f2;border:1px solid #2f5560;border-radius:7px;padding:6px 8px;font:14px "Segoe UI";selection-background-color:#0d4948;}
+QPlainTextEdit:focus {border-color:#4bc9b0;}
+QCheckBox {color:#d8f1ee;font:13px "Segoe UI";}
+QPushButton {min-width:110px;min-height:34px;padding:0 18px;border:1px solid #3e6973;border-radius:8px;background:#102a31;color:#d8f1ee;font:600 13px "Segoe UI";}
+QPushButton:hover {background:#17383f;border-color:#5f9aa3;}
+QPushButton:pressed {background:#0d2329;}
+QPushButton:focus {border-color:#69efc5;}
+QPushButton[pgnRole="act"] {background:#14443d;border-color:#2f7f69;color:#69efc5;}
+QPushButton[pgnRole="act"]:hover {background:#1b5a50;border-color:#69efc5;}
+QPushButton[pgnRole="danger"] {background:#2a0f16;border-color:#ff6474;color:#ff8a96;}
+QPushButton[pgnRole="danger"]:hover {background:#3a141d;border-color:#ff8a96;}
+)QSS");}
 inline QMenu* SocialMenu(QWidget* parent){auto* menu=new QMenu(parent);menu->setStyleSheet(SocialMenuStyle());return menu;}
 inline QString SocialChatContrastStyle(){return QStringLiteral(R"QSS(
 QWidget[socialChrome="true"], QWidget[socialChrome="true"] QWidget,

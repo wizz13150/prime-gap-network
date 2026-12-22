@@ -1,0 +1,138 @@
+#undef NDEBUG
+// Pictures of the real chat page (the Qt widgets of Horizon, drawn off screen) with trial data: the rail with its
+// categories, names in the colour of their role, the menus of a message and of a channel, and a message being
+// removed. Nothing is signed and nothing leaves this program.  Usage: social_chat_capture <folder>
+#include "social/social_governance.h"
+#include "ui/social_view.h"
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QDir>
+#include <QInputDialog>
+#include <QCheckBox>
+#include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <cstdio>
+#include <memory>
+using namespace pgn;
+using namespace pgn::social;
+namespace {
+void need(bool good,const char* why){if(!good){std::fprintf(stderr,"FAILED: %s\n",why);std::fflush(stderr);std::exit(1);}}
+QString member(char c){return "0014"+QString(40,c);}
+struct World {
+    QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;
+    void decide(const QString& who,const QJsonArray& ops){const auto at=qMax(QDateTime::currentMSecsSinceEpoch(),state->latest+1);
+        events.append(gov::Event{QString("%1").arg(events.size()+1,64,16,QChar('0')),who,at,ops});state=std::make_shared<const gov::State>(gov::resolve(events,owners));}
+    QString name(const QString& id)const{for(const auto& person:people)if(person.id==id)return person.name;return id;}
+    void say(const QString& who,const QString& text,int minutesAgo){Entry e;e.id=QString("%1").arg(messages.size()+1,64,16,QChar('a'));e.author=name(who);e.authorId=who;e.body=text;e.bbcode=true;
+        e.createdUtc=QDateTime::currentDateTimeUtc().addSecs(-60*minutesAgo);messages<<e;}
+    Snapshot chat(const ReadRequest& request)const{
+        Snapshot out;out.identity=request.identity;out.section=request.section;out.window=request.window;out.authenticated=true;out.source="Trial data for pictures";out.observedUtc=QDateTime::currentDateTimeUtc();
+        const auto& rules=*state;out.channel=request.channel.isEmpty()?QString("global"):request.channel;
+        QVector<Channel> directory;for(const auto& room:rules.directory())directory.append({room.id,room.name,room.topic,room.id=="mersenne"?3:0,room.category.isEmpty()?QString{}:rules.categories.value(room.category).name});
+        out.channels=directory;
+        QVector<Participant> present;for(auto person:people){for(const auto& role:rules.rolesOf(person.id))person.roleIds<<role.id;present<<person;}
+        out.participants=present;out.people=people;out.governance=state;out.chatSend=SendAvailability{true,{}};
+        if(out.channel=="global")for(auto e:messages)if(rules.shows(e.id,e.authorId,"global",e.createdUtc.toMSecsSinceEpoch())){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned("global",e.id);if(edits.contains(e.id)){e.body=edits.value(e.id);e.edited=true;}out.entries<<e;}
+        return out;
+    }
+};
+// The page, and over it the menus or questions that float above it.
+QImage picture(QWidget& page,const QList<QWidget*>& above){
+    QImage image=page.grab().toImage();QPainter painter(&image);
+    for(auto* widget:above)if(widget&&widget->isVisible())painter.drawPixmap(widget->mapToGlobal(QPoint(0,0))-page.mapToGlobal(QPoint(0,0)),widget->grab());
+    return image;
+}
+QListWidgetItem* row(QListWidget* list,const QString& id){for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==id)return list->item(r);return nullptr;}
+}
+int main(int argc,char** argv){
+    QApplication app(argc,argv);need(argc==2,"Usage: social_chat_capture <folder>");
+    const QString out=QString::fromLocal8Bit(argv[1]);need(QDir().mkpath(out),"No folder for the pictures");QTemporaryDir temp;need(temp.isValid(),"No temporary folder");
+    const auto wizz=member('a'),rob=member('b'),ben=member('c'),dejan=member('d'),mart=member('e'),ath=member('1'),gapfan=member('2'),noisy=member('3');
+    World world;world.owners={wizz,rob,ben};world.state=std::make_shared<const gov::State>(gov::resolve({},world.owners));
+    world.people={{wizz,"Wizz","Online",{}},{rob,"Rob44444uk","Online",{}},{ben,"Benxy",{},{}},{dejan,"Dejan","Online",{}},{mart,"mart","Online",{}},{ath,"ATH",{},{}},{gapfan,"gapfan","Online",{}},{noisy,"noisy",{},{}}};
+    world.decide(wizz,{gov::ops::role({"og","OG","#f2c94c",50,{},true}),gov::ops::grant(mart,"og"),gov::ops::grant(ath,"og"),gov::ops::grant(dejan,"moderator"),
+                       gov::ops::category({"guests","Guests",10}),gov::ops::room(gov::Room{"mersenne","mersenne-forum","For our friends of the Mersenne forum","guests",10})});
+    world.say(rob,"Welcome to the friends of the Mersenne forum. You have your own colour here.",42);
+    world.say(mart,"Thanks! Happy to see prime gaps getting a home of their own.",40);
+    world.say(ath,"Is the merit record of this week already in the list?",33);
+    world.say(dejan,"Yes, it shows in [b]merit-records[/b] since this morning.",31);
+    world.say(noisy,"BUY CHEAP COINS NOW >>> totally-not-a-scam.example",12);
+    world.say(gapfan,"My rig found its first Gold tonight.",9);
+    world.say(wizz,"Well done! Roles, channels and moderation are now decided here, signed by our wallets.",4);
+    const QString spam=world.messages[4].id,pinned=world.messages[0].id;
+    world.decide(rob,{gov::ops::pin("global",pinned,true)});
+    QStringList asked;
+    Services services;
+    services.read=[&](ReadRequest request,Services::Reply done){if(request.section==Section::Chat)done(world.chat(request),{});else done({},"Not part of these pictures");};
+    services.govern=[&](GovernRequest request,std::function<void(GovernResult)> done){
+        if(!request.preview){world.decide(request.identity.subject,request.decisions);for(const auto op:request.decisions)asked<<op.toObject().value("t").toString();}
+        done({request.identity,request.requestId,true,{},{}});};
+    // An edit: the new text answers the message and starts with the mark, as the service folds it.
+    services.sendChat=[&](SendRequest request,std::function<void(SendResult)> done){
+        if(request.bbcode.startsWith(chatEditMark())&&!request.parents.isEmpty())world.edits.insert(request.parents.first(),request.bbcode.mid(chatEditMark().size()).trimmed());
+        else world.say(request.identity.subject,request.bbcode,0);
+        asked<<"sent";done({request.identity,request.channel,request.requestId,SendOutcome::Posted,QString(64,'9'),{}});};
+    ui::SocialView view(temp.filePath("drafts.json"),services);view.resize(1366,768);view.show();view.setIdentity({QString(64,'a'),wizz});view.selectSection(Section::Chat);
+    for(int i=0;i<20;++i)app.processEvents();
+    const auto save=[&](const QString& file,const QList<QWidget*>& above={}){for(int i=0;i<10;++i)app.processEvents();need(picture(view,above).save(out+"/"+file+".png"),"A picture was not saved");std::printf("%s/%s.png\n",qPrintable(out),qPrintable(file));};
+    auto* list=view.findChild<QListWidget*>("pgn-social-list-0");auto* channels=view.findChild<QListWidget*>("pgn-social-chat-channels");need(list&&channels,"The chat page has no message list or no rail");
+    need(row(list,spam),"The trial messages are not shown");
+    save("chat-1-salons-roles-couleurs");
+    // The menu of a message written by someone else, as an owner sees it.
+    list->setCurrentItem(row(list,spam));list->scrollToItem(row(list,spam));app.processEvents();
+    const auto at=list->visualItemRect(row(list,spam)).center();
+    emit list->customContextMenuRequested(at);app.processEvents();
+    auto* menu=view.findChild<QMenu*>("pgn-social-context-0");
+    if(!menu){QContextMenuEvent event(QContextMenuEvent::Mouse,at,list->viewport()->mapToGlobal(at));QApplication::sendEvent(list->viewport(),&event);app.processEvents();menu=view.findChild<QMenu*>("pgn-social-context-0");}
+    need(menu,"A message has no menu");
+    QAction* remove=nullptr;QMenu* quiet=nullptr;for(auto* action:menu->actions()){if(action->objectName()=="pgn-social-delete-message")remove=action;if(action->menu()&&action->menu()->objectName()=="pgn-social-timeout-menu")quiet=action->menu();}
+    need(remove,"An owner is not offered to delete a message");
+    save("chat-2-menu-d-un-message",{menu});
+    if(quiet){quiet->popup(menu->mapToGlobal(QPoint(menu->width()-4,menu->actionGeometry(quiet->menuAction()).top())));save("chat-3-menu-mise-en-sourdine",{menu,quiet});quiet->hide();}
+    // Deleting: a question first, then the message leaves the conversation.
+    remove->trigger();menu->hide();app.processEvents();
+    auto* question=view.window()->findChild<QMessageBox*>("pgn-social-confirm");need(question,"Deleting a message asks nothing");
+    save("chat-4-supprimer-confirmation",{question});
+    auto* yes=question->findChild<QPushButton*>("pgn-social-confirm-yes");need(yes,"The question has no button that acts");yes->click();
+    for(int i=0;i<30;++i)app.processEvents();
+    need(asked.contains("del")&&!row(list,spam),"A deleted message is still shown");
+    save("chat-5-apres-suppression");
+    // The rail's menu on a channel, as an owner sees it.
+    QListWidgetItem* room=nullptr;for(int r=0;r<channels->count();++r)if(channels->item(r)->data(Qt::UserRole).toString()=="mersenne")room=channels->item(r);need(room,"A created channel is not in the rail");
+    emit channels->customContextMenuRequested(channels->visualItemRect(room).center());app.processEvents();
+    auto* railMenu=view.findChild<QMenu*>("pgn-social-channel-menu");need(railMenu,"A channel has no menu");
+    save("chat-6-menu-d-un-salon",{railMenu});railMenu->hide();
+    // The members column's menu.
+    if(auto* members=view.findChild<QListWidget*>("pgn-social-chat-members")){QListWidgetItem* who=row(members,gapfan);
+        if(who){emit members->customContextMenuRequested(members->visualItemRect(who).center());app.processEvents();
+            QMenu* memberMenu=nullptr;for(auto* each:view.findChildren<QMenu*>())if(each->isVisible()&&each!=railMenu&&each!=menu)memberMenu=each;
+            if(memberMenu){save("chat-7-menu-d-un-membre",{memberMenu});
+                // Banning: a question, with a box to tick to delete the member's messages too.
+                QAction* ban=nullptr;for(auto* action:memberMenu->actions())if(action->objectName()=="pgn-social-ban-member")ban=action;need(ban,"An owner is not offered to ban a member");
+                ban->trigger();memberMenu->hide();app.processEvents();
+                QMessageBox* sure=nullptr;for(auto* box:view.window()->findChildren<QMessageBox*>("pgn-social-confirm"))if(box->isVisible())sure=box;need(sure,"Banning asks nothing");
+                auto* purge=sure->findChild<QCheckBox*>("pgn-social-ban-purge");need(purge,"Banning does not offer to delete the member's messages");purge->setChecked(true);
+                save("chat-8-bannir-confirmation",{sure});
+                auto* go=sure->findChild<QPushButton*>("pgn-social-confirm-yes");need(go,"The ban question has no button that acts");go->click();for(int i=0;i<30;++i)app.processEvents();
+                need(asked.contains("ban")&&asked.contains("wipe")&&world.state->banned(gapfan),"The ban with its box ticked was not decided");
+                bool gone=true;for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==world.messages[5].id)gone=false;need(gone,"The messages of a banned member are still shown");
+                save("chat-9-apres-bannissement");}}}
+    // One's own message: edit it.
+    const QString mine=world.messages[6].id;need(row(list,mine),"One's own message is not shown");
+    list->setCurrentItem(row(list,mine));app.processEvents();emit list->customContextMenuRequested(list->visualItemRect(row(list,mine)).center());app.processEvents();
+    QMenu* ownMenu=nullptr;for(auto* each:view.findChildren<QMenu*>("pgn-social-context-0"))if(each->isVisible())ownMenu=each;need(ownMenu,"One's own message has no menu");
+    QAction* edit=nullptr;for(auto* action:ownMenu->actions())if(action->objectName()=="pgn-social-edit-message")edit=action;need(edit,"A member is not offered to edit their own message");
+    save("chat-10-menu-de-son-message",{ownMenu});
+    edit->trigger();ownMenu->hide();app.processEvents();
+    auto* editor=view.window()->findChild<QInputDialog*>("pgn-social-edit");need(editor,"Editing a message opens nothing");
+    editor->setTextValue("Well done! Roles, channels and moderation are decided here now, each decision signed by a wallet.");
+    save("chat-11-modifier-son-message",{editor});
+    editor->accept();for(int i=0;i<40;++i)app.processEvents();
+    need(world.edits.contains(mine),"An edited message was not sent");
+    save("chat-12-message-modifie");
+    return 0;
+}

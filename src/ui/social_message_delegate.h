@@ -276,12 +276,13 @@ public:
             painter->setFont(face(15,QFont::DemiBold));
             if(!probed_&&parent()){probed_=true;parent()->setProperty("pgn_actual_author_font",SocialActualFont(painter->font()));
                 parent()->setProperty("pgn_actual_body_font",SocialActualFont(face(M::BodyPixels)));}
-            painter->setPen(D::color(message.own?D::Accent:D::Text));
+            painter->setPen(D::roleColor(message.nameColor,message.own?D::Accent:D::Text));   // a role's colour, as in the members column
             const auto name=painter->fontMetrics().elidedText(author,Qt::ElideRight,qMax(80,r.width()-M::TextLeft-220));
             const QRect nameRect(r.left()+M::TextLeft,top-2,painter->fontMetrics().horizontalAdvance(name)+2,M::NameLine);
             painter->drawText(nameRect,Qt::AlignLeft|Qt::AlignVCenter,name);
             QString stamp=social::timelineStamp(message.time,now,zone);
             if(message.pinned)stamp+=QString::fromUtf8(" · pinned");
+            if(message.edited)stamp+=QString::fromUtf8(" · edited");
             if(message.delivery==social::Delivery::Sending)stamp=message.deliveryNote.isEmpty()?QString::fromUtf8("sending…"):QString::fromUtf8("sending… your node is busy");
             else if(message.delivery==social::Delivery::Failed)stamp="not sent";
             painter->setFont(face(11));painter->setPen(D::color(message.delivery==social::Delivery::Failed?D::Danger:D::TextFaint));

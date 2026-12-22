@@ -29,6 +29,10 @@
 #include "ui/social_compose_frame.h"
 #include <QStyleOptionHeader>
 #include "ui/social_access_dialog.h"
+#include "social/social_access.h"
+#include "social/social_governance.h"
+#include <QInputDialog>
+#include <QMessageBox>
 #include "ui/social_controls.h"
 #include "ui/social_presentation.h"
 #include "ui/social_chat_list.h"
@@ -235,13 +239,13 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* heading=text("Network");heading->setProperty("heading",true);railBox->addWidget(heading);auto* caption=text("Text channels");caption->setProperty("caption",true);railBox->addWidget(caption);
             channels_=new QListWidget;channels_->setObjectName("pgn-social-chat-channels");channels_->setItemDelegate(new SocialChannelDelegate(channels_));channels_->setMouseTracking(true);channels_->setAccessibleName("Text channels from the authenticated service");railBox->addWidget(channels_,1);
             connect(channels_,&QListWidget::itemActivated,this,[this]{selectChannel();});connect(channels_,&QListWidget::itemClicked,this,[this]{selectChannel();});
-            auto* access=new QPushButton("Roles && members");access->setObjectName("pgn-social-open-access");railBox->addWidget(access);connect(access,&QPushButton::clicked,this,[this]{openAccess();});columns->addWidget(rail);
-            channels_->setContextMenuPolicy(Qt::CustomContextMenu);connect(channels_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=channels_->itemAt(pos);if(!item)item=channels_->currentItem();if(!item)return;const QString id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);auto* copy=menu->addAction("Copy channel ID");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* permissions=menu->addAction("Channel permissions…");connect(permissions,&QAction::triggered,this,[this,id]{openAccess({},id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(channels_->viewport()->mapToGlobal(pos));});
+            auto* access=new QPushButton("Chat settings");access->setToolTip("Roles, members, channels, bans and the log of what was decided");access->setObjectName("pgn-social-open-access");railBox->addWidget(access);connect(access,&QPushButton::clicked,this,[this]{openAccess();});columns->addWidget(rail);
+            channels_->setContextMenuPolicy(Qt::CustomContextMenu);connect(channels_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){channelMenu(pos);});
             auto* conversation=new QWidget;conversation->setObjectName("pgn-social-conversation");auto* cb=vertical(conversation,14);cb->setSpacing(12);cb->addWidget(browse,1);cb->addWidget(makeComposer(i));
             auto* side=new QFrame;side->setObjectName("pgn-social-members-pane");side->setMinimumWidth(MembersMinimumWidth);side->setMaximumWidth(MembersMaximumWidth);membersPane_=side;auto* mb=vertical(side,14);memberCount_=text("Participants unavailable");memberCount_->setProperty("caption",true);mb->addWidget(memberCount_);
             members_=new QListWidget;members_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);members_->setTextElideMode(Qt::ElideRight);members_->setObjectName("pgn-social-chat-members");members_->setItemDelegate(new SocialMemberDelegate(members_));members_->setAccessibleName("Authenticated channel participants and reported presence");mb->addWidget(members_,1);
             connect(members_,&QListWidget::itemActivated,this,[this]{if(members_->currentItem())openAccess(members_->currentItem()->data(Qt::UserRole).toString());});
-            members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);if(id!=identity_.subject){const auto name=item->text().section('\n',0,0);auto* mention=menu->addAction("Mention");connect(mention,&QAction::triggered,this,[this,name]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+name+" ");editor->setFocus(Qt::OtherFocusReason);});}auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});auto* manage=menu->addAction("Roles & member actions…");connect(manage,&QAction::triggered,this,[this,id]{openAccess(id);});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
+            members_->setContextMenuPolicy(Qt::CustomContextMenu);connect(members_,&QListWidget::customContextMenuRequested,this,[this](QPoint pos){auto* item=members_->itemAt(pos);if(!item)item=members_->currentItem();if(!item||item->data(Qt::UserRole).toString().isEmpty())return;const auto id=item->data(Qt::UserRole).toString();auto* menu=SocialMenu(this);menu->setProperty("socialSurface",true);if(id!=identity_.subject){const auto name=item->text().section('\n',0,0);auto* mention=menu->addAction("Mention");connect(mention,&QAction::triggered,this,[this,name]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+name+" ");editor->setFocus(Qt::OtherFocusReason);});}auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});menu->addSeparator();memberActions(menu,id,item->text().section('\n',0,0));connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(members_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));});
             // The members column can be widened to read full names, like the other split panes (Alex, 18 Dec 2026);
             // it opens at a fixed width, never fitted to the longest name, and a width set by hand is kept.
             auto* split=new QSplitter(Qt::Horizontal);split->setObjectName("pgn-social-members-split");split->setChildrenCollapsible(false);split->setHandleWidth(6);
@@ -444,7 +448,7 @@ bool SocialView::restoreLeaderboard(){
 void SocialView::setIdentity(social::Identity identity){
     if(identity==identity_)return;if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
     legacyDraftChannel_.clear();legacyAutoOnly_=false;channelTitle_->setProperty("channelId",QString{});
-    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();if(accessDialog_)delete accessDialog_;
+    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();rules_.reset();people_.clear();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
@@ -1170,7 +1174,7 @@ void SocialView::read(int i,bool more){
         if(error.isEmpty()&&i==0&&!data.chatHistoryGeneration.isEmpty()){
             if(more&&p.chatHistoryGeneration!=data.chatHistoryGeneration)error="Chat history source changed; refresh before loading older messages.";
             if(p.chatHistoryGeneration==data.chatHistoryGeneration){QMap<QString,const social::Entry*> prior;for(const auto& entry:p.entries)prior.insert(entry.id,&entry);
-                for(const auto& entry:data.entries)if(prior.contains(entry.id)){const auto& old=*prior[entry.id];if(old.authorId!=entry.authorId||old.body!=entry.body||old.createdUtc!=entry.createdUtc||old.bbcode!=entry.bbcode){error="Chat history contains a conflicting immutable message ID.";break;}}
+                for(const auto& entry:data.entries)if(prior.contains(entry.id)){const auto& old=*prior[entry.id];if(old.authorId!=entry.authorId||(old.body!=entry.body&&!entry.edited)||old.createdUtc!=entry.createdUtc||old.bbcode!=entry.bbcode){error="Chat history contains a conflicting immutable message ID.";break;}}
             }
         }
          if(error.isEmpty()&&more){QSet<QString> ids;if(i==3){if(p.leaderboardPeriod!=data.leaderboardPeriod)error="Leaderboard anchor or UTC interval changed; refresh the ranking.";for(const auto& item:p.miners)ids.insert(item.id);for(const auto& item:data.miners)if(ids.contains(item.id))error="Page overlaps loaded miner identities.";}
@@ -1220,7 +1224,6 @@ void SocialView::read(int i,bool more){
 }
 void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 rankOffset){
     if(data.access){const auto error=social::validateAccess(*data.access,identity_);
-        if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->observeAccess(*data.access);
         if(error.isEmpty())access_=data.access;else access_.reset();}
     if(i==0){pages_[0].canSend=data.chatSend&&data.chatSend->allowed;pages_[0].sendWhy=data.chatSend?data.chatSend->reason:QString{};if(!append)chatDirectory(data);updateChatSend();}
     auto& p=pages_[i];const bool continuous=i==0&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration==data.chatHistoryGeneration;
@@ -1260,6 +1263,14 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
                 if(name!=labels.cend())entry.author=name.value();
             }
         }else if(append)p.entries+=data.entries;else p.entries=data.entries;
+        // A message its author corrected takes its new text.
+        if(i==0&&!append){QHash<QString,const social::Entry*> fresh;for(const auto& e:data.entries)if(e.edited)fresh.insert(e.id,&e);
+            if(!fresh.isEmpty())for(auto& e:p.entries)if(const auto it=fresh.constFind(e.id);it!=fresh.cend()){e.body=(*it)->body;e.edited=true;}}
+        // Messages already on screen follow the decisions too: one removed, or written by someone since banned, leaves;
+        // a name takes the colour of its role, a pin shows.
+        if(i==0&&data.governance){const auto& rules=*data.governance;const auto room=data.channel;
+            p.entries.erase(std::remove_if(p.entries.begin(),p.entries.end(),[&](const social::Entry& e){return !rules.shows(e.id,e.authorId,room,e.createdUtc.toMSecsSinceEpoch());}),p.entries.end());
+            for(auto& e:p.entries){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned(room,e.id);}}
         std::stable_sort(p.entries.begin(),p.entries.end(),[i](const auto& a,const auto& b){const auto x=i==2&&a.lastActivity.isValid()?a.lastActivity:a.createdUtc,y=i==2&&b.lastActivity.isValid()?b.lastActivity:b.createdUtc;return x==y?a.id<b.id:i==0?x<y:x>y;});
         if(i==0&&p.entries.size()>LoadedLimit){p.entries.remove(0,p.entries.size()-LoadedLimit);p.nextCursor=p.entries.first().id;}
         if(i==0){const QSet<QString> removed(data.removedContent.begin(),data.removedContent.end()),pinned(data.pinnedContent.begin(),data.pinnedContent.end());p.entries.erase(std::remove_if(p.entries.begin(),p.entries.end(),[&](const auto& e){return removed.contains(e.id);}),p.entries.end());for(auto& e:p.entries)e.pinned=pinned.contains(e.id);}
@@ -1374,10 +1385,16 @@ void SocialView::chatDirectory(const social::Snapshot& data){
     if(protectLegacy||chatDraftKey()!=oldDraft)loadEditor(0);
     renderChannels(data);
     channels_->setToolTip(data.channels?"Only channels supplied by the authenticated service.":"Channel directory unavailable.");
+    rules_=data.governance;people_=data.people;
+    if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_);
     chatParticipants_=data.participants;renderMembers();
 }
 void SocialView::renderMembers(){
-    social::MembersInput in;in.self=identity_.subject;if(chatParticipants_)in.participants=*chatParticipants_;if(access_)in.roles=access_->roles;
+    social::MembersInput in;in.self=identity_.subject;if(chatParticipants_)in.participants=*chatParticipants_;
+    // The owners, then the roles shown apart, each group under its name; a name takes the colour of its highest coloured role.
+    if(rules_){in.roles.append({"@owner","Owners",social::gov::Top,{},false});
+        for(const auto& role:rules_->roles)if(role.hoist)in.roles.append({role.id,role.name,role.position,{},false});
+        for(auto& person:in.participants){if(rules_->owner(person.id))person.roleIds<<"@owner";const auto colour=rules_->nameColor(person.id);if(!colour.isEmpty())in.colors.insert(person.id,colour);}}
     // The leaderboard already on screen, or any period already fetched, says who is mining.
     if(!pages_[3].miners.isEmpty()){in.miners=pages_[3].miners;if(pages_[3].leaderboardPeriod)in.tip=pages_[3].leaderboardPeriod->height;}
     else for(const auto& cached:leaderboardCache_)if(cached&&!cached->miners.isEmpty()){in.miners=cached->miners;if(cached->leaderboardPeriod)in.tip=cached->leaderboardPeriod->height;break;}
@@ -1389,7 +1406,7 @@ void SocialView::renderMembers(){
     for(const auto& row:rows){
         if(row.heading){auto* heading=new QListWidgetItem(QString::fromUtf8("%1 \u2014 %2").arg(row.title).arg(row.count),members_);heading->setFlags(Qt::NoItemFlags);continue;}
         const auto name=SocialDisplayName(row.id,row.name);auto* item=new QListWidgetItem(name+(row.status.isEmpty()?QString{}:"\n"+row.status),members_);
-        item->setData(Qt::UserRole,row.id);item->setData(MemberMiningRole,row.mining);item->setData(MemberSelfRole,row.self);item->setData(MemberMinerRole,row.minerId);
+        item->setData(Qt::UserRole,row.id);item->setData(MemberMiningRole,row.mining);item->setData(MemberSelfRole,row.self);item->setData(MemberMinerRole,row.minerId);item->setData(MemberColorRole,row.color);
         item->setToolTip(safeTip(name+"\n"+row.id+(row.status.isEmpty()?QString{}:"\n"+row.status)));
         if(row.id==selected&&!selected.isEmpty())members_->setCurrentItem(item);
     }
@@ -1531,12 +1548,143 @@ void SocialView::sendChat(){
 }
 void SocialView::selectChannel(){
     auto* item=channels_->currentItem();if(!item)return;const QString chosen=item->data(Qt::UserRole).toString();if(chosen.isEmpty()||chosen==channel_)return;
-    if(dirty_)saveDrafts();static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();replyToMessage({});channel_=chosen;if(accessDialog_)delete accessDialog_;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberRows_.clear();chatParticipants_.reset();memberCount_->setText("Participants loading…");
+    if(dirty_)saveDrafts();static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();replyToMessage({});channel_=chosen;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberRows_.clear();chatParticipants_.reset();memberCount_->setText("Participants loading…");
     p.chatHistoryGeneration.clear();channelTitle_->setProperty("channelId",chosen);channelTitle_->setText(item->text());loadEditor(0);renderChat();read(0);
 }
 void SocialView::openAccess(QString member,QString channel){
-    if(accessDialog_){accessDialog_->raise();accessDialog_->activateWindow();return;}
-    auto* dialog=new SocialAccessDialog(identity_,access_,services_,channel.isEmpty()?channelTitle_->property("channelId").toString():channel,member,this);dialog->setAttribute(Qt::WA_DeleteOnClose);accessDialog_=dialog;dialog->show();
+    if(auto* open=dynamic_cast<SocialAccessDialog*>(accessDialog_.data())){
+        if(!member.isEmpty())open->openMember(member);else if(!channel.isEmpty())open->openChannel(channel);
+        open->raise();open->activateWindow();return;}
+    // A window of its own, child of Horizon's window and not of this tab: it wears the house's style, not the chat's.
+    auto* dialog=new SocialAccessDialog(identity_,rules_,people_,services_,channel,member,window());dialog->setAttribute(Qt::WA_DeleteOnClose);accessDialog_=dialog;
+    const QPointer<SocialView> weak(this);dialog->decided=[weak]{if(weak)weak->read(0);};dialog->show();
+}
+// ---- Deciding from the chat itself. The same rule that judges the network says what is offered here. ----
+QString SocialView::refusedDecision(const QJsonObject& decision)const{
+    namespace gov=social::gov;
+    if(!rules_||!services_.govern||!identity_.valid())return "Not connected to the chat.";
+    const auto now=QDateTime::currentMSecsSinceEpoch();
+    if(rules_->muted(identity_.subject,now))return "You are timed out.";
+    if(const auto shape=gov::opError(decision);!shape.isEmpty())return shape;
+    return gov::refusal(*rules_,identity_.subject,decision,qMax(now,rules_->latest+1));
+}
+void SocialView::confirm(const QString& title,const QString& body,const QString& act,std::function<void()> yes){
+    auto* box=new QMessageBox(QMessageBox::NoIcon,title,body,QMessageBox::NoButton,window());box->setObjectName("pgn-social-confirm");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setStyleSheet(SocialQuestionStyle());auto* go=box->addButton(act,QMessageBox::AcceptRole);go->setObjectName("pgn-social-confirm-yes");go->setProperty("pgnRole",act.startsWith("Delete")?"danger":"act");
+    box->setDefaultButton(box->addButton(QMessageBox::Cancel));connect(go,&QPushButton::clicked,box,[yes=std::move(yes)]{yes();});box->open();
+}
+void SocialView::askText(const QString& title,const QString& label,const QString& value,int limit,std::function<void(QString)> done){
+    auto* box=new QInputDialog(window());box->setObjectName("pgn-social-ask");box->setWindowTitle(title);box->setLabelText(label);box->setInputMode(QInputDialog::TextInput);box->setTextValue(value);box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setStyleSheet(SocialQuestionStyle());if(auto* line=box->findChild<QLineEdit*>())line->setMaxLength(limit);
+    connect(box,&QInputDialog::textValueSelected,this,[done=std::move(done)](const QString& text){if(!text.trimmed().isEmpty())done(text.trimmed());});box->open();
+}
+// Signed by the wallet, then judged by every Horizon. Nothing is shown as done before this node has read it back.
+// rehearse: first ask, without signing, what of other members' work could not be kept, and let the reader choose.
+void SocialView::decide(QJsonArray decisions,QString doing,bool rehearse){
+    if(!services_.govern||decisions.isEmpty()||!identity_.valid())return;
+    const QPointer<SocialView> weak(this);const auto identity=identity_;
+    pageState(0,"loading",doing+QString::fromUtf8("\u2026"));
+    services_.govern({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),decisions,rehearse},[weak,identity,decisions,doing,rehearse](social::GovernResult result){
+        if(!weak||weak->identity_!=identity)return;
+        if(!result.accepted){weak->pageState(0,"denied","Refused · "+result.reason.left(200),result.reason);return;}
+        if(!rehearse){weak->pageState(0,"ready",doing+" · done");weak->read(0);return;}
+        if(result.lost.isEmpty()){weak->decide(decisions,doing);return;}
+        auto lost=result.lost.mid(0,10);if(result.lost.size()>10)lost<<QString("and %1 more").arg(result.lost.size()-10);
+        weak->pageState(0,"ready",{});
+        weak->confirm("Some decisions cannot be kept","This takes a right away from someone. What that member decided with it is normally kept under your name, but you may not decide the following yourself, so it would be undone:\n\n- "+lost.join("\n- ")+"\n\nContinue?",
+                      "Continue",[weak,decisions,doing]{if(weak)weak->decide(decisions,doing);});
+    });
+}
+// One's own message, corrected: the new text is signed like any message and takes the place of the old one in every
+// Horizon of this version. Older Horizons show it as a reply to the original.
+void SocialView::editMessage(const QString& id,const QString& text,const QString& channel){
+    auto* box=new QInputDialog(window());box->setObjectName("pgn-social-edit");box->setWindowTitle("Edit message");box->setLabelText("Your message. Formatting shows as its tags, for example [b]bold[/b].");
+    box->setInputMode(QInputDialog::TextInput);box->setOption(QInputDialog::UsePlainTextEditForTextInput);box->setTextValue(text);box->setOkButtonText("Save");box->setAttribute(Qt::WA_DeleteOnClose);box->setStyleSheet(SocialQuestionStyle());box->resize(560,280);
+    connect(box,&QInputDialog::textValueSelected,this,[this,id,text,channel](const QString& typed){
+        const auto next=typed.trimmed();if(next.isEmpty()||next==text||!services_.sendChat)return;
+        if(next.size()>3900){pageState(0,"denied",QString::fromUtf8("Not saved \u00b7 the message is too long"));return;}
+        const QPointer<SocialView> weak(this);const auto identity=identity_;pageState(0,"loading",QString::fromUtf8("Saving your edit\u2026"));
+        services_.sendChat({identity_,channel,QUuid::createUuid().toString(QUuid::WithoutBraces),social::chatEditMark()+next,{id}},[weak,identity](social::SendResult result){
+            if(!weak||weak->identity_!=identity||result.outcome==social::SendOutcome::Waiting)return;
+            if(result.outcome==social::SendOutcome::Rejected||result.outcome==social::SendOutcome::Uncertain){weak->pageState(0,"denied",QString::fromUtf8("Edit not saved \u00b7 ")+result.reason.left(160),result.reason);return;}
+            weak->pageState(0,"ready","Message edited");weak->read(0);});
+    });
+    box->open();
+}
+// What may be done about a member, in a menu: only what this identity may decide, as in Discord.
+void SocialView::memberActions(QMenu* menu,const QString& member,const QString& name){
+    namespace gov=social::gov;
+    if(!rules_||!gov::memberText(member))return;
+    const auto rules=rules_;const auto me=identity_.subject;const auto now=QDateTime::currentMSecsSinceEpoch();const auto who=name.left(40);
+    if(member!=me&&!rules->owner(member)){
+        if(refusedDecision(gov::ops::timeout(member,now,now+60000)).isEmpty()){
+            if(rules->muted(member,now)){auto* end=menu->addAction("End timeout");connect(end,&QAction::triggered,this,[this,member,who]{decide({social::gov::ops::lift(member,false)},"Ending the timeout of "+who);});}
+            else{auto* quiet=menu->addMenu("Time out "+who);quiet->setObjectName("pgn-social-timeout-menu");
+                for(const auto& choice:QList<QPair<QString,qint64>>{{"60 seconds",60},{"5 minutes",300},{"10 minutes",600},{"1 hour",3600},{"1 day",86400},{"1 week",604800}}){
+                    auto* entry=quiet->addAction(choice.first);const qint64 length=choice.second*1000;
+                    connect(entry,&QAction::triggered,this,[this,member,who,length]{const auto at=QDateTime::currentMSecsSinceEpoch();decide({social::gov::ops::timeout(member,at,at+length)},"Timing out "+who);});}}
+        }
+        if(rules->bans.contains(member)){if(refusedDecision(gov::ops::lift(member,true)).isEmpty()){auto* lift=menu->addAction("Lift ban");connect(lift,&QAction::triggered,this,[this,member,who]{decide({social::gov::ops::lift(member,true)},"Lifting the ban of "+who);});}}
+        else if(refusedDecision(gov::ops::ban(member,{},now)).isEmpty()){auto* ban=menu->addAction("Ban "+who+QString::fromUtf8("\u2026"));ban->setObjectName("pgn-social-ban-member");
+            connect(ban,&QAction::triggered,this,[this,member,who]{auto* box=SocialBanQuestion(window(),who,[this,member,who](bool purge){
+                    const auto at=QDateTime::currentMSecsSinceEpoch();QJsonArray decisions{social::gov::ops::ban(member,{},at)};if(purge)decisions.append(social::gov::ops::wipe(member,at));decide(decisions,"Banning "+who);});
+                box->setStyleSheet(SocialQuestionStyle());box->open();});}
+        if(rules->wipes.contains(member)&&refusedDecision(gov::ops::restore(member)).isEmpty()){auto* back=menu->addAction("Restore their deleted messages");connect(back,&QAction::triggered,this,[this,member,who]{decide({social::gov::ops::restore(member)},"Restoring the messages of "+who);});}
+    }
+    if(!rules->owner(member)){
+        QMenu* held=nullptr;
+        for(const auto& role:rules->orderedRoles()){
+            if(role.id=="everyone")continue;const bool has=rules->grants.value(member).contains(role.id);
+            const auto decision=has?gov::ops::revoke(member,role.id):gov::ops::grant(member,role.id);if(!refusedDecision(decision).isEmpty())continue;
+            if(!held){held=menu->addMenu("Roles");held->setObjectName("pgn-social-roles-menu");}
+            auto* entry=held->addAction(role.name);entry->setCheckable(true);entry->setChecked(has);
+            const auto label=(has?"Taking the role ":"Giving the role ")+role.name;
+            connect(entry,&QAction::triggered,this,[this,decision,label,has]{decide({decision},label,has);});
+        }
+    }
+    auto* settings=menu->addAction(QString::fromUtf8("Member settings\u2026"));connect(settings,&QAction::triggered,this,[this,member]{openAccess(member);});
+}
+// The rail's menu: creating, renaming, ordering and deleting channels and categories, for who may; for everyone
+// else, what it always offered.
+void SocialView::channelMenu(const QPoint& pos){
+    namespace gov=social::gov;
+    auto* item=channels_->itemAt(pos);const QString id=item?item->data(Qt::UserRole).toString():QString{};
+    auto* menu=SocialMenu(this);menu->setObjectName("pgn-social-channel-menu");menu->setProperty("socialSurface",true);menu->setToolTipsVisible(true);
+    const auto rules=rules_;const bool manager=rules&&services_.govern&&identity_.valid()&&rules->has(identity_.subject,gov::perm::Channels)&&!rules->muted(identity_.subject,QDateTime::currentMSecsSinceEpoch());
+    const bool known=rules&&rules->rooms.contains(id);const auto room=known?rules->rooms.value(id):gov::Room{};
+    const auto offer=[&](QMenu* where,const QString& text,const QString& no,std::function<void()> run){auto* entry=where->addAction(text);entry->setEnabled(no.isEmpty());entry->setToolTip(no.isEmpty()?QString{}:safeTip(no));connect(entry,&QAction::triggered,this,std::move(run));return entry;};
+    if(manager){
+        const auto category=known&&!gov::looseRoom(*rules,room)?room.category:QString{};
+        offer(menu,QString::fromUtf8("New channel\u2026"),rules->rooms.size()>=gov::MaxRooms?QString("There are already as many channels as the chat allows."):QString{},[this,category]{askText("New channel","Name of the channel",{},32,[this,category](QString name){
+            if(!rules_)return;const auto fresh=social::gov::newRoom(*rules_,name,category);if(fresh.id.isEmpty()){pageState(0,"denied","Refused · choose another name");return;}decide({social::gov::ops::room(fresh)},"Creating #"+name);});});
+        offer(menu,QString::fromUtf8("New category\u2026"),rules->categories.size()>=gov::MaxCategories?QString("There are already as many categories as the chat allows."):QString{},[this]{askText("New category","Name of the category",{},32,[this](QString name){
+            if(!rules_)return;const auto fresh=social::gov::newCategory(*rules_,name);if(fresh.id.isEmpty()){pageState(0,"denied","Refused · choose another name");return;}decide({social::gov::ops::category(fresh)},"Creating the category "+name);});});
+        if(known){
+            menu->addSeparator();
+            offer(menu,QString::fromUtf8("Rename\u2026"),{},[this,room]{askText("Rename channel","Name of the channel",room.name,32,[this,room](QString name){auto next=room;next.name=name;decide({social::gov::ops::room(next)},"Renaming to #"+name);});});
+            offer(menu,QString::fromUtf8("Edit topic\u2026"),{},[this,room]{askText("Channel topic","What this channel is for",room.topic,120,[this,room](QString topic){auto next=room;next.topic=topic;decide({social::gov::ops::room(next)},"Saving the topic");});});
+            const auto up=gov::moveRoom(*rules,id,-1),down=gov::moveRoom(*rules,id,1);
+            offer(menu,"Move up",up.isEmpty()?QString("Already the first."):QString{},[this,up]{decide(up,"Moving the channel");});
+            offer(menu,"Move down",down.isEmpty()?QString("Already the last."):QString{},[this,down]{decide(down,"Moving the channel");});
+            if(!rules->categories.isEmpty()){auto* to=menu->addMenu("Move to");to->setObjectName("pgn-social-move-menu");
+                const auto place=[&](const QString& text,const QString& target){offer(to,text,target==category?QString("It is already there."):QString{},[this,room,target]{if(!rules_)return;auto next=room;next.category=target;next.position=social::gov::newRoom(*rules_,room.name,target).position;decide({social::gov::ops::room(next)},"Moving the channel");});};
+                place("No category",{});for(const auto& each:rules->orderedCategories())place(each.name,each.id);}
+            if(!room.feed)offer(menu,QString::fromUtf8("Who writes here\u2026"),{},[this,id]{openAccess({},id);});
+            if(!category.isEmpty()){const auto group=rules->categories.value(category);auto* sub=menu->addMenu("Category "+group.name.left(24));sub->setObjectName("pgn-social-category-menu");
+                offer(sub,QString::fromUtf8("Rename\u2026"),{},[this,group]{askText("Rename category","Name of the category",group.name,32,[this,group](QString name){auto next=group;next.name=name;decide({social::gov::ops::category(next)},"Renaming the category");});});
+                const auto earlier=gov::moveCategory(*rules,category,-1),later=gov::moveCategory(*rules,category,1);
+                offer(sub,"Move up",earlier.isEmpty()?QString("Already the first."):QString{},[this,earlier]{decide(earlier,"Moving the category");});
+                offer(sub,"Move down",later.isEmpty()?QString("Already the last."):QString{},[this,later]{decide(later,"Moving the category");});
+                offer(sub,QString::fromUtf8("Delete category\u2026"),{},[this,group]{confirm("Delete category","Delete the category \""+group.name+"\"?\n\nIts channels are kept: they go back above the categories.","Delete category",[this,group]{decide({social::gov::ops::removeCategory(group.id)},"Deleting the category");});});}
+            menu->addSeparator();
+            offer(menu,QString::fromUtf8("Delete channel\u2026"),refusedDecision(gov::ops::removeRoom(id)),[this,room]{confirm("Delete channel","Delete the channel #"+room.name+"?\n\nIt leaves the list of every Horizon of this version. Its messages are not erased from the machines that already hold them, and older Horizons keep showing the channel.",
+                "Delete channel",[this,room]{decide({social::gov::ops::removeRoom(room.id)},"Deleting #"+room.name);});});
+        }
+        menu->addSeparator();
+    }
+    if(!id.isEmpty()){auto* copy=menu->addAction("Copy channel ID");connect(copy,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});}
+    auto* settings=menu->addAction(QString::fromUtf8("Chat settings\u2026"));connect(settings,&QAction::triggered,this,[this]{openAccess();});
+    connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(channels_->viewport()->mapToGlobal(pos.x()<0?QPoint(20,20):pos));
 }
 void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
     auto& p=pages_[i];QString content,id,member,parent;bool replyTarget=false;QWidget* target=p.list?static_cast<QWidget*>(p.list):static_cast<QWidget*>(p.ranking);QPoint point=pos;
@@ -1556,18 +1704,28 @@ void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
     auto* copy=menu->addAction(i==3?"Copy miner name":"Copy source text");connect(copy,&QAction::triggered,this,[content]{QApplication::clipboard()->setText(content);});
     auto* copyId=menu->addAction(i==3?"Copy public miner ID":"Copy item ID");connect(copyId,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});
     if(i==3){QStringList keys;for(const auto& miner:p.miners)if(miner.id==id&&miner.publicIdentity){keys=miner.publicIdentity->signingScripts;break;}auto* link=menu->addAction("Link this Native identity to my Social key...");link->setEnabled(bool(services_.publicNameLink)&&!keys.isEmpty());connect(link,&QAction::triggered,this,[this,keys]{if(services_.publicNameLink)services_.publicNameLink(identity_,keys);});}
-    if(!member.isEmpty()){menu->addSeparator();auto* memberAction=menu->addAction("Roles & member actions…");connect(memberAction,&QAction::triggered,this,[this,member]{openAccess(member);});}
+    if(i==0&&!reading&&rules_&&!id.startsWith("pending:")){
+        namespace gov=social::gov;const auto rules=rules_;const auto me=identity_.subject;const auto room=currentChannel();
+        menu->addSeparator();
+        const bool pinned=rules->pinned(room,id);const auto pin=gov::ops::pin(room,id,!pinned);
+        if(refusedDecision(pin).isEmpty()){auto* entry=menu->addAction(pinned?"Unpin message":"Pin message");entry->setObjectName("pgn-social-pin-message");connect(entry,&QAction::triggered,this,[this,pin,pinned]{decide({pin},pinned?"Unpinning the message":"Pinning the message");});}
+        // One's own message, or the message of someone placed below with "Manage messages": what every Horizon will honour.
+        const bool mine=member==me;
+        if(mine&&services_.sendChat&&pages_[0].canSend){auto* entry=menu->addAction(QString::fromUtf8("Edit message\u2026"));entry->setObjectName("pgn-social-edit-message");
+            connect(entry,&QAction::triggered,this,[this,id,content,room]{editMessage(id,content,room);});}
+        const bool may=mine||rules->owner(me)||(!rules->owner(member)&&rules->level(me,gov::perm::Messages)>rules->rank(member));
+        if(may&&refusedDecision(gov::ops::removeMessage(id)).isEmpty()){auto* entry=menu->addAction(QString::fromUtf8("Delete message\u2026"));entry->setObjectName("pgn-social-delete-message");
+            connect(entry,&QAction::triggered,this,[this,id,mine]{confirm("Delete message",QString(mine?"Delete your message?":"Delete this message?")+"\n\nEvery Horizon of this version stops showing it. It cannot be erased from the machines that already received it, and older Horizons keep showing it.",
+                "Delete",[this,id]{decide({social::gov::ops::removeMessage(id)},"Deleting the message");});});}
+        if(!member.isEmpty()){menu->addSeparator();QString shown;for(int row=0;row<p.list->count();++row)if(p.list->item(row)->data(Qt::UserRole).toString()==id){shown=p.list->item(row)->data(AuthorRole).toString();break;}
+            memberActions(menu,member,shown.isEmpty()?SocialDisplayName(member):shown);}
+    }
+    else if(!member.isEmpty()){menu->addSeparator();auto* memberAction=menu->addAction("Roles & member actions…");connect(memberAction,&QAction::triggered,this,[this,member]{openAccess(member);});}
     QVector<QPair<QPointer<QAction>,std::shared_ptr<social::AccessRequest>>> focusedActions;
-    if(i<3){menu->addSeparator();for(const auto action:{social::AccessAction::RemoveContent,social::AccessAction::PinContent}){
+    if(i>0&&i<3){menu->addSeparator();for(const auto action:{social::AccessAction::RemoveContent,social::AccessAction::PinContent}){
         social::AccessRequest r;r.identity=identity_;r.community=access_?access_->community:QString{};r.revision=access_?access_->revision:QString{};r.sessionReference=access_?access_->session.reference:QString{};r.channel=i==0?channelTitle_->property("channelId").toString():QString{};r.action=action;r.target=id;
         r.parent=parent;r.scope=static_cast<social::AccessScope>(i+1);const QString noun=i==0?"message":i==1?"publication":replyTarget?"reply":"topic";auto* entry=menu->addAction((action==social::AccessAction::RemoveContent?"Remove ":"Pin ")+noun);const auto error=social::unavailable(access_?&*access_:nullptr,r,bool(services_.manage));entry->setEnabled(error.isEmpty());entry->setToolTip(safeTip(error));const auto current=std::make_shared<social::AccessRequest>(r);focusedActions.append({entry,current});connect(entry,&QAction::triggered,this,[this,current]{manageContext(*current);});}
         if(!services_.manage){auto* reason=menu->addAction("Moderation unavailable · service not connected");reason->setEnabled(false);}
-    }
-    if(i==0&&services_.readAccess){const QPointer<SocialView> weak(this);const QPointer<QMenu> alive(menu);const auto identity=identity_;const auto channel=channelTitle_->property("channelId").toString();
-        for(const auto& entry:focusedActions){entry.first->setEnabled(false);entry.first->setToolTip("Checking current permissions…");}
-        services_.readAccess({identity,channel,{},{},{id}},[weak,alive,identity,focusedActions](social::AccessSnapshot snapshot,QString error){if(!weak||!alive||weak->identity_!=identity)return;if(error.isEmpty())error=social::validateAccess(snapshot,identity);if(error.isEmpty())weak->access_=snapshot;
-            for(const auto& entry:focusedActions)if(entry.first){auto& r=*entry.second;if(error.isEmpty()){r.community=snapshot.community;r.revision=snapshot.revision;r.sessionReference=snapshot.session.reference;}const auto denied=error.isEmpty()?social::unavailable(&snapshot,r,bool(weak->services_.manage)):error;entry.first->setEnabled(denied.isEmpty());entry.first->setToolTip(safeTip(denied));}
-        });
     }
     menu->setToolTipsVisible(true);connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);
     if(point.x()<0||point.y()<0)point={24,24};menu->popup(target->mapToGlobal(point));

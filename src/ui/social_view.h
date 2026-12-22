@@ -14,9 +14,11 @@
 #include <QPointer>
 #include <array>
 #include <functional>
+#include <memory>
+#include <QJsonArray>
 class QLabel;class QLineEdit;class QPlainTextEdit;class QPushButton;class QTabWidget;
 class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QStackedWidget;
-class QDialog;
+class QDialog;class QMenu;
 namespace pgn::ui {
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
@@ -122,6 +124,15 @@ private:
     QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
     QPointer<QDialog> accessDialog_;
+    // Who may do what in the chat, as the last reading computed it from the signed decisions, and everyone it names.
+    std::shared_ptr<const social::gov::State> rules_;QVector<social::Participant> people_;
+    QString refusedDecision(const QJsonObject& decision)const;   // why every Horizon would refuse it from this identity
+    void decide(QJsonArray decisions,QString doing,bool rehearse=false);
+    void memberActions(QMenu* menu,const QString& member,const QString& name);
+    void channelMenu(const QPoint& pos);
+    void editMessage(const QString& id,const QString& text,const QString& channel);
+    void askText(const QString& title,const QString& label,const QString& value,int limit,std::function<void(QString)> done);
+    void confirm(const QString& title,const QString& body,const QString& act,std::function<void()> yes);
     QWidget* makeComposer(int index);
     void chatDirectory(const social::Snapshot& snapshot);void selectChannel();void previewChat();void formatChat(QString tag);
     void formatDraft(int index,QString tag);void replyToPost(QString post,QString quote={});void readThread();void reactToPost(QString post,QString reaction);social::AccessRequest postRequest(QString post,social::AccessAction action,QString reaction={})const;

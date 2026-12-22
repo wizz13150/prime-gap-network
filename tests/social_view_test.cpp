@@ -259,14 +259,7 @@ int main(int argc,char** argv){
         auto* search=find<QLineEdit>(ranking,"pgn-social-search-3");search->setText("homonym");app.processEvents();int shown=0;for(int row=0;row<grid->rowCount();++row)shown+=!grid->isRowHidden(row);check(shown==2,"Loaded search collapsed homonyms or stopped filtering");
         search->clear();ranking.resize(1920,1080);app.processEvents();check(grid->width()>=ranking.width()-60&&grid->horizontalScrollBar()->maximum()==0,"Large ranking does not fill its workspace or hid metrics");
     }
-    if(argc==3&&QString::fromLocal8Bit(argv[1])=="--render-access"){
-        const QString output=QString::fromLocal8Bit(argv[2]);check(QDir().mkpath(output),"No access capture directory");
-        QWidget frame;frame.setStyleSheet("QWidget{background:#041319;color:#c9eee7;}");auto* layout=new QVBoxLayout(&frame);layout->setContentsMargins(16,16,16,16);
-        auto* banner=new QLabel("REVISION PREVIEW · synthetic roles / session · no management or identity service");banner->setStyleSheet("font:12px 'Segoe UI';color:#e6bd64;");layout->addWidget(banner);layout->addStretch();
-        auto identity=A();identity.subject="Review author A";auto* access=new ui::SocialAccessDialog(identity,reviewAccess(identity),{},"preview-general",{},&frame);access->setWindowFlags(Qt::Widget);access->setFixedSize(820,530);layout->addWidget(access,0,Qt::AlignHCenter);layout->addStretch();frame.resize(1366,950);frame.show();access->show();app.processEvents();
-        auto* pages=access->findChild<QTabWidget*>();check(pages&&pages->count()==4,"Access sections missing");const QStringList names{"roles","members","channel-permissions","account-devices"};
-        for(int i=0;i<4;++i){pages->setCurrentIndex(i);app.processEvents();fullyVisible(frame,access,"Access panel clipped");QImage image(frame.size(),QImage::Format_ARGB32);image.fill(Qt::transparent);frame.render(&image);check(image.save(output+"/access-"+names[i]+".png"),"Access capture not saved");}
-    }
+    // The chat settings window has its own pictures: tests/social_settings_test.cpp --render <folder>.
 
     if(argc==3&&QString::fromLocal8Bit(argv[1])=="--render"){
         const QString output=QString::fromLocal8Bit(argv[2]);check(QDir().mkpath(output),"No capture output directory");

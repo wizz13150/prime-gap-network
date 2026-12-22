@@ -94,6 +94,7 @@ public:
 constexpr int MemberMiningRole=Qt::UserRole+80;
 constexpr int MemberSelfRole=Qt::UserRole+81;
 constexpr int MemberMinerRole=Qt::UserRole+82;
+constexpr int MemberColorRole=Qt::UserRole+83;   // the colour of the member's highest coloured role
 // The column of people: group titles, then one row per person with an
 // avatar, a presence dot (lit while the chain shows them mining), the name
 // and one line saying what is known about them.
@@ -120,7 +121,7 @@ public:using QStyledItemDelegate::QStyledItemDelegate;
   const QRect dot=dotRect(r);painter->setPen(Qt::NoPen);painter->setBrush(D::color(lit?D::Raised:D::Surface));painter->drawEllipse(dot);
   if(mining){painter->setBrush(D::color(D::Accent));painter->drawEllipse(dot.adjusted(2,2,-2,-2));}
   else{painter->setBrush(Qt::NoBrush);painter->setPen(QPen(D::color(D::TextFaint),1.6));painter->drawEllipse(QRectF(dot).adjusted(2.8,2.8,-2.8,-2.8));}
-  font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(self?D::Accent:mining?D::Text:D::TextSoft));const int x=avatar.right()+10,width=qMax(20,r.right()-x-7);
+  font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::roleColor(index.data(MemberColorRole).toString(),self?D::Accent:mining?D::Text:D::TextSoft));const int x=avatar.right()+10,width=qMax(20,r.right()-x-7);
   const QRect nameRect(x,r.top()+(status.isEmpty()?0:5),width,status.isEmpty()?r.height():18);
   painter->drawText(nameRect,Qt::AlignVCenter|Qt::AlignLeft,painter->fontMetrics().elidedText(name,Qt::ElideRight,width));
   if(!status.isEmpty()){font.setPixelSize(11);font.setWeight(QFont::Normal);painter->setFont(font);painter->setPen(D::color(mining?D::AccentDim:D::TextMuted));
