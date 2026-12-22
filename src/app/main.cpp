@@ -1793,7 +1793,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto tellNode=[socialWeak,inspectWallet]{if(!socialWeak)return;
    const auto link=inspectWallet?pgn::wallet::coreLinkState(inspectWallet->property("pgn_core_link_state").toString()):pgn::wallet::CoreLinkState::Starting;
    const bool absent=link==pgn::wallet::CoreLinkState::Stopped||link==pgn::wallet::CoreLinkState::Rejected;
-   socialWeak->setNodeState(absent?pgn::ui::SocialView::NodeState::Absent:link==pgn::wallet::CoreLinkState::RpcUnavailable?pgn::ui::SocialView::NodeState::Silent:pgn::ui::SocialView::NodeState::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
+   socialWeak->setNodeState(absent?pgn::ui::SocialView::NodeState::Absent:link==pgn::wallet::CoreLinkState::RpcUnavailable?pgn::ui::SocialView::NodeState::Silent:link==pgn::wallet::CoreLinkState::Ready?pgn::ui::SocialView::NodeState::Unknown:pgn::ui::SocialView::NodeState::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
   tellNode();
   QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial,tellNode]{(*syncSocial)();tellNode();});socialBindingTimer->start();}
  else if(goldOnlyTestnet)pgn::app::bindLightSocial(social,lightStatus,protectedWallet,root,lightState,

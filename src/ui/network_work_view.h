@@ -676,7 +676,7 @@ private:
                 QTimer::singleShot(WorkTicketSearchDelayMs,this,[this,number,generation]{readExactNumber(number,generation);});
         }
         render();
-        if(numberReader_&&table_->rowCount()&&selectedId_.isEmpty())table_->selectRow(0);
+        if(numberReader_&&!number.isEmpty()&&table_->rowCount()&&selectedId_.isEmpty())table_->selectRow(0);
     }
     void render(){
         setProperty("pgn_work_renders",++renders_);const auto writes=tableWrites_,sortedWrites=sortedWrites_;const int rowsBefore=table_->rowCount();

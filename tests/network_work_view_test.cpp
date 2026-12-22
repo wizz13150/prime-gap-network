@@ -888,6 +888,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   const auto restored=external("1",tip);
   rows[0]=restored.value("leases").toArray().first();proofs[0]=restored.value("reports").toArray().first();checks[0]=restored.value("audits").toArray().first();
   refreshMine();search->clear();app.processEvents();
+  need(evidence().isEmpty()&&visible->selectedItems().isEmpty(),"an emptied search chose a ticket for the reader");visible->selectRow(0);app.processEvents();
   need(reads==0&&evidence().value("leases")==restored.value("leases"),"restore selection of ticket 1 for the owner checks");
   for(int n=0;n<2;++n){auto row=rows[n].toObject();row.insert("report_root",QString(64,'c'));rows[n]=row;}
   auto wrong=checks[0].toObject();wrong.insert("certified_owner",other);const auto original=checks[0].toObject();
