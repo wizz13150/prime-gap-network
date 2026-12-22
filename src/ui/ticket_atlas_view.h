@@ -429,6 +429,8 @@ public:
     // rows: {request,start,end,ticket_number,stage} of the table page, stage from ticketStageForTicket.
     void setTableStages(const QJsonArray& rows,const QString& genesis){
         if(rows==tableStages_&&genesis==tableStagesGenesis_)return;
+        // Counted for the replay of a new block: the bar is told only what changed (Alex, 22 Dec 2026).
+        setProperty("pgn_ticket_atlas_table_stages_sent",property("pgn_ticket_atlas_table_stages_sent").toInt()+1);
         tableStages_=rows;tableStagesGenesis_=genesis;tableStageOf_.clear();
         tableCommitted_.clear();tableBounds_.reset();
         for(const auto& entry:rows){const auto row=entry.toObject();tableStageOf_.insert(row.value("request").toString(),row.value("stage").toString());

@@ -59,7 +59,8 @@ int main(int argc,char** argv){
             QJsonObject{{"slot",0},{"attempt",0},{"state","assigned"},{"actor","0014"+QString(40,'6')}}}}}});
         return value;};
     NetworkWorkView view([&](int,NetworkWorkView::Result consume){consume(page,{});},
-                         [&](const QString& id,NetworkWorkView::Result consume){QTimer::singleShot(250,&app,[=]{consume(detailOf(id),{});});});
+                         [&](const QString& id,NetworkWorkView::Result consume){QTimer::singleShot(250,&app,[=]{consume(detailOf(id),{});});},
+                         nullptr,[](const QString&,const QString&,int,auto done){done(QJsonObject{},QStringLiteral("no ticket bar in this replay"));});
     // The merits and rosettes of each ticket, as the Wallet explorer reads them from the chain.
     QHash<QString,NetworkWorkView::TicketRewards> merits;
     for(int i=1;i<=100;++i)merits.insert(QString::number(1000+i),NetworkWorkView::TicketRewards{{i%3,i%2,0,0},i%5?0.5+i/1000.0:-1});
@@ -78,6 +79,10 @@ int main(int argc,char** argv){
     QObject::connect(cells,&QAbstractItemModel::rowsRemoved,&app,[&]{++tableRemoved;});
     QObject::connect(cells,&QAbstractItemModel::layoutChanged,&app,[&]{++tableLayouts;});
     QObject::connect(cells,&QAbstractItemModel::modelReset,&app,[&]{++tableResets;});
+    // The ticket bar is told the stages of the table's rows; count what it is really sent.
+    QWidget* bar=nullptr;for(auto* child:view.findChildren<QWidget*>())if(child->property("pgn_ticket_atlas_table_stages").isValid())bar=child;
+    if(!bar){std::printf("FAIL the ticket bar was never given the table's stages\n");return 3;}
+    const auto stagesSent=[&]{return bar->property("pgn_ticket_atlas_table_stages_sent").toInt();};
     const auto renders=[&]{const auto value=view.property("pgn_work_renders");return value.isValid()?value.toInt():-1;};
     auto* model=tree->model();
     int removed=0,inserted=0,changed=0,resets=0;
@@ -90,7 +95,7 @@ int main(int argc,char** argv){
     const auto auditParent=[&]()->QTreeWidgetItem*{for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->childCount())return tree->topLevelItem(i);return nullptr;};
 
     QJsonArray scenarios;
-    const auto run=[&](const QString& key,int ticket,std::function<void()> newBlock,bool valuesMayChange,int cellsAllowed=0){
+    const auto run=[&](const QString& key,int ticket,std::function<void()> newBlock,bool valuesMayChange,int cellsAllowed=0,int stagesAllowed=0){
         const int row=rowOf(ticket);if(row<0){need(false,key+": ticket on the page");return;}
         table->selectRow(row);settle(700);
         auto* parent=auditParent();if(parent)parent->setExpanded(true);
@@ -101,7 +106,7 @@ int main(int argc,char** argv){
         const auto beforeTexts=texts();
         removed=inserted=changed=resets=0;
         QList<QTableWidgetItem*> tableItems;for(int r=0;r<table->rowCount();++r)for(int c=0;c<table->columnCount();++c)tableItems.append(table->item(r,c));
-        tableCells=tableInserted=tableRemoved=tableLayouts=tableResets=0;touchedCells.clear();const int rendersBefore=renders();
+        tableCells=tableInserted=tableRemoved=tableLayouts=tableResets=0;touchedCells.clear();const int rendersBefore=renders(),sentBefore=stagesSent();
         QJsonArray frames;QList<QImage> pictures;int emptyFrames=0,lostIdentity=0,lostScroll=0,lostOpen=0,lostCurrent=0,tableUnselected=0;
         newBlock();refresh->click();
         QElapsedTimer clock;clock.start();
@@ -131,19 +136,19 @@ int main(int argc,char** argv){
         }
         const auto afterTexts=texts();
         int otherCells=0;{int at=0;for(int r=0;r<table->rowCount();++r)for(int c=0;c<table->columnCount();++c,++at)if(at>=tableItems.size()||table->item(r,c)!=tableItems[at])++otherCells;}
-        const int rendered=rendersBefore<0?-1:renders()-rendersBefore;
+        const int rendered=rendersBefore<0?-1:renders()-rendersBefore,sent=stagesSent()-sentBefore;
         QJsonObject out{{"scenario",key},{"rows before",int(before.size())},{"rows after",tree->topLevelItemCount()},{"frames",frames.size()},
                         {"frames with an empty panel",emptyFrames},{"frames with other row objects",lostIdentity},{"frames with the scroll moved",lostScroll},
                         {"frames with the audit closed",lostOpen},{"frames with the chosen row lost",lostCurrent},{"frames with no row chosen in the table",tableUnselected},
                         {"rows removed",removed},{"rows inserted",inserted},{"values changed",changed},{"model resets",resets},
                         {"texts changed",beforeTexts!=afterTexts},{"timeline",frames},
-                        {"table: renders",rendered},{"table: cells changed",int(touchedCells.size())},{"table: cell changes signalled",tableCells},{"table: rows inserted",tableInserted},{"table: rows removed",tableRemoved},
+                        {"table: renders",rendered},{"ticket bar: stages sent",sent},{"table: cells changed",int(touchedCells.size())},{"table: cell changes signalled",tableCells},{"table: rows inserted",tableInserted},{"table: rows removed",tableRemoved},
                         {"table: re-sorts (layout changed)",tableLayouts},{"table: model resets",tableResets},{"table: cells made again",otherCells}};
         scenarios.append(out);
         std::printf("%s: empty %d, other objects %d, scroll moved %d, audit closed %d, chosen lost %d, removed %d, inserted %d, changed %d\n",qPrintable(key),
                     emptyFrames,lostIdentity,lostScroll,lostOpen,lostCurrent,removed,inserted,changed);
-        std::printf("   table: renders %d, cells changed %d (%d signals), rows inserted %d, removed %d, re-sorts %d, resets %d, cells made again %d\n",
-                    rendered,int(touchedCells.size()),tableCells,tableInserted,tableRemoved,tableLayouts,tableResets,otherCells);
+        std::printf("   table: renders %d, bar stages sent %d, cells changed %d (%d signals), rows inserted %d, removed %d, re-sorts %d, resets %d, cells made again %d\n",
+                    rendered,sent,int(touchedCells.size()),tableCells,tableInserted,tableRemoved,tableLayouts,tableResets,otherCells);
         if(check){
             need(emptyFrames==0,key+": the panel is never empty");
             need(lostIdentity==0&&removed==0&&inserted==0&&resets==0,key+": no row is torn down or made again");
@@ -155,6 +160,8 @@ int main(int argc,char** argv){
             need(tableLayouts==0,key+": the table is not sorted again");
             need(touchedCells.size()<=cellsAllowed,key+QString(": at most %1 table cells change").arg(cellsAllowed));
             if(cellsAllowed==0)need(rendered==0,key+": nothing changed, the table is not drawn again");
+            need(rendered<=1,key+": the table is drawn at most once");
+            need(sent<=stagesAllowed,key+QString(": the ticket bar is sent its stages at most %1 time(s)").arg(stagesAllowed));
             if(!valuesMayChange)need(beforeTexts==afterTexts,key+": nothing to change, nothing changes");
             else need(beforeTexts!=afterTexts,key+": the new values are shown");
         }
@@ -167,7 +174,7 @@ int main(int argc,char** argv){
     run("3-audit-committed",30,[&]{++height;tip=hex(height*7);
         for(int i=0;i<audits.size();++i){auto audit=audits[i].toObject();if(audit.value("request_id")!=hex(30))continue;
             auto jobs=audit.value("jobs").toArray();auto job=jobs[0].toObject();job.insert("state","committed");jobs[0]=job;audit.insert("jobs",jobs);audits[i]=audit;}
-        rebuildPage();},true,3);
+        rebuildPage();},true,3,1);
     // 4. The path of cc4bee1a (21 Dec 2026): each page read gives its tip to the Wallet explorer, which reads the merits of
     // the new block and tells this tab, which draws its table again (rewardsRead). The panel must not notice.
     run("4-block-then-merits",40,[&]{++height;tip=hex(height*7);rebuildPage();
