@@ -65,6 +65,11 @@ struct StatisticAverage {
         const auto value=key.isEmpty()?statistics.value(QLatin1String(group)):statistics.value(QLatin1String(group)).toObject().value(key);
         bool ok=false;const double n=value.toVariant().toString().toDouble(&ok);return scale>0&&ok?std::optional<double>(n*scale):std::nullopt;
     }
+    // The Gold line is comparable only when every ticket of the history had the target of the scope.
+    std::optional<double> golds(std::optional<double> target,bool mixed)const{
+        const auto past=statistics.value("statistics_target");
+        return target&&!mixed&&!statistics.value("mixed_targets").toBool()&&past.isDouble()&&past.toDouble()==*target?count("at_or_above_target"):std::nullopt;
+    }
 };
 // A translucent bar behind each statistics count, starting right after the
 // threshold column. It takes the colour of its line; a zero count has no bar.
@@ -237,7 +242,7 @@ class MiningResultsView final:public QWidget {
             }
         }
         if(target||mixed)stat(meritStatistics_,mixed?"Reached issued target":"≥ target",data.atOrAboveTarget,QColor("#ffd700"),
-                              target?QString("Exact target: merit ≥ %1").arg(*target,0,'g',17):QString("Each result is compared with its original ticket target"),average.count("at_or_above_target"));
+                              target?QString("Exact target: merit ≥ %1").arg(*target,0,'g',17):QString("Each result is compared with its original ticket target"),average.golds(target,mixed));
         for(auto* table:{gapStatistics_,meritStatistics_}){
             if(table->rowCount()!=nextRows.value(table))table->setRowCount(nextRows.value(table));
             // Mini-bars show the shape of the distribution. The scale is
