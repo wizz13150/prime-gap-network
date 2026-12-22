@@ -787,8 +787,8 @@ class CompactGoldRosettes:
             return None
         proof = gold[1] if gold is not None else proof
         try:
-            # The target fell back: a gap waiting as a rosette can be a Gold again.
-            itself = None if proof is None else gold_position(proof)
+            # The target fell back: a gap waiting as a rosette can be a Gold again, of its miner or of another one.
+            itself = None if proof is None else gold_position(proof)[1]
         except ValueError:
             itself = None
         if gold is not None:
@@ -820,7 +820,7 @@ class CompactGoldRosettes:
                 break  # what is verified already still rides
             before = len(claims)
             for gap, key, wire, seen in verified:
-                if not seen and gap not in gaps and (itself is None or claim_position(wire) != itself):
+                if not seen and gap not in gaps and (itself is None or claim_position(wire)[1] != itself):
                     claims[key] = wire
                     body += len(wire)
                 gaps.add(gap)  # carried here or paid already: no other proof of it rides in this block

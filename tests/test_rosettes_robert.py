@@ -481,6 +481,20 @@ class SeveralGoldsInOneRange(Net):
         carried = self.gold(a, gold=(request_of(1), gold_proof(1, 400)))
         self.assertEqual(Counter(c.entry for c in carried), Counter(same(found[:1])))
 
+    def test_the_rosette_of_another_miner_never_rides_with_the_gold_of_the_same_gap(self):
+        """Two reports of one range: Core would refuse the whole block of the second miner (Fable, 22 Dec 2026)."""
+        a, b = self.line(2)
+        found = self.find("A", 1, 100, 400)
+        self.chain.block(audits=[request_of(1)])
+        self.sync()
+        a.stage(*found)
+        self.travel()
+        mine, other = (bytes.fromhex(request_of(n))[::-1] for n in (1, 9))
+        proof = gold_proof(1, 400).replace(mine.hex(), other.hex())
+        self.assertEqual(gold_position(proof)[0], other)
+        carried = self.gold(b, gold=(request_of(9), proof))
+        self.assertEqual(Counter(c.entry for c in carried), Counter(same(found[:1])))
+
     def test_the_gold_of_another_range_is_not_held_back(self):
         a, b = self.line(2)
         found = self.find("A", 1, 900)
