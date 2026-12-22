@@ -1291,6 +1291,46 @@ void discordText()
     CHECK(!crowded.contains(":\\") && !crowded.contains("someone") && !crowded.contains("Minage") && !crowded.contains("9b4a9af7"));
     CHECK(publicText("data in D:\\Minage\\pgn\\x.dat.") == "data in <local folder>.");
     CHECK(publicText("card GPU-9b4a9af7-c0e9-a061-212b-9d31188a24ac") == "card <gpu>");
+
+    // Both failures have scrolled out of the six events by the time the miner asks for help.
+    const QJsonObject crash{{"t", "2026-12-06T15:04:00Z"}, {"kind", "previous_session_crashed"},
+        {"d", QJsonObject{{"crash_utc", "2026-12-06T15:03:00Z"},
+                          {"detail", "exception code 0xc0000005 in PGN-Horizon.exe at +0x1234"}}}};
+    const QJsonObject failure{{"type", "CalledProcessError"}, {"recorded", "2026-12-06T15:05:00Z"}, {"returncode", 1},
+        {"where", QJsonArray{"desktop_light_worker.py:403 run_jobs", "desktop_light_worker.py:61 wait_for_engine_result"}},
+        {"stderr", "private-worker-output"}};
+    QJsonArray incidents{crash, QJsonObject{{"t", "2026-12-06T15:05:01Z"}, {"kind", "miner_failure"}, {"d", failure}}};
+    for (int i = 0; i < 7; ++i)
+        incidents.append(QJsonObject{{"t", "2026-12-06T15:06:00Z"}, {"kind", "chain_height"}, {"d", QJsonObject{{"height", 665 + i}}}});
+    for (const auto& copy : {discordReport(checks, report, incidents), discordReport(failing, report, incidents)}) {
+        CHECK(copy.size() < DiscordLimit);
+        CHECK(copy.contains("15:03") && copy.contains("0xc0000005") && copy.contains("PGN-Horizon.exe") && copy.contains("+0x1234"));
+        CHECK(copy.contains("15:05") && copy.contains("CalledProcessError") && copy.contains("returncode=1"));
+        CHECK(copy.contains("desktop_light_worker.py:61") && !copy.contains("private-worker-output"));
+    }
+
+    // The failure file can outlive the history. Neither source may supply arbitrary text to the public copy.
+    report["miner"] = QJsonObject{{"last_failure", failure}};
+    CHECK(discordReport(checks, report, history).contains("desktop_light_worker.py:61"));
+    QJsonArray later = incidents;
+    later.append(QJsonObject{{"kind", "miner_failure"}, {"d", QJsonObject{{"type", "WorkServiceUnavailable"},
+        {"recorded", "2026-12-06T16:07:00+01:00"}, {"retrying", true}, {"node_request", QJsonObject{{"http_status", 503}}}}}});
+    later.append(QJsonObject{{"kind", "previous_session_crashed"}, {"d", QJsonObject{{"crash_utc", "2026-12-06T15:08:00.123Z"},
+        {"detail", "unhandled C++ error code 0x00000000 in unknown at +0x0"}}}});
+    const auto latest = discordReport(checks, report, later);
+    CHECK(latest.contains("15:07") && latest.contains("HTTP 503") && latest.contains("retrying") && !latest.contains("CalledProcessError"));
+    CHECK(latest.contains("15:08") && latest.contains("unhandled C++ error") && !latest.contains("0xc0000005"));
+    const QJsonObject unsafe{{"type", "private-type"}, {"where", QJsonArray{"C:\\Users\\someone\\private-path.py:21 run"}},
+        {"recorded", "2026-12-06T15:05:00Z"}, {"stderr", "private-worker-output"}};
+    report["miner"] = QJsonObject{{"last_failure", unsafe}};
+    const QJsonArray recent{QJsonObject{{"kind", "previous_session_crashed"}, {"d", QJsonObject{{"detail", "private-crash-text"}}}},
+                            QJsonObject{{"kind", "miner_failure"}, {"d", unsafe}}};
+    const auto safe = discordReport(checks, report, recent);
+    CHECK(!safe.contains("private-") && !safe.contains("someone") && !safe.contains(":\\"));
+    const QJsonArray unknown{QJsonObject{{"kind", "previous_session_crashed"}, {"d", QJsonObject{
+        {"crash_utc", "2026-12-06T15:09:00Z"}, {"detail", "exception code 0xc0000005 in private-name.dll at +0x5678"}}}}};
+    const auto withheld = discordReport(checks, report, unknown);
+    CHECK(withheld.contains("0xc0000005") && withheld.contains("+0x5678") && !withheld.contains("private-"));
 }
 
 // The timeline (study of 9 Dec 2026, step 4): one sentence per kind, the tracks over two hours.
