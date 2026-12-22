@@ -105,5 +105,28 @@ class OldestReportsFirst(unittest.TestCase):
             self.block("dd" * 32, 1)
 
 
+class StagedAtOnce(unittest.TestCase):
+    """Bench zero-doublon68 (22 Dec 2026): read row by row, 315 deposits kept the audit thread of a busy node waiting
+    for seconds at each new block."""
+
+    def test_the_deposits_come_in_one_row_and_unchanged(self):
+        from autonomous_rounds import AutonomousRounds
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "publications.sqlite"
+            rounds = SimpleNamespace(service=SimpleNamespace(genesis="ab" * 32, gateway=SimpleNamespace(
+                gold_settlement=SimpleNamespace(database=path))))
+            self.assertIsNone(AutonomousRounds._staged(rounds), "no table: unreadable now, nothing is forgotten")
+            soon, now = 1 << 40, 1
+            rows = [(f"{i:064x}", f"{i + 7:064x}", bytes([i]) * (3000 + i)) for i in range(5)]
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE compact_gold_deposits (genesis,request_id,report_id,proof,deadline,script)")
+                self.assertEqual(AutonomousRounds._staged(rounds), [])
+                db.executemany("INSERT INTO compact_gold_deposits VALUES (?,?,?,'',?,?)",
+                               [("ab" * 32, request, report, soon, script) for request, report, script in rows]
+                               + [("cd" * 32, "1", "1", soon, b"x"), ("ab" * 32, "2", "2", now, b"x"),
+                                  ("ab" * 32, "3", "3", soon, "text"), ("ab" * 32, "4", "4", soon, None)])
+            self.assertEqual(sorted(AutonomousRounds._staged(rounds)), rows)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1507,15 +1507,21 @@ class AutonomousRounds:
         self._restored = True
 
     def _staged(self):
-        """The signed deposits of the reports finished on this node and not in a block yet; None: unreadable now."""
+        """The signed deposits of the reports finished on this node and not in a block yet; None: unreadable now.
+
+        One row holds them all: sqlite3 gives the interpreter away at each row, and takes it back only after the
+        threads that compute. 315 deposits took 2 ms alone and 1.8 s beside four such threads, 0.06 s in one row; at
+        each new block a node read them for seconds while its Light Miners waited (bench zero-doublon68, 22 Dec 2026)."""
         store = getattr(getattr(self.service.gateway, "gold_settlement", None), "database", None)
         if store in (None, ":memory:"):
             return []
         try:
             with closing(sqlite3.connect(str(store), timeout=2)) as db:
-                return db.execute("""SELECT request_id,report_id,script FROM compact_gold_deposits
-                                     WHERE genesis=? AND deadline>?""",
-                                  (self.service.genesis, int(time.time()))).fetchall()
+                (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,report_id,hex(script)))
+                                         FROM compact_gold_deposits
+                                         WHERE genesis=? AND deadline>? AND typeof(script)='blob'""",
+                                      (self.service.genesis, int(time.time())))
+            return [(request, report, bytes.fromhex(script)) for request, report, script in json.loads(rows)]
         except sqlite3.Error:
             return None
 
