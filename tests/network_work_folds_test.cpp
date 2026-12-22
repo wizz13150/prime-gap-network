@@ -10,6 +10,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFrame>
+#include <QPainterPath>
 #include <QImage>
 #include <QJsonDocument>
 #include <QPainter>
@@ -148,6 +150,103 @@ int main(int argc,char** argv){
 
     steps<<waitFor([&]{return surface->property("pgn_audit3d_ready").toBool()&&animation->loadingStep().isEmpty()&&table->rowCount()>0;},30000,"tab 02 opened with its graph");
     steps<<pause(2500);
+    // Alex 22 Dec 2026, 01:16: mockups of the band on top of tab 02. The real band and the real bar under it, drawn by
+    // Horizon; only three things change from one letter to the next: a very light tint between the two, the font of the
+    // two titles on the right and the font of their figures. "A" is the band as it is, untouched.
+    if(name.startsWith("bandeau")){
+        steps<<[&](std::function<void()> done){
+            auto* banner=dynamic_cast<pgn::ui::CoverageBanner*>(view->findChild<QLabel*>("pgn-scientific-coverage"));auto* line=animation->findChild<QFrame*>("pgn-audit-graph-line");
+            if(!banner||!line){need(false,"band and bar found");done();return;}
+            pgn::ui::ScientificCoveragePresentation c;c.available=true;c.text="Confirmed tickets: 2873 · First unconfirmed ticket: 2851";
+            c.firstBits=68;c.lastBits=95;c.bits=68;c.domainDone=.31;c.skipped=.08;c.domainPercent="31.4 %";c.searchedFrom="1.4757e20";c.searchedTo="1.5287e20";c.searched="5.30e18";
+            c.rangeFrom="1.52e20";c.rangeTo="1.53e20";c.rangePercent="2.9 %";c.rangeDone=.0287;c.rangeTickets=2850;c.rangeTotal=100000;c.confirmedTickets=2873;c.firstMissing="2851";
+            banner->present(c);const QString lineStyle=line->styleSheet();
+            const QRect band(banner->mapTo(&window,QPoint()),banner->size()),bar(line->mapTo(&window,QPoint()),line->size());
+            const QRect crop(0,band.top()-10,window.width(),bar.bottom()+12-(band.top()-10));
+            struct Look{QString letter,separation,titles,figures,barStyle;std::function<void(QPainter&)> tint;std::function<QFont()> title;bool caps;std::function<QFont(int)> figure;int size;QColor top={},bottom={};};
+            // Only the band's own background takes the new shade: a pixel of its gradient is recoloured, its words and figures are not.
+            const auto shade=[band](QImage& image,const QColor& top,const QColor& bottom){const double ratio=image.devicePixelRatio();const QColor from("#06262b"),to("#041a20");
+                const auto mix=[](const QColor& a,const QColor& b,double k){return QColor(qRound(a.red()+(b.red()-a.red())*k),qRound(a.green()+(b.green()-a.green())*k),qRound(a.blue()+(b.blue()-a.blue())*k));};
+                QPainterPath inside;inside.addRoundedRect(QRectF(band).adjusted(1.5,1.5,-1.5,-1.5),8,8);
+                for(int y=qRound(band.top()*ratio);y<qRound((band.bottom()+1)*ratio);++y){const double k=(y/ratio-band.top())/std::max(1,band.height()-1);const QColor was=mix(from,to,k),now=mix(top,bottom,k);
+                    for(int x=qRound(band.left()*ratio);x<qRound((band.right()+1)*ratio);++x){if(!inside.contains(QPointF(x/ratio,y/ratio)))continue;const QColor pixel=image.pixelColor(x,y);
+                        if(std::abs(pixel.red()-was.red())+std::abs(pixel.green()-was.green())+std::abs(pixel.blue()-was.blue())<=6)image.setPixelColor(x,y,now);}}};
+            const auto ui=[](const QString& family,double pixels,int weight,double spacing=0){QFont f(family);f.setPixelSize(qRound(pixels));f.setWeight(QFont::Weight(weight));if(spacing)f.setLetterSpacing(QFont::AbsoluteSpacing,spacing);return f;};
+            const auto tabular=[](QFont f){f.setFeature(QFont::Tag("tnum"),1);f.setFeature(QFont::Tag("lnum"),1);return f;};
+            const QString barBase="QFrame#pgn-audit-graph-line{background:#0c2a2c;border:1px solid #2c6b66;border-radius:8px;";
+            QList<Look> looks{
+                {"A","Tel qu'il est","Segoe UI 11 demi-gras, espacé, capitales","Consolas gras 25",{},{},{},true,{},25},
+                {"B","un filet clair entre le bandeau et la barre","Segoe UI 11 demi-gras, plus espacé, capitales","Segoe UI demi-gras 26, chiffres tabulaires",{},
+                 [&](QPainter& p){const int y=(band.bottom()+bar.top())/2;QLinearGradient g(band.left(),0,band.right(),0);g.setColorAt(0,QColor(105,217,208,0));g.setColorAt(.12,QColor(105,217,208,95));g.setColorAt(.88,QColor(105,217,208,95));g.setColorAt(1,QColor(105,217,208,0));p.fillRect(QRect(band.left()+24,y,band.width()-48,1),g);},
+                 [&]{return ui("Segoe UI",11,QFont::DemiBold,1.4);},true,[&](int s){return tabular(ui("Segoe UI",s+1,QFont::DemiBold));},25},
+                {"C","la barre un ton plus claire que le bandeau","Segoe UI 12 demi-gras, en minuscules","Segoe UI Variable Display demi-gras 27, chiffres tabulaires",
+                 barBase+"background:#123a3e;border-color:#3f8a83;}",{},
+                 [&]{return ui("Segoe UI",12,QFont::DemiBold);},false,[&](int s){return tabular(ui("Segoe UI Variable Display",s+2,QFont::DemiBold));},25},
+                {"D","le bandeau un ton plus profond que la barre","Segoe UI 10 gras, très espacé, capitales","Segoe UI léger 28, chiffres tabulaires",{},{},
+                 [&]{return ui("Segoe UI",10,QFont::Bold,1.8);},true,[&](int s){return tabular(ui("Segoe UI",s+3,QFont::Light));},25,QColor("#031a20"),QColor("#021117")},
+                {"E","un liseré clair en haut de la barre","Segoe UI Variable Small 11 demi-gras, capitales","Consolas normal 25 (au lieu de gras)",
+                 barBase+"border-top:1px solid #6fd6c8;}",{},
+                 [&]{return ui("Segoe UI Variable Small",11,QFont::DemiBold,1.0);},true,[&](int s){return ui("Consolas",s,QFont::Normal);},25},
+                {"F","le bandeau légèrement plus bleu","Segoe UI 11 demi-gras, en minuscules","Segoe UI gras 25, chiffres tabulaires, serrés",{},
+                 {},
+                 [&]{return ui("Segoe UI",11,QFont::DemiBold);},false,[&](int s){auto f=tabular(ui("Segoe UI",s,QFont::Bold));f.setLetterSpacing(QFont::AbsoluteSpacing,-.4);return f;},25,QColor("#072535"),QColor("#051a2a")},
+                {"G","une ombre douce sous le bandeau, un reflet en haut de la barre","Bahnschrift 12 demi-gras, capitales (police de Windows, nouvelle dans Horizon)","Bahnschrift demi-gras 27",{},
+                 [&](QPainter& p){QLinearGradient g(0,band.bottom()+1,0,bar.top());g.setColorAt(0,QColor(0,0,0,150));g.setColorAt(1,QColor(0,0,0,0));p.fillRect(QRect(band.left()+6,band.bottom()+1,band.width()-12,bar.top()-band.bottom()-1),g);
+                                  p.save();QPainterPath rim;rim.addRoundedRect(QRectF(bar).adjusted(.5,.5,-.5,-.5),8,8);p.setClipPath(rim);p.fillRect(QRect(bar.left(),bar.top()+1,bar.width(),1),QColor(255,255,255,40));p.restore();},
+                 [&]{return ui("Bahnschrift",12,QFont::DemiBold,1.0);},true,[&](int s){return ui("Bahnschrift",s+2,QFont::DemiBold);},25},
+            };
+            // Where the band puts its two counters (coverage_banner.h, places() and cell()).
+            const int counters=std::clamp(band.width()/4,300,340),room=band.width()-2*18-48-(48+counters),left=int(room*.58),right=room-left,range=18+left+48,tickets=range+right+48;
+            QString html="<!doctype html><html lang=fr><meta charset=utf-8><title>Bandeau de l'onglet 02</title><style>body{background:#010b10;color:#c9eee7;font:14px 'Segoe UI';margin:24px}"
+                         "h1{font:600 18px 'Segoe UI';color:#69d9d0}section{margin:0 0 28px}h2{font:600 15px 'Segoe UI';margin:0 0 6px}h2 b{display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:8px;background:#0d3a40;color:#e8fffb;margin-right:10px}"
+                         "p{margin:2px 0 8px;color:#9fc4c4}img{display:block;max-width:100%;border:1px solid #17434d;border-radius:6px}.pair{display:grid;grid-template-columns:2fr 1fr;gap:12px;align-items:start}</style>"
+                         "<h1>Bandeau de l'onglet 02 : six propositions et l'actuel</h1><p>Rendu hors écran du vrai onglet 02 (Horizon, branche onglet-02-replis). D'une lettre à l'autre ne changent que la séparation entre le bandeau et la barre, la police des deux titres de droite et celle de leurs chiffres.</p>";
+            int fidelity=-1;
+            for(const auto& look:looks){
+                line->setStyleSheet(look.barStyle.isEmpty()?lineStyle:look.barStyle);for(int i=0;i<4;++i)app.processEvents();banner->present(c);app.processEvents();
+                QImage image=window.grab().toImage();const double ratio=image.devicePixelRatio();
+                QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);
+                const bool redraw=look.letter!="A"||fidelity<0;QImage genuine=image.copy();
+                if(look.title){
+                    // The counters' corner, cleared to the band's own gradient, then written again in the proposed fonts.
+                    const QRect clear(band.left()+tickets-12,band.top()+6,band.width()-tickets-6,band.height()-12);
+                    QLinearGradient depth(0,band.top(),0,band.bottom());depth.setColorAt(0,QColor("#06262b"));depth.setColorAt(1,QColor("#041a20"));p.fillRect(clear,depth);
+                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink){
+                        int size=look.size;while(size>11&&QFontMetrics(look.figure(size)).horizontalAdvance(value)>counters/2-14)--size;
+                        p.setFont(look.title());p.setPen(QColor(ink));p.drawText(band.left()+x,band.top()+20,look.caps?title.toUpper():title);
+                        p.setFont(look.figure(size));p.setPen(QColor("#eefaf6"));p.drawText(band.left()+x,band.top()+52,value);};
+                    cell(tickets,"Confirmed tickets",QString::number(c.confirmedTickets),"#69d9d0");
+                    cell(tickets+counters/2,"First missing ticket",c.firstMissing,"#f3c66b");
+                }
+                if(look.tint)look.tint(p);
+                p.end();Q_UNUSED(redraw);Q_UNUSED(genuine);if(look.top.isValid())shade(image,look.top,look.bottom);
+                const QRect area(crop.topLeft()*ratio,crop.size()*ratio);image.copy(area).save(folder.filePath("bandeau-"+look.letter+".png"));
+                const QRect corner(QPoint(band.left()+tickets-40,crop.top())*ratio,QSize(band.width()-tickets+50,crop.height())*ratio);
+                image.copy(corner).scaled(corner.size()*2,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).save(folder.filePath("bandeau-"+look.letter+"-zoom.png"));
+                html+=QString("<section><h2><b>%1</b>%2</h2><p>Séparation : %3 · Titres : %4 · Chiffres : %5</p><div class=pair><img src=\"bandeau-%1.png\" alt=\"%1\"><img src=\"bandeau-%1-zoom.png\" alt=\"%1, zoom\"></div></section>")
+                            .arg(look.letter,look.letter=="A"?QStringLiteral("L'actuel"):look.titles.section(',',0,0)+" · "+look.separation,look.letter=="A"?QStringLiteral("aucune"):look.separation,look.titles,look.figures);
+            }
+            line->setStyleSheet(lineStyle);
+            // The redraw is faithful: "A" drawn again in today's fonts must match the band as Horizon draws it.
+            banner->present(c);app.processEvents();
+            {QImage image=window.grab().toImage(),again=image.copy();QPainter p(&again);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);
+             const QRect clear(band.left()+tickets-12,band.top()+6,band.width()-tickets-6,band.height()-12);
+             QLinearGradient depth(0,band.top(),0,band.bottom());depth.setColorAt(0,QColor("#06262b"));depth.setColorAt(1,QColor("#041a20"));p.fillRect(clear,depth);
+             const auto title=[&]{return ui("Segoe UI",11,QFont::DemiBold,.7);};const auto figure=[&](int s){QFont f("Consolas");f.setStyleHint(QFont::Monospace);f.setPixelSize(s);f.setWeight(QFont::Bold);return f;};
+             const auto cell=[&](int x,const QString& t,const QString& v,const char* ink){int size=25;while(size>11&&QFontMetrics(figure(size)).horizontalAdvance(v)>counters/2-14)--size;
+                 p.setFont(title());p.setPen(QColor(ink));p.drawText(band.left()+x,band.top()+20,t);p.setFont(figure(size));p.setPen(QColor("#eefaf6"));p.drawText(band.left()+x,band.top()+52,v);};
+             cell(tickets,"CONFIRMED TICKETS",QString::number(c.confirmedTickets),"#69d9d0");cell(tickets+counters/2,"FIRST MISSING TICKET",c.firstMissing,"#f3c66b");p.end();
+             fidelity=0;const double ratio=image.devicePixelRatio();const QRect zone(QPoint(band.left()+tickets-12,band.top()+6)*ratio,QSize(band.width()-tickets-6,band.height()-12)*ratio);
+             for(int y=zone.top();y<=zone.bottom();++y)for(int x=zone.left();x<=zone.right();++x){const QColor a=image.pixelColor(x,y),b=again.pixelColor(x,y);
+                 if(std::abs(a.red()-b.red())+std::abs(a.green()-b.green())+std::abs(a.blue()-b.blue())>24)++fidelity;}
+             report.insert("pixels that differ when A is drawn again",fidelity);report.insert("pixels in the counters' corner",zone.width()*zone.height());}
+            QFile page(folder.filePath("index.html"));if(page.open(QIODevice::WriteOnly))page.write((html+"</html>").toUtf8());
+            done();};
+        next();const int code=app.exec();
+        QFile file(folder.filePath(name+".json"));if(file.open(QIODevice::WriteOnly))file.write(QJsonDocument(report).toJson());
+        std::printf("%s\n",QJsonDocument(report).toJson(QJsonDocument::Indented).constData());
+        return code?code:failures?1:0;
+    }
     steps<<modelState("model at opening (graph shown)");
     steps<<[&](std::function<void()> done){report.insert("model file requested at opening",surface->property("pgn_audit3d_model_requests").toInt());done();};
     steps<<shot(name+"-1-onglet",[&](QImage image){
@@ -166,7 +265,7 @@ int main(int argc,char** argv){
         report.insert("folded bar height",bar->height());report.insert("rows gained by folding",(top-table->mapTo(&window,QPoint()).y()));
         need(bar->height()<open&&!view->findChild<QWidget*>("pgn-work-ticket-search")->isVisible(),"folding hides the filters");
         need(QSettings().value("network-work/filters-folded").toBool(),"the folded state is remembered");
-        shot(name+"-4-replie",[&](QImage image){crop(image,bar,bar,name+"-5-replie-zoom",10);})([&,fold,done]{fold->click();for(int i=0;i<6;++i)app.processEvents();
+        shot(name+"-4-replie",[&,bar](QImage image){crop(image,bar,bar,name+"-5-replie-zoom",10);})([&,fold,done]{fold->click();for(int i=0;i<6;++i)app.processEvents();
             need(view->findChild<QWidget*>("pgn-work-ticket-search")->isVisible()&&!QSettings().value("network-work/filters-folded").toBool(),"unfolding brings the filters back");done();});
     };
     // The drag: 70 moves down then 70 up, one every 8 ms, as a hand does.
