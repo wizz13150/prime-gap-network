@@ -2368,8 +2368,8 @@ class LightTicketCycle:
             return (batch["head_hash"] == intent["parent"] and batch["request_id"] == report.request
                     and batch["commitment"] != intent["commitment"]
                     and report.batch_root(batch["position"], batch["path"], owned=True) == batch["commitment"])
-        except (ValueError, KeyError, TypeError):
-            return False
+        except (ValueError, KeyError, TypeError, WorkHeadChanged):
+            return False  # a parent that is gone has no new batch: the caller then lets the submission go
 
     def _recover_genesis_publication(self, pending, *, audit_handoff=None):
         maximum = MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX + 2 * MAX_GOLD_SCRIPT_BYTES + MAX_REPORT_BYTES + 4096
