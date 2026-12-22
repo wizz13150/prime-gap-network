@@ -326,6 +326,12 @@ class AnAuditIsNeverWaitedForNorRefused(once.OneSearchPerAudit):
             self.assertEqual({once.key(t) for t in offered(card)}, cards[card], "a card that restarts finds its own")
         self.assertEqual(len(offered(2)), 3, "nothing else is left: one of those cards may have stopped")
         self.assertEqual({once.key(t) for t in offered(0)}, cards[0], "still its own")
+        rounds.cards.clear()  # the node restarted: it no longer knows which card holds what
+        self.assertEqual(len({once.key(t) for t in offered(1)}), 3)
+        rounds.cards.clear()
+        with patch.object(ar, "select_slots", lambda remaining, limit: [r for r in remaining.items() if r[1]]):
+            every = {(o["draw"]["request_id"], i) for o in rounds.offers(m.A, head["head_hash"], card=1) for i in o["slots"]}
+        self.assertLessEqual(cards[1], every, "a card finds its own again, as before")
 
     def test_an_audit_taken_as_a_ticket_begins_is_kept_until_its_end(self):
         """Bench zero-doublon44: its two minutes were over long before the end of the ticket."""

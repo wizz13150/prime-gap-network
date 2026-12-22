@@ -1735,7 +1735,7 @@ class AutonomousRounds:
         when nothing else is left (that card may have stopped): offered first, it was refused again and again, and the
         card waited 3 s and began its ticket without an audit (benches 72 and 73, 22 Dec 2026)."""
         with self.lock:
-            cards = self.__dict__.setdefault("cards", {})  # (place, actor) -> card, for the cards other than 0
+            cards = self.__dict__.setdefault("cards", {})  # (place, actor) -> card; unknown after a restart: anyone's
             view = self._owner_view()
             if self.head != tip or not limit or time.monotonic() < self.offers_from:
                 return []
@@ -1768,7 +1768,7 @@ class AutonomousRounds:
                         continue
                     slots = slots[:1]
                 siblings[subject] = [i for i in slots if self._began(_report_key(job), i, actor) is not None
-                                     and cards.get((self._place(job, i), actor), 0) != card]
+                                     and cards.get((self._place(job, i), actor), card) != card]
                 remaining[subject] = [i for i in slots if i not in siblings[subject]]
             offers = []
             for subject, slots in select_slots(remaining, limit) or select_slots(siblings, limit):
@@ -1783,12 +1783,8 @@ class AutonomousRounds:
                     handed.clear()
                 handed.update((slot, actor) for slot in slots)
                 for slot in slots:
-                    if slot in siblings[subject]:
-                        continue  # still its sibling's
-                    if card:
+                    if slot not in siblings[subject]:
                         cards[self._place(job, slot), actor] = card
-                    else:
-                        cards.pop((self._place(job, slot), actor), None)
                 while len(cards) > 4096:
                     cards.pop(next(iter(cards)))
                 offers.append(dict(deposit=p.deposit.script().hex(), block=p.block, height=p.height,
