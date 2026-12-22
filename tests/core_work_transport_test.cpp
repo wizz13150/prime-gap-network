@@ -101,6 +101,41 @@ static void verdicts()
     require(!legacy.Receive(9, span(control(HELLO))), "Receive refuses a second HELLO");
 }
 
+static void drain_fairness()
+{
+    Transport t;
+    negotiate(t, 1, false);
+    negotiate(t, 2, false);
+    auto queue_reply = [&](unsigned char n) {
+        require(t.Judge(1, span(offer(n, "{}")), false) == Verdict::ACCEPTED, "incoming request accepted");
+        auto msg = t.Poll(false);
+        require(msg && msg->id == id(n), "incoming request claimed");
+        require(t.Send(1, id(n), true, "{}"), "reply queued");
+    };
+
+    require(t.Send(1, id(1), false, "{}"), "offer pending before a run of replies");
+    require(t.Send(2, id(2), false, "{}"), "independent peer pending");
+    for (unsigned char n = 3; n < 11; ++n) {
+        queue_reply(n);
+        const auto expected = n == 3 ? offer(1, "{}") : reply(n - 1, "{}");
+        require(t.Drain(1) == expected, "later replies cannot overtake the oldest eligible offer");
+    }
+    require(t.Drain(1) == reply(10, "{}"), "last reply follows");
+    require(t.Drain(2) == offer(2, "{}"), "other peer unaffected");
+
+    queue_reply(11);
+    require(t.Send(1, id(12), false, "{}"), "offer behind reply");
+    require(t.Send(1, id(13), false, "{}"), "second offer behind reply");
+    require(t.Drain(1) == reply(11, "{}"), "later offers cannot overtake an older reply");
+    require(t.Drain(1) == offer(12, "{}") && t.Drain(1) == offer(13, "{}"), "local offer order");
+    require(!t.Drain(1), "already sent entries are ineligible");
+    require(t.Send(2, id(14), false, "{}"), "pending before disconnect");
+    t.Forget(2);
+    require(!t.Drain(2), "disconnect discards queued work");
+    require(t.Send(1, id(15), false, "{}"), "queued before expiry");
+    require(!t.Drain(1, Clock::now() + EXCHANGE_LIFETIME), "expired work cannot be sent");
+}
+
 static void inbound_limit()
 {
     Transport transport;
@@ -124,6 +159,7 @@ int main()
 {
     utf8();
     verdicts();
+    drain_fairness();
     inbound_limit();
     if (failures) {
         std::printf("%d failure(s)\n", failures);

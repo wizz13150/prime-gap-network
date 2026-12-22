@@ -130,15 +130,15 @@ class CoreModel:
     def drain(self, peer):
         with self.cond:
             self._expire()
-            for state in ("REPLY_QUEUED", "OFFER_QUEUED"):
-                for entry in self.exchanges:
-                    if entry["peer"] == peer and entry["state"] == state:
-                        payload = entry["payload"]
-                        if state == "REPLY_QUEUED":
-                            self._finish(entry)
-                        else:
-                            entry["payload"], entry["state"] = "", "OFFER_SENT"
-                        return state == "REPLY_QUEUED", entry["id"], payload
+            for entry in self.exchanges:
+                if entry["peer"] != peer or entry["state"] not in ("REPLY_QUEUED", "OFFER_QUEUED"):
+                    continue
+                payload, reply = entry["payload"], entry["state"] == "REPLY_QUEUED"
+                if reply:
+                    self._finish(entry)
+                else:
+                    entry["payload"], entry["state"] = "", "OFFER_SENT"
+                return reply, entry["id"], payload
             return None
 
     def forget(self, peer):
@@ -1172,6 +1172,101 @@ class WorkRelayTests(unittest.TestCase):
         relay.handle_offer(2, "fresh", inv)
         self.assertEqual(relay._build_get(2, relay._peers[2], 1)[1], [(h, 35)])
 
+    def test_a_control_body_does_not_overtake_a_larger_predecessor(self):
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        for size in (100, 4000, 47000):
+            relay.publish("reservation", signed(b"x" * size), flush=False)
+        _, _, payload = relay._build_inv(state)
+        self.assertEqual([i for i, _, _ in json.loads(payload)["p"]], [0])
+
+    def test_a_new_answer_gets_a_turn_during_a_backlog_of_ordinary_requests(self):
+        sim = Sim([1, 2], line(2), max_per_peer=2)
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        for i in range(24):
+            relay._want(state, bytes([i]) * 32, 12000)
+        answer = relay.publish("deposit-answer", signed(b"new"), flush=False)
+        relay.flush()
+        self.assertCountEqual([k for k, _, _ in state.outstanding.values()], ["inv", "get"])
+        self.assertIn(bytes.fromhex(answer), state.known)
+
+    def test_ordinary_inv_keeps_the_queued_order_of_successive_reservations(self):
+        for with_answer in (False, True):
+            with self.subTest(with_answer=with_answer):
+                sim = Sim([1, 2], line(2))
+                relay = sim.relays[1]
+                state = relay._peer(2)
+                first, second = [bytes.fromhex(relay.publish("reservation", signed(p), flush=False))
+                                 for p in (b"first", b"second")]
+                if with_answer:
+                    relay.publish("deposit-answer", signed(b"reply"), flush=False)
+                _, items, _ = relay._build_inv(state)
+                self.assertEqual([h for h, _ in items[:2]], [second, first])
+                relay._undo(2, state, "inv", items)
+                expected = [h for h in state.invq if h in (first, second)]
+                _, retried, _ = relay._build_inv(state)
+                self.assertEqual([h for h, _ in retried[:2]], expected)
+                relay._undo(2, state, "inv", retried)
+                reserved = relay._control_inv(state)
+                _, control, _ = relay._build_inv(state, urgent_only=True)
+                self.assertEqual([h for h, _ in control], reserved)
+
+    def test_answers_never_evict_a_reservation_from_a_full_queue(self):
+        sim = Sim([1, 2], line(2), max_queue=3)
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        for i in range(3):
+            relay.publish("prior-answer", signed(bytes([i])), flush=False)
+        r = relay.publish("reservation", signed(b"r"), flush=False)
+        self.assertIn(bytes.fromhex(r), state.invq)
+        self.assertEqual(relay._control_inv(state), [bytes.fromhex(r)])
+
+    def test_reservation_gets_the_last_inbound_slot_before_an_answer(self):
+        sim = Sim([1, 2], line(2))
+        sender, receiver = sim.relays.values()
+        state = sender._peer(2)
+        r = sender.publish("reservation", signed(b"r"), flush=False)
+        answer = sender.publish("deposit-answer", signed(b"answer"), flush=False)
+        _, _, payload = sender._build_inv(state)
+        receiver._bodies.extend([None] * (work_relay.MAX_BODIES - 1))
+        receiver.handle_offer(1, "offer", payload)
+        self.assertEqual(receiver._bodies[-1][1], bytes.fromhex(r))
+        self.assertNotIn(bytes.fromhex(answer), receiver._peers[1].urgent_get)
+
+    def test_reloaded_answers_cannot_push_a_reservation_out_of_the_control_index(self):
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        r = relay.publish("reservation", signed(b"r"), flush=False)
+        report = relay.publish("report", signed(b"parent"), flush=False)
+        for i in range(2048):
+            relay.publish("prior-answer", signed(i.to_bytes(2, "big")), flush=False)
+        self.assertEqual(relay._control_inv(state), [bytes.fromhex(r)])
+        _, items, _ = relay._build_inv(state)
+        self.assertEqual([h.hex() for h, _ in items[:2]], [r, report])
+
+    def test_answers_leave_room_for_reservations_and_do_not_make_replays_urgent(self):
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[1]
+        state = relay._peer(2)
+        r = relay.publish("reservation", signed(b"r" * 2500), flush=False)
+        kinds = ("deposit-answer", "open-answer", "prior-answer")
+        replies = [relay.publish(kind, signed(bytes([i]) * 24000), flush=False)
+                   for i, kind in enumerate(kinds)]
+        _, items, payload = relay._build_inv(state)
+        frame = json.loads(payload)
+        carried = {items[i][0].hex() for i, _, _ in frame["p"]}
+        urgent = {items[i][0].hex() for i in frame["u"]}
+        self.assertIn(r, carried)
+        self.assertTrue(carried.intersection(replies))
+        self.assertEqual(urgent, carried, "an omitted answer must not take the reserved get slot")
+        relay.reannounce(kinds)
+        _, _, replay = relay._build_inv(state)
+        self.assertNotIn("u", json.loads(replay))
+        self.assertNotIn("p", json.loads(replay))
+
     def test_exhausted_resends_do_not_starve_new_answers_between_two_pairs(self):
         # Bench 65: A and D need older pieces from B and C. Both sources reach the resend cap.
         def judge(kind, data):
@@ -1196,7 +1291,7 @@ class WorkRelayTests(unittest.TestCase):
             self.assertGreater(donor.stats["resend_refused"], 0)
         began = sim.clock.t
         answers = [a.publish("prior-answer", signed(b"196")), a.publish("deposit-answer", signed(b"254")),
-                   d.publish("deposit-answer", signed(b"236"))]
+                   d.publish("deposit-answer", signed(b"236")), d.publish("open-answer", signed(b"open"))]
         reservation = a.publish("reservation", signed(b"new"))
         for _ in range(155):
             sim.tick(1.0)
@@ -1206,7 +1301,7 @@ class WorkRelayTests(unittest.TestCase):
             with self.subTest(answer=h):
                 for node in (2, 3):
                     self.assertIn(h, sim.arrivals[node])
-                    self.assertLess(sim.arrivals[node][h] - began, 120)
+                    self.assertLess(sim.arrivals[node][h] - began, 5)
         self.assertFalse(any(s.wanted or s.outstanding for r in (a, d) for s in r._peers.values()))
 
     def test_not_yet_is_neither_rejected_nor_a_strike(self):

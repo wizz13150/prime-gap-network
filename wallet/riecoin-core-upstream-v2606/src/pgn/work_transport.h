@@ -171,13 +171,11 @@ public:
     {
         std::lock_guard lock{m_mutex};
         Expire(now);
-        auto queued = [this, peer](State state) {
-            return std::find_if(m_exchanges.begin(), m_exchanges.end(), [peer, state](const Exchange& entry) {
-                return entry.message.peer == peer && entry.state == state;
-            });
-        };
-        auto exchange = queued(State::REPLY_QUEUED);
-        if (exchange == m_exchanges.end()) exchange = queued(State::OFFER_QUEUED);
+        // One frame per peer per turn. New replies must not starve an older offer.
+        auto exchange = std::find_if(m_exchanges.begin(), m_exchanges.end(), [peer](const Exchange& entry) {
+            return entry.message.peer == peer &&
+                   (entry.state == State::REPLY_QUEUED || entry.state == State::OFFER_QUEUED);
+        });
         if (exchange == m_exchanges.end()) return std::nullopt;
         const bool reply = exchange->state == State::REPLY_QUEUED;
         Wire bytes = Encode(reply, exchange->message.id, exchange->message.payload);

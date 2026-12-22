@@ -201,6 +201,8 @@ def is_relay_frame(payload):
 # (bench zero-doublon5, 19 Dec 2026: node A did not know a report B and C had for over a minute).
 URGENT_KINDS = frozenset({"reservation", "reservation-end", "report", "taken-audit", "taken-audit-search",
                           "audit-grant", "audit-computing"})
+# A new answer stops another take. Only its first local announcement may carry the body.
+ANSWER_KINDS = frozenset({"deposit-answer", "prior-answer", "open-answer"})
 # The cheap urgent pieces that keep two miners off one piece of work: lease ends, reservations and audit takes. They alone
 # use the reserved exchange and the network thread (bench zero-doublon27, 20 Dec 2026: with the takes left out of the control
 # lane, a take never reached node C, and a second miner began the same audit there 11 s later).
@@ -715,19 +717,20 @@ class WorkRelay:
             self._store_bytes -= len(old)
         for peer, state in self._peers.items():
             if peer != source:
-                self._announce(state, h)
+                self._announce(state, h, fresh_answer=source is None and kind in ANSWER_KINDS)
 
-    def _announce(self, state, h):
+    def _announce(self, state, h, *, fresh_answer=False):
         if h in state.known or h in state.invq:
             return
-        state.invq[h] = None
+        state.invq[h] = fresh_answer
         piece = self._store.get(h)
-        urgent = piece is not None and piece[0] in URGENT_KINDS
-        if urgent:
+        if piece is not None and piece[0] in URGENT_KINDS:
             state.invq.move_to_end(h, last=False)
             _remember(state.urgent_inv, h)
+        elif fresh_answer:
+            state.invq.move_to_end(h, last=False)
         if len(state.invq) > self.max_queue:
-            _evict(state.invq, state.urgent_inv)  # the oldest ordinary hash, never an urgent one
+            _evict(state.invq, state.urgent_inv, last=fresh_answer)
             self.stats["dropped"] += 1
 
     def _want(self, state, h, size, not_before=0.0, front=False):
@@ -961,6 +964,12 @@ class WorkRelay:
         if control and not (len(state.outstanding) < limit + reserve and in_flight < self.max_in_flight + reserve_total
                             and self._control_first(state)):
             return None
+        # A long run of ordinary GETs must leave an exchange for a new local announcement.
+        if (not control and state.invq and (state.urgent_inv or next(iter(state.invq.values())))
+                and not any(k == "inv" for k, _, _ in state.outstanding.values())):
+            announcement = self._build_inv(state)
+            if announcement:
+                return announcement
         return (self._build_get(peer, state, now, urgent_only=control or len(self._bodies) >= MAX_BODIES)
                 or self._build_inv(state, urgent_only=control))
 
@@ -1026,39 +1035,53 @@ class WorkRelay:
         return "get", items, _frame("get", h="".join(h.hex() for h, _ in items))
 
     def _build_inv(self, state, urgent_only=False):
-        items = []
-        urgent_queue = self._control_inv(state) if urgent_only else None
+        items, answers = [], []
+        # Control comes first even in an ordinary frame, including at a nearly full receiver.
+        if urgent_only:
+            controls = deque(self._control_inv(state))
+        else:
+            # Preserve redraw/retry order within each class. Reports precede their answers.
+            priority = (h for h in state.invq if h in state.urgent_inv and h in self._store)
+            controls = deque(sorted(priority, key=lambda h: self._store[h][0] not in CONTROL_KINDS)) if state.urgent_inv else deque()
         while state.invq and len(items) < INV_MAX:
-            if urgent_only:  # the control lane carries urgent pieces only, wherever they sit in the queue
-                if not urgent_queue:
-                    break
-                h = urgent_queue.pop(0)
+            if controls:
+                h = controls.popleft()
                 del state.invq[h]
+                fresh_answer = False
+            elif urgent_only:
+                break
             else:
-                h, _ = state.invq.popitem(last=False)
+                h, fresh_answer = state.invq.popitem(last=False)
             state.urgent_inv.pop(h, None)
             piece = self._store.get(h)
             if piece is None or h in state.known:
                 continue  # evicted, or the neighbour has it already
+            if fresh_answer:
+                answers.append(len(items))
             items.append((h, len(piece[1])))
         if not items:
             return None
         for h, _ in items:
             state.known.add(h)
         urgent = [i for i, (h, _) in enumerate(items) if self._store[h][0] in URGENT_KINDS]
-        fields = dict(u=urgent) if urgent else {}
+        # Reserve room for control pieces first. A bare answer hash must not trigger a control GET.
+        candidates = urgent + answers
+        fields = dict(u=candidates) if candidates else {}
         base = len(_frame("inv", h="".join(h.hex() for h, _ in items), s=[s for _, s in items], **fields))
         budget, bodies = MAX_FRAME - base - _FRAME_SLACK, []
-        for i in urgent:
+        for i in candidates:
             h = items[i][0]
-            if h not in self._own:
-                continue
             kind, data = self._store[h]
+            if kind not in ANSWER_KINDS and h not in self._own:
+                continue
             cost = len(kind) + _b64_len(len(data)) + 16
             if cost > budget:
                 break
+            if kind in ANSWER_KINDS:
+                urgent.append(i)
             bodies.append([i, kind, base64.b64encode(data).decode("ascii")])
             budget -= cost
+        fields = dict(u=urgent) if urgent else {}
         if bodies:
             fields["p"] = bodies
             self.stats["bodies_out"] += len(bodies)
@@ -1094,9 +1117,11 @@ class WorkRelay:
         if type(urgent) is not list or any(type(i) is not int or not 0 <= i < len(hashes) for i in urgent):
             raise ValueError("bad urgent list")
         urgent = set(urgent)
+        carried = self._carried(frame, hashes, sizes, urgent)
+        # A known answer that overflowed the receive queue must use an ordinary GET.
+        urgent.difference_update(i for i, (kind, _) in carried.items() if kind in ANSWER_KINDS)
         for i in urgent:
             self._urgent.add(hashes[i], True)
-        carried = self._carried(frame, hashes, sizes, urgent)
         if not self._muted(state, now):
             for i, (h, size) in enumerate(zip(hashes, sizes)):
                 state.known.add(h)
