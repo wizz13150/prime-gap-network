@@ -507,6 +507,17 @@ static void recordRanges(){
      view.setRankedRangeReader([&](qint64 from)->std::optional<QVector<social::RankedRange>>{asked=from;return from?QVector<social::RankedRange>{}:rows;});settle();
      int lastRight=0;for(int col=0;col<12;++col)if(!b->isSectionHidden(col))lastRight=qMax(lastRight,b->sectionViewportPosition(col)+b->sectionSize(col));
      check(lastRight<=table->viewport()->width(),"the Top 100 fits its width");}
+    {// Read beside the interface: the rows shown stay until the answer, one reading at a time, the last request wins.
+     QList<ui::SocialView::RankedRangeAnswer> waiting;
+     view.setRankedRangeAsyncReader([&](qint64,ui::SocialView::RankedRangeAnswer done){waiting.append(std::move(done));});settle();
+     check(waiting.size()==1&&table->isVisible()&&table->rowCount()==2,"the rows shown stay while the Top 100 is read");
+     view.refreshRankedRanges();view.refreshRankedRanges();check(waiting.size()==1,"one reading of the Top 100 at a time");
+     auto one=rows;one.removeLast();waiting.takeFirst()(std::optional(one),true);settle();
+     check(waiting.size()==1&&table->rowCount()==2,"a request made during a reading is read once more, the late answer is not shown");
+     waiting.takeFirst()(std::optional(one),true);settle();check(waiting.isEmpty()&&table->rowCount()==1,"the last answer of the Top 100 is shown");
+     view.refreshRankedRanges();check(waiting.size()==1,"the Top 100 is read again when asked");
+     waiting.takeFirst()({},false);settle();check(table->isVisible()&&table->rowCount()==1,"a reading that failed keeps the rows shown");
+     view.setRankedRangeAsyncReader({});settle();check(table->rowCount()==2,"without it the first reader answers at once");}
     if(qEnvironmentVariableIsSet("PGN_RANGES_PICTURE"))check(view.grab().save(qEnvironmentVariable("PGN_RANGES_PICTURE")),"The Top 100 picture was not written");
     {// Alex 20 Dec 2026, 23:30: under its rows the Top 100 had a white background; it has the miners' dark one.
      const auto empty=table->viewport()->grab().toImage();const auto below=empty.pixelColor(empty.width()/2,empty.height()-8);

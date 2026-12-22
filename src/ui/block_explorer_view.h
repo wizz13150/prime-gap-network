@@ -496,6 +496,16 @@ public:
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     // Social's Record ranges; nothing before the blocks are read.
     std::optional<QVector<social::RankedRange>> bestRanges(qint64 from)const{if(!rewardStore_)return {};return rewardStore_->bestRanges(from,100);}
+    // The same ranges read beside the interface, by a connection of their own that only reads; answered later on the
+    // interface's thread. false: the file could not be read now. A store kept in memory answers at once.
+    void readBestRanges(qint64 from,std::function<void(std::optional<QVector<social::RankedRange>>,bool)> done){
+        if(!done)return;if(!rewardStore_){done({},true);return;}
+        const auto kept=rewardStore_->file();if(kept.isEmpty()){done(rewardStore_->bestRanges(from,100),true);return;}
+        QThreadPool::globalInstance()->start([kept,from,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            QVector<social::RankedRange> found;bool read=false;{rewards::RewardStore store;read=store.openToRead(kept);if(read)found=store.bestRanges(from,100);}
+            auto* app=QCoreApplication::instance();if(!app)return;
+            QMetaObject::invokeMethod(app,[guard,done,found,read]{if(guard)done(read?std::optional(found):std::nullopt,read);},Qt::QueuedConnection);});
+    }
     void wantRewards(){rewardsWanted_=true;startRewards();}
     // Tab 02 sees the new blocks while this view is hidden and its own snapshot stays old (Alex, 21 Dec 2026: Golds of the
     // last blocks without their merit).

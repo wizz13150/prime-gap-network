@@ -157,10 +157,13 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             if(i==3&&(page.busy||!leaderboardWaiters_.at(page.filter->currentIndex()).isEmpty()))
                 leaderboardRefreshPending_.at(page.filter->currentIndex())=true;
             read(i);
-            if(i==3)refreshRankedRanges();
+            if(i==3){rangesAsked_=true;refreshRankedRanges();}
         });
         // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
-        new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
+        new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];
+            // The Top 100 read beside the interface: named when it was asked for or never shown yet, silent otherwise.
+            if(i==3){if(!rangesBusy_)rangesAsked_=false;else if((rangesAsked_||!rangesRead_)&&rangeRows_&&!rangeRows_->isHidden())return QString("Reading best ranges")+QChar(0x2026);}
+            if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
         auto* browse=new QWidget;auto* browseBox=vertical(browse);
         if(i==3){browse->setObjectName("pgn-social-ranking-content");browseBox->setSpacing(0);
             auto* toolbar=new QWidget;toolbar->setObjectName("pgn-social-ranking-toolbar");auto* cap=vertical(toolbar,16);cap->setSpacing(12);
@@ -596,12 +599,25 @@ void SocialView::setRankedRangeReader(std::function<std::optional<QVector<social
 void SocialView::showRankedRanges(bool shown){
     rankingRows_->setVisible(!shown);rangeRows_->setVisible(shown);
     // The search and "Me" act on the miners' rows only.
-    pages_[3].search->setVisible(!shown);if(auto* me=findChild<QPushButton*>("pgn-social-me"))me->setVisible(!shown);refreshRankedRanges();
+    pages_[3].search->setVisible(!shown);if(auto* me=findChild<QPushButton*>("pgn-social-me"))me->setVisible(!shown);if(shown)rangesAsked_=true;refreshRankedRanges();
 }
+void SocialView::setRankedRangeAsyncReader(std::function<void(qint64,RankedRangeAnswer)> reader){rankedRangeAsyncReader_=std::move(reader);refreshRankedRanges();}
 void SocialView::refreshRankedRanges(){
     if(!ranges_||rangeRows_->isHidden())return;
     const auto window=static_cast<social::Window>(qMax(0,pages_[3].filter->currentIndex()));
-    const auto found=rankedRangeReader_?rankedRangeReader_(social::leaderboardWindowStart(window,QDateTime::currentSecsSinceEpoch())):std::nullopt;
+    const auto from=social::leaderboardWindowStart(window,QDateTime::currentSecsSinceEpoch());
+    if(!rankedRangeAsyncReader_){presentRankedRanges(rankedRangeReader_?rankedRangeReader_(from):std::nullopt);return;}
+    // Read beside the interface (Alex, 22 Dec 2026: the window never waits for a reading). The rows shown stay until
+    // the answer; a request made during a reading is read once more, so the last one asked is the one shown.
+    if(rangesBusy_){rangesAgain_=true;return;}
+    rangesBusy_=true;rangesAgain_=false;const QPointer<SocialView> weak(this);
+    rankedRangeAsyncReader_(from,[weak](std::optional<QVector<social::RankedRange>> found,bool read){
+        if(!weak)return;weak->rangesBusy_=false;
+        if(weak->rangesAgain_){weak->refreshRankedRanges();return;}
+        if(read&&weak->ranges_&&!weak->rangeRows_->isHidden())weak->presentRankedRanges(found);});
+}
+void SocialView::presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found){
+    rangesRead_=true;
     loadKnownSigners();const auto miners=signingMiners();
     ranges_->setRanges(found.value_or(QVector<social::RankedRange>{}),[&](const QString& script){const auto known=miners.constFind(script);
         return known==miners.cend()?RankedRangesTable::Who{script,"Miner "+script.left(8),false}:RankedRangesTable::Who{known->id,known->name,ownLeaderboardRow(*known)||(!ownMiningScript_.isEmpty()&&script==ownMiningScript_)};});

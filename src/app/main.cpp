@@ -1591,7 +1591,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(networkWork)networkWork->rosettesExpected=useLocalCore;
   if(networkWork)explorer->onRewardsStep=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QString step){if(work)work->setRosetteStep(step);};
   // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.
-  social->setRankedRangeReader([weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](qint64 from)->std::optional<QVector<pgn::social::RankedRange>>{if(!weak)return {};return weak->bestRanges(from);});
+  social->setRankedRangeAsyncReader([weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](qint64 from,pgn::ui::SocialView::RankedRangeAnswer done){if(weak)weak->readBestRanges(from,std::move(done));else done({},false);});
   explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social)](QVector<pgn::social::ChainGold> golds){if(weak)weak->setChainGolds(std::move(golds));};
   explorer->wantRewards();
  }

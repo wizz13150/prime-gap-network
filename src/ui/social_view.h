@@ -29,6 +29,10 @@ public:
     void setChainGolds(QVector<social::ChainGold> golds);
     // Robert's best ranges since a time (0: the whole chain); nothing when this Horizon does not read the blocks itself.
     void setRankedRangeReader(std::function<std::optional<QVector<social::RankedRange>>(qint64)> reader);
+    // The same ranges read beside the interface and answered later; false: the reading failed, what is shown stays.
+    // When set, it is used instead of the reader above.
+    using RankedRangeAnswer=std::function<void(std::optional<QVector<social::RankedRange>>,bool)>;
+    void setRankedRangeAsyncReader(std::function<void(qint64,RankedRangeAnswer)> reader);
     void refreshRankedRanges();
     void setLeaderboardNameReader(social::LeaderboardNameReader reader);
     void setLeaderboardTipReader(std::function<QString()> reader);
@@ -115,6 +119,9 @@ private:
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
     void loadKnownSigners();QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);
+    // One reading at a time; a request made meanwhile is read again once it ends, with the period then chosen.
+    std::function<void(qint64,RankedRangeAnswer)> rankedRangeAsyncReader_;bool rangesBusy_{},rangesAgain_{},rangesAsked_{},rangesRead_{};
+    void presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
