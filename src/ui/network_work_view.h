@@ -102,6 +102,12 @@ public:
     std::function<void(const QString&)> onOpenBlock;
     std::function<void(qint64,qint64)> onNetworkTicketCounts;
     std::function<void(const QJsonObject&)> onNetworkGoldState;
+    // The miners who hold a ticket they have not handed back: one each, whatever their number of grey rows.
+    static int searchingMiners(const QJsonArray& leases){
+        QSet<QString> miners;for(const auto& value:leases){const auto lease=value.toObject();const auto miner=lease.value("miner_script").toString();
+            if(!miner.isEmpty()&&lease.value("report_root").toString().isEmpty()&&!lease.value("audited").toBool())miners.insert(miner);}
+        return int(miners.size());
+    }
     std::function<void()> onOpenAudits;
     // Check both sides of the asynchronous first read. A Core catching up
     // returns valid pages at intermediate tips, each with a different last row.
@@ -1009,7 +1015,10 @@ private:
         const auto coverage=guard->presentCoverage();
         if(guard->onNetworkTicketCounts&&total>=0)
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
-        if(guard->onNetworkGoldState&&total>=0)guard->onNetworkGoldState(state);
+        if(guard->onNetworkGoldState&&total>=0){
+            // Tab 01 counts the miners of the grey rows of this same page (Alex, 22 Dec 2026: 1 miner there, 2 grey rows here).
+            auto shown=state;if(page==0&&!guard->mine_)shown.insert("searching_miners",searchingMiners(state.value("leases").toArray()));
+            guard->onNetworkGoldState(shown);}
         if(guard->onChainTip)guard->onChainTip(int(state.value("height").toInteger(-1)));
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
         const bool retryTimes=!guard->missingBlockTimes_.isEmpty();

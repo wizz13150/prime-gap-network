@@ -449,7 +449,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView covered([&](int,NetworkWorkView::Result done){done(covFrame,{});},[](const QString&,NetworkWorkView::Result done){done({},"No additional details");});
  qint64 reportedTickets=-1,confirmedTickets=-1;
  covered.onNetworkTicketCounts=[&](qint64 total,qint64 confirmed){reportedTickets=total;confirmedTickets=confirmed;};
+ {const auto lease=[](const char* miner,const char* root){return QJsonObject{{"miner_script",miner},{"report_root",root}};};
+  need(NetworkWorkView::searchingMiners(QJsonArray{lease("a",""),lease("a",""),lease("b",""),lease("c","ab"),lease("","")})==2,"the miners of the grey rows are counted once each");}
+ qint64 searching=-1;covered.onNetworkGoldState=[&](const QJsonObject& state){searching=state.value("searching_miners").toInteger(-1);};
  covered.resize(1366,900);covered.show();app.processEvents();
+ need(searching==NetworkWorkView::searchingMiners(covFrame.value("leases").toArray()),"tab 01 does not get the miners of the grey rows");
  auto* covLabel=covered.findChild<QLabel*>("pgn-scientific-coverage");need(covLabel&&covLabel->accessibleDescription().contains("First unconfirmed ticket: 3"),"actual widget shows first scientific hole, not random ticket ID");
  {const auto* band=static_cast<pgn::ui::CoverageBanner*>(covLabel);QSet<QString> said;static const QRegularExpression raw("[0-9a-f]{12}");
   for(int x=0;x<band->width();x+=10)said.insert(band->explain(x));bool plain=true;for(const auto& t:said)plain&=!raw.match(t).hasMatch()&&t.count('\n')<2;
