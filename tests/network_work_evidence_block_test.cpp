@@ -85,7 +85,7 @@ int main(int argc,char** argv){
         const int scroll=tree->verticalScrollBar()->value();const auto current=tree->currentItem();const auto texts=[&]{QStringList all;for(int i=0;i<tree->topLevelItemCount();++i)all<<tree->topLevelItem(i)->text(0)+"="+tree->topLevelItem(i)->text(1);return all;};
         const auto beforeTexts=texts();
         removed=inserted=changed=resets=0;
-        QJsonArray frames;QList<QImage> pictures;int emptyFrames=0,lostIdentity=0,lostScroll=0,lostOpen=0,lostCurrent=0;
+        QJsonArray frames;QList<QImage> pictures;int emptyFrames=0,lostIdentity=0,lostScroll=0,lostOpen=0,lostCurrent=0,tableUnselected=0;
         newBlock();refresh->click();
         QElapsedTimer clock;clock.start();
         while(clock.elapsed()<900){
@@ -99,6 +99,7 @@ int main(int argc,char** argv){
             if(tree->verticalScrollBar()->value()!=scroll)++lostScroll;
             auto* open=auditParent();if(parent&&(!open||!open->isExpanded()))++lostOpen;
             if(tree->currentItem()!=current||!current)++lostCurrent;
+            if(table->selectionModel()->selectedRows().isEmpty())++tableUnselected;
             frames.append(frame);
             if(pictures.size()<48)pictures.append(tree->grab().toImage());
             QElapsedTimer pause;pause.start();while(pause.elapsed()<10)app.processEvents(QEventLoop::AllEvents,2);
@@ -114,7 +115,7 @@ int main(int argc,char** argv){
         const auto afterTexts=texts();
         QJsonObject out{{"scenario",key},{"rows before",int(before.size())},{"rows after",tree->topLevelItemCount()},{"frames",frames.size()},
                         {"frames with an empty panel",emptyFrames},{"frames with other row objects",lostIdentity},{"frames with the scroll moved",lostScroll},
-                        {"frames with the audit closed",lostOpen},{"frames with the chosen row lost",lostCurrent},
+                        {"frames with the audit closed",lostOpen},{"frames with the chosen row lost",lostCurrent},{"frames with no row chosen in the table",tableUnselected},
                         {"rows removed",removed},{"rows inserted",inserted},{"values changed",changed},{"model resets",resets},
                         {"texts changed",beforeTexts!=afterTexts},{"timeline",frames}};
         scenarios.append(out);
@@ -126,6 +127,7 @@ int main(int argc,char** argv){
             need(lostScroll==0,key+": the scroll stays");
             need(lostOpen==0,key+": an open audit stays open");
             need(lostCurrent==0,key+": the chosen row stays chosen");
+            need(tableUnselected==0,key+": the table keeps its chosen ticket");
             if(!valuesMayChange)need(beforeTexts==afterTexts,key+": nothing to change, nothing changes");
             else need(beforeTexts!=afterTexts,key+": the new values are shown");
         }
@@ -139,6 +141,10 @@ int main(int argc,char** argv){
         for(int i=0;i<audits.size();++i){auto audit=audits[i].toObject();if(audit.value("request_id")!=hex(30))continue;
             auto jobs=audit.value("jobs").toArray();auto job=jobs[0].toObject();job.insert("state","committed");jobs[0]=job;audit.insert("jobs",jobs);audits[i]=audit;}
         rebuildPage();},true);
+    // 4. The path of cc4bee1a (21 Dec 2026): each page read gives its tip to the Wallet explorer, which reads the merits of
+    // the new block and tells this tab, which draws its table again (rewardsRead). The panel must not notice.
+    run("4-block-then-merits",40,[&]{++height;tip=hex(height*7);rebuildPage();
+        QTimer::singleShot(80,&app,[&]{view.rewardsRead();});QTimer::singleShot(400,&app,[&]{view.rewardsRead();});},false);
     report.insert("name",name);report.insert("scenarios",scenarios);
     QFile file(folder.filePath(name+".json"));if(file.open(QIODevice::WriteOnly))file.write(QJsonDocument(report).toJson());
     std::printf("%s: %d failure(s)\n",qPrintable(name),failures);
