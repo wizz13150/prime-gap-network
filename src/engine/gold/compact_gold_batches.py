@@ -974,28 +974,48 @@ class CompactGoldBatches:
             budget = GOLD_MAX_BASE_BYTES - GOLD_BLOCK_RESERVE_BYTES - (MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX) // 2
             now = int(getattr(self.gateway.ticket_assignments, "clock", time)())
             limit = 1 if frozen or early else MAX_REPORT_BATCH
-            candidates, scripts = [], []
+            settlement = getattr(self.gateway, "gold_settlement", None)
+            admits = (settlement.admitted_deposits if settlement is not None and settlement.autonomous_admits is None
+                      else None)
             columns = ",".join("r." + field for field in fields.split(","))
-            for *row, script in db.execute(f"""SELECT {columns},d.script
+            # First the tickets whose hour ends first: a report left out of more than prior_anchor_reach blocks loses
+            # the draw of its finished audits, and both are computed again (ticket 414 of bench zero-doublon67,
+            # 22 Dec 2026: 42 places a block, given by range number).
+            staged = db.execute(f"""SELECT {columns},d.script
                     FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
                     JOIN compact_gold_deposits d USING(genesis,request_id,proof)
                     WHERE r.genesis=? AND r.parent=? AND d.deadline>?
-                    ORDER BY r.request_id<>?,r.range_hex,r.request_id LIMIT ?""",
-                    (genesis,parent,now,winner,limit)):
-                budget -= len(script) + 11  # zero amount and CompactSize script length
-                if budget < 0:
-                    break
-                candidates.append(row)
-                scripts.append(script)
-            if not candidates or candidates[0][0] != winner:
+                    ORDER BY r.request_id<>?,d.deadline,r.request_id LIMIT ?""",
+                    (genesis,parent,now,winner,limit))
+            candidates, following = [], next(staged, None)
+            if following is None or following[0] != winner:
                 raise InvalidScope("Missing or expired winning deposit")
-            settlement = getattr(self.gateway, "gold_settlement", None)
-            if settlement is not None and settlement.autonomous_admits is None:
-                # The block carries only what Core accepts on this parent. The others keep their report.
-                verdicts = settlement.admitted_deposits(parent, height, scripts, winner=0)
-                if not verdicts[0]:
+            while following is not None:
+                rows, scripts = [], []
+                while following is not None and len(following[-1]) + 11 <= budget:
+                    *row, script = following
+                    budget -= len(script) + 11  # zero amount and CompactSize script length
+                    rows.append(row)
+                    scripts.append(script)
+                    following = next(staged, None)
+                if not rows:
+                    break
+                if admits is None:
+                    candidates.extend(rows)
+                    continue
+                # The block carries only what Core accepts on this parent. The others keep their report, and their
+                # room goes to the next ones: a block after a full one carried 14 to 19 reports instead of 42, the
+                # reports of the block before took the other places (same bench).
+                verdicts = admits(parent, height, scripts, winner=None if candidates else 0)
+                if not candidates and not verdicts[0]:
                     raise InvalidScope("The winning ticket is no longer open to its owner on this branch")
-                candidates = [row for row, admitted in zip(candidates, verdicts, strict=True) if admitted]
+                for row, script, admitted in zip(rows, scripts, verdicts, strict=True):
+                    if admitted:
+                        candidates.append(row)
+                    else:
+                        budget += len(script) + 11
+            if not candidates:
+                raise InvalidScope("Missing or expired winning deposit")
             batch = self.report_batch(genesis, candidates, owned=True)
             self._store(db, key, batch, candidates, owned=True)
             return batch.root
