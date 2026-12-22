@@ -556,7 +556,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  const bool updateHealthcheck=startupArguments.contains("--update-healthcheck");
  const auto updateSelection=updateState.isEmpty()?pgn::app::SelectedCohort{}:pgn::app::selectedUpdateCohort(applicationDirectory,updateState+"/installation",testnetMode?"testnet":"main",installedGenesis,updateHealthcheck);
  if(!updateSelection.executable.isEmpty()){
-  if(QProcess::startDetached(updateSelection.executable,startupArguments.mid(1),QFileInfo(updateSelection.executable).absolutePath()))return 0;
+  if(QProcess::startDetached(updateSelection.executable,startupArguments.mid(1),QFileInfo(updateSelection.executable).absolutePath()))return exitGuard.status(0);
   std::cerr<<"Selected update could not be launched; opening the previous client\n";
  }
  // This is the Horizon that stays. From here on, everything
@@ -726,7 +726,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const bool completed=outcome&&outcome->first==pgn::ui::FirstRunResult::Completed;
    firstRunNotices=(completed?pgn::app::applyFirstRun(outcome->second,settings,firstRolePath,QStringLiteral("completed"),hooks,currentChoices?&*currentChoices:nullptr)
                              :pgn::app::closeFirstRun(settings,firstRolePath,currentChoices?&*currentChoices:nullptr)).warnings;
-   if(!outcome)return 0;
+   if(!outcome)return exitGuard.status(0);
    for(const auto& notice:firstRunNotices){std::cerr<<"First start: "<<notice.toStdString()<<"\n";firstRunWindow->card()->addLaunchNotice(notice);}
    startupWindow.mirror=[card=QPointer<pgn::ui::FirstRunCard>(firstRunWindow->card())](const QString& step){if(card)card->setLaunchStep(step);};
    startupWindow.finished=[&firstRunWindow]{firstRunWindow.reset();};
@@ -1613,12 +1613,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(networkWork)explorer->onRewardsStep=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QString step){if(work)work->setRosetteStep(step);};
   // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.
   social->setRankedRangeAsyncReader([weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](qint64 from,pgn::ui::SocialView::RankedRangeAnswer done){if(weak)weak->readBestRanges(from,std::move(done));else done({},false);});
-  // The same Golds, at the same moment, give the chat its cards and the graph of tab 02 its record blocks: a record
-  // is judged as the card judges it, and wears the colour of its merit in the ranking.
+  // The same Golds, at the same moment, give the chat its cards and the graph of tab 02 its record block: judged as the
+  // card judges it, in the colour of its merit in the ranking. One block only, the current record: the next one takes
+  // its place and the former is gold again (Alex, 23 Dec 2026).
   explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social),showRecordBlocks](QVector<pgn::social::ChainGold> golds){
    if(showRecordBlocks){QJsonArray records;
     for(const auto& gold:golds)if(gold.judged&&std::isfinite(gold.merit)&&gold.best>=0&&gold.merit>gold.best&&gold.merit>=pgn::social::MeritRecordFloor)
-     records.append(QJsonArray{gold.height,QString::number(gold.merit,'f',2),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()});
+     records=QJsonArray{QJsonValue(QJsonArray{gold.height,QString::number(gold.merit,'f',2),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()})};
     showRecordBlocks(records);}
    if(weak)weak->setChainGolds(std::move(golds));};
   explorer->wantRewards();

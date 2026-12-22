@@ -137,10 +137,10 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
        require(!beside.beginReports(),"the reader beside the interface can write");}
       require(again.unexplained()==0,"an explained block is counted as unexplained");}
      {// The journal is moved into the file by another thread than the interface's: it stays short, and nothing is lost.
-      QTemporaryDir place;Store store;require(store.open(place.path(),genesis,"policy")&&store.beginReports(),"fixture");qint64 longest=0,cut=0;
+      QTemporaryDir place;Store store;require(store.open(place.path(),genesis,"policy")&&store.beginReports(),"fixture");qint64 longest=0,before=0,cut=0;
       for(int page=0;page<40;++page){QVector<rewards::Report> reports;
        for(int i=0;i<200;++i)reports.append({QString("%1").arg(page*200+i,64,10,QChar('0')),{},QString::number(i),b,QString(1000,'7'),{},"1","2",page,page});
-       require(store.addReports(reports),"a page of reports was refused");longest=std::max(longest,QFileInfo(store.file()+"-wal").size());QThreadPool::globalInstance()->waitForDone();cut+=!QFileInfo(store.file()+"-wal").size();}
+       require(store.addReports(reports),"a page of reports was refused");const auto length=QFileInfo(store.file()+"-wal").size();longest=std::max(longest,length);cut+=length<before;before=length;QThreadPool::globalInstance()->waitForDone();}
       require(longest>Store::JournalBytes&&longest<4*Store::JournalBytes&&cut>0,"the journal is never moved into the file");
       require(QFileInfo(store.file()).size()>4*Store::JournalBytes/2&&store.endReports(),"the file did not receive the journal");
       const auto first=store.report(QString(64,'0')),last=store.report(QString("%1").arg(7999,64,10,QChar('0')));require(first.end=="2"&&last.end=="2","a report was lost with the journal");}

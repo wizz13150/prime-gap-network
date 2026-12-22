@@ -230,9 +230,9 @@ private:
         QThreadPool::globalInstance()->start([file=path_.toUtf8(),busy=tidying_]{sqlite3* db{};
             if(sqlite3_open_v2(file.constData(),&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX,nullptr)==SQLITE_OK){
                 sqlite3_busy_timeout(db,1000);sqlite3_exec(db,"PRAGMA synchronous=NORMAL",nullptr,nullptr,nullptr);
-                sqlite3_exec(db,"PRAGMA wal_checkpoint(PASSIVE)",nullptr,nullptr,nullptr);
-                // Then the journal, now copied, is cut: at once or not at all, so that no write ever waits for it.
-                sqlite3_busy_timeout(db,0);sqlite3_exec(db,"PRAGMA wal_checkpoint(TRUNCATE)",nullptr,nullptr,nullptr);}
+                // PASSIVE alone: TRUNCATE holds the writers while it waits for the disk. The next write starts the copied
+                // journal over and cuts it by itself (journal_size_limit), without any wait.
+                sqlite3_exec(db,"PRAGMA wal_checkpoint(PASSIVE)",nullptr,nullptr,nullptr);}
             sqlite3_close_v2(db);busy->store(false);});
     }
     bool attach(){
@@ -241,7 +241,7 @@ private:
             error_=db_?QString::fromUtf8(sqlite3_errmsg(db_)):QString("cannot open %1").arg(path_);return false;}
         auto db=base();SqlQuery q(db);
         const auto failed=[&]{error_=db.error();return false;};
-        for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA wal_autocheckpoint=0","PRAGMA busy_timeout=250","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
+        for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA wal_autocheckpoint=0","PRAGMA journal_size_limit=2097152","PRAGMA busy_timeout=250","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
             if(!q.exec(QString::fromLatin1(sql)))return failed();
         // Another format may hold tables of the same name: the identity is read before anything else is created.
         const auto identity=meta(db,"identity");if(identity.isValid()&&identity.toString()!=identity_){error_="another chain or format";return false;}
