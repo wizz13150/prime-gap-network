@@ -41,6 +41,7 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QThreadPool>
+#include <utility>
 #include <atomic>
 #include <memory>
 #include <QPointer>
@@ -471,8 +472,21 @@ class BlockExplorerView final:public QWidget {
     }
     void emitGoldMerits(){
         // For the chat's cards (Alex, 19 Dec 2026): the newest Golds and merit records, as many as a channel shows.
-        if(onChainGolds)onChainGolds(rewardStore_->cardGolds(200));
+        readCardGolds();
         if(onRewardsRead)onRewardsRead();
+    }
+    // Read beside the interface by a connection that only reads (up to a quarter of a second on a busy disk), one at a
+    // time: asked for again meanwhile, it starts over and only the last answer is shown. Not read: the cards stay.
+    bool cardsReading_{},cardsAgain_{};
+    void readCardGolds(){
+        if(!onChainGolds||!rewardStore_)return;const auto kept=rewardStore_->file();if(kept.isEmpty()){onChainGolds(rewardStore_->cardGolds(200));return;}
+        if(cardsReading_){cardsAgain_=true;return;}cardsReading_=true;
+        QThreadPool::globalInstance()->start([kept,guard=QPointer<BlockExplorerView>(this)]{
+            QVector<social::ChainGold> golds;bool read=false;{rewards::RewardStore store;read=store.openToRead(kept);if(read)golds=store.cardGolds(200);}
+            auto* app=QCoreApplication::instance();if(!app)return;
+            QMetaObject::invokeMethod(app,[guard,golds,read]{if(!guard)return;guard->cardsReading_=false;
+                if(std::exchange(guard->cardsAgain_,false)){guard->readCardGolds();return;}
+                if(read&&guard->onChainGolds)guard->onChainGolds(golds);},Qt::QueuedConnection);});
     }
     void setQuery(const QString& label,const QString& script,const QString& ticket){
         queryLabel_=label;queryScript_=script;queryTicket_=ticket;queryChip_->setText(label.isEmpty()?QString():label+QStringLiteral("  ✕"));queryChip_->setVisible(!label.isEmpty());

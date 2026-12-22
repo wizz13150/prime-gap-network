@@ -2,6 +2,7 @@
 #include "social/social_ranked_range.h"
 #include "social/social_data.h"
 #include "social/social_drafts.h"
+#include "social/social_chat_cache.h"
 #include <QUrl>
 #include "social/social_timeline.h"
 #include "social/social_members.h"
@@ -46,7 +47,17 @@ public:
     void refreshPublicNames();
     void refresh();void selectSection(social::Section section);bool saveDrafts();
     void refreshExpiredLeaderboardWindow(qint64 nowMs=QDateTime::currentMSecsSinceEpoch());
+    // What the node this Horizon reads is doing while no social service answers yet: the chat then says that it is
+    // starting, or that it is not running, instead of "not connected" (Alex, 23 Dec 2026). Unknown keeps the plain text.
+    enum class NodeState{Unknown,Starting,Absent};
+    void setNodeState(NodeState state,QString why={});
 private:
+    // The chat kept between two openings (social_chat_cache.h): shown until the node answers, read and written beside
+    // the interface, one write at a time and at most every 30 s, only when its content changed.
+    social::ChatCache chatCache_;bool chatSaved_{};QString savedChannel_;NodeState nodeState_{NodeState::Unknown};QString nodeWhy_;
+    QTimer chatCacheTimer_;qint64 chatCacheWrittenMs_{};quint64 chatCacheLoad_{};
+    struct ChatCacheWriter;std::shared_ptr<ChatCacheWriter> chatCacheWriter_;
+    void loadChatCache(const QString& subject);void showSavedChat();void rememberChat();void writeChatCache(bool closing=false);QString savedChatStatus()const;
     struct Page{
         QLabel *counter{},*saved{},*reason{},*empty{},*count{},*composeContext{},*windowInfo{};
         QLineEdit *title{},*reference{},*search{};
@@ -105,7 +116,7 @@ private:
     bool legacyAutoOnly_=false;
     bool readingLatest()const;      // the conversation is on screen, at its latest message
     void markRead(const QString& channel,qint64 ms);
-    void renderChannels(const social::Snapshot&);
+    void renderChannels(const social::Snapshot&,bool saved=false);
 public:
     // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
     void replyToMessage(const QString& id);

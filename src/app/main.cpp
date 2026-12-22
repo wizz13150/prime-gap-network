@@ -31,6 +31,7 @@
 #include "app/horizon_ui_lease.h"
 #include "app/horizon_home.h"
 #include "app/horizon_migration.h"
+#include "app/exit_guard.h"
 #include "app/horizon_child_job.h"
 #include "app/horizon_reset_request.h"
 #include "app/windows_firewall_peer_rule.h"
@@ -275,6 +276,10 @@ struct HorizonRestart {
  QString workingDirectory;
 };
 
+// The restarted Horizon must not be ended with this one (horizon_child_job.h).
+static bool openHorizonAgain(int status,const std::optional<HorizonRestart>& restart) {
+ return status!=0||!restart||pgn::app::startDetachedOutsideHorizonJob(restart->program,restart->arguments,restart->workingDirectory);
+}
 static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restart) {
  // Owned-process lifecycle endpoint. Normal close preserves the user's STOP
  // contract; developer maintenance is a DISTINCT observer-only drain, never
@@ -317,7 +322,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  SetCurrentProcessExplicitAppUserModelID(L"PGN.Horizon.Desktop");
 #endif
  pgn::ui::AuditAnimationView::registerLocalRenderer();
- QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
+ QApplication app(argc,argv);
+ // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
+ pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
+ QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
  // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.
  if(const auto settingsError=pgn::app::installHorizonSettings();!settingsError.isEmpty())std::cerr<<settingsError.toStdString()<<"\n";
@@ -1779,7 +1787,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(!profileSlot.isEmpty())portableProfile->readIdentity(applyIdentity);
   else pgn::ui::readWalletSocialContext(inspectWallet,{},applyIdentity);
  };
- if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial]{(*syncSocial)();});socialBindingTimer->start();}
+ if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);
+  // Until the node answers, the chat says what it is doing: starting, or not running (Alex, 23 Dec 2026).
+  const auto tellNode=[socialWeak,inspectWallet]{if(!socialWeak)return;
+   const auto link=inspectWallet?pgn::wallet::coreLinkState(inspectWallet->property("pgn_core_link_state").toString()):pgn::wallet::CoreLinkState::Starting;
+   const bool absent=link==pgn::wallet::CoreLinkState::Stopped||link==pgn::wallet::CoreLinkState::Rejected;
+   socialWeak->setNodeState(absent?pgn::ui::SocialView::NodeState::Absent:pgn::ui::SocialView::NodeState::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
+  tellNode();
+  QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial,tellNode]{(*syncSocial)();tellNode();});socialBindingTimer->start();}
  else if(goldOnlyTestnet)pgn::app::bindLightSocial(social,lightStatus,protectedWallet,root,lightState,
      pgn::app::mutableDataRoot(root),installedGenesis,socialConnection,lightDisplay,portableProfile);
  // Only the legacy worker below uses these files. A cached address would stop the Gold wallet retry.
@@ -3746,7 +3761,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   });
   kept->start(2000);
  }
- return app.exec();
+ return exitGuard.status(app.exec());
 }
 
 int main(int argc,char** argv) {
@@ -3759,8 +3774,8 @@ int main(int argc,char** argv) {
  std::optional<HorizonRestart> restart;
  const int status=runHorizon(argc,argv,restart);
  // runHorizon has released the UI scope lease, window and all owned resources.
- // The restarted Horizon must not be ended with this one (horizon_child_job.h).
- if(status==0&&restart&&!pgn::app::startDetachedOutsideHorizonJob(restart->program,restart->arguments,restart->workingDirectory)){
+ pgn::app::ExitGuard::released();
+ if(!openHorizonAgain(status,restart)){
   std::cerr<<"Could not restart Horizon. Open Horizon again to use the selected startup mode.\n";
   return 9;
  }
