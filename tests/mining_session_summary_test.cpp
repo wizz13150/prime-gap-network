@@ -82,7 +82,8 @@ int main(int argc,char** argv){
      const QJsonObject gold{{"height",10},{"gold_blocks",3},{"genesis",""}};auto searching=gold;searching.insert("searching_miners",4321);
      view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")=="4321"&&valueOf("Reporting miners").isEmpty());
      view.presentNetworkGoldState(gold);render();require(valueOf("Active miners")=="4321");
-     searching.insert("searching_miners",0);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")==reporting);}
+     searching.insert("searching_tickets",4400);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")=="4321 · 4400 tickets");
+     searching.insert("searching_tickets",0);searching.insert("searching_miners",0);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")==reporting);}
     view.presentNetworkTicketCounts(-1,-1);render();
     if(argc>1)require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("rosettes-and-measured-search.png")));
     view.findChild<QPushButton*>("pgn-summary-history")->click();render();require(valueOf("Silver")=="—"&&valueOf("Avg search/ticket")=="—");

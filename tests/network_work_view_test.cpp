@@ -460,8 +460,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView covered([&](int,NetworkWorkView::Result done){done(covFrame,{});},[](const QString&,NetworkWorkView::Result done){done({},"No additional details");});
  qint64 reportedTickets=-1,confirmedTickets=-1;
  covered.onNetworkTicketCounts=[&](qint64 total,qint64 confirmed){reportedTickets=total;confirmedTickets=confirmed;};
- {const auto lease=[](const char* miner,const char* root){return QJsonObject{{"miner_script",miner},{"report_root",root}};};
-  need(NetworkWorkView::searchingMiners(QJsonArray{lease("a",""),lease("a",""),lease("b",""),lease("c","ab"),lease("","")})==2,"the miners of the grey rows are counted once each");}
+ {const auto lease=[](const char* miner,const char* root){QJsonObject row{{"miner_script",miner}};if(*root)row.insert("report_root",root);return row;};int rows=0;
+  need(NetworkWorkView::searchingMiners(QJsonArray{lease("a",""),lease("a",""),lease("b",""),lease("c","ab"),lease("","")},&rows)==2&&rows==3,"the miners of the grey rows are counted once each, and their rows");}
  qint64 searching=-1;covered.onNetworkGoldState=[&](const QJsonObject& state){searching=state.value("searching_miners").toInteger(-1);};
  covered.resize(1366,900);covered.show();app.processEvents();
  need(searching==NetworkWorkView::searchingMiners(covFrame.value("leases").toArray()),"tab 01 does not get the miners of the grey rows");

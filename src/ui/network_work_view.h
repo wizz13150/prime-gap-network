@@ -103,10 +103,12 @@ public:
     std::function<void(qint64,qint64)> onNetworkTicketCounts;
     std::function<void(const QJsonObject&)> onNetworkGoldState;
     // The miners who hold a ticket they have not handed back: one each, whatever their number of grey rows.
-    static int searchingMiners(const QJsonArray& leases){
-        QSet<QString> miners;for(const auto& value:leases){const auto lease=value.toObject();const auto miner=lease.value("miner_script").toString();
-            if(!miner.isEmpty()&&lease.value("report_root").toString().isEmpty()&&!lease.value("audited").toBool())miners.insert(miner);}
-        return int(miners.size());
+    // rows: the grey rows themselves, a miner with several cards has as many.
+    static int searchingMiners(const QJsonArray& leases,int* rows=nullptr){
+        QSet<QString> miners;int found=0;for(const auto& value:leases){const auto lease=value.toObject();const auto miner=lease.value("miner_script").toString();
+            if(lease.contains("report_root")||lease.value("audited").toBool()||miner.isEmpty())continue;
+            miners.insert(miner);++found;}
+        if(rows)*rows=found;return int(miners.size());
     }
     std::function<void()> onOpenAudits;
     // Check both sides of the asynchronous first read. A Core catching up
@@ -1081,7 +1083,7 @@ private:
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
         if(guard->onNetworkGoldState&&total>=0){
             // Tab 01 counts the miners of the grey rows of this same page (Alex, 22 Dec 2026: 1 miner there, 2 grey rows here).
-            auto shown=state;if(page==0&&!guard->mine_)shown.insert("searching_miners",searchingMiners(state.value("leases").toArray()));
+            auto shown=state;if(page==0&&!guard->mine_){int rows=0;shown.insert("searching_miners",searchingMiners(state.value("leases").toArray(),&rows));shown.insert("searching_tickets",rows);}
             guard->onNetworkGoldState(shown);}
         if(guard->onChainTip)guard->onChainTip(int(state.value("height").toInteger(-1)));
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
