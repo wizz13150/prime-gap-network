@@ -335,7 +335,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   {int asked=0;bool answered=false;broad.readWaitingRosettes=[&asked,&answered,number](const QJsonArray& leases,std::function<void(QHash<QString,QList<int>>)> done){++asked;for(const auto& v:leases)answered=answered||v.toObject().value("ticket_number")==number;done({{number,{0,1,3,0}}});};
    broad.rewardsRead();app.processEvents();const auto* cell=broadTable->item(0,7);need(asked==1&&answered,"the waiting rosettes of the rows shown are asked once per block");
    need(cell->data(pgn::ui::gapRosetteWaitingRole).toList()==QVariantList{0,1,3,0}&&cell->data(pgn::ui::gapRosetteCountsRole).toList()==QVariantList{1,2,0,5}&&cell->toolTip().contains("waiting for payment: 1 Silver, 3 Bronze"),"the rosettes found and not paid yet stand on their row, apart from the paid ones");
-   need(broadTable->item(0,9)->text()=="2","a waiting rosette is never counted as paid");}
+   need(broadTable->item(0,9)->text()=="2","a waiting rosette is never counted as paid");
+   // Rosettes come after their report, while the page stays the same: the next read of the page asks for them again.
+   QElapsedTimer late;late.start();while(late.elapsed()<15100)app.processEvents(QEventLoop::AllEvents,50);const int before=asked;broad.refresh();app.processEvents();need(asked==before+1,"an unchanged page asks again for the rosettes found meanwhile");}
   {QPixmap shot(broadTable->viewport()->size());broadTable->viewport()->render(&shot);need(!shot.isNull(),"the Ticket cell with its rosettes paints");}}
  // The blocks a Gold found come from the coinbases (Rewards), never from the report's settling "block"/"height".
  {QJsonArray goldReports;goldReports.append(QJsonObject{{"request_id","r290"},{"gold",true},{"height",120}});goldReports.append(QJsonObject{{"request_id","r301"},{"gold",false}});

@@ -1017,6 +1017,8 @@ private:
         if(exact&&(changed||retryExact))guard->searchChanged(true);
         // A new block that changes nothing on this page draws nothing again (Alex, 22 Dec 2026): its evidence is checked below.
         else if((changed&&!tipOnly)||retryTimes)guard->render();
+        // Rosettes reach this node after their report, while the rows stay the same (Alex, 22 Dec 2026).
+        else if(!exact)guard->askWaitingRosettes(guard->waitingPage_);
         if(turned&&!exact)guard->table_->verticalScrollBar()->setValue(0);
         if(guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount()){guard->table_->selectRow(0);}
         else if(!exact&&(changed||guard->retryDetail_)&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);

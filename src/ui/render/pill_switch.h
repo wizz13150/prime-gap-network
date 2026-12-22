@@ -24,7 +24,8 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         if (!isEnabled()) p.setOpacity(0.55);
         p.setBrush(QColor(underMouse() ? "#122b33" : "#0c2027"));
-        p.setPen(QPen(QColor(hasFocus() ? "#90edda" : "#3e6973"), 1));
+        // The outline says on or off, never where the last click went (Alex, 22 Dec 2026).
+        p.setPen(QPen(QColor(isChecked() ? "#90edda" : "#3e6973"), 1));
         p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 12, 12);
         const QRectF track(9, (height() - 14) / 2., 28, 14);
         p.setPen(Qt::NoPen);

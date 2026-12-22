@@ -263,8 +263,9 @@ class MiningResultsView final:public QWidget {
             }
         }
         const QString bars=average.scale>0?QStringLiteral("white line: your average"):QStringLiteral("bars on a log scale");
-        gapTitle_->setText("GAP SIZE · cumulative · "+bars);meritTitle_->setText("MERIT · separate bands · "+bars);
-        for(auto* title:{gapTitle_,meritTitle_})title->setToolTip(title->text()+(average.scale>0?"\nThe white line is what this computer finds on average over as many positions, from its whole history.\nBars and line share a log scale.":""));
+        // With the line, its meaning is what the narrow column must show whole (Alex, 22 Dec 2026: cut after "white line: y").
+        const bool line=average.scale>0;gapTitle_->setText(line?QStringLiteral("GAP SIZE · line: your average"):"GAP SIZE · cumulative · "+bars);meritTitle_->setText(line?QStringLiteral("MERIT · line: your average"):"MERIT · separate bands · "+bars);
+        for(auto* title:{gapTitle_,meritTitle_})title->setToolTip((title==gapTitle_?"GAP SIZE · cumulative · ":"MERIT · separate bands · ")+bars+(average.scale>0?"\nThe white line is what this computer finds on average over as many positions, from its whole history.\nBars and line share a log scale.":""));
         fitStatistics();
     }
     void presentStatisticsScope(){

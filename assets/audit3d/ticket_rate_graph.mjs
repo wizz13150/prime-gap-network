@@ -215,7 +215,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             const p=pts[i],px=x(p.time);
             if(px-lastDot<3)continue;
             dot(px,y(p.rate),1.6,'#5fd3a8');
-            dot(px,rail,2.6,'#ff8ad8');// Robert, 22 Dec 2026: never the grey of a ticket being searched.
+            dot(px,rail,2.6,'#ffd700');// The app's Gold: a block is a Gold's (Alex, 22 Dec 2026), never the grey of a ticket being searched (Robert).
             lastDot=px;
         }
         curve('average','#06161b',4.5);
