@@ -1,5 +1,5 @@
 #pragma once
-// Horizon beside the clock (Alex, 21 Dec 2026, task 30): a fourth button on the main window puts the
+// Horizon beside the clock (Alex, 21 Dec 2026, task 30): a fourth button at the right of the top bar puts the
 // window away; the icon by the clock keeps Horizon alive, a live card on hover tells what the miner is doing,
 // and a right click opens a short menu. The card follows the window's art direction and only reads values.
 #include "ui/horizon_tray_hover.h"
@@ -224,7 +224,6 @@ public:
     HorizonTray(QWidget* window,Sample sample,QObject* parent=nullptr):QObject(parent),window_(window),sample_(std::move(sample)){
         button_=new QToolButton;button_->setObjectName("pgn-hide-to-tray");button_->setAutoRaise(true);button_->setFixedSize(34,30);
         button_->setIcon(hideIcon());button_->setIconSize(QSize(22,22));button_->setCursor(Qt::PointingHandCursor);
-        button_->setAccessibleName("Hide beside the clock");button_->setFocusPolicy(Qt::StrongFocus);
         button_->setToolTip(hideTip());
         button_->setStyleSheet("QToolButton#pgn-hide-to-tray{border:1px solid #1d4f59;border-radius:7px;background:#08242b;}"
                                "QToolButton#pgn-hide-to-tray:hover{background:#0d4948;border-color:#69efc5;}"
@@ -254,11 +253,7 @@ public:
     QSystemTrayIcon* icon()const{return icon_;}
     QMenu* menu()const{return menu_;}
     HorizonTrayCard* card(){return &card_;}
-    void hideToTray(){
-        // Explorer may have stopped since the button was created. Keep the window reachable.
-        if(!icon_||!window_||!QSystemTrayIcon::isSystemTrayAvailable())return;
-        icon_->show();window_->hide();
-    }
+    void hideToTray(){if(icon_&&window_){icon_->show();window_->hide();}}
     void restore(){if(!window_)return;window_->showNormal();window_->raise();window_->activateWindow();}
     void showCard(const QRect& anchor){
         card_.setState(trayCardState(sample_?sample_():QJsonObject{},railProgress()));
