@@ -213,7 +213,7 @@ class MiningResultsView final:public QWidget {
             QString note=tip;
             if(usual){
                 const QString change=*usual>=10?QString(" (%1%2 %)").arg(double(n)>=*usual?"+":"\u2212").arg(std::abs(double(n)/ *usual-1)*100,0,'f',0):QString();
-                note=QString("Here: %1. Your average over as many positions: %2%3").arg(n).arg(*usual,0,'f',*usual<10?2:0).arg(change)+(tip.isEmpty()?QString():"\n"+tip);
+                note=QString("Here: %1. Your average over as many positions: %2%3").arg(n).arg(*usual>0&&*usual<.01?QStringLiteral("less than 0.01"):QString::number(*usual,'f',*usual<10?2:0)).arg(change)+(tip.isEmpty()?QString():"\n"+tip);
             }
             const QBrush shade=!n?QBrush(QColor("#70918f")):tier.isValid()?QBrush(tier):QBrush{};
             for(int column=0;column<2;++column){
