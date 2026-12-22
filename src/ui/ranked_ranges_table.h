@@ -66,11 +66,9 @@ public:
             // A count wears the colour of its rosette; none is a quiet zero (as in the miners' table).
             put(row,Quadrigantium,QString::number(r.quadrigantium))->setData(LeaderboardInkRole,r.quadrigantium?QVariant(leaderboardRosetteInk(0)):QVariant{});
             for(int k=0;k<4;++k)put(row,Gold+k,QString::number(r.counts[k]))->setData(LeaderboardInkRole,r.counts[k]?QVariant(leaderboardRosetteInk(1+k)):QVariant{});
-            const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
             const bool known=std::isfinite(r.merit);auto* merit=put(row,BestMerit,known?QString::number(r.merit,'f',3):dash);
             merit->setData(LeaderboardMeritRole,known?QVariant(quint64(r.merit*100.0)):QVariant{});merit->setData(LeaderboardMeritAbove40Role,known&&r.merit>=40.0);
-            // From 30 the ranking's own merit colours; below, the colour of the best rosette.
-            const int best=r.counts[0]?0:r.counts[1]?1:r.counts[2]?2:3;merit->setData(LeaderboardInkRole,known&&r.merit<30.0?QVariant(meritColor(tiers[best])):QVariant{});
+            // Alex, 22 Dec 2026: the merit colours of the miners' table, neutral below 30. A gold 27.6 read as better than a 30.
             for(int col=0;col<12;++col)if(auto* cell=item(row,col))cell->setData(LeaderboardOwnRole,miner.own);}
         setUpdatesEnabled(true);layoutColumns();
     }

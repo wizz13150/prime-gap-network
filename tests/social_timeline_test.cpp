@@ -498,6 +498,7 @@ static void recordRanges(){
      const auto* ha=static_cast<ui::LeaderboardHeader*>(a);const auto* hb=static_cast<ui::LeaderboardHeader*>(b);
      check(ha->groups.value(1)=="VALIDATED"&&hb->groups.value(1)=="GOLD"&&hb->captions.value(1)=="Difficulty","the Top 100 names the Gold difficulty where the miners have their positions");
      check(table->item(0,7)->data(ui::LeaderboardInkRole).isValid()&&!table->item(0,6)->data(ui::LeaderboardInkRole).isValid(),"a rosette count is coloured, a zero is quiet");
+     check(!table->item(0,3)->data(ui::LeaderboardInkRole).isValid()&&table->item(0,3)->data(ui::LeaderboardMeritRole).toULongLong()==2879,"a best merit wears the miners' merit colours, never its rosette's");
      int lastRight=0;for(int col=0;col<12;++col)if(!b->isSectionHidden(col))lastRight=qMax(lastRight,b->sectionViewportPosition(col)+b->sectionSize(col));
      check(lastRight<=table->viewport()->width(),"the Top 100 fits its width");}
     if(qEnvironmentVariableIsSet("PGN_RANGES_PICTURE"))check(view.grab().save(qEnvironmentVariable("PGN_RANGES_PICTURE")),"The Top 100 picture was not written");

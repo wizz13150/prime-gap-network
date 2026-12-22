@@ -133,13 +133,15 @@ public:
     }
     // Robert, 12 Dec 2026: the best ranges by points, Gold 8, Silver 4, Bronze 2, Rust 1, of a period that starts at
     // from (0: the whole chain). A range belongs to the hour of its first reward; equal points: the best merit first.
+    // A range without a Gold is paid under the request of its ticket, not of its report: both lead to its report.
     using RankedRange=social::RankedRange;
     static constexpr int pointsOf(Kind kind){return groupOf(kind)==Group::Golds?8:kind==Kind::Silver?4:kind==Kind::Bronze?2:kind==Kind::Rust?1:0;}
     QVector<RankedRange> bestRanges(qint64 from,int limit)const{
         QVector<RankedRange> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
         q.prepare(QString("SELECT r.request,r.owner,r.time,r.points,r.gold,r.silver,r.bronze,r.rust,r.merit,p.ticket_number,p.start,p.end,"
                           "(SELECT count(*) FROM award a WHERE a.grp=0 AND a.request<>'' AND a.request=r.request AND a.kind=%2),(SELECT b.target FROM block b WHERE b.height=p.target_height) FROM (SELECT * FROM ranked %1ORDER BY points DESC,merit DESC,time LIMIT ?) r "
-                          "LEFT JOIN report p ON p.request=r.request ORDER BY r.points DESC,r.merit DESC,r.time").arg(QString::fromLatin1(from>0?"INDEXED BY ranked_time WHERE time>=? ":"INDEXED BY ranked_points ")).arg(int(Kind::Quadrigantium)));
+                          "LEFT JOIN report p ON p.request=COALESCE((SELECT o.request FROM report o WHERE o.request=r.request),"
+                          "(SELECT t.request FROM report t WHERE t.ticket_request=r.request AND t.ticket_request<>'' ORDER BY t.height LIMIT 1)) ORDER BY r.points DESC,r.merit DESC,r.time").arg(QString::fromLatin1(from>0?"INDEXED BY ranked_time WHERE time>=? ":"INDEXED BY ranked_points ")).arg(int(Kind::Quadrigantium)));
         if(from>0)q.addBindValue(from);q.addBindValue(limit);if(!q.exec())return out;
         while(q.next()){RankedRange r;r.request=q.value(0).toString();r.owner=q.value(1).toString();r.time=q.value(2).toLongLong();r.points=q.value(3).toInt();for(int i=0;i<4;++i)r.counts[i]=q.value(4+i).toInt();
             if(q.value(8).toDouble()>0)r.merit=q.value(8).toDouble();r.ticketNumber=q.value(9).toString();r.start=q.value(10).toString();r.end=q.value(11).toString();r.quadrigantium=q.value(12).toInt();if(!q.value(13).isNull())r.targetQ16=q.value(13).toLongLong();out.append(r);}
