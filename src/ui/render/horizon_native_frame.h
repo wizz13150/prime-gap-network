@@ -133,7 +133,8 @@ inline void HorizonTitleButtonLook(QToolButton* button)
 {
     button->setAttribute(Qt::WA_TranslucentBackground);
     button->setStyleSheet("QToolButton{border:0;border-radius:0;padding:0;background:rgba(255,255,255,2);}"
-                          "QToolButton:hover{background:#203740;}QToolButton:pressed{background:#0d4948;}");
+                          "QToolButton:hover{background:rgba(255,255,255,28);}QToolButton:pressed{background:rgba(255,255,255,18);}"
+                          "QToolTip{background:#061b22;color:#e8fffb;border:1px solid #256573;padding:5px 9px;font:14px 'Segoe UI';}");
     QPixmap line(24, 24);
     line.setDevicePixelRatio(2);
     line.fill(Qt::transparent);

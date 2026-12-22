@@ -198,12 +198,8 @@ inline QString HorizonTrayMenuStyle(){
 }
 
 // The hide button's own drawing: a small window with an arrow going down onto the bar by the clock.
-inline QString hideTip(){
-    return "<div style='min-width:260px'><b style='color:#69efc5'>Hide beside the clock</b><br>"
-           "Horizon leaves the screen and <b>keeps mining</b>.<br>"
-           "Its icon waits by the clock, bottom right: hover it to watch your miner live, click it to bring Horizon back, "
-           "right-click for the menu.</div>";
-}
+// One short line, as on the three buttons of Windows beside it (Alex, 22 Dec 2026: "small letters, a lot of text").
+inline QString hideTip(){return "Hide beside the clock";}
 
 inline QIcon hideIcon(){
     QIcon icon;
@@ -229,7 +225,7 @@ public:
         button_->setStyleSheet("QToolButton#pgn-hide-to-tray{border:1px solid #1d4f59;border-radius:7px;background:#08242b;}"
                                "QToolButton#pgn-hide-to-tray:hover{background:#0d4948;border-color:#69efc5;}"
                                "QToolButton#pgn-hide-to-tray:pressed{background:#0b3b3b;}"
-                               "QToolTip{background:#061b22;color:#e8fffb;border:1px solid #256573;padding:8px;font:12px 'Segoe UI';}");
+                               "QToolTip{background:#061b22;color:#e8fffb;border:1px solid #256573;padding:5px 9px;font:14px 'Segoe UI';}");
         QObject::connect(button_,&QToolButton::clicked,this,[this]{hideToTray();});
         if(!QSystemTrayIcon::isSystemTrayAvailable()){button_->setEnabled(false);button_->setToolTip("No notification area on this desktop");return;}
         icon_=new QSystemTrayIcon(window->windowIcon().isNull()?QApplication::windowIcon():window->windowIcon(),this);
