@@ -474,7 +474,7 @@ void SocialView::rememberChat(){
     if(!identity_.valid()||identity_.genesis!=leaderboardCacheGenesis_||leaderboardCacheDirectory_.isEmpty())return;
     social::chat_cache::remember(chatCache_,identity_.subject,currentChannel(),channelData_,pages_[0].entries);
     if(!chatCacheTimer_.isSingleShot()){chatCacheTimer_.setSingleShot(true);connect(&chatCacheTimer_,&QTimer::timeout,this,[this]{writeChatCache();});}
-    if(!chatCacheTimer_.isActive())chatCacheTimer_.start(int(qBound<qint64>(0,30000-(QDateTime::currentMSecsSinceEpoch()-chatCacheWrittenMs_),30000)));
+    if(!chatCacheTimer_.isActive())chatCacheTimer_.start(int(qBound(qint64(0),30000-(QDateTime::currentMSecsSinceEpoch()-chatCacheWrittenMs_),qint64(30000))));
 }
 void SocialView::writeChatCache(bool closing){
     const auto filename=social::chat_cache::path(leaderboardCacheDirectory_,leaderboardCacheGenesis_,chatCache_.subject);
