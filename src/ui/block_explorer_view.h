@@ -1062,7 +1062,11 @@ public:
     std::function<QString(const QString&)> minerName;        // the public name behind a script, empty without one
     // The address book of the wallet: the name the user gave to a script, and the window that adds or edits a contact.
     std::function<QString(const QString&)> contactName;std::function<void(const QString& address,const QString& suggestedName)> onContact;
-    void contactsChanged(){refreshMinerCells();if(stack_->currentIndex()==ChartsPage)fillPage();}
+    // A name was given, changed or removed in the address book: everything that names a miner says it at once.
+    void contactsChanged(){
+        refreshMinerCells();refreshAges();if(!queryScript_.isEmpty()&&!queryLabel_.isEmpty()){queryLabel_=shortMiner(queryScript_);queryChip_->setText(queryLabel_+QStringLiteral("  ✕"));}
+        if(stack_->currentIndex()==MinersPage||stack_->currentIndex()==ChartsPage)fillPage();
+    }
     std::function<void(BlockExplorerServices::Reply)> readWork;   // the tickets in progress, as tab 02 reads them; without it, the node's own list
     std::function<QString(QString suggested)> askFile;       // where a file goes; without it, the window of the system
     struct PublicRecords { QHash<quint64,double> merits;QDateTime readAt;QString source; };  // gap to the best merit known, when Horizon read the list and where
