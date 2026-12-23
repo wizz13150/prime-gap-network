@@ -1,4 +1,5 @@
 #include "ui/social_access_dialog.h"
+#include "ui/loading_outline.h"
 #include "ui/social_light_style.h"
 #include "ui/social_controls.h"
 #include <QVBoxLayout>
@@ -57,7 +58,7 @@ SocialAccessDialog::SocialAccessDialog(social::Identity identity,std::optional<s
     overwriteRole_=new SocialComboBox;overwriteRole_->setAccessibleName("Role or member for channel permission overwrite");overwriteBox->addWidget(overwriteRole_);overwrites_=new QListWidget;overwrites_->setAccessibleName("Channel permissions. Partially checked means inherit.");overwriteBox->addWidget(overwrites_,1);
     auto* overwriteActions=new QHBoxLayout;overwriteActions->addStretch();button(overwriteActions,"Save channel permissions",social::AccessAction::SetOverwrite,"pgn-social-save-overwrite");overwriteBox->addLayout(overwriteActions);tabs->addTab(overwritePage,"Channel permissions");
     tabs->addTab(accountPage,"Account && devices");
-    status_=label({});status_->setObjectName("pgn-social-access-status");box->addWidget(status_);auto* bottom=new QHBoxLayout;auto* refresh=new QPushButton("Refresh roles");refresh->setObjectName("pgn-social-refresh-access");refresh->setEnabled(bool(services_.readAccess));bottom->addWidget(refresh);connect(refresh,&QPushButton::clicked,this,[this]{refreshAccess();});bottom->addStretch();auto* close=new QPushButton("Close");bottom->addWidget(close);box->addLayout(bottom);connect(close,&QPushButton::clicked,this,&QDialog::close);
+    status_=label({});status_->setObjectName("pgn-social-access-status");box->addWidget(status_);auto* bottom=new QHBoxLayout;auto* refresh=new QPushButton("Refresh roles");refresh->setObjectName("pgn-social-refresh-access");refresh->setEnabled(bool(services_.readAccess));bottom->addWidget(refresh);new LoadingOutline(refresh,[this]{return busy_&&!snapshot_?QStringLiteral("Reading roles\u2026"):QString{};});connect(refresh,&QPushButton::clicked,this,[this]{refreshAccess();});bottom->addStretch();auto* close=new QPushButton("Close");bottom->addWidget(close);box->addLayout(bottom);connect(close,&QPushButton::clicked,this,&QDialog::close);
     if(snapshot_){const auto error=social::validateAccess(*snapshot_,identity_);if(!error.isEmpty()){status_->setText(error);snapshot_.reset();}}
     populateAccess(member);
     connect(roles_,&QListWidget::currentRowChanged,this,[this]{selectRole();});connect(members_,&QListWidget::currentRowChanged,this,[this]{selectMember();if(services_.readAccess)refreshAccess();});

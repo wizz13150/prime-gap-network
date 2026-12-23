@@ -1,5 +1,6 @@
 #include "app/horizon_user_paths.h"
 #include "ui/component_versions_dialog.h"
+#include "ui/loading_outline.h"
 #include "wallet/installed_core_binding.h"
 #include "update/component_catalog.h"
 #ifdef Q_OS_WIN
@@ -182,7 +183,7 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  restore_=new QPushButton("Restore previous version");restore_->setObjectName("pgn-components-restore");restore_->hide();controls->addWidget(restore_);
  connect(restore_,&QPushButton::clicked,this,[this]{restorePrevious();});controls->addStretch();cancel_=new QPushButton("Cancel download");cancel_->hide();controls->addWidget(cancel_);
  prepare_=new QPushButton("Download selected");prepare_->setObjectName("pgn-components-prepare");prepare_->setEnabled(false);controls->addWidget(prepare_);install_=new QPushButton("Restart and install");install_->setObjectName("pgn-components-install");install_->hide();controls->addWidget(install_);box->addLayout(controls);
- connect(close,&QPushButton::clicked,this,&QDialog::close);connect(refresh_,&QPushButton::clicked,this,[this]{refreshLocal();});
+ connect(close,&QPushButton::clicked,this,&QDialog::close);new LoadingOutline(refresh_,[this]{return localBusy_?QStringLiteral("Checking installed files\u2026"):QString{};});connect(refresh_,&QPushButton::clicked,this,[this]{refreshLocal();});
  connect(selectAll_,&QPushButton::clicked,this,[this]{
   for(int row=0;row<components_->rowCount();++row){
    auto* item=components_->item(row,0);

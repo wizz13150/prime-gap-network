@@ -21,7 +21,7 @@ function read(source) {
     function getElementById(id) {
         if (!html.includes('id="' + id + '"')) return null;
         if (!els.has(id)) els.set(id, {id, dataset:{}, value:"", hidden:false, textContent:"", innerHTML:"",
-            addEventListener(key, func) { this[key]=func; }});
+            addEventListener(key, func) { this[key]=func; }, querySelectorAll: () => []});
         return els.get(id);
     }
     const window = {pgnLensRole:source==="chain"?"full_node":"light_miner",

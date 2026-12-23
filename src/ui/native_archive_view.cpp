@@ -1,5 +1,6 @@
 #include "app/horizon_user_paths.h"
 #include "ui/native_archive_view.h"
+#include "ui/loading_outline.h"
 #include "ui/panel_style.h"
 #include "ui/result_export.h"
 #include "science/archive_reader.h"
@@ -44,6 +45,7 @@ public:
   originControls->addWidget(originStatus_,1);originControls->addWidget(originsNext_);box->addLayout(originControls);
   origins_=new QTableWidget;origins_->setObjectName("pgn-native-archive-origins");origins_->setColumnCount(2);origins_->setHorizontalHeaderLabels({"Original run identity","Original source journal"});
   origins_->setEditTriggers(QAbstractItemView::NoEditTriggers);origins_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);box->addWidget(origins_,1);
+  new LoadingOutline(refresh_,[this]{return pageWatcher_.isRunning()?QStringLiteral("Reading the archive\u2026"):originWatcher_.isRunning()?QStringLiteral("Reading origins\u2026"):QString{};});
   connect(refresh_,&QPushButton::clicked,this,[this]{reset();});connect(searchButton,&QPushButton::clicked,this,[this]{reset();});
   connect(search_,&QLineEdit::returnPressed,this,[this]{reset();});
   connect(previous_,&QPushButton::clicked,this,[this]{if(after_.size()>1){after_.removeLast();load();}});

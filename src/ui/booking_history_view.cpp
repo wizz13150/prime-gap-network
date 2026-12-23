@@ -1,4 +1,5 @@
 #include "ui/booking_history_view.h"
+#include "ui/loading_outline.h"
 #include "ui/panel_style.h"
 #include "ui/booking_labels.h"
 #include "booking/booking_store.h"
@@ -33,6 +34,7 @@ public:
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);
         table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);table_->horizontalHeader()->setStretchLastSection(true);
         const int widths[]{80,205,290,155,155,205,230,230,250};for(int i=0;i<9;++i)table_->setColumnWidth(i,widths[i]);layout->addWidget(table_,1);
+        new LoadingOutline(refresh_,[this]{return watcher_.isRunning()?QStringLiteral("Reading events\u2026"):QString{};});
         connect(refresh_,&QPushButton::clicked,this,[this]{reset();});connect(find,&QPushButton::clicked,this,[this]{reset();});connect(search_,&QLineEdit::returnPressed,this,[this]{reset();});
         connect(previous_,&QPushButton::clicked,this,[this]{if(before_.size()>1){before_.removeLast();load();}});
         connect(next_,&QPushButton::clicked,this,[this]{if(current_.more&&!current_.rows.isEmpty()){before_.append(current_.rows.last().sequence);load();}});

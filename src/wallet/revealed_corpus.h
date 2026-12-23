@@ -53,7 +53,6 @@ inline bool removeRevealedCorpus(const QString& folder)
 class RevealedCorpusBuild : public std::enable_shared_from_this<RevealedCorpusBuild>
 {
 public:
-    static constexpr qint64 MaxBytes = 512LL * 1024 * 1024;
     using Progress = std::function<void(qint64 read, qint64 total)>;
     using Done = std::function<void(QJsonObject manifest, QString error)>;
 
@@ -95,7 +94,7 @@ private:
         m_collector->record = [this](const QJsonObject& row) {
             if (m_failed) return;
             const auto line = QJsonDocument(row).toJson(QJsonDocument::Compact) + '\n';
-            if (m_bytes + line.size() > MaxBytes || m_file.write(line) != line.size()) m_failed = true;
+            if (m_file.write(line) != line.size()) m_failed = true;
             else { ++m_rows; m_bytes += line.size(); }
         };
         next();
