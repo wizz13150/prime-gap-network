@@ -1386,7 +1386,7 @@ class OpenAuditService:
         served = self._require_served(actor)
         if type(reports) is not list or len(reports) > MAX_MINER_REPORTS:
             raise InvalidScope("Expected at most %d retained reports" % MAX_MINER_REPORTS)
-        answer, to_open, settled, audited, targets = [], [], [], [], {}
+        answer, to_open, settled, audited = [], [], [], []
         pending, resolved = set(), set()
         height = self._height()
         try:
@@ -1479,8 +1479,6 @@ class OpenAuditService:
                     # Core takes these rosettes from now on: a Gold's, and a ticket's where the rule is active.
                     if place is None or rules_for(self.genesis).ticket_rosettes_active(height + 1):
                         audited.append(report.request)
-                        if "target_numerator" in draw:  # Core judges them with the target of the report's block
-                            targets[report.request] = [draw["target_numerator"], draw["target_denominator"]]
                     if self._gone(subject, height):
                         settled.append(report.request)
                     continue
@@ -1535,7 +1533,7 @@ class OpenAuditService:
         return dict(challenger=self.challenger.script if self.challenger is not None else None,
                     answer=answer, open=to_open, settled=settled,
                     # Golds whose audit a block of this branch carries: Core takes their rosettes from now on.
-                    audited=audited, targets=targets)
+                    audited=audited)
 
     def _defer_place(self, subject, observed_head=None):
         # Caller holds the lock. A branch mismatch needs a different tip, not repeated I/O.

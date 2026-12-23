@@ -111,8 +111,6 @@ class FakeCore:
         if audited is not None:
             self.audited.add(audited)
 
-    target = "6", "1"  # of the block that took the report
-
     def call(self, method, params=None):
         self.calls.append((method, params))
         if method == "getpgngoldauditdraw":
@@ -123,7 +121,7 @@ class FakeCore:
             identity = report(request, number).identity[::-1].hex()
             out = dict(request_id=request, report_id=identity, owner=OWNER, bootstrap=self.bootstrap, solo=self.solo,
                        audited=number in self.audited, start=str(START), end=str(END),
-                       target_numerator=self.target[0], target_denominator=self.target[1], entries=3, ranked=[])
+                       target_numerator="6", target_denominator="1", entries=3, ranked=[])
             if self.beacon:
                 beacon = self.beacon if type(self.beacon) is str else BEACON  # a str: the beacon of another branch
                 out.update(beacon=beacon, seed=open_audit_seed(CHAIN, beacon, request, identity), window=2,

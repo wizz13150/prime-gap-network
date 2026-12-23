@@ -54,7 +54,6 @@ class EarlyRosettes(AuditFork):
     def setUp(self):
         super().setUp()
         self.saved()
-        self.core.target = "1885571", "65536"  # 28.77, the one the ticket was computed with
         self.chain = Chain(self.core)
         gate = r.FakeGateway(self.chain)
         gate.genesis = data.CHAIN
@@ -142,43 +141,6 @@ class EarlyRosettes(AuditFork):
         self.assertFalse(list(self.path.parent.glob("*.rosettes")), "no proof file left behind")
         self.assertFalse(miner._rosettes_due)
         self.assertIsNone(self.next_gold(), "never carried twice")
-
-    def test_a_target_that_fell_before_the_block_loses_no_rosette(self):
-        # Benches zero-doublon77 and 78 (23 Dec 2026), ticket 546: 26.605 computed at 29.7, its report taken by a block
-        # at 29.6. The miner claimed from 26.7 up, the chain pays from 26.6: nobody ever claimed it.
-        miner = self.new_miner()
-        self.idle(miner)
-        self.assertEqual([len(entries_of(script)) for script in self.sent], [1], "26.259, at 28.77")
-        self.core.target = "283", "10"  # 28.3: 25.312 is a rosette too
-        self.core.mine(audited=7)
-        self.idle(miner)
-        self.assertEqual(len(entries_of(self.sent[-1])), 2)
-        self.assertEqual(len(entries_of(self.next_gold())), 2, "both are in the very next Gold block")
-        for _ in range(relay.SETTLE_DEPTH + 1):
-            self.core.mine()
-            self.idle(miner)
-        self.assertTrue(self.path.with_suffix(".json.settled").is_file())
-        self.assertFalse(miner._opening_targets)
-        self.assertIsNone(self.next_gold(), "never carried twice")
-
-    def test_a_fallen_target_survives_a_failed_builder_and_a_restart(self):
-        self.idle(self.new_miner())
-        self.core.target = "283", "10"
-        self.core.mine(audited=7)
-        for miner in (self.new_miner(), self.new_miner()):
-            works, self.builds.side_effect = self.builds.side_effect, OSError("the builder died")
-            self.idle(miner)
-            self.builds.side_effect = works
-        self.idle(miner)
-        self.assertEqual(len(entries_of(self.next_gold())), 2)
-
-    def test_a_target_that_rose_builds_nothing_again(self):
-        miner = self.new_miner()
-        self.idle(miner)
-        self.core.target = "29", "1"
-        self.core.mine(audited=7)
-        self.idle(miner)
-        self.assertEqual((self.builds.call_count, len(entries_of(self.next_gold()))), (1, 1))
 
     def test_a_reorganisation_never_puts_them_in_a_block_that_core_would_refuse(self):
         self.core.mine(audited=7)

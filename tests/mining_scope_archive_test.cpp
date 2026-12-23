@@ -32,7 +32,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir dir
   const auto sample=[](int ticket,int positions,quint64 ns,const QString& epoch,bool done,double target=27.5){
    auto value=frame(ticket,positions,5,target);value.insert("work_role","search");value.insert("compute_time_ns",QString::number(ns));value.insert("compute_epoch",epoch);
    auto scopes=value.value("scopes").toObject(),data=scopes.value("ticket").toObject(),stats=data.value("statistics").toObject();
-   stats.insert("at_or_above_target",1);stats.insert("merit_band_counts",QJsonObject{{"21",4}});
+   stats.insert("at_or_above_target",1);stats.insert("merit_band_counts",QJsonObject{});stats.insert("merit_band_counts",QJsonObject{{"21",4}});
    stats.insert("rosette_counts",QJsonObject{{"gold",1},{"silver",1},{"bronze",1},{"rust",1},{"ordinary",1}});
    data.insert("statistics",stats);scopes.insert("ticket",data);value.insert("scopes",scopes);
    if(done){value.insert("phase","Report ready");if(epoch!="after-restart")value.insert("completed_search_timing",QJsonObject{{"schema","PGN_COMPLETE_SEARCH_TIMING_V1"},{"ticket_id",value.value("ticket_id")},{"active_time_ns",QString::number(ns)}});}return value;
@@ -74,7 +74,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir dir
   MiningScopeArchive a({},false,true);
   for(int i=1;i<=golds;++i){
    auto f=frame(i,10,1);f.insert("ticket_id",QString::number(i).rightJustified(64,'0'));auto scopes=f.value("scopes").toObject();auto ticket=scopes.value("ticket").toObject();
-   auto stats=ticket.value("statistics").toObject();stats.insert("at_or_above_target",1);
+   auto stats=ticket.value("statistics").toObject();stats.insert("at_or_above_target",1);stats.insert("merit_band_counts",QJsonObject{});
    auto row=ticket.value("best").toArray().first().toObject();row.insert("merit","32.5");row.insert("target_merit",32.0);
    ticket.insert("statistics",stats);ticket.insert("best",QJsonArray{row});ticket.insert("recent",QJsonArray{row});scopes.insert("ticket",ticket);f.insert("scopes",scopes);require(a.observe(f));
   }

@@ -3,6 +3,7 @@
 from collections import OrderedDict, deque
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from hashlib import sha256
 from heapq import nsmallest
 from itertools import chain
@@ -70,6 +71,7 @@ OPEN_REPORTS_PER_REQUEST = 8
 OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
+GOLD_FLOOR = 55, 2  # 27.5: Core never goes below (TestnetGoldFloorQ16, native_elapsed_retarget.h)
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
 CONFIRMATION_PATIENT_ATTEMPTS = 10
 SETTLED_ELSEWHERE = "Gold ticket settled for its next holder. Local report set aside."
@@ -249,7 +251,6 @@ class CompactAuditHandoff:
         self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
-        self._opening_targets = {}  # request: the Gold target of the block that took this report, told by the node
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
         self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
         self._handover = None                  # the worker that empties the handover queue
@@ -625,7 +626,7 @@ class CompactAuditHandoff:
         # Two archives can share a request, but have different blinding factors.
         return path.with_suffix(".rosettes-done-" + sha256(canonical_bytes(state)).hexdigest())
 
-    def _early_rosettes(self, path, state, report, target=None):
+    def _early_rosettes(self, path, state, report):
         """Queue the rosettes of a Gold as soon as a block carries its audit: Core takes them from then on.
         Its settlement waits for SETTLE_DEPTH blocks, counted again from zero at each restart of the node, so the
         ranking of a young chain stayed at 0 (17 Dec 2026). The active record does not move, and the settlement
@@ -639,8 +640,6 @@ class CompactAuditHandoff:
             self._rosettes_early[key] = None
             while len(self._rosettes_early) > 4096:
                 self._rosettes_early.popitem(last=False)
-            if target:
-                self._opening_targets[report.request] = target
             self._rosettes_due.setdefault(self._rosette_key(path, report), [path, state, report, 0])
 
     def _handover_rosettes(self, path, state, report, head):
@@ -702,7 +701,7 @@ class CompactAuditHandoff:
                 with self._files:
                     self._rosettes_handed.pop(key, None)  # the next look hands it over again
 
-    def _late_rosettes(self, path, state, report, target=None):
+    def _late_rosettes(self, path, state, report):
         """A reissued or superseded report can settle on a returning branch, and a ticket without a Gold settles
         before the chain takes its rosettes."""
         if self.rosette_builder is None or self._late_ack(path, state) is None:
@@ -715,8 +714,6 @@ class CompactAuditHandoff:
             except FileExistsError:
                 # The restart scan owns existing jobs and their six-attempt counters.
                 return
-            if target:
-                self._opening_targets[report.request] = target
             self._rosettes_due.setdefault(self._rosette_key(path, report), [path, state, report, 0])
 
     @staticmethod
@@ -873,23 +870,6 @@ class CompactAuditHandoff:
         reader.end()
         return entries
 
-    def _lowered_target(self, state, report):
-        """The target of the block that took this report, when it is below the one the ticket was computed with: a gap
-        just under the ticket's rosettes is one there (benches zero-doublon77 and 78, 23 Dec 2026: 26.605 computed at
-        29.7, its report taken at 29.6, never claimed)."""
-        opening = self._opening_targets.get(report.request)
-        if opening is None:
-            return None
-        try:
-            numerator, denominator = map(int, opening)
-            _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
-            if numerator * int(body["target_denominator"]) < int(body["target_numerator"]) * denominator:
-                return numerator, denominator
-        except (KeyError, OSError, TypeError, ValueError):
-            pass  # the proof already built stays
-        self._opening_targets.pop(report.request, None)
-        return None
-
     def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
@@ -898,8 +878,7 @@ class CompactAuditHandoff:
         if ack is not None and ack.exists():
             prepared.unlink(missing_ok=True)
             return
-        lowered = self._lowered_target(state, report)
-        if lowered or not prepared.is_file() or (path.suffix != ".json" and not prepared.stat().st_size):
+        if not prepared.is_file() or (path.suffix != ".json" and not prepared.stat().st_size):
             if path.suffix == ".json" and not self._offered_early(path) and not detailed.is_file():
                 return
             # The exact generation may survive under network-report-<root>.json
@@ -907,7 +886,10 @@ class CompactAuditHandoff:
             _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
             computed = body["computed"]
             start, end = int(computed["start"]), int(computed["end"])
-            numerator, denominator = lowered or (int(body["target_numerator"]), int(body["target_denominator"]))
+            numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
+            # The chain judges them with the target of the block that takes the report, not known yet: every gap that
+            # any target may still pay is handed over, and the node keeps those of that block (_below_window).
+            lowest = min((numerator, denominator), GOLD_FLOOR, key=lambda target: Fraction(*target))
             work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
             claims = []
             opened_roots = ((state["rosette_root"], state["gold_membership_root"])
@@ -915,14 +897,13 @@ class CompactAuditHandoff:
             for gap in computed["best"]:
                 lower = gap["lower_prime"]
                 prime, length = int(lower), int(gap["gap"])
-                minimum = minimum_gap_ratio(prime,numerator-3*denominator,denominator)
+                minimum = minimum_gap_ratio(prime,lowest[0]-3*lowest[1],lowest[1])
                 gold = minimum_gap_ratio(prime,numerator,denominator)
                 if minimum <= length < gold:
                     evidence = build(self.rosette_builder, work, computed,lower)
                     claims.append(rosette_claim(report, dict(evidence, rosette_opened_roots=opened_roots)))
             script = rosette_batch(claims) if claims else ""
             atomic_bytes(prepared, script.encode("ascii"))
-            self._opening_targets.pop(report.request, None)  # only now: a builder that failed starts again from it
         with prepared.open("rb") as stream:
             raw = stream.read(2 * MAX_GOLD_SCRIPT_BYTES + 1)
         if len(raw) > 2 * MAX_GOLD_SCRIPT_BYTES:
@@ -1976,10 +1957,9 @@ class CompactAuditHandoff:
         challenger = work.get("challenger")
         # One record that cannot be set aside or opened never stops the others, nor the audits to answer.
         failures = (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError)
-        targets = work.get("targets", {})
         for request in work.get("audited", ()):
             if request in held and held[request] is not archive:
-                self._early_rosettes(*held[request], targets.get(request))
+                self._early_rosettes(*held[request])
         # The rosettes of a report not audited yet are handed over at once: the node keeps them until a block carries
         # the audit. Waiting for "audited" lost them when the owner was computing its next ticket and no longer looked
         # (bench zero-doublon41-w25, 20 Dec 2026: plages 71 and 34, settled at blocks 9 and 11, never claimed).
@@ -1992,7 +1972,7 @@ class CompactAuditHandoff:
                 path, state, report = held[request]
                 try:
                     if held[request] is archive:
-                        self._late_rosettes(path, state, report, targets.get(request))
+                        self._late_rosettes(path, state, report)
                     elif self._set_settled_aside(path, state, report):
                         self._mark_open(request, "settled")
                 except failures as error:

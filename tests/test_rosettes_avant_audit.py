@@ -26,13 +26,23 @@ class OwnerNeverComesBack(early.EarlyRosettes):
             db.execute("CREATE TABLE compact_gold_reports (genesis TEXT, request_id TEXT, actor_script TEXT)")
             db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?)",
                        (early.data.CHAIN, early.data.REQUEST, early.data.OWNER))
-        header = self.queue.gateway._call
+        header, self.target = self.queue.gateway._call, 1885571  # 28.77 in Q16, the one the ticket was computed with
 
         def call(method, params):
             if method == "getpgnauditstate":
-                return [dict(request_id=r, audited=7 in self.core.audited) for r in params[3]]
-            return header(method, params)
+                return [dict(request_id=r, audited=7 in self.core.audited, jobs=[dict(issued=self.core.height)] * 2)
+                        for r in params[3]]
+            if method == "getblockhash":
+                return self.core.branch[params[0]]
+            return dict(header(method, params), merit_target_q16=self.target)
         self.queue.gateway._call = call
+        judge = self.chain.call
+
+        def judged(method, params):
+            if any(module._below_window(entry, self.target) for _, entry in early.entries_of(params[1])):
+                raise r.CoreRpcError(-25, "Rosette merit is outside its Gold window")
+            return judge(method, params)
+        self.chain.call = judged
 
     def test_the_gold_after_the_audit_carries_them_without_a_new_look(self):
         miner = self.new_miner()
@@ -46,6 +56,40 @@ class OwnerNeverComesBack(early.EarlyRosettes):
         self.assertTrue(self.next_gold(), "the next Gold of any node carries them")
         self.assertTrue(self.chain.counted)
 
+    def carried(self):
+        script = self.next_gold()
+        return len(early.entries_of(script)) if script else 0
+
+    def test_a_target_that_fell_before_the_block_loses_no_rosette(self):
+        """Bench zero-doublon78 (23 Dec 2026), tickets 546, 761 and 974: 26.605 computed at 29.7, its report taken by a
+        block at 29.6. The miner claimed from 26.7 up, the chain pays from 26.6: nobody ever claimed it."""
+        self.idle(self.new_miner())  # its only look: it never comes back
+        self.target = int(28.3 * 65536)  # 25.312 is a rosette too
+        self.core.mine(audited=7)
+        self.queue.sweep(self.core.head)
+        self.assertEqual(self.carried(), 2, "26.259 and 25.312, in the very next Gold block")
+
+    def test_a_near_miss_too_small_stops_at_the_node_without_a_refusal(self):
+        miner = self.new_miner()
+        self.idle(miner)
+        self.assertEqual(len(early.entries_of(self.sent[-1])), 8, "all that a target of 27.5 would pay")
+        self.core.mine(audited=7)
+        self.queue.sweep(self.core.head)
+        self.sent.clear()
+        self.idle(miner)
+        self.assertEqual(len(self.sent), 1, "offered again at its audit, in one piece")
+        self.assertEqual(self.carried(), 1, "26.259 only, at 28.77")
+
+    def test_only_too_small_near_misses_are_an_answer_not_a_refusal(self):
+        self.target = 31 * 65536
+        miner = self.new_miner()
+        self.idle(miner)
+        self.core.mine(audited=7)
+        self.sent.clear()
+        self.idle(miner)
+        self.assertEqual((len(self.sent), self.carried()), (1, 0))
+        self.assertEqual(self.queue._waiting_for([early.data.REQUEST]), 0)
+
     def test_the_settlement_offers_the_same_proof_once_more_and_nothing_is_paid_twice(self):
         miner = self.new_miner()
         self.idle(miner)
@@ -57,7 +101,7 @@ class OwnerNeverComesBack(early.EarlyRosettes):
             self.idle(miner)
         self.assertIsNone(self.next_gold(), "never carried twice")
         self.assertEqual(self.chain.counted, paid)
-        self.assertEqual(self.builds.call_count, len(paid), "each proof is built once")
+        self.assertEqual((self.builds.call_count, len(paid)), (8, 1), "each proof is built once")
 
     def test_arrival_after_queue_drain_starts_a_new_handover(self):
         from threading import Event
@@ -176,6 +220,8 @@ class AuditedCore(r.FakeCore):
         self.audited, self.states, self.tickets = set(), 0, {}
 
     def call(self, method, params):
+        if method == "getblockheader":
+            return dict(hash=params[0])
         if method == "getpgnauditstate":
             self.states += 1
             assert len(params[3]) <= 100, "Core's batch bound"

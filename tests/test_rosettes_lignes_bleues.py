@@ -169,6 +169,8 @@ class BlueRows(unittest.TestCase):
         asked = []
 
         def call(method, params):
+            if method == "getblockheader":
+                return {"merit_target_q16": 28 * 65536}  # the target of the head: what the page may show
             self.assertEqual(method, "getpgnauditstate")
             return [dict(request_id=key, audited=True) for key in params[3]]
         c._call = call
