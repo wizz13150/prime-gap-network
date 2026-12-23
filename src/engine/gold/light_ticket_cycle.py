@@ -359,6 +359,13 @@ class LightTicketCycle:
                 self._hour_ends.value = None
             if on_native_finished is not None:
                 on_native_finished()
+            # A block pays with its own target. When it fell since this ticket began, a gap just under the ticket's is a
+            # Gold: judged with the older one it was paid neither as a Gold nor as a rosette (bench zero-doublon78, 23 Dec
+            # 2026: 29.618 found at 29.7, its report taken at 29.5). When it rose, publication reads it again already.
+            told = getattr(self.client, "gold_target_q16", None)
+            if type(told) is int and Fraction(told, 65536) < Fraction(int(work["target_numerator"]), int(work["target_denominator"])):
+                now = Fraction(told, 65536)
+                work.update(target_numerator=str(now.numerator), target_denominator=str(now.denominator))
             sealed = seal_report(computed, work)
             body = sealed["body"]
         if (any(body[key] != work[key] for key in ("genesis", "request_id", "ticket"))
@@ -373,11 +380,13 @@ class LightTicketCycle:
             except FileExistsError:
                 # Reuse the nonce of the report published by the first writer.
                 committed, committed_body = self._retained_report(ticket)
-                if committed_body != {**body, "commitment_nonce": committed_body["commitment_nonce"]}:
+                kept = ("commitment_nonce", "target_numerator", "target_denominator")  # the first writer's
+                if committed_body != {**body, **{key: committed_body[key] for key in kept}}:
                     raise ValueError("Concurrent computation differs from the retained planned report")
-                sealed = committed
+                sealed, body = committed, committed_body
             self.note_completed_computation()
         root = sealed["report_root"]
+        display_work.update({key: body[key] for key in ("target_numerator", "target_denominator")})
         self._announce("computed", display_work, root)
         if "early_audit" in assignment:
             display_work["early_audit"] = assignment["early_audit"]

@@ -704,6 +704,7 @@ class LightWorkClient:
         # posted 32 to 90 s after the block, two Golds had passed). No call is added for it.
         self.head_watchers = []
         self._seen_head = None
+        self.gold_target_q16 = None  # the Gold target of the next block, last told by the node (compute_planned)
 
     def _reload_trust(self, used):
         """A fresh trust context when the trust file changed since it was read, else None.
@@ -1244,6 +1245,8 @@ class LightWorkClient:
 
     def _head_seen(self, status):
         head = status.get("head_hash") if status.get("ready") is True else None
+        if head is not None and type(status.get("gold_target_q16")) is int and status["gold_target_q16"] > 0:
+            self.gold_target_q16 = status["gold_target_q16"]
         if head is None or head == self._seen_head:
             return
         self._seen_head = head
