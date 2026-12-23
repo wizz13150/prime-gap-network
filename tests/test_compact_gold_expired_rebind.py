@@ -6,6 +6,7 @@ import test_expired_self_reports as exp
 import test_gold_before_stage as gold
 import compact_audit_worker as audit
 from light_work_client import WorkConnectionError, WorkHeadChanged, WorkServiceUnavailable
+from receipt_budget_contract import real_receipt_request
 from report_commitment import canonical_bytes, seal_report
 
 
@@ -44,7 +45,8 @@ class RetainedReport(unittest.TestCase):
         client.gold_followup_head = exp.PARENT
         client.status.return_value.update(head_hash=exp.PARENT)
         client.preferred_gateway = ("offline",)
-        client.collect_compact_receipts = Mock(return_value=([], client.preferred_gateway))
+        client.collect_compact_receipts = Mock(return_value=([], client.preferred_gateway),
+                                                 side_effect=real_receipt_request)
         client.submit_planned_gold.return_value.update(request_id=self.win.request)
         self.batch = f.settlement.batches
         rpc = f.g._call

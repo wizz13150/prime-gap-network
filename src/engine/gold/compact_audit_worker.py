@@ -1090,6 +1090,20 @@ class CompactAuditHandoff:
             assignments = self.take_gold_batch(cancelled, 1, prepared, expected_head=head)
         return assignments[0] if assignments and not cancelled() else None
 
+    def follow_own_reports(self, cancelled, head):
+        """One look that never takes an audit, for a card that waits because its identity already mines on four: the
+        reports it computed before still get their openings, their rosettes and their settlement. Without it the ten
+        rosettes of a Gold stayed on its disk and no node ever received them (trial essai144-f, 24 Dec 2026, block 26)."""
+        if cancelled():
+            return
+        with self._lookup_lock:
+            if self._lookup_asked_at is None:
+                self._lookup_asked_at = float("-inf")  # guarded from now on, and the next request is never too soon
+            self._take_audits, self._lookup_withdrawn = 0, True
+        self.open_audit_round(head)
+        if self._round_reached:
+            self._offer_rosettes_aside(cancelled)
+
     def _audit_candidates(self, head, cancelled):
         local = {}
         receipt_waiting = False

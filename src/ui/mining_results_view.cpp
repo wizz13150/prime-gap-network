@@ -7,6 +7,7 @@
 #include "ui/panel_style.h"
 #include "ui/mining_session_summary.h"
 #include "ui/range_start_text.h"
+#include "ui/empty_hint.h"
 #include "science/mining_results.h"
 #include "science/mining_scope_archive.h"
 #include "booking/range_identity.h"
@@ -168,6 +169,10 @@ class MiningResultsView final:public QWidget {
         const QSize badgeSize(std::max(9,badgeHeight*24/28),badgeHeight);
         if(table->iconSize()!=badgeSize)table->setIconSize(badgeSize);
         QSet<QString> visibleBest;for(int i=0;i<std::min(fittedRows_,int(latest_.best.size()));++i){const auto& row=latest_.best[i];visibleBest.insert(row.lower+":"+QString::number(row.gap));}
+        if(auto* hint=table->viewport()->findChild<QLabel*>("pgn-empty-hint")){
+            hint->setText("The gaps found by this computer appear here while it computes a range.");
+            hint->setVisible(records.isEmpty());
+        }
         const bool audit=direct_&&directPacket_.value("work_role")=="audit";
         for(int i=0;i<std::min(fittedRows_,int(records.size()));++i){const auto& row=records[i];const bool eligible=!audit&&eligibleRecords_.contains(row.lower+":"+QString::number(row.gap));const QStringList values{(eligible?QString("★ "):QString{})+QString::number(row.gap),QString::number(row.merit.toDouble(),'f',4),row.lower};
             const QString pair=row.lower+":"+QString::number(row.gap);
@@ -336,10 +341,12 @@ public:
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;border:0;background:none;}"
             "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none;}");
         panel("BEST · largest gaps",best_);panel("RECENT · latest gaps",recent_);
+        for(auto* table:{best_,recent_})new EmptyHint(table,{},[]{return false;}); // fill() knows whether its rows are blank
+        new EmptyHint(gapStatistics_,"The sizes of the gaps found.");new EmptyHint(meritStatistics_,"The merits of the gaps found.");
         auto* statistics=new QGroupBox("STATISTICS · selected scope");statistics->setObjectName("pgn-results-statistics");auto* statLayout=new QHBoxLayout(statistics);statLayout->setContentsMargins(6,12,6,6);statLayout->setSpacing(8);auto* distributions=new QWidget;distributions->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);distributions->setMinimumSize(110,0);auto* column=new QVBoxLayout(distributions);column->setContentsMargins(0,0,0,0);column->setSpacing(4);
         const auto section=[&](const QString& title,QTableWidget* table){auto* header=new QHBoxLayout;auto* name=new QLabel(title);name->setStyleSheet("color:#69d9d0;font-size:10px;font-weight:600;");name->setMinimumWidth(0);name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);name->setToolTip(title);header->addWidget(name,1);auto* count=new QLabel("COUNT");count->setStyleSheet("color:#93bab6;font-size:9px;");header->addWidget(count);column->addLayout(header);table->horizontalHeader()->hide();column->addWidget(table,table==gapStatistics_?8:10);(table==gapStatistics_?gapTitle_:meritTitle_)=name;};
         section("GAP SIZE · cumulative · bars on a log scale",gapStatistics_);auto* horizontal=new QFrame;horizontal->setFrameShape(QFrame::HLine);horizontal->setStyleSheet("color:#2b5961;");column->addWidget(horizontal);section("MERIT · separate bands · bars on a log scale",meritStatistics_);statLayout->addWidget(distributions,1);auto* divider=new QFrame;divider->setFrameShape(QFrame::VLine);divider->setStyleSheet("color:#27515b");statLayout->addWidget(divider);sessionSummary_=new MiningSessionSummary;statLayout->addWidget(sessionSummary_);statistics->setTitle("STATISTICS · "+sessionSummary_->selectedScope());sessionSummary_->onScopeChanged=[this,statistics](const QString& selected){statistics->setTitle("STATISTICS · "+selected);presentStatisticsScope();};statistics->setMinimumWidth(330);statistics->setMinimumHeight(0);statistics->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);panels->addWidget(statistics);panels->setSizes({400,400,500});box->addWidget(panels,1);
-        state_=new QLabel("Awaiting ticket results");state_->setWordWrap(true);box->addWidget(state_);state_->hide();
+        state_=new QLabel("Awaiting range results");state_->setWordWrap(true);box->addWidget(state_);state_->hide();
         connect(&work_,&QFutureWatcher<ResultsTurn>::finished,this,[this]{const auto result=work_.result();setProperty("pgn_results_loading",false);if(!direct_&&result.key==wantedKey_&&!result.data.cancelled)present(result);if(result.key!=wantedKey_||result.data.cancelled){activeKey_.clear();refresh();}});
         retainedHistory_=localArchive_.scope();
         if(!retainedHistory_.isEmpty()){
@@ -362,7 +369,7 @@ public:
         const auto label=audit?QStringLiteral("Current audit"):scopeLabel();
         if(audit)legend_->setText(data.isEmpty()?"Waiting for current audit results":"Current audit · observed gaps");
         sessionSummary_->present(sessionData,scopes.value("history").toObject(),directPacket_);auto ticketSummary=data;if(ticketArchive_.currentSource(directPacket_))ticketSummary=ticketArchive_.currentScope();else{for(const auto* key:{"positions","tests"})if(directPacket_.contains(key))ticketSummary.insert(key,directPacket_.value(key));}if(audit){ticketSummary.remove("observed_golds");ticketSummary.remove("completed_tickets");}sessionSummary_->presentTicket(ticketSummary);presentStatisticsScope();
-        if(data.isEmpty()){presentedDirect_={};latest_={};fill(best_,{});fill(recent_,{});setProperty("pgn_results_best_rows",0);setProperty("pgn_results_recent_rows",0);presentStatisticsScope();setProperty("pgn_results_points",QVariant{});setProperty("pgn_results_error",QString{});state_->show();state_->setStyleSheet("color:#9ec7c1");state_->setText("Awaiting "+label.toLower()+" data");return;}
+        if(data.isEmpty()){presentedDirect_={};latest_={};fill(best_,{});fill(recent_,{});setProperty("pgn_results_best_rows",0);setProperty("pgn_results_recent_rows",0);presentStatisticsScope();setProperty("pgn_results_points",QVariant{});setProperty("pgn_results_error",QString{});state_->show();state_->setStyleSheet("color:#9ec7c1");state_->setText(audit?QString("The current audit has no result yet"):QString("No range computed since Horizon opened"));return;}
         // Progress/rates still reach the summary on every input. The result
         // tables only need work when their data, identity or layout changes.
         const QJsonObject presentation{{"ticket",directPacket_.value("ticket_id")},{"scope",scopeKey()},

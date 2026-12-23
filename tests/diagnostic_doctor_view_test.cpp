@@ -10,7 +10,9 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QMap>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QToolButton>
 
@@ -155,6 +157,20 @@ int main(int argc, char** argv)
         need(opened == 2, "each click calls the action once");
         need(text(d, "pgn-doctor-evidence-ENG-03").contains("Consequence of WAL-03"), "a waiting line says what it waits for");
         need(text(d, "pgn-doctor-strip-value-wallet") == "0 of 1 OK · 1 problem", text(d, "pgn-doctor-strip-value-wallet").toStdString());
+
+        // A card of the strip opens its checks, by the mouse as by the keyboard.
+        auto* walletHead = d->findChild<QToolButton*>("pgn-doctor-group-head-wallet");
+        auto* card = d->findChild<QWidget*>("pgn-doctor-strip-wallet");
+        need(walletHead && card && card->focusPolicy() == Qt::TabFocus, "the card is reachable with Tab");
+        walletHead->setChecked(false);
+        QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+        QApplication::sendEvent(card, &space);
+        need(walletHead->isChecked(), "Space opens the group");
+        walletHead->setChecked(false);
+        const QPointF inside(5, 5);
+        QMouseEvent release(QEvent::MouseButtonRelease, inside, card->mapToGlobal(inside), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(card, &release);
+        need(walletHead->isChecked(), "a click opens the group");
 
         // The network's side is said.
         list.removeAt(3);

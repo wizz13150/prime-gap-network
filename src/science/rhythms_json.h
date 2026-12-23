@@ -88,7 +88,7 @@ inline QJsonObject rhythmsFor(const QString& source, const ExtremeInput& input, 
     packet.insert("worlds", worlds);
     packet.insert("spectrum_worlds", spectrumWorlds);
     packet.insert("seed", QString::number(seed));
-    packet.insert("model", "The same counts shuffled within each ticket; for the recurrence also the same spectrum with random phases");
+    packet.insert("model", "The same counts shuffled within each range; for the recurrence also the same spectrum with random phases");
     return packet;
 }
 
@@ -105,7 +105,7 @@ inline QJsonObject rhythmsSievePacket(int worlds = 199, int spectrumWorlds = 100
     input.counts = QJsonObject{{"tickets", SieveTicketCount}, {"ticket_width", QString::number(SieveWidth)},
                                {"start", QString::number(SieveStart)}, {"min_gap", SieveMinGap}};
     auto packet = rhythmsFor("sieve", input, worlds, spectrumWorlds);
-    packet.insert("label", QStringLiteral("Exact sieve: %1 tickets of %2 integers from 100,000,000; gaps of %3 or more")
+    packet.insert("label", QStringLiteral("Exact sieve: %1 ranges of %2 integers from 100,000,000; gaps of %3 or more")
                                .arg(SieveTicketCount).arg(QStringLiteral("20,000")).arg(SieveMinGap));
     return packet;
 }

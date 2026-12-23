@@ -135,7 +135,10 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::Chain, Tone::Watch, QStringLiteral("The chain has not moved for %1 min (height %2)")
                                            .arg(d.value("for_min").toInteger()).arg(number(d.value("height").toInteger()))};
     if (kind == "core") {
-        auto s = QStringLiteral("PGN Core: ") + (text(d, "core_state").isEmpty() ? QStringLiteral("state changed") : text(d, "core_state"));
+        const auto state = text(d, "core_state");
+        auto s = state == "ready" ? QStringLiteral("PGN Core answers") : state == "rpc_unavailable" ? QStringLiteral("PGN Core does not answer for now")
+               : state == "starting" || state == "warming_up" ? QStringLiteral("PGN Core is starting") : state == "stopped" ? QStringLiteral("PGN Core stopped")
+               : QStringLiteral("PGN Core: ") + (state.isEmpty() ? QStringLiteral("state changed") : QString(state).replace('_', ' '));
         if (d.contains("peers")) s += QStringLiteral(" · %1 connection(s)").arg(d.value("peers").toInt());
         if (d.value("initial_block_download").toBool() || d.value("synchronizing").toBool()) s += QStringLiteral(" · catching up");
         return {G::Chain, bad(text(d, "core_state")) || (d.contains("peers") && d.value("peers").toInt() == 0) ? Tone::Watch : Tone::Normal, s};
@@ -174,9 +177,13 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::Updater, Tone::Normal, QStringLiteral("Versions: ") + versions.join(", ")};
     }
     if (kind == "update") {
+        if (const auto action = text(d, "action"), event = text(d, "event"); !action.isEmpty() && !event.isEmpty()) {
+            const auto s = with(QStringLiteral("Update %1: %2").arg(QString(action).replace('_', ' '), QString(event).replace('_', ' ')), text(d, "reason").replace('_', ' '));
+            return {G::Updater, bad(s) ? Tone::Watch : Tone::Normal, s};
+        }
         QStringList parts;
         for (auto item = d.begin(); item != d.end() && parts.size() < 3; ++item)
-            if (!item.value().isObject() && !item.value().isArray() && item.key() != "previous_lasted_s")
+            if (!item.value().isObject() && !item.value().isArray() && item.key() != "previous_lasted_s" && item.key() != "observed_utc")
                 parts << item.key() + ": " + item.value().toVariant().toString();
         return {G::Updater, bad(parts.join(' ')) ? Tone::Watch : Tone::Normal, QStringLiteral("Updater · ") + parts.join(", ")};
     }

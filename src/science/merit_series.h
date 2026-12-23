@@ -88,7 +88,7 @@ inline Result analyse(std::vector<std::pair<double, double>> tickets, int worlds
                                  [](const auto& t) { return !std::isfinite(t.first) || !std::isfinite(t.second) || t.second <= 0; }),
                   tickets.end());
     if (tickets.empty()) {
-        r.error = QStringLiteral("No ticket with a known largest gap yet.");
+        r.error = QStringLiteral("No range with a known largest gap yet.");
         return r;
     }
     if (int(tickets.size()) < MinTickets) {

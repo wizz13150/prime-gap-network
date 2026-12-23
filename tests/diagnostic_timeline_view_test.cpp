@@ -12,6 +12,10 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QClipboard>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QTableWidget>
 
@@ -55,7 +59,7 @@ int main(int argc, char** argv)
         view->resize(1000, 700);
         view->show();
         auto* table = view->findChild<QTableWidget*>("pgn-timeline-list");
-        auto* empty = view->findChild<QLabel*>("pgn-timeline-empty");
+        auto* empty = view->findChild<QLabel*>("pgn-empty-hint");
         auto* filter = view->findChild<QComboBox*>("pgn-timeline-filter");
         need(table && empty && filter, "parts exist");
         for (const char* name : {"pgn-timeline-track-core", "pgn-timeline-track-mining", "pgn-timeline-track-nodes"})
@@ -63,12 +67,12 @@ int main(int argc, char** argv)
 
         const auto now = QDateTime::currentMSecsSinceEpoch();
         pgn::ui::presentDiagnosticTimeline(view.get(), {}, timelineTracks({}, now), now);
-        need(empty->isVisible() && !table->isVisible(), "empty state");
+        need(empty->isVisible() && !table->rowCount(), "empty state");
 
         const QJsonArray history{at(now - 600000, "session_start"), at(now - 590000, "heartbeat"),
                                  at(now - 500000, "node", {{"host", "b.example"}, {"ok", false}, {"http_status", 503}}),
                                  at(now - 400000, "chain_height", {{"height", 18433}}),
-                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}}),
+                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}, {"asked_from", "tray_menu"}}),
                                  at(now - 200000, "peer_seen", {{"peer", "203.0.113.99"}}),
                                  at(now - 10000, "heartbeat")};
         pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now), now);
@@ -84,6 +88,45 @@ int main(int argc, char** argv)
         filter->setCurrentIndex(0);
         need(visibleRows(table) == 5, "all again");
         need(view->findChild<QLabel*>("pgn-timeline-count")->text() == "5 of 5 event(s)", "count");
+
+        // The facts are words; the exact record is in the tooltip and in the copy.
+        need(table->item(1, 2)->text().endsWith("\nasked from: tray menu") && !table->item(1, 2)->text().contains('{'), "readable facts, none said twice");
+        auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
+        need(search, "search");
+        search->setText("refused address");
+        need(visibleRows(table) == 1 && !table->isRowHidden(1), "every word is looked for, in the sentence and its facts");
+        search->setText("nothing like this");
+        need(visibleRows(table) == 0 && empty->isVisible() && empty->text().contains("Clear the search"), "no result says what to do");
+        search->clear();
+        need(visibleRows(table) == 5 && !empty->isVisible(), "all back");
+
+        // A click on a track: what happened at that moment; a second click, or the button, shows everything again.
+        auto* mining = view->findChild<QWidget*>("pgn-timeline-track-mining");
+        auto* moment = view->findChild<QPushButton*>("pgn-timeline-moment");
+        need(moment && !moment->isVisible(), "no moment chosen");
+        const auto press = [&](qint64 ms) {
+            const QPointF at(mining->width() * (1. - double(now - ms) / (2 * 3600 * 1000)), 8);
+            QMouseEvent event(QEvent::MouseButtonPress, at, mining->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(mining, &event);
+        };
+        press(now - 400000);
+        need(moment->isVisible() && visibleRows(table) == 2 && !table->isRowHidden(2) && !table->isRowHidden(3), "only that moment, and why the nodes are red then");
+        pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now + 1000), now + 1000);
+        need(moment->isVisible() && visibleRows(table) == 2 && !table->isRowHidden(2) && !table->isRowHidden(3), "a new reading keeps the moment, and why the nodes are red then");
+        moment->click();
+        need(!moment->isVisible() && visibleRows(table) == 5, "every moment again");
+        // No event of its own there, but the node was still red: the event that made it red is shown.
+        press(now - 5000);
+        need(visibleRows(table) == 1 && !table->isRowHidden(3), "a red slice shows why it is red");
+        moment->click();
+        press(now - 100 * 60000);
+        need(visibleRows(table) == 0 && empty->text().contains("not observing at that moment"), "a quiet moment says so");
+        press(now - 100 * 60000);
+        need(visibleRows(table) == 5, "a second click lets go");
+        table->selectRow(1);
+        QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(table, &copy);
+        need(QApplication::clipboard()->text().contains("Mining ON was refused") && QApplication::clipboard()->text().contains("no receiving address"), "Ctrl+C takes the whole line");
 
         const auto nodes = view->findChild<QWidget*>("pgn-timeline-track-nodes")->property("pgn_timeline_slices").value<QList<int>>();
         need(nodes.size() == 48 && nodes.last() == 2, "the failing node is red up to now");

@@ -5,12 +5,15 @@
 
 #include <QDateTime>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -85,6 +88,28 @@ private:
     QString text;
 };
 
+// A card of the strip answers a click and the keyboard like a button.
+class StripCard final : public QFrame {
+public:
+    StripCard()
+    {
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::TabFocus);
+    }
+    std::function<void()> onClick;
+
+protected:
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()) && onClick) onClick();
+    }
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if ((event->key() == Qt::Key_Space || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && onClick) onClick();
+        else QFrame::keyPressEvent(event);
+    }
+};
+
 class Doctor final : public QWidget {
 public:
     explicit Doctor(QWidget* parent) : QWidget(parent)
@@ -94,6 +119,7 @@ public:
                       "QFrame#pgn-doctor-hero{background:#061b22;border:1px solid #174b56;border-radius:12px;}"
                       "QFrame[pgnDoctorGroup=\"true\"]{background:#061b22;border:1px solid #174b56;border-radius:10px;}"
                       "QFrame[pgnDoctorStrip=\"true\"]{background:#0a2830;border:1px solid #174b56;border-radius:8px;}"
+                      "QFrame[pgnDoctorStrip=\"true\"]:hover,QFrame[pgnDoctorStrip=\"true\"]:focus{border-color:#69efc5;}"
                       "QToolButton{background:transparent;color:#e8fffb;border:0;font-weight:600;text-align:left;padding:4px;}"
                       "QLabel#pgn-doctor-title{color:#e8fffb;font-size:20px;font-weight:700;}"
                       "QLabel#pgn-doctor-caption{font-size:11px;font-weight:700;letter-spacing:1px;}"
@@ -148,7 +174,10 @@ public:
         auto* strip = new QHBoxLayout;
         strip->setSpacing(6);
         for (auto g : groups) {
-            auto* cell = new QFrame;
+            auto* cell = new StripCard;
+            cell->onClick = [this, g] { show(g); };
+            cell->setToolTip("Go to these checks");
+            cell->setAccessibleName(QStringLiteral("%1: go to these checks").arg(pgn::diagnostics::checkGroupName(g)));
             cell->setProperty("pgnDoctorStrip", true);
             cell->setObjectName("pgn-doctor-strip-" + groupKey(g));
             auto* l = new QVBoxLayout(cell);
@@ -165,8 +194,15 @@ public:
         }
         box->addLayout(strip);
 
-        auto* columns = new QGridLayout;
+        // Two columns that each follow their own length: a folded group leaves no hole beside an open one.
+        auto* columns = new QHBoxLayout;
         columns->setSpacing(12);
+        QVBoxLayout* sides[2]{};
+        for (auto*& side : sides) {
+            side = new QVBoxLayout;
+            side->setSpacing(12);
+            columns->addLayout(side, 1);
+        }
         for (int i = 0; i < groups.size(); ++i) {
             const auto g = groups[i];
             auto* frame = new QFrame;
@@ -191,8 +227,9 @@ public:
             });
             heads.insert(g, head);
             bodies.insert(g, body);
-            columns->addWidget(frame, i / 2, i % 2, Qt::AlignTop);
+            sides[i % 2]->addWidget(frame);
         }
+        for (auto* side : sides) side->addStretch();
         box->addLayout(columns);
         box->addStretch();
         present({}, {}, 0);
@@ -252,6 +289,18 @@ public:
     QLabel* notice{};
 
 private:
+    // From a card of the strip to its checks, opened.
+    void show(CheckGroup g)
+    {
+        heads[g]->setChecked(true);
+        layout()->activate();
+        if (auto* scroll = findChild<QScrollArea*>("pgn-doctor-scroll"))
+            QTimer::singleShot(0, scroll, [scroll, frame = heads[g]->parentWidget()] {
+                scroll->ensureWidgetVisible(frame, 0, scroll->viewport()->height());
+                scroll->verticalScrollBar()->setValue(frame->mapTo(scroll->widget(), QPoint()).y() - 12);
+            });
+        heads[g]->setFocus(Qt::OtherFocusReason);
+    }
     QLabel* label(const char* name)
     {
         auto* l = new QLabel;

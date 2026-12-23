@@ -93,16 +93,7 @@ inline QColor identityColor(QHash<QString,QColor>& cache,const QString& stableId
         return selected;
     }
 
-inline QColor vramColor(){return QColor(QStringLiteral("#62cfff"));}
-inline QColor powerColor(){return QColor(QStringLiteral("#ffd166"));}
 inline QColor rateColor(){return QColor(QStringLiteral("#b58cff"));}
-inline QColor prpColor(){return QColor(QStringLiteral("#46c8ee"));}
-inline QColor yieldColor(){return QColor(QStringLiteral("#ffad4a"));}
-inline QColor temperatureColor(double degrees){
-    return !std::isfinite(degrees)?QColor(QStringLiteral("#718b8d")):
-        QColor(degrees>=85?QStringLiteral("#ff5d67"):degrees>=75?
-        QStringLiteral("#ffad4a"):QStringLiteral("#69efc5"));
-}
 // Per-device, per-unit ring calibration: this class never averages its input.
 // PGN's separately requested display-only gap filter runs before drawing;
 // position/test rates remain raw. Resource percentages stay true linear values.

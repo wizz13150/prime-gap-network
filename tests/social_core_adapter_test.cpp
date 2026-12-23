@@ -60,18 +60,18 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
  }
  {
   Node denied;denied.submitState="rejected";CoreSocialService service(context,denied.crypto(),denied.rpc(),temp.filePath("rejected-outbox.json"));service.start();int rejected=0;
-  service.services().sendChat(request,[&](SendResult result){if(result.outcome==SendOutcome::Rejected)++rejected;});assert(rejected==1&&denied.submitted==1);
+  service.services().sendChat(request,[&](SendResult result){if(result.outcome==SendOutcome::Rejected)++rejected;});assert(waitFor([&]{return rejected==1;})&&denied.submitted==1);
   waitFor([]{return false;},2200);assert(denied.submitted==1);
-  denied.submitState="accepted_local";service.services().sendChat(request,[](SendResult){});assert(denied.submitted==2&&denied.signedCount==1);service.stop();
+  denied.submitState="accepted_local";service.services().sendChat(request,[](SendResult){});assert(waitFor([&]{return denied.submitted==2;})&&denied.signedCount==1);service.stop();
  }
  {
   node.loading=true;CoreSocialService service(context,node.crypto(),node.rpc(),temp.filePath("loading-outbox.json"));QString reason;service.start();
-  service.services().read({Section::Chat,context.identity},[&](Snapshot,QString error){reason=error;});assert(reason.contains("Loading verified Social history"));
+  assert(waitFor([&]{service.services().read({Section::Chat,context.identity},[&](Snapshot,QString error){reason=error;});return reason.contains("Loading verified Social history");}));
   node.loading=false;assert(waitFor([&]{bool ready=false;service.services().read({Section::Chat,context.identity},[&](Snapshot value,QString error){ready=error.isEmpty()&&value.authenticated;});return ready;}));service.stop();
  }
  {
-  CoreSocialService service(context,node.crypto(),node.rpc(),path);service.start();bool ready=false;service.services().read({Section::Chat,context.identity},[&](Snapshot s,QString e){ready=e.isEmpty()&&s.authenticated;});assert(ready);
-  service.services().sendChat(request,response);assert(node.submitted==1&&node.signedCount==1&&accepted==0&&posted==1);original=node.rows[0].toObject().value("canonical_message").toString().toUtf8();assert(QFile::exists(path));
+  CoreSocialService service(context,node.crypto(),node.rpc(),path);service.start();bool ready=false;assert(waitFor([&]{service.services().read({Section::Chat,context.identity},[&](Snapshot s,QString e){ready=e.isEmpty()&&s.authenticated;});return ready;}));
+  service.services().sendChat(request,response);assert(waitFor([&]{return posted==1;}));assert(node.submitted==1&&node.signedCount==1&&accepted==0&&posted==1);original=node.rows[0].toObject().value("canonical_message").toString().toUtf8();assert(QFile::exists(path));
   auto changed=request;changed.bbcode="Different bytes";service.services().sendChat(changed,response);assert(rejected==1&&node.submitted==1);
   auto wrong=request;wrong.identity.genesis=QString(64,'e');bool wrongRejected=false;service.services().sendChat(wrong,[&](SendResult r){wrongRejected=r.outcome==SendOutcome::Rejected;});assert(wrongRejected);
   const auto oldReceipt=receiptFor(original,other,QDateTime::currentMSecsSinceEpoch()-366LL*86400000);
@@ -80,19 +80,19 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
  }
  const int signedBefore=node.signedCount,submitBefore=node.submitted;
  {
-  CoreSocialService service(context,node.crypto(),node.rpc(),path);service.start();service.services().sendChat(request,response);assert(accepted==2&&node.signedCount==signedBefore&&node.submitted==submitBefore);service.stop();
+  CoreSocialService service(context,node.crypto(),node.rpc(),path);service.start();service.services().sendChat(request,response);assert(waitFor([&]{return accepted==2;}));assert(node.signedCount==signedBefore&&node.submitted==submitBefore);service.stop();
  }
  // A local boolean never grants proof of remote delivery.
  QFile saved(path);assert(saved.open(QIODevice::ReadOnly));auto root=QJsonDocument::fromJson(saved.readAll()).object();saved.close();auto ops=root.value("operations").toObject();auto op=ops.value(request.requestId).toObject();op.insert("confirmed",true);op.remove("receipt");op.remove("receipt_signature");ops.insert(request.requestId,op);root.insert("operations",ops);assert(saved.open(QIODevice::WriteOnly|QIODevice::Truncate));saved.write(canonical(root));saved.close();
  node.rows={};node.generation=QString(64,'f');
  {
-  CoreSocialService service(context,node.crypto(),node.rpc(),path);service.start();service.services().sendChat(request,response);assert(accepted==2&&posted==2);assert(node.rows.size()==1&&node.rows[0].toObject().value("canonical_message").toString().toUtf8()==original);service.stop();assert(uncertain==0);
+  CoreSocialService service(context,node.crypto(),node.rpc(),path);service.start();service.services().sendChat(request,response);assert(waitFor([&]{return posted==2;}));assert(accepted==2&&posted==2);assert(node.rows.size()==1&&node.rows[0].toObject().value("canonical_message").toString().toUtf8()==original);service.stop();assert(uncertain==0);
  }
  // A forged on-disk local/confirmed flag cannot claim either publication or delivery.
  {
   QFile f(path);assert(f.open(QIODevice::ReadOnly));auto data=QJsonDocument::fromJson(f.readAll()).object();f.close();auto all=data.value("operations").toObject();auto op=all.value(request.requestId).toObject();op.insert("local",true);op.insert("confirmed",true);op.remove("receipt");op.remove("receipt_signature");all.insert(request.requestId,op);data.insert("operations",all);assert(f.open(QIODevice::WriteOnly|QIODevice::Truncate));f.write(canonical(data));f.close();
   Node missing;missing.submitState="queued";CoreSocialService service(context,missing.crypto(),missing.rpc(),path);service.start();bool falseSuccess=false,unknown=false;
-  service.services().sendChat(request,[&](SendResult r){falseSuccess=r.outcome==SendOutcome::Posted||r.outcome==SendOutcome::Accepted;unknown=r.outcome==SendOutcome::Uncertain;});assert(!falseSuccess);service.stop();assert(unknown&&!falseSuccess);
+  service.services().sendChat(request,[&](SendResult r){falseSuccess=r.outcome==SendOutcome::Posted||r.outcome==SendOutcome::Accepted;unknown=r.outcome==SendOutcome::Uncertain;});assert(waitFor([&]{return missing.submitted>=1;}));assert(!falseSuccess);service.stop();assert(unknown&&!falseSuccess);
  }
  // A node that answers late (Alex, 22 Dec 2026): after 12 s the message is still on its way, and the final answer follows.
  {
@@ -102,19 +102,39 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   assert(waitFor([&]{return !answers.isEmpty();},14000));assert(answers.size()==1&&answers[0]==SendOutcome::Waiting);
   slow.submitState="accepted_local";assert(waitFor([&]{return answers.size()==2;},8000));assert(answers[1]==SendOutcome::Posted&&slow.rows.size()==1);service.stop();assert(answers.size()==2);
  }
+ // The disk is never waited for on the caller's thread (Alex, 22 Dec 2026: the window never freezes): the call returns
+ // before the message is written, the answer follows, and a message asked during the start is sent once the pending
+ // messages are read. A stop before that keeps the draft.
+ {
+  Node quick;CoreSocialService service(context,quick.crypto(),quick.rpc(),temp.filePath("quick.json"));service.start();
+  auto first=request;first.requestId="77777777-7777-4777-8777-777777777777";int answers=0,postedNow=0;
+  service.services().sendChat(first,[&](SendResult r){++answers;if(r.outcome==SendOutcome::Posted)++postedNow;});
+  assert(answers==0&&quick.submitted==0&&!QFile::exists(temp.filePath("quick.json")));
+  assert(waitFor([&]{return postedNow==1;})&&quick.submitted==1&&quick.rows.size()==1);
+  assert(waitFor([&]{QFile f(temp.filePath("quick.json"));return f.open(QIODevice::ReadOnly)&&QJsonDocument::fromJson(f.readAll()).object().value("operations").toObject().value(first.requestId).toObject().value("local").toBool();}));
+  service.stop();
+  Node again;CoreSocialService held(context,again.crypto(),again.rpc(),temp.filePath("held.json"));held.start();
+  auto second=request;second.requestId="88888888-8888-4888-8888-888888888888";bool kept=false,other=false;
+  held.services().sendChat(second,[&](SendResult r){if(r.outcome==SendOutcome::Uncertain)kept=true;else other=true;});held.stop();
+  assert(kept&&!other&&again.submitted==0);
+ }
  // One-user channels keep working after the retained operation window fills;
  // each evicted operation was read back with its exact verified native proof.
  {
   Node alone;CoreSocialService service(context,alone.crypto(),alone.rpc(),temp.filePath("alone.json"));service.start();int count=0,fail=0;
-  for(int i=0;i<140;++i){auto r=request;r.requestId=QString("%1-1111-4111-8111-111111111111").arg(i,8,16,QChar('0'));r.bbcode=QString("Solo message %1").arg(i);service.services().sendChat(r,[&](SendResult result){if(result.outcome==SendOutcome::Posted)++count;else ++fail;});}
-  assert(count==140&&fail==0&&alone.rows.size()==140);service.stop();QFile f(temp.filePath("alone.json"));assert(f.open(QIODevice::ReadOnly));assert(QJsonDocument::fromJson(f.readAll()).object().value("operations").toObject().size()==128);
+  for(int i=0;i<140;++i){auto r=request;r.requestId=QString("%1-1111-4111-8111-111111111111").arg(i,8,16,QChar('0'));r.bbcode=QString("Solo message %1").arg(i);service.services().sendChat(r,[&](SendResult result){if(result.outcome==SendOutcome::Posted)++count;else ++fail;});
+   // One at a time, as a person writes: each message is on the disk before the next one is typed.
+   assert(waitFor([&]{return count==i+1||fail>0;},8000));}
+  assert(count==140&&fail==0&&alone.rows.size()==140);
+  // The file is written by the worker: it holds the retained window a moment later.
+  assert(waitFor([&]{QFile f(temp.filePath("alone.json"));return f.open(QIODevice::ReadOnly)&&QJsonDocument::fromJson(f.readAll()).object().value("operations").toObject().size()==128;}));service.stop();
  }
  // Reading someone else's message publishes one signed receipt, once per message: a second
  // reader that already sees a receipt publishes none (the history is kept for the conversation).
  {
   Node theirs;CoreSocialContext writer{{theirs.genesis,other},"fixture-B",QString(32,'b'),"global","Isolated test"};
   CoreSocialService author(writer,theirs.crypto(),theirs.rpc(),temp.filePath("author.json"));author.start();int sent=0;
-  author.services().sendChat({writer.identity,"global","22222222-2222-4222-8222-222222222222","Hello from the other miner"},[&](SendResult r){if(r.outcome==SendOutcome::Posted)++sent;});assert(sent==1&&theirs.rows.size()==1);author.stop();
+  author.services().sendChat({writer.identity,"global","22222222-2222-4222-8222-222222222222","Hello from the other miner"},[&](SendResult r){if(r.outcome==SendOutcome::Posted)++sent;});assert(waitFor([&]{return sent==1;})&&theirs.rows.size()==1);author.stop();
   Node mine;mine.rows=theirs.rows;CoreSocialService reader(context,mine.crypto(),mine.rpc(),temp.filePath("reader.json"));reader.start();
   assert(waitFor([&]{bool seen=false;reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString e){seen=e.isEmpty()&&s.entries.size()==1&&s.entries[0].body=="Hello from the other miner";});return seen;}));
   assert(waitFor([&]{return mine.rows.size()==2;}));waitFor([]{return false;},400);assert(mine.signedCount==1&&mine.submitted==1&&mine.rows.size()==2);
@@ -128,7 +148,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   assert(general.channel=="global"&&general.channels&&general.channels->size()==8&&(*general.channels)[0].name=="general"&&(*general.channels)[1].id=="mining"&&(*general.channels)[2].id=="support"&&(*general.channels)[6].id=="records-golds"&&(*general.channels)[7].id=="golds"&&!(*general.channels)[6].category.isEmpty()&&(*general.channels)[0].category.isEmpty());
   int inMining=0;const SendRequest dig{context.identity,"mining","33333333-3333-4333-8333-333333333333","Hashing"};
   reader.services().sendChat(dig,[&](SendResult r){if(r.outcome==SendOutcome::Posted&&r.channel=="mining")++inMining;});
-  assert(inMining==1&&mine.rows.size()==3&&body(mine.rows[2].toObject().value("canonical_message").toString().toUtf8()).value("channel")=="mining");
+  assert(waitFor([&]{return inMining==1;}));assert(mine.rows.size()==3&&body(mine.rows[2].toObject().value("canonical_message").toString().toUtf8()).value("channel")=="mining");
   bool refused=false;auto elsewhere=dig;elsewhere.channel="not-a-channel";elsewhere.requestId="44444444-4444-4444-8444-444444444444";
   reader.services().sendChat(elsewhere,[&](SendResult r){refused=r.outcome==SendOutcome::Rejected;});assert(refused&&mine.rows.size()==3);
   ReadRequest ask{Section::Chat,context.identity};ask.channel="mining";Snapshot mining;
@@ -142,7 +162,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
   ask.readMarks={{"global",QDateTime::currentMSecsSinceEpoch()+1000}};reader.services().read(ask,[&](Snapshot s,QString){mining=s;});assert((*mining.channels)[0].unread==0);
   // A reply names the message it answers; the name travels inside the signed message.
   const auto origin=general.entries[0].id;SendRequest answer{context.identity,"global","55555555-5555-4555-8555-555555555555","Welcome",{origin}};int answered=0;
-  reader.services().sendChat(answer,[&](SendResult r){if(r.outcome==SendOutcome::Posted)++answered;});assert(answered==1);
+  reader.services().sendChat(answer,[&](SendResult r){if(r.outcome==SendOutcome::Posted)++answered;});assert(waitFor([&]{return answered==1;}));
   assert(waitFor([&]{reader.services().read({Section::Chat,context.identity},[&](Snapshot s,QString){general=s;});return general.entries.size()==2;}));
   assert(general.entries[1].body=="Welcome"&&general.entries[1].parents==QStringList{origin}&&general.entries[0].parents.isEmpty());
   auto wrongParent=answer;wrongParent.requestId="66666666-6666-4666-8666-666666666666";wrongParent.parents={"not-an-id"};bool parentRefused=false;

@@ -2,7 +2,7 @@
 #include "ui/wallet_management_panel.h"
 #include "ui/render/horizon_workspace_style.h"
 #include <QApplication>
-#include <QComboBox>
+#include <QTableWidget>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QAction>
@@ -45,7 +45,11 @@ int main(int argc,char** argv){
  const auto originalCalls=calls;manager.unload("service");require(calls==originalCalls&&!manager.message().isEmpty());
  const auto displayGeneration=manager.displayGeneration();require(manager.holdDisplayOperation());manager.select("Savings / # % é");require(calls==originalCalls&&manager.displayWallet()=="service"&&manager.busy());manager.finishDisplayOperation(displayGeneration);require(!manager.busy());
  manager.select("Savings / # % é");manager.select("cold");wait(manager);require(manager.displayWallet()=="Savings / # % é"&&manager.serviceWallet()=="service");require(QFileInfo::exists(state));
- auto* combo=panel.findChild<QComboBox*>("pgn-wallet-selector");require(combo&&combo->count()==3);combo->setCurrentIndex(combo->findData("service"));require(!panel.findChild<QPushButton*>("pgn-wallet-close")->isEnabled());
+ auto* list=panel.findChild<QTableWidget*>("pgn-wallet-selector");require(list&&list->rowCount()==3);const auto rowOf=[list](const QString& name){for(int i=0;i<list->rowCount();++i)if(list->item(i,0)->data(Qt::UserRole).toString()==name)return i;return -1;};
+ require(list->item(rowOf("service"),1)->text()=="Open"&&list->item(rowOf("service"),2)->text()=="Mining and audits"&&list->item(rowOf("cold"),1)->text()=="Closed"&&list->item(rowOf("Savings / # % é"),2)->text()=="Shown in Wallet");
+ {QString asked;auto* save=panel.findChild<QPushButton*>("pgn-wallet-manage-back-up");require(save&&save->isHidden());panel.onBackup=[&](const QString& name){asked=name;};list->selectRow(rowOf("cold"));require(!save->isHidden()&&!save->isEnabled());list->selectRow(rowOf("service"));save->click();require(asked=="service");}
+ {auto* note=panel.findChild<QLabel*>("pgn-wallet-manage-mining");require(note&&note->isHidden());panel.setMiningWalletPresent(true);require(!note->isHidden()&&note->text().contains("No backup made here contains it"));}
+ list->selectRow(rowOf("service"));require(!panel.findChild<QPushButton*>("pgn-wallet-close")->isEnabled());
  const auto count=calls;manager.create("../bad");manager.open("relative");manager.open(temp.filePath("missing"));require(calls==count);
  manager.create("Daily");manager.create("Daily");require(creates==1);require(lastArgs.size()==7&&lastArgs[5].toBool()&&!lastArgs[6].toBool());wait(manager);require(loaded.contains("Daily"));
  manager.load("Daily");require(manager.message().contains("already loaded"));

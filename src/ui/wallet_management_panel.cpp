@@ -1,11 +1,11 @@
 #include "ui/wallet_management_panel.h"
 #include <QCheckBox>
-#include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFontDatabase>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -13,8 +13,10 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <algorithm>
 namespace pgn::ui {
 WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager,QWidget* parent,const QString& genesis):QWidget(parent),manager_(manager){
  setObjectName("pgn-wallet-management");auto textFont=QFontDatabase::systemFont(QFontDatabase::GeneralFont);
@@ -27,7 +29,7 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  walletGroup_=new QGroupBox("Wallets");walletGroup_->setObjectName("pgn-wallet-management-wallets");outer->addWidget(walletGroup_);
  auto* walletGroupBox=new QVBoxLayout(walletGroup_);walletGroupBox->setSpacing(8);
  maintenance_=new QBoxLayout(QBoxLayout::TopToBottom);maintenance_->setSpacing(12);outer->addLayout(maintenance_);
- auto* group=new QGroupBox("Core settings");group->setObjectName("pgn-wallet-management-core");maintenance_->addWidget(group,1,Qt::AlignTop);
+ auto* group=new QGroupBox("PGN Core");group->setObjectName("pgn-wallet-management-core");maintenance_->addWidget(group,1,Qt::AlignTop);
  auto* box=new QVBoxLayout(group);box->setSpacing(8);
  auto* note=new QLabel("This Core node stores one copy of the blockchain for all your wallets.");note->setWordWrap(true);box->addWidget(note);
  location_=new QLabel;location_->setObjectName("pgn-wallet-core-location");location_->setTextFormat(Qt::PlainText);location_->setWordWrap(true);location_->setTextInteractionFlags(Qt::TextSelectableByMouse);box->addWidget(location_);
@@ -37,10 +39,18 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  setupWallet_=new QLineEdit("PGN");setupWallet_->setObjectName("pgn-wallet-name");setupWallet_->setMaxLength(64);setupForm->addRow("Wallet name",setupWallet_);setupBox->addLayout(setupForm);
  disableWallet_=new QCheckBox("Run an existing Core without a wallet");
  disableWallet_->setObjectName("pgn-wallet-disabled");
- setupBox->addWidget(disableWallet_);
+ // The suggested folder and name suit nearly everyone: the two unusual choices stay folded.
+ more_=new QToolButton;more_->setObjectName("pgn-wallet-setup-more");more_->setText("More options");more_->setCheckable(true);
+ more_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);more_->setArrowType(Qt::RightArrow);
+ more_->setStyleSheet("QToolButton{border:0;background:transparent;color:#9fc4c4;padding:0;}QToolButton:hover{color:#e8fffb;}");
+ setupBox->addWidget(more_,0,Qt::AlignLeft);
+ options_=new QWidget;options_->setObjectName("pgn-wallet-setup-options");auto* optionBox=new QVBoxLayout(options_);optionBox->setContentsMargins(0,0,0,0);
+ options_->hide();setupBox->addWidget(options_);
+ connect(more_,&QToolButton::toggled,this,[this](bool open){options_->setVisible(open);more_->setArrowType(open?Qt::DownArrow:Qt::RightArrow);});
+ optionBox->addWidget(disableWallet_);
  preserveNetwork_=new QCheckBox("Keep existing Core network settings");
  preserveNetwork_->setObjectName("pgn-wallet-use-existing-network");
- setupBox->addWidget(preserveNetwork_);
+ optionBox->addWidget(preserveNetwork_);
  auto* networkFields=new QWidget;
  auto* networkForm=new QFormLayout(networkFields);
  networkForm->setContentsMargins(0,0,0,0);
@@ -65,7 +75,7 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  auto* networkNote=new QLabel("Enter the existing settings. Close the previous Core before opening its folder.");
  networkNote->setWordWrap(true);
  networkForm->addRow(networkNote);
- setupBox->addWidget(networkFields);
+ optionBox->addWidget(networkFields);
  networkFields->hide();
  connect(preserveNetwork_,&QCheckBox::toggled,networkFields,&QWidget::setVisible);
  auto* setupActions=new QHBoxLayout;applySetup_=new QPushButton("Create node and wallet");applySetup_->setObjectName("pgn-wallet-create-initial");
@@ -73,8 +83,23 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  connect(disableWallet_,&QCheckBox::toggled,this,&WalletManagementPanel::updateSetupActions);
  existingSetup_=new QPushButton("Open existing Core folder…");existingSetup_->setObjectName("pgn-wallet-open-core");setupActions->addWidget(applySetup_);setupActions->addWidget(existingSetup_);setupActions->addStretch();setupBox->addLayout(setupActions);box->addWidget(setupFields_);
  walletControls_=new QWidget;auto* walletBox=new QVBoxLayout(walletControls_);walletBox->setContentsMargins(0,0,0,0);walletGroupBox->addWidget(walletControls_);
- auto* choice=new QHBoxLayout;auto* label=new QLabel("Displayed wallet");wallets_=new QComboBox;wallets_->setObjectName("pgn-wallet-selector");wallets_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);wallets_->setMinimumContentsLength(14);wallets_->setMinimumWidth(80);label->setBuddy(wallets_);choice->addWidget(label);choice->addWidget(wallets_,1);select_=new QPushButton("Show in Wallet");select_->setObjectName("pgn-wallet-select");choice->addWidget(select_);choice->addWidget(reload_);walletBox->addLayout(choice);
- auto* actions=new QHBoxLayout;create_=new QPushButton("Create wallet…");create_->setObjectName("pgn-wallet-create");open_=new QToolButton;open_->setText("Open wallet…");open_->setObjectName("pgn-wallet-open");open_->setPopupMode(QToolButton::InstantPopup);auto* menu=new QMenu(open_);auto* folder=menu->addAction("Open wallet folder…");auto* file=menu->addAction("Open wallet .dat file…");menu->addSeparator();auto* watch=menu->addAction("Watch addresses (read only)…");watch->setObjectName("pgn-wallet-watch");open_->setMenu(menu);load_=new QPushButton("Load into Core");load_->setObjectName("pgn-wallet-load");close_=new QPushButton("Close wallet");close_->setObjectName("pgn-wallet-close");for(auto* button:{create_,load_,close_})actions->addWidget(button);actions->insertWidget(1,open_);actions->addStretch();walletBox->addLayout(actions);
+ // Every wallet in one list: what it is called, whether Core has it open, what uses it. The buttons act on the chosen row.
+ wallets_=new QTableWidget(0,3);wallets_->setObjectName("pgn-wallet-selector");wallets_->setAccessibleName("Wallets of this PGN Core");
+ wallets_->setHorizontalHeaderLabels({"Name","State","Used for"});wallets_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+ wallets_->horizontalHeader()->setHighlightSections(false);wallets_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);wallets_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);
+ wallets_->verticalHeader()->hide();wallets_->verticalHeader()->setDefaultSectionSize(32);wallets_->setShowGrid(false);wallets_->setAlternatingRowColors(true);wallets_->setWordWrap(false);
+ wallets_->setEditTriggers(QAbstractItemView::NoEditTriggers);wallets_->setSelectionBehavior(QAbstractItemView::SelectRows);wallets_->setSelectionMode(QAbstractItemView::SingleSelection);wallets_->setTabKeyNavigation(false);
+ wallets_->setStyleSheet("QTableWidget{font:13px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:8px;outline:0;}"
+  "QTableWidget::item{padding:5px 8px;border:0;}QTableWidget::item:selected{background:#0d4948;color:#ffffff;border:0;}"
+  "QHeaderView::section{font:600 12px 'Segoe UI';color:#9fc4c4;background:#0a2830;border:0;border-bottom:1px solid #17434d;padding:7px 8px;}");
+ walletBox->addWidget(wallets_);
+ auto* chosen=new QHBoxLayout;select_=new QPushButton("Show in Wallet");select_->setObjectName("pgn-wallet-select");load_=new QPushButton("Open");load_->setObjectName("pgn-wallet-load");load_->setToolTip("Open this wallet in PGN Core.");
+ close_=new QPushButton("Close");close_->setObjectName("pgn-wallet-close");backup_=new QPushButton("Back up wallet…");backup_->setObjectName("pgn-wallet-manage-back-up");
+ for(auto* button:{select_,load_,close_,backup_})chosen->addWidget(button);chosen->addStretch();walletBox->addLayout(chosen);
+ auto* actions=new QHBoxLayout;create_=new QPushButton("Create wallet…");create_->setObjectName("pgn-wallet-create");open_=new QToolButton;open_->setText("Open another wallet…");open_->setObjectName("pgn-wallet-open");open_->setPopupMode(QToolButton::InstantPopup);auto* menu=new QMenu(open_);auto* folder=menu->addAction("Open wallet folder…");auto* file=menu->addAction("Open wallet .dat file…");menu->addSeparator();auto* watch=menu->addAction("Watch addresses (read only)…");watch->setObjectName("pgn-wallet-watch");open_->setMenu(menu);
+ actions->addWidget(create_);actions->addWidget(open_);actions->addWidget(reload_);actions->addStretch();walletBox->addLayout(actions);
+ mining_=new QLabel("Your Mining wallet isn't in this list: its key is protected apart on this computer. No backup made here contains it, and Horizon can't back it up yet.");
+ mining_->setObjectName("pgn-wallet-manage-mining");mining_->setWordWrap(true);mining_->setStyleSheet("color:#ffd9a6;background:#1a1408;border-left:3px solid #ffad4a;padding:7px 12px;");mining_->hide();walletGroupBox->addWidget(mining_);
  service_=new QLabel;service_->setObjectName("pgn-wallet-service-binding");service_->setTextFormat(Qt::PlainText);service_->setWordWrap(true);walletGroupBox->addWidget(service_);
  auto* software=new QHBoxLayout;auto* components=new QPushButton("Components…");components->setObjectName("pgn-wallet-components");software->addWidget(components);software->addStretch();box->addLayout(software);connect(components,&QPushButton::clicked,this,[this]{if(onComponents)onComponents();});
  bootstrapGroup_=new QGroupBox("Blockchain sync");bootstrapGroup_->setObjectName("pgn-wallet-management-sync");
@@ -112,7 +137,10 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
   manager_->watch(name.trimmed(),text.split(QLatin1Char('\n'),Qt::SkipEmptyParts));
  });
  connect(file,&QAction::triggered,this,[this]{const auto path=QFileDialog::getOpenFileName(this,"Open existing PGN wallet file",manager_->walletDirectory(),"Core wallet (*.dat)");if(!path.isEmpty())manager_->open(path);});
- connect(load_,&QPushButton::clicked,this,[this]{manager_->load(wallets_->currentData().toString());});connect(select_,&QPushButton::clicked,this,[this]{manager_->select(wallets_->currentData().toString());});connect(close_,&QPushButton::clicked,this,[this]{manager_->unload(wallets_->currentData().toString());});connect(wallets_,&QComboBox::currentIndexChanged,this,[this]{refresh();});refresh();
+ connect(load_,&QPushButton::clicked,this,[this]{manager_->load(chosenWallet());});connect(select_,&QPushButton::clicked,this,[this]{manager_->select(chosenWallet());});connect(close_,&QPushButton::clicked,this,[this]{manager_->unload(chosenWallet());});
+ connect(backup_,&QPushButton::clicked,this,[this]{if(onBackup)onBackup(chosenWallet());});
+ connect(wallets_,&QTableWidget::itemSelectionChanged,this,[this]{updateWalletActions();});
+ refresh();
 }
 void WalletManagementPanel::updateSetupActions(){
  const bool walletDisabled=disableWallet_->isChecked();
@@ -127,6 +155,7 @@ void WalletManagementPanel::present(const QString& network,const QString& direct
  pending_=pending;
  walletDisabled_=walletDisabled;
  if(changed)disableWallet_->setChecked(walletDisabled);
+ if(changed&&walletDisabled)more_->setChecked(true);
  // A profile may keep its wallets outside the chain folder (Core -walletdir): show the folder really used.
  const auto wallets=walletDirectory.isEmpty()?QDir(directory).filePath(network=="test"?"testnet/wallets":"wallets"):QDir::cleanPath(walletDirectory);
  location_->setText(configured?QString("Network: %1\nCurrent Core data folder: %2\n%3: %4").arg(network,QDir::toNativeSeparators(directory),QString(walletDirectory.isEmpty()?"Default wallet folder":"Wallet folder"),QDir::toNativeSeparators(wallets)):"To get started, click Create node and wallet. You can use the suggested folder as it is. To reuse an existing node, choose Open existing Core folder. Existing wallet files are preserved.");
@@ -168,13 +197,34 @@ bool WalletManagementPanel::createSuggested(){
 }
 void WalletManagementPanel::finishSetup(const QString& error){setupBusy_=false;setupError_=error;setupFields_->setEnabled(!pending_);message_->setText(error);}
 void WalletManagementPanel::refresh(){
- const auto rows=manager_->wallets();const auto previous=wallets_->currentData().toString();wallets_->blockSignals(true);wallets_->clear();
- for(const auto& value:rows){const auto row=value.toObject();const auto name=row.value("name").toString();const auto shown=name.isEmpty()?QString("(default wallet)"):name;wallets_->addItem(shown+(row.value("loaded").toBool()?" · Loaded":" · Available")+(row.value("service").toBool()?" · Service":"")+(row.value("displayed").toBool()?" · Displayed":""),name);}
- auto index=wallets_->findData(previous);if(index<0)index=wallets_->findData(manager_->displayWallet());wallets_->setCurrentIndex(index);wallets_->blockSignals(false);
- const auto selected=wallets_->currentData().toString();bool loaded=false,known=wallets_->currentIndex()>=0;for(const auto& row:rows)if(row.toObject().value("name")==selected)loaded=row.toObject().value("loaded").toBool();
- const bool available=manager_->ready()&&!manager_->busy();for(auto* button:{reload_,create_})button->setEnabled(available);open_->setEnabled(available);wallets_->setEnabled(available);select_->setEnabled(available&&known&&loaded&&selected!=manager_->displayWallet());load_->setEnabled(available&&known&&!loaded);close_->setEnabled(available&&known&&loaded&&selected!=manager_->serviceWallet()&&selected!=manager_->displayWallet());
- close_->setToolTip(selected==manager_->serviceWallet()?"The mining and audit service wallet stays loaded to preserve signed work.":selected==manager_->displayWallet()?"Select another wallet before closing this wallet.":"Unload this wallet from Core; its files remain intact.");
+ const auto rows=manager_->wallets();const bool had=wallets_->currentRow()>=0;const auto previous=chosenWallet();
+ {
+  const QSignalBlocker quiet(wallets_);wallets_->setRowCount(rows.size());int chosen=-1,displayed=-1;
+  for(int at=0;at<rows.size();++at){
+   const auto row=rows[at].toObject();const auto name=row.value("name").toString();QStringList uses;
+   if(row.value("displayed").toBool())uses.append("Shown in Wallet");
+   if(row.value("service").toBool())uses.append("Mining and audits");
+   const QStringList cells{name.isEmpty()?QString("(default wallet)"):name,row.value("loaded").toBool()?"Open":"Closed",uses.join(" · ")};
+   for(int column=0;column<3;++column){auto* item=wallets_->item(at,column);if(!item)wallets_->setItem(at,column,item=new QTableWidgetItem);if(item->text()!=cells[column])item->setText(cells[column]);item->setToolTip(cells[column]);
+    if(column==0)item->setData(Qt::UserRole,name);if(column==1)item->setForeground(row.value("loaded").toBool()?QColor("#69efc5"):QColor("#9fc4c4"));}
+   if(had&&name==previous)chosen=at;if(name==manager_->displayWallet())displayed=at;
+  }
+  if(chosen<0)chosen=displayed;
+  if(chosen>=0)wallets_->selectRow(chosen);else{wallets_->setCurrentCell(-1,-1);wallets_->clearSelection();}
+  // Up to eight wallets are read without scrolling; a longer list scrolls.
+  wallets_->setFixedHeight(wallets_->horizontalHeader()->sizeHint().height()+4+32*int(std::clamp<qsizetype>(rows.size(),2,8)));
+ }
+ updateWalletActions();
  service_->setText(manager_->ready()?QString("Mining / audit service wallet: %1. %2").arg(manager_->serviceWallet().isEmpty()?"(default wallet)":manager_->serviceWallet(),manager_->isLoaded(manager_->serviceWallet())?"Display selection leaves this binding unchanged.":"Not loaded. Services wait for this wallet; displaying another wallet keeps the original binding."):"The service wallet is established only after Core verifies the network and genesis.");
  message_->setText(setupError_.isEmpty()?manager_->message():setupError_);
+}
+QString WalletManagementPanel::chosenWallet()const{const auto* item=wallets_->currentRow()<0?nullptr:wallets_->item(wallets_->currentRow(),0);return item?item->data(Qt::UserRole).toString():QString{};}
+void WalletManagementPanel::setMiningWalletPresent(bool present){mining_->setVisible(present);}
+void WalletManagementPanel::updateWalletActions(){
+ const auto selected=chosenWallet();const bool known=wallets_->currentRow()>=0,loaded=known&&manager_->isLoaded(selected);
+ const bool available=manager_->ready()&&!manager_->busy();for(auto* button:{reload_,create_})button->setEnabled(available);open_->setEnabled(available);
+ select_->setEnabled(available&&loaded&&selected!=manager_->displayWallet());load_->setEnabled(available&&known&&!loaded);close_->setEnabled(available&&loaded&&selected!=manager_->serviceWallet()&&selected!=manager_->displayWallet());
+ backup_->setVisible(bool(onBackup));backup_->setEnabled(available&&loaded);backup_->setToolTip(loaded?"Save a copy of this wallet to a file.":"Open this wallet first: PGN Core writes the copy itself.");
+ close_->setToolTip(selected==manager_->serviceWallet()?"The mining and audit service wallet stays loaded to preserve signed work.":selected==manager_->displayWallet()?"Select another wallet before closing this wallet.":"Unload this wallet from Core; its files remain intact.");
 }
 }

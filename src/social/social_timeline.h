@@ -31,19 +31,24 @@ struct TimelineRow {
     enum class Kind { Message, Card };
     Kind kind{Kind::Message};
     QString id,authorId,author,body;QDateTime time;
-    bool bbcode{true},pinned{},own{};
+    bool bbcode{true},pinned{},own{},edited{};
+    QString nameColor;                   // the author's role colour; empty without one
     bool groupStart{true},dayStart{},firstNew{},mentionsMe{};
     Delivery delivery{Delivery::Published};QString deliveryNote;
     QString replyTo,replyAuthor,replyExcerpt;bool replyMissing{};
+    LinkPreview preview;                 // the card under the message for a link it holds; no link, no card
+    QVector<Reaction> reactions;         // under the message: each emoji, how many members chose it, whether the reader did
+    quint64 reacted()const{quint64 h=0;for(const auto& r:reactions)h=h*131+qHash(r.id)+qHash(r.count.value_or(QString{}))*7+quint64(r.selected)*3+qHash(r.label)*11;return h*59;}
     ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle,cardTimeFallback;
     qint64 cardMerit{-1},cardBeaten{-1},cardHeight{-1},cardGap{-1};QList<int> cardRosettes;
+    int editing{};                       // its author is correcting it in place: the height kept for the field, the text left undrawn
     // Everything a row displays. Two rows with one stamp paint the same pixels.
     quint64 stamp()const{
-        return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)
+        return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)^(qHash(nameColor)*43)^(quint64(edited)*47)
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
               |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
             ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
-            ^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1);
+            ^(quint64(editing)*53)^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1)^reacted()^(qHash(preview.id+preview.url+preview.title+preview.description+preview.site)*61)^(quint64(qHash(preview.jpeg))*67);
     }
 };
 struct TimelineInput {
@@ -96,7 +101,9 @@ inline QString cardTimeLabel(const TimelineRow& row,const QString& stamp){
 inline QString timelineExcerpt(const QString& body,int limit=90){
     static const QRegularExpression tag(R"(\[/?(b|i|u|s|quote|code|url)(=[^\]]*)?\])",QRegularExpression::CaseInsensitiveOption);
     auto text=QString(body).remove(tag).simplified();
-    return text.size()>limit?text.left(limit-1)+QChar(0x2026):text;
+    if(text.size()<=limit)return text;
+    int keep=limit-1;if(keep>0&&text.at(keep-1).isHighSurrogate())--keep;   // never half of a character written on two
+    return text.left(keep)+QChar(0x2026);
 }
 // "@Name" written as a word of its own, for any of the reader's names.
 inline bool timelineMentions(const QString& body,const QStringList& names){
@@ -122,7 +129,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
     QVector<TimelineRow> rows;rows.reserve(in.entries.size()+in.pending.size()+in.cards.size());
     for(const auto& e:in.entries){
         TimelineRow row;row.id=e.id;row.authorId=e.authorId;row.author=e.author;row.body=e.body;row.time=e.createdUtc;
-        row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;
+        row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;row.nameColor=e.nameColor;row.edited=e.edited;if(e.reactions)row.reactions=*e.reactions;if(e.preview)row.preview=*e.preview;
         answer(row,e.parents);if(!row.own&&timelineMentions(e.body,in.selfNames))row.mentionsMe=true;rows.append(row);
     }
     for(const auto& card:in.cards){
@@ -150,7 +157,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
         row.dayStart=!previous||previous->time.toTimeZone(in.zone).date()!=day;
         row.firstNew=!in.firstNewId.isEmpty()&&row.id==in.firstNewId;
         row.groupStart=row.kind==TimelineRow::Kind::Card||!previous||previous->kind==TimelineRow::Kind::Card||row.dayStart||row.firstNew
-            ||row.pinned||!row.replyTo.isEmpty()||previous->authorId!=row.authorId||previous->time.secsTo(row.time)>TimelineGroupSeconds
+            ||row.pinned||row.edited||!row.replyTo.isEmpty()||previous->authorId!=row.authorId||previous->time.secsTo(row.time)>TimelineGroupSeconds
             ||previous->time.secsTo(row.time)<0||opened.secsTo(row.time)>TimelineGroupSpanSeconds;
         if(row.groupStart)opened=row.time;
         previous=&row;

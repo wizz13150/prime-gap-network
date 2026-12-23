@@ -89,14 +89,14 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     for (const list of by.values()) { list.sort((a, b) => at(a) < at(b) ? -1 : 1); for (let i = 1; i < list.length; i++) { pairs++; best = Math.min(best, Number(at(list[i]) - at(list[i - 1])) - list[i - 1][4]); } }
     bodies["pairs-min"] = Object.assign(element("input"), {value: "900"}); context.current = {view: ["close-pairs"]}; win.pgnScienceShow("close-pairs");
     const drawn = bodies["close-pairs-body"].innerHTML, n = v => new Intl.NumberFormat("en-US").format(v);
-    check(drawn.includes("The two closest gaps lie " + (best >= 1e6 ? "" : n(best)) ) && drawn.includes("<strong>" + n(pairs) + "</strong><span>Pairs of neighbours in the same ticket"), "the closest pair is not the one a direct count finds");
+    check(drawn.includes("The two closest gaps lie " + (best >= 1e6 ? "" : n(best)) ) && drawn.includes("<strong>" + n(pairs) + "</strong><span>Pairs of neighbours in the same range"), "the closest pair is not the one a direct count finds");
     bodies["pairs-min"] = undefined;
   }
 
-  // The common chart: range bar, chance model, exact window, kept window, detail, reset.
+  // The common chart: window bar, chance model, exact window, kept window, detail, reset.
   context.current = {view: ["range-atlas"]}; win.pgnScienceShow("range-atlas");
   const html = bodies["range-atlas-body"].innerHTML, S = win.pgnScience.store.chain;
-  check(/data-range="range-atlas"/.test(html) && /name="x0"/.test(html) && /name="y1"/.test(html), "range-atlas: no range bar");
+  check(/data-range="range-atlas"/.test(html) && /name="x0"/.test(html) && /name="y1"/.test(html), "range-atlas: no window bar");
   check(/data-chance="range-atlas"/.test(html), "range-atlas: no chance model to compare with");
   const drawn = svgs["range-atlas"]?.innerHTML || "";
   check(/class="cross"/.test(drawn) && /fill="#ff8fc7" fill-opacity="\.14"/.test(drawn), "range-atlas: no cursor lines or no chance band");

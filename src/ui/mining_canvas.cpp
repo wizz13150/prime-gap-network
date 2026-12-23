@@ -2036,7 +2036,7 @@ private:
         QMenu menu(this);
         QAction* now = menu.addAction(QStringLiteral("Stop all %1s now").arg(kind));
         QAction* later = menu.addAction(QStringLiteral("Stop all %1s after their ticket").arg(kind));
-        later->setToolTip(QStringLiteral("Each card finishes and sends its ticket and the audits it already took, "
+        later->setToolTip(QStringLiteral("Each card finishes its range, sends its report and the audits it already took, "
                                          "takes nothing new, then stops. No reservation is left waiting."));
         menu.setToolTipsVisible(true);
         QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
@@ -2065,7 +2065,7 @@ private:
         QMenu menu(this);
         QAction* now = menu.addAction(QStringLiteral("Stop now"));
         QAction* later = menu.addAction(QStringLiteral("Stop after this ticket"));
-        later->setToolTip(QStringLiteral("Finishes and sends the ticket in progress and the audits already taken, "
+        later->setToolTip(QStringLiteral("Finishes the range in progress, sends its report and the audits already taken, "
                                          "takes nothing new, then stops. No reservation is left waiting."));
         menu.setToolTipsVisible(true);
         QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
@@ -4357,7 +4357,7 @@ private:
         const auto pages=pgn::ui::cpuMemoryPagesPresentation(lane.raw.value("pgn_cpu_status").toObject(),lane.raw.value("pgn_cpu_control").toBool());
         const qreal badgeWidth=std::min(112.,(pod.width()-24)*.44);
         const QRectF budgetCaption(pod.left()+12,pod.bottom()-24,pod.width()-28-badgeWidth,12);
-        const QString budgetText=QString("%1 selected · %2 resident · %3 tasks").arg(wanted).arg(lane.raw.value("pgn_cpu_status").toObject().value("resident_workers").toInt()).arg(active);
+        const QString budgetText=QString("%1 of %2 threads · %3").arg(wanted).arg(maximum).arg(active?QString("%1 at work").arg(active):QString("idle"));
         const auto displayedBudget=painter.fontMetrics().elidedText(budgetText,Qt::ElideRight,int(budgetCaption.width()));
         painter.drawText(budgetCaption,Qt::AlignLeft|Qt::AlignVCenter,displayedBudget);
         const QRectF pagesCaption(pod.right()-12-badgeWidth,pod.bottom()-24,badgeWidth,12);
@@ -5417,10 +5417,10 @@ private:
         }
         painter.setFont(Font(7,QFont::Normal,true));painter.setPen(accent);
         if(expanded){std::optional<double> watts,temp;double gpuRate=0;bool hasRate=false;if(resourceSampleFresh())for(const auto& device:m_resourceTelemetry.devices)if(device.kind=="GPU"){if(device.powerWatts)watts=watts.value_or(0)+*device.powerWatts;if(device.temperatureC)temp=std::max(temp.value_or(0),*device.temperatureC);}for(const auto& card:cards)if(card.kind=="GPU"&&minerLaneLive(card.snapshot)&&card.snapshot.e2ePositionsPerSecond){gpuRate+=*card.snapshot.e2ePositionsPerSecond;hasRate=true;}const auto efficiency=watts&&*watts>0&&hasRate?std::optional<double>(gpuRate/ *watts/1e9):std::nullopt;painter.drawText(QRectF(pod.left()+12,pod.top()+126,pod.width()-24,12),Qt::AlignLeft,QString("GPU power %1 W · Max %2 °C").arg(watts?QString::number(*watts,'f',0):QString("—"),temp?QString::number(*temp,'f',0):QString("—")));painter.drawText(QRectF(pod.left()+12,pod.top()+140,pod.width()-24,12),Qt::AlignLeft,QString("GPU efficiency %1 Gpos/J").arg(efficiency?QString::number(*efficiency,'f',2):QString("—")));setProperty("pgn_total_gpu_watts",watts?QVariant(*watts):QVariant{});setProperty("pgn_total_gpu_efficiency",efficiency?QVariant(*efficiency):QVariant{});}
-        if(!expanded)painter.drawText(QPointF(pod.left() + 12, pod.bottom() - 16), property("pgn_network_ticket_frame").isValid()?QString("Ticket · ")+pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).human)+" · "+pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).decimal):compactCard?QStringLiteral("Current device calculation rates"):"KNOWN POSITIONS · " + pgn::ui::cardMetricText(pgnKnownPositions(sum)));
+        if(!expanded)painter.drawText(QPointF(pod.left() + 12, pod.bottom() - 16), property("pgn_network_ticket_frame").isValid()?QString("Range · ")+pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).human)+" · "+pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).decimal):compactCard?QStringLiteral("Current device calculation rates"):"KNOWN POSITIONS · " + pgn::ui::cardMetricText(pgnKnownPositions(sum)));
         const auto count = m_nativeAllCatalog && m_nativeAllCatalog->ready()
             ? QString::number(m_nativeAllCatalog->lengthBounds().points) : QString("—");
-        if(!expanded)painter.drawText(QPointF(pod.left() + 12, pod.bottom() - 4), property("pgn_network_ticket_frame").isValid()?(expanded?QString("Network audits separate"):pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).binary)+" positions"):compactCard?QStringLiteral("Ticket results below"):"ARCHIVED SOURCE GAPS · " + count);
+        if(!expanded)painter.drawText(QPointF(pod.left() + 12, pod.bottom() - 4), property("pgn_network_ticket_frame").isValid()?(expanded?QString("Network audits separate"):pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).binary)+" positions"):compactCard?QStringLiteral("Range results below"):"ARCHIVED SOURCE GAPS · " + count);
         m_uiTooltipHits.append({pod,sum.displayRateEstimate?QString("Total positions/s sums fresh search and CPU audit device rates, estimated over their own measurement windows. Search tests/s and gaps/s describe search output only; CPU audits do not report these counters. Missing/stale readings remain unavailable; no absent CPU counter is treated as zero. Exact source-clock totals and original device observations are preserved."):QString("TOTAL integrates cumulative position, test and gap deltas over the displayed source-clock window, up to 60 seconds. Device observations, exact counts and source age are unchanged. Missing data never becomes zero.")});
         setProperty("pgn_total_card_first", true);
         setProperty("pgn_display_rate_caption",sum.rateCaption);

@@ -92,7 +92,7 @@ inline QJsonObject shapesFor(const QString& source, const ExtremeInput& input)
 {
     if (!input.error.isEmpty() || input.tickets.empty())
         return {{"channel", "shapes"}, {"source", source}, {"status", "unavailable"},
-                {"error", input.error.isEmpty() ? QStringLiteral("No tickets to read.") : input.error}};
+                {"error", input.error.isEmpty() ? QStringLiteral("No ranges to read.") : input.error}};
     return shapesPacket(source, input.tickets, input.lnX, input.width, input.counts);
 }
 
@@ -124,7 +124,7 @@ inline QJsonObject shapesSievePacket(int worlds = 199, int shapeWorlds = 99)
     const double lnX = std::log(double(ShapesSieveStart) + double(ShapesSieveTickets) * double(ShapesSieveWidth) / 2);
     return shapesPacket("sieve", shapesSieveTickets(), lnX, double(ShapesSieveWidth),
                         QJsonObject{{"start", double(ShapesSieveStart)}, {"width", double(ShapesSieveWidth)}, {"tickets", ShapesSieveTickets}},
-                        QStringLiteral("Exact sieve: 200 tickets of 200,000 integers from 1,000,000,000, the 100 largest gaps of each"), worlds, shapeWorlds);
+                        QStringLiteral("Exact sieve: 200 ranges of 200,000 integers from 1,000,000,000, the 100 largest gaps of each"), worlds, shapeWorlds);
 }
 
 }  // namespace pgn::science

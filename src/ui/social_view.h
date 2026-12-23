@@ -17,9 +17,10 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <QJsonArray>
 class QLabel;class QLineEdit;class QPlainTextEdit;class QPushButton;class QTabWidget;
 class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QStackedWidget;
-class QDialog;
+class QDialog;class QMenu;
 namespace pgn::ui {
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
@@ -57,6 +58,9 @@ private:
     social::ChatCache chatCache_;bool chatSaved_{};QString savedChannel_;NodeState nodeState_{NodeState::Unknown};QString nodeWhy_;
     QTimer chatCacheTimer_;qint64 chatCacheWrittenMs_{};quint64 chatCacheLoad_{};
     struct ChatCacheWriter;std::shared_ptr<ChatCacheWriter> chatCacheWriter_;
+    // The drafts' file: one write at a time, and a save asked earlier never lands after a later one.
+    struct DraftWriter;std::shared_ptr<DraftWriter> draftWriter_;void saveDraftsAside();QString writeDrafts();
+    void readNewer();void rejoinLatest();void showAway();
     void loadChatCache(const QString& subject);void showSavedChat();void rememberChat();void writeChatCache(bool closing=false);QString savedChatStatus()const;
     struct Page{
         QLabel *counter{},*saved{},*reason{},*empty{},*count{},*composeContext{},*windowInfo{};
@@ -71,6 +75,11 @@ private:
         QVector<social::Entry> entries;QVector<social::Miner> miners;
         QDateTime observedUtc;QString selectedId,nextCursor,state{"offline"},statusText,chatHistoryGeneration;
         bool loaded{},busy{},asked{},replyMode{},leaderboardSaved{};quint64 generation{};
+        // Chat, a long conversation (Alex, 23 Dec 2026: as in Discord). away: the rows on screen stop before the
+        // latest message, because the reader went back past what the screen holds and the newest rows were let go.
+        // forward: the page asked for is the one after the rows shown; cameForward: the page being shown is that one.
+        // rejoin: the next latest page takes the place of everything on screen.
+        bool away{},forward{},cameForward{},rejoin{};QPushButton* newer{};
         std::optional<social::LeaderboardPeriod> leaderboardPeriod;
         qint64 leaderboardRankOffset{};
         qint64 utcRefreshAttemptMs{};
@@ -110,6 +119,8 @@ private:
     QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QPushButton* previewChat_{};
     QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
     QString selfName_;
+    // A decision or a profile picture on its way: named in the outline of the Refresh button, as every read is.
+    QString working_;quint64 workingTurn_{};void workingOn(const QString& what);void workingDone(quint64 turn);
     QString currentChannel()const;
     QString chatDraftKey()const;
     QString legacyDraftChannel_;
@@ -120,6 +131,10 @@ private:
 public:
     // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
     void replyToMessage(const QString& id);
+    // Whether Horizon reads the page of a link the member writes, to send its preview with the message.
+    void setLinkPreviews(bool on);bool linkPreviews()const{return linkPreviews_;}
+    // Reactions under a chat message: add or take back one's own, choose one in the emoji picker.
+    void react(const QString& id,const QString& emoji,bool on);void toggleReaction(const QString& id,const QString& emoji);void pickReaction(const QString& id,const QRect& spot);
     // Opens a web address once the reader agreed. Tests replace it; the default is the system browser.
     std::function<void(const QUrl&)> openLink;
     // Messages waiting: every channel, except the one on screen at its latest message.
@@ -138,10 +153,37 @@ private:
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
+    // The preview of the link being written: asked once the words stand still, shown above the box, and sent after
+    // the message as a message that answers it. `then` runs when a page still being read has answered.
+    struct LinkJob { QString url;bool busy{};std::optional<social::LinkPreview> found;std::function<void()> then; };
+    QWidget* linkBar_{};QLabel *linkPicture_{},*linkLabel_{};QPushButton* linkWait_{};QTimer linkTimer_;
+    std::shared_ptr<LinkJob> link_;QString linkDropped_;QHash<QString,std::shared_ptr<LinkJob>> linkJobs_;bool linkPreviews_{true};
+    void linkChanged();void showLink();void sendLinkPreview(const QString& channel,const QString& messageId,const social::LinkPreview& found);
+    QHash<QString,QPair<bool,qint64>> reactionsWanted_;   // message + emoji -> what the reader just asked, shown until the node says the same (or a few seconds pass)
+    void showWanted(social::Entry& entry)const;
+    QString chatEditId_,chatEditOriginal_,chatEditText_;int chatEditHeight_{};   // one's own message being corrected where it is: its text before, its text now, the room kept
+    QPointer<QWidget> editHost_;                                                // the field of that correction, over its row
     void confirmLink(const QString& url);
     QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
     QPointer<QDialog> accessDialog_;
+    // Who may do what in the chat, as the last reading computed it from the signed decisions, and everyone it names.
+    std::shared_ptr<const social::gov::State> rules_;QVector<social::Participant> people_;
+    QString refusedDecision(const QJsonObject& decision)const;   // why every Horizon would refuse it from this identity
+    void decide(QJsonArray decisions,QString doing,bool rehearse=false);
+    void memberActions(QMenu* menu,const QString& member,const QString& name);
+    void channelMenu(const QPoint& pos);
+public:
+    // The member's own profile picture, from the profile menu: choose a file, or remove the picture.
+    void chooseFace(bool remove=false);
+private:
+    void publishFace(const QString& file,bool remove);
+    void editMessage(const QString& id,const QString& text,const QString& channel);
+    void endEdit();
+    void saveEdit();
+    void placeEdit();
+    void askText(const QString& title,const QString& label,const QString& value,int limit,std::function<void(QString)> done);
+    void confirm(const QString& title,const QString& body,const QString& act,std::function<void()> yes);
     QWidget* makeComposer(int index);
     void chatDirectory(const social::Snapshot& snapshot);void selectChannel();void previewChat();void formatChat(QString tag);
     void formatDraft(int index,QString tag);void replyToPost(QString post,QString quote={});void readThread();void reactToPost(QString post,QString reaction);social::AccessRequest postRequest(QString post,social::AccessAction action,QString reaction={})const;

@@ -439,8 +439,9 @@ public:
         connect(next_, &QPushButton::clicked, this, [this] { offset_ += 100; refresh(); });
         connect(reload, &QPushButton::clicked, this, [this] { asked_ = true; refresh(); refreshRegistry(); });
         new LoadingOutline(reload, [this] {
-            if (!busy_) asked_ = false;
-            return busy_ && (asked_ || !table_->rowCount()) ? QString("Reading audits\u2026") : QString{};
+            if (!busy_ && !registryBusy_) asked_ = false;
+            if (busy_ && (asked_ || !table_->rowCount())) return QString("Reading audits\u2026");
+            return registryBusy_ && asked_ ? QString("Reading auditors\u2026") : QString{};
         });
         timer_.setInterval(5000);
         connect(&timer_, &QTimer::timeout, this, [this] { if (isVisible()) { refresh(); refreshRegistry(); } });

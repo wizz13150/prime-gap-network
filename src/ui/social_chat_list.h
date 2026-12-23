@@ -40,6 +40,10 @@ class SocialChatList final:public QListWidget {
     }
     static constexpr int GroupedRole=Qt::UserRole+61;   // the row follows its author's previous message in the conversation
     Bookmark desired_;bool updating_{},applying_{},pending_{},followNext_{},unseen_{};quint64 revision_{};
+    // The rows shown stop before the latest message: the reader went far back and the newest rows were let go
+    // (Alex, 23 Dec 2026: long conversations, as in Discord). The bottom of the list is then not the latest message.
+    bool away_{},holdNext_{};
+    void showPill(){if(!pill_)return;pill_->setText(QString::fromUtf8(away_?"↓  Latest messages":"↓  New messages"));pill_->setVisible(unseen_||away_);placePill();}
     Bookmark capture()const{
         // An empty list is at its latest message, whatever its scroll bar still says of the channel left (Alex 20 Dec 2026, 22:55:
         // golds and every channel opened at the top).
@@ -49,7 +53,7 @@ class SocialChatList final:public QListWidget {
         for(int row=0;row<count();++row){auto* entry=item(row);if(entry->isHidden())continue;const auto rect=visualItemRect(entry);if(rect.bottom()<0)continue;if(result.id.isEmpty()||rect.top()>=0){result.id=entry->data(Qt::UserRole).toString();result.top=rect.top();}if(rect.top()>=0)break;}
         return result;
     }
-    void unseen(bool value){if(unseen_==value)return;unseen_=value;if(pill_){pill_->setVisible(value);placePill();}if(unseenChanged)unseenChanged(value);}
+    void unseen(bool value){if(unseen_==value)return;unseen_=value;showPill();if(unseenChanged)unseenChanged(value);}
     void remember(){if(updating_||applying_||pending_)return;desired_=capture();if(desired_.bottom)unseen(false);}
     void apply(){
         QScopedValueRollback<bool> guard(applying_,true);doItemsLayout();
@@ -73,17 +77,27 @@ class SocialChatList final:public QListWidget {
     QString search_;bool context_{};   // the words searched for; a found message shown in its conversation
     QStyleOptionViewItem optionAt(const QModelIndex& index)const{QStyleOptionViewItem option;option.rect=visualRect(index);return option;}
     QString linkAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->linkAt(optionAt(index),index,point):QString{};}
+    SocialMessageDelegate::Tool toolAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->toolAt(optionAt(index),index,point):SocialMessageDelegate::NoTool;}
+    QString reactionAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->reactionAt(optionAt(index),index,point):QString{};}
+    QPersistentModelIndex pointed_;   // the row whose actions follow the pointer
+    void point(const QPoint& at){if(!messages_)return;messages_->setPointer(at);const QPersistentModelIndex now=indexAt(at);
+        if(pointed_.isValid())viewport()->update(visualRect(pointed_));if(now.isValid())viewport()->update(visualRect(now));pointed_=now;}
     QString replyAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()&&messages_->replyRect(optionAt(index),index).contains(point)?SocialMessageDelegate::row(index).replyTo:QString{};}
 protected:
-    void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);
-        const bool hand=!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
+    void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);point(event->pos());
+        const bool hand=toolAt(event->pos())!=SocialMessageDelegate::NoTool||!reactionAt(event->pos()).isEmpty()||!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
         if(hand!=(viewport()->cursor().shape()==Qt::PointingHandCursor))viewport()->setCursor(hand?Qt::PointingHandCursor:Qt::ArrowCursor);}
     void mousePressEvent(QMouseEvent* event)override{pressed_=event->pos();QListWidget::mousePressEvent(event);}
     void mouseReleaseEvent(QMouseEvent* event)override{QListWidget::mouseReleaseEvent(event);
         if(event->button()!=Qt::LeftButton||(event->pos()-pressed_).manhattanLength()>4)return;
+        if(const auto tool=toolAt(event->pos());tool!=SocialMessageDelegate::NoTool){if(toolActivated)toolActivated(indexAt(event->pos()).data(Qt::UserRole).toString(),tool,event->pos());return;}
+        if(const auto emoji=reactionAt(event->pos());!emoji.isEmpty()){if(reactionClicked)reactionClicked(indexAt(event->pos()).data(Qt::UserRole).toString(),emoji);return;}
         if(const auto url=linkAt(event->pos());!url.isEmpty()){if(linkActivated)linkActivated(url);return;}
         if(const auto id=replyAt(event->pos());!id.isEmpty()){showMessage(id);return;}
         if(searching()&&foundActivated)if(const auto index=indexAt(event->pos());index.isValid())foundActivated(index.data(Qt::UserRole).toString());}
+    void leaveEvent(QEvent* event)override{QListWidget::leaveEvent(event);point({-1,-1});}
+    // The pointer leaves the messages themselves (their viewport): nothing is under it any more.
+    bool viewportEvent(QEvent* event)override{if(event->type()==QEvent::Leave)point({-1,-1});return QListWidget::viewportEvent(event);}
     void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);placePill();settle();}
     void showEvent(QShowEvent* event)override{QListWidget::showEvent(event);settle();}
     void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
@@ -111,6 +125,23 @@ public:
     }
     std::function<void(bool)> unseenChanged;
     std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
+    // One of the actions shown on the message under the pointer was clicked: which message, which action, where.
+    std::function<void(QString,SocialMessageDelegate::Tool,QPoint)> toolActivated;
+    std::function<void(QString,QString)> reactionClicked;   // a reaction under a message was clicked: which message, which emoji
+    QRect previewRectOf(const QString& id)const{   // where the card of a message's link is drawn
+        if(!messages_)return {};
+        for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id)return messages_->previewRect(optionAt(model()->index(r,0)),model()->index(r,0));
+        return {};}
+    QRect reactionRectOf(const QString& id,const QString& emoji)const{   // where a reaction of a message is drawn
+        if(!messages_)return {};
+        for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id){const auto index=model()->index(r,0);return messages_->reactionRect(optionAt(index),index,emoji);}
+        return {};}
+    void setCanEdit(bool can){if(messages_&&messages_->canEdit()!=can){messages_->setCanEdit(can);viewport()->update();}}
+    QRect toolRectOf(const QString& id,SocialMessageDelegate::Tool tool)const{   // where an action of a message is drawn, for whoever clicks for the user
+        if(!messages_)return {};
+        for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id){const auto index=model()->index(r,0);const auto option=optionAt(index);
+            const auto offered=messages_->tools(SocialMessageDelegate::row(index));const int n=offered.indexOf(tool);return n<0?QRect{}:messages_->toolRect(messages_->toolsRect(option,index),n);}
+        return {};}
     // The delegate that draws messages also answers "what is under this point".
     void setMessageDelegate(SocialMessageDelegate* delegate){messages_=delegate;setItemDelegate(delegate);}
     // Bring a loaded message into view and select it. False when it is not loaded.
@@ -129,18 +160,23 @@ public:
         connect(verticalScrollBar(),&QScrollBar::sliderPressed,this,[this]{++revision_;pending_=false;});
         connect(verticalScrollBar(),&QScrollBar::actionTriggered,this,[this]{if(!applying_){++revision_;pending_=false;}});
     }
-    void beginUpdate(){if(!pending_)desired_=capture();++revision_;updating_=true;pending_=true;}
-    void endUpdate(){updating_=false;if(followNext_){desired_.bottom=true;followNext_=false;unseen(false);}settle();}
+    void beginUpdate(){if(!pending_)desired_=capture();if(holdNext_)desired_.bottom=false;++revision_;updating_=true;pending_=true;}
+    void endUpdate(){updating_=false;holdNext_=false;if(followNext_&&!away_){desired_.bottom=true;followNext_=false;unseen(false);}settle();}
+    // The rows that come next are added under the ones being read: the message at the top of the view stays where it
+    // is, even when the reader is at the very bottom.
+    void holdPosition(){holdNext_=true;}
+    void setAway(bool away){if(away_==away)return;away_=away;if(away_)followNext_=false;showPill();}
+    bool away()const{return away_;}
     void newMessages(bool own){if(own)followNext_=true;else if(!desired_.bottom)unseen(true);}
     void followPublished(){followNext_=true;}
-    bool followingLatest()const{return desired_.bottom||followNext_;}
+    bool followingLatest()const{return !away_&&(desired_.bottom||followNext_);}
     void jumpToLatest(){desired_.bottom=true;followNext_=false;unseen(false);settle();}
-    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};desired_.bottom=true;unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
+    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;holdNext_=false;desired_={};desired_.bottom=true;setAway(false);unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
         {QSignalBlocker block(this);clear();}keys_.clear();}
     // The floating "new messages" pill, over the bottom of the conversation.
     QPushButton* newMessagesPill(){
         if(!pill_){pill_=new QPushButton(QString::fromUtf8("↓  New messages"),this);pill_->setObjectName("pgn-social-new-messages");
-            pill_->setAccessibleName("New messages. Jump to latest message");pill_->setCursor(Qt::PointingHandCursor);pill_->setFocusPolicy(Qt::NoFocus);pill_->hide();}
+            pill_->setAccessibleName("Jump to latest message");pill_->setCursor(Qt::PointingHandCursor);pill_->setFocusPolicy(Qt::NoFocus);pill_->hide();}
         return pill_;
     }
     // Bring the widget to these rows by the smallest change: an arriving

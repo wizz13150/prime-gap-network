@@ -23,17 +23,21 @@ NODE = shutil.which("node") or (r"C:\Program Files\nodejs\node.exe" if Path(r"C:
 # Views of the published Beta 130 (6741a5da) that carry another title today. Alex validates each line.
 # A view may be renamed only here; it may never disappear.
 RENAMED = {
+    # Range: the numbers and their search. Ticket: the range, its number, its lease and its audits (23 Dec 2026).
+    "extremes-live": (["Extremes per ticket"], "Extremes per range"),
+    "merit-series": (["Merit over your tickets"], "Merit over your ranges"),
+    "ticket-microscope": (["Ticket microscope"], "Range microscope"),
     "disclosure-span-v2": (["Disclosure span · Volume II"], "Disclosure over time"),
     "gap-section": (["Anatomy of a gap"], "Exact proof of a gap"),
-    "exact-records-live": (["Records on the current chain"], "Best gap of each ticket"),
+    "exact-records-live": (["Records on the current chain"], "Best gap of each range"),
     "gap-scale": (["Gap sizes by prime scale"], "Gap sizes to 10³⁰"),
     "spot-real": (["Can you find the real primes?"], "Spot the real data"),
     "surprise-board": (["Which surprises survive all the looks?"], "Surprise board"),
     "findings-notebook": (["Your findings, ready to check"], "Findings notebook"),
-    "ticket-map": (["Do some tickets look alike?"], "Map of tickets (UMAP)"),
+    "ticket-map": (["Do some tickets look alike?", "Map of tickets (UMAP)"], "Map of ranges (UMAP)"),
     "persistence-diagram": (["Do the ticket profiles hide groups or loops?"], "Persistence diagram (TDA)"),
     "two-orders-v2": (["Numerical and chain order · Volume II"], "Order scatter"),
-    "cap-v2": (["Retained-list ceiling · Volume II"], "Gaps per ticket"),
+    "cap-v2": (["Retained-list ceiling · Volume II", "Gaps per ticket"], "Gaps per range"),
     "delays-v2": (["Disclosure delays · Volume II"], "Audit timeline"),
     "residue-ring": (["Residue ring"], "Residue wheel"),
     "field-test": (["Test Volume I on PGN"], "Tests on this chain"),

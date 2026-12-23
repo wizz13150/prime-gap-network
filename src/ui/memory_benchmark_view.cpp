@@ -1,6 +1,7 @@
 #include "app/horizon_user_paths.h"
 #include "ui/memory_benchmark_view.h"
 #include "ui/position_formats.h"
+#include "ui/empty_hint.h"
 #include "telemetry.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -28,9 +29,10 @@ class MemoryView final:public QWidget {
 public:
     MemoryView(QString root,QWidget* parent):QWidget(parent),root_(std::move(root)) {
         setObjectName("pgn-benchmark-memory-workspace");auto* box=new QVBoxLayout(this);
-        auto* notice=new QLabel("Short Native probes use the configured grid (default: 4000–9250 MHz, 10 points); no probe below 4000 MHz. Requested and applied frequencies remain distinct: rounding to 5001 MHz does not validate a 4000 MHz target. Only distinct finalist groups receive long A-B-B-A confirmations. Probes are never validated Native graph points. Core stays AUTO; original memory settings are restored before release.");
+        auto* notice=new QLabel("Finds the memory speed that gives this graphics card the most positions per second: short trials first, then longer ones for the best. The core clock stays automatic, nothing goes below 4000 MHz, and your own settings come back at the end.");
+        notice->setToolTip("Short Native probes use the configured grid (default: 4000–9250 MHz, 10 points); no probe below 4000 MHz. Requested and applied frequencies remain distinct: rounding to 5001 MHz does not validate a 4000 MHz target. Only distinct finalist groups receive long A-B-B-A confirmations. Probes are never validated Native graph points. Core stays AUTO; original memory settings are restored before release.");
         notice->setWordWrap(true);box->addWidget(notice);
-        devices_=new QComboBox;devices_->setObjectName("pgn-benchmark-memory-device");devices_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);devices_->setMinimumContentsLength(24);box->addWidget(devices_);
+        devices_=new QComboBox;devices_->setObjectName("pgn-benchmark-memory-device");devices_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);devices_->setMinimumContentsLength(24);devices_->setPlaceholderText("No graphics card can be measured here yet");box->addWidget(devices_);
         connect(devices_,&QComboBox::currentIndexChanged,this,[this]{updateTarget();});
         auto* range=new QHBoxLayout;box->addLayout(range);
         minimum_=new QSpinBox;maximum_=new QSpinBox;count_=new QSpinBox;
@@ -46,10 +48,12 @@ public:
         groups_=new QTableWidget(0,4,this);groups_->setObjectName("pgn-benchmark-memory-groups");groups_->setMaximumHeight(140);
         groups_->setHorizontalHeaderLabels({"Applied MHz","Equivalent requests MHz","Median Native positions/s","Group qualification"});groups_->setEditTriggers(QAbstractItemView::NoEditTriggers);
         groups_->verticalHeader()->hide();groups_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);groups_->horizontalHeader()->setStretchLastSection(true);box->addWidget(groups_);
+        new EmptyHint(groups_,"The best memory speeds appear here once a search is complete.");
         results_=new QTableWidget(0,8,this);results_->setObjectName("pgn-benchmark-memory-results");
         results_->setHorizontalHeaderLabels({"Point","Policy / requested MHz","Actual memory MHz","Actual core MHz","Native positions/s","Source seconds","Observed UTC","Clock limits"});
         results_->setEditTriggers(QAbstractItemView::NoEditTriggers);results_->verticalHeader()->hide();
         results_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);results_->horizontalHeader()->setStretchLastSection(true);box->addWidget(results_,1);
+        new EmptyHint(results_,"Every trial appears here as it is measured.");
         timer_=new QTimer(this);timer_->setSingleShot(true);
         connect(timer_,&QTimer::timeout,this,[this]{
             if(state_==Restoring) {error_="Original settings restoration is unconfirmed; the lease owner must finish recovery";publish(false);status_->setText(error_);return;}
@@ -79,7 +83,10 @@ public:
         if(value.gpuUuid.isEmpty())return;
         if(!sources_.contains(value.gpuUuid)&&sources_.size()>=64)return;
         sources_.insert(value.gpuUuid,{fresh?MemoryBenchmarkTarget{value.gpuUuid,value.runId,image}:MemoryBenchmarkTarget{},value.observedUtc});
-        if(fresh&&devices_->findData(value.gpuUuid)<0)devices_->addItem(value.gpuName+" · "+value.gpuUuid,value.gpuUuid);
+        if(fresh&&devices_->findData(value.gpuUuid)<0){
+            devices_->addItem(value.gpuName+" · "+value.gpuUuid,value.gpuUuid);
+            if(devices_->currentIndex()<0)devices_->setCurrentIndex(0); // a list with a placeholder chooses nothing by itself
+        }
         updateTarget();
         // Source-window observation can lag a controlled executor's own jobs;
         // the executor must independently recheck target/lease at every write.
@@ -98,7 +105,7 @@ private:
         target_=observed.utc.isValid()&&age>=0&&age<=5000?observed.target:MemoryBenchmarkTarget{};
     }
     void unavailable() {
-        status_->setText("Memory search unavailable: no controlled Native fixed-work executor or exclusive memory-clock lease is connected. No hardware setting was changed.");
+        status_->setText("Memory search unavailable on this computer: Horizon cannot control the memory clock of a graphics card here. No setting was changed.");
         setProperty("pgn_benchmark_memory_available",false);
     }
     void begin() {

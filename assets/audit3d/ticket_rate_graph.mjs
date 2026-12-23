@@ -26,7 +26,7 @@ export class BlockSeries {
         const p = this.pending;
         if (!p || p.tip !== tip || p.height !== height || p.extend !== extend ||
             offset !== p.rows.length) throw Error('Discontinuous block series');
-        p.rows.push(...blocks);
+        for (const block of blocks) p.rows.push(block);  // a spread is limited by the number of arguments
         if (!done) return false;
         if (height !== p.rows.length + (extend ? this.blocks.length : 0))
             throw Error('Incomplete block series');

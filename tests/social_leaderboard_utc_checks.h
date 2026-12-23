@@ -463,7 +463,7 @@ inline void runStartupCache(const QString& scratch)
     auto next = rankingRead(calls);
     apply(next, modified("Live Miner", 102));
     expect(table->rowCount()==1 && table->item(0,0)->text().startsWith("Live Miner · ") && stack->currentIndex()==0 &&
-        status->text().startsWith("Updated") && more->isEnabled(), "Verified refresh did not replace stale data");
+        status->text().startsWith("Ranks among the 1 miner loaded") && status->text().contains("updated") && more->isEnabled(), "Verified refresh did not replace stale data");
     expect(QThreadPool::globalInstance()->waitForDone(5000), "Cache writer did not finish");
 
     // Reopen in a separate widget with no identity and a disabled service.

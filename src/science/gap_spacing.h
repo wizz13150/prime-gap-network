@@ -101,7 +101,7 @@ inline Result analyse(const std::vector<std::vector<double>>& tickets, int world
     r.spacings = int(pooled.size());
     if (r.spacings < MinSpacings) {
         r.error = r.tickets ? QStringLiteral("Only %1 spacings: at least %2 are needed.").arg(r.spacings).arg(MinSpacings)
-                            : QStringLiteral("No ticket with at least %1 large gaps yet.").arg(MinPerTicket);
+                            : QStringLiteral("No range with at least %1 large gaps yet.").arg(MinPerTicket);
         return r;
     }
     double total = 0;
