@@ -1,5 +1,6 @@
 #pragma once
 #include "wallet/exact_rpc_money.h"
+#include <QColor>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -11,7 +12,35 @@
 namespace pgn::ui {
 // PGN Core exposes the three-argument label/count/skip API. In particular,
 // Bitcoin's optional fourth include-watch-only argument is not supported.
-inline QJsonArray walletHistoryParameters(int skip=0){return {"*",50,std::max(0,skip)};}
+inline QJsonArray walletHistoryParameters(int skip=0,int count=100){return {"*",std::max(1,count),std::max(0,skip)};}
+// A coinbase output is spendable from its 101st confirmation (Core: COINBASE_MATURITY 100).
+inline constexpr int WalletRewardConfirmations=101;
+enum class WalletEntryKind {Other=0,Received,Sent,Reward};
+// Data of the first cell of a row: when, identity, kind, text searched, and the entry itself.
+enum WalletHistoryRole {HistoryWhen=Qt::UserRole,HistoryIdentity,HistoryKind,HistorySearch,HistoryEntry};
+inline WalletEntryKind walletEntryKind(const QJsonObject& row){
+ const auto category=row.value("category").toString();
+ return category=="send"?WalletEntryKind::Sent:category=="receive"?WalletEntryKind::Received:
+  category=="generate"||category=="immature"||category=="orphan"?WalletEntryKind::Reward:WalletEntryKind::Other;
+}
+// A received sum carries its plus: the direction is read without the colour (bitcoin.design, activity).
+inline QString walletSignedAmount(qint64 atomic){return (atomic>0?QStringLiteral("+"):QString())+wallet::formatAtomicPgn(atomic);}
+inline QString walletEntryState(const QJsonObject& row){
+ const auto confirmations=row.value("confirmations").toInteger();
+ if(confirmations<0)return QStringLiteral("Conflicted");
+ if(row.value("category")=="orphan")return QStringLiteral("Orphaned");
+ if(confirmations==0)return QStringLiteral("Unconfirmed");
+ if(row.value("category")=="immature")return QStringLiteral("Matures: %1 of %2").arg(confirmations).arg(WalletRewardConfirmations);
+ return QStringLiteral("Confirmed · %1").arg(confirmations);
+}
+// Received in the accent, still to come in amber or quiet, sent plain: never red, which is for errors.
+inline QColor walletEntryColor(const QJsonObject& row){
+ const auto confirmations=row.value("confirmations").toInteger();const auto kind=walletEntryKind(row);
+ if(confirmations<0||row.value("category")=="orphan")return QColor("#6f9296");
+ if(row.value("category")=="immature")return QColor("#9fc4c4");
+ if(confirmations==0)return QColor("#ffad4a");
+ return kind==WalletEntryKind::Received||kind==WalletEntryKind::Reward?QColor("#69efc5"):QColor("#e8fffb");
+}
 inline qint64 walletHistoryTime(const QJsonObject& row){
  for(const auto* key:{"time","timereceived","blocktime"}){
   const auto value=row.value(key).toInteger(-1);
@@ -21,7 +50,6 @@ inline qint64 walletHistoryTime(const QJsonObject& row){
 }
 inline QString walletHistoryOutput(const QJsonObject& row){return row.value("txid").toString()+":"+QString::number(row.value("vout").toInteger(-1))+":"+row.value("address").toString();}
 inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input){
- if(input.size()>256)return false;
  std::vector<QJsonObject> rows;QSet<QString> sends,receives;
  for(const auto& value:input){if(!value.isObject())return false;const auto row=value.toObject();rows.push_back(row);const auto category=row.value("category").toString();if(!row.value("txid").toString().isEmpty()){if(category=="send")sends.insert(walletHistoryOutput(row));if(category=="receive")receives.insert(walletHistoryOutput(row));}}
  std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){
@@ -39,11 +67,13 @@ inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input){
   else if(category=="generate")type="Mining reward";
   else if(category=="immature")type="Immature reward";
   else if(category=="orphan")type="Orphaned reward";
-  const auto amount=wallet::exactAtomicField(row,"amount");const auto confirmations=row.value("confirmations").toInteger();
-  const QStringList cells{when?instant.toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,row.value("address").toString(),amount?wallet::formatAtomicPgn(*amount):QString("—"),confirmations<0?QString("Conflicted"):confirmations==0?QString("Unconfirmed"):QString::number(confirmations)};
+  const auto amount=wallet::exactAtomicField(row,"amount");const auto label=row.value("label").toString(),address=row.value("address").toString();
+  const QStringList cells{when?instant.toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,label.isEmpty()?address:address.isEmpty()?label:label+" · "+address,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
   QString tooltip="Transaction: "+row.value("txid").toString();if(when)tooltip+="\nUTC: "+instant.toUTC().toString(Qt::ISODate);if(const auto fee=wallet::exactAtomicField(row,"fee"))tooltip+="\nFee: "+wallet::formatAtomicPgn(*fee);if(internal)tooltip+="\nCore reports the debit and credit separately; both entries are retained.";
   const auto identity=output+":"+category;
-  for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(Qt::UserRole,when);item->setData(Qt::UserRole+1,identity);}if(c==3)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
+  for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(HistoryWhen,when);item->setData(HistoryIdentity,identity);item->setData(HistoryKind,int(walletEntryKind(row)));item->setData(HistorySearch,QString(cells.join(' ')+' '+row.value("txid").toString()).toLower());item->setData(HistoryEntry,row);}
+   if(c==3){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setForeground(walletEntryColor(row));}
+   if(c==4)item->setForeground(row.value("confirmations").toInteger()<1?QColor("#ffad4a"):QColor("#9fc4c4"));}
   if(identity==selected)selectedRow=i;
  }
  if(selectedRow>=0)table->selectRow(selectedRow);table->verticalScrollBar()->setValue(scroll);table->setUpdatesEnabled(true);return true;

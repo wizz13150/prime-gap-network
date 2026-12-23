@@ -1,0 +1,225 @@
+#pragma once
+#include "ui/wallet_style.h"
+#include "wallet/exact_rpc_money.h"
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QDialog>
+#include <QEvent>
+#include <QFrame>
+#include <QGridLayout>
+#include <QGuiApplication>
+#include <QHash>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPointer>
+#include <QPushButton>
+#include <QTimer>
+#include <QStyle>
+#include <QVBoxLayout>
+#include <functional>
+#include <optional>
+
+// The small pieces the Wallet pages share: cards, notes, an address one can compare, an amount one can read.
+namespace pgn::ui {
+
+// Groups of four, every other one quieter, so two addresses can be compared piece by piece
+// (bitcoin.design/guide/glossary/address). Copies always take the plain address, never this text.
+inline QString walletAddressHtml(const QString& address)
+{
+    QString html;
+    for (qsizetype at = 0; at < address.size(); at += 4)
+        html += QStringLiteral("<span style='color:%1'>%2</span> ")
+                    .arg((at / 4) % 2 ? QStringLiteral("#8fb9ba") : QStringLiteral("#e8fffb"), address.mid(at, 4).toHtmlEscaped());
+    return html.trimmed();
+}
+// The whole coins large with their thousands apart, the ten decimals smaller: the size of a sum is read at a glance
+// (bitcoin.design/guide/designing-products/units-and-symbols).
+inline QString walletAmountHtml(qint64 atomic, const QString& unit, int large, int small)
+{
+    const auto text = wallet::formatAtomicPgn(atomic);
+    const auto dot = text.indexOf('.');
+    auto whole = dot < 0 ? text : text.left(dot);
+    const auto decimals = dot < 0 ? QString{} : text.mid(dot);
+    const auto gap = QStringLiteral("<span style='font-size:%1px'>&nbsp;</span>").arg(large / 3);
+    const int first = whole.startsWith('-') ? 1 : 0;
+    for (qsizetype at = whole.size() - 3; at > first; at -= 3) whole.insert(at, gap);
+    return QStringLiteral("<span style='font-size:%1px'>%2</span><span style='font-size:%3px;color:#9fc4c4'>%4 %5</span>")
+        .arg(large).arg(whole).arg(small).arg(decimals, unit);
+}
+inline QString walletMonoStyle(int px, const QString& color = QStringLiteral("#e8fffb"))
+{
+    return QStringLiteral("font:%1px 'Cascadia Mono','Consolas',monospace;color:%2;").arg(px).arg(color);
+}
+inline QString WalletPanelStyle()
+{
+    return WalletAccountStyle() + QStringLiteral(
+        "QFrame[walletCard=\"true\"]{background:#061b22;border:1px solid #17434d;border-radius:8px;}"
+        "QLabel[walletRole=\"title\"]{font:600 13px 'Segoe UI';color:#e8fffb;}"
+        "QLabel[walletRole=\"value\"]{color:#e8fffb;}"
+        "QLabel[walletRole=\"quiet\"]{font:12px 'Segoe UI';color:#7fa3a7;}"
+        "QLabel[walletRole=\"good\"]{color:#69efc5;} QLabel[walletRole=\"attention\"]{color:#ffad4a;}"
+        "QLabel[walletRole=\"chip\"],QLabel[walletRole=\"chip-attention\"]{font:12px 'Segoe UI';border:1px solid #23474b;border-radius:10px;padding:2px 9px;}"
+        "QLabel[walletRole=\"chip-attention\"]{color:#ffad4a;border-color:#6b4a1f;}"
+        "QLabel[walletRole=\"note\"]{color:#ffd9a6;background:#1a1408;border:0;border-left:3px solid #ffad4a;padding:7px 12px;}"
+        "QLabel[walletRole=\"note-good\"]{color:#bdf5e2;background:#062420;border:0;border-left:3px solid #69efc5;padding:7px 12px;}"
+        "QPushButton[walletRole=\"link\"]{border:0;min-height:20px;padding:0 2px;color:#69efc5;}"
+        "QPushButton[walletRole=\"link\"]:hover{color:#e8fffb;background:transparent;}"
+        "QWidget[walletPlain=\"true\"]{background:transparent;}"
+        // border:0 makes every cell keep the padding, so a chosen row does not move its text.
+        "QTableWidget::item{padding:5px 8px;border:0;}");
+}
+// The role chooses the look above; changing it on a visible label needs a new polish.
+inline void setWalletRole(QWidget* widget, const char* role)
+{
+    if (widget->property("walletRole").toString() == QLatin1String(role)) return;
+    widget->setProperty("walletRole", role);
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+    QEvent changed(QEvent::StyleChange); // the new padding counts in the size of a label only after this
+    QCoreApplication::sendEvent(widget, &changed);
+    widget->updateGeometry();
+}
+inline QLabel* walletLabel(const QString& text, const char* role = nullptr)
+{
+    auto* label = new QLabel(text);
+    label->setWordWrap(true);
+    if (role) label->setProperty("walletRole", role);
+    return label;
+}
+inline QFrame* walletCard()
+{
+    auto* card = new QFrame;
+    card->setProperty("walletCard", true);
+    return card;
+}
+// Two columns: what it is, and its value, which can be selected.
+class WalletFacts final : public QWidget {
+public:
+    explicit WalletFacts(int captionWidth = 96)
+    {
+        setProperty("walletPlain", true);
+        grid_ = new QGridLayout(this);
+        grid_->setContentsMargins(0, 0, 0, 0);
+        grid_->setHorizontalSpacing(12);
+        grid_->setVerticalSpacing(7);
+        grid_->setColumnMinimumWidth(0, captionWidth);
+        grid_->setColumnStretch(1, 1);
+    }
+    QLabel* add(const QString& caption, const QString& value = {}, bool mono = false)
+    {
+        const int row = grid_->rowCount();
+        auto* name = walletLabel(caption);
+        name->setWordWrap(false);
+        auto* text = walletLabel(value, "value");
+        text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        text->setAccessibleName(caption);
+        if (mono) text->setStyleSheet(walletMonoStyle(13));
+        grid_->addWidget(name, row, 0, Qt::AlignTop | Qt::AlignLeft);
+        grid_->addWidget(text, row, 1, Qt::AlignTop);
+        captions_.insert(text, name);
+        return text;
+    }
+    // A fact that is unknown is not listed, rather than shown empty.
+    void present(QLabel* value, const QString& text)
+    {
+        if (value->text() != text) value->setText(text);
+        value->setVisible(!text.isEmpty());
+        captions_.value(value)->setVisible(!text.isEmpty());
+    }
+private:
+    QGridLayout* grid_{};
+    QHash<QLabel*, QLabel*> captions_;
+};
+// Copies `text()` and says so on the button itself for a moment.
+inline void bindWalletCopy(QPushButton* button, std::function<QString()> text)
+{
+    QObject::connect(button, &QPushButton::clicked, button, [button, text = std::move(text)] {
+        const auto value = text();
+        if (value.isEmpty() || button->property("walletCopied").toBool()) return;
+        QGuiApplication::clipboard()->setText(value);
+        const auto name = button->text();
+        button->setMinimumWidth(button->width());
+        button->setProperty("walletCopied", true);
+        button->setText(QStringLiteral("Copied \u2713"));
+        QTimer::singleShot(1500, button, [button, name] {
+            button->setProperty("walletCopied", false);
+            button->setText(name);
+            button->setMinimumWidth(0);
+        });
+    });
+}
+
+// The last look before coins leave: amount, whole address, wallet, fee, total. Cancel is the default button and Send
+// opens after three seconds, as in Bitcoin Core (SendConfirmationDialog, SEND_CONFIRM_DELAY 3).
+class WalletPaymentReview final : public QDialog {
+public:
+    static constexpr int DelaySeconds = 3;
+    struct Payment {
+        QString wallet, recipient, unit;
+        qint64 amount{};
+        std::optional<qint64> fee; // empty: the wallet can't say it beforehand
+        bool feeIsEstimate{};
+    };
+    WalletPaymentReview(const Payment& payment, QWidget* parent) : QDialog(parent)
+    {
+        setObjectName("pgn-wallet-review");
+        setWindowTitle("Review payment");
+        setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+        setModal(true);
+        setFixedWidth(580);
+        auto* box = new QVBoxLayout(this);
+        box->setContentsMargins(24, 20, 24, 18);
+        box->setSpacing(12);
+        auto* title = walletLabel("Send this payment?");
+        title->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
+        box->addWidget(title);
+        auto* amount = new QLabel(walletAmountHtml(payment.amount, payment.unit, 30, 18));
+        amount->setObjectName("pgn-wallet-review-amount");
+        amount->setStyleSheet(walletMonoStyle(30));
+        box->addWidget(amount);
+        auto* facts = new WalletFacts;
+        auto* recipient = facts->add("To", walletAddressHtml(payment.recipient));
+        recipient->setObjectName("pgn-wallet-review-recipient");
+        recipient->setStyleSheet(walletMonoStyle(16));
+        auto* from = facts->add("From", payment.wallet);
+        from->setObjectName("pgn-wallet-review-wallet");
+        from->setTextFormat(Qt::PlainText);
+        const auto money = [&payment](qint64 value) { return wallet::formatAtomicPgn(value) + " " + payment.unit; };
+        const QString about = payment.feeIsEstimate ? QStringLiteral("About ") : QString{};
+        facts->add("Network fee", payment.fee ? about + money(*payment.fee) : QStringLiteral("Calculated by the wallet when it sends"))
+            ->setObjectName("pgn-wallet-review-fee");
+        if (payment.fee) facts->add("Total", about + money(payment.amount + *payment.fee))->setObjectName("pgn-wallet-review-total");
+        box->addWidget(facts);
+        box->addWidget(walletLabel("A payment can't be taken back. Compare the address with the one you were given.", "note"));
+        auto* row = new QHBoxLayout;
+        row->addStretch();
+        auto* cancel = new QPushButton("Cancel");
+        cancel->setObjectName("pgn-wallet-review-cancel");
+        cancel->setDefault(true);
+        send_ = new QPushButton;
+        send_->setObjectName("pgn-wallet-review-send");
+        send_->setProperty("pgn_primary", true);
+        send_->setAutoDefault(false);
+        send_->setMinimumWidth(124);
+        row->addWidget(cancel);
+        row->addWidget(send_);
+        box->addLayout(row);
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        connect(send_, &QPushButton::clicked, this, &QDialog::accept);
+        connect(&clock_, &QTimer::timeout, this, [this] { --left_; count(); });
+        clock_.start(1000);
+        count();
+        cancel->setFocus();
+    }
+private:
+    void count()
+    {
+        send_->setEnabled(left_ <= 0);
+        send_->setText(left_ > 0 ? QStringLiteral("Send (%1)").arg(left_) : QStringLiteral("Send"));
+        if (left_ <= 0) clock_.stop();
+    }
+    QTimer clock_;
+    int left_{DelaySeconds};
+    QPushButton* send_{};
+};
+}
