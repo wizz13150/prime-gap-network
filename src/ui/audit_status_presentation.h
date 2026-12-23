@@ -126,28 +126,38 @@ inline bool openTicket(const QJsonObject& lease){
 // ticket it computes and, at most, the next one, which it asks for once the first has begun: the oldest open ticket of a
 // miner is therefore always being computed, and so is its only one. With several cards the node may name the place of
 // each ticket (worker: the card's number, or that number plus 32 for the next ticket): the same then holds for each card.
-// leases: every open ticket the node knows; on a part of them an older one could be missing.
+// leases: every open ticket the node knows (wholeOpenList); on a part of them an older one could be missing. The same range
+// may be held by two miners: a ticket is named by its request and its miner.
+inline QString heldTicket(const QJsonObject& lease){return lease.value("request").toString()+'|'+lease.value("miner_script").toString();}
 inline QSet<QString> computingTickets(const QJsonArray& leases){
-    struct Oldest{qint64 issued{};QString request;bool sure{true};};
-    QHash<QString,Oldest> cards;
+    struct Card{qint64 issued{};QString ticket;int open{};bool tie{},unknown{};};
+    QHash<QString,Card> cards;
     for(const auto& entry:leases){
-        const auto lease=entry.toObject();const auto request=lease.value("request").toString();
-        if(!openTicket(lease)||request.isEmpty())continue;
+        const auto lease=entry.toObject();
+        if(!openTicket(lease)||lease.value("request").toString().isEmpty())continue;
         const auto issued=lease.value("issued_time").toInteger();
-        const auto card=lease.value("miner_script").toString()+(lease.value("worker").isDouble()?":"+QString::number(lease.value("worker").toInt()%32):QString{});
-        const auto held=cards.find(card);
-        if(held==cards.end())cards.insert(card,{issued,request,true});
-        else if(issued<=0||held->issued<=0||issued==held->issued)held->sure=false; // no order between the two: nothing is proven
-        else if(issued<held->issued)*held={issued,request,true};
+        auto& card=cards[lease.value("miner_script").toString()+(lease.value("worker").isDouble()?":"+QString::number(lease.value("worker").toInt()%32):QString{})];
+        ++card.open;card.unknown|=issued<=0;
+        if(card.open==1||issued<card.issued){card.issued=issued;card.ticket=heldTicket(lease);card.tie=false;}
+        else if(issued==card.issued)card.tie=true;
     }
     QSet<QString> result;
-    for(const auto& card:cards)if(card.sure)result.insert(card.request);
+    // Without an order between two tickets of a card, nothing is told of either.
+    for(const auto& card:cards)if(card.open==1||(!card.unknown&&!card.tie))result.insert(card.ticket);
     return result;
 }
-inline AuditStatusPresentation reservedTicketPresentation(const QJsonObject& lease){
+// The first rows of the work are the open tickets: they are all here once one finished ticket shows, or once every row the
+// node counts is here. A node that does not count its rows proves nothing.
+inline bool wholeOpenList(const QJsonArray& leases,qint64 total){
+    if(total<0)return false;
+    return leases.size()>=total||std::any_of(leases.cbegin(),leases.cend(),[](const QJsonValue& lease){return !openTicket(lease.toObject());});
+}
+// known: the whole list of open tickets was read.
+inline AuditStatusPresentation reservedTicketPresentation(const QJsonObject& lease,bool known=true){
     auto result=ticketStagePresentation("reserved");
     if(lease.value("started")!=QJsonValue(false))
-        result.tooltip="Its miner holds an older ticket, computed first. This one is next, or runs on another card of this miner.";
+        result.tooltip=known?"Its miner holds an older ticket, computed first. This one is next, or runs on another card of this miner."
+                            :"Held by its miner. The node has not given every open ticket yet: whether this range is being computed is not known here.";
     return result;
 }
 // The legend entry of the very status a row shows. Empty: the status is unknown, and its row is never hidden.

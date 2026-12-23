@@ -10,6 +10,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/empty_hint.h"
+#include "ui/node_presence.h"
 #include "ui/public_report_name.h"
 #include "ui/coverage_banner.h"
 #include "ui/table_pager.h"
@@ -693,10 +694,10 @@ private:
         QList<QJsonObject> leases;
         leases.reserve(visibleLeases.size());
         for(const auto& entry:visibleLeases)leases.append(entry.toObject());
-        // A page starts with the open tickets: one that also shows a finished ticket, or is not full, has them all. What
-        // it proves is kept for the other pages and for a ticket looked up alone; a computation begun goes on to its end.
-        if(!exactLookup&&offset_==0&&(leases.size()<PageRows||std::any_of(leases.cbegin(),leases.cend(),[](const QJsonObject& lease){return !openTicket(lease);})))
-            computing_=computingTickets(visibleLeases);
+        // The open tickets come first: when the first page has them all, what it tells is kept for the other pages and for
+        // a ticket looked up alone. A larger network needs the next pages too (readOpenTickets).
+        if(!exactLookup&&offset_==0&&wholeOpenList(visibleLeases,display.value("active_lease_count").toInteger(-1)))
+            learnComputing(visibleLeases);
         // The chain gives the tickets of one block by number, so their hours went up and down: newest issue first
         // inside each block (Alex, 20 Dec 2026). The blocks keep their order; an unknown hour comes last.
         // The tickets that wait are one such group, whatever their colour: a node orders them by deadline, which a
@@ -734,7 +735,7 @@ private:
             const bool staged=!exactSummary&&auditsGiven&&stagedReport(QJsonObject{{"audits",ownAudits},{"reports",ownReports}},lease);
             const auto railStage=staged?QStringLiteral("pending_audits"):ticketStageForTicket(summaryStage,auditState,audited,submitted);
             const auto legendKey=ticketLegendKey(summaryStage,auditState,audited,submitted,staged,
-                rangeBegun(lease)||(lease.value("started")!=QJsonValue(false)&&computing_.contains(requestKey))||begunHere_.contains(requestKey)||begunHere_.contains(lease.value("ticket_request").toString()));
+                rangeBegun(lease)||(lease.value("started")!=QJsonValue(false)&&computing_.contains(heldTicket(lease)))||(!begunHere_.isEmpty()&&myLease(display,lease)&&(begunHere_.contains(requestKey)||begunHere_.contains(lease.value("ticket_request").toString()))));
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
                 railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
@@ -767,7 +768,7 @@ private:
                     if(item->data(Qt::AccessibleDescriptionRole).toString()!=goldText)item->setData(Qt::AccessibleDescriptionRole,goldText);}
                 if(!presented&&item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4){QTableWidgetItem stage;presentAuditStatus(&stage,staged
-                    ?stagedReportPresentation():legendKey=="reserved"?reservedTicketPresentation(lease)
+                    ?stagedReportPresentation():legendKey=="reserved"?reservedTicketPresentation(lease,openSeen_.contains(heldTicket(lease)))
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
                     if(stage.text()=="Assigned audits passed")stage.setText("Passed"); // the switch above says the same
                     adoptCell(item,stage);}
@@ -817,7 +818,7 @@ private:
         presentPages();
         if(exactSummary)summary_->setText(QString("Loading details for Ticket %1…").arg(number));
         else if(exactLookup&&!exactReady)summary_->setText(QString("Looking up Ticket %1…").arg(number));
-        else if(exactReady&&!exactError_.isEmpty())summary_->setText(exactError_);
+        else if(exactReady&&!exactError_.isEmpty()){summary_->setText(QString("Ticket %1 not read").arg(number));summary_->setToolTip(exactError_);}
         else if(mine_&&exactReady&&!renderedRows)summary_->setText("No matching own ticket");
         else if(mine_)summary_->setText(QString("%1 mine · rows %2–%3").arg(renderedRows)
             .arg(totalTickets()?offset_+1:0).arg(std::min<qint64>(qint64(offset_)+OwnWindow,totalTickets())));
@@ -826,7 +827,7 @@ private:
             summary_->setText(QString("At least %1 tickets on the network").arg(totalTickets()));
         else summary_->setText(hiddenStages_.isEmpty()&&query.isEmpty()?QString("%1 tickets on the network").arg(totalTickets()):QString("%1 shown · %2 tickets").arg(table_->rowCount()).arg(totalTickets()));
         tellEmpty(exactLookup&&!exactReady?QString{}: // the search line is moving
-            exactReady&&!exactError_.isEmpty()?exactError_:
+            exactReady&&!exactError_.isEmpty()?NodePresence::plain(exactError_):
             mine_&&exactReady?QString("Ticket %1 is not one of yours.\nAll tickets looks for it on the whole network.").arg(number):
             exactReady?QString("Ticket %1 was not given to any miner yet.\nThe cross in the search field brings the list back.").arg(number):
             !query.isEmpty()?QString("Nothing on this page matches \u201c%1\u201d.\nA ticket number is looked up on the whole network.").arg(query):
@@ -1041,7 +1042,7 @@ private:
         waitingHead_=true;
         // A node that is not there is said in plain words; nothing keeps turning for it.
         const auto trouble=nodeTrouble?nodeTrouble():QString{};
-        summary_->setText(trouble.isEmpty()?QString("Synchronizing · waiting for latest tickets"):
+        summary_->setText(trouble.isEmpty()?QString("Waiting for the latest tickets"):
             (snapshot_.isEmpty()?QString{}:QString::fromUtf8("Last tickets known \u00b7 "))+trouble);
         summary_->setToolTip(trouble);
         tellEmpty(trouble.isEmpty()?QString("The tickets appear as soon as the node has the latest block."):trouble+".");
@@ -1075,7 +1076,39 @@ private:
     }
     // The tickets whose range this computer has been seen computing: their row says so without waiting for the node.
     QSet<QString> begunHere_;
-    QSet<QString> computing_; // proven by the tickets each miner holds (computingTickets)
+    QSet<QString> computing_; // told by the tickets each miner holds (computingTickets)
+    QSet<QString> openSeen_;  // the tickets of that whole list
+    bool readingOpen_{};QElapsedTimer openRead_;
+    static constexpr int OpenLimit=5000,OpenEveryMs=15000;
+    void learnComputing(const QJsonArray& open){
+        computing_=computingTickets(open);openSeen_.clear();
+        // A ticket no longer held is forgotten: the same range may be given again later.
+        QSet<QString> held;
+        for(const auto& entry:open)if(const auto lease=entry.toObject();openTicket(lease)){held<<lease.value("request").toString()<<lease.value("ticket_request").toString();openSeen_<<heldTicket(lease);}
+        begunHere_.intersect(held);
+    }
+    // More open tickets than one page: the next pages are read behind the table, one after the other, until a finished
+    // ticket shows. Pages of two different moments are never put together.
+    void readOpenTickets(const QJsonObject& first){
+        const auto total=first.value("active_lease_count").toInteger(-1);const auto leases=first.value("leases").toArray();
+        if(readingOpen_||mine_||offset_||total<0||wholeOpenList(leases,total)||(openRead_.isValid()&&!openRead_.hasExpired(OpenEveryMs)))return;
+        readingOpen_=true;openRead_.start();nextOpenPage(first,leases);
+    }
+    void nextOpenPage(QJsonObject first,QJsonArray open){
+        const QPointer<NetworkWorkView> guard(this);const int from=int(open.size());
+        pageReader_(from,[guard,from,first=std::move(first),open=std::move(open)](QJsonObject page,QString error)mutable{
+            if(!guard)return;
+            const auto rows=page.value("leases").toArray();bool same=error.isEmpty()&&!rows.isEmpty();
+            for(const auto* key:{"genesis","bestblockhash","active_lease_count","ticket_page_revision"})same&=page.value(key)==first.value(key);
+            if(!same){guard->readingOpen_=false;return;} // the work changed meanwhile: the next reading starts again
+            for(const auto& row:rows)open.append(row);
+            if(wholeOpenList(rows,first.value("active_lease_count").toInteger()-from)){
+                guard->readingOpen_=false;guard->learnComputing(open);guard->render();return;
+            }
+            if(from+rows.size()>=OpenLimit){guard->readingOpen_=false;return;}
+            guard->nextOpenPage(std::move(first),std::move(open));
+        });
+    }
     void noteRunningHere(){
         const auto request=runningHere?runningHere():QString{};
         if(request.isEmpty()||begunHere_.contains(request))return;
@@ -1151,6 +1184,7 @@ private:
         if(exact&&guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount())guard->table_->selectRow(0);
         else if(!exact&&(changed||guard->retryDetail_)&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);
         if(!exact&&guard->isVisible())guard->prefetchVisible();
+        if(page==0&&!exact)guard->readOpenTickets(state);
     });}
 
 protected:
@@ -1173,7 +1207,7 @@ protected:
     }
     void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);if(!content_)return;const auto orientation=width()>=1050?Qt::Horizontal:Qt::Vertical;if(content_->orientation()!=orientation){content_->setOrientation(orientation);content_->setSizes(orientation==Qt::Horizontal?QList<int>{850,420}:QList<int>{320,220});}}
     void showEvent(QShowEvent* event)override{QWidget::showEvent(event);queueRefresh();if(onShown)onShown();}
-void presentStatus(const QString& text,bool error=false){status_->setText(status_->fontMetrics().elidedText(text,Qt::ElideRight,statusSlot_->width()));status_->setToolTip(text);statusSlot_->setCurrentWidget(summary_);if(table_)table_->setToolTip(text);}
+void presentStatus(const QString& text,bool error=false){status_->setText(status_->fontMetrics().elidedText(error?NodePresence::plain(text):text,Qt::ElideRight,statusSlot_->width()));status_->setToolTip(text);statusSlot_->setCurrentWidget(summary_);if(table_)table_->setToolTip(text);}
 public:
     // Before the first answer of the node only: what it says replaces this page at once.
     void showKept(const QJsonObject& page){

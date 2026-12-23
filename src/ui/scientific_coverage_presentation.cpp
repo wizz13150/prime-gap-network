@@ -71,7 +71,7 @@ static void fillDomain(ScientificCoveragePresentation& out,const Integer& origin
  out.rangeTickets=Integer((end-begin)/width).convert_to<qint64>();out.rangeTotal=Integer((to-begin+width-1)/width).convert_to<qint64>();
 }
 ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot){
- const auto unavailable=ScientificCoveragePresentation{QStringLiteral("Scientific coverage unavailable"),
+ const auto unavailable=ScientificCoveragePresentation{QStringLiteral("The progress of the search shows here as soon as the node gives it"),
   QStringLiteral("No complete, verified coverage summary for this snapshot. No zero is inferred."),false};
  const auto value=snapshot.value(QStringLiteral("scientific_coverage")).toObject();
  static const QRegularExpression hash(QStringLiteral("^[0-9a-f]{64}$"));

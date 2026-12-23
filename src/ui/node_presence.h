@@ -37,6 +37,11 @@ public:
         if (state != Is::Absent) return {};
         return why.isEmpty() ? QStringLiteral("The node is not running") : QString::fromUtf8("The node is not running \u00b7 ") + why.left(120);
     }
+    // What a failed reading says on the screen; its exact words stay in the tooltip.
+    static QString plain(const QString& error)
+    {
+        return error.startsWith(QLatin1String("Core RPC")) ? QStringLiteral("The node is busy and answers late. Refresh asks again.") : error;
+    }
 
 private:
     qint64 quietSince_{-1};

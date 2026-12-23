@@ -49,7 +49,7 @@ class CoverageBanner final:public QLabel {
 public:
     static constexpr int BandHeight=68;
     explicit CoverageBanner(QWidget* parent=nullptr):QLabel(parent){
-        setFixedHeight(BandHeight);setAlignment(Qt::AlignCenter);setText("Scientific coverage unavailable");
+        setFixedHeight(BandHeight);setAlignment(Qt::AlignCenter);setText("The progress of the search shows here as soon as the node gives it");
         setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#9fc4c4;background:transparent;border:0;}");
     }
     void present(const ScientificCoveragePresentation& coverage){
