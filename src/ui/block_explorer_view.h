@@ -375,15 +375,15 @@ class BlockExplorerView final:public QWidget {
             v.workProblem_=error.isEmpty()?QString():v.work_.isEmpty()?"The work in progress cannot be read: "+error:v.nodeSilent();
             if(error.isEmpty()){v.work_=page;v.workBehind_=false;v.workAt_=QDateTime::currentSecsSinceEpoch();v.workFresh_=true;}v.presentWork();});
     }
-    QString nodeSilent()const{return workAt_>0?"The node has not answered since "+QDateTime::fromSecsSinceEpoch(workAt_).toLocalTime().toString("HH:mm:ss")+". What is shown is its last answer.":QString("The node has not answered yet. The scene starts with its first answer.");}
+    QString nodeSilent()const{return workAt_>0?"The node has not answered since "+QDateTime::fromSecsSinceEpoch(workAt_).toLocalTime().toString("HH:mm:ss")+(workBehind_?". A Gold came since: the tickets of this block appear with its next answer.":". What is shown is its last answer."):QString("The node has not answered yet. The scene starts with its first answer.");}
     void presentWork(){
         if(tip_<0||!live_)return;nextBlock_->show();
         // A new Gold settled part of what was known: nothing is said of the next block before the node is asked again.
         if(workBehind_&&workProblem_.isEmpty()){nextBlock_->present(QString("Block %1").arg(tip_+1),"reading the work in progress…");return;}
-        const auto now=openLife(work_);if(!work_.isEmpty()){photos_.insert(now.height,now);while(photos_.size()>PhotosKept)photos_.erase(photos_.begin());}int searching=0,audit=0,ready=0,rosettes=0;QSet<QString> miners;for(const auto& t:now.tickets){const int r=BlockLifeView::rank(t.stage);if(r<2){++searching;miners.insert(t.owner);}else if(t.passed>=2||r==5)++ready;else ++audit;}
+        const bool read=!work_.isEmpty()&&!workBehind_;const auto now=read?openLife(work_):BlockLife{};if(read){photos_.insert(now.height,now);while(photos_.size()>PhotosKept)photos_.erase(photos_.begin());}int searching=0,audit=0,ready=0,rosettes=0;QSet<QString> miners;for(const auto& t:now.tickets){const int r=BlockLifeView::rank(t.stage);if(r<2){++searching;miners.insert(t.owner);}else if(t.passed>=2||r==5)++ready;else ++audit;}
         for(const auto& p:now.payees)rosettes+=p.rosettes[0]+p.rosettes[1]+p.rosettes[2];const auto many=[](int n,const QString& one,const QString& more){return QString("%L1 %2").arg(n).arg(n==1?one:more);};
         QStringList parts;for(const auto& [n,what]:{std::pair{searching,"searching"},std::pair{audit,"in audit"},std::pair{ready,"ready"}})if(n)parts<<QString("%L1 %2").arg(n).arg(what);
-        const bool read=!work_.isEmpty();nextBlock_->present(QString("Block %1").arg(tip_+1),!read?(workProblem_.isEmpty()?QString("reading the work in progress…"):QString("work in progress not available")):now.tickets.isEmpty()?QString("no ticket in progress · %1 waiting").arg(many(rosettes,"rosette","rosettes")):parts.join(" · "));
+        nextBlock_->present(QString("Block %1").arg(tip_+1),!read?(workProblem_.isEmpty()?QString("reading the work in progress…"):QString("work in progress not available")):now.tickets.isEmpty()?QString("no ticket in progress · %1 waiting").arg(many(rosettes,"rosette","rosettes")):parts.join(" · "));
         // The Gold first: the scene goes on with the next block once it has shown the one that just arrived.
         if(awaited_&&liveOpen()&&blocksOnScreen())return;if(liveHold_.isValid()&&liveHold_.elapsed()<LiveHoldMs)return;liveHold_.invalidate();
         liveTitle_->setText(QString("Block %1").arg(tip_+1));refreshAges();
@@ -393,7 +393,7 @@ class BlockExplorerView final:public QWidget {
         liveStory_->setStyleSheet(workProblem_.isEmpty()?"font:14px 'Segoe UI';color:#e8fffb;":"font:14px 'Segoe UI';color:#ffad4a;");
         if(!liveOpen()||!blocksOnScreen()){live_->forget();return;}
         live_->mine=mineScript_;for(const auto& t:now.tickets){resolveAddress(t.owner);for(const auto& a:t.auditors)resolveAddress(a);}
-        if(!read){live_->setEmptyText("The scene starts with the first answer of your node.");live_->present({},false);live_->forget();return;}
+        if(!read){live_->setEmptyText(work_.isEmpty()?"The scene starts with the first answer of your node.":"The scene goes on with the next answer of your node.");live_->present({},false);live_->forget();return;}
         for(const auto& fact:live_->observe(now))tell(fact);if(std::exchange(workFresh_,false))setProperty("pgn_explorer_live_tickets",now.tickets.size());
     }
     // What the node reported, newest first, at the time this Horizon saw it.
@@ -1459,7 +1459,7 @@ public:
         coinLabel(rosettePot_,value.value("near_miss_pool_atomic"));coinLabel(auditPot_,value.value("audit_pool_atomic"));
         tipHeight_->setText(exactLedger?QString::number(ledger):"—");
         if(!exactLedger)return;const int tip=int(value.value("tip_height").toInteger(ledger));const auto top=value.value("blocks").toArray().first().toObject();if(top.value("height").toInteger(-1)==tip)tipTime_=top.value("time").toInteger();
-        if(tip!=tip_){const bool fresh=tip_>=0&&tip>tip_;tip_=tip;tipLine_.clear();if(fresh){workBehind_=true;if(liveOpen()&&blocksOnScreen()){awaited_=tip;QTimer::singleShot(20000,this,[this,tip]{if(awaited_==tip){awaited_=0;presentWork();}});}QTimer::singleShot(0,this,[this]{askWork();});}if(seenTip_<0||seenTip_>tip)seenTip_=tip;// One movement says it: the scene when it is open, the new row when the top of the list is in view, else this card.
+        if(tip!=tip_){const bool fresh=tip_>=0&&tip>tip_;tip_=tip;tipLine_.clear();if(fresh){workBehind_=true;if(!workProblem_.isEmpty()&&workAt_>0)workProblem_=nodeSilent();if(liveOpen()&&blocksOnScreen()){awaited_=tip;QTimer::singleShot(20000,this,[this,tip]{if(awaited_==tip){awaited_=0;presentWork();}});}QTimer::singleShot(0,this,[this]{askWork();});}if(seenTip_<0||seenTip_>tip)seenTip_=tip;// One movement says it: the scene when it is open, the new row when the top of the list is in view, else this card.
             if(fresh&&isVisible()&&!(blocksOnScreen()&&(liveOpen()||(followLatest_&&blocks_->verticalScrollBar()->value()==0))))tipCard_->glow();}refreshAges();presentNews();
     }
 };
