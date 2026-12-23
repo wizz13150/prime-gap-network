@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from time import sleep
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -51,10 +52,20 @@ class DrawChangedWhileTheDoorWaits(jamais.OneSearchPerAudit):
             self.assertEqual(sorted(rounds.answers[found]), [0, 1])
 
     def test_the_search_goes_on_and_the_audit_is_answered(self):
-        """The search is over before its next question: asked once more at its end, it is done on the new draw."""
+        """The next question of the search, while the card computes, brings the new draw: it is done on that one."""
         a, one, answered = self.started()
         self.waited = answered
-        self.assertTrue(a.compute(one), "told no, A left; its place stayed held for an hour, on every node")
+        samples = a.autonomous.samples
+
+        def slow(*args):
+            compute = samples(*args)
+
+            def one_sample(*interval):
+                sleep(0.2)
+                return compute(*interval)
+            return one_sample
+        with patch.object(ar, "SEARCH_CHECK_SECONDS", 0.02), patch.object(a.autonomous, "samples", slow):
+            self.assertTrue(a.compute(one), "told no, A left; its place stayed held for an hour, on every node")
         self.complete(one)
 
     def test_an_answer_on_the_former_draw_frees_its_place(self):

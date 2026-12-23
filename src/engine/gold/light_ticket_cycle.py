@@ -1318,7 +1318,14 @@ class LightTicketCycle:
                 if following is None:
                     break
                 try:
-                    if next_preparation:
+                    held = next((ready for ready in (*final_validation, *next_preparation)
+                                 if ready.done() and ready.exception() is None), None)
+                    if (held is not None and self._holds_two_tickets(round_index)
+                            and not self._already_computed(held.result()[1], work)):
+                        # Reserved ahead, with its own signed hour: it starts at once. A block that came meanwhile is
+                        # the same as one that comes a second later, and the report is bound to the new head.
+                        assignment_head, assignment, status = held.result()[:3]
+                    elif next_preparation:
                         start_closing_check()
                         if final_validation:
                             assignment_head, assignment, status, checked_at = final_validation[0].result()

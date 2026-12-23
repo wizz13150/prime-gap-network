@@ -295,6 +295,27 @@ class AnAuditIsNeverWaitedForNorRefused(once.OneSearchPerAudit):
             self.assertTrue(worker.compute(tasks[0]))
         self.assertEqual(began, [[]], "the card computes at once")
 
+    def test_the_card_never_waits_for_the_last_question_of_an_audit(self):
+        """Alex, 23 Dec 2026: two exchanges with the door stood between the end of an audit and the next calculation."""
+        worker = self.left.miner(m.A)
+        task, answered, queue = self.takes(worker, self.left)[0], threading.Event(), []
+        self.assertTrue(worker.autonomous.take_ahead(worker, task))
+        real = worker.autonomous.still_first
+
+        def silent(*args):
+            answered.wait(20)
+            return real(*args)
+        self.addCleanup(answered.set)
+        with patch.object(ar, "SEARCH_CHECK_SECONDS", 0), patch.object(worker.autonomous, "still_first", silent):
+            began = monotonic()
+            self.assertTrue(worker.compute(task, submit=queue.append))
+            self.assertLess(monotonic() - began, 5)
+            answered.set()
+            self.assertEqual(len(queue), 1)
+            asked = self.exchanges(worker)
+            self.assertTrue(queue[0]())
+        self.assertEqual(asked.count(("answer", ["autonomous"])), 1)
+
     def test_an_audit_another_miner_holds_is_passed_over_during_the_ticket(self):
         first, second = self.left.miner(m.A), self.right.miner(m.B)
         mine, theirs = self.takes(first, self.left), self.takes(second, self.right)

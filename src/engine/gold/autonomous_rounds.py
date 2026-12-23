@@ -400,12 +400,10 @@ class AutonomousWorker:
             worker.status("Another miner began this audit first. Moving to other work.")
             return None
         finally:
+            # A question on its way is not waited for and none is asked at the end: the card goes on (Alex, 23 Dec
+            # 2026). An answer whose draw changed since the last question frees its place, handed out again.
             over.set()
-            watcher.join()
             _watching.event = None
-        if not redraw:  # the draw may have changed since the last question, or the search lasted less than one
-            last = self.still_first(worker, task, since)
-            redraw += [last] if type(last) is dict else []
         # Computed on the old draw while the door said redraw: that answer would be refused, compute the new one.
         return redraw[0] if redraw else (answer, found)
 

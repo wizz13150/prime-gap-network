@@ -119,7 +119,7 @@ class TheCardNeverWaits(unittest.TestCase):
     """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
     ANSWER = 2.0
 
-    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None):
+    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
                 pause.sleep(3.0)
@@ -137,6 +137,25 @@ class TheCardNeverWaits(unittest.TestCase):
                 is_file=lambda: ticket in miner.searched and any(name == f"end {int(ticket, 16)}"
                                                                  for name, _ in miner.events))
             miner.miner._search_seconds = last_ticket
+            head = miner.miner.client.status()
+
+            def slow_status(*args, **options):
+                pause.sleep(self.ANSWER)
+                return head
+            miner.miner.client.status = slow_status
+            given = []
+
+            def take(cancelled, limit, prepared, *, expected_head=None):
+                if given or not any(name == "search 0" for name, _ in miner.events):
+                    return ()
+                given.extend(pause.SimpleNamespace(expires_at=None, number=number) for number in range(audits))
+                return tuple(given)
+
+            def compute(audit, submit=None):
+                miner.note(f"audit {audit.number}")
+                pause.sleep(1.5)  # longer than HANDOFF_HEAD_FRESH_SECONDS
+                miner.note(f"audit end {audit.number}")
+            miner.handoff.take_gold_batch, miner.handoff.compute = take, compute
             draining = pause.Event()
             miner.miner.draining = draining.is_set
             if drain_at is not None:
@@ -153,6 +172,16 @@ class TheCardNeverWaits(unittest.TestCase):
         self.assertLess(second - miner.at("search 0"), self.ANSWER + 1, "asked as the present ticket starts")
         # Alex, 16 Dec 2026: one ticket reserved before the end of the present one, not two.
         self.assertLessEqual(len(miner.node.drawn), 3)  # the one done, the one begun and the next
+
+    def test_nothing_waits_between_a_ticket_its_audits_and_the_next_ticket(self):
+        """Alex, 23 Dec 2026: nothing between a ticket and an audit, two audits, or an audit and a ticket."""
+        miner = self.run_miner(audits=2)
+        steps = ["end 0", "audit 0", "audit end 0", "audit 1", "audit end 1", "search 1"]
+        times = [miner.at(step) for step in steps]
+        gaps = {f"{steps[i]} -> {steps[i + 1]}": times[i + 1] - times[i] for i in (0, 2, 4)}
+        print("\nGPU idle: " + ", ".join(f"{name} {1000 * gap:.0f} ms" for name, gap in gaps.items()))
+        self.assertLess(max(gaps.values()), 0.3, gaps)
+        self.assertGreaterEqual(min(gaps.values()), 0, gaps)
 
     def test_a_slow_card_asks_near_the_end_so_that_its_hour_does_not_run_out(self):
         miner = self.run_miner(last_ticket=cycle.RESERVE_AT_START_SECONDS + 1)
