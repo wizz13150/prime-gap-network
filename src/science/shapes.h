@@ -182,7 +182,7 @@ inline Plane umap(const Cloud& cloud, std::uint64_t seed = DefaultSeed, int neig
     extremes::Rng rng(seed);
     for (auto& point : y) point = {rng.uniform() * 20 - 10, rng.uniform() * 20 - 10};
     const auto clip = [](double v) { return std::clamp(v, -4.0, 4.0); };
-    for (int epoch = 1; epoch <= epochs; ++epoch) {
+    for (int epoch = 1; epoch <= epochs && !extremes::stopping; ++epoch) {
         const double alpha = 1.0 - double(epoch - 1) / epochs;
         for (auto& e : edges) {
             if (e.next > epoch) continue;
@@ -441,7 +441,7 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
     r.map = umap(standardised(both), seed);
     r.realDensity = density(standardised(mapped));
     std::vector<double> clump, isolation;
-    for (int w = 0; w < worlds; ++w) {
+    for (int w = 0; w < worlds && !extremes::stopping; ++w) {
         const auto d = density(standardised(cramer(mapped.size(), r.real.ranks, width, lnX, rng)));
         clump.push_back(d.clumpiness);
         isolation.push_back(d.isolation);
@@ -454,7 +454,7 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
     for (const auto i : r.shaped) shaped.push_back(r.real.rows[i]);
     r.diagram = persistence(standardised(shaped));
     const auto real = summarise(r.diagram);
-    for (int w = 0; w < shapeWorlds; ++w) {
+    for (int w = 0; w < shapeWorlds && !extremes::stopping; ++w) {
         const auto diagram = persistence(standardised(cramer(shaped.size(), r.real.ranks, width, lnX, rng)));
         if (w == 0) r.worldDiagram = diagram;
         const auto s = summarise(diagram);
