@@ -9,6 +9,7 @@
 #include "ui/compute_lease_presentation.h"
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
+#include "ui/empty_hint.h"
 #include "ui/public_report_name.h"
 #include "ui/coverage_banner.h"
 #include "ui/table_pager.h"
@@ -118,7 +119,7 @@ public:
     void setRefreshInterval(int interval){ordinaryRefreshMilliseconds_=interval;}
     std::function<void()> onAtlasProjectionChanged;
 private:
-    PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;TicketScope* scope_{};QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
+    PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;EmptyHint* tableHint_{};QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;TicketScope* scope_{};QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
 public:
     struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
@@ -692,6 +693,10 @@ private:
         QList<QJsonObject> leases;
         leases.reserve(visibleLeases.size());
         for(const auto& entry:visibleLeases)leases.append(entry.toObject());
+        // A page starts with the open tickets: one that also shows a finished ticket, or is not full, has them all. What
+        // it proves is kept for the other pages and for a ticket looked up alone; a computation begun goes on to its end.
+        if(!exactLookup&&offset_==0&&(leases.size()<PageRows||std::any_of(leases.cbegin(),leases.cend(),[](const QJsonObject& lease){return !openTicket(lease);})))
+            computing_=computingTickets(visibleLeases);
         // The chain gives the tickets of one block by number, so their hours went up and down: newest issue first
         // inside each block (Alex, 20 Dec 2026). The blocks keep their order; an unknown hour comes last.
         // The tickets that wait are one such group, whatever their colour: a node orders them by deadline, which a
@@ -728,7 +733,8 @@ private:
             // orange there too (Alex, 17 Dec 2026).
             const bool staged=!exactSummary&&auditsGiven&&stagedReport(QJsonObject{{"audits",ownAudits},{"reports",ownReports}},lease);
             const auto railStage=staged?QStringLiteral("pending_audits"):ticketStageForTicket(summaryStage,auditState,audited,submitted);
-            const auto legendKey=ticketLegendKey(summaryStage,auditState,audited,submitted,staged,rangeBegun(lease));
+            const auto legendKey=ticketLegendKey(summaryStage,auditState,audited,submitted,staged,
+                rangeBegun(lease)||(lease.value("started")!=QJsonValue(false)&&computing_.contains(requestKey))||begunHere_.contains(requestKey)||begunHere_.contains(lease.value("ticket_request").toString()));
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
                 railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
@@ -761,7 +767,7 @@ private:
                     if(item->data(Qt::AccessibleDescriptionRole).toString()!=goldText)item->setData(Qt::AccessibleDescriptionRole,goldText);}
                 if(!presented&&item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4){QTableWidgetItem stage;presentAuditStatus(&stage,staged
-                    ?stagedReportPresentation():legendKey=="reserved"?ticketStagePresentation(legendKey)
+                    ?stagedReportPresentation():legendKey=="reserved"?reservedTicketPresentation(lease)
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
                     if(stage.text()=="Assigned audits passed")stage.setText("Passed"); // the switch above says the same
                     adoptCell(item,stage);}
@@ -815,11 +821,21 @@ private:
         else if(mine_&&exactReady&&!renderedRows)summary_->setText("No matching own ticket");
         else if(mine_)summary_->setText(QString("%1 mine · rows %2–%3").arg(renderedRows)
             .arg(totalTickets()?offset_+1:0).arg(std::min<qint64>(qint64(offset_)+OwnWindow,totalTickets())));
-        else if(exactReady&&leases.isEmpty())summary_->setText(QString("Ticket %1 has no assignment on this branch").arg(number));
+        else if(exactReady&&leases.isEmpty())summary_->setText(QString("Ticket %1 not given out").arg(number));
         else if(partialTickets())
             summary_->setText(QString("At least %1 tickets on the network").arg(totalTickets()));
         else summary_->setText(hiddenStages_.isEmpty()&&query.isEmpty()?QString("%1 tickets on the network").arg(totalTickets()):QString("%1 shown · %2 tickets").arg(table_->rowCount()).arg(totalTickets()));
+        tellEmpty(exactLookup&&!exactReady?QString{}: // the search line is moving
+            exactReady&&!exactError_.isEmpty()?exactError_:
+            mine_&&exactReady?QString("Ticket %1 is not one of yours.\nAll tickets looks for it on the whole network.").arg(number):
+            exactReady?QString("Ticket %1 was not given to any miner yet.\nThe cross in the search field brings the list back.").arg(number):
+            !query.isEmpty()?QString("Nothing on this page matches \u201c%1\u201d.\nA ticket number is looked up on the whole network.").arg(query):
+            !hiddenStages_.isEmpty()?QString("No ticket of this page is at a stage you show.\nPress a stage above to show it again."):
+            mine_?QString("No ticket of yours yet.\nStart mining in tab 01: each ticket you take shows here, with its two audits."):
+            QString("No ticket yet on this network."));
     }
+    // An empty table says why it is empty and what to do.
+    void tellEmpty(const QString& words){if(!tableHint_)return;tableHint_->setText(words);tableHint_->refresh();}
     ScientificCoveragePresentation presentCoverage(){
         const auto coverage=scientificCoveragePresentation(snapshot_);coverage_->present(coverage);
         // Robert 20 Dec 2026: the ticket bar opens a few tickets before the first missing one, not on the settled history.
@@ -1023,15 +1039,27 @@ private:
         waitingHead_=false;
         if(!blank()||!initialPageReady||initialPageReady(page))return false;
         waitingHead_=true;
-        summary_->setText("Synchronizing · waiting for latest tickets");
+        // A node that is not there is said in plain words; nothing keeps turning for it.
+        const auto trouble=nodeTrouble?nodeTrouble():QString{};
+        summary_->setText(trouble.isEmpty()?QString("Synchronizing · waiting for latest tickets"):
+            (snapshot_.isEmpty()?QString{}:QString::fromUtf8("Last tickets known \u00b7 "))+trouble);
+        summary_->setToolTip(trouble);
+        tellEmpty(trouble.isEmpty()?QString("The tickets appear as soon as the node has the latest block."):trouble+".");
         return true;
     }
     // What the tab is still reading, in the order it is needed. The first opening names every step until the last one is
     // done; later only what the user asked for is named, never the silent refresh every few seconds.
     static constexpr int OpeningLimitMs=120000; // an hour no node knows must not keep the button busy for ever
-    bool opening_{true},asked_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_,evidenceAsked_;
+    bool opening_{true},asked_{},firstReadFailed_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_,evidenceAsked_;
     QString loadingStep(){
-        if(blank())return mine_&&ownScript_.isEmpty()?QString{}:waitingHead_?QString("Waiting for the node\u2026"):QString("Reading tickets\u2026");
+        if(blank()){
+            if(mine_&&ownScript_.isEmpty())return {};
+            if(busy_&&(asked_||!firstReadFailed_))return "Reading tickets\u2026";
+            asked_=false;
+            // Nothing moves on the screen for a node that is absent or for a read that failed: both are tried again in silence.
+            if(firstReadFailed_||(nodeTrouble&&!nodeTrouble().isEmpty()))return {};
+            return waitingHead_?QString("Waiting for the node\u2026"):QString("Reading tickets\u2026");
+        }
         if(!openedFor_.isValid())openedFor_.start();
         if(asked_&&busy_)return "Reading tickets\u2026";
         if(!evidenceAsked_.isEmpty()&&evidenceAsked_==selectedId_)return "Reading evidence\u2026";
@@ -1045,6 +1073,16 @@ private:
         opening_=false;
         return {};
     }
+    // The tickets whose range this computer has been seen computing: their row says so without waiting for the node.
+    QSet<QString> begunHere_;
+    QSet<QString> computing_; // proven by the tickets each miner holds (computingTickets)
+    void noteRunningHere(){
+        const auto request=runningHere?runningHere():QString{};
+        if(request.isEmpty()||begunHere_.contains(request))return;
+        if(begunHere_.size()>=1000)begunHere_.clear();
+        begunHere_.insert(request);
+        if(!snapshot_.isEmpty())render();
+    }
     bool refreshQueued_{};
     void queueRefresh(){
         if(refreshQueued_)return;
@@ -1053,7 +1091,7 @@ private:
     }
     void refresh(bool retryExact=false){
         if(busy_||waitingForHead())return;
-        if(mine_&&ownScript_.isEmpty()){summary_->setText("Mining identity unavailable");return;}
+        if(mine_&&ownScript_.isEmpty()){summary_->setText("Mining identity unavailable");tellEmpty("Your mining identity is not known yet.\nIt comes with the first start of mining, in tab 01.");return;}
         busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
         const int page=offset_;const auto generation=scopeGeneration_;
         const QPointer<NetworkWorkView> guard(this);
@@ -1061,10 +1099,12 @@ private:
         if(!guard)return;guard->busy_=false;
         if(page!=guard->offset_||generation!=guard->scopeGeneration_){guard->refresh();return;}
         if(!error.isEmpty()){
-            guard->exactTicketCache_.clear();guard->presentStatus(error,true);
+            guard->exactTicketCache_.clear();guard->presentStatus(error,true);guard->firstReadFailed_=guard->blank();
+            if(guard->firstReadFailed_&&!guard->mine_)guard->summary_->setText(guard->snapshot_.isEmpty()?QString::fromUtf8("Tickets cannot be read yet \u00b7 trying again"):QString::fromUtf8("Last tickets known \u00b7 trying again"));
             if(guard->mine_)guard->summary_->setText(guard->snapshot_.isEmpty()?"Retry My tickets":"Last view · retry");
             return;
         }
+        guard->firstReadFailed_=false;
         const auto total=state.value("active_lease_count").toInteger(-1);
         if(guard->waitingForHead(state))return;
         if(page>0&&total>=0&&page>=total){
@@ -1189,6 +1229,10 @@ public:
     bool rosettesExpected{};
     // The step of the graph above the table, empty once it is drawn.
     std::function<QString()> graphStep;
+    // The request of the ticket whose range this computer is computing now; empty otherwise.
+    std::function<QString()> runningHere;
+    // Why no ticket can come now, in plain words; empty while the node answers or starts.
+    std::function<QString()> nodeTrouble;
     // True while the page comes from the Core alone, without the hours and the tickets under way: until the node's own
     // service answers, the first opening asks again after 2.5 s, not at the next ordinary refresh (20 s).
     std::function<bool()> provisionalPage;
@@ -1227,7 +1271,7 @@ public:
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
-        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");
+        table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");tableHint_=new EmptyHint(table_,"The tickets appear as soon as the node answers.");
         connect(table_->model(),&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& from,const QModelIndex& to){++tableWrites_;
             const int sorted=table_->horizontalHeader()->sortIndicatorSection();if(sorted>=from.column()&&sorted<=to.column())++sortedWrites_;});
         for(const auto signal:{&QAbstractItemModel::rowsInserted,&QAbstractItemModel::rowsRemoved})connect(table_->model(),signal,this,[this]{++tableWrites_;++sortedWrites_;});
@@ -1265,6 +1309,7 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
         };
         for(auto* tree:{details_,evidenceDraft_.get()})
             connect(tree->model(),&QAbstractItemModel::rowsInserted,tree,[tree,styleEvidence](const QModelIndex& parent,int first,int last){styleEvidence(tree,parent,first,last);});
+        new EmptyHint(details_,"Choose a ticket in the table: its range, its report, its Gold and its two audits show here.\nEsc or a second click closes it.");
         content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
         // Alex 22 Dec 2026: the pager is centred under the table, thinner, and a field replaces each "…". The count of pages
         // on the left is gone: the last page number says it. Its text stays, unseen, for the checks that read it.
@@ -1304,6 +1349,7 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
             if(numberReader_&&!activeExactNumber_.isEmpty()&&exactSnapshotNumber_!=activeExactNumber_)return;
             const auto rows=table_->selectionModel()->selectedRows();if(!rows.isEmpty())if(auto* item=table_->item(rows.first().row(),0))inspect(item->data(Qt::UserRole).toString());});connect(openBlock_,&QPushButton::clicked,this,[this]{if(onOpenBlock)onOpenBlock(block_);});connect(audits,&QPushButton::clicked,this,[this]{if(onOpenAudits)onOpenAudits();});connect(copy_,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(selected_).toJson(QJsonDocument::Indented)));});timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{
                 const bool visible=isVisible();
+                noteRunningHere();
                 if(blank()||(visible&&auditRefreshPending_&&lastPageRequest_.hasExpired(1000))||
                    (visible&&lastPageRequest_.hasExpired(ordinaryRefreshMilliseconds_))||
                    (visible&&opening_&&provisionalPage&&provisionalPage()&&lastPageRequest_.hasExpired(2500))||

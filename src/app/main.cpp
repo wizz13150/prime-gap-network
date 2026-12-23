@@ -1120,6 +1120,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // The last page known shows at once; the node's own answer then replaces it (Alex, 23 Dec 2026).
   if(goldOnlyTestnet)lastWorkPage->whenRead([lastWorkPage,installedGenesis,view=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{
    if(view)view->showKept(lastWorkPage->alone(installedGenesis,QDateTime::currentSecsSinceEpoch()));});
+  // The tickets and the chat tell the same thing of the node of this computer.
+  if(useLocalCore&&goldOnlyTestnet)networkWork->nodeTrouble=[&inspectWallet,presence=std::make_shared<pgn::ui::NodePresence>()]{
+   return inspectWallet?presence->trouble(presence->observe(inspectWallet),inspectWallet->property("pgn_core_link_detail").toString()):QString{};};
+  // Positions counted by this computer prove that the computation of its ticket has begun.
+  networkWork->runningHere=[canvas=QPointer<QObject>(canvas)]{
+   const auto frame=canvas?canvas->property("pgn_network_ticket_frame").toJsonObject():QJsonObject{};
+   const auto positions=frame.value("positions").toVariant().toString();
+   return frame.value("work_role")=="search"&&!positions.isEmpty()&&positions!="0"?frame.value("request_id").toString():QString{};};
   networkWork->latestPageReader=[workReader](int offset,auto done){workReader(offset,{},std::move(done),true);};
   if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
   else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){

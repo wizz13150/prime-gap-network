@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <QColor>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
@@ -110,10 +111,47 @@ inline AuditStatusPresentation ticketAuditPresentation(const QString& summary, c
     return ticketStagePresentation(stage);
 }
 
-// "started" of a lease: false while the ticket is only reserved. A node that does not know says nothing.
-inline bool rangeBegun(const QJsonObject& lease){return lease.value("started")!=QJsonValue(false);}
+// "started" of a lease: false while the ticket is only reserved, its hour once the computation of its range has begun. A
+// node that does not know says nothing: a reservation is certain, a computation is not, so the ticket stays Reserved.
+inline bool rangeBegun(const QJsonObject& lease){
+    const auto started=lease.value("started");
+    return started==QJsonValue(true)||started.toDouble()>0||(started.isString()&&!started.toString().isEmpty());
+}
+// A ticket that its miner still holds without a report.
+inline bool openTicket(const QJsonObject& lease){
+    const auto state=lease.value("state").toString();
+    return (state.isEmpty()||state=="assigned")&&!lease.contains("report_root")&&!lease.value("report_staged").toBool();
+}
+// The tickets that their miner is computing, proven by the tickets that miner holds without a report. A card holds the
+// ticket it computes and, at most, the next one, which it asks for once the first has begun: the oldest open ticket of a
+// miner is therefore always being computed, and so is its only one. With several cards the node may name the place of
+// each ticket (worker: the card's number, or that number plus 32 for the next ticket): the same then holds for each card.
+// leases: every open ticket the node knows; on a part of them an older one could be missing.
+inline QSet<QString> computingTickets(const QJsonArray& leases){
+    struct Oldest{qint64 issued{};QString request;bool sure{true};};
+    QHash<QString,Oldest> cards;
+    for(const auto& entry:leases){
+        const auto lease=entry.toObject();const auto request=lease.value("request").toString();
+        if(!openTicket(lease)||request.isEmpty())continue;
+        const auto issued=lease.value("issued_time").toInteger();
+        const auto card=lease.value("miner_script").toString()+(lease.value("worker").isDouble()?":"+QString::number(lease.value("worker").toInt()%32):QString{});
+        const auto held=cards.find(card);
+        if(held==cards.end())cards.insert(card,{issued,request,true});
+        else if(issued<=0||held->issued<=0||issued==held->issued)held->sure=false; // no order between the two: nothing is proven
+        else if(issued<held->issued)*held={issued,request,true};
+    }
+    QSet<QString> result;
+    for(const auto& card:cards)if(card.sure)result.insert(card.request);
+    return result;
+}
+inline AuditStatusPresentation reservedTicketPresentation(const QJsonObject& lease){
+    auto result=ticketStagePresentation("reserved");
+    if(lease.value("started")!=QJsonValue(false))
+        result.tooltip="Its miner holds an older ticket, computed first. This one is next, or runs on another card of this miner.";
+    return result;
+}
 // The legend entry of the very status a row shows. Empty: the status is unknown, and its row is never hidden.
-// begun: false only when the node says that the computation of this range has not begun (rangeBegun).
+// begun: true only when something shows that the computation of this range has begun (rangeBegun, or this computer).
 inline QString ticketLegendKey(const QString& summary,const QJsonObject& audit,bool audited,bool submitted,bool staged,bool begun=true){
     if(staged)return "pending_audits";
     const auto stage=ticketStageForTicket(summary,audit,audited,submitted);

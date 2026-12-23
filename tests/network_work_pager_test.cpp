@@ -114,7 +114,7 @@ struct Screen
     void refresh()
     {
         for (auto* button : view.findChildren<QPushButton*>())
-            if (button->text() == "Refresh") click(button);
+            if (button->objectName() == "pgn-work-refresh") click(button);
     }
 
     void key(int code, const QString& text = {})
@@ -186,7 +186,7 @@ void coldStart()
     need(offsets.isEmpty() && !table->rowCount(), "no intermediate pages while synchronizing");
     const auto refresh = [&] {
         for (auto* button : view.findChildren<QPushButton*>())
-            if (button->text() == "Refresh") button->click();
+            if (button->objectName() == "pgn-work-refresh") button->click();
         Screen::settle();
     };
     ready = true;
@@ -525,7 +525,7 @@ void ownHistory()
     need(table->rowCount()==1&&table->item(0,0)->data(Qt::UserRole)==Ledger::id(482),"mixed ticket revisions refused");
     const auto refresh=[&]{
         calls.clear();
-        for(auto* button:view.findChildren<QPushButton*>())if(button->text()=="Refresh")button->click();
+        for(auto* button:view.findChildren<QPushButton*>())if(button->objectName()=="pgn-work-refresh")button->click();
         Screen::settle();
     };
     laterRevision.clear();refresh();
