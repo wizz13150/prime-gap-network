@@ -110,6 +110,14 @@ public:
             if (index < 0) index = byText_.value(QString(text).remove(QChar(0xFE0F)), -1);
             if (index >= 0) one_[index].also = QString::fromLatin1(one.words);
         }
+        // What ":word:" typed in a message stands for: an emoji's own short name (the first of its words) comes
+        // before a word it shares with others.
+        for (int pass = 0; pass < 2; ++pass)
+            for (const auto& one : std::as_const(one_)) {
+                const auto words = one.also.split(' ', Qt::SkipEmptyParts);
+                for (int i = pass; i < (pass ? int(words.size()) : qMin(1, int(words.size()))); ++i)
+                    if (!byWord_.contains(words[i])) byWord_.insert(words[i], one.text);
+            }
     }
     bool empty() const { return one_.isEmpty(); }
     const QVector<One>& all() const { return one_; }
@@ -153,6 +161,8 @@ public:
         }
         return out;
     }
+    // The emoji a short word typed between two colons stands for (":joy:"); empty when it names none.
+    QString typedAs(const QString& word) const { return byWord_.value(word.toLower()); }
     // The pictures whose name, or the short words people type for them, hold every word asked for.
     QVector<int> search(const QString& words) const
     {
@@ -186,7 +196,7 @@ private:
         if (text.isEmpty() || byText_.contains(text)) return;
         byText_.insert(text, index); first_.insert(text.at(0).unicode()); longest_ = qMax(longest_, int(text.size()));
     }
-    QVector<One> one_; QStringList groups_; QHash<QString, int> byText_; QSet<char16_t> first_; int longest_{};
+    QVector<One> one_; QStringList groups_; QHash<QString, int> byText_; QHash<QString, QString> byWord_; QSet<char16_t> first_; int longest_{};
     QByteArray pack_; qsizetype base_{};
     mutable QHash<quint64, QImage> images_;
 };
@@ -314,8 +324,25 @@ private:
     static void draw(QPainter& painter, const QString& recipe, int pixels)
     {
         if (recipe == "logo") {
+            // Only the mark, without the dark margin of the application's icon, in a tile with a bright edge: the
+            // whole icon, dark on Horizon's dark ground, was hardly seen at the size of a letter.
             const QImage mark(":/frontier/app-icon.png");
-            if (!mark.isNull()) painter.drawImage(QRect(0, 0, pixels, pixels), mark);
+            if (mark.isNull()) return;
+            const QRectF tile(0.5, 0.5, pixels - 1, pixels - 1);
+            QPainterPath shape;
+            shape.addRoundedRect(tile, pixels * 0.22, pixels * 0.22);
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.setClipPath(shape);
+            painter.drawImage(QRectF(0, 0, pixels, pixels), mark, QRectF(mark.width() * 0.108, mark.height() * 0.105, mark.width() * 0.80, mark.height() * 0.80));
+            painter.restore();
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(QColor("#4bc9b0"), qMax(1.0, pixels / 20.0)));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(shape);
+            painter.restore();
             return;
         }
         if (recipe.startsWith("rosette ")) {

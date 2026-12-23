@@ -116,7 +116,21 @@ protected:
         }
     }
     void inputMethodEvent(QInputMethodEvent* event)override{guarded([&]{QPlainTextEdit::inputMethodEvent(event);});}
-    void keyPressEvent(QKeyEvent* event)override{if(event->matches(QKeySequence::Undo)||event->matches(QKeySequence::Redo)){QPlainTextEdit::keyPressEvent(event);return;}guarded([&]{QPlainTextEdit::keyPressEvent(event);});}
+    void keyPressEvent(QKeyEvent* event)override{if(event->matches(QKeySequence::Undo)||event->matches(QKeySequence::Redo)){QPlainTextEdit::keyPressEvent(event);return;}guarded([&]{QPlainTextEdit::keyPressEvent(event);});if(event->text()==":")shorten();}
+    // A short name typed between two colons becomes its emoji when the second colon is typed, as in Discord (":joy:",
+    // ":+1:", ":fire:"). PGN's own codes stay written (":gap:"); Ctrl+Z gives the letters back.
+    void shorten(){
+        const auto cursor=textCursor();if(cursor.hasSelection()||isReadOnly())return;
+        const auto block=cursor.block();const QString before=block.text().left(cursor.positionInBlock());
+        if(before.size()<3||!before.endsWith(':'))return;
+        const int open=before.lastIndexOf(':',before.size()-2);if(open<0)return;
+        const QString word=before.mid(open+1,before.size()-open-2);
+        if(word.isEmpty()||word.size()>32||SocialPgnEmoji::indexOf(word)>=0)return;
+        for(const QChar c:word)if(!(c.isLetterOrNumber()||c=='_'||c=='+'||c=='-'))return;
+        const QString emoji=SocialEmoji::shared().typedAs(word);if(emoji.isEmpty())return;
+        const int from=block.position()+open,to=block.position()+int(before.size());
+        guarded([&]{auto put=textCursor();put.setPosition(from);put.setPosition(to,QTextCursor::KeepAnchor);put.insertText(emoji);setTextCursor(put);});
+    }
     bool canInsertFromMimeData(const QMimeData* data)const override{return data&&data->hasText();}
     void insertFromMimeData(const QMimeData* data)override{if(data&&data->hasText())guarded([&]{textCursor().insertText(data->text());});}
 };

@@ -200,6 +200,23 @@ int main(int argc, char** argv)
         for (int y = first.top(); y <= first.bottom(); ++y) for (int x = first.left(); x <= first.right(); ++x) { const QColor c = seen.pixelColor(x, y); if (c.red() > 200 && c.red() - c.blue() > 100) ++warm; }
         expect(warm > 15, "the picture of Horizon is painted over the emoji typed");
     }
+    {   // A short name typed between two colons becomes its emoji, as in Discord; PGN's codes stay written.
+        SocialComposeEdit edit;
+        edit.resize(420, 90); edit.show(); QApplication::processEvents();
+        const auto type = [&edit](const QString& text) {
+            for (const QChar c : text) { QKeyEvent down(QEvent::KeyPress, 0, Qt::NoModifier, QString(c)); QApplication::sendEvent(&edit, &down); }
+            QApplication::processEvents();
+        };
+        type("so :joy:");
+        expect(edit.wireSource() == utf8("so \U0001F602"), "\":joy:\" typed becomes the face with tears of joy");
+        type(" :+1: :fire:");
+        expect(edit.wireSource() == utf8("so \U0001F602 \U0001F44D \U0001F525"), "\":+1:\" and \":fire:\" typed become their emoji");
+        type(" :gap: :gold: :nothingsuch: 12:30: a:b");
+        expect(edit.wireSource() == utf8("so \U0001F602 \U0001F44D \U0001F525 :gap: :gold: :nothingsuch: 12:30: a:b"),
+               "a code of PGN, a word that names nothing and an hour stay as they were typed");
+        expect(SocialEmoji::shared().typedAs("lol") == utf8("\U0001F606") && SocialEmoji::shared().typedAs("JOY") == utf8("\U0001F602") && SocialEmoji::shared().typedAs("").isEmpty(),
+               "a word shared by several emoji goes to the first of them; capitals do not matter");
+    }
 
     // ---- The picker ----
     QString picked;
