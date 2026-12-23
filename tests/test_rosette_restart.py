@@ -50,7 +50,9 @@ class IdleRecovery(RosetteFlow):
         self.rpc.confirmed.add(self.claim.gap)
         self.assertIsNone(self.block())
 
-    def test_attempt_budget_survives_each_restart(self):
+    def test_a_refused_proof_is_never_given_up(self):
+        """Real chain, 23 Dec 2026: the proofs of ranges 375, 417, 1126 and 1158 stayed on the disk, given up for good
+        after six refusals. Core takes them today."""
         limit = worker.ROSETTE_ATTEMPTS
         for _ in range(limit + 1):
             one_pass(self.new_worker())
@@ -62,11 +64,22 @@ class IdleRecovery(RosetteFlow):
 
         self.client.stage_rosette_claims = reject
         self.sent.clear()
-        for _ in range(limit + 2):
-            one_pass(self.new_worker())
-        self.assertEqual(self.sent, [self.raw] * limit)
-        self.assertEqual(self.prepared.read_bytes(), self.raw.encode("ascii"))
-        self.assertIsNone(self.block())
+        # What a miner of before wrote when it gave up: no longer read.
+        self.prepared.with_name(self.prepared.name + ".attempts").write_bytes(worker.canonical_bytes(limit))
+        now = [1000.0]
+        with patch.object(worker, "monotonic", lambda: now[0]):
+            miner = self.new_worker()
+            for _ in range(limit + 4):
+                one_pass(miner)
+            self.assertEqual(self.sent, [self.raw] * limit, "then it waits")
+            self.assertEqual(self.prepared.read_bytes(), self.raw.encode("ascii"))
+            self.assertIsNone(self.block())
+            self.down, self.client.stage_rosette_claims = False, self.stage
+            now[0] += worker.ROSETTES_AGAIN_SECONDS + 1
+            for _ in range(3):
+                one_pass(miner)
+        self.assertEqual(self.block(), self.raw, "offered again after an hour, without a restart")
+        self.assertFalse(self.prepared.exists())
 
     def test_persistent_failure_leaves_the_other_proof_a_turn(self):
         other = Claim(43)

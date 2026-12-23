@@ -37,7 +37,9 @@ _ANNOUNCED_BYTES = 8 << 20
 MAX_EARLY = 16384
 MAX_EARLY_BYTES = 64 << 20
 MAX_EARLY_REPORT_BYTES = 2 * MAX_GOLD_SCRIPT_BYTES  # what one rosette-claims call can carry
-_EARLY_LIFETIME = 2 * 3600  # the ticket hour, then as long again for its audit to reach a block
+# No near miss is dropped for being late (Alex, 23 Dec 2026): each one waits for the block of its ticket. Only a full
+# table forgets, to take new ones, and only those older than a day.
+_EARLY_FORGOTTEN = 86400
 _EARLY_STATES = 100         # keys per getpgnauditstate call (Core's batch bound)
 _EARLY_JUDGED = 64          # audited reports whose early claims are judged in one relay turn
 _GOLD_DOMAINS = {b"PGN/SCIENCE-BLOCK/1\0": False, b"PGN/SCIENCE-BLOCK/2\0": True}  # -> individual membership proof
@@ -305,10 +307,9 @@ class CompactGoldRosettes:
                                     AND length(entry)<=? LIMIT 512""",
                                 (self.gateway.genesis, *(bytes.fromhex(k)[::-1] for k in requests), MAX_GOLD_SCRIPT_BYTES))
             early = db.execute(f"""SELECT entry FROM compact_gold_rosette_early
-                                   WHERE genesis=? AND request IN ({slots}) AND received BETWEEN ? AND ?
+                                   WHERE genesis=? AND request IN ({slots})
                                    AND length(entry)<=? LIMIT 512""",
-                               (self.gateway.genesis, *requests, int(self.clock()) - _EARLY_LIFETIME,
-                                int(self.clock()), MAX_GOLD_SCRIPT_BYTES))
+                               (self.gateway.genesis, *requests, MAX_GOLD_SCRIPT_BYTES))
             remaining = 2 * MAX_GOLD_SCRIPT_BYTES
             for source in (claims, early):
                 for entry, in source:
@@ -492,8 +493,6 @@ class CompactGoldRosettes:
                         if db.execute("SELECT 1 FROM compact_gold_reports WHERE genesis=? AND request_id=?",
                                       (genesis, request)).fetchone() is None:
                             raise refused  # not a report held here: nothing is kept for a stranger
-                    count, size = db.execute("""SELECT COUNT(*), COALESCE(SUM(LENGTH(entry)),0)
-                                                FROM compact_gold_rosette_early WHERE genesis=?""", (genesis,)).fetchone()
                     held = {}
                     for request, wire in db.execute(f"""SELECT request, entry FROM compact_gold_rosette_early
                                                         WHERE genesis=? AND request IN ({",".join("?" * len(requests))})""",
@@ -508,8 +507,16 @@ class CompactGoldRosettes:
                         keys[request].add(key)
                         held.setdefault(request, []).append(wire)
                         added.append((request, wire))
-                    if (count + len(added) > MAX_EARLY or size + sum(len(w) for _, w in added) > MAX_EARLY_BYTES
-                            or any(sum(map(len, wires)) > MAX_EARLY_REPORT_BYTES for wires in held.values())):
+
+                    def full():
+                        count, size = db.execute("""SELECT COUNT(*), COALESCE(SUM(LENGTH(entry)),0)
+                            FROM compact_gold_rosette_early WHERE genesis=?""", (genesis,)).fetchone()
+                        return count + len(added) > MAX_EARLY or size + sum(len(w) for _, w in added) > MAX_EARLY_BYTES
+
+                    if full():
+                        db.execute("DELETE FROM compact_gold_rosette_early WHERE genesis=? AND received<?",
+                                   (genesis, now - _EARLY_FORGOTTEN))
+                    if full() or any(sum(map(len, wires)) > MAX_EARLY_REPORT_BYTES for wires in held.values()):
                         raise refused
                     for request, wire in added:
                         db.execute("INSERT OR IGNORE INTO compact_gold_rosette_early VALUES (?,?,?,?)",
@@ -532,13 +539,18 @@ class CompactGoldRosettes:
         """The requests whose audit a block of this branch carries, each with the height of the block that took its
         report: Core judges their near misses from then on, with the Gold target of that block. Core
         lists the audit of a Gold under its request, and the one of a ticket without a Gold under a key of its own
-        (planned_gold_settlement asks both too): fifty requests a call, Core's own batch bound being a hundred."""
+        (planned_gold_settlement asks both too): fifty requests a call, Core's own batch bound being a hundred.
+        A node cut off for an hour archives the report before it sees that block: its owner is read there then."""
         from ticket_intent import _id, _script, _tagged_hash
         genesis, audited = self.gateway.genesis, {}
         with closing(sqlite3.connect(self.database)) as db:
+            archived = db.execute("SELECT 1 FROM sqlite_master WHERE name='expired_gold_reports'").fetchone()
             # In one row: a question a request keeps this thread waiting among busy ones (autonomous_rounds._staged).
-            (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,actor_script)) FROM compact_gold_reports
-                                     WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))""",
+            (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,owner)) FROM (
+                                     SELECT genesis,request_id,actor_script AS owner FROM compact_gold_reports"""
+                                  + (""" UNION ALL SELECT genesis,request_id,json_extract(evidence,'$.owner')
+                                     FROM expired_gold_reports""" if archived else "")
+                                  + ") WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))",
                                   (genesis, json.dumps(list(requests))))
             owners = dict(json.loads(rows))
         for start in range(0, len(requests), _EARLY_STATES // 2):
@@ -607,16 +619,14 @@ class CompactGoldRosettes:
         return rows, processed, small
 
     def _ripen(self, head):
-        """At each new head, once: drop the early claims past their lifetime, read the audit state of every waiting
-        report (at most MAX_EARLY, fifty per call: none waits unseen, Astra point 2) and judge those a block now
-        carries, the oldest first, _EARLY_JUDGED per relay turn. Never from the Gold block's
-        preparation (Astra, point a). A turn that could not finish tries again at the next relay turn."""
+        """At each new head, once: read the audit state of every waiting report (at most MAX_EARLY,
+        fifty per call: none waits unseen, Astra point 2) and judge those a block now carries, the oldest first,
+        _EARLY_JUDGED per relay turn. Never from the Gold block's preparation (Astra, point a).
+        A turn that could not finish tries again at the next relay turn."""
         if self._ripened == head:
             return
         genesis = self.gateway.genesis
-        with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("DELETE FROM compact_gold_rosette_early WHERE genesis=? AND received<?",
-                       (genesis, int(self.clock()) - _EARLY_LIFETIME))
+        with closing(sqlite3.connect(self.database)) as db:
             requests = [request for request, in db.execute(
                 """SELECT request FROM compact_gold_rosette_early WHERE genesis=?
                    GROUP BY request ORDER BY MIN(rowid)""", (genesis,))]

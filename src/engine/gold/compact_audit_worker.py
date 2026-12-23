@@ -71,6 +71,7 @@ OPEN_REPORTS_PER_REQUEST = 8
 OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
+ROSETTES_AGAIN_SECONDS = 3600  # a proof its node refused that many times is offered again after an hour
 GOLD_FLOOR = 55, 2  # 27.5: Core never goes below (TestnetGoldFloorQ16, native_elapsed_retarget.h)
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
 CONFIRMATION_PATIENT_ATTEMPTS = 10
@@ -258,6 +259,7 @@ class CompactAuditHandoff:
         self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
+        self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
         self._tickets_scanned, self._catch_up_at = False, 0.0  # _catch_up_tickets; None once nothing is left
         self._ticket_scan = self._tickets_without_gold()
@@ -623,8 +625,9 @@ class CompactAuditHandoff:
         """Where an archive that stays notes its offer done. None: its proof file alone tells what is left to offer."""
         if not path.suffix.startswith(_LATE_ARCHIVES + ((".settled",) if self._tickets_taken else ())):
             return None
-        # Two archives can share a request, but have different blinding factors.
-        return path.with_suffix(".rosettes-done-" + sha256(canonical_bytes(state)).hexdigest())
+        # Two archives can share a request, but have different blinding factors. Until 23 Dec 2026 the mark was named
+        # "done", and a node could still drop what it had answered for: those are offered once more.
+        return path.with_suffix(".rosettes-kept-" + sha256(canonical_bytes(state)).hexdigest())
 
     def _early_rosettes(self, path, state, report):
         """Queue the rosettes of a Gold as soon as a block carries its audit: Core takes them from then on.
@@ -921,7 +924,7 @@ class CompactAuditHandoff:
         prepared.unlink(missing_ok=True)
 
     def _pending_rosettes(self):
-        """One pass on restart, paged independently of the open audit draw."""
+        """One pass on restart, then one an hour, paged independently of the open audit draw."""
         folder = self.cycle.outbox.root / "compact-audits"
         try:
             row = read_state(folder / "rosettes.cursor")
@@ -952,6 +955,9 @@ class CompactAuditHandoff:
     def _resume_rosette(self):
         prepared = next(self._rosette_scan, None)
         if prepared is None:
+            if monotonic() >= self._rosettes_again:
+                self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
+                self._rosette_scan = self._pending_rosettes()
             return
         suffix = prepared.suffix.removeprefix(".rosettes")
         late = "." + suffix.removeprefix("-")
@@ -1020,48 +1026,20 @@ class CompactAuditHandoff:
                 self._rosettes_due.pop(request, None)  # set aside meanwhile: its settlement queued the same proof
                 return
         prepared = self._rosette_path(path)
-        attempts = prepared.with_name(prepared.name + ".attempts")
         try:
-            if attempts.is_symlink():
-                raise ValueError("Unexpected rosette retry link")
-            if attempts.is_file():
-                count = read_state(attempts)
-                if type(count) is not int or not 0 <= count <= ROSETTE_ATTEMPTS:
-                    raise ValueError("Invalid rosette retry count")
-                failures = max(failures, count)
-        except (OSError, ValueError, RecursionError) as error:
-            self._attention("Rosette retry count needs attention", error)
-            self._save_rosette_turn(prepared)
-            with self._files:
-                self._rosettes_due.pop(request, None)
-            return  # Preserve the proof and unreadable counter for a later restart.
-        try:
-            if failures < ROSETTE_ATTEMPTS:
-                detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
-                self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
+            detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
+            self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
         except (WorkConnectionError, WorkServiceUnavailable):
             self._save_rosette_turn(prepared)
             self.status("Gold accepted · rosette publication will retry")
             return  # the node or its gateway is unreachable: not an attempt, the Gold is already set aside
         except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
             due[3] = failures + 1
-            try:
-                atomic_bytes(attempts, canonical_bytes(due[3]))
-            except OSError as error:
-                self._attention("Rosette retry count kept in memory", error)
             self._save_rosette_turn(prepared)
+            self.status("Gold accepted · rosette publication will retry")
             if due[3] < ROSETTE_ATTEMPTS:
-                self.status("Gold accepted · rosette publication will retry")
                 return
-            self.status("Gold accepted · its rosettes could not be published")
-        else:
-            if failures == ROSETTE_ATTEMPTS:
-                self._save_rosette_turn(prepared)
-            elif failures:
-                try:
-                    attempts.unlink(missing_ok=True)
-                except OSError as error:
-                    self._attention("Rosette retry count needs attention", error)
+            # Never given up: the proof file stays, and the next pass over them offers it again (_pending_rosettes).
         with self._files:
             self._rosettes_due.pop(request, None)
 
