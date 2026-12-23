@@ -372,10 +372,22 @@ void checkIndex(const QVector<Fixture>& real)
     outcome = run(*foreign);
     require(outcome.error == "The blocks do not belong to this chain" && outcome.snapshot.height == 0, "a foreign chain was accepted");
 
-    // Bounds: the index stops when full and keeps what it read.
-    auto small = PublishedGapIndex::create(chain.genesis, chain.source(), {.maxGaps = 2, .batchBlocks = 1});
-    outcome = run(*small);
-    require(outcome.error == "The published gap index is full" && outcome.snapshot.gaps.size() <= 2, "the gap bound was not kept");
+    // No maximum: the index used to stop at 250,000 gaps, and with it every list and every export.
+    {
+        auto claims = published_gaps_detail::NearMissV1 + compact(4000);
+        const auto evidence = QByteArray("PGN certified gap V2\0", 21) + field(bigEndian(1000003)) + field(bigEndian(114));
+        for (int i = 0; i < 4000; ++i) claims += QByteArray(32, '\x55') + little(0, 4) + compact(0) + compact(0) + field({}) + field(evidence);
+        const auto full = coinbase({opReturn(ProofTag, goldPayload({})), opReturn(NearMissTag, claims)});
+        const auto each = decodeCoinbaseScience(full).gaps.size();
+        require(each == 4001, "the made-up block is not read");
+        TestChain years;
+        while (years.blocks.size() * each <= 260000) years.extend(full, "year");
+        auto whole = PublishedGapIndex::create(years.genesis, years.source());
+        outcome = run(*whole);
+        require(outcome.error.isEmpty() && outcome.snapshot.gaps.size() == years.blocks.size() * each &&
+                    outcome.snapshot.gaps.last().height == years.blocks.size(),
+                "a long chain is not read to its last gap");
+    }
 
     // A reorganisation deeper than the walk limit restarts from block 1.
     auto shallow = PublishedGapIndex::create(chain.genesis, chain.source(), {.maxReorgDepth = 1});
