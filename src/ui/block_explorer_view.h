@@ -366,7 +366,7 @@ class BlockExplorerView final:public QWidget {
         // The names keep the room: the audit pay has a column only in the blocks that pay some.
         {bool audits=false;for(int row=0;row<payees_->rowCount();++row)if(auto* cell=payees_->item(row,3))audits|=!cell->text().isEmpty()&&cell->text()!=QStringLiteral("—");payees_->setColumnHidden(3,!audits);const bool tight=details_->width()<640;payees_->setColumnWidth(2,tight?138:170);payees_->setColumnWidth(4,tight?140:170);}
         const int need=payees_->horizontalHeader()->sizeHint().height()+std::max(1,payees_->rowCount())*payees_->verticalHeader()->defaultSectionSize()+4,room=details_->height()-40;const int table=std::min(need,std::max(room*2/5,payees_->horizontalHeader()->sizeHint().height()+2*payees_->verticalHeader()->defaultSectionSize()+4));
-        const bool fits=paidStack_->currentIndex()==0&&life_->life().height>0&&room-table>=life_->minimumHeight()+34;lifeBox_->setVisible(fits);paidStack_->setMinimumHeight(fits?std::max(76,table):0);paidStack_->setMaximumHeight(fits?std::max(76,table):QWIDGETSIZE_MAX);
+        const bool fits=paidStack_->currentIndex()==0&&life_->life().height>0&&room-table>=BlockLifeView::LeastHeight+34;lifeBox_->setVisible(fits);paidStack_->setMinimumHeight(fits?std::max(76,table):0);paidStack_->setMaximumHeight(fits?std::max(76,table):QWIDGETSIZE_MAX);
     }
     QMap<int,BlockLife> photos_;BlockLife shownLife_;ChartChip* photo_{};
     static constexpr int PhotosKept=200,WorkPollMs=5000,LiveHoldMs=6500,HeardRows=200,ExplorerTimeRole=Qt::UserRole+43;

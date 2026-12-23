@@ -44,8 +44,9 @@ public:
     std::function<QString(qint64)> money;
     std::function<void(QString)> onLink;               // "m" script, "h" height
     QString mine;                                      // the script this Horizon mines with
+    static constexpr int LeastHeight=160;  // below it the owner hides the scene: it never holds the window open
     explicit BlockLifeView(QWidget* parent=nullptr):QWidget(parent){
-        setObjectName("pgn-explorer-life");setMouseTracking(true);setMinimumHeight(160);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+        setObjectName("pgn-explorer-life");setMouseTracking(true);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
         frame_.setTimerType(Qt::PreciseTimer);frame_.setInterval(FrameMs);connect(&frame_,&QTimer::timeout,this,[this]{++frames_;if(!moving())frame_.stop();update();});
     }
     static bool calm(){return QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0;}
