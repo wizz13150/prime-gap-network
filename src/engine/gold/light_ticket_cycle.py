@@ -490,10 +490,9 @@ class LightTicketCycle:
         return callable(number) and number(round_index) != number(round_index + 1)
 
     def _reserves_at_start(self, round_index):
-        """Whether the next ticket is reserved as this one starts. Near the end for a slow card, whose hour would run
-        out, and for a miner without a Gold: a door keeps few places for them (Fable audit, 23 Dec 2026)."""
-        return (self._holds_two_tickets(round_index) and self._search_seconds is not None
-                and self._search_seconds <= RESERVE_AT_START_SECONDS and not self.client.is_newcomer())
+        """The next ticket is reserved as this one starts, for every miner (Alex, 23 Dec 2026). Only a card known to be
+        slow asks near the end: the hour of a ticket reserved at the start would run out."""
+        return self._holds_two_tickets(round_index) and (self._search_seconds or 0) <= RESERVE_AT_START_SECONDS
 
     def _ahead_of_the_card(self, anchor, number):
         """The next ticket, reserved while this one is computed. It is owed once its own calculation begins: stop after
