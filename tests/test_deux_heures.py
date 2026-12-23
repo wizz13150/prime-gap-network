@@ -119,27 +119,19 @@ class TwoHours(unittest.TestCase):
             clock[0] = NOW + TWO_HOURS
             self.assertEqual(ar._search_second(worker, task), (NOW + TWO_HOURS, None))
 
-    def test_audits_up_to_twelve_blocks_below_their_report_from_the_height(self):
-        wide = replace(COLOUR_RULES, long_prior_anchor_from=100)
-        for claim, reach in ((99, 6), (100, 12), (5000, 12)):
-            self.assertTrue(wide.prior_anchor_allowed(claim, claim - reach))
-            self.assertFalse(wide.prior_anchor_allowed(claim, claim - reach - 1) or wide.prior_anchor_allowed(claim, claim))
-        self.assertFalse(COLOUR_RULES.prior_anchor_allowed(100, 93) if not COLOUR_RULES.long_prior_anchor_from else False)
-
     def test_horizon_the_engine_and_core_change_together(self):
         # The delivered values, read from the sources: other tests change the imported ones.
         engine = (ROOT / "src/engine/gold/gold_chain_rules.py").read_text("utf-8")
         values = {node.targets[0].id: ast.literal_eval(node.value) for node in ast.parse(engine).body
                   if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in (
-                      "TWO_HOURS_FROM", "LONG_PRIOR_ANCHOR_FROM_551F12D3", "LONG_PRIOR_ANCHOR_REACH")}
+                      "TWO_HOURS_FROM", "TIMED_PRIOR_ANCHOR_FROM_551F12D3")}
         core, screen = CORE.read_text("utf-8"), (ROOT / "src/wallet/ticket_lease.h").read_text("utf-8")
         read = lambda text, name: int(re.search(name + r"(?:\{| = )(\d+)", text)[1])  # noqa: E731
         self.assertEqual(values["TWO_HOURS_FROM"], {COLOUR_GENESIS: read(core, "TwoHoursFrom551f12d3")})
         self.assertEqual(read(core, "TwoHoursFrom551f12d3"), read(screen, "TwoHoursFrom"))
-        self.assertEqual(values["LONG_PRIOR_ANCHOR_FROM_551F12D3"], read(core, "LongPriorAnchorFrom551f12d3"))
-        self.assertEqual(values["LONG_PRIOR_ANCHOR_REACH"], read(core, "LongPriorAnchorReach"))
-        # Both or neither: two hours without the longer reach would have audits done again.
-        self.assertEqual(bool(values["TWO_HOURS_FROM"][COLOUR_GENESIS]), bool(values["LONG_PRIOR_ANCHOR_FROM_551F12D3"]))
+        self.assertEqual(values["TIMED_PRIOR_ANCHOR_FROM_551F12D3"], read(core, "TimedPriorAnchorFrom551f12d3"))
+        # Both or neither: two hours with audits still counted in six blocks would have audits done again.
+        self.assertEqual(bool(values["TWO_HOURS_FROM"][COLOUR_GENESIS]), bool(values["TIMED_PRIOR_ANCHOR_FROM_551F12D3"]))
 
 
 if __name__ == "__main__":

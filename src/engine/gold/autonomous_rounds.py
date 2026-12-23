@@ -24,7 +24,7 @@ from autonomous_opening_proto import _require
 from autonomous_witness_proto import Answer, centile_point
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, audit_draw_key, dialogue_challenge
 from gold_audit_proof import MAX_SIGNATURE_BYTES
-from gold_chain_rules import open_audit_seed, reserved_seconds, rules_for
+from gold_chain_rules import latest_next_median_time, open_audit_seed, reserved_seconds, rules_for
 from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from light_gateway import CoreObservationError, InvalidScope
 from relay_gold import decode_piece, encode_piece
@@ -698,11 +698,12 @@ VIEW_DEPTH = 2048  # blocks of a tip's ancestry kept in memory; an older height 
 
 
 class _ChainView:
-    """The ancestors of one tip: {height: block hash}, never changed once built."""
-    __slots__ = ("tip", "height", "hashes")
+    """The ancestors of one tip: {height: block hash} and {height: (time, median time past)}, never changed once
+    built."""
+    __slots__ = ("tip", "height", "hashes", "times")
 
-    def __init__(self, tip, height, hashes):
-        self.tip, self.height, self.hashes = tip, height, dict(hashes)
+    def __init__(self, tip, height, hashes, times=()):
+        self.tip, self.height, self.hashes, self.times = tip, height, dict(hashes), dict(times)
 
 
 class AutonomousRounds:
@@ -865,11 +866,11 @@ class AutonomousRounds:
             for subject, placed in pending.items():
                 old, anchor = kept.get(subject, (None, None))
                 if (old is not None and old[0].prior and old[0].placed == placed and
-                        rules.prior_anchor_allowed(placed.height, anchor) and on_branch(old[0].draw.beacon, anchor)):
+                        self._in_reach(rules, placed.height, anchor) and on_branch(old[0].draw.beacon, anchor)):
                     jobs[subject], anchors[subject] = old, anchor  # same job: its answers stay
                     continue
                 held = prior.get(placed.deposit.report.request)
-                if (held is None or not rules.prior_anchor_allowed(placed.height, held[2]) or
+                if (held is None or not self._in_reach(rules, placed.height, held[2]) or
                         placed.deposit != held[0].placed.deposit or not on_branch(held[0].draw.beacon, held[2])):
                     continue
                 key = prior_key(placed.deposit.report.request)
@@ -1010,21 +1011,24 @@ class AutonomousRounds:
             if tip in self._views:
                 return
             older = max(self._views.values(), key=lambda v: v.height, default=None)
-        hashes, at, h = {}, tip, height
+        hashes, times, at, h = {}, {}, tip, height
         try:
             while h >= 0 and height - h < VIEW_DEPTH:
                 if older is not None and older.hashes.get(h) == at:
                     hashes.update((k, v) for k, v in older.hashes.items() if k <= h and height - k < VIEW_DEPTH)
+                    times.update((k, v) for k, v in older.times.items() if k in hashes)
                     break
                 header = call("getblockheader", [at])
                 _require(header["hash"] == at and header["height"] == h, "Changed header")
                 hashes[h] = at
+                if type(header.get("time")) is int and type(header.get("mediantime")) is int:
+                    times[h] = header["time"], header["mediantime"]
                 at, h = header.get("previousblockhash"), h - 1
                 if at is None:
                     break
         except Exception:  # the view only saves Core calls: whatever fails, the branch is asked of Core as before
             return
-        view = _ChainView(tip, height, hashes)
+        view = _ChainView(tip, height, hashes, times)
         with self.lock:
             self._views = {t: v for t, v in self._views.items() if v.height >= height - 1 and t != tip}
             while len(self._views) >= 2:
@@ -1049,6 +1053,27 @@ class AutonomousRounds:
         except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
             return None
 
+    def _median_time(self, height):
+        """The median time past of the block at height on this node's branch, read from memory; for the block after
+        the tip, the latest it can have. None when this node cannot tell."""
+        target = getattr(getattr(self, "_target", None), "tip", None)
+        with self.lock:
+            view = self._views.get(target or self.head)
+        if view is None or type(height) is not int:
+            return None
+        if height == view.height + 1:
+            last = [view.times.get(h) for h in range(max(height - 10, 0), height)]
+            return None if None in last else latest_next_median_time([time for time, _ in last])
+        return view.times.get(height, (None, None))[1]
+
+    def _in_reach(self, rules, claim, anchor, unknown=True):
+        """rules.prior_anchor_allowed on this node's branch. `unknown` when the times are not read yet: what is held
+        stays, as for a branch Core does not answer about (_on_branch)."""
+        if not rules.prior_anchor_timed(claim):
+            return rules.prior_anchor_allowed(claim, anchor)
+        allowed = rules.prior_anchor_allowed(claim, anchor, self._median_time(claim), self._median_time(anchor))
+        return unknown if allowed is None else allowed
+
     def _follow_places(self, rules, height, pending):
         """A report audited before its block, whose block left the branch, is a finished report in no block again: its
         draw, its answers and the searches under way stay with it, whatever block holds it next. Two blocks 71 (bench
@@ -1060,15 +1085,15 @@ class AutonomousRounds:
         golds = {p.deposit.report.request for p in pending.values() if not p.path}
         with self.lock:
             self.settled_draws = {request: kept for request, kept in self.settled_draws.items()
-                                  if rules.prior_anchor_allowed(height + 1, kept[2])}
+                                  if self._in_reach(rules, height + 1, kept[2])}
             for request in golds & self.settled_draws.keys() - self.prior.keys():
                 job, draw, anchor, self.answers[prior_key(request)] = self.settled_draws.pop(request)
                 self.prior[request] = job, draw, anchor
                 self.adopted.add((request, job.draw.beacon))  # Core judges it for the Gold (_leave)
             held = [(subject, job, draw, self.anchors[subject] if job.prior else
                      rules.audit_anchor_height(job.placed.height)) for subject, (job, draw) in self.jobs.items()
-                    if (subject in self.anchors if job.prior else job.placed.path and rules.prior_anchor_allowed(
-                        job.placed.height + 1, rules.audit_anchor_height(job.placed.height)))]
+                    if (subject in self.anchors if job.prior else job.placed.path and self._in_reach(
+                        rules, job.placed.height + 1, rules.audit_anchor_height(job.placed.height)))]
         silent = {}
         for subject, job, draw, anchor in held:
             placed = pending.get(subject)
@@ -1124,7 +1149,7 @@ class AutonomousRounds:
             if carried:
                 jobs[subject], anchors[subject] = self.jobs[subject], self.anchors[subject]
                 moved.pop(subject, None)
-            elif kept and rules.prior_anchor_allowed(placed.height, held[2]):
+            elif kept and self._in_reach(rules, placed.height, held[2]):
                 key = prior_key(request)
                 answers, taken = dict(self.answers.get(key, {})), set(self.offered.get(key, ()))
                 if (request, held[0].draw.beacon) not in self.refused:  # answered or not (bench 54, see refresh)
@@ -1169,7 +1194,8 @@ class AutonomousRounds:
             return height
         if height >= claim:
             return None if job.placed.block is None else STALE
-        return height if rules.prior_anchor_allowed(claim, height) else STALE
+        allowed = self._in_reach(rules, claim, height, None)
+        return None if allowed is None else height if allowed else STALE
 
     def _drawn_on(self, job, draw, beacon, height):
         """This report's audit on the block a neighbour drew it on. Core gives a draw for its own tip only: the
@@ -1587,7 +1613,7 @@ class AutonomousRounds:
                 continue
             kept = held.get(request)
             if (kept is not None and kept[0].placed.deposit.script() == script and
-                    rules.prior_anchor_allowed(height + 1, kept[2])
+                    self._in_reach(rules, height + 1, kept[2])
                     and self._on_branch(kept[0].draw.beacon, kept[2]) is not False):
                 found[request] = kept
                 continue
@@ -2340,7 +2366,7 @@ class AutonomousRounds:
                 try:
                     if claim is not None and claim.get("beacon") == beacon:
                         self.jobs[subject] = AuditJob.from_draw(rules, job.placed, self.height, claim), claim
-                    elif rules.prior_anchor_allowed(job.placed.height, height):
+                    elif self._in_reach(rules, job.placed.height, height):
                         self.jobs[subject], self.anchors[subject] = self._drawn_on(*held, beacon, height), height
                         self.adopted.add((r.request, beacon))  # judged by Core like any other
                     else:

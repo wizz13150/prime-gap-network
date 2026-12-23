@@ -118,10 +118,11 @@ struct GoldChainRules {
     //    enters a block after the report's. A Core update sets it: every node must run that Core before the height.
     int32_t prior_anchor_from{0};
     uint32_t prior_anchor_reach{0};
-    // 0: never. > 0: a ticket placed at this height or above may be audited up to LongPriorAnchorReach blocks below its
-    // own, for the tickets that last two hours (Alex, 23 Dec 2026). A Core update sets it: every node must run that Core
-    // before the height, an older one refuses the block.
-    int32_t long_prior_anchor_from{0};
+    // 0: never. > 0: a ticket placed at this height or above may be audited on any earlier block of its branch whose
+    // median time past is at most PriorAnchorSeconds before its own block's, however many blocks lie between them
+    // (Alex, 23 Dec 2026: "on va parler en temps, on ne parle plus en bloc"). A Core update sets it: every node must
+    // run that Core before the height, an older one refuses the block.
+    int32_t timed_prior_anchor_from{0};
     // Whose rosettes a Gold may carry (Robert, 17 Dec 2026: "elles voyagent avec les plages auditees entre les
     // noeuds ; aucune ne doit se perdre").
     // 0: only those of a report that won a Gold. A claim names its report by its request, and the audit of a ticket
@@ -239,9 +240,8 @@ inline constexpr int32_t ClaimAnchorFrom1b003fb5{9};
 // 2026): the anchor is the tip the auditor read, at most PriorAnchorReach blocks below the ticket's block.
 inline constexpr int32_t PriorAnchorFrom1b003fb5{12};
 inline constexpr uint32_t PriorAnchorReach{6};
-// Measured on the 874 blocks of 551f12d3: an audit taken 24 minutes before its report's block is more than 6 blocks below
-// it 6.2 times in 100, never more than 12; one taken 50 minutes before, 2 times in 100.
-inline constexpr uint32_t LongPriorAnchorReach{12};
+// The two hours of a ticket. Six blocks took from 8 minutes to 5 h 30 on 551f12d3.
+inline constexpr int64_t PriorAnchorSeconds{7200};
 inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = ClaimAnchorFrom1b003fb5;
@@ -267,10 +267,10 @@ inline constexpr int64_t SteadyTargetFrom551f12d3{0};
 // Every miner audits every miner (Alex, 20 Dec 2026), from this claim height on 551f12d3. 0: not delivered yet, the
 // chain keeps its rules bit for bit. The delivery sets the height here, ahead of the tip.
 inline constexpr int32_t FreeAuditorsFrom551f12d3{668};
-// Audits up to LongPriorAnchorReach blocks below their ticket (Alex, 23 Dec 2026). 0: not delivered yet, the chain keeps
-// its rules bit for bit. The delivery sets the height here and in src/engine/gold/gold_chain_rules.py
-// (LONG_PRIOR_ANCHOR_FROM_551F12D3), far enough ahead for every node to update first.
-inline constexpr int32_t LongPriorAnchorFrom551f12d3{0};
+// Audits judged on the median times of the two blocks, no longer on their distance (Alex, 23 Dec 2026). 0: not
+// delivered yet, the chain keeps its rules bit for bit. The delivery sets the height here and in
+// src/engine/gold/gold_chain_rules.py (TIMED_PRIOR_ANCHOR_FROM_551F12D3), far enough ahead for every node to update.
+inline constexpr int32_t TimedPriorAnchorFrom551f12d3{0};
 // Tickets signed from this time on last two hours (Alex, 23 Dec 2026). Core checks no reservation's length, it only shows
 // it (getpgnwork). 0: not delivered yet. The same time as TWO_HOURS_FROM in src/engine/gold/gold_chain_rules.py.
 inline constexpr int64_t TwoHoursFrom551f12d3{0};
@@ -294,7 +294,7 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.ticket_rosettes_from = TicketRosettesFrom551f12d3;
     rules.hourly_tenths_from = HourlyTenthsFrom551f12d3;
     rules.steady_target_from = SteadyTargetFrom551f12d3;
-    rules.long_prior_anchor_from = LongPriorAnchorFrom551f12d3;
+    rules.timed_prior_anchor_from = TimedPriorAnchorFrom551f12d3;
     rules.draw.free_from_height = FreeAuditorsFrom551f12d3;
     rules.ticket_move_from = TicketMoveFrom551f12d3;
     rules.ticket_move_back = TicketMoveBack551f12d3;
@@ -339,13 +339,16 @@ constexpr bool ClaimAnchorActive(const GoldChainRules& rules, int32_t anchor_hei
     return rules.claim_anchor_from > 0 && anchor_height >= rules.claim_anchor_from;
 }
 
-// True when a ticket placed at `claim_height` may be audited on the earlier block at `anchor_height`.
-constexpr bool PriorAnchorAllowed(const GoldChainRules& rules, int32_t claim_height, int32_t anchor_height)
+// True when a ticket placed at `claim_height` may be audited on the earlier block at `anchor_height`. The two times are
+// the median times past of those blocks (CBlockIndex::GetMedianTimePast), read only from timed_prior_anchor_from on.
+constexpr bool PriorAnchorAllowed(const GoldChainRules& rules, int32_t claim_height, int32_t anchor_height,
+                                  int64_t claim_time, int64_t anchor_time)
 {
-    const auto reach = rules.long_prior_anchor_from > 0 && claim_height >= rules.long_prior_anchor_from ?
-                           LongPriorAnchorReach : rules.prior_anchor_reach;
-    return rules.prior_anchor_from > 0 && claim_height >= rules.prior_anchor_from && anchor_height >= 1 &&
-           anchor_height < claim_height && uint32_t(claim_height - anchor_height) <= reach;
+    if (rules.prior_anchor_from <= 0 || claim_height < rules.prior_anchor_from || anchor_height < 1 ||
+        anchor_height >= claim_height) return false;
+    if (rules.timed_prior_anchor_from > 0 && claim_height >= rules.timed_prior_anchor_from)
+        return claim_time - anchor_time <= PriorAnchorSeconds;
+    return uint32_t(claim_height - anchor_height) <= rules.prior_anchor_reach;
 }
 
 // True when a block at `block_height` may carry an autonomous audit receipt. Its earliest claim is the block before it
