@@ -213,6 +213,7 @@ public:
         if(std::isfinite(record))text+=(merit>record?QString(", above the best merit of the public list for this gap, %1"):QString(", world record for this gap %1")).arg(record,0,'f',2);setAccessibleName(text);
         setToolTip(std::isfinite(record)&&merit>record?"This Gold has a higher merit than the best one of the public list for a gap of the same length":std::isfinite(record)?"From the merit this block asked to the best merit known in the world for a gap of the same length":"The world record of this gap length appears once the public list has been read");update();
     }
+    double target()const{return target_;}double merit()const{return merit_;}double record()const{return record_;}
 protected:
     void paintEvent(QPaintEvent*)override{
         if(!std::isfinite(merit_)||!std::isfinite(target_))return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QFont f(font());f.setPixelSize(12);p.setFont(f);const QFontMetrics m(f);

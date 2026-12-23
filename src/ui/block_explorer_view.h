@@ -20,6 +20,11 @@
 #include "ui/block_rewards.h"
 #include "ui/explorer_chart.h"
 #include "ui/explorer_duel.h"
+#include "science/published_gaps_json.h"
+#include <QFileDialog>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTextStream>
 #include <QCalendarWidget>
 #include <QWidgetAction>
 #include <QTextCharFormat>
@@ -268,7 +273,7 @@ class BlockExplorerView final:public QWidget {
         using rewards::Kind;using Awards=QVector<rewards::Award>;const int height=block.value("height").toInt();const bool gold=block.value("proof_type")=="prime_gap",known=f.rewards.has_value(),last=known&&rw_.ledger&&rw_.ledger->hash()==block.value("hash").toString();
         const bool waits=!known&&rewardsAvailable()&&(rw_.reading||rw_.restored||!read);const auto later=waits?QString("Reading…"):QString("—");
         goldPanel_->setVisible(gold);if(gold)showGold(block,known&&!f.rewards->awards.isEmpty()&&f.rewards->awards.first().gap?&f.rewards->awards.first():nullptr,f.line,known?QString("—"):later);
-        story_=f.story;tellStory(height);
+        story_=f.story;goldGapLength_=f.line.gap;tellStory(height);
         // The tiles: what the block pays, inscribes, settles and carries.
         qint64 total=0;int rosettes=0,audits=0;QVariantList inscribed{0,0,0};if(known)for(const auto& a:f.rewards->awards){total+=a.coin;audits+=a.kind==Kind::Audit;rosettes+=a.kind==Kind::Silver||a.kind==Kind::Bronze||a.kind==Kind::Rust;}
         for(const auto& a:f.inscribed)for(int c=0;c<3;++c)if(int(a.kind)==int(Kind::Silver)+c)inscribed[c]=inscribed[c].toInt()+1;
@@ -855,6 +860,63 @@ class BlockExplorerView final:public QWidget {
         if(label.isEmpty()&&(status_->text().startsWith("Ticket ")||status_->text().startsWith("Address ")))say("Rewards, newest first");
         fillRewards();
     }
+    // ---- Sharing a block, keeping a list ----
+    // What leaves this computer carries the public name of a miner or its address: never a name of the address book, never "You".
+    QString publicMiner(const QString& script)const{const auto name=minerName?minerName(script):QString();const auto address=addresses_.value(script);return !name.isEmpty()?name:explorerShortHash(address.isEmpty()?script:address,7);}
+    QString shareText()const{
+        const auto& b=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;if(!selectedTransaction_.isEmpty())return QString("PGN transaction\n%1\nin block %2").arg(b.value("txid").toString(),b.value("blockhash").toString());
+        const int height=b.value("height").toInt();const auto at=QDateTime::fromSecsSinceEpoch(b.value("time").toInteger()).toUTC().toString("yyyy-MM-dd HH:mm 'UTC'");QStringList lines{QString("PGN block %1 · %2").arg(height).arg(at)};
+        if(story_.read&&!story_.owner.isEmpty())lines<<explorerStory(story_,height,publicMiner(story_.owner),false)<<QString("Gold of merit %1, a gap of %2").arg(story_.merit,0,'f',3).arg(goldGapLength_);lines<<b.value("hash").toString();return lines.join('\n');
+    }
+    // A picture of the block, drawn for sharing: what it is, its story, its merit and its life. Not a photograph of the window.
+    QImage shareImage()const{
+        const int w=1200,h=630;QImage image(w*2,h*2,QImage::Format_RGB32);image.setDevicePixelRatio(2);image.fill(QColor("#010b10"));QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);const int height=selected_.value("height").toInt();const auto at=QDateTime::fromSecsSinceEpoch(selected_.value("time").toInteger()).toUTC().toString("d MMMM yyyy, HH:mm 'UTC'");
+        gapRosetteIcon(MeritTier::Gold,false).paint(&p,QRect(40,28,42,50));p.setFont(ChartTextFont(34,true));p.setPen(QColor("#e8fffb"));p.drawText(QRect(98,26,600,52),Qt::AlignLeft|Qt::AlignVCenter,QString("Block %1").arg(height));p.setFont(ChartTextFont(16));p.setPen(QColor("#9fc4c4"));p.drawText(QRect(500,26,660,52),Qt::AlignRight|Qt::AlignVCenter,at);
+        p.setFont(ChartTextFont(18));p.setPen(QColor("#e8fffb"));if(story_.read)p.drawText(QRect(40,88,1120,54),Qt::AlignLeft|Qt::AlignTop|Qt::TextWordWrap,explorerStory(story_,height,publicMiner(story_.owner),false));
+        if(story_.read){p.setFont(ChartNumberFont(40));p.setPen(QColor("#ffd700"));p.drawText(QRect(40,146,360,56),Qt::AlignLeft|Qt::AlignVCenter,QString::number(story_.merit,'f',3));p.setFont(ChartTextFont(14));p.setPen(QColor("#9fc4c4"));p.drawText(QRect(40,200,360,22),Qt::AlignLeft|Qt::AlignVCenter,QString("merit, a gap of %1").arg(goldGapLength_));}
+        const auto draw=[&p](QWidget& one,const QPoint& to,const QSize& size){one.setAttribute(Qt::WA_DontShowOnScreen);one.setFixedSize(size);one.ensurePolished();QPixmap shot(size*2);shot.setDevicePixelRatio(2);shot.fill(Qt::transparent);one.render(&shot,{},{},QWidget::DrawChildren);p.drawPixmap(to,shot);};
+        {MeritScale scale;scale.present(scale_->target(),scale_->merit(),scale_->record());draw(scale,{420,144},{740,74});}
+        {BlockLifeView life;life.name=[this](const QString& script){return publicMiner(script);};life.money=life_->money;life.setFixedSize(1120,330);life.present(shownLife_,false);draw(life,{40,236},{1120,330});}
+        p.setFont(ChartNumberFont(13));p.setPen(QColor("#9fc4c4"));p.drawText(QRect(40,582,900,24),Qt::AlignLeft|Qt::AlignVCenter,selected_.value("hash").toString());p.setFont(ChartTextFont(14,true));p.setPen(QColor("#69efc5"));p.drawText(QRect(860,582,300,24),Qt::AlignRight|Qt::AlignVCenter,"PGN Horizon");return image;
+    }
+    quint64 goldGapLength_{};
+    // Where to write: the last folder used, a name that says what the file holds. Empty: the user changed their mind.
+    QString askWhere(const QString& title,const QString& name,const QString& kinds){
+        const auto folder=QSettings().value("explorer/folder",QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString();const auto file=askFile?askFile(folder+"/"+name):QFileDialog::getSaveFileName(this,title,folder+"/"+name,kinds);if(!file.isEmpty())QSettings().setValue("explorer/folder",QFileInfo(file).absolutePath());return file;
+    }
+    void written(const QString& file,bool done,const QString& why){say(done?"Saved · "+QDir::toNativeSeparators(file):QString("Not saved: %1. Choose another folder.").arg(why.isEmpty()||why=="Unknown error"?QString("this folder has no room left or refuses the file"):why),!done);}
+    void openShare(){
+        QMenu menu(this);menu.setObjectName("pgn-explorer-share-menu");menu.setStyleSheet(HorizonTrayMenuStyle());const bool gold=selectedTransaction_.isEmpty()&&story_.read&&shownLife_.height==selected_.value("height").toInt();
+        connect(menu.addAction("Copy as text"),&QAction::triggered,this,[this]{copyText(copy_,shareText());say("Copied. Pasted in the search of another Horizon, it opens the same block.");});
+        if(gold){connect(menu.addAction("Copy as a picture"),&QAction::triggered,this,[this]{QApplication::clipboard()->setImage(shareImage());say("Picture copied: paste it in a chat or a document.");});
+            connect(menu.addAction("Save the picture…"),&QAction::triggered,this,[this]{const auto image=shareImage();const auto file=askWhere("Save the picture",QString("pgn-block-%1.png").arg(selected_.value("height").toInt()),"Pictures (*.png)");if(file.isEmpty())return;QSaveFile out(file);const bool done=out.open(QIODevice::WriteOnly)&&image.save(&out,"PNG")&&out.commit();written(file,done,out.errorString());});}
+        menu.addSeparator();connect(menu.addAction(selectedTransaction_.isEmpty()?"Copy the block hash":"Copy the transaction ID"),&QAction::triggered,this,[this]{copyText(copy_,selectedTransaction_.isEmpty()?selected_.value("hash").toString():selectedTransaction_.value("txid").toString());});
+        connect(menu.addAction("Copy every field (JSON)"),&QAction::triggered,this,[this]{const auto value=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;copyText(copy_,QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));});
+        menu.exec(copy_->mapToGlobal(QPoint(0,copy_->height()+4)));
+    }
+    // The whole list of this page, with its filter, not only the rows on screen. Opens in any spreadsheet.
+    ChartChip* export_{};
+    static QString cell(QString text){if(!text.isEmpty()&&QStringLiteral("=+-@\t").contains(text[0]))text.prepend('\'');return text;}   // a name is never run as a formula
+    void exportList(){
+        if(!rewardStore_||rw_.restored){say("The blocks of the chain are still being read: try again in a moment",true);return;}
+        const int page=stack_->currentIndex();QString name,head;std::function<QStringList(const rewards::RewardStore&)> rows;const auto zone=leaseLocalZone();using published=QStringList;const auto line=[](const published& cells){return science::published_gaps_detail::csvLine(cells);};
+        const auto time=[zone](qint64 t){return QDateTime::fromSecsSinceEpoch(t,zone).toString("yyyy-MM-dd HH:mm:ss");};const auto coins=[](qint64 c){return wallet::formatAtomicPgn(c).remove(',').remove(' ');};
+        // Names are looked up here, on the interface's thread; the rows are read beside it.
+        QHash<QString,QString> names,addresses=addresses_;if(minerName)for(auto it=addresses_.cbegin();it!=addresses_.cend();++it)names.insert(it.key(),cell(minerName(it.key())));const auto who=[names,addresses](const QString& script){return QStringList{names.value(script),addresses.value(script,script)};};
+        const auto merit=[](double m){return std::isfinite(m)?QString::number(m,'f',6):QString();};const int tip=rw_.ledger?rw_.ledger->height():0;
+        if(page==RewardsPage){name=!queryTicket_.isEmpty()?"ticket-"+queryTicket_:subjectScript().isEmpty()?QString("rewards"):"miner-"+subjectScript().right(8);head=line({"Block","Time","Reward","Ticket","Miner name","Miner address","Gap","Merit","Lower prime","Coins"});const auto filter=rewardFilter();
+            rows=[=](const rewards::RewardStore& store){QStringList out;for(const auto& a:store.page(filter,0,ExportRows))out<<line(QStringList{QString::number(a.height),time(a.time),rewards::kindName(a.kind),a.ticketNumber}+who(a.owner)+QStringList{a.gap?QString::number(a.gap):QString(),merit(a.merit),a.lower,coins(a.coin)});return out;};}
+        else if(page==MinersPage){name="miners";head=line({"Rank","Miner name","Miner address","Last 100 Golds","Last 1000 Golds","All Golds","Rosettes","Coins","Last Gold block"});rows=[=](const rewards::RewardStore& store){QStringList out;int rank=0;for(const auto& m:store.miners(tip))out<<line(QStringList{QString::number(++rank)}+who(m.owner)+QStringList{QString::number(m.last100),QString::number(m.last1000),QString::number(m.golds),QString::number(m.rosettes),coins(m.coins),m.last?QString::number(m.last):QString()});return out;};}
+        else if(page==RecordsPage){name=recordSpan_?QString("records-%1-days").arg(recordSpan_/86400):QString("records");head=line({"Rank","Merit","Gap","World record merit","Lower prime","Miner name","Miner address","Ticket","Block","Time"});const auto world=worldMerits_;const auto since=recordSpan_?QDateTime::currentSecsSinceEpoch()-recordSpan_:0;
+            rows=[=](const rewards::RewardStore& store){QStringList out;int rank=0;for(const auto& b:store.bestGolds(0,ExportRows,since)){const auto& a=b.gold;out<<line(QStringList{QString::number(++rank),merit(a.merit),QString::number(a.gap),merit(world.value(a.gap,std::nan(""))),a.lower}+who(a.owner)+QStringList{a.ticketNumber,QString::number(a.height),time(a.time)});}return out;};}
+        else{const int from=page==ChartsPage&&!history_.isEmpty()?history_.first().height:1;name=page==ChartsPage?"blocks-of-the-chart":scope_==Scope::Mine?"my-blocks":scope_==Scope::Followed?"followed-blocks":"blocks";head=line({"Block","Time","Found by","Miner address","Merit","Gap","Difficulty","Silver paid","Bronze paid","Rust paid","Coins paid","Block hash"});const auto owners=page==BlocksPage&&scope_!=Scope::Everyone?scopeOwners():QStringList{};const bool some=page==BlocksPage&&scope_!=Scope::Everyone;
+            rows=[=](const rewards::RewardStore& store){QStringList out;auto all=some?store.foundBy(owners,0,ExportRows).blocks:store.summaries(from,tip);if(!some)std::reverse(all.begin(),all.end());for(const auto& s:all)out<<line(QStringList{QString::number(s.height),time(s.time)}+who(s.owner)+QStringList{merit(s.merit),s.gap?QString::number(s.gap):QString(),QString::number(s.target/65536.,'f',3),QString::number(s.rosettes[0]),QString::number(s.rosettes[1]),QString::number(s.rosettes[2]),coins(s.coins),s.hash});return out;};}
+        const auto file=askWhere("Export this list","pgn-"+name+".csv","Spreadsheets (*.csv)");if(file.isEmpty())return;say("Writing the list…");export_->setEnabled(false);struct Done{bool ok{};qsizetype rows{};QString why;};
+        beside<Done>([rows,head,file](const auto& store){Done d;const auto all=rows(store);d.rows=all.size();QSaveFile out(file);d.ok=out.open(QIODevice::WriteOnly)&&out.write("\xEF\xBB\xBF"+head.toUtf8()+"\r\n")>0;if(d.ok)for(const auto& one:all)if(out.write(one.toUtf8()+"\r\n")<0){d.ok=false;break;}d.ok=d.ok&&out.commit();d.why=out.errorString();return d;},
+            [this,file](const Done& d){export_->setEnabled(true);if(d.ok)say(QString("Saved %L1 rows · %2").arg(d.rows).arg(QDir::toNativeSeparators(file)));else written(file,false,d.why);});
+        QTimer::singleShot(20000,export_,[this]{export_->setEnabled(true);});
+    }
+    static constexpr int ExportRows=1000000;
     // ---- Travelling in time ----
     static QString dayText(const QDateTime& day){return QLocale(QLocale::English).toString(day.date(),"d MMMM yyyy")+(day.time()==QTime(0,0)?QString():day.time().toString(" HH:mm"));}
     QString arrivedAt_;
@@ -974,6 +1036,7 @@ public:
     std::function<QString(const QString&)> contactName;std::function<void(const QString& address,const QString& suggestedName)> onContact;
     void contactsChanged(){refreshMinerCells();if(stack_->currentIndex()==ChartsPage)fillPage();}
     std::function<void(BlockExplorerServices::Reply)> readWork;   // the tickets in progress, as tab 02 reads them; without it, the node's own list
+    std::function<QString(QString suggested)> askFile;       // where a file goes; without it, the window of the system
     std::function<QHash<quint64,double>()> worldRecords;      // gap to the best merit known; called on a worker thread
     rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
     // The rosettes these tickets found and are not paid yet, read from this node's own file beside the interface. done
@@ -1115,8 +1178,8 @@ public:
         auto* detailBar=new QHBoxLayout;detailBar->setSpacing(8);detailIcon_=new QLabel;detailIcon_->hide();
         detailTitle_=new QLabel("Reading the chain…");detailTitle_->setObjectName("pgn-explorer-detail-title");detailTitle_->setStyleSheet("font:600 22px 'Segoe UI';color:#e8fffb;");
         detailSubtitle_=new ExplorerLine;detailSubtitle_->setObjectName("pgn-explorer-detail-subtitle");detailSubtitle_->setStyleSheet("font:13px 'Segoe UI';color:#9fc4c4;");
-        previous_=new QPushButton("‹");next_=new QPushButton("›");copy_=new QPushButton("Copy details");openBlock_=new QPushButton("Open its block");previous_->setObjectName("pgn-explorer-previous-block");next_->setObjectName("pgn-explorer-next-block");copy_->setObjectName("pgn-explorer-copy");openBlock_->setObjectName("pgn-explorer-open-block");openBlock_->hide();
-        previous_->setToolTip("Previous block");previous_->setAccessibleName("Previous block");next_->setToolTip("Next block");next_->setAccessibleName("Next block");previous_->setEnabled(false);next_->setEnabled(false);copy_->setEnabled(false);previous_->hide();next_->hide();copy_->setToolTip("Copy every field of this block or transaction as JSON");
+        previous_=new QPushButton("‹");next_=new QPushButton("›");copy_=new QPushButton("Share  ▾");openBlock_=new QPushButton("Open its block");previous_->setObjectName("pgn-explorer-previous-block");next_->setObjectName("pgn-explorer-next-block");copy_->setObjectName("pgn-explorer-copy");openBlock_->setObjectName("pgn-explorer-open-block");openBlock_->hide();
+        previous_->setToolTip("Previous block");previous_->setAccessibleName("Previous block");next_->setToolTip("Next block");next_->setAccessibleName("Next block");previous_->setEnabled(false);next_->setEnabled(false);copy_->setEnabled(false);previous_->hide();next_->hide();copy_->setToolTip("Copy this as text, as a picture or as data");
         detailBar->addWidget(detailIcon_);detailBar->addWidget(detailTitle_);detailBar->addWidget(previous_);detailBar->addWidget(next_);detailBar->addWidget(detailSubtitle_,1);detailBar->addWidget(openBlock_);detailBar->addWidget(copy_);detailBox->addLayout(detailBar);
         detailStory_=new QLabel;detailStory_->setObjectName("pgn-explorer-story");detailStory_->setStyleSheet("font:14px 'Segoe UI';color:#e8fffb;");detailStory_->setWordWrap(true);linkLabel(detailStory_);detailStory_->hide();detailBox->addWidget(detailStory_);
         // Its Gold, then one tile per part of the block.
@@ -1189,7 +1252,7 @@ public:
         for(const auto& [text,metric,tip]:{std::tuple{"Gold merit",Metric::Merit,"The merit of each Gold, above the difficulty its block asked"},std::tuple{"Time between Golds",Metric::Pace,"Minutes between each block and the one before it"},std::tuple{"Network power",Metric::Power,"Approximate (≈): the ranges settled in the three hours before each block, divided by those three hours"},std::tuple{"Rosettes paid",Metric::Rosettes,"Rosettes each block paid"},std::tuple{"Coins paid",Metric::Coins,"Every coin each block paid"}}){
             auto* chip=new ChartChip(text);chip->setToolTip(tip);chip->setChecked(metric==metric_);metrics->addButton(chip);metricChips_.insert(int(metric),chip);choices->addWidget(chip);connect(chip,&QPushButton::clicked,this,[this,metric]{metric_=metric;fillPage();});}
         choices->addStretch();for(const auto& [text,days]:{std::pair{"24 h",1},std::pair{"7 d",7},std::pair{"30 d",30},std::pair{"90 d",90},std::pair{"1 y",365},std::pair{"All",0}}){auto* chip=new ChartChip(text);chip->setChecked(days==0);chip->setProperty("days",days);spans->addButton(chip);choices->addWidget(chip);periods_.append(chip);connect(chip,&QPushButton::clicked,this,[this,days]{span_=qint64(days)*86400;fillPage();});}
-        chartsBox->addLayout(choices);chartsBox->addWidget(chart_,1);stack_->addWidget(chartsPage);chart_->onBlock=[this](int height){follow(QString("h%1").arg(height));};box->addWidget(status_);
+        chartsBox->addLayout(choices);chartsBox->addWidget(chart_,1);stack_->addWidget(chartsPage);chart_->onBlock=[this](int height){follow(QString("h%1").arg(height));};{auto* foot=new QHBoxLayout;foot->setSpacing(8);foot->addWidget(status_,1);export_=new ChartChip("Export this list…",false);export_->setObjectName("pgn-explorer-export");export_->setStyleSheet(export_->styleSheet()+"QPushButton{min-height:16px;}");export_->setToolTip("Save the whole list of this page, with its filter, for a spreadsheet");connect(export_,&QPushButton::clicked,this,[this]{exportList();});foot->addWidget(export_);box->addLayout(foot);}
         suggestions_=new QListWidget(this);suggestions_->setObjectName("pgn-explorer-suggestions");suggestions_->setFocusPolicy(Qt::NoFocus);suggestions_->setMouseTracking(true);suggestions_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);suggestions_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);suggestions_->hide();search_->installEventFilter(this);
         connect(search_,&QLineEdit::textChanged,this,[this]{if(search_->hasFocus())suggest();else hideSuggestions();});connect(suggestions_,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){suggestions_->setCurrentItem(item);openSuggestion();});
         presentRewardsProgress();
@@ -1209,7 +1272,7 @@ public:
         connect(outputs_,&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem* item,int column){const auto id=item->data(0,Qt::UserRole).toString(),address=item->data(0,Qt::UserRole+2).toString();if(column==1&&!id.isEmpty())inspectTransaction(id);else if(column==2&&!address.isEmpty())inspect(address);});
         connect(find,&QPushButton::clicked,this,[this]{openSuggestion();});connect(search_,&QLineEdit::returnPressed,this,[this]{openSuggestion();});connect(latest,&QPushButton::clicked,this,[this]{openLatest();});
         connect(older_,&QPushButton::clicked,this,[this]{if(auto* last=blocks_->item(blocks_->rowCount()-1,0))page(std::max(0,last->text().toInt()-1));});connect(newer_,&QPushButton::clicked,this,[this]{const int tip=snapshot_.value("height").toInt(-1);page(tip>=0&&pageTop_+BlockPageRows>=tip?-1:pageTop_+BlockPageRows);});
-        connect(copy_,&QPushButton::clicked,this,[this]{const auto value=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;if(!value.isEmpty())copyText(copy_,QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));});
+        connect(copy_,&QPushButton::clicked,this,[this]{openShare();});
     }
     bool rewardsReading()const{return rw_.reading;}
 private:
@@ -1253,7 +1316,9 @@ private:
     void openHash(const QString& hash){const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
     void openTransaction(const QString& txid,const QString& blockHash={},int offset=0){const auto token=++detailGeneration_;detailBusy_=true;transactionRequest(txid.trimmed().toLower(),blockHash.toLower(),token,offset);}
 public:
-    void inspect(const QString& query){rowOpened_=false;const auto text=query.trimmed();bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
+    void inspect(const QString& query){rowOpened_=false;
+        // A shared text pasted whole: the hash it carries is what to open.
+        static const QRegularExpression carried("\\b[0-9a-f]{64}\\b",QRegularExpression::CaseInsensitiveOption);const auto text=query.trimmed().size()>64&&carried.match(query).hasMatch()?carried.match(query).captured():query.trimmed();bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
         static const QRegularExpression ticket("^(?:#|ticket\\s*)(\\d{1,9})$",QRegularExpression::CaseInsensitiveOption);
         if(ok&&number>=0){leave();openPage(BlocksPage);const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});return;}
         if(const auto m=ticket.match(text);m.hasMatch()){leave();showTicket(m.captured(1));return;}
