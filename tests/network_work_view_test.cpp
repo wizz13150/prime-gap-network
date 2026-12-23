@@ -294,7 +294,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  auto preciseLease=leases[0].toObject();preciseLease.insert("start",first);preciseLease.insert("end",last);
  auto preciseAudit=audits[0].toObject();auto preciseJobs=preciseAudit["jobs"].toArray();auto preciseJob=preciseJobs[0].toObject();preciseJob.insert("ranges",QJsonArray{QJsonObject{{"index",0},{"start",first},{"end",last}}});preciseJobs[0]=preciseJob;preciseAudit.insert("jobs",preciseJobs);
  auto precisePage=page;precisePage.insert("leases",QJsonArray{preciseLease});precisePage.insert("reports",QJsonArray{reports[0]});precisePage.insert("audits",QJsonArray{preciseAudit});
- NetworkWorkView precise([&](int,NetworkWorkView::Result consume){consume(precisePage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"coherent precise page needs no detail RPC");});precise.resize(1280,800);precise.show();app.processEvents();
+ NetworkWorkView precise([&](int,NetworkWorkView::Result consume){consume(precisePage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"coherent precise page needs no detail RPC");});precise.resize(1280,800);precise.show();app.processEvents();precise.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);app.processEvents();
  auto* preciseTree=precise.findChild<QTreeWidget*>();QString startText,endText;QTreeWidgetItem* partition=nullptr;
  for(QTreeWidgetItemIterator item(preciseTree);*item;++item){if((*item)->text(0)=="Start · scientific / binary")startText=(*item)->text(1);if((*item)->text(0)=="End · scientific / binary")endText=(*item)->text(1);if((*item)->text(0)=="Partition 0")partition=*item;}
  const auto coordinates=pgn::ui::positionRangeFormats(first,last);
@@ -320,7 +320,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(table->item(99,3)->data(Qt::UserRole+2).toString()=="unavailable","missing second slot on a validated aggregate remains unavailable");
  need(table->item(99,2)->data(Qt::AccessibleTextRole).toString()=="Audit 1: Passed","icon retains accessible meaning");
  auto broadLease=preciseLease;broadLease.insert("start","0");auto broadPage=precisePage;broadPage.insert("leases",QJsonArray{broadLease});
- NetworkWorkView broad([&](int,NetworkWorkView::Result consume){consume(broadPage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"wide95bit page needs no detail read");});broad.resize(640,800);broad.show();for(int n=0;n<6;++n)app.processEvents();
+ NetworkWorkView broad([&](int,NetworkWorkView::Result consume){consume(broadPage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"wide95bit page needs no detail read");});broad.resize(640,800);broad.show();for(int n=0;n<6;++n)app.processEvents();broad.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);app.processEvents();
  auto* broadTable=broad.findChild<QTableWidget*>("pgn-network-ticket-table");const auto broadCount=pgn::ui::positionFormats(last);QString broadText;
  for(QTreeWidgetItemIterator item(broad.findChild<QTreeWidget*>());*item;++item)if((*item)->text(0)=="Positions")broadText=(*item)->text(1);
  need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
