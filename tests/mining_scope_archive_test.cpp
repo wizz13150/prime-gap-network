@@ -86,8 +86,8 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir dir
  for(const int kind:{0,1,2}){
   MiningScopeArchive a({},false,true);const int gap=kind==2?1000:1330;
   for(int i=1;i<=150;++i){
-   auto f=frame(i,10,1);f.insert("ticket_id",QString::number(i).rightJustified(64,'0'));auto scopes=f.value("scopes").toObject();auto ticket=scopes.value("ticket").toObject();
-   const bool gold=i<=40;const double target=kind==1&&i>100?27.:28.5;
+   const double target=kind==1&&i>100?27.:28.5;auto f=frame(i,10,1,target);f.insert("ticket_id",QString::number(i).rightJustified(64,'0'));auto scopes=f.value("scopes").toObject();auto ticket=scopes.value("ticket").toObject();
+   const bool gold=i<=40;
    auto stats=ticket.value("statistics").toObject();stats.insert("statistics_target",target);stats.insert("at_or_above_target",gold?1:0);stats.insert("merit_band_counts",gold?QJsonObject{}:QJsonObject{{"21",1}});
    auto row=ticket.value("best").toArray().first().toObject();row.insert("lower_prime",QString("1480000000000000%1").arg(i,5,10,QChar('0')));
    row.insert("gap",gold?1400:gap);row.insert("merit",gold?"30.1":"28.4");row.insert("target_merit",target);
