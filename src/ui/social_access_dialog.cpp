@@ -1,6 +1,7 @@
 #include "ui/social_access_dialog.h"
 #include "ui/loading_outline.h"
 #include "ui/social_light_style.h"
+#include "ui/social_dark.h"
 #include "ui/social_controls.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -19,7 +20,19 @@ QString permissionLabel(QString key){key.replace('_',' ');key=key.toLower();if(!
 SocialAccessDialog::SocialAccessDialog(social::Identity identity,std::optional<social::AccessSnapshot> snapshot,
     social::Services services,QString channel,QString member,QWidget* parent)
     :QDialog(parent),identity_(std::move(identity)),snapshot_(std::move(snapshot)),services_(std::move(services)),channel_(std::move(channel)){
-    setObjectName("pgn-social-access-dialog");setProperty("socialSurface",true);setStyleSheet(SocialLightStyle());setWindowTitle("Social · Roles & members");
+    setObjectName("pgn-social-access-dialog");setProperty("socialSurface",true);setStyleSheet(SocialLightStyle()+SocialDark::qss(QStringLiteral(R"QSS(
+QDialog#pgn-social-access-dialog QListWidget,QDialog#pgn-social-access-dialog QLineEdit,QDialog#pgn-social-access-dialog QComboBox,QDialog#pgn-social-access-dialog QSpinBox,
+QDialog#pgn-social-access-dialog QListWidget QWidget,QDialog#pgn-social-access-dialog QComboBox QAbstractItemView
+{background:@Deep;color:@Text;border:1px solid @Border;border-radius:5px;selection-background-color:@Selected;selection-color:@Text;}
+QDialog#pgn-social-access-dialog QListWidget QWidget{border:0;}
+QDialog#pgn-social-access-dialog QLineEdit:focus,QDialog#pgn-social-access-dialog QComboBox:focus,QDialog#pgn-social-access-dialog QListWidget:focus{border:1px solid @Accent;}
+QDialog#pgn-social-access-dialog QLineEdit:disabled{background:@Base;color:@TextMuted;border-color:@Border;}
+QDialog#pgn-social-access-dialog QListWidget::item:hover{background:@Hover;}
+QDialog#pgn-social-access-dialog QListWidget::item:selected{background:@Selected;color:@Text;}
+QDialog#pgn-social-access-dialog QComboBox::drop-down{background:@Deep;}
+QDialog#pgn-social-access-dialog QScrollBar:vertical{background:@Deep;}
+QDialog#pgn-social-access-dialog QScrollBar::handle:vertical{background:@BorderStrong;}
+)QSS")));setWindowTitle("Social · Roles & members");
     setWindowModality(Qt::WindowModal);resize(820,530);setMinimumSize(680,460);
     auto* box=new QVBoxLayout(this);box->setContentsMargins(18,18,18,18);
     auto* heading=label("Roles & members");heading->setProperty("heading",true);box->addWidget(heading);
