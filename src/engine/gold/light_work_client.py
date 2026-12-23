@@ -23,8 +23,8 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
-from self_reservations import (HOUR, SKEW, WORKERS, LeaseEnd, SelfReservation, lane_request, lease_end_challenge,
-                               reservation_challenge, worker_generation, workers_active)
+from self_reservations import (AHEAD_WORKERS, HOUR, SKEW, WORKERS, LeaseEnd, SelfReservation, lane_request,
+                               lease_end_challenge, reservation_challenge, worker_generation, workers_active)
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
                            validate_report_challenge, validate_ticket_challenge, worker_ticket_challenge)
@@ -365,11 +365,6 @@ def _note_key_change(host, port):
             return
         _key_changes_noted.add(origin)
     logging.getLogger("light_work_client").warning("%s (%s)", KEY_CHANGED_MESSAGE, origin)
-
-
-# A card holds its next ticket while it computes the present one, each under a worker number of its own: its number and
-# this many above. The nodes already keep one live ticket per worker (voie B): nothing changes for them.
-AHEAD_WORKERS = WORKERS // 2
 
 
 def ahead_name(card):

@@ -16,7 +16,7 @@ from test_self_reservations import (CHAIN, NOW, OWNER_ONE, OWNER_TWO, Signer, pi
                                     request_for)
 import self_reservations as module  # noqa: E402
 from gold_chain_rules import SELF_RESERVATION_RULES  # noqa: E402
-from self_reservations import HOUR, HELD, SelfReservations, worker_generation, worker_of  # noqa: E402
+from self_reservations import AHEAD_WORKERS, FULL, HOUR, HELD, SelfReservations, worker_generation, worker_of  # noqa: E402
 
 START = NOW - 600  # the rule counts for pieces issued from here on
 
@@ -170,6 +170,21 @@ class WorkerTickets(unittest.TestCase):
                                   strangers=20), True)
         self.assertEqual(store.serve(piece(OWNER_TWO, 1002, NOW + HOUR, gen(1)), NOW, open_ranges=None,
                                      strangers=20), HELD, "one ticket per card")
+
+    def test_a_door_counts_the_cards_of_miners_without_a_gold_not_their_tickets(self):
+        # Every card reserves its next ticket as the present one starts (Alex, 23 Dec 2026): counted by ticket, ten such
+        # cards would fill the 20 places and shut the door on the eleventh, which has nothing at all.
+        store, numbers = self.store(), iter(range(1000, 1100))
+        serve = lambda owner, worker: store.serve(  # noqa: E731
+            piece(owner, next(numbers), NOW + HOUR, gen(worker)), NOW, open_ranges=None, strangers=20)
+        miners = ["0014" + f"{index:040x}" for index in range(1, 22)]
+        for owner in miners[:20]:
+            self.assertIs(serve(owner, 0), True)
+        for owner in miners[:20]:
+            self.assertIs(serve(owner, AHEAD_WORKERS), True, "a full door still gives a card its next ticket")
+        self.assertEqual(store.strangers(NOW), 20)
+        self.assertEqual(serve(miners[20], 0), FULL)
+        self.assertEqual(serve(miners[0], 1), FULL, "another card is another place")
 
     def test_the_card_number_is_signed_with_the_ticket_request(self):
         from ticket_intent import early_ticket_challenge, worker_ticket_challenge

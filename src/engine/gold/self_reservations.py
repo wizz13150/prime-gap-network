@@ -60,6 +60,9 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z")
 # Absent: never (every piece is worker 0). Set by the delivery that activates the rule, after a public update.
 WORKER_TICKETS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1797868800}  # 21 Dec 2026 16:00 UTC
 WORKERS = 64  # worker numbers 0..63: the low six bits of the first generation byte (a total function)
+# A card holds its next ticket while it computes the present one, each under a worker number of its own: its number and
+# this many above.
+AHEAD_WORKERS = WORKERS // 2
 
 
 def worker_of(genesis, generation, issued):
@@ -743,22 +746,23 @@ class SelfReservations:
                      if piece.slot == (owner, worker) and piece.range not in spent and piece not in ended
                      and (open_ranges is None or piece.range in open_ranges)), None)
 
-    def _strangers(self, db, now, open_ranges):
-        """Live reservations deposited at this door by owners without proven work (the door's quota)."""
-        rows = db.execute("""SELECT owner,range FROM self_reservations
+    def _strangers(self, db, now, open_ranges, asking=None):
+        """The cards without proven work that hold a ticket of this door (its quota), the one asking apart. A card holds
+        its ticket and its next one, under two worker numbers (AHEAD_WORKERS), on one place."""
+        rows = db.execute("""SELECT owner,range,generation,deadline FROM self_reservations
             WHERE genesis=? AND deadline>? AND local=?""", (self.genesis, now, SERVED)).fetchall()
-        spent = {}
-        count = 0
-        for owner, number in rows:
+        spent, cards = {}, set()
+        for owner, number, generation, deadline in rows:
             if owner not in spent:
                 spent[owner] = self._spent(db, owner)
             if int(number) not in spent[owner] and (open_ranges is None or int(number) in open_ranges):
-                count += 1
-        return count
+                cards.add((owner, worker_of(self.genesis, generation, deadline - HOUR) % AHEAD_WORKERS))
+        return len(cards - ({(asking[0], asking[1] % AHEAD_WORKERS)} if asking else set()))
 
-    def strangers(self, now=None, *, open_ranges=None):
+    def strangers(self, now=None, *, open_ranges=None, asking=None):
+        """asking: the owner and the worker number of the card that wants a ticket, if any."""
         with closing(sqlite3.connect(self.path)) as db:
-            return self._strangers(db, self._now(now), open_ranges)
+            return self._strangers(db, self._now(now), open_ranges, asking)
 
     def serve(self, piece, now=None, *, open_ranges, strangers, proven=False, before_write=None):
         """Keep a reservation a Light Miner signed and deposited at this door (rule 7).
@@ -818,7 +822,7 @@ class SelfReservations:
                     verdict = HELD
                 elif any(other.range == piece.range and other.owner != piece.owner for other in known):
                     verdict = TAKEN  # first kept: a served piece never competes for a range
-                elif not proven and self._strangers(db, now, open_ranges) >= strangers:
+                elif not proven and self._strangers(db, now, open_ranges, piece.slot) >= strangers:
                     verdict = FULL
                 else:
                     self._keep(db, piece, now, open_ranges, SERVED_PROVEN if proven else SERVED)

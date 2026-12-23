@@ -449,7 +449,7 @@ class SelfReservationService:
             # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
             return {**offer, "range": str(held.range), "request": held.request, "held": held.wire()}
         open_ranges = self.open_ranges((head, anchor, ranges))
-        if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
+        if (store.strangers(now, open_ranges=open_ranges, asking=(owner, worker)) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
         wanted = dict(owner=owner, worker=worker, exclude={int(value) for value in payload["done"]},
