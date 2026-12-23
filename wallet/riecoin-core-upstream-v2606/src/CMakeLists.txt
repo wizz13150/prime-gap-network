@@ -507,6 +507,13 @@ if(BUILD_TESTS)
   add_test(NAME gold-steady-target COMMAND pgn-gold-steady-target-test)
 endif()
 
+# The live Gold target: needs Boost.Multiprecision only.
+add_executable(pgn-gold-live-target-test EXCLUDE_FROM_ALL pgn/gold_live_target_test.cpp)
+target_link_libraries(pgn-gold-live-target-test PRIVATE core_interface)
+if(BUILD_TESTS)
+  add_test(NAME gold-live-target COMMAND pgn-gold-live-target-test)
+endif()
+
 add_executable(pgn-native-autonomous-deposits-test EXCLUDE_FROM_ALL pgn/native_autonomous_deposits_test.cpp)
 target_link_libraries(pgn-native-autonomous-deposits-test PRIVATE core_interface riecoin_node univalue)
 if(BUILD_TESTS)
