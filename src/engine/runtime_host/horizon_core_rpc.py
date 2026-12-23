@@ -10,9 +10,11 @@ import threading
 import socket
 import time
 
-# A block holds at most 2,000,000 bytes and getblock 2 writes each one at most four times in hexadecimal: 16 MB. At
-# 4 MiB, a block of 77 tickets (4.2 MB) stopped the audits of every node for good (bench zero-doublon76, 23 Dec 2026).
-MAX_REPLY_BYTES = 16 * 1024 * 1024
+# A block holds at most 2,000,000 bytes, but getblock 2 answers with text: each byte takes two characters and comes four
+# times (asm, desc and hex of the output, hex of the transaction). Measured on 400 real blocks (23 Dec 2026): 7.75
+# characters a byte, 15.8 MB for a full block. At 4 MiB, a block of 77 tickets stopped the audits of every node for good
+# (bench zero-doublon76, 23 Dec 2026): twice the need.
+MAX_REPLY_BYTES = 32 * 1024 * 1024
 
 class CoreRpcError(RuntimeError):
     def __init__(self, code, message):

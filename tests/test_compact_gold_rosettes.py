@@ -226,6 +226,15 @@ class ForBlock(Case):
         self.assertEqual(self.carried(self.queue.for_block(HEAD, budget)), sorted(c.gap for c in small))
         self.assertEqual(len(self.queued()), 3)
 
+    def test_a_long_queue_in_a_block_of_2_mb_never_exceeds_one_proof(self):
+        """23 Dec 2026: with 1.9 MB of room, 1.5 MB of claims made a proof nothing accepts, and the Gold was lost."""
+        for batch in range(3):
+            self.queue.stage(dict(head_hash=HEAD, claims=script_of(
+                *self.claims(*range(1 + 5 * batch, 6 + 5 * batch), proof=b"\xaa" * 100_000))))
+        script = self.queue.for_block(HEAD, 1_900_000)
+        self.assertLessEqual(len(script), 2 * MAX_GOLD_SCRIPT_BYTES)
+        self.assertEqual(sum(c.entry in bytes.fromhex(script) for c in self.core.claims.values()), 9)
+
     def test_claims_already_confirmed_are_dropped_from_the_queue(self):
         made = self.claims(1, 2, 3)
         self.stage(*made)

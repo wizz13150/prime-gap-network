@@ -914,6 +914,8 @@ class CompactGoldRosettes:
         if max_bytes <= 0:
             self._nothing_carried(head, max_bytes, None, "no room left")
             return None
+        # One proof carries them: a long queue in a block of 2 MB never exceeds what that proof may hold.
+        max_bytes = min(max_bytes, MAX_GOLD_SCRIPT_BYTES)
         proof = gold[1] if gold is not None else proof
         try:
             # The target fell back: a gap waiting as a rosette can be a Gold again, of its miner or of another one.

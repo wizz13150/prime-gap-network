@@ -11,16 +11,21 @@ import tempfile
 from time import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SOURCE / name) for name in ("src/engine/gold", "src/engine/runtime_host", "src/protocol")]
 
 from light_gateway import InvalidScope
+import gold_audit_proof
+from gold_audit_proof import publication_receipt_budget
 from planned_gold_settlement import PlannedGoldSettlement
 
 CHAIN = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
-ROOM = 77  # reports of 3,684 bytes in one block, beside its proof, the answers and the rosettes
 SCRIPT = 3684
+ROOM = 77  # reports in one block here: a small room, so that some always wait
+
+REST = gold_audit_proof.GOLD_BATCH_REST_BYTES
 
 
 def request(n):
@@ -31,6 +36,10 @@ class OldestReportsFirst(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        rest = patch.object(gold_audit_proof, "GOLD_BATCH_REST_BYTES",
+                            publication_receipt_budget("", "") - gold_audit_proof.MAX_GOLD_CLAIM_HEX // 2 - ROOM * (SCRIPT + 11) - 200)
+        rest.start()
+        self.addCleanup(rest.stop)
         self.now, self.height, self.included, self.asked = int(time()), 700, set(), []
         gateway = SimpleNamespace(genesis=CHAIN, archive_free_gold=True,
                                   ticket_assignments=SimpleNamespace(clock=lambda: self.now))
@@ -92,6 +101,11 @@ class OldestReportsFirst(unittest.TestCase):
             carried |= self.block(parent, min(set(waiting) - carried))
             self.included = set(carried)
         self.assertEqual(carried, set(waiting))
+
+    def test_a_block_of_2_mb_takes_three_hundred_reports(self):
+        with patch.object(gold_audit_proof, "GOLD_BATCH_REST_BYTES", REST):
+            self.stage("ff" * 32, {n: 3000 - n for n in range(1, 501)})
+            self.assertGreaterEqual(len(self.block("ff" * 32, 60)), 300)
 
     def test_few_reports_all_enter_with_one_question_to_core(self):
         self.stage("cc" * 32, {n: 1000 + n for n in range(1, 11)})

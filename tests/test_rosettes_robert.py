@@ -549,7 +549,8 @@ class ManyNearMisses(Net):
     FILLER = b"\x42" * 3_500
 
     def room(self):
-        return publication_receipt_budget(gold_proof(1, 500), "")
+        # A block already almost full of reports (Beta 144: 2 MB): the room every block had until then.
+        return min(460_000, publication_receipt_budget(gold_proof(1, 500), ""))
 
     def per_block(self, found):
         size = len(found[0].entry)
@@ -760,7 +761,7 @@ class Publication(unittest.TestCase):
         request, proof, tip, (template,) = self.submit(rosettes)
         ((head, room), options), = asked
         self.assertEqual((head, options), (tip, dict(gold=(request, proof))))
-        self.assertTrue(400_000 < room < 500_000)
+        self.assertTrue(1_900_000 < room < 2_000_000)  # for_block keeps to one proof, 1 MB
         self.assertEqual((template[0], template[1:9], template[9], template[12]), (proof, [None] * 8, "6a51", 1_800_000_000))
 
     def test_refused_rosettes_never_cost_the_gold(self):
