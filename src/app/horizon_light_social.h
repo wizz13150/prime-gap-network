@@ -91,6 +91,7 @@ inline void bindLightSocial(ui::SocialView* view, HorizonLightStatus* gateway,
             if (!address.startsWith("tpgn") || !script.startsWith("0014") || !social::hexField(script, 44)) return;
             social::CoreSocialContext context{{genesis, script}, address,
                 QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()), "global", "PGN Testnet"};
+            context.decisionsFile = QDir(storage).filePath("social/" + genesis + "/chat-decisions.json");
             social::CoreSocialCrypto crypto;
             crypto.sign = [wallet,genesis,script,address,portable,slot](QByteArray message, auto done) {
                 if (!slot.isEmpty()) {

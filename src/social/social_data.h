@@ -9,8 +9,11 @@
 #include <QVector>
 #include <functional>
 #include <optional>
+#include <memory>
+#include <QJsonArray>
 #include <limits>
 namespace pgn::social {
+namespace gov { struct State; }   // roles, channels and sanctions as every Horizon computes them (social_governance.h)
 enum class Section { Chat, Publications, Forum, Miners };
 enum class Window { AllTime, Day, Week, Month, Hour };
 inline QString windowLabel(Window w) {
@@ -90,6 +93,9 @@ struct AccessResult {
     QString reason,revision;
 };
 struct Reaction { QString id,label;std::optional<QString> count;bool selected{}; };
+// A link's preview, prepared by the member who sent the link (social_link_preview.h): what their Horizon read on the
+// page, signed in a message of theirs that answers the one holding the link. `id` is that message.
+struct LinkPreview { QString id,url,title,description,site;QByteArray jpeg; };
 struct Contributor { QString id,name; };
 struct Reply { QString id, author, body; QDateTime createdUtc;QString authorId;std::optional<QVector<Reaction>> reactions;bool bbcode{}; };
 struct Entry {
@@ -102,7 +108,34 @@ struct Entry {
     std::optional<QVector<Reaction>> reactions;bool bbcode{};
     std::optional<QVector<Contributor>> contributors;QString lastContributor;bool pinned{};
     QStringList parents; // chat: the messages this one answers (first = the one replied to)
+    QString nameColor;   // chat: the colour of the author's highest coloured role, "#rrggbb"; empty without one
+    bool edited{};       // chat: the author corrected this message; body is the latest text
+    std::optional<LinkPreview> preview;   // chat: the preview its author sent for a link of this message
 };
+// A member corrects their own message with an ordinary signed message that answers it and starts with this mark.
+// Horizons of this version show the new text in place of the old one; older ones show it as a reply.
+inline QString chatEditMark(){return QStringLiteral("[edit]");}
+// A member reacts to a chat message with an ordinary signed message that answers it and holds only this mark and one
+// emoji; the other mark takes the reaction back. Horizons of this version count the reactions under the message
+// (Reaction: id = the emoji, count, selected = the reader chose it, label = who did); older ones show each as a reply.
+inline QString chatReactMark(){return QStringLiteral("[react]");}
+// A link's preview is carried by an ordinary signed message of the link's sender that answers theirs and starts with
+// this mark. Horizons of this version show a card under the message; older ones show it as a reply of letters.
+inline QString chatPreviewMark(){return QStringLiteral("[preview]");}
+inline QString chatUnreactMark(){return QStringLiteral("[unreact]");}
+constexpr int ChatReactionKinds=20;   // different emoji under one message: a bound, so that reactions never bury it
+// What may follow the mark: one emoji as it is written (no letter of any alphabet, no space), or the code of a PGN
+// emoji (":gap:").
+inline bool chatReactionText(const QString& text){
+    if(text.isEmpty()||text.size()>32)return false;
+    if(text.startsWith(QChar(':'))){
+        if(text.size()<4||text.size()>14||!text.endsWith(QChar(':')))return false;
+        for(int i=1;i<text.size()-1;++i){const auto c=text.at(i).unicode();if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')))return false;}
+        return true;}
+    bool picture=false;
+    for(const auto ch:text){const auto c=ch.unicode();if(c<=0x20||c==0x7f||(ch.isLetter()&&c!=0x2139)||c=='['||c==']'||c==':')return false;if(c>=0xa9)picture=true;}   // 0x2139: the "information" emoji is a letter for Unicode
+    return picture;
+}
 struct Provenance { QString genesis, source; QDateTime observedUtc; bool authenticated{}; };
 struct Counter { std::optional<QString> value; Provenance provenance; };
 struct Activity { std::optional<QDateTime> value; Provenance provenance; };
@@ -140,13 +173,26 @@ inline std::optional<RecordedGapMerit> decodeRecordedGapMerit(const QJsonValue& 
 struct Miner { QString id, name; Counter acceptedGold, validatedAudits; Activity lastActivity;QString socialMemberId;Counter ticketsReported,ticketsValidated,validatedSearchPositions,lastActivityHeight;std::optional<PublicIdentity> publicIdentity;std::array<Counter,5> rosettes;std::array<QString,5> rosetteReasons;Counter largestRecordedGap;QString largestGapReason;std::optional<RecordedGapMerit> largestGapMerit;QString profileScript; };
 struct ReadRequest { Section section; Identity identity; Window window{Window::AllTime}; QString cursor; int limit{100};QString channel;
     // Chat only: per channel, the time (ms) of the last message the reader saw.
-    QMap<QString,qint64> readMarks; };
+    QMap<QString,qint64> readMarks;
+    // Chat only: the page that comes after the cursor, in place of the one before it. For a reader who went far
+    // back in a long conversation and comes down again (Alex, 23 Dec 2026: as in Discord).
+    bool newer{}; };
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
 struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringList parents;};
 // Waiting: not settled, the service keeps sending it and answers again with the final outcome.
 enum class SendOutcome {Accepted,Posted,Rejected,Uncertain,Waiting};
 struct SendResult {Identity identity;QString channel,requestId;SendOutcome outcome{SendOutcome::Uncertain};QString messageId,reason;};
+// A member's profile picture: a small square JPEG the service has already checked, and when it was published.
+// Chosen from a file of the member's; the service reads, cuts and reduces it away from the interface.
+struct Face{qint64 time{};QByteArray jpeg;bool operator==(const Face&)const=default;};
+struct FaceRequest{Identity identity;QString requestId,file;bool remove{};};
+struct FaceResult{Identity identity;QString requestId;bool accepted{};QString reason;};
+// A decision about the chat (a role, a channel, a sanction, a removed message): signed by this identity and read by
+// every Horizon. lost: what the decision undoes of other members' work and its author may not take over.
+// preview: nothing is signed or sent; the answer says whether it would be accepted and what could not be kept.
+struct GovernRequest {Identity identity;QString requestId;QJsonArray decisions;bool preview{};};
+struct GovernResult {Identity identity;QString requestId;bool accepted{};QString reason;QStringList lost;};
 struct LeaderboardPeriod {
     QString anchor;qint64 height{-1};std::optional<qint64> utcStart;qint64 total{-1};QString profileRevision;
     bool operator==(const LeaderboardPeriod&)const=default;
@@ -175,6 +221,13 @@ struct Snapshot {
     QString chatHistoryGeneration;
     // Authenticated community projection; applied after retained-history merge.
     QStringList removedContent,pinnedContent;
+    // Chat: who may do what, computed from the signed decisions read so far; and everyone those decisions or the
+    // conversations name, for the settings window.
+    std::shared_ptr<const gov::State> governance;
+    std::shared_ptr<const QHash<QString,Face>> faces;   // chat: the profile pictures known, by member
+    QVector<Participant> people;
+    // Chat, answer to a request for the page after a message: the conversation goes on after this page.
+    bool newerRemain{};
 };
 struct ThreadRequest {Identity identity;QString topic,cursor;int limit{50};};
 struct ThreadSnapshot {Identity identity;QString topic,source;bool authenticated{};QDateTime observedUtc;QVector<Reply> replies;QString nextCursor;};
@@ -196,9 +249,17 @@ struct Services {
     // never assertions, bearer tokens, recovery codes or private key material.
     std::function<void(AuthRequest,std::function<void(AuthResult)>)> authenticate;
     std::function<void(ThreadRequest,std::function<void(ThreadSnapshot,QString)>)> readThread;
+    // The member's own profile picture: chosen from a file, or removed. Signed and sent like a message.
+    std::function<void(FaceRequest,std::function<void(FaceResult)>)> setFace;
+    // The preview of a link the member is writing: its page is read once, on this computer, only for the sites
+    // Horizon lists. Answers once, always: the preview, or nothing when there is none to show.
+    std::function<void(QString,std::function<void(std::optional<LinkPreview>)>)> linkPreview;
     // requestId is stable across retries of this operation, including lost replies.
     // The adapter/service must enforce idempotence. No optimistic message insertion.
     std::function<void(SendRequest,std::function<void(SendResult)>)> sendChat;
+    // Answers once: accepted when this node has read the signed decision back, otherwise why not. Nothing is shown
+    // as done before that. No authority lives in the interface: every Horizon judges the decision again.
+    std::function<void(GovernRequest,std::function<void(GovernResult)>)> govern;
     // Public display consent only; never grants roles or proves a human identity.
     std::function<void(Identity,QStringList)> publicNameLink;
 };

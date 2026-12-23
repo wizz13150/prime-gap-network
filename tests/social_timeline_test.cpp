@@ -3,7 +3,12 @@
 #include "ui/social_view.h"
 #include "ui/ranked_ranges_table.h"
 #include "ui/social_chat_list.h"
+#include "ui/social_emoji_picker.h"
 #include "ui/social_channel_delegate.h"
+#include <QMenu>
+#include <QContextMenuEvent>
+#include <QMouseEvent>
+#include <QShortcut>
 #include <QFileInfo>
 #include <QPlainTextEdit>
 #include <QLineEdit>
@@ -265,6 +270,79 @@ static void view(const QString& path){
     // Replying: a bar above the box says whom; the message sent names the original.
     auto* replyBar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
     check(replyBar&&target&&!replyBar->isVisible(),"The reply replyBar must exist and stay hidden until a reply starts");
+    // The actions on the message under the pointer, as in Discord: answer it, correct it when it is one's own, the
+    // rest of its menu. Escape leaves an answer or a correction; arrow up in an empty box corrects one's last message.
+    {using T=ui::SocialMessageDelegate;auto* delegate=static_cast<T*>(list->itemDelegate());
+     const auto rowOf=[&](const QString& id){for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==id)return r;return -1;};
+     const auto offered=[&](const QString& id){return delegate->tools(T::row(list->model()->index(rowOf(id),0)));};
+     check(rowOf(records[10].id)>=0&&rowOf(records[11].id)>=0,"The messages of the trial are not in the list");
+     check(offered(records[10].id)==QVector<T::Tool>{T::ToolReact,T::ToolReply,T::ToolMore},"Someone else's message does not offer to react, to answer it and its menu, or offers to correct it");
+     check(offered(records[11].id)==QVector<T::Tool>{T::ToolReact,T::ToolReply,T::ToolEdit,T::ToolMore},"One's own message does not offer to react, answer, correct and its menu");
+     const auto click=[&](const QString& id,T::Tool tool){list->scrollToItem(list->item(rowOf(id)),QAbstractItemView::PositionAtCenter);settle();const QRect at=list->toolRectOf(id,tool);if(at.isEmpty()||!list->viewport()->rect().contains(at))return false;
+         const QPointF p=at.center();const QPointF global=list->viewport()->mapToGlobal(p);
+         QMouseEvent move(QEvent::MouseMove,p,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&move);
+         QMouseEvent press(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&press);
+         QMouseEvent release(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&release);settle();return true;};
+     QShortcut* escape=nullptr;for(auto* each:social.findChildren<QShortcut*>())if(each->key()==QKeySequence(Qt::Key_Escape))escape=each;check(escape,"The Social tab has no Escape");
+     const auto editing=[&]{return social.findChild<QPlainTextEdit*>("pgn-social-inline-edit");};
+     check(click(records[10].id,T::ToolReply)&&replyBar->isVisible()&&target->text().contains("Synthetic message 10"),"The answer action of a message does not start an answer to it");
+     emit escape->activated();settle();check(!replyBar->isVisible(),"Escape does not leave the answer being written");
+     check(click(records[11].id,T::ToolEdit)&&editing()&&editing()->toPlainText()==records[11].body,"The correct action of one's own message does not open its field with its text");
+     check(offered(records[11].id).isEmpty(),"A message being corrected still offers its actions over the field");
+     emit escape->activated();settle();check(!editing(),"Escape does not leave the correction");
+     check(click(records[10].id,T::ToolMore),"The menu action of a message is not on screen");
+     {QMenu* menu=nullptr;for(auto* each:social.findChildren<QMenu*>("pgn-social-context-0"))if(each->isVisible())menu=each;
+      bool reply=false;if(menu)for(auto* action:menu->actions())reply|=action->text()=="Reply";check(menu&&reply,"The menu action of a message does not open its menu");if(menu)menu->close();settle();}
+     // Reactions under a message: a cell per emoji with its count; a click adds one's own or takes it back, at once
+     // on screen and as a signed message that answers the original; the picker adds any emoji.
+     {const QString up=QString::fromUtf8("\U0001F44D"),fire=QString::fromUtf8("\U0001F525"),party=QString::fromUtf8("\U0001F389"),target=records[10].id;
+      const auto rowHigh=[&]{return list->visualItemRect(list->item(rowOf(target))).height();};const int plain=rowHigh();
+      const auto under=[&]{return T::row(list->model()->index(rowOf(target),0)).reactions;};
+      const auto has=[&](const QString& emoji,const char* count,bool mine){for(const auto& r:under())if(r.id==emoji)return r.count==QString(count)&&r.selected==mine;return false;};
+      const auto press=[&](const QString& emoji){list->scrollToItem(list->item(rowOf(target)),QAbstractItemView::PositionAtCenter);settle();const QRect at=list->reactionRectOf(target,emoji);if(at.isEmpty()||!list->viewport()->rect().contains(at))return false;
+          const QPointF p=at.center();const QPointF global=list->viewport()->mapToGlobal(p);
+          QMouseEvent down(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&down);
+          QMouseEvent released(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&released);settle();return true;};
+      records[10].reactions=QVector<social::Reaction>{{up,"Bo, Cy",QString("2"),false},{fire,"You",QString("1"),true},{QString(QChar(0xE000)),"Bo",QString("1"),false}};
+      social.refresh();settle(80);
+      check(under().size()==3&&rowHigh()>plain+20&&!list->reactionRectOf(target,up).isEmpty()&&!list->reactionRectOf(target,fire).isEmpty(),"Reactions are not shown under their message");
+      check(list->reactionRectOf(target,QString(QChar(0xE000))).isEmpty()&&list->reactionRectOf(target,up).right()<list->reactionRectOf(target,fire).left(),"An emoji this Horizon cannot draw has a cell, or the cells are not side by side");
+      const int before=sent.size();
+      check(press(up)&&sent.size()==before+1&&sent.last().bbcode==social::chatReactMark()+up&&sent.last().parents==QStringList{target},"A click on a reaction does not sign one's own for that message");
+      check(has(up,"3",true),"One's reaction does not show at once");
+      check(press(fire)&&sent.size()==before+2&&sent.last().bbcode==social::chatUnreactMark()+fire&&sent.last().parents==QStringList{target},"A click on one's own reaction does not take it back");
+      check(under().size()==2&&has(up,"3",true),"A reaction taken back, the last of its emoji, stays under the message");
+      // The node has not heard yet: what the reader asked stays on screen through a refresh.
+      social.refresh();settle(80);check(has(up,"3",true)&&!list->reactionRectOf(target,up).isEmpty()&&list->reactionRectOf(target,fire).isEmpty(),"A refresh before the node heard undoes what the reader just did");
+      // The node says the same: nothing moves.
+      records[10].reactions=QVector<social::Reaction>{{up,"You, Bo, Cy",QString("3"),true}};social.refresh();settle(80);check(under().size()==1&&has(up,"3",true),"The node's word on the reactions is not shown");
+      // The action under the pointer opens the picker; the emoji chosen there is the reaction.
+      check(click(target,T::ToolReact),"The react action of a message is not on screen");
+      auto* picker=static_cast<ui::SocialEmojiPicker*>(social.findChild<QFrame*>("pgn-social-emoji-picker"));check(picker&&picker->isVisible()&&picker->picked,"The react action does not open the emoji picker");
+      if(picker&&picker->picked){picker->picked(party);picker->hide();settle();}
+      check(sent.size()==before+3&&sent.last().bbcode==social::chatReactMark()+party&&sent.last().parents==QStringList{target}&&has(party,"1",true),"The emoji chosen in the picker is not the reaction sent and shown");
+      // Words are no reaction.
+      social.react(target,"hello",true);check(sent.size()==before+3,"Words were sent as a reaction");
+      records[10].reactions.reset();social.refresh();settle(80);sent.clear();}   // the trials that follow count what they send themselves
+     // A link's card under its message: it takes room, and a click on it opens the link like a click on the link.
+     {const QString target=records[10].id;const auto rowHigh=[&]{return list->visualItemRect(list->item(rowOf(target))).height();};const int plain=rowHigh();
+      social::LinkPreview told;told.id="carrier";told.url="https://www.youtube.com/watch?v=abc";told.title="A record prime gap";told.description="How it was found";told.site="YouTube";
+      records[10].preview=told;social.refresh();settle(80);
+      check(!list->previewRectOf(target).isEmpty()&&rowHigh()>=plain+80,"A link's card is not shown under its message");
+      list->scrollToItem(list->item(rowOf(target)),QAbstractItemView::PositionAtCenter);settle();const QRect at=list->previewRectOf(target);
+      QString opened;const auto usual=list->linkActivated;list->linkActivated=[&](QString url){opened=url;};
+      const QPointF p=at.center();const QPointF global=list->viewport()->mapToGlobal(p);
+      QMouseEvent down(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&down);
+      QMouseEvent released(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&released);settle();
+      list->linkActivated=usual;check(opened==told.url,"A click on a link's card does not open its link");
+      records[10].preview.reset();social.refresh();settle(80);check(list->previewRectOf(target).isEmpty()&&rowHigh()==plain,"A card stays when its message no longer has one");}
+     // Arrow up in the empty box.
+     auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");QString lastMine,lastText;for(const auto& e:records)if(e.authorId=="a"){lastMine=e.id;lastText=e.body;}
+     box->setPlainText("Something being written");{QKeyEvent up(QEvent::KeyPress,Qt::Key_Up,Qt::NoModifier);QApplication::sendEvent(box,&up);}settle();
+     check(!editing(),"Arrow up in a box that holds text started a correction");
+     box->clear();settle();{QKeyEvent up(QEvent::KeyPress,Qt::Key_Up,Qt::NoModifier);QApplication::sendEvent(box,&up);}settle();
+     check(editing()&&editing()->toPlainText()==lastText&&!lastMine.isEmpty(),"Arrow up in the empty box does not open one's last message for correction");
+     emit escape->activated();settle();check(!editing(),"The correction started from the keyboard cannot be left");}
     social.replyToMessage(records[10].id);
     check(replyBar->isVisible()&&target->text().startsWith("Replying to ")&&target->text().contains("Synthetic message 10"),"Starting a reply did not show whom and what is answered");
     social.findChild<QPushButton*>("pgn-social-reply-cancel")->click();check(!replyBar->isVisible(),"The reply could not be cancelled");
@@ -585,13 +663,63 @@ static void savedChat(const QString& folder){
     check(list->count()==60&&second.property("pgn_social_state_0")=="saved","the chat was emptied when the node stopped answering");
     QThreadPool::globalInstance()->waitForDone();
 }
+// A link written in the box: its page is asked once the words stand still, the preview shows above the box, and it
+// is sent after the message, as an answer to it. Nothing is asked for other links, nor when previews are off.
+static void linkFlow(const QString& path){
+    const social::Identity me{QString(64,'a'),"a"};QVector<social::Entry> records;for(int n=0;n<6;++n){auto e=entry(n,n%2?"a":"b",0);e.createdUtc=QDateTime::currentDateTimeUtc().addSecs(-600+n*30);records.append(e);}
+    QVector<social::SendRequest> sent;QVector<std::function<void(social::SendResult)>> answers;QStringList asked;std::function<void(std::optional<social::LinkPreview>)> told;
+    social::Services services;services.sendChat=[&](social::SendRequest request,std::function<void(social::SendResult)> done){sent.append(request);answers.append(std::move(done));};
+    services.linkPreview=[&](QString url,std::function<void(std::optional<social::LinkPreview>)> done){asked.append(url);told=std::move(done);};
+    services.read=[&](social::ReadRequest request,social::Services::Reply reply){
+        social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";s.observedUtc=QDateTime::currentDateTimeUtc();
+        if(request.section!=social::Section::Chat){reply({},"Synthetic fixture has no leaderboard.");return;}
+        s.channel="global";s.channels=QVector<social::Channel>{{"global","Global",{}}};s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');s.entries=records;reply(s,{});};
+    ui::SocialView social(path,services);social.resize(1366,900);social.show();social.setIdentity(me);settle(80);
+    auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");auto* send=social.findChild<QPushButton*>("pgn-social-send-0");
+    auto* bar=social.findChild<QWidget*>("pgn-social-link-bar");auto* words=social.findChild<QLabel*>("pgn-social-link-text");auto* wait=social.findChild<QPushButton*>("pgn-social-link-wait");auto* drop=social.findChild<QPushButton*>("pgn-social-link-drop");
+    check(box&&send&&bar&&words&&wait&&drop&&!bar->isVisible()&&social.linkPreviews(),"The preview of a link has no place above the box");
+    const QString link="https://www.youtube.com/watch?v=abc";social::LinkPreview found;found.url=link;found.title="A record prime gap";found.description="How it was found";found.site="YouTube";
+    const auto answer=[&](int n,const QString& id){social::SendResult r;r.identity=sent[n].identity;r.channel=sent[n].channel;r.requestId=sent[n].requestId;r.outcome=social::SendOutcome::Posted;r.messageId=id;answers[n](r);};
+    // Any other link: nothing is asked. A link that is still being typed: nothing is asked before the words stand still.
+    box->setPlainText("See https://example.org/page and http://www.youtube.com/watch?v=abc");settle(1100);check(asked.isEmpty()&&!bar->isVisible(),"A page was asked for a link whose site is not listed");
+    box->setPlainText("See "+link);settle(200);check(asked.isEmpty(),"The page of a link is asked while it is still being written");
+    settle(900);check(asked==QStringList{link}&&bar->isVisible()&&wait->isVisible()&&words->text()=="youtube.com","The page of a listed site is not being read, or nothing says so");
+    settle(250);check(wait->property("pgn_loading_step").toString().startsWith("Reading the page"),"Reading the page does not show the loading animation");
+    box->setPlainText("See "+link+" tonight");settle(1100);check(asked.size()==1,"The same link was asked twice");
+    told(found);settle();check(bar->isVisible()&&!wait->isVisible()&&words->text().contains("YouTube")&&words->text().contains("A record prime gap"),"The preview that will be sent is not shown above the box");
+    send->click();settle();check(sent.size()==1&&sent[0].bbcode.contains(link)&&sent[0].parents.isEmpty()&&!bar->isVisible(),"The message did not go first, or the preview stayed above the box");
+    answer(0,"posted-1");settle();check(sent.size()==2&&sent[1].parents==QStringList{"posted-1"}&&sent[1].channel==sent[0].channel,"The preview does not follow its message as an answer to it");
+    {const auto back=social::preview::decode(sent[1].bbcode);check(back&&back->url==link&&back->title==found.title&&back->description==found.description,"What follows the message is not the preview that was shown");}
+    // The cross: this link goes without a preview, and is not asked again while it is being written.
+    box->setPlainText("Again "+link);settle(1100);check(asked.size()==2&&bar->isVisible(),"A second message with a link is not prepared");
+    told(found);settle();drop->click();settle();check(!bar->isVisible(),"The preview cannot be refused");
+    box->setPlainText("Again "+link+" please");settle(1100);check(asked.size()==2&&!bar->isVisible(),"A refused preview comes back while the message is written");
+    send->click();settle();answer(2,"posted-2");settle();check(sent.size()==3&&!sent[2].bbcode.startsWith(social::chatPreviewMark()),"A refused preview was sent");
+    // Sent before the page has answered: the message goes at once, the preview follows when the page answers.
+    box->setPlainText("Quick "+link);send->click();settle();check(sent.size()==4&&asked.size()==3,"A link sent at once is not prepared");
+    answer(3,"posted-3");settle();check(sent.size()==4,"A preview was sent before its page answered");
+    told(found);settle();check(sent.size()==5&&sent[4].parents==QStringList{"posted-3"}&&social::preview::decode(sent[4].bbcode),"The preview of a link sent at once never follows");
+    // A page that tells nothing, or tells of another link: no preview.
+    box->setPlainText("Empty "+link);settle(1100);told(std::nullopt);settle();check(!bar->isVisible(),"A page that tells nothing shows a preview");
+    send->click();settle();answer(5,"posted-4");settle();check(sent.size()==6,"A preview was sent for a page that tells nothing");
+    {auto other=found;other.url="https://www.youtube.com/watch?v=other";box->setPlainText("Other "+link);settle(1100);told(other);settle();check(!bar->isVisible(),"A preview of another link is shown");box->clear();settle(1100);}
+    // Turned off: nothing is asked any more; turned on again, it is.
+    const int before=asked.size();social.setLinkPreviews(false);box->setPlainText("Off "+link);settle(1100);check(asked.size()==before&&!bar->isVisible()&&!QSettings().value("social/linkPreviews",true).toBool(),"A page is asked although previews are turned off");
+    social.setLinkPreviews(true);settle();check(asked.size()==before+1&&bar->isVisible(),"Previews cannot be turned on again");
+    // The box's own menu holds the choice.
+    {QContextMenuEvent open(QContextMenuEvent::Mouse,QPoint(8,8),box->viewport()->mapToGlobal(QPoint(8,8)));QApplication::sendEvent(box->viewport(),&open);settle(80);
+     auto* menu=social.findChild<QMenu*>("pgn-social-draft-menu");QAction* choice=nullptr;if(menu)for(auto* action:menu->actions())if(action->objectName()=="pgn-social-link-previews")choice=action;
+     check(menu&&choice&&choice->isCheckable()&&choice->isChecked()&&menu->actions().size()>3,"The message box's menu does not hold the choice about link previews, or lost its usual entries");
+     choice->trigger();check(!social.linkPreviews(),"The menu's choice does not turn link previews off");menu->close();settle(80);social.setLinkPreviews(true);}
+    box->clear();settle(60);
+}
 int main(int argc,char** argv){
     try{
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QCoreApplication::setOrganizationName("PGN-test-social-timeline");QSettings().clear();   // the members width starts unset
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();cards();chainGoldCards();members();widget();recordRanges();pointer();view(temp.path()+"/drafts.json");savedChat(temp.path()+"/saved");channels(temp.path()+"/channels/drafts.json");
+        rows();cards();chainGoldCards();members();widget();recordRanges();pointer();view(temp.path()+"/drafts.json");savedChat(temp.path()+"/saved");linkFlow(temp.path()+"/links/drafts.json");channels(temp.path()+"/channels/drafts.json");
         QSettings().clear();std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

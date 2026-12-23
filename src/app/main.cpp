@@ -56,6 +56,7 @@
 #include <QElapsedTimer>
 #include "ui/vanity_view.h"
 #include "ui/social_view.h"
+#include "ui/social_link_network.h"
 #include "ui/social_leaderboard_table.h"
 #include <cmath>
 #include "ui/social_access_session.h"
@@ -1619,9 +1620,20 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const QPointer<pgn::ui::SocialDisplaySession> target=*displayConnection;
   pgn::ui::requestWalletDisplayLink(inspectWallet,"validateaddress",{address},[displayConnection,target](QJsonValue value,QString error){if(!target||*displayConnection!=target)return;const auto object=value.toObject();if(error.isEmpty()&&object["isvalid"]==true)target->open(object["scriptPubKey"].toString());else target->open();});
  };
+ // Roles, channels, sanctions, removed messages: signed by the wallet like a message, judged by every Horizon.
+ socialServices.govern=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().govern(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat is not connected yet.",{}});};
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
+ socialServices.setFace=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat is not connected yet."});};
+ // A link's preview: the page of a link the member writes is read once, on this computer, for the listed sites only
+ // (ui/social_link_page.h); the readers of the message never contact the site.
+ {const QPointer<pgn::ui::SocialLinkFetcher> linkFetcher(new pgn::ui::SocialLinkFetcher(pgn::ui::linkNetwork(new QNetworkAccessManager(qApp)),pgn::ui::SocialLinkFetcher::DeadlineMs,qApp));
+  socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
+ // conversation and in the members column, on every computer that shares this chat identity.
+ pgn::ui::addProfileTool(toolsButton,QString::fromUtf8("Profile picture\u2026"),[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(false);});
+ pgn::ui::addProfileTool(toolsButton,"Remove profile picture",[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(true);});
  if(roleSelector)roleSelector->networkNodeName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){
   if(!weak||end.size()<8)return QString{};
   const auto names=weak->property("pgn_miner_names").toHash();
@@ -1737,7 +1749,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    *socialPreparing=false;if(!socialWeak||e!=*socialEpoch||pgn::ui::walletSocialBinding(inspectWallet)!=binding||
       (portableProfile&&portableProfile->binding()!=profileSlot)||!error.isEmpty())return;
    const auto address=verified.value("address").toString(),genesis=verified.value("genesis").toString();
-   const auto script=verified.value("script").toString();pgn::social::CoreSocialContext context{{genesis,script},address,QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()),"global",testnetMode?QString("PGN Testnet"):QString("PGN Mainnet")};
+   const auto script=verified.value("script").toString();pgn::social::CoreSocialContext context{{genesis,script},address,QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()),"global",testnetMode?QString("PGN Testnet"):QString("PGN Mainnet")};context.decisionsFile=pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/chat-decisions.json";   // public, the same for every identity of this network
    pgn::social::CoreSocialCrypto crypto;
    crypto.sign=[inspectWallet,address,genesis,script,portableProfile,profileSlot](QByteArray message,auto done){
     if(!profileSlot.isEmpty()){
