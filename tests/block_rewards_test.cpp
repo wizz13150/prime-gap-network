@@ -216,6 +216,29 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       view.followTip(tip);view.followTip(tip-1);QApplication::processEvents();require(coinbases==3,"the same tip is read twice");}
      tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
      tip=36;require(opened()==0,"a node that caught up read everything again");}
+    // What the explorer shows of a block: who won it, what it inscribed, what it settled, and who audited.
+    {QTemporaryDir folder;using Store=rewards::RewardStore;const auto genesis=QString(64,'6');Store store;require(store.open(folder.path(),genesis,"policy"),"fixture");
+     const auto award=[](rewards::Kind kind,const char* owner,const char* ticket,qint64 coin,int claimed){rewards::Award a;a.kind=kind;a.owner=owner;a.ticketNumber=ticket;a.request=QString("r")+ticket;a.coin=coin;a.claimedAt=claimed;a.gap=1300;a.lower="150000000000000000001";a.merit=28.5;return a;};
+     const auto block=[&](int height,qint64 time,QVector<rewards::Award> awards){rewards::BlockRewards b;b.height=height;b.hash=QString::number(height).rightJustified(64,'0');b.time=time;b.gold=true;b.awards=std::move(awards);return b;};
+     const auto settled=[](const char* number,const char* owner,int height,QStringList auditors){rewards::Report r;r.request=QString("r")+number;r.ticketRequest=QString("t")+number;r.ticketNumber=number;r.owner=owner;r.start="150000000000000000000";r.end="150000250000000000000";r.height=height;r.targetHeight=height;r.auditors=auditors;return r;};
+     using K=rewards::Kind;
+     require(store.beginReports()&&store.addReports({settled("9","aa",2,{"bb","aa"}),settled("8","bb",1,{"aa","aa"})})&&store.endReports(),"fixture reports");
+     require(store.add(block(1,10000,{award(K::Gold,"aa","8",100,1)}),28*65536,"l")&&store.add(block(2,10600,{award(K::Gold,"bb","9",100,2),award(K::Silver,"aa","8",30,1),award(K::Rust,"bb","8",3,1)}),28*65536,"l")
+      &&store.add(block(3,21000,{award(K::Gold,"aa","9",100,3),award(K::Bronze,"aa","9",20,2)}),29*65536,"l"),"fixture blocks");
+     const auto lines=store.summaries(1,3,true);require(lines.size()==3&&lines[1].owner=="bb"&&lines[1].gap==1300&&lines[1].rosettes[0]==1&&lines[1].rosettes[1]==0&&lines[1].rosettes[2]==1&&lines[1].rosetteCoins==33&&lines[1].coins==133,"one line of a block is wrong");
+     require(std::abs(lines[1].searched-5e14)<1e6&&std::abs(lines[2].searched-2.5e14)<1e6,"the power of the network counts other ranges than those of its window");
+     require(store.inscribed(1).size()==2&&store.inscribed(1)[0].height==2&&store.inscribed(2).size()==1&&store.inscribed(3).isEmpty(),"the rosettes a block inscribed are not those the next one pays");
+     const auto two=store.settled(2);require(two.size()==1&&two[0].report.ticketNumber=="9"&&two[0].report.auditors==QStringList{"bb","aa"}&&two[0].paid==QList<int>{2,0,1,0},"a settled ticket lost its auditors or what it was paid");
+     require(store.ticketSettled("8").size()==1&&store.ticketSettled("8")[0].report.auditors==QStringList{"aa","aa"}&&store.ticketSettled("").isEmpty(),"the report of a ticket is not found by its number");
+     const auto who=store.miners(3);require(who.size()==2&&who[0].owner=="aa"&&who[0].last100==2&&who[0].golds==2&&who[0].first==1&&who[0].last==3&&who[0].rosettes==2&&who[0].coins==250&&who[1].last1000==1,"the shares of the miners are wrong");
+     require(store.heightAt(10001)==2&&store.blockLike(QString(63,'0'))==1&&store.blockLike("ffff")<0,"a block is not found by its time or by the start of its hash");
+     // A file kept by an earlier version has no lines: they are made once from what it holds, and its list is read again.
+     store.close();sqlite3* raw{};require(sqlite3_open(QDir(folder.path()).filePath(genesis.left(16)+"-rewards.sqlite").toUtf8().constData(),&raw)==SQLITE_OK,"fixture file");
+     for(const auto* sql:{"DROP TABLE summary","DROP TABLE audited","DROP TRIGGER summary_gone","DROP INDEX award_claimed","DROP INDEX report_height","DROP INDEX report_number","DELETE FROM meta WHERE key='audited'"})require(sqlite3_exec(raw,sql,nullptr,nullptr,nullptr)==SQLITE_OK,"fixture earlier version");sqlite3_close(raw);
+     require(store.open(folder.path(),genesis,"policy")&&store.summaries(1,3).size()==3&&store.summaries(2,2)[0].rosetteCoins==33,"the blocks already read got no line");
+     bool joined=true;require(store.beginReports()&&store.addReports({settled("9","aa",2,{"bb","aa"})},&joined)&&!joined&&store.addReports({settled("8","bb",1,{"aa","aa"})},&joined)&&!joined&&store.endReports()&&store.settled(1)[0].report.auditors.size()==2,"the auditors of the reports already kept were not read once");
+     require(store.beginReports()&&store.addReports({settled("9","aa",2,{"bb","aa"})},&joined)&&joined&&store.endReports(),"the whole list is read again at each pass");
+     store.clear();require(store.summaries(1,3).isEmpty()&&store.settled(2).isEmpty()&&store.miners(3).isEmpty(),"a cleared store kept lines");}
     // Rosettes found and not paid yet, read from the node's own file: every miner's, each counted once, none already paid.
     {QTemporaryDir folder;const auto file=folder.filePath("publications.sqlite"),genesis=QString(64,'7');const qint64 target=28*65536;
      const auto ticket=[&](char fill,const char* number){rewards::WaitingTicket t;t.number=number;t.request=request(fill);t.start="150000000000000000000";t.end="150000250000000000000";t.target=target;return t;};
