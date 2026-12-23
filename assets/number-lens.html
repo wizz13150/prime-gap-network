@@ -6047,8 +6047,9 @@ show(location.hash.slice(1));
   // The figures above every view.
   function band() {
     const c = store.chain, top = c.gaps.length ? best(c) : null, set = (id, text) => { const e = byId(id); if (e && e.textContent !== text) e.textContent = text; };
-    set("band-block", live.status === "ready" ? n0(live.meta.height) : live.status === "unavailable" ? "Not connected" : "…");
-    set("band-tickets", live.status === "ready" ? n0(live.rows.length) : "—"); set("band-gaps", c.status === "ready" ? n0(c.gaps.length) : c.status === "unavailable" ? "Full node only" : "…"); set("band-merit", top ? f2(top.merit) : "—");
+    const starting = live.role === "full_node";  // its own node answers late while it starts: Horizon asks again until it does
+    set("band-block", live.status === "ready" ? n0(live.meta.height) : live.status === "unavailable" && !starting ? "Not connected" : "…");
+    set("band-tickets", live.status === "ready" ? n0(live.rows.length) : "—"); set("band-gaps", c.status === "ready" ? n0(c.gaps.length) : c.status === "unavailable" && !starting ? "Full node only" : "…"); set("band-merit", top ? f2(top.merit) : "—");
     const o = store.own, say = (x, where, wait) => x.status === "ready" ? plural(x.gaps.length, "gap") + " in " + plural(x.byTicket.size, "ticket") + where : x.status === "unavailable" ? x.error || "Not available here." : wait;
     set("card-gaps", say(c, ", with both primes, merit and block.", "Reading the blocks of the chain…")); set("card-own", say(o, " of this computer.", "Reading your reports…"));
     for (const b of document.querySelectorAll('#native-source-export [data-export^="published-"],#native-source-export [data-export="own-gaps-csv"]')) b.disabled = !(b.dataset.export === "own-gaps-csv" ? o : c).gaps.length;
