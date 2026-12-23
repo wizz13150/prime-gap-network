@@ -373,7 +373,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    need(broadTable->item(0,9)->text()=="2","a waiting rosette is never counted as paid");
    // Rosettes come after their report, while the page stays the same: the next read of the page asks for them again.
    QElapsedTimer late;late.start();while(late.elapsed()<15100)app.processEvents(QEventLoop::AllEvents,50);const int before=asked;broad.hide();broad.show();for(int n=0;n<6;++n)app.processEvents();need(asked==before+1,"an unchanged page asks again for the rosettes found meanwhile");}
-  {QPixmap shot(broadTable->viewport()->size());broadTable->viewport()->render(&shot);need(!shot.isNull(),"the Ticket cell with its rosettes paints");}}
+  {QPixmap shot(broadTable->viewport()->size());broadTable->viewport()->render(&shot);need(!shot.isNull(),"the Ticket cell with its rosettes paints");}broad.readWaitingRosettes=nullptr;}
  // The blocks a Gold found come from the coinbases (Rewards), never from the report's settling "block"/"height".
  {QJsonArray goldReports;goldReports.append(QJsonObject{{"request_id","r290"},{"gold",true},{"height",120}});goldReports.append(QJsonObject{{"request_id","r301"},{"gold",false}});
   goldReports.append(QJsonObject{{"request_id","r9"},{"gold",true},{"gold_blocks",QJsonArray{9}}});QJsonObject goldPage;goldPage.insert("reports",goldReports);
