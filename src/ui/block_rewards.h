@@ -56,6 +56,7 @@ struct Output { qint64 value{}; QByteArray script; };
 struct Report {
     QString request,ticketRequest,ticketNumber,owner,ticket,detailsRoot,start,end;
     int height{},targetHeight{};
+    QStringList auditors;     // scripts of its first and second audit, once both passed
 };
 struct Award {
     int height{};QString block;qint64 time{};Kind kind{Kind::Gold};qint64 coin{};
@@ -183,6 +184,7 @@ struct ReportBook {
             const bool validated=row.value("state")=="audits_passed"&&row.value("scientific_accepted").toBool()&&audit.value("audited").toBool()&&passedSlots==QList<int>{0,1};
             const bool early=validated&&passedHeights==QSet<int>{report.height};
             report.targetHeight=early&&!jobs.isEmpty()?jobs.first().toObject().value("issued").toInt():report.height;
+            if(validated)for(const auto& j:jobs)if(j.toObject().value("state")=="passed")report.auditors<<j.toObject().value("actor").toString();
             add(report);read.append(report);
         }
         return read;
@@ -275,6 +277,9 @@ public:
     int height()const{return height_;}
     QString hash()const{return hash_;}
     int pendingClaims()const{return int(pending_.size());}
+    // The rosettes the last Gold inscribed. The next Gold pays them: until then they have no coin.
+    QVector<Award> inscribed()const{QVector<Award> out;for(const auto& p:pending_){Award a;a.kind=p.colour;a.owner=p.owner;a.request=p.request;a.ticketNumber=p.ticketNumber;a.gap=p.gap;a.lower=p.lower;a.merit=detail::merit(p.gap,p.lower);a.claimedAt=p.claimedAt;out.append(a);}
+        std::stable_sort(out.begin(),out.end(),[](const Award& a,const Award& b){return a.kind<b.kind;});return out;}
     // The tickets keep their place and take another number (RewardStore::renumber).
     void shiftTickets(qint64 by){for(auto& p:pending_)if(!p.ticketNumber.isEmpty())p.ticketNumber=QString::number(p.ticketNumber.toLongLong()+by);}
     // What the next block needs: everything but the policy, which the genesis gives again.
