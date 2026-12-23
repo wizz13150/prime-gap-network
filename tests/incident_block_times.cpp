@@ -114,6 +114,10 @@ QJsonObject staleDetail()
     if(!refresh)std::exit(4);
     auto selected=[&](){return view.property("pgn_selected_ticket_evidence").toJsonObject()
                              .value("bestblockhash").toString();};
+    // The tab opens with no ticket selected (Alex): the reader picks one.
+    auto* table=view.findChild<QTableWidget *>("pgn-network-ticket-table");
+    if(!table||!table->rowCount())std::exit(6);
+    table->selectRow(0);pump();
     QJsonObject result{{"before",selected()}};
     page=one(second);
     page.insert("audits",QJsonArray{});

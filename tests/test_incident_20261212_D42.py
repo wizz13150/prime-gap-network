@@ -28,7 +28,8 @@ class Replacement(unittest.TestCase):
     def test_incomplete_page_cannot_promote_an_old_cached_or_returned_gold(self):
         thin = self.views['thin']
         self.assertEqual(thin['before'], 'a' * 64)
-        self.assertEqual((thin['waiting'], thin['foreign']), ('', ''))
+        # The evidence of the old block stays until the new one is read; one from another block is refused.
+        self.assertEqual((thin['waiting'], thin['foreign']), ('a' * 64, ''))
         self.assertEqual(thin['after'], 'b' * 64)
 
     def check_new_block(self, key):
