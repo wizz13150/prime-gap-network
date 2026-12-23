@@ -48,6 +48,16 @@ int main(int argc,char** argv){try{
     need(replay.Json().write()==initial,"replayed report not counted twice");
     LeaderboardRosettes today;today.Observe(example,root,false,hash);today.Observe(example,root,true,hash);
     for(const auto& count:today.counts)need(count==0,"earlier record not recounted today");
+    // One logarithm per record gives the same verdicts and the same merit as one per question.
+    for(const uint64_t gap:{1100u,1280u,1286u,1300u,1392u,1862u,1864u,1866u,1900u})for(const Integer lower:{Integer{"150000000000000000001"},Integer{"150900000000000000007"}}){
+        const auto bounds=naturalLogBounds(lower,{192,128},{1024,256,256});
+        for(int target=20;target<=42;++target)for(const int denominator:{1,3,10})
+            need(CompareLeaderboardGap(bounds,Integer{gap},Integer{target*denominator+denominator/2},Integer{denominator})==
+                 compareMerit(lower,Integer{gap},Integer{target*denominator+denominator/2},Integer{denominator},{192,128},{1024,256,256}),"shared logarithm changes no verdict");
+        LeaderboardRosetteTotals direct,shared;direct.ObserveLargestGap(lower,gap);shared.ObserveLargestGap(gap,MeritOfLeaderboardGap(bounds,gap));
+        need(direct.largest_gap==gap&&shared.largest_gap==gap&&direct.largest_gap_merit_hundredths==shared.largest_gap_merit_hundredths&&
+             direct.largest_gap_merit_above_40==shared.largest_gap_merit_above_40&&shared.largest_gap_merit_hundredths,"shared logarithm changes no merit");
+    }
     LeaderboardRosettes missing;missing.Observe(body("150000000000000000001",1900,""),root,true,hash);
     need(missing.complete[0]&&missing.counts[0]==1,"Q does not require moving target");
     need(!missing.complete[1]&&!missing.Json()["g"].exists("count"),"missing target never fake zero");

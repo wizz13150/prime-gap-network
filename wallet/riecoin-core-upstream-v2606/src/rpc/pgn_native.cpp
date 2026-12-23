@@ -34,6 +34,7 @@
 #include <pgn/native_leaderboard_profiles.h>
 #include <pgn/social.h>
 #include <pgn/validated_range_coverage.h>
+#include <pgn/leaderboard_gold_records.h>
 #include <pgn/leaderboard_snapshot_cache.h>
 #include <pgn/audit_activity_selection.h>
 #include <pgn/ticket_atlas_projection.h>

@@ -44,11 +44,33 @@ LeaderboardWinner ReadLeaderboardWinner(const CTransaction& coinbase, const Enco
  }
  throw std::invalid_argument("Accepted Gold block is missing its winning gap");
 }
-void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const VerifiedNativeRequestBlock& block,const CBlockIndex& anchor,
-    const CCoinsView& history_view,const NativeRequestHistoryArchive& archive,const NativeBlockScienceBudget& budget,
-    const NativeAuditLedger& ledger,const RosetteReports& reports,const LeaderboardBindings& bindings,
-    LeaderboardGoldTotals& totals,std::map<int32_t,ChainSciencePolicy>& policies)
+// The bindings of the whole branch may be given: one made later than the
+// record never applies to it (LeaderboardOperatorAt).
+void TallyLeaderboardGoldRecords(const std::vector<LeaderboardGoldRecord>& records,int32_t height,
+                                 const LeaderboardBindings& bindings,LeaderboardGoldTotals& totals)
 {
+ for(const auto& record:records){
+  auto& row=totals[LeaderboardOperatorAt(bindings,record.owner,record.identity_height)];
+  auto& stats=row.rosettes;
+  row.signing_scripts.emplace(record.owner.begin(),record.owner.end());
+  row.last_activity_height=std::max(row.last_activity_height,height);
+  stats.ObserveLargestGap(record.gap,record.merit);
+  const auto increment=[&](size_t which){
+   if(stats.counts[which]==std::numeric_limits<uint64_t>::max())throw std::overflow_error("Leaderboard counter exhausted");
+   ++stats.counts[which];
+  };
+  increment(record.tier);
+  if(record.q==MeritDecision::Meets)increment(0);
+  else if(record.q==MeritDecision::Indeterminate)stats.complete[0]=false;
+ }
+}
+std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateManager& manager,const VerifiedNativeRequestBlock& block,const CBlockIndex& anchor,
+    const CCoinsView& history_view,const NativeRequestHistoryArchive& archive,const NativeBlockScienceBudget& budget,
+    const NativeAuditLedger& ledger,const RosetteReports& reports,std::map<int32_t,ChainSciencePolicy>& policies)
+{
+ std::vector<LeaderboardGoldRecord> records;
+ constexpr LogAccuracy accuracy{192,128};
+ constexpr ArithmeticLimits arithmetic{1024,256,256};
  const EncodingLimits limits{0,budget.maximum_payload_bytes,32,0};
  const auto* parent=anchor.GetAncestor(block.Height()-1);
  if(!parent)throw std::runtime_error("Accepted Gold parent unavailable");
@@ -63,35 +85,26 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
   return report->second;
  };
  const auto tally=[&](const CScript& script,int32_t identity_height,
-                      const std::pair<Integer,Integer>& record,size_t tier){
-  auto& row=totals[LeaderboardOperatorAt(bindings,script,identity_height)];
-  auto& stats=row.rosettes;
-  row.signing_scripts.emplace(script.begin(),script.end());
-  row.last_activity_height=std::max(row.last_activity_height,block.Height());
-  stats.ObserveLargestGap(record.first,record.second.convert_to<uint64_t>());
-  const auto increment=[&](size_t which){
-   if(stats.counts[which]==std::numeric_limits<uint64_t>::max())throw std::overflow_error("Leaderboard counter exhausted");
-   ++stats.counts[which];
-  };
-  increment(tier);
-  const auto q=compareMerit(record.first,record.second,Integer{40},Integer{1},{192,128},{1024,256,256});
-  if(q==MeritDecision::Meets)increment(0);
-  else if(q==MeritDecision::Indeterminate)stats.complete[0]=false;
+                      const std::pair<Integer,Integer>& record,size_t tier,const LogBounds& bounds){
+  const auto gap=record.second.convert_to<uint64_t>();
+  records.push_back({script,identity_height,gap,MeritOfLeaderboardGap(bounds,gap),uint8_t(tier),
+                     CompareLeaderboardGap(bounds,record.second,Integer{40},Integer{1})});
  };
  // The archived coinbase is already authenticated against a script-valid
  // block. Read the public evidence fields without rerunning primality checks.
  const auto [request,report_root,winner]=ReadLeaderboardWinner(coinbase,limits);
+ const auto winning_bounds=naturalLogBounds(winner.first,accuracy,arithmetic);
  const auto winning_claim=compact_gold_audit::ReadGoldClaim(coinbase,{budget.maximum_payload_bytes,1,budget.signature});
  if(winning_claim){
   if(winning_claim->request!=request)throw std::runtime_error("Accepted Gold winner request differs");
-  tally(winning_claim->owner,block.Height(),winner,1);
+  tally(winning_claim->owner,block.Height(),winner,1,winning_bounds);
  }else{
   if(!followups||compact_gold_audit::HasGoldClaim(coinbase))
    throw std::runtime_error("Accepted Gold winner attribution unavailable");
   const auto& report=owner(request);
   if(report.details_root!=report_root||!NativeAuditReportQualified(ledger,report))
    throw std::runtime_error("Accepted Gold follow-up differs from its audited report");
-  tally(report.owner,block.Height(),winner,1);
+  tally(report.owner,block.Height(),winner,1,winning_bounds);
  }
  const auto claims=ReadGoldRosetteOutputs(coinbase,rosette_budget);
  if(!claims)throw std::runtime_error("Accepted Gold rosette records unavailable");
@@ -121,19 +134,24 @@ void ObserveLeaderboardGoldRecords(const ChainstateManager& manager,const Verifi
   }
   const auto& policy=cached->second.Definition().evidence;
   const auto gap=ReadCertifiedGap(claim.evidence.scientific_bytes,limits);
+  const auto bounds=naturalLogBounds(gap.first,accuracy,arithmetic);
+  const bool same=policy.accuracy.fractional_bits==accuracy.fractional_bits&&policy.accuracy.series_terms==accuracy.series_terms;
+  const auto target_bounds=same?bounds:naturalLogBounds(gap.first,policy.accuracy,policy.arithmetic);
   size_t tier=2;
   for(;tier<=4;++tier){
    const auto target=policy.target_numerator-Integer{tier-1}*policy.target_denominator;
-   const auto result=compareMerit(gap.first,gap.second,target,policy.target_denominator,policy.accuracy,policy.arithmetic);
+   const auto result=CompareLeaderboardGap(target_bounds,gap.second,target,policy.target_denominator);
    if(result==MeritDecision::Meets)break;
    if(result==MeritDecision::Indeterminate)throw std::runtime_error("Accepted Gold rosette tier unavailable");
   }
   if(tier>4)throw std::runtime_error("Accepted Gold rosette claim below its original target");
-  tally(report.owner,report.report.height,gap,tier);
+  tally(report.owner,report.report.height,gap,tier,bounds);
  }
+ return records;
 }
 std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(ChainstateManager& manager,const std::optional<uint256>& expected,LeaderboardUTCWindow window={},bool allow_build=true){
  static LeaderboardSnapshotCache cache;
+ static LeaderboardGoldRecordCache gold_records; // the single builder's own
  const auto checkExpected=[&](const CBlockIndex& tip){
   if(expected&&*expected!=tip.GetBlockHash())throw JSONRPCError(RPC_INVALID_PARAMETER,"Leaderboard snapshot reset: anchor is reorganized or no longer retained; restart pagination");
  };
@@ -145,7 +163,8 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
  }
  // Single flight for this read-only projection; never wait for this mutex
  // while holding cs_main. Other native RPC/mining paths do not acquire it.
- std::lock_guard single_builder(cache.build_mutex);
+ const auto single_builder=cache.Builder(std::chrono::seconds{3});
+ if(!single_builder)throw JSONRPCError(RPC_MISC_ERROR,"Leaderboard is being prepared; ask again in a moment");
  std::shared_ptr<const NativeAuditLedger> ledger;
  std::shared_ptr<const NativeLeaderboardSnapshot> previous;
  const CBlockIndex* anchor{};const void* state{};uint256 genesis;
@@ -164,7 +183,7 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
   science_budget=&*manager.m_options.pgn_candidate_science_budget;
   archive_budget=science_budget->schedule.archive;
   history_view=LeaderboardHistoryAnchorView::Capture(manager.ActiveChainstate().CoinsTip(),*anchor);
-  previous=cache.BeginBuild(state,genesis,manager.ActiveChain());
+  previous=cache.BeginBuild(state,genesis,manager.ActiveChain(),window);
  }
  LeaderboardBindings bindings=previous?previous->bindings:LeaderboardBindings{};
  LeaderboardBindAuthority(bindings,*ledger);
@@ -174,27 +193,41 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
  if(gold&&increment)for(const auto& row:previous->rows)if(row.rosettes.largest_gap)
   gold_totals.emplace(row.operator_id,LeaderboardGoldRecords{row.rosettes,row.signing_scripts,row.last_activity_height});
  std::map<int32_t,ChainSciencePolicy> science_policies;
- const auto rosette_reports=RosetteReportsAt(*ledger,anchor->nHeight);
- const int32_t first=increment?previous->height+1:1;
+ std::optional<RosetteReports> rosette_reports;
+ // What each block still owes this projection: its enrollments when no kept
+ // projection has read them, its records when it stands in the window.
+ const int32_t first=increment?previous->height+1:1,enrolled=previous?previous->height:0;
+ struct Step{const CBlockIndex* index;bool enroll,gold;LeaderboardBlockRecords records;bool Load()const{return enroll||(gold&&!records);}};
+ std::vector<Step> steps;
+ for(const auto* index=anchor;index&&index->nHeight>=first;index=index->pprev){
+  const bool in_window=gold&&(!window.utc_start||window.Contains(index->GetBlockTime()));
+  if(index->nHeight<=enrolled&&!in_window)continue;
+  steps.push_back({index,index->nHeight>enrolled,in_window,in_window?gold_records.Find(index->nHeight,index->GetBlockHash()):nullptr});
+ }
+ std::reverse(steps.begin(),steps.end());
  // Copy at most sixteen authenticated immutable coinbases while locked;
  // release cs_main before decoding enrollment JSON or allocating projection
- // maps. A cold/reorg rebuild scans once, direct children scan only the child.
+ // maps. A cold/reorg rebuild scans once, direct children scan only the child,
+ // another period only adds up the records already read.
  // No page/UI poll rescans a cached tip. Every chunk rechecks the same anchor.
- for(int64_t begin=first;begin<=anchor->nHeight;begin+=16){
-  std::vector<VerifiedNativeRequestBlock> blocks;
-  {
+ for(size_t begin=0,end=0;begin<steps.size();begin=end){
+  std::map<int32_t,VerifiedNativeRequestBlock> blocks;
+  size_t loads=0;
+  for(;end<steps.size();++end)if(steps[end].Load()&&++loads>16)break;
+  if(loads){
    LOCK(cs_main);
    const auto* canonical=manager.ActiveChain()[anchor->nHeight];
    if(state!=&manager.ActiveChainstate()||manager.GetConsensus().hashGenesisBlock!=genesis||!canonical||canonical->GetBlockHash()!=anchor->GetBlockHash())
     throw JSONRPCError(RPC_INVALID_PARAMETER,"Leaderboard snapshot reset: anchor was reorganized during projection");
-   for(int64_t height=begin;height<=anchor->nHeight&&height<begin+16;++height){
-    const auto loaded=archive->Load(*history_view,*anchor,int32_t(height),archive_budget);
+   for(size_t at=begin;at<end;++at)if(steps[at].Load()){
+    const auto loaded=archive->Load(*history_view,*anchor,steps[at].index->nHeight,archive_budget);
     if(!loaded.block)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated leaderboard membership history unavailable");
-    blocks.push_back(*loaded.block);
+    blocks.emplace(steps[at].index->nHeight,*loaded.block);
    }
   }
-  for(const auto& block:blocks){
-   for(const auto& output:block.Coinbase()->vout){
+  for(size_t at=begin;at<end;++at){
+   auto& step=steps[at];const auto height=step.index->nHeight;
+   if(step.enroll)for(const auto& output:blocks.at(height).Coinbase()->vout){
    if(!IsNativeAuditScript(output.scriptPubKey))continue;
    const auto event=DecodeNativeAuditEnvelope(output.scriptPubKey);
    if(!event)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated leaderboard event unavailable");
@@ -206,12 +239,17 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
    // ReadRpcAuditLedger has already verified the native authority signatures
    // and event sequence. Match these exact authenticated branch bytes to it.
    if(!id||member==ledger->participants.end()||member->second.operator_id!=*id)throw JSONRPCError(RPC_MISC_ERROR,"Leaderboard binding provenance mismatch");
-    LeaderboardBind(bindings,script,*id,block.Height());
+    LeaderboardBind(bindings,script,*id,height);
    }
-   if(gold&&(!window.utc_start||window.Contains(LeaderboardEventTime(*anchor,block.Height())))){
+   if(step.gold){
     try{
-     ObserveLeaderboardGoldRecords(manager,block,*anchor,*history_view,*archive,*science_budget,*ledger,
-                                  rosette_reports,bindings,gold_totals,science_policies);
+     if(!step.records){
+      if(!rosette_reports)rosette_reports=RosetteReportsAt(*ledger,anchor->nHeight);
+      step.records=std::make_shared<const std::vector<LeaderboardGoldRecord>>(ReadLeaderboardGoldRecords(manager,blocks.at(height),*anchor,
+          *history_view,*archive,*science_budget,*ledger,*rosette_reports,science_policies));
+      gold_records.Keep(height,step.index->GetBlockHash(),step.records);
+     }
+     TallyLeaderboardGoldRecords(*step.records,height,bindings,gold_totals);
     }catch(const std::exception& error){throw JSONRPCError(RPC_MISC_ERROR,error.what());}
    }
   }

@@ -323,6 +323,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView broad([&](int,NetworkWorkView::Result consume){consume(broadPage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"wide95bit page needs no detail read");});broad.resize(640,800);broad.show();for(int n=0;n<6;++n)app.processEvents();broad.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);app.processEvents();
  auto* broadTable=broad.findChild<QTableWidget*>("pgn-network-ticket-table");const auto broadCount=pgn::ui::positionFormats(last);QString broadText;
  for(QTreeWidgetItemIterator item(broad.findChild<QTreeWidget*>());*item;++item)if((*item)->text(0)=="Positions")broadText=(*item)->text(1);
+ {
+  // Rosettes and their badges stay inside their row: the row above, drawn again under the pointer, wiped what stood on it (Alex, 23 Dec 2026).
+  auto* column=broad.findChild<QTableWidget*>("pgn-network-ticket-table");auto* painterOf=column->itemDelegateForColumn(7);
+  QTableWidgetItem sample;sample.setData(pgn::ui::gapRosetteCountsRole,QVariantList{2,12,3,5});sample.setData(pgn::ui::gapRosetteWaitingRole,QVariantList{0,1,0,0});
+  const int row=column->rowCount();column->setRowCount(row+1);column->setItem(row,7,new QTableWidgetItem(sample));
+  const int height=column->verticalHeader()->defaultSectionSize();QImage sheet(220,3*height,QImage::Format_ARGB32_Premultiplied);sheet.fill(Qt::transparent);
+  {QPainter paint(&sheet);QStyleOptionViewItem option;option.widget=column;option.font=column->font();option.rect=QRect(0,height,220,height);option.decorationSize=column->iconSize();
+   painterOf->paint(&paint,option,column->model()->index(row,7));}
+  bool inside=true,drawn=false;for(int y=0;y<sheet.height();++y)for(int x=0;x<sheet.width();++x)if(qAlpha(sheet.pixel(x,y))){if(y<height||y>=2*height)inside=false;else drawn=true;}
+  need(drawn&&inside,"rosettes and badges stay inside their row");column->setRowCount(row);
+ }
  need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
  need(broadTable->item(0,1)->text()=="0"&&broadTable->item(0,1)->toolTip().contains("[0, "+last+")"),"the range start is shown and the exact95bit interval stays in the tooltip");
  // Robert (13 Dec 2026): range starts in scientific notation, and the best Gold merit of each range.

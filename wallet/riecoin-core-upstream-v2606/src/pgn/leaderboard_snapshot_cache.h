@@ -4,8 +4,13 @@
 #include <pgn/native_leaderboard.h>
 #include <chain.h>
 #include <coins.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace pgn::core {
 // Capture actual authenticated state while locked. This is deliberately NOT
@@ -33,30 +38,51 @@ inline bool LeaderboardAnchorCanonical(const NativeLeaderboardSnapshot& snapshot
 }
 class LeaderboardSnapshotCache {
     std::mutex mutex_;
-    std::shared_ptr<const NativeLeaderboardSnapshot> newest_,previous_;
+    std::vector<std::shared_ptr<const NativeLeaderboardSnapshot>> kept_; // newest first
+    std::timed_mutex build_mutex_;
+    std::atomic<int> waiting_{0};
     static bool Matches(const std::shared_ptr<const NativeLeaderboardSnapshot>& value,const void* state,const uint256& genesis,const CChain& active){
         return value&&value->chainstate==state&&value->genesis==genesis&&LeaderboardAnchorCanonical(*value,active);
     }
 public:
-    std::mutex build_mutex;
+    static constexpr int MaximumWaiters = 2;
+    // One request builds. At most two others wait for it, for a bounded time;
+    // the rest are answered at once, so a long build never holds the node's
+    // HTTP workers (they all waited here on 23 Dec 2026). Empty = busy.
+    std::unique_lock<std::timed_mutex> Builder(std::chrono::milliseconds patience){
+        std::unique_lock builder(build_mutex_,std::try_to_lock);
+        if(builder)return builder;
+        if(waiting_.fetch_add(1)<MaximumWaiters)(void)builder.try_lock_for(patience);
+        waiting_.fetch_sub(1);
+        return builder;
+    }
     std::shared_ptr<const NativeLeaderboardSnapshot> Get(const void* state,const uint256& tip,const uint256& genesis,const CChain& active,LeaderboardUTCWindow window={}){
         AssertLockHeld(cs_main);std::lock_guard guard(mutex_);
-        for(const auto& value:{newest_,previous_})if(Matches(value,state,genesis,active)&&value->tip==tip&&value->window==window)return value;
+        for(const auto& value:kept_)if(Matches(value,state,genesis,active)&&value->tip==tip&&value->window==window)return value;
         return {};
     }
-    // Keep only one prior canonical projection before allocating a successor.
-    // At rest the retained set is at most old+new, never an all-time catalogue.
-    std::shared_ptr<const NativeLeaderboardSnapshot> BeginBuild(const void* state,const uint256& genesis,const CChain& active){
+    // The newest canonical projection of this window, or else the newest of
+    // any window (its bindings still serve). At rest each of the five periods
+    // keeps at most old+new, never an all-time catalogue: with two places for
+    // all of them, five periods asked in turn rebuilt each other for ever.
+    std::shared_ptr<const NativeLeaderboardSnapshot> BeginBuild(const void* state,const uint256& genesis,const CChain& active,LeaderboardUTCWindow window={}){
         AssertLockHeld(cs_main);std::lock_guard guard(mutex_);
-        auto keep=Matches(newest_,state,genesis,active)?newest_:Matches(previous_,state,genesis,active)?previous_:nullptr;
-        previous_.reset();newest_=keep;return keep;
+        std::erase_if(kept_,[&](const auto& value){return !Matches(value,state,genesis,active);});
+        const auto same=std::find_if(kept_.begin(),kept_.end(),[&](const auto& value){return value->window==window;});
+        if(same==kept_.end())return kept_.empty()?nullptr:kept_.front();
+        const auto keep=*same;
+        std::erase_if(kept_,[&](const auto& value){return value!=keep&&value->window==window;});
+        return keep;
     }
     void Publish(std::shared_ptr<const NativeLeaderboardSnapshot> value,const CChain& active){
         AssertLockHeld(cs_main);
         if(!LeaderboardAnchorCanonical(*value,active))throw std::runtime_error("Leaderboard snapshot reset: anchor was reorganized");
         std::lock_guard guard(mutex_);
-        previous_=Matches(newest_,value->chainstate,value->genesis,active)&&!(newest_->tip==value->tip&&newest_->window==value->window)?newest_:nullptr;
-        newest_=std::move(value);
+        std::erase_if(kept_,[&](const auto& old){return !Matches(old,value->chainstate,value->genesis,active)||
+            (old->tip==value->tip&&old->window==value->window);});
+        kept_.insert(kept_.begin(),std::move(value));
+        std::array<int,5> periods{};
+        std::erase_if(kept_,[&](const auto& old){return ++periods[old->window.utc_start?1+size_t(old->window.period):0]>2;});
     }
 };
 } // namespace pgn::core

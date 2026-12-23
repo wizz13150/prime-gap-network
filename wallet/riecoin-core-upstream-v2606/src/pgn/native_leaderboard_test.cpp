@@ -1,6 +1,7 @@
 // Synthetic known-key native archive fixture. No wallet, live chain or network.
 #include <pgn/native_leaderboard.h>
 #include <pgn/leaderboard_snapshot_cache.h>
+#include <pgn/leaderboard_gold_records.h>
 #include <pgn/chain_science_policy.h>
 #include <pgn/chain_monetary_policy.h>
 #include <pgn/candidate_reserved_science.h>
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <iostream>
+#include <thread>
 extern const TranslateFn G_TRANSLATION_FUN=[](const char* text){return std::string(text);};
 using namespace pgn::core;
 static unsigned checks{};
@@ -174,6 +176,35 @@ int main(int argc,char** argv){try{
  check(old_page&&new_page&&NativeLeaderboardPage(*old_page,2,2)["bestblockhash"].get_str()==snapshot.tip.GetHex()&&old_page->height!=new_page->height,"old-anchor pagination remains available beside new snapshot after extension");
  LeaderboardSnapshotCache utc_cache;utc_cache.Publish(std::make_shared<const NativeLeaderboardSnapshot>(utc_report_day),canonical);utc_cache.Publish(std::make_shared<const NativeLeaderboardSnapshot>(utc_validation_day),canonical);
  auto pinned_utc=utc_cache.Get(&f,snapshot.tip,f.chain,canonical,day1);check(pinned_utc&&utc_cache.Get(&f,snapshot.tip,f.chain,canonical,day0)&&!utc_cache.Get(&f,snapshot.tip,f.chain,canonical,day2)&&NativeLeaderboardPage(*pinned_utc,2,2)["utc_start"].getInt<int64_t>()==86400,"period-keyed pages preserve old anchor and UTC start across new block and midnight");
+ {
+  // Five periods asked in turn (the leaderboard's own periods, node_load.py): with two places in all they rebuilt each other for ever (23 Dec 2026).
+  LeaderboardSnapshotCache periods;std::vector<LeaderboardUTCWindow> windows{{}};
+  for(const auto period:{LeaderboardUTCPeriod::Hour,LeaderboardUTCPeriod::Day,LeaderboardUTCPeriod::Week,LeaderboardUTCPeriod::Month})windows.push_back(LeaderboardUTCWindow::At(period,86400));
+  const auto at=[&](const NativeLeaderboardSnapshot& source,const LeaderboardUTCWindow& window){auto copy=source;copy.window=window;return std::make_shared<const NativeLeaderboardSnapshot>(std::move(copy));};
+  for(const auto& window:windows){periods.BeginBuild(&f,f.chain,canonical,window);periods.Publish(at(snapshot,window),canonical);}
+  check(std::ranges::all_of(windows,[&](const auto& window){return bool(periods.Get(&f,snapshot.tip,f.chain,canonical,window));}),"the five periods are all kept at one tip");
+  const auto base=periods.BeginBuild(&f,f.chain,canonical,windows[3]);check(base&&base->window==windows[3],"a period grows from its own earlier projection");
+  periods.Publish(at(repeated,windows[3]),canonical);
+  check(periods.Get(&f,snapshot.tip,f.chain,canonical,windows[3])&&periods.Get(&f,repeated.tip,f.chain,canonical,windows[3])&&periods.Get(&f,snapshot.tip,f.chain,canonical,windows[1]),"a period keeps its old anchor and takes no place from another");
+  const auto next_hour=LeaderboardUTCWindow::At(LeaderboardUTCPeriod::Hour,90000);const auto other=periods.BeginBuild(&f,f.chain,canonical,next_hour);
+  check(other&&other->tip==repeated.tip&&!(other->window==next_hour),"a new hour borrows the newest bindings only");
+  periods.Publish(at(repeated,next_hour),canonical);periods.Publish(at(repeated,LeaderboardUTCWindow::At(LeaderboardUTCPeriod::Hour,93600)),canonical);
+  check(!periods.Get(&f,snapshot.tip,f.chain,canonical,windows[1])&&periods.Get(&f,repeated.tip,f.chain,canonical,next_hour),"past hours never pile up");
+ }
+ {
+  LeaderboardSnapshotCache busy;const auto builder=busy.Builder(std::chrono::milliseconds{0});check(bool(builder),"the first request builds");
+  std::atomic<int> refused{0},quick{0};std::vector<std::thread> callers;
+  for(int n=0;n<16;++n)callers.emplace_back([&]{const auto start=std::chrono::steady_clock::now();if(!busy.Builder(std::chrono::milliseconds{800}))++refused;if(std::chrono::steady_clock::now()-start<std::chrono::milliseconds{400})++quick;});
+  for(auto& caller:callers)caller.join();
+  check(refused==16&&quick>=16-LeaderboardSnapshotCache::MaximumWaiters,"a long build holds at most two other requests");
+ }
+ {
+  LeaderboardGoldRecordCache kept;const uint256 one=uint256::ONE;uint256 two;two.begin()[0]=2;
+  const auto records=std::make_shared<const std::vector<LeaderboardGoldRecord>>(1);kept.Keep(7,one,records);
+  check(kept.Find(7,one)==records&&!kept.Find(7,two)&&!kept.Find(8,one),"the records of a block answer for its hash only");
+  for(int height=8;height<8+int(LeaderboardGoldRecordCache::MaximumBlocks);++height)kept.Keep(height,one,records);
+  check(!kept.Find(7,one)&&kept.Size()==LeaderboardGoldRecordCache::MaximumBlocks,"the oldest records leave first");
+ }
  uint256 foreign_chain;foreign_chain.begin()[0]=88;check(!cache.Get(&f,snapshot.tip,foreign_chain,canonical)&&!cache.Get(&ledger,snapshot.tip,f.chain,canonical),"snapshot cache never crosses chain or chainstate identity");
  // A real signed enrollment AFTER the receipts must not remap those historic
  // audit counts. Public native admission allowed this previously unenrolled
