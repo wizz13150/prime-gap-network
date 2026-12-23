@@ -378,7 +378,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             if (!parent_ledger) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
             // Each group of claims is judged on the audits its own block could know: this block's on those of its parent,
             // the parent's own, read again to be paid, on those of the block before it.
-            auto prior_ledger=view.GetPgnFact(cohort) ? *parent_ledger : NativeAuditLedger{};
+            auto prior_ledger=*parent_ledger;
             if (!AppendRosetteAuditSources(view,parent,parent,history,*encoded,ranges.policy->Definition(),*parent_ledger))
                 return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             if (view.GetPgnFact(cohort)) {
