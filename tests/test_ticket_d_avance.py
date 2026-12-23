@@ -69,6 +69,13 @@ class NextTicket(base.ClientCase):
                 ranges += [self.ticket(client, number)[1]["range"] for number in (0, 1)]
         self.assertEqual(len(set(ranges)), 4)
 
+    def test_a_light_miner_is_a_newcomer_until_its_first_gold(self):
+        client = self.client(self.door())
+        self.ticket(client, 0)
+        self.assertTrue(client.is_newcomer())
+        client._door_stores[0].gold = "77"
+        self.assertFalse(client.is_newcomer())
+
     def test_a_card_whose_second_number_is_another_card_keeps_one_ticket(self):
         door = self.door()
         client = self.client(door)
@@ -119,7 +126,7 @@ class TheCardNeverWaits(unittest.TestCase):
     """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
     ANSWER = 2.0
 
-    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0):
+    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, newcomer=False, refusals=0):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
                 pause.sleep(3.0)
@@ -130,9 +137,12 @@ class TheCardNeverWaits(unittest.TestCase):
             def slow(anchor, script, number, **options):
                 miner.asked.append((number, pause.monotonic()))
                 pause.sleep(self.ANSWER)
+                if number == 1 and sum(asked == 1 for asked, _ in miner.asked) <= refusals:
+                    raise light_work_client.WorkServiceUnavailable("The full node has no place left")
                 return miner.node.observe(anchor, script, number, **options)
             miner.miner.client.observe_planned_work = slow
             miner.miner.client.ticket_worker = lambda number: AHEAD_WORKERS * (number & 1)
+            miner.miner.client.is_newcomer = lambda: newcomer
             miner.miner._planned_report_path = lambda ticket: mock.Mock(
                 is_file=lambda: ticket in miner.searched and any(name == f"end {int(ticket, 16)}"
                                                                  for name, _ in miner.events))
@@ -187,6 +197,23 @@ class TheCardNeverWaits(unittest.TestCase):
         miner = self.run_miner(last_ticket=cycle.RESERVE_AT_START_SECONDS + 1)
         second = miner.node.drawn[f"{1:064x}"]
         self.assertGreater(second - miner.at("search 0"), pause.SEARCH - pause.LEAD)
+
+    def test_a_miner_without_a_gold_asks_near_the_end(self):
+        """Fable audit, 23 Dec 2026: a door keeps 20 places for them, two for each card would halve their number."""
+        miner = self.run_miner(newcomer=True)
+        second = miner.node.drawn[f"{1:064x}"]
+        self.assertGreater(second - miner.at("search 0"), pause.SEARCH - pause.LEAD)
+
+    def test_a_refused_ask_is_made_again_during_the_same_ticket(self):
+        with mock.patch.object(cycle, "RESERVE_AGAIN_SECONDS", 0.5):
+            miner = self.run_miner(refusals=1)
+        idle = miner.at("search 1") - miner.at("end 0")
+        self.assertLess(idle, 0.5)
+
+    def test_stop_asked_while_the_audits_run_leaves_the_ticket_reserved_ahead(self):
+        miner = self.run_miner(audits=2, drain_at=pause.SEARCH + 1)
+        self.assertEqual([name for name, _ in miner.events if name.startswith(("search", "audit end"))],
+                         ["search 0", "audit end 0", "audit end 1"])
 
     def test_stop_after_this_ticket_leaves_the_one_reserved_ahead(self):
         miner = self.run_miner(drain_at=4.0)

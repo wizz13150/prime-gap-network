@@ -2034,6 +2034,10 @@ class LightWorkClient:
         return self._work_issuer_gateway(head_hash, epoch, issuer)
 
     # ------------------------------------------------------------------ the door dialogue (Light Miner alone)
+    def is_newcomer(self):
+        """A Light Miner without a Gold to show: each of its live tickets takes one of the door's places for them."""
+        return self.door_dialogue and not any(tickets.proven_gold() is not None for tickets in list(self._door_stores.values()))
+
     def ticket_worker(self, round_index):
         """The worker number of this round's ticket. The rounds alternate between the card's two numbers, so the next
         ticket is reserved while the present one is computed. One number only before the rule of the tickets per card,
