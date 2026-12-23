@@ -376,14 +376,18 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         if (!encoded->empty() || view.GetPgnFact(cohort)) {
             auto parent_ledger=ReadNativeAuditLedger(view,parent,history,budget.policy,budget.schedule,budget.signature);
             if (!parent_ledger) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
-            if (!AppendRosetteAuditSources(view,parent,history,*encoded,ranges.policy->Definition(),*parent_ledger))
+            // Each group of claims is judged on the audits its own block could know: this block's on those of its parent,
+            // the parent's own, read again to be paid, on those of the block before it.
+            auto prior_ledger=view.GetPgnFact(cohort) ? *parent_ledger : NativeAuditLedger{};
+            if (!AppendRosetteAuditSources(view,parent,parent,history,*encoded,ranges.policy->Definition(),*parent_ledger))
                 return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             if (view.GetPgnFact(cohort)) {
                 const auto prior=history.Load(view,parent,parent.nHeight,budget.schedule.archive);
                 if (!prior.block || !prior.block->Coinbase())
                     return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
                 const auto previous=ReadGoldRosetteOutputs(*prior.block->Coinbase(),rosette_budget);
-                if (!previous || !AppendRosetteAuditSources(view,parent,history,*previous,ranges.policy->Definition(),*parent_ledger))
+                if (!previous || !parent.pprev ||
+                    !AppendRosetteAuditSources(view,parent,*parent.pprev,history,*previous,ranges.policy->Definition(),prior_ledger))
                     return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             }
             const auto science_at=[&](const CBlockIndex& earlier) {
@@ -395,7 +399,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
                     return view.GetPgnFact(GoldRosetteFactKey(chain,item.claim.gap_id)).has_value() ||
                         (one_payment && view.GetPgnFact(item.claim.gap_id));
                 })) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
-            auto prior=ReadNativeGoldRosetteSettlement(view,parent,history,budget.schedule.archive,*parent_ledger,
+            auto prior=ReadNativeGoldRosetteSettlement(view,parent,history,budget.schedule.archive,prior_ledger,
                                                       rosette_budget,science_at,rosette_work);
             if (!prior) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
             rosette_claims=std::move(*own);

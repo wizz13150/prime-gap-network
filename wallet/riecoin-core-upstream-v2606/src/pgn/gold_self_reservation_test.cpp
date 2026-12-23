@@ -1230,6 +1230,44 @@ static void TicketRosettes()
     ledger.emplace(uint256::ONE, gold);
     Need(RosetteReport(RosetteReportsAt(ledger, 1), gold_claim) == &ledger.at(uint256::ONE),
          "A Gold's rosettes keep their report, whatever the height");
+
+    // A ticket audited at 5 becomes a Gold whose audit enters block 7, with a rosette of that ticket. Block 8 reads the
+    // rosettes of block 7 again to pay them: on the audit block 7 knew, or no block could follow it.
+    auto early = ticket, late = ticket;
+    early.report.height = 5;
+    late.report.height = 7;
+    early.report.commitment.root = late.report.commitment.root = Work(60, 1);
+    auto rosette = ticket_claim;
+    pgn::core::detail::Writer gap{{}, EncodingLimits{0, 4096, 32, 0}};
+    gap.domain("PGN certified gap V2");
+    gap.integer(Integer{8255});
+    gap.integer(Integer{40});
+    rosette.evidence.scientific_bytes = gap.data;
+    FactView settled{CoinsViewEmpty::Get()};
+    settled.facts.emplace(EarlyTicketRangeKey(chain, 7), FactClaim{Work(60, 1), Work(61, 1)});
+    settled.facts.emplace(EarlyGoldAuditRequestKey(chain, uint256::ONE), FactClaim{Work(60, 1), Work(61, 2)});
+    CBlockIndex sixth, seventh;
+    sixth.nHeight = 6;
+    seventh.nHeight = 7;
+    seventh.pprev = &sixth;
+    Need(RosetteAuditKnownAt(sixth, sixth) && !RosetteAuditKnownAt(seventh, sixth) && RosetteAuditKnownAt(seventh, seventh),
+         "An audit is known from the block after the one that carries it");
+    const fs::path folder{fs::temp_directory_path() / "pgn-rosette-audit-test"};
+    const NativeRequestHistoryArchive no_blocks{folder, 1 << 20};
+    const auto rows = [&](const CBlockIndex& claimed_on) {
+        NativeAuditLedger read;
+        read.audit_chain = chain;
+        read.emplace(uint256{2}, early);
+        read.emplace(uint256::ONE, late);
+        Need(AppendRosetteAuditSources(settled, seventh, claimed_on, no_blocks, {rosette}, domain, read), "Both audits are held");
+        return read;
+    };
+    const auto then = rows(sixth), now = rows(seventh);
+    Need(then.size() == 1 && then.begin()->second.report.height == 5, "Block 7 is read again on the audit of block 5");
+    Need(now.size() == 2, "Block 8 may use both");
+    const RosetteReports twice{{uint256::ONE, &late}, {uint256::ONE, &early}};
+    Need(RosetteReport(twice, rosette, 7) == &early && RosetteReport(twice, rosette, 8) == &late &&
+         !RosetteReport(twice, rosette, 5), "The leaderboard reads a rosette on an audit its block knew");
 }
 
 int main()

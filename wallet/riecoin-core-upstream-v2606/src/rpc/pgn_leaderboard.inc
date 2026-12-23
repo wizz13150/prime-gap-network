@@ -109,8 +109,8 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateMa
  const auto claims=ReadGoldRosetteOutputs(coinbase,rosette_budget);
  if(!claims)throw std::runtime_error("Accepted Gold rosette records unavailable");
  for(const auto& claim:*claims){
-  const auto* found=RosetteReport(reports,claim);
-  if(!found||found->report.height>=block.Height())
+  const auto* found=RosetteReport(reports,claim,block.Height());
+  if(!found)
    throw std::runtime_error("Accepted rosette report attribution unavailable");
   const auto& report=*found;
   const auto gold_height=report.report.height;

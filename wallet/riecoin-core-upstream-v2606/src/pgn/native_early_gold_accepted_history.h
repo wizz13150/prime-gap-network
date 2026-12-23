@@ -158,18 +158,33 @@ inline std::optional<FactClaim> TicketRosetteFact(const CCoinsView& view,const u
     }
 }
 
-inline bool AppendRosetteAuditSources(const CCoinsView& view,const CBlockIndex& tip,
+// `claimed_on` is the parent of the block that carries the claims: an audit that entered the chain with that very block,
+// or later, was unknown when they were judged. They are read again one block later, to be paid. Without this, a block
+// with the audit of a Gold and a rosette of the same ticket was valid, then no block could follow it.
+inline bool RosetteAuditKnownAt(const CBlockIndex& carrier,const CBlockIndex& claimed_on)
+{
+    return carrier.nHeight<=claimed_on.nHeight;
+}
+
+inline bool AppendRosetteAuditSources(const CCoinsView& view,const CBlockIndex& tip,const CBlockIndex& claimed_on,
     const NativeRequestHistoryArchive& history,const std::vector<GoldRosetteClaimProof>& claims,
     const RangePoolDefinition& domain,NativeAuditLedger& ledger)
 {
     const auto* manager=history.BlockSource();
     const bool tickets=TicketRosettesActive(GoldChainRulesFor(ledger.audit_chain),tip.nHeight+1);
     std::map<uint256,uint256> sources; // The root of a report and the block that carries its audit.
+    std::erase_if(ledger,[&](const auto& item) { return item.second.report.height>claimed_on.nHeight; });
+    const auto known=[&](std::optional<FactClaim> fact) -> std::optional<FactClaim> {
+        if (!fact || !manager) return fact;
+        const auto* carrier=BranchIndex(tip,manager->m_blockman.LookupBlockIndex(fact->block));
+        // An unknown carrier stays: it is refused below, as before.
+        return !carrier || RosetteAuditKnownAt(*carrier,claimed_on) ? fact : std::nullopt;
+    };
     for (const auto& claim : claims) {
         const bool held=ledger.contains(claim.request);
         const auto gold=held ? std::nullopt :
-            view.GetPgnFact(compact_gold_audit::EarlyGoldAuditRequestKey(ledger.audit_chain,claim.request));
-        const auto ticket=tickets ? TicketRosetteFact(view,ledger.audit_chain,claim,domain) : std::nullopt;
+            known(view.GetPgnFact(compact_gold_audit::EarlyGoldAuditRequestKey(ledger.audit_chain,claim.request)));
+        const auto ticket=tickets ? known(TicketRosetteFact(view,ledger.audit_chain,claim,domain)) : std::nullopt;
         if (!held && !gold && !ticket) return false;
         if (gold) sources.emplace(gold->work,gold->block);
         if (ticket) sources.emplace(ticket->work,ticket->block);
