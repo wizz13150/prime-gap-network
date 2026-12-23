@@ -9,6 +9,7 @@ from time import time
 from compact_audit_dialogue import (AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS, audit_draw_key,
                                     dialogue_challenge, job_id)
 from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, MAX_SCRIPT_WORK_BYTES
+from gold_chain_rules import ONE_HOUR
 from horizon_gold_proof import canonical_hex
 from horizon_gold_publications import Reader
 from light_gateway import CoreObservationError, DECIMAL, InvalidScope, SCRIPT, _hash, _validate_signature, _wire
@@ -34,7 +35,7 @@ def plan_roster(encoded, what):
     return scripts
 
 
-AUDIT_LEASE_SECONDS = 60 * 60
+AUDIT_LEASE_SECONDS = ONE_HOUR  # chains with an issuer; the others: reserved_seconds (gold_chain_rules.py)
 PREVIOUS_AUDIT_LEASE_SECONDS = 24 * 60 * 60
 
 

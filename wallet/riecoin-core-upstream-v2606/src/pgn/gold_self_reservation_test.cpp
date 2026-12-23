@@ -155,6 +155,13 @@ static void RuleTable()
          !PriorAnchorAllowed(autonomous, p - 1, p - 2) && !PriorAnchorAllowed(autonomous, p + 7, p) &&
          !PriorAnchorAllowed(autonomous, p, p) && !PriorAnchorAllowed(WeeklyAuditGoldRules, 1 << 20, (1 << 20) - 1),
          "An earlier anchor: below the report's block, at most the reach, only on 1b003fb5 from its height");
+    // 23 Dec 2026: from its height, a report may be audited up to 12 blocks below its own, 6 before it.
+    auto longer = autonomous;
+    longer.long_prior_anchor_from = p + 100;
+    Need(PriorAnchorAllowed(longer, p + 99, p + 93) && !PriorAnchorAllowed(longer, p + 99, p + 92) &&
+         PriorAnchorAllowed(longer, p + 100, p + 88) && !PriorAnchorAllowed(longer, p + 100, p + 87) &&
+         !PriorAnchorAllowed(longer, p + 100, p + 100) && !autonomous.long_prior_anchor_from,
+         "The longer reach starts at its height, on no other chain");
     autonomous.claim_anchor_from = autonomous.prior_anchor_from = 0;
     autonomous.prior_anchor_reach = 0;
     autonomous.ticket_unique_from = autonomous.autonomous_audits_from = 0;

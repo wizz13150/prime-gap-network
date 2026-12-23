@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QTimeZone>
+#include "wallet/ticket_lease.h"
 namespace pgn::ui {
 inline QString computeLeaseDeadlineText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone()){
     const auto clockValue=lease.value("deadline_clock");
@@ -20,14 +21,14 @@ inline QString computeLeaseDeadlineText(const QJsonObject& lease,const QTimeZone
     }
     return "Unavailable";
 }
-// E, the ticket's one hour (Alex, 10 Dec 2026: "issued + 1 h, it cannot show anything else"): the issuer's signed
-// hour when known, else the issue time plus one hour. 0 when neither is known: the column then shows "Settled"
+// E, the ticket's single end (Alex, 10 Dec 2026: "issued + 1 h, it cannot show anything else"; two hours since 23 Dec):
+// the issuer's signed end when known, else the issue time plus reservedSeconds. 0 when neither is known: the column then shows "Settled"
 // for a ticket the chain settled (as before Beta 90, Alex 11 Dec 2026: "la mention settled a disparu"), else "—",
 // never another deadline.
 inline qint64 ticketHour(const QJsonObject& lease){
     if(lease.value("compute_deadline_source")=="issuer_hour"&&lease.value("deadline_clock")=="issuer_time")
         if(const auto hour=lease.value("deadline_time").toInteger();hour>0)return hour;
-    if(const auto issued=lease.value("issued_time").toInteger();issued>0)return issued+3600;
+    if(const auto issued=lease.value("issued_time").toInteger();issued>0)return issued+pgn::wallet::reservedSeconds(issued);
     return 0;
 }
 inline QString ticketExpiryText(const QJsonObject& lease,const QTimeZone& zone=QTimeZone::systemTimeZone(),bool=false){

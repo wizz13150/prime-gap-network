@@ -11,6 +11,7 @@
 #include <QString>
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
+#include "ticket_lease.h"
 
 namespace pgn::wallet {
 
@@ -96,7 +97,7 @@ struct PublicWorkSource
             from.value("compute_deadline_source") != "issuer_hour") return;
         const auto issued = from.value("issued_time").toInteger();
         const auto hour = from.value("deadline_time").toInteger();
-        if (issued <= 0 || hour <= issued || hour - issued != 3600) return;
+        if (issued <= 0 || hour <= issued || hour - issued != reservedSeconds(issued)) return;
         for (const char* name : {"request", "miner_script", "report_root", "start", "end"}) {
             const QLatin1String key(name);
             if (from.value(key).toString().isEmpty() || from.value(key) != to.value(key)) return;
@@ -289,7 +290,7 @@ private:
     static bool sameReservation(const QJsonObject& a, const QJsonObject& b)
     {
         const auto start = a.value("issued_time").toInteger(), end = a.value("deadline_time").toInteger();
-        if (start <= 0 || end <= start || end - start != 3600 ||
+        if (start <= 0 || end <= start || end - start != reservedSeconds(start) ||
             b.value("issued_time").toInteger() != start || b.value("deadline_time").toInteger() != end)
             return false;
         for (const char* name : {"miner_script","start","end"}) {

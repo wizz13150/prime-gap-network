@@ -17,13 +17,13 @@ from urllib.parse import urlsplit
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
 from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, _signature
-from gold_chain_rules import rules_for
+from gold_chain_rules import reserved_seconds, rules_for
 from lease_epoch import PRIVATE_FRESH_GOLD_GENESIS, epoch_lease_reference
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload, validate_gold_candidate,
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
-from self_reservations import (AHEAD_WORKERS, HOUR, SKEW, WORKERS, LeaseEnd, SelfReservation, lane_request,
+from self_reservations import (AHEAD_WORKERS, SKEW, WORKERS, LeaseEnd, SelfReservation, lane_request,
                                lease_end_challenge, reservation_challenge, worker_generation, workers_active)
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
@@ -2107,7 +2107,7 @@ class LightWorkClient:
                 raise refuse("The full node returned a malformed held reservation") from error
             if (piece.genesis != self.genesis or piece.owner != owner or piece.range != int(number)
                     or piece.worker != tickets.worker
-                    or piece.request != request or not now < piece.deadline <= now + HOUR + SKEW):
+                    or piece.request != request or not (now < piece.deadline and piece.issued <= now + SKEW)):
                 raise refuse("The full node returned a held reservation that is not this miner's ticket")
             if tickets.held_by_a_sibling(piece):
                 raise WorkServiceUnavailable("Another card of this miner computes that ticket")
@@ -2126,7 +2126,7 @@ class LightWorkClient:
             return existing, gateway  # No longer held here. Never sign a new hour for a retry.
         if number in done:
             raise refuse("The full node offered a range this miner already computed")
-        generation, deadline = worker_generation(tickets.worker), now + HOUR
+        generation, deadline = worker_generation(tickets.worker), now + reserved_seconds(self.genesis, now)
         signature = sign(reservation_challenge(self.genesis, request, int(number), owner, generation, deadline))
         try:
             piece = SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
@@ -2305,7 +2305,7 @@ class LightWorkClient:
         # A holder whose hour is over, or signed too far ahead, is no rival: a replayed old piece never stops anyone.
         if not (holder.genesis == piece.genesis and holder.range == piece.range and holder.request == piece.request
                 and holder.owner != piece.owner and holder.rank() < piece.rank()
-                and now < holder.deadline <= now + HOUR + SKEW):
+                and now < holder.deadline and holder.issued <= now + SKEW):
             return False
         return holder.owner
 

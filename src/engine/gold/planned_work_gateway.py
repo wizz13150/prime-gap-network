@@ -14,12 +14,12 @@ from horizon_core_rpc import CoreRpcError
 from compact_audit_relay import CompactAuditRelay
 from genesis_audit_queue import GenesisAuditQueue
 from gold_audit_proof import EarlyAuditScope, MAX_GOLD_CLAIM_HEX
-from gold_chain_rules import rules_for
+from gold_chain_rules import ONE_HOUR, reserved_seconds, reserved_seconds_until, rules_for
 from gold_plan_approvals import GoldPlanApprovals
 from gold_publication import validate_gold_publication_quote
 from gold_ticket_plan import GoldTicketPlan, read_compact
 from horizon_gold_proof import canonical_hex, compact
-from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, TICKET_HOUR_SECONDS, LeaseEpoch
+from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, LeaseEpoch
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
@@ -49,7 +49,7 @@ def network_metrics_window(span):
 def _claim_audit_jobs(draw, claim_height, deadline, answers, now):
     """The audits of a claimed Gold as tab 02 shows them: an answer already given is committed (blue). The chain's
     draw is never shown as an assignment (Alex, 17 Dec 2026: violet only once a miner took the audit, otherwise
-    orange). At the ticket's hour E (issue + 1 h, signed in the claim) an answer not in a block returns to the pool:
+    orange). At the ticket's hour E (signed in the claim) an answer not in a block returns to the pool:
     shown expired, the row turns orange. Display only: Core decides who may answer and what a block carries.
 
     One author's answer covers both slots (open_gold_audits.answer), yet outside solo Core needs two distinct
@@ -324,7 +324,8 @@ class PlannedWorkGateway(LightGateway):
         if type(payload) is dict and "deadline" in payload:
             hour = payload["deadline"]
             payload = {key: value for key, value in payload.items() if key != "deadline"}
-        if hour is not None and (type(hour) is not int or not 0 < hour <= int(time()) + TICKET_HOUR_SECONDS + 300):
+        if hour is not None and (type(hour) is not int
+                                 or not 0 < hour <= int(time()) + reserved_seconds(self.genesis, time()) + 300):
             raise InvalidScope("Expected the ticket's hour as its issuer fixed it")
         if (broker is None or type(payload) is not dict
                 or payload.keys() not in (pledge_fields, pledge_fields | {"ticket"}, report_fields)
@@ -689,8 +690,7 @@ class PlannedWorkGateway(LightGateway):
         # Also identify this duration beside an older Core. Its timed native
         # ticket requests keep their separate lease and original issue times.
         if rules_for(self.genesis).self_reservation:
-            from self_reservations import HOUR
-            state["self_reservation_seconds"] = HOUR
+            state["self_reservation_seconds"] = reserved_seconds(self.genesis, time())
         if self.audit_queue is not None:
             self._append_pending_work(view, payload, head)
         elif self.archive_free_gold:
@@ -752,7 +752,7 @@ class PlannedWorkGateway(LightGateway):
 
     def _add_claim_signed_hours(self, view):
         """A row not yet settled that still has no hour takes E signed in its Gold's claim block, as a chain_claim row
-        does: issued = E - 1 h, never another deadline. A settled row keeps "Settled" (Alex, 11 Dec 2026)."""
+        does: its issue and E, never another deadline. A settled row keeps "Settled" (Alex, 11 Dec 2026)."""
         claims = getattr(self, "_chain_claims", None)
         if claims is None or not hasattr(claims, "signed_hours"):
             return
@@ -766,7 +766,8 @@ class PlannedWorkGateway(LightGateway):
             if deadline is None and lease.get("ticket_request"):
                 deadline = hours.get((lease.get("ticket_request"), lease.get("miner_script")))
             if deadline is not None:
-                lease.update(deadline_time=deadline, deadline_clock="issuer_time", issued_time=deadline - 3600,
+                lease.update(deadline_time=deadline, deadline_clock="issuer_time",
+                             issued_time=deadline - reserved_seconds_until(self.genesis, deadline),
                              issued_time_source="issuer_wall", compute_deadline_source="issuer_hour")
 
     def _add_settled_signed_hours(self, view):
@@ -782,7 +783,8 @@ class PlannedWorkGateway(LightGateway):
                 continue  # asked again on the next page
             deadline = hours.get((int(number) - 1, lease.get("miner_script")))
             if deadline is not None:
-                lease.update(issued_time=deadline - TICKET_HOUR_SECONDS, issued_time_source="issuer_wall")
+                lease.update(issued_time=deadline - reserved_seconds_until(self.genesis, deadline),
+                             issued_time_source="issuer_wall")
 
     def _hash_at(self, height):
         """The hash of the block at this height on this node's branch, read once per head (bench 53, 21 Dec 2026:
@@ -849,8 +851,8 @@ class PlannedWorkGateway(LightGateway):
                 if type(issued) is int and issued > 0:
                     lease["issued_time"] = issued
                     lease["issued_time_source"] = "issuer_wall"
-                    # One deadline per ticket, with or without a report: one hour after its issue.
-                    lease["deadline_time"] = min(deadline, issued + TICKET_HOUR_SECONDS)
+                    # One deadline per ticket, with or without a report, fixed at its issue.
+                    lease["deadline_time"] = min(deadline, issued + reserved_seconds(self.genesis, issued))
                     lease["compute_deadline_source"] = "issuer_hour"
             elif deadline > duration:
                 lease["issued_time"] = deadline - duration
@@ -1042,7 +1044,7 @@ class PlannedWorkGateway(LightGateway):
                  WHERE t.genesis=? AND t.actor=r.actor_script AND """
         # Receipt is on our clock. Include the whole signed hour of a
         # neighbour already accepted by SelfReservationStore, even if ahead.
-        args = (self.genesis, now - TICKET_HOUR_SECONDS - SKEW)
+        args = (self.genesis, now - reserved_seconds(self.genesis, now) - SKEW)
         query = sql + "t.received>?"
         if undated:
             # Even after E, a confirmed member keeps its own signed dates.
@@ -1137,7 +1139,8 @@ class PlannedWorkGateway(LightGateway):
                          ticket_in_block=True, source="gateway_pending")
             if deadline is not None:
                 lease.update(deadline_time=deadline, deadline_clock="issuer_time",
-                             issued_time=deadline - TICKET_HOUR_SECONDS, issued_time_source="issuer_wall",
+                             issued_time=deadline - reserved_seconds_until(self.genesis, deadline),
+                             issued_time_source="issuer_wall",
                              compute_deadline_source="issuer_hour")
             report = dict(request_id=key, ticket_request=request, report_root=root, miner_script=owner,
                           scientific_accepted=False, source="gateway_pending", commitment_height=height,
@@ -1202,9 +1205,10 @@ class PlannedWorkGateway(LightGateway):
             lease = dict(request=request, ticket_number=str(row["range"] + 1), start=start, end=end,
                          miner_script=owner, report_root=root, state="submitted_pending_audits",
                          ticket_in_block=True, source="chain_claim")
-            if type(deadline) is int and deadline > 3600:
+            if type(deadline) is int and deadline > ONE_HOUR:
                 # E, signed in the claim's lease: every node shows the same hour (Alex, 10 Dec 2026).
-                lease.update(deadline_time=deadline, deadline_clock="issuer_time", issued_time=deadline - 3600,
+                lease.update(deadline_time=deadline, deadline_clock="issuer_time",
+                             issued_time=deadline - reserved_seconds_until(self.genesis, deadline),
                              issued_time_source="issuer_wall", compute_deadline_source="issuer_hour")
             rows.append((lease,
                          dict(request_id=request, report_root=root, miner_script=owner, block=row["block"],
@@ -1397,9 +1401,8 @@ class PlannedWorkGateway(LightGateway):
         return sorted(((p.request, p.owner, p.range, p.issued) for p in pieces if p.request not in included),
                       key=lambda row: (-row[3], row[0], row[1]))
 
-    @staticmethod
-    def _time_own_reservations(view, rows):
-        """The hour of an own reservation is signed in it: issue, and E = issue + 1 h. Nothing moves it."""
+    def _time_own_reservations(self, view, rows):
+        """The hour of an own reservation is signed in it: its issue, and E. Nothing moves it."""
         hours = {(request, owner): issued for request, owner, _, issued in rows}
         for lease in view["state"].get("leases", ()):
             if lease.get("state") != "assigned" or lease.get("source") != "gateway_pending":
@@ -1407,7 +1410,8 @@ class PlannedWorkGateway(LightGateway):
             issued = hours.get((lease.get("request"), lease.get("miner_script")))
             if type(issued) is int and issued > 0:
                 lease.update(issued_time=issued, issued_time_source="issuer_wall", deadline_clock="issuer_time",
-                             deadline_time=issued + TICKET_HOUR_SECONDS, compute_deadline_source="issuer_hour")
+                             deadline_time=issued + reserved_seconds(self.genesis, issued),
+                             compute_deadline_source="issuer_hour")
 
     @staticmethod
     def _public_range(state, physical):

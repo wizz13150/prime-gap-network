@@ -33,7 +33,7 @@ from native_ticket_job import prepare_native_ticket
 from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
-from gold_chain_rules import rules_for
+from gold_chain_rules import reserved_seconds, reserved_seconds_until, rules_for
 from self_reservations import HOUR, SKEW, SelfReservation, lane_request, self_reservation_identity
 from ticket_intent import planned_report_intent
 
@@ -142,7 +142,7 @@ def with_ticket_hour(planned, genesis=None):
     deadline = signed_ticket_hour(genesis, planned.get("assigned_ticket"))
     if deadline is not None:
         # Keep a monotonic stop even if the wall clock steps back during computation.
-        stop = monotonic() + min(HOUR, max(0, deadline - time()))
+        stop = monotonic() + min(reserved_seconds_until(genesis, deadline), max(0, deadline - time()))
         return {**planned, TICKET_HOUR_ENDS: stop}
     left = planned.get("ticket_hour_left")
     if type(left) is not int or not 0 <= left <= 24 * 60 * 60:
@@ -490,6 +490,10 @@ class LightTicketCycle:
         with self._drain_gate:
             self._drain_stop = True
 
+    def _full_hour(self):
+        """The end of a ticket whose own end is not known: one reserved now."""
+        return monotonic() + reserved_seconds(self.client.genesis, time())
+
     def _holds_two_tickets(self, round_index):
         """Whether this card may reserve its next ticket while it computes this one (LightWorkClient.ticket_worker)."""
         number = getattr(self.client, "ticket_worker", None)
@@ -569,7 +573,7 @@ class LightTicketCycle:
             if self.draining():
                 # A ticket reserved before the drain is computed even through an outage: retried like any ticket,
                 # within its hour. Stop now still ends everything at once.
-                owed_until = owed_until or monotonic() + 3900
+                owed_until = owed_until or self._full_hour() + 300
                 if monotonic() > owed_until:
                     self._stop_draining_now()
                     break
@@ -751,7 +755,7 @@ class LightTicketCycle:
                         self._drain_stop = True
                         raise DrainComplete("Stopping after the current ticket: a ticket drawn after it is left")
                     until = planned.get(TICKET_HOUR_ENDS)
-                    self._owed[key] = until if isinstance(until, (int, float)) else monotonic() + 3600.0
+                    self._owed[key] = until if isinstance(until, (int, float)) else self._full_hour()
                     while len(self._owed) > 8:  # an answer never computed (replaced, plan closed) is not kept forever
                         self._owed.pop(next(iter(self._owed)))
             return (head, height), planned
@@ -860,9 +864,9 @@ class LightTicketCycle:
                     except (AttributeError, KeyError, OSError, TypeError, ValueError):
                         pass  # the publication never waits for it; tried again at the next attempt
 
-            # Hour E as the issuer fixed it (issue + 1 h); an older issuer sends none: one hour from now.
+            # Hour E as the issuer fixed it; an older issuer sends none: a whole one from now.
             if hour_ends is None:
-                hour_ends = first_attempt + 3600.0
+                hour_ends = first_attempt + reserved_seconds(self.client.genesis, time())
             while True:
                 # A head check or the retry wait can cross the issuer's original hour.
                 if monotonic() >= hour_ends:
@@ -1297,7 +1301,7 @@ class LightTicketCycle:
                     with self._drain_gate:
                         self._in_hand = key
                         if key not in self._done:
-                            self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else monotonic() + 3600.0)
+                            self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else self._full_hour())
                     try:
                         try:
                             work, root = self.compute_planned(assignment, run_job, start_closing_check)
@@ -1342,7 +1346,7 @@ class LightTicketCycle:
                 with self._drain_gate:
                     until = assignment.get(TICKET_HOUR_ENDS)
                     self._unpublished[anchor, round_index] = (
-                        assignment_head, assignment, until if isinstance(until, (int, float)) else monotonic() + 3600.0)
+                        assignment_head, assignment, until if isinstance(until, (int, float)) else self._full_hour())
                     while len(self._unpublished) > 16:
                         self._unpublished.pop(next(iter(self._unpublished)))
                 future = publisher.submit(publish, previous, round_index, work, root, set_aside,
@@ -2547,7 +2551,8 @@ class LightTicketCycle:
             # for ever, it would stop every later report. A silent issuer keeps its hour to return the receipt.
             if not isinstance(error, WorkHeadChanged) and (
                     self._ready_head() == intent["parent"]
-                    or isinstance(error, WorkServiceUnavailable) and time() - pending.stat().st_mtime < 3600.0):
+                    or isinstance(error, WorkServiceUnavailable)
+                    and time() - pending.stat().st_mtime < reserved_seconds(self.client.genesis, time())):
                 raise
             if "gold_candidate" in intent:
                 journal = self.outbox.root / "gold-followups" / f'{hash_text(intent["request_id"])}.json'
