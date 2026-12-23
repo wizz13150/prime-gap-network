@@ -685,7 +685,7 @@ class BlockExplorerView final:public QWidget {
     QString publicListRead()const{return worldReadAt_.isValid()?"as Horizon read it on "+QLocale(QLocale::English).toString(worldReadAt_.toLocalTime(),"d MMMM yyyy 'at' HH:mm"):QString("as Horizon keeps it");}
     void showRecords(const QVector<rewards::RewardStore::Best>& best,qint64 golds){
         int beaten=0;for(const auto& b:best)beaten+=b.gold.merit>recordMerit(b.gold.gap);
-        recordsSource_->setText(worldMerits_.isEmpty()?QString("The public list of world records is not on this computer yet."):QString("World record: the best merit of the public list for the same gap, %1.%2").arg(publicListRead(),beaten?QString(beaten==1?" <b style='color:#ffd700'>1 Gold here beats it.</b>":" <b style='color:#ffd700'>%1 Golds here beat it.</b>").arg(beaten):QString()));recordsSource_->setToolTip(worldSource_);
+        recordsSource_->setText(worldMerits_.isEmpty()?QString("The public list of world records is not on this computer yet."):QString("World record: the best merit of the public list for the same gap, %1.%2").arg(publicListRead(),beaten?QString(" <b style='color:#ffd700'>%1 %2</b>").arg(beaten).arg(beaten==1?QStringLiteral("Gold here beats it."):QStringLiteral("Golds here beat it.")):QString()));recordsSource_->setToolTip(worldSource_);
         records_->setRowCount(int(best.size()));for(int row=0;row<best.size();++row){const auto& a=best[row].gold;const int rank=recordPage_*RewardRows+row+1;const double world=recordMerit(a.gap);records_->cell(row,0,QString::number(rank),true);
             auto* merit=records_->cell(row,1,QString::number(a.merit,'f',3));merit->setIcon(rewardIcon(a.kind));merit->setForeground(meritColor(rewards::kindTier(a.kind)));records_->cell(row,2,QString::number(a.gap),true)->setToolTip("Lower prime "+a.lower);
             auto* record=records_->cell(row,3,std::isfinite(world)?QString::number(world,'f',3):QString("—"),true);record->setToolTip(QString("The best merit of the public list for a gap of %1, %2").arg(a.gap).arg(publicListRead()));
@@ -1246,7 +1246,9 @@ public:
         // The block being built, in the place of the block chosen.
         auto* livePage=new QWidget;auto* liveBox=new QVBoxLayout(livePage);liveBox->setContentsMargins(0,0,0,0);liveBox->setSpacing(8);auto* liveBar=new QHBoxLayout;liveBar->setSpacing(12);liveTitle_=new QLabel("Next block");liveTitle_->setObjectName("pgn-explorer-live-title");liveTitle_->setStyleSheet("font:600 22px 'Segoe UI';color:#e8fffb;");liveTitle_->setFixedHeight(34);
         liveAge_=new ExplorerLine;liveAge_->setObjectName("pgn-explorer-live-age");liveAge_->setStyleSheet("font:13px 'Segoe UI';color:#69efc5;");liveBar->addWidget(liveTitle_);liveBar->addWidget(liveAge_,1);liveBox->addLayout(liveBar);
-        liveStory_=new QLabel;liveStory_->setObjectName("pgn-explorer-live-story");liveStory_->setWordWrap(true);liveBox->addWidget(liveStory_);live_=new BlockLifeView;live_->setObjectName("pgn-explorer-live-scene");liveBox->addWidget(live_,3);
+        liveStory_=new QLabel;liveStory_->setObjectName("pgn-explorer-live-story");liveStory_->setWordWrap(true);liveBox->addWidget(liveStory_);
+        for(auto* line:{liveStory_,status_,tipAge_})line->setTextFormat(Qt::PlainText);  // a public name is shown as typed
+        live_=new BlockLifeView;live_->setObjectName("pgn-explorer-live-scene");liveBox->addWidget(live_,3);
         heard_=new ExplorerTable("pgn-explorer-live-facts",{"Seen at","What your node reported","Miner"});widths(heard_,{84,0,190});heard_->setEmptyText("Nothing new since you opened this page.\nA range handed in, an audit done or a Gold appears here as soon as your node reports it.");liveBox->addWidget(heard_,2);
         for(auto* scene:{life_,live_}){scene->name=[this](const QString& script){return shortMiner(script);};scene->money=[this](qint64 coins){return money(coins);};scene->exact=[this](qint64 coins){return exactly(coins);};scene->onLink=[this](const QString& to){follow(to);};}live_->setEmptyText("Waiting for the verified chain…");
         workTimer_.setInterval(WorkPollMs);connect(&workTimer_,&QTimer::timeout,this,[this]{askWork();});ageTimer_.setInterval(10000);connect(&ageTimer_,&QTimer::timeout,this,[this]{refreshAges();});
@@ -1363,7 +1365,7 @@ public:
             // Not a number nor a hash: an address, if Core says it is one.
             say("Looking up address…");const QPointer<BlockExplorerView> guard(this);const auto generation=searchGeneration_;
             services_.call("validateaddress",{text},[guard,generation,text](QJsonValue value,QString error){if(!guard||guard->searchGeneration_!=generation)return;const auto info=value.toObject();
-                if(!error.isEmpty()||!info.value("isvalid").toBool()){guard->say("Not a block height, block hash, transaction ID, ticket (#290) or address of this chain",true);return;}
+                if(!error.isEmpty()||!info.value("isvalid").toBool()){guard->say("Not a block height, date (21 Dec), ticket (#290), address, block hash or transaction ID of this chain",true);return;}
                 const auto script=info.value("scriptPubKey").toString();guard->addresses_.insert(script,info.value("address").toString(text));guard->leave();guard->showAddress(script,guard->shortMiner(script));});
             return;}
         leave();openPage(BlocksPage);detailBusy_=true;say("Looking up block or transaction…");const QPointer<BlockExplorerView> guard(this);
