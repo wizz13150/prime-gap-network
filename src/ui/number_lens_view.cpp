@@ -142,6 +142,8 @@ protected:
         extra.insert("status", status);
         if (!error.isEmpty()) extra.insert("error", error.left(300));
         present(extra);
+        // Gaps already on screen stay there while the newest blocks are read (Alex, 23 Dec 2026).
+        if (source == QStringLiteral("chain") && gapsShown_) return;
         // The gaps themselves come from the same read: their views wait and fail with it.
         extra.insert("channel", "published");
         present(extra);
@@ -461,18 +463,34 @@ protected:
             });
     }
 
+    void presentGaps(const science::PublishedGapSnapshot& snapshot) {
+        gapsShown_ = true;
+        for (const auto& packet : science::publishedGapPackets(snapshot, ++gapGeneration_)) present(packet);
+    }
+
+    // The gaps read by an earlier start show at once; only the blocks found since are asked of the node.
+    void openGapIndex() {
+        if (gapIndex_) return;
+        gapIndex_ = science::PublishedGapIndex::create(sources_.genesis, sources_.blocks, {}, sources_.gapFile);
+        const QPointer<LensHost> owner(this);
+        gapIndex_->onKept = [owner](science::PublishedGapSnapshot kept) {
+            if (owner) owner->presentGaps(kept);
+        };
+        gapIndex_->open();
+    }
+
     void readChainExtremes() {
         if (!sources_.fullNode || !sources_.blocks.tip) {
             presentExtremes("chain", "unavailable", "Published gaps are read from the blocks of your own full node.");
             return;
         }
+        openGapIndex();
         if (snapshot_.isEmpty()) {  // the ticket grid comes with the revealed reports
             chainWaiting_ = true;
             presentExtremes("chain", "loading");
             refreshDisclosures();
             return;
         }
-        if (!gapIndex_) gapIndex_ = science::PublishedGapIndex::create(sources_.genesis, sources_.blocks);
         if (gapIndex_->running()) return;
         presentExtremes("chain", "loading");
         const QPointer<LensHost> owner(this);
@@ -486,7 +504,7 @@ protected:
                     owner->presentExtremes("chain", "unavailable", error);
                     return;
                 }
-                for (const auto& packet : science::publishedGapPackets(snapshot, ++owner->gapGeneration_)) owner->present(packet);
+                owner->presentGaps(snapshot);
                 QStringList starts;
                 for (const auto& row : owner->snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
                 owner->analyseExtremes("chain", science::chainExtremeInput(snapshot, owner->snapshot_.value("range_origin").toString(),
@@ -741,7 +759,7 @@ private:
     int ownJobs_{};
     bool ownPaged_{};
     QElapsedTimer extremesAsked_;
-    bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{};
+    bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{}, gapsShown_{};
 };
 }
 }

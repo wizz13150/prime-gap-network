@@ -27,6 +27,7 @@ struct NumberLensSources {
     // gaps published in coinbases. minerState: this machine's miner folder, whose
     // tickets/<id>/network-report.json are its own reports (shown locally only).
     science::ChainBlockSource blocks;
+    QString gapFile;             // those gaps, kept between two starts
     QString minerState;
 };
 

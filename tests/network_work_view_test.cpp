@@ -334,6 +334,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   bool inside=true,drawn=false;for(int y=0;y<sheet.height();++y)for(int x=0;x<sheet.width();++x)if(qAlpha(sheet.pixel(x,y))){if(y<height||y>=2*height)inside=false;else drawn=true;}
   need(drawn&&inside,"rosettes and badges stay inside their row");column->setRowCount(row);
  }
+ {
+  // A node that has not answered yet: the last tickets known stand in the table, and its answer replaces them (Alex, 23 Dec 2026).
+  NetworkWorkView::Result answer;int asked=0;
+  NetworkWorkView slow([&](int,NetworkWorkView::Result consume){++asked;answer=std::move(consume);},[](const QString&,NetworkWorkView::Result){});slow.resize(900,600);slow.show();for(int n=0;n<6;++n)app.processEvents();
+  auto* rows=slow.findChild<QTableWidget*>("pgn-network-ticket-table");need(asked>0&&rows->rowCount()==0,"the node is asked and has not answered");
+  auto kept=broadPage;for(const auto* key:{"bestblockhash","height","active_lease_count","ticket_count_minimum"})kept.remove(QLatin1String(key));
+  slow.showKept(kept);need(rows->rowCount()==broadTable->rowCount()&&rows->item(0,0)->text()==broadTable->item(0,0)->text(),"the last tickets known show without the node");
+  auto next=broadPage;next.insert("leases",QJsonArray{});next.insert("reports",QJsonArray{});next.insert("audits",QJsonArray{});next.insert("active_lease_count",0);
+  need(bool(answer),"the node is still being asked");answer(next,{});app.processEvents();need(rows->rowCount()==0,"the answer of the node replaces them");
+  slow.showKept(kept);need(rows->rowCount()==0,"never shown again after an answer");
+ }
  need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
  need(broadTable->item(0,1)->text()=="0"&&broadTable->item(0,1)->toolTip().contains("[0, "+last+")"),"the range start is shown and the exact95bit interval stays in the tooltip");
  // Robert (13 Dec 2026): range starts in scientific notation, and the best Gold merit of each range.

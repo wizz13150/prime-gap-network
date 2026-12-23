@@ -70,6 +70,24 @@ public:
                 for(const auto& then:pending)then();
             },Qt::QueuedConnection);});
     }
+    // The kept page alone, before the node answered anything (Alex, 23 Dec 2026: an empty table for three minutes). A ticket
+    // whose hour ended since is left out: nobody here knows yet what became of it. Empty when nothing usable is kept.
+    QJsonObject alone(const QString& genesis,qint64 now){
+        if(!read_){read_=true;last_=readKept(file_);}
+        if(last_.value("schema")!="PGN_LAST_TICKET_PAGE_V1"||genesis.isEmpty()||last_.value("genesis")!=genesis)return {};
+        using Source=pgn::wallet::PublicWorkSource;
+        QJsonArray leases,reports,audits;
+        for(const auto& row:Source::rows({{"state",last_},{"reports",last_.value("reports")},{"audits",last_.value("audits")}})){
+            const auto issued=row.lease.value("issued_time").toInteger();
+            if(Source::unsettled(row.lease)&&(issued<=0||issued>now+60||issued+3600<=now))continue;
+            leases.append(row.lease);
+            if(!row.report.isEmpty())reports.append(row.report);
+            if(!row.audit.isEmpty())audits.append(row.audit);
+        }
+        if(leases.isEmpty())return {};
+        shown_=QJsonObject{{"genesis",genesis},{"leases",leases},{"reports",reports},{"audits",audits}};
+        return shown_;
+    }
     // The page of the Core, completed. The page itself when nothing usable is kept.
     QJsonObject complete(QJsonObject page,qint64 now){
         using Source=pgn::wallet::PublicWorkSource;
