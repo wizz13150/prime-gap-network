@@ -176,7 +176,7 @@ class TheCardNeverWaits(unittest.TestCase):
     """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
     ANSWER = 2.0
 
-    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, refusals=0,
+    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, begun=(), refusals=0,
                   autonomous=None, given_from="search 0"):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
@@ -206,6 +206,8 @@ class TheCardNeverWaits(unittest.TestCase):
             given = []
 
             def take(cancelled, limit, prepared, *, expected_head=None):
+                if given and begun:
+                    pause.sleep(self.ANSWER)  # the look for another audit in place of the one begun elsewhere
                 if given or not any(name == given_from for name, _ in miner.events):
                     return ()
                 miner.note("audits taken")
@@ -216,6 +218,7 @@ class TheCardNeverWaits(unittest.TestCase):
                 miner.note(f"audit {audit.number}")
                 pause.sleep(1.5)  # longer than HANDOFF_HEAD_FRESH_SECONDS
                 miner.note(f"audit end {audit.number}")
+                return audit.number not in begun  # False: another miner had begun it
             miner.handoff.take_gold_batch, miner.handoff.compute = take, compute
             draining = pause.Event()
             miner.miner.draining = draining.is_set
@@ -285,6 +288,12 @@ class TheCardNeverWaits(unittest.TestCase):
         miner = self.run_miner(last_ticket=cycle.RESERVE_AT_START_SECONDS + 1)
         second = miner.node.drawn[f"{1:064x}"]
         self.assertGreater(second - miner.at("search 0"), pause.SEARCH - pause.LEAD)
+
+    def test_a_slow_card_does_not_wait_for_an_audit_either(self):
+        """Bench zero-doublon77: tickets of 15 minutes and a second, 8 s idle between the last audit and the ticket."""
+        with mock.patch.object(cycle, "RESERVE_AT_START_SECONDS", 1):
+            miner = self.run_miner(audits=1, begun=(0,), autonomous=mock.Mock())
+        self.assertLess(miner.at("search 1") - miner.at("audit end 0"), 0.3)
 
     def test_the_very_first_ticket_reserves_the_next_one_as_it_starts(self):
         """Alex, 23 Dec 2026: every miner, from its first ticket (bench zero-doublon77: cards idle up to 9 s)."""

@@ -1048,9 +1048,9 @@ class LightTicketCycle:
             def run_audit_round(replace=None):
                 """One lookup and its audits: how many were refused, None when nothing was found."""
                 nonlocal prepared_audit
-                # Asked during a whole search already: a card that holds its next ticket starts it now, and computes
-                # after it the audits that come meanwhile.
-                next_in_hand = round_index > first_round and self._reserves_at_start(round_index)
+                # Audits and the next ticket were asked for during the search already: the card goes on now, and computes
+                # after its next ticket the audits that come meanwhile.
+                next_in_hand = round_index > first_round and self._holds_two_tickets(round_index)
                 if follow_gold_plan and not stopping() and not self.draining():
                     # A ticket never starts on a guess: the background lookup backs off up to a
                     # minute, so the relays are asked again before each ticket, even just after a
