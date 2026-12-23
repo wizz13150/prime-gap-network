@@ -1229,12 +1229,13 @@ class LightTicketCycle:
                             final_validation.clear()
                             following = _OnDemand(observe, next_round)
 
-                def replace_if_lost(held):
+                def replace_if_lost(held, searched=searched):
                     nonlocal following
-                    if self._lost_ahead(held.result()[1], local_rounds):
+                    if self._lost_ahead(held.result()[1], local_rounds) and not searched.is_set():
                         following = _OnDemand(observe, next_round)
                         reserve_next()
                         next_preparation[:-1] = []
+                        final_validation.clear()
 
                 def schedule_next():
                     nonlocal early_lookup
