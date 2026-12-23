@@ -16,6 +16,7 @@
 #include "social/social_chain_gold.h"
 #include "social/social_mining_operator.h"
 #include "ui/block_rewards.h"
+#include "ui/compute_lease_presentation.h"
 #include "ui/reward_store.h"
 #include "ui/waiting_rosettes.h"
 #include "ui/gap_rosette.h"
@@ -40,6 +41,9 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QThreadPool>
+#include <utility>
+#include <atomic>
+#include <memory>
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -280,9 +284,9 @@ class BlockExplorerView final:public QWidget {
     }
     void setRewardRow(QTableWidget* table,int row,const rewards::Award& a){
         const auto meritText=std::isfinite(a.merit)?QString::number(a.merit,'f',3):QString("—");
-        const QStringList cells{QString::number(a.height),QDateTime::fromSecsSinceEpoch(a.time).toLocalTime().toString("MM-dd HH:mm"),rewards::kindName(a.kind)+(a.shares>1?QString(" · 1/%1 of the pot").arg(a.shares):QString()),a.ticketNumber.isEmpty()?QString("—"):"Ticket "+a.ticketNumber,minerText(a.owner),a.gap?QString::number(a.gap):QString("—"),meritText,wallet::formatAtomicPgn(a.coin,true)};
+        const QStringList cells{QString::number(a.height),leaseDateText(a.time,rewardZone_.isValid()?rewardZone_:leaseLocalZone()).mid(5),rewards::kindName(a.kind)+(a.shares>1?QString(" · 1/%1 of the pot").arg(a.shares):QString()),a.ticketNumber.isEmpty()?QString("—"):"Ticket "+a.ticketNumber,minerText(a.owner),a.gap?QString::number(a.gap):QString("—"),meritText,wallet::formatAtomicPgn(a.coin,true)};
         for(int c=0;c<cells.size();++c){auto* item=table->item(row,c);if(!item){item=new QTableWidgetItem;table->setItem(row,c,item);}item->setText(cells[c]);
-            if(c==0||c>=5)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);if(c==7)item->setFont(QFont("Consolas"));}
+            if(c==0||c>=5)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);if(c==7){static const QFont mono("Consolas");item->setFont(mono);}}
         auto* kind=table->item(row,2);kind->setIcon(rewardIcon(a.kind));kind->setForeground(a.kind==rewards::Kind::Audit?QColor("#9fc4c4"):meritColor(rewards::kindTier(a.kind)));
         kind->setToolTip(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?QString("Won block %1").arg(a.height):a.kind==rewards::Kind::Audit?QString("A payment of this block that is neither its Gold nor a rosette: audit pay"):QString("Claimed by the Gold of block %1, paid by block %2").arg(a.claimedAt).arg(a.height));
         // Robert, 7 Dec 2026: an amount such as 85.33 or 256 must say where it comes from.
@@ -294,7 +298,39 @@ class BlockExplorerView final:public QWidget {
         if(a.owner==mineScript_&&!mineScript_.isEmpty())table->item(row,4)->setForeground(QColor("#69efc5"));else table->item(row,4)->setData(Qt::ForegroundRole,QVariant{});
         resolveAddress(a.owner);
     }
+    // The Rewards list holds up to 2000 rows. Measured on the testnet store, 22 Dec 2026: its reading takes 9 to 14 ms,
+    // and each row then asks eight cells, a date and a width of the interface's thread. So it is read and drawn a slice
+    // at a time, the window answering between two slices; the rows shown stay until theirs comes. A list that is not on
+    // screen is neither read nor drawn: it is filled when it is shown (Alex, 22 Dec 2026: the window never waits).
+    static constexpr int RewardSliceRows=100;
+    quint64 rewardFill_{};bool rewardsStale_{},rewardsFilling_{},rewardsAsked_{};QTimeZone rewardZone_;
+    bool rewardsOnScreen()const{return stack_&&stack_->currentIndex()==1&&isVisible();}
+    void fillRewards(bool asked=true){
+        ++rewardFill_;rewardsFilling_=false;
+        if(!rewardsOnScreen()){rewardsStale_=true;return;}
+        rewardsStale_=false;rewardsAsked_=asked;
+        const bool unknownMiner=myMiner_->isChecked()&&mineScript_.isEmpty();const auto filter=rewardFilter();
+        presentRewardsSummary(rewardStore_&&!unknownMiner?rewardStore_->totals(filter):rewards::RewardStore::Totals{});
+        fillRewardSlice(rewardFill_,filter,0,!rewardStore_||unknownMiner);
+    }
+    void fillRewardSlice(quint64 fill,const rewards::RewardStore::Filter& filter,int from,bool none){
+        if(fill!=rewardFill_)return;
+        const int wanted=std::min(RewardSliceRows,RewardRowsShown-from);
+        const auto shown=none||!rewardStore_||wanted<=0?QVector<rewards::Award>{}:rewardStore_->page(filter,from,wanted);
+        const int upTo=from+int(shown.size());const bool last=none||shown.size()<RewardSliceRows||upTo>=RewardRowsShown;
+        rewardZone_=leaseLocalZone();
+        rewards_->setUpdatesEnabled(false);
+        if(rewards_->rowCount()<upTo||last)rewards_->setRowCount(upTo);
+        for(int i=0;i<shown.size();++i)setRewardRow(rewards_,from+i,shown[i]);
+        // Alex 20 Dec 2026: the Reward text in full, never cut (« Rust rosette · 1/8 of the pot »).
+        if(from==0||last){rewards_->resizeColumnToContents(2);rewards_->setColumnWidth(2,std::max(rewards_->columnWidth(2)+12,160));}
+        rewards_->setUpdatesEnabled(true);
+        rewardsFilling_=!last;if(last){rewardsAsked_=false;return;}
+        QTimer::singleShot(0,this,[this,fill,filter,upTo]{fillRewardSlice(fill,filter,upTo,false);});
+    }
     void fillRewardTable(QTableWidget* table,int onlyHeight=-1,const QString& onlyHash={}){
+        if(table==rewards_&&onlyHeight<0){fillRewards();return;}
+        rewardZone_=leaseLocalZone();
         // Only the rows shown are read (Alex 20 Dec 2026: the same speed after three years of blocks).
         const bool unknownMiner=onlyHeight<0&&myMiner_->isChecked()&&mineScript_.isEmpty();QVector<rewards::Award> shown;const auto filter=rewardFilter();
         if(rewardStore_&&!unknownMiner){if(onlyHeight<0)shown=rewardStore_->page(filter,0,RewardRowsShown);else if(auto block=rewardStore_->block(onlyHeight,onlyHash))shown=std::move(block->awards);}
@@ -331,6 +367,7 @@ class BlockExplorerView final:public QWidget {
     QString loadingStep()const{
         if(pageBusy_)return "Reading blocks\u2026";
         if(detailBusy_)return "Reading details\u2026";
+        if(rewardsFilling_&&rewardsAsked_)return "Reading rewards\u2026";
         return rewardsStep_;
     }
     std::unique_ptr<rewards::RewardStore> rewardStore_;bool rewardsInMemory_{};QByteArray genesisCoinbase_;
@@ -418,7 +455,7 @@ class BlockExplorerView final:public QWidget {
         rewardsInMemory_=true;++rewardsGeneration_;rewardStore_.reset();resetRewards();openRewardStore(genesisCoinbase_);startRewards();
     }
     void rewardsRead(){
-        fillRewardTable(rewards_);refreshBlockRosettes();
+        fillRewards(false);refreshBlockRosettes();
         if(!selected_.isEmpty())presentBlockFacts(selected_);
         emitGoldMerits();
     }
@@ -435,8 +472,21 @@ class BlockExplorerView final:public QWidget {
     }
     void emitGoldMerits(){
         // For the chat's cards (Alex, 19 Dec 2026): the newest Golds and merit records, as many as a channel shows.
-        if(onChainGolds)onChainGolds(rewardStore_->cardGolds(200));
+        readCardGolds();
         if(onRewardsRead)onRewardsRead();
+    }
+    // Read beside the interface by a connection that only reads (up to a quarter of a second on a busy disk), one at a
+    // time: asked for again meanwhile, it starts over and only the last answer is shown. Not read: the cards stay.
+    bool cardsReading_{},cardsAgain_{};
+    void readCardGolds(){
+        if(!onChainGolds||!rewardStore_)return;const auto kept=rewardStore_->file();if(kept.isEmpty()){onChainGolds(rewardStore_->cardGolds(200));return;}
+        if(cardsReading_){cardsAgain_=true;return;}cardsReading_=true;
+        QThreadPool::globalInstance()->start([kept,guard=QPointer<BlockExplorerView>(this)]{
+            QVector<social::ChainGold> golds;bool read=false;{rewards::RewardStore store;read=store.openToRead(kept);if(read)golds=store.cardGolds(200);}
+            auto* app=QCoreApplication::instance();if(!app)return;
+            QMetaObject::invokeMethod(app,[guard,golds,read]{if(!guard)return;guard->cardsReading_=false;
+                if(std::exchange(guard->cardsAgain_,false)){guard->readCardGolds();return;}
+                if(read&&guard->onChainGolds)guard->onChainGolds(golds);},Qt::QueuedConnection);});
     }
     void setQuery(const QString& label,const QString& script,const QString& ticket){
         queryLabel_=label;queryScript_=script;queryTicket_=ticket;queryChip_->setText(label.isEmpty()?QString():label+QStringLiteral("  ✕"));queryChip_->setVisible(!label.isEmpty());
@@ -460,7 +510,9 @@ class BlockExplorerView final:public QWidget {
     }
 protected:
     void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);const auto orientation=width()<1120?Qt::Vertical:Qt::Horizontal;if(!splitInitialized_||body_->orientation()!=orientation){body_->setOrientation(orientation);body_->setSizes(orientation==Qt::Horizontal?QList<int>{width()*40/100,width()*60/100}:QList<int>{height()*40/100,height()*60/100});splitInitialized_=true;}}
-    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);startRewards();}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);startRewards();
+        // The list left alone while it was out of sight is filled now, after this event.
+        if(rewardsStale_)QTimer::singleShot(0,this,[this]{if(rewardsStale_)fillRewards();});}
 
 public:
     // "Reading rosettes · 120 of 495" during the first reading of the chain, empty once done.
@@ -470,26 +522,65 @@ public:
     std::function<void()> onRewardsRead;
     rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
     // The rosettes these tickets found and are not paid yet, read from this node's own file beside the interface. done
-    // is called once, later, and only when the file could be read.
+    // is called once, later, and only when the file could be read. One reading at a time: on a slow disk they would
+    // pile up, so a request made during a reading is left unanswered and its view asks again. When what is already paid
+    // cannot be read, nothing is answered either and the reason is kept in pgn_waiting_rosettes_problem.
+    std::shared_ptr<std::atomic_bool> waitingReading_{std::make_shared<std::atomic_bool>(false)};
     void readWaitingRosettes(const QString& file,const QJsonArray& leases,std::function<void(QHash<QString,QList<int>>)> done){
-        if(file.isEmpty()||!rewardStore_||rw_.restored||!done)return;const auto last=rewardStore_->last();if(!last)return;
-        const auto today=rewardStore_->target(last->height);QVector<rewards::WaitingTicket> tickets;
+        if(file.isEmpty()||!rewardStore_||rw_.restored||!done)return;
+        if(waitingReading_->exchange(true))return;
+        const auto reading=waitingReading_;bool paidRead=true;
+        const auto kept=rewardStore_->file();const auto inMemory=kept.isEmpty()?waitingTickets(*rewardStore_,leases,&paidRead):QVector<rewards::WaitingTicket>{};
+        if(!paidRead)setProperty("pgn_waiting_rosettes_problem","The rosettes already paid could not be read");
+        if(kept.isEmpty()&&(inMemory.isEmpty()||!paidRead)){reading->store(false);return;}
+        QThreadPool::globalInstance()->start([file,kept,inMemory,leases,reading,genesis=rw_.genesis,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            struct Over{std::shared_ptr<std::atomic_bool> flag;~Over(){flag->store(false);}} over{reading};
+            auto tickets=inMemory;bool read=true;if(!kept.isEmpty()){rewards::RewardStore store;if(!store.openToRead(kept))return;tickets=waitingTickets(store,leases,&read);}
+            if(!read){if(auto* app=QCoreApplication::instance())QMetaObject::invokeMethod(app,[guard]{if(guard)guard->setProperty("pgn_waiting_rosettes_problem","The rosettes already paid could not be read");},Qt::QueuedConnection);return;}
+            if(tickets.isEmpty())return;const auto found=rewards::waitingRosettes(file,genesis,tickets);auto* app=QCoreApplication::instance();if(!found||!app)return;
+            QMetaObject::invokeMethod(app,[guard,done,counts=*found]{if(guard)done(counts);},Qt::QueuedConnection);});
+    }
+    // What the store knows of each ticket handed back: its report once settled, its Gold target, what is already paid.
+    // read, when given, is set to false if what is already paid could not be read for one of them.
+    static QVector<rewards::WaitingTicket> waitingTickets(const rewards::RewardStore& store,const QJsonArray& leases,bool* read=nullptr){
+        QVector<rewards::WaitingTicket> tickets;const auto last=store.last();if(!last)return tickets;const auto today=store.target(last->height);
         for(const auto& value:leases){const auto lease=value.toObject();if(lease.value("report_root").toString().isEmpty())continue;
             rewards::WaitingTicket t;t.number=lease.value("ticket_number").toString();t.request=lease.value(lease.contains("ticket_request")?"ticket_request":"request").toString();
             t.start=lease.value("start").toString();t.end=lease.value("end").toString();t.target=today;if(t.number.isEmpty())continue;
-            auto reports=rewardStore_->ticketReports(t.request);if(reports.isEmpty())if(const auto one=rewardStore_->report(t.request);!one.request.isEmpty())reports.append(one);
+            auto reports=store.ticketReports(t.request);if(reports.isEmpty())if(const auto one=store.report(t.request);!one.request.isEmpty())reports.append(one);
             for(const auto& report:reports)if(report.owner==lease.value("miner_script").toString()&&!report.ticket.isEmpty()&&!report.detailsRoot.isEmpty()){
-                t.report=report;if(const auto target=rewardStore_->target(report.targetHeight);target>0)t.target=target;break;}
-            t.paid=rewardStore_->paidRosettes(t.number);tickets.append(t);}
-        if(tickets.isEmpty())return;
-        QThreadPool::globalInstance()->start([file,genesis=rw_.genesis,tickets,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
-            const auto found=rewards::waitingRosettes(file,genesis,tickets);auto* app=QCoreApplication::instance();if(!found||!app)return;
-            QMetaObject::invokeMethod(app,[guard,done,counts=*found]{if(guard)done(counts);},Qt::QueuedConnection);});
+                t.report=report;if(const auto target=store.target(report.targetHeight);target>0)t.target=target;break;}
+            t.paid=store.paidRosettes(t.number,read);tickets.append(t);}
+        return tickets;
     }
     QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.restored?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     // Social's Record ranges; nothing before the blocks are read.
     std::optional<QVector<social::RankedRange>> bestRanges(qint64 from)const{if(!rewardStore_)return {};return rewardStore_->bestRanges(from,100);}
+    // The same ranges read beside the interface, by a connection of their own that only reads; answered later on the
+    // interface's thread. false: the file could not be read now. A store kept in memory answers at once.
+    void readBestRanges(qint64 from,std::function<void(std::optional<QVector<social::RankedRange>>,bool)> done){
+        if(!done)return;if(!rewardStore_){done({},true);return;}
+        const auto kept=rewardStore_->file();if(kept.isEmpty()){done(rewardStore_->bestRanges(from,100),true);return;}
+        QThreadPool::globalInstance()->start([kept,from,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            QVector<social::RankedRange> found;bool read=false;{rewards::RewardStore store;read=store.openToRead(kept);if(read)found=store.bestRanges(from,100);}
+            auto* app=QCoreApplication::instance();if(!app)return;
+            QMetaObject::invokeMethod(app,[guard,done,found,read]{if(guard)done(read?std::optional(found):std::nullopt,read);},Qt::QueuedConnection);});
+    }
+    // What tab 02 shows of its tickets, by ticket number, and the Gold blocks of their reports, by request: read in one
+    // go beside the interface by a connection that only reads. false: the file could not be read now.
+    void readTicketsRewards(const QStringList& numbers,const QStringList& requests,std::function<void(QHash<QString,rewards::RewardStore::Ticket>,QHash<QString,QList<qint64>>,bool)> done){
+        if(!done)return;if(!rewardStore_||rw_.restored){done({},{},true);return;}
+        using Found=std::pair<QHash<QString,rewards::RewardStore::Ticket>,QHash<QString,QList<qint64>>>;
+        const auto all=[numbers,requests](const rewards::RewardStore& store){Found found;
+            for(const auto& number:numbers)found.first.insert(number,store.ticket(number));
+            for(const auto& request:requests)found.second.insert(request,store.goldBlocks(request));return found;};
+        const auto kept=rewardStore_->file();if(kept.isEmpty()){const auto found=all(*rewardStore_);done(found.first,found.second,true);return;}
+        QThreadPool::globalInstance()->start([kept,all,done=std::move(done),guard=QPointer<BlockExplorerView>(this)]{
+            Found found;bool read=false;{rewards::RewardStore store;read=store.openToRead(kept);if(read)found=all(store);}
+            auto* app=QCoreApplication::instance();if(!app)return;
+            QMetaObject::invokeMethod(app,[guard,done,found,read]{if(guard)done(found.first,found.second,read);},Qt::QueuedConnection);});
+    }
     void wantRewards(){rewardsWanted_=true;startRewards();}
     // Tab 02 sees the new blocks while this view is hidden and its own snapshot stays old (Alex, 21 Dec 2026: Golds of the
     // last blocks without their merit).

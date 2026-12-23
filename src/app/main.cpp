@@ -25,12 +25,14 @@
 #include "app/horizon_diagnostics.h"
 #include "app/paired_report_retry.h"
 #include "ui/horizon_role_selector.h"
+#include "ui/click_focus.h"
 #include "ui/horizon_light_mining_view.h"
 #include "ui/number_lens_view.h"
 #include "app/horizon_update_selector.h"
 #include "app/horizon_ui_lease.h"
 #include "app/horizon_home.h"
 #include "app/horizon_migration.h"
+#include "app/exit_guard.h"
 #include "app/horizon_child_job.h"
 #include "app/horizon_reset_request.h"
 #include "app/windows_firewall_peer_rule.h"
@@ -53,6 +55,8 @@
 #include <QElapsedTimer>
 #include "ui/vanity_view.h"
 #include "ui/social_view.h"
+#include "ui/social_leaderboard_table.h"
+#include <cmath>
 #include "ui/social_access_session.h"
 #include "ui/social_remote_access_signer.h"
 #include "ui/social_display_session.h"
@@ -273,6 +277,10 @@ struct HorizonRestart {
  QString workingDirectory;
 };
 
+// The restarted Horizon must not be ended with this one (horizon_child_job.h).
+static bool openHorizonAgain(int status,const std::optional<HorizonRestart>& restart) {
+ return status!=0||!restart||pgn::app::startDetachedOutsideHorizonJob(restart->program,restart->arguments,restart->workingDirectory);
+}
 static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restart) {
  // Owned-process lifecycle endpoint. Normal close preserves the user's STOP
  // contract; developer maintenance is a DISTINCT observer-only drain, never
@@ -315,7 +323,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  SetCurrentProcessExplicitAppUserModelID(L"PGN.Horizon.Desktop");
 #endif
  pgn::ui::AuditAnimationView::registerLocalRenderer();
- QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
+ QApplication app(argc,argv);
+ // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
+ pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
+ app.installEventFilter(new pgn::ui::ClickFocus(&app));
+ QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
  // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.
  if(const auto settingsError=pgn::app::installHorizonSettings();!settingsError.isEmpty())std::cerr<<settingsError.toStdString()<<"\n";
@@ -546,7 +558,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  const bool updateHealthcheck=startupArguments.contains("--update-healthcheck");
  const auto updateSelection=updateState.isEmpty()?pgn::app::SelectedCohort{}:pgn::app::selectedUpdateCohort(applicationDirectory,updateState+"/installation",testnetMode?"testnet":"main",installedGenesis,updateHealthcheck);
  if(!updateSelection.executable.isEmpty()){
-  if(QProcess::startDetached(updateSelection.executable,startupArguments.mid(1),QFileInfo(updateSelection.executable).absolutePath()))return 0;
+  if(QProcess::startDetached(updateSelection.executable,startupArguments.mid(1),QFileInfo(updateSelection.executable).absolutePath()))return exitGuard.status(0);
   std::cerr<<"Selected update could not be launched; opening the previous client\n";
  }
  // This is the Horizon that stays. From here on, everything
@@ -716,7 +728,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const bool completed=outcome&&outcome->first==pgn::ui::FirstRunResult::Completed;
    firstRunNotices=(completed?pgn::app::applyFirstRun(outcome->second,settings,firstRolePath,QStringLiteral("completed"),hooks,currentChoices?&*currentChoices:nullptr)
                              :pgn::app::closeFirstRun(settings,firstRolePath,currentChoices?&*currentChoices:nullptr)).warnings;
-   if(!outcome)return 0;
+   if(!outcome)return exitGuard.status(0);
    for(const auto& notice:firstRunNotices){std::cerr<<"First start: "<<notice.toStdString()<<"\n";firstRunWindow->card()->addLaunchNotice(notice);}
    startupWindow.mirror=[card=QPointer<pgn::ui::FirstRunCard>(firstRunWindow->card())](const QString& step){if(card)card->setLaunchStep(step);};
    startupWindow.finished=[&firstRunWindow]{firstRunWindow.reset();};
@@ -1050,7 +1062,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(testnetMode){
   const auto seenWorkPage=std::make_shared<bool>(false);
   // Until this node's service answers, the Core's page is completed by the last one the service gave (Alex, 22 Dec 2026).
-  const auto lastWorkPage=std::make_shared<pgn::ui::RememberedWorkPage>(pgn::app::mutableDataRoot(root)+"/runtime/last-ticket-page.json");
+  const auto lastWorkPage=std::make_shared<pgn::ui::RememberedWorkPage>(pgn::app::mutableDataRoot(root)+"/runtime/last-ticket-page.json",true);
   const auto workReader=[&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
                          seenWorkPage,lastWorkPage]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume,bool newestOnly=false){
@@ -1062,7 +1074,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    const auto local=[&inspectWallet,offset,id,lastWorkPage,goldOnlyTestnet](std::function<void(QJsonObject,QString)> done){
     if(id.isEmpty())pgn::ui::readWalletTicketPage(inspectWallet,offset,[offset,lastWorkPage,goldOnlyTestnet,done=std::move(done)](QJsonObject page,QString error){
-     if(goldOnlyTestnet&&offset==0&&error.isEmpty())page=lastWorkPage->complete(std::move(page),QDateTime::currentSecsSinceEpoch());
+     // The kept page is read from the disk beside the interface, once; the Core's page waits for it and is then shown.
+     if(goldOnlyTestnet&&offset==0&&error.isEmpty()){lastWorkPage->whenRead([lastWorkPage,page,done]{done(lastWorkPage->complete(page,QDateTime::currentSecsSinceEpoch()),{});});return;}
      done(std::move(page),std::move(error));
     });
     else pgn::ui::readWalletTicketDetails(inspectWallet,id,[id,lastWorkPage,done=std::move(done)](QJsonObject ticket,QString error){
@@ -1147,6 +1160,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       current->tipHash==snapshot.value("bestblockhash").toString()&&
       current->height==snapshot.value("height").toInteger(-1);
   });community=networkWork;}else community=pgn::ui::createCommunityView(bookings,nullptr,[canvas](const QString& id){return pgn::ui::miningDeviceAccent(canvas,id);});tabs->addTab(community,testnetMode?"Network work":"Community");
+ // The graph of tab 02 colours the blocks whose Gold beat the best merit of the chain (Alex, 22 Dec 2026).
+ std::function<void(const QJsonArray&)> showRecordBlocks;
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  if(networkWork){auto* animation=new pgn::ui::AuditAnimationView([&inspectWallet,useLocalCore,gatewayStatus,goldOnlyTestnet](qint64 height,const QString& hash,const QJsonArray& watched,auto done){
   if(useLocalCore){
@@ -1186,6 +1201,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   done({},QStringLiteral("Waiting for the ticket series source"));
  });
+ showRecordBlocks=[animation=QPointer<pgn::ui::AuditAnimationView>(animation)](const QJsonArray& records){if(animation)animation->setRecordBlocks(records);};
  networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);networkWork->graphStep=[graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{return graph?graph->loadingStep():QString{};};auditAnimation=animation;}
 #endif
  bookings->onSelect=[tabs,community](const QString& id){tabs->setCurrentWidget(community);pgn::ui::selectCommunityBooking(community,id);};
@@ -1575,6 +1591,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // conversation and in the members column, on every computer that shares this chat identity.
  pgn::ui::addProfileTool(toolsButton,QString::fromUtf8("Profile picture\u2026"),[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(false);});
  pgn::ui::addProfileTool(toolsButton,"Remove profile picture",[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(true);});
+ if(roleSelector)roleSelector->networkNodeName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){
+  if(!weak||end.size()<8)return QString{};
+  const auto names=weak->property("pgn_miner_names").toHash();
+  for(auto it=names.cbegin();it!=names.cend();++it)if(it.key().endsWith(end))return it.value().toString();
+  return QString{};};
  // Something new for this user in the Chat: a dot in the corner of SOCIAL, gone once read (Alex, 10 Dec 2026).
  social->unreadTotalChanged=[socialButton,socialNotification](int count){
    pgn::ui::showNotification(socialButton,socialNotification,count,"Chat and miner ranking. Alt+S opens Social.",count==1?"message":"messages");};
@@ -1587,8 +1608,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
   if(networkWork){
-   networkWork->readTicketRewards=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& number){pgn::ui::NetworkWorkView::TicketRewards out;if(weak){const auto paid=weak->ticketRewards(number);out.counts=paid.counts;out.goldMerit=paid.goldMerit;}return out;};
-   networkWork->readGoldBlocks=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& request){return weak?weak->goldBlocksOf(request):QList<qint64>{};};
+   // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).
+   networkWork->readRewardsBatch=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QStringList& numbers,const QStringList& requests,std::function<void(pgn::ui::NetworkWorkView::RewardsBatch)> done){
+    if(!weak){pgn::ui::NetworkWorkView::RewardsBatch none;none.read=false;done(none);return;}
+    weak->readTicketsRewards(numbers,requests,[done=std::move(done)](QHash<QString,pgn::ui::rewards::RewardStore::Ticket> paid,QHash<QString,QList<qint64>> golds,bool read){
+     pgn::ui::NetworkWorkView::RewardsBatch batch;batch.read=read;batch.golds=std::move(golds);
+     for(auto it=paid.cbegin();it!=paid.cend();++it){pgn::ui::NetworkWorkView::TicketRewards out;out.counts=it->counts;out.goldMerit=it->goldMerit;batch.rewards.insert(it.key(),out);}
+     done(batch);
+    });
+   };
    // A full node keeps the rosettes of every miner until they are paid (Alex, 22 Dec 2026). Read only, beside the interface.
    if(useLocalCore)networkWork->readWaitingRosettes=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer),file=QDir(ownedGatewayDirectory).filePath("publications.sqlite")](const QJsonArray& leases,auto done){if(weak)weak->readWaitingRosettes(file,leases,std::move(done));};
    explorer->onRewardsRead=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{if(work)work->rewardsRead();};
@@ -1598,8 +1626,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(networkWork)networkWork->rosettesExpected=useLocalCore;
   if(networkWork)explorer->onRewardsStep=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](QString step){if(work)work->setRosetteStep(step);};
   // The chat's cards come from the chain's Golds on a full node: the read starts with Horizon, not with a tab.
-  social->setRankedRangeReader([weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](qint64 from)->std::optional<QVector<pgn::social::RankedRange>>{if(!weak)return {};return weak->bestRanges(from);});
-  explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social)](QVector<pgn::social::ChainGold> golds){if(weak)weak->setChainGolds(std::move(golds));};
+  social->setRankedRangeAsyncReader([weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](qint64 from,pgn::ui::SocialView::RankedRangeAnswer done){if(weak)weak->readBestRanges(from,std::move(done));else done({},false);});
+  // The same Golds, at the same moment, give the chat its cards and the graph of tab 02 its record block: judged as the
+  // card judges it, in the colour of its merit in the ranking. One block only, the current record: the next one takes
+  // its place and the former is gold again (Alex, 23 Dec 2026).
+  explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social),showRecordBlocks](QVector<pgn::social::ChainGold> golds){
+   if(showRecordBlocks){QJsonArray records;
+    for(const auto& gold:golds)if(gold.judged&&std::isfinite(gold.merit)&&gold.best>=0&&gold.merit>gold.best&&gold.merit>=pgn::social::MeritRecordFloor)
+     records=QJsonArray{QJsonValue(QJsonArray{gold.height,QString::number(gold.merit,'f',2),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()})};
+    showRecordBlocks(records);}
+   if(weak)weak->setChainGolds(std::move(golds));};
   explorer->wantRewards();
  }
  std::function<QString()> currentNameTip;
@@ -1766,7 +1802,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(!profileSlot.isEmpty())portableProfile->readIdentity(applyIdentity);
   else pgn::ui::readWalletSocialContext(inspectWallet,{},applyIdentity);
  };
- if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial]{(*syncSocial)();});socialBindingTimer->start();}
+ if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);
+  // Until the node answers, the chat says what it is doing: starting, or not running (Alex, 23 Dec 2026).
+  const auto tellNode=[socialWeak,inspectWallet]{if(!socialWeak)return;
+   const auto link=inspectWallet?pgn::wallet::coreLinkState(inspectWallet->property("pgn_core_link_state").toString()):pgn::wallet::CoreLinkState::Starting;
+   const bool absent=link==pgn::wallet::CoreLinkState::Stopped||link==pgn::wallet::CoreLinkState::Rejected;
+   socialWeak->setNodeState(absent?pgn::ui::SocialView::NodeState::Absent:link==pgn::wallet::CoreLinkState::RpcUnavailable?pgn::ui::SocialView::NodeState::Silent:link==pgn::wallet::CoreLinkState::Ready?pgn::ui::SocialView::NodeState::Unknown:pgn::ui::SocialView::NodeState::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
+  tellNode();
+  QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial,tellNode]{(*syncSocial)();tellNode();});socialBindingTimer->start();}
  else if(goldOnlyTestnet)pgn::app::bindLightSocial(social,lightStatus,protectedWallet,root,lightState,
      pgn::app::mutableDataRoot(root),installedGenesis,socialConnection,lightDisplay,portableProfile);
  // Only the legacy worker below uses these files. A cached address would stop the Gold wallet retry.
@@ -3733,7 +3776,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   });
   kept->start(2000);
  }
- return app.exec();
+ return exitGuard.status(app.exec());
 }
 
 int main(int argc,char** argv) {
@@ -3746,8 +3789,8 @@ int main(int argc,char** argv) {
  std::optional<HorizonRestart> restart;
  const int status=runHorizon(argc,argv,restart);
  // runHorizon has released the UI scope lease, window and all owned resources.
- // The restarted Horizon must not be ended with this one (horizon_child_job.h).
- if(status==0&&restart&&!pgn::app::startDetachedOutsideHorizonJob(restart->program,restart->arguments,restart->workingDirectory)){
+ pgn::app::ExitGuard::released();
+ if(!openHorizonAgain(status,restart)){
   std::cerr<<"Could not restart Horizon. Open Horizon again to use the selected startup mode.\n";
   return 9;
  }

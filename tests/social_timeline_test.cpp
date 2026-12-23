@@ -14,6 +14,8 @@
 #include "social/social_timeline.h"
 #include "social/social_members.h"
 #include "social/social_chain_cards.h"
+#include "social/social_chat_cache.h"
+#include <QThreadPool>
 #include "ui/social_entry_delegate.h"
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
@@ -507,6 +509,17 @@ static void recordRanges(){
      view.setRankedRangeReader([&](qint64 from)->std::optional<QVector<social::RankedRange>>{asked=from;return from?QVector<social::RankedRange>{}:rows;});settle();
      int lastRight=0;for(int col=0;col<12;++col)if(!b->isSectionHidden(col))lastRight=qMax(lastRight,b->sectionViewportPosition(col)+b->sectionSize(col));
      check(lastRight<=table->viewport()->width(),"the Top 100 fits its width");}
+    {// Read beside the interface: the rows shown stay until the answer, one reading at a time, the last request wins.
+     QList<ui::SocialView::RankedRangeAnswer> waiting;
+     view.setRankedRangeAsyncReader([&](qint64,ui::SocialView::RankedRangeAnswer done){waiting.append(std::move(done));});settle();
+     check(waiting.size()==1&&table->isVisible()&&table->rowCount()==2,"the rows shown stay while the Top 100 is read");
+     view.refreshRankedRanges();view.refreshRankedRanges();check(waiting.size()==1,"one reading of the Top 100 at a time");
+     auto one=rows;one.removeLast();waiting.takeFirst()(std::optional(one),true);settle();
+     check(waiting.size()==1&&table->rowCount()==2,"a request made during a reading is read once more, the late answer is not shown");
+     waiting.takeFirst()(std::optional(one),true);settle();check(waiting.isEmpty()&&table->rowCount()==1,"the last answer of the Top 100 is shown");
+     view.refreshRankedRanges();check(waiting.size()==1,"the Top 100 is read again when asked");
+     waiting.takeFirst()({},false);settle();check(table->isVisible()&&table->rowCount()==1,"a reading that failed keeps the rows shown");
+     view.setRankedRangeAsyncReader({});settle();check(table->rowCount()==2,"without it the first reader answers at once");}
     if(qEnvironmentVariableIsSet("PGN_RANGES_PICTURE"))check(view.grab().save(qEnvironmentVariable("PGN_RANGES_PICTURE")),"The Top 100 picture was not written");
     {// Alex 20 Dec 2026, 23:30: under its rows the Top 100 had a white background; it has the miners' dark one.
      const auto empty=table->viewport()->grab().toImage();const auto below=empty.pixelColor(empty.width()/2,empty.height()-8);
@@ -518,13 +531,67 @@ static void recordRanges(){
     check(social::leaderboardWindowStart(W::AllTime,at)==0&&social::leaderboardWindowStart(W::Hour,at)==at-at%3600&&social::leaderboardWindowStart(W::Day,at)==at-at%86400,"hour and day starts");
     for(const auto w:{W::Hour,W::Day,W::Week,W::Month}){const auto start=social::leaderboardWindowStart(w,at);const auto end=social::leaderboardWindowEnd(w,start);check(end&&start<=at&&at<*end,"a period does not hold the present");}
 }
+// Alex, 23 Dec 2026: an opening shows the channels and the last messages read, before the node answers.
+static void savedChat(const QString& folder){
+    const social::Identity me{QString(64,'a'),"a"};
+    QVector<social::Entry> records;for(int n=0;n<60;++n)records.append(entry(n,n%2?"a":"b",n*400));
+    const auto shift=base.secsTo(QDateTime::currentDateTimeUtc())-60*400-60;for(auto& e:records)e.createdUtc=e.createdUtc.addSecs(shift);
+    {   // The file: the last 100 messages of a channel, nothing of another profile or chain, nothing unread.
+        social::ChatCache cache;QVector<social::Entry> many;for(int n=0;n<130;++n)many.append(entry(n,"b",n));
+        social::chat_cache::remember(cache,"a","global",{{"global","Global",{},7},{"lounge","Lounge",{}}},many);
+        check(cache.messages.value("global").size()==100&&cache.messages.value("global").first().id==many[30].id&&cache.channels.first().unread==0,"the chat kept is not the last 100 messages, read");
+        const auto bytes=social::chat_cache::bytes(cache,me.genesis);
+        check(!bytes.isEmpty()&&bytes==social::chat_cache::bytes(cache,me.genesis)&&bytes.size()<=social::chat_cache::maxBytes,"the same chat does not give the same bytes");
+        const auto back=social::chat_cache::parse(bytes,me.genesis,"a");
+        check(back&&back->channels.size()==2&&back->channel=="global"&&back->messages.value("global").size()==100&&back->messages.value("global").last().body==many.last().body&&back->messages.value("global").last().createdUtc==many.last().createdUtc,"the chat kept is not read back as it was");
+        check(!social::chat_cache::parse(bytes,me.genesis,"b")&&!social::chat_cache::parse(bytes,QString(64,'b'))&&!social::chat_cache::parse("{}",me.genesis),"a chat of another profile or chain was accepted");
+        social::chat_cache::remember(cache,"a","global",{{"lounge","Lounge",{}}},many);check(cache.messages.isEmpty(),"the messages of a channel that is gone were kept");
+    }
+    bool hold=false;QVector<std::function<void()>> held;int unread=-1;
+    social::Services services;
+    services.read=[&](social::ReadRequest request,social::Services::Reply reply){
+        social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";
+        s.observedUtc=QDateTime::currentDateTimeUtc();
+        if(request.section!=social::Section::Chat){reply({},"Synthetic fixture has no leaderboard.");return;}
+        s.channel="global";s.channels=QVector<social::Channel>{{"global","Global",{}}};s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');
+        s.entries=records;if(hold)held.append([&services,request,reply]{services.read(request,reply);});else reply(s,{});
+    };
+    const auto file=social::chat_cache::path(folder+"/leaderboard",me.genesis,me.subject);
+    {ui::SocialView first(folder+"/drafts.json",services);first.setLeaderboardCacheScope(folder+"/leaderboard",me.genesis);first.resize(1366,900);first.show();first.setIdentity(me);settle(80);}
+    QThreadPool::globalInstance()->waitForDone();
+    QFile written(file);check(written.open(QIODevice::ReadOnly),"the chat read from the node was not kept");
+    const auto bytes=written.readAll();const auto kept=social::chat_cache::parse(bytes,me.genesis,me.subject);
+    check(kept&&kept->channels.size()==1&&kept->messages.value("global").size()==60,"the chat kept is not the one the node gave");
+    check(!bytes.contains("draft")&&!bytes.contains("pending")&&!bytes.contains("token")&&!bytes.contains("key"),"the chat file holds more than published messages");
+    hold=true;
+    ui::SocialView second(folder+"/drafts.json",services);second.unreadTotalChanged=[&](int total){unread=total;};
+    second.setNodeState(ui::SocialView::NodeState::Starting);
+    second.setLeaderboardCacheScope(folder+"/leaderboard",me.genesis);second.resize(1366,900);second.show();
+    QThreadPool::globalInstance()->waitForDone();settle(80);
+    auto* list=static_cast<ui::SocialChatList*>(second.findChild<QListWidget*>("pgn-social-list-0"));
+    check(list&&list->count()==60&&second.property("pgn_social_state_0")=="saved","an opening does not show the messages kept before the node answers");
+    check(unread==-1&&held.isEmpty(),"the messages kept were counted as unread, or read from a node that is not there");
+    second.setIdentity(me);settle(80);
+    check(list->count()==60&&held.size()>=1&&unread==-1,"the messages kept left the screen while the node was asked");
+    // The node answers: a message is gone there and one is new. Its list replaces the one kept, without a double.
+    records.removeFirst();auto next=entry(60,"b",0);next.createdUtc=records.last().createdUtc.addSecs(30);records.append(next);
+    hold=false;{const auto asked=held;held.clear();for(const auto& again:asked)again();}settle(80);
+    QSet<QString> ids;for(int row=0;row<list->count();++row)ids.insert(ui::SocialMessageDelegate::row(list->model()->index(row,0)).id);
+    check(list->count()==60&&ids.size()==60&&!ids.contains("m0000")&&ids.contains("m0060")&&second.property("pgn_social_state_0")!="saved","the node's messages did not replace the ones kept");
+    check(unread==-1,"the chat kept raised a count of unread messages");
+    // The node stops answering while the chat is open: its last messages stay on screen (Alex, 23 Dec 2026).
+    QThreadPool::globalInstance()->waitForDone();
+    second.setIdentity({});second.setNodeState(ui::SocialView::NodeState::Silent);settle(80);
+    check(list->count()==60&&second.property("pgn_social_state_0")=="saved","the chat was emptied when the node stopped answering");
+    QThreadPool::globalInstance()->waitForDone();
+}
 int main(int argc,char** argv){
     try{
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QCoreApplication::setOrganizationName("PGN-test-social-timeline");QSettings().clear();   // the members width starts unset
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();cards();chainGoldCards();members();widget();recordRanges();pointer();view(temp.path()+"/drafts.json");channels(temp.path()+"/channels/drafts.json");
+        rows();cards();chainGoldCards();members();widget();recordRanges();pointer();view(temp.path()+"/drafts.json");savedChat(temp.path()+"/saved");channels(temp.path()+"/channels/drafts.json");
         QSettings().clear();std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

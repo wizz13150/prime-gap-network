@@ -102,6 +102,14 @@ public:
     std::function<void(const QString&)> onOpenBlock;
     std::function<void(qint64,qint64)> onNetworkTicketCounts;
     std::function<void(const QJsonObject&)> onNetworkGoldState;
+    // The miners who hold a ticket they have not handed back: one each, whatever their number of grey rows.
+    // rows: the grey rows themselves, a miner with several cards has as many.
+    static int searchingMiners(const QJsonArray& leases,int* rows=nullptr){
+        QSet<QString> miners;int found=0;for(const auto& value:leases){const auto lease=value.toObject();const auto miner=lease.value("miner_script").toString();
+            if(lease.contains("report_root")||lease.value("audited").toBool()||miner.isEmpty())continue;
+            miners.insert(miner);++found;}
+        if(rows)*rows=found;return int(miners.size());
+    }
     std::function<void()> onOpenAudits;
     // Check both sides of the asynchronous first read. A Core catching up
     // returns valid pages at intermediate tips, each with a different last row.
@@ -114,6 +122,11 @@ private:
     QElapsedTimer lastPageRequest_;
 public:
     struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
+    // The merits, rosettes and Gold blocks of all the tickets of a page at once, read beside the interface and answered
+    // later on its thread. read false: the store could not be read now, what is shown stays. When set, readTicketRewards
+    // and readGoldBlocks are not used and nothing of the store is read on the interface's thread.
+    struct RewardsBatch { QHash<QString,TicketRewards> rewards;QHash<QString,QList<qint64>> golds;bool read{true}; };
+    std::function<void(const QStringList&,const QStringList&,std::function<void(RewardsBatch)>)> readRewardsBatch;
 private:
     // Rosettes found and not paid yet, by ticket number; asked again for other rows, at each block and every 15 s.
     QHash<QString,QList<int>> waitingRosettes_;QString waitingAsked_;QElapsedTimer waitingAge_;QJsonObject waitingPage_;
@@ -121,7 +134,12 @@ private:
         waitingPage_=page;if(!readWaitingRosettes||!meritsRead_)return;QJsonArray leases;QString asked=page.value("bestblockhash").toString();
         for(const auto& value:page.value("leases").toArray()){const auto lease=value.toObject();if(lease.value("report_root").toString().isEmpty())continue;
             leases.append(lease);asked+=";"+lease.value("ticket_number").toString()+(lease.value("source")=="gateway_pending"?"-":"+");}
-        if(leases.isEmpty()||(asked==waitingAsked_&&waitingAge_.isValid()&&waitingAge_.elapsed()<15000))return;
+        if(leases.isEmpty()){
+            // No row handed back is left on the page: the rosettes kept belong to rows that are gone.
+            if(!waitingRosettes_.isEmpty()){waitingRosettes_.clear();waitingAsked_.clear();QTimer::singleShot(0,this,[this]{render();});}
+            return;
+        }
+        if(asked==waitingAsked_&&waitingAge_.isValid()&&waitingAge_.elapsed()<15000)return;
         waitingAsked_=asked;waitingAge_.start();const QPointer<NetworkWorkView> guard(this);
         readWaitingRosettes(leases,[guard,asked](QHash<QString,QList<int>> found){
             if(!guard||guard->waitingAsked_!=asked||guard->waitingRosettes_==found)return;guard->waitingRosettes_=std::move(found);guard->render();});
@@ -132,12 +150,55 @@ private:
     }
     QHash<QString,TicketRewards> ticketRewards_;QHash<QString,QList<qint64>> goldBlocks_;bool meritsRead_{};  // of the tickets shown only
     const TicketRewards& rewardsOfTicket(const QString& number){
+        if(readRewardsBatch){
+            // Never read here, on the interface's thread: a ticket not read yet is asked for with its page and shows
+            // nothing until then.
+            static const TicketRewards none;const auto known=ticketRewards_.constFind(number);
+            if(known!=ticketRewards_.cend())return *known;
+            if(meritsRead_&&!number.isEmpty())wantRewards();
+            return none;
+        }
         auto found=ticketRewards_.find(number);if(found==ticketRewards_.end())found=ticketRewards_.insert(number,meritsRead_&&readTicketRewards&&!number.isEmpty()?readTicketRewards(number):TicketRewards{});
         return *found;
     }
+    // The merits and Gold blocks of the tickets shown, read beside the interface (Alex, 22 Dec 2026: the window never
+    // waits for a reading). One reading at a time; a block or a page that comes meanwhile is read once it ends. What is
+    // shown stays until the new values are here, and the table is drawn once, only when one of them changed.
+    bool rewardsBusy_{},rewardsAgain_{},rewardsQueued_{};
+    void wantRewards(){
+        if(rewardsBusy_){rewardsAgain_=true;return;}
+        if(rewardsQueued_)return;rewardsQueued_=true;
+        QTimer::singleShot(0,this,[this]{rewardsQueued_=false;askRewards();});
+    }
+    void askRewards(){
+        if(!readRewardsBatch)return;
+        if(rewardsBusy_){rewardsAgain_=true;return;}
+        QStringList numbers,requests;
+        for(const auto* page:{&snapshot_,&exactSnapshot_}){
+            for(const auto& value:page->value("leases").toArray()){const auto number=value.toObject().value("ticket_number").toString();if(!number.isEmpty()&&!numbers.contains(number))numbers.append(number);}
+            for(const auto& value:page->value("reports").toArray()){const auto report=value.toObject();const auto request=report.value("request_id").toString();
+                if(report.value("gold").toBool()&&!request.isEmpty()&&!requests.contains(request))requests.append(request);}
+        }
+        rewardsBusy_=true;rewardsAgain_=false;const QPointer<NetworkWorkView> guard(this);
+        readRewardsBatch(numbers,requests,[guard,numbers,requests](RewardsBatch batch){
+            if(!guard)return;guard->rewardsBusy_=false;
+            if(!batch.read){if(guard->rewardsAgain_)guard->askRewards();return;}
+            bool changed=!guard->meritsRead_;guard->meritsRead_=true;
+            if(guard->ticketRewards_.size()>4000)guard->ticketRewards_.clear();
+            if(guard->goldBlocks_.size()>4000)guard->goldBlocks_.clear();
+            for(const auto& number:numbers){const auto fresh=batch.rewards.value(number),old=guard->ticketRewards_.value(number);
+                changed|=old.counts!=fresh.counts||old.goldMerit!=fresh.goldMerit;guard->ticketRewards_.insert(number,fresh);}
+            for(const auto& request:requests){const auto fresh=batch.golds.value(request);
+                changed|=guard->goldBlocks_.value(request)!=fresh;guard->goldBlocks_.insert(request,fresh);}
+            guard->waitingAsked_.clear();
+            if(guard->rewardsAgain_)guard->askRewards();
+            if(changed)guard->render();else guard->askWaitingRosettes(guard->waitingPage_);
+        });
+    }
     QJsonObject pageWithGoldBlocks(const QJsonObject& page){
-        if(!meritsRead_||!readGoldBlocks)return page;QHash<QString,QList<qint64>> found;
+        if(!meritsRead_||(!readGoldBlocks&&!readRewardsBatch))return page;QHash<QString,QList<qint64>> found;
         for(const auto& value:page.value("reports").toArray()){const auto report=value.toObject();const auto request=report.value("request_id").toString();if(!report.value("gold").toBool()||request.isEmpty())continue;
+            if(readRewardsBatch){const auto known=goldBlocks_.constFind(request);if(known==goldBlocks_.cend())wantRewards();else if(!known->isEmpty())found.insert(request,*known);continue;}
             auto it=goldBlocks_.find(request);if(it==goldBlocks_.end())it=goldBlocks_.insert(request,readGoldBlocks(request));if(!it->isEmpty())found.insert(request,*it);}
         return workPageWithGoldBlocks(page,found);
     }
@@ -385,7 +446,7 @@ private:
             if(report.value("commitment_height").toInteger()==height)hash=report.value("commitment_block").toString();
             if(hash.isEmpty()&&report.value("height").toInteger()==height)hash=report.value("block").toString();
         }
-        const auto zone=QTimeZone::systemTimeZone();
+        const auto zone=leaseLocalZone();
         if(hash.size()!=64)return ticketIssuedPresentation(lease,report,zone);
         const auto cached=blockTimes_.value(height);
         if(cached.first==hash)return ticketIssuedPresentation(lease,report,zone,{{height,cached.second}});
@@ -516,7 +577,7 @@ private:
     }
     void clearInspection(){
         ++selectionGeneration_;
-        selectedId_.clear();seekRequest_.clear();revealRequested_=false;retryDetail_=false;
+        selectedId_.clear();seekRequest_.clear();revealRequested_=false;retryDetail_=false;evidenceAsked_.clear();
         clearEvidence();
     }
     void dismissSelection(){
@@ -615,7 +676,7 @@ private:
                 QTimer::singleShot(WorkTicketSearchDelayMs,this,[this,number,generation]{readExactNumber(number,generation);});
         }
         render();
-        if(numberReader_&&table_->rowCount()&&selectedId_.isEmpty())table_->selectRow(0);
+        if(numberReader_&&!number.isEmpty()&&table_->rowCount()&&selectedId_.isEmpty())table_->selectRow(0);
     }
     void render(){
         setProperty("pgn_work_renders",++renders_);const auto writes=tableWrites_,sortedWrites=sortedWrites_;const int rowsBefore=table_->rowCount();
@@ -644,16 +705,27 @@ private:
             if(block>=0)std::stable_sort(from,to,[&](const QJsonObject& a,const QJsonObject& b){return hour(a)>hour(b);});
             from=to;}
         int renderedRows=0,withoutHour=0;QJsonArray railStages;
+        // The reports and audits of each ticket are found once for the page. Every row read them all again, five times:
+        // 50 000 rows read to draw 100 (Alex, 22 Dec 2026: the window held at each drawing).
+        const auto allReports=display.value("reports").toArray(),allAudits=display.value("audits").toArray();const bool auditsGiven=display.value("audits").isArray();
+        QHash<QString,QJsonArray> reportsOf,auditsOf;
+        const auto byRequest=[](const QJsonArray& rows,QHash<QString,QJsonArray>& found){for(const auto& value:rows){const auto row=value.toObject();
+            const auto id=row.value("request_id").toString(),ticket=row.value("ticket_request").toString();
+            if(!id.isEmpty())found[id].append(value);if(!ticket.isEmpty()&&ticket!=id)found[ticket].append(value);}};
+        byRequest(allReports,reportsOf);byRequest(allAudits,auditsOf);
         for(const auto& lease:leases){const auto ticketNumber=lease.value("ticket_number").toString();
             if(mine_&&!myLease(display,lease))continue;
+            // Same rows, in the same order, as workRowForRequest keeps; a ticket without a request still reads them all.
+            const auto requestKey=lease.value("request").toString();
+            const auto ownReports=requestKey.isEmpty()?allReports:reportsOf.value(requestKey),ownAudits=requestKey.isEmpty()?allAudits:auditsOf.value(requestKey);
             if(!number.isEmpty()&&ticketNumber!=number)continue;
             const auto summaryStage=exactSummary?lease.value("stage").toString():QString{};
-            QJsonObject auditState;for(const auto& check:display.value("audits").toArray())if(workRowForLease(check.toObject(),lease)){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
+            QJsonObject auditState;for(const auto& check:ownAudits)if(workRowForLease(check.toObject(),lease)){auditState=check.toObject();break;}const bool submitted=exactSummary?summaryStage!="assigned":lease.contains("report_root");
             const bool audited=exactSummary?summaryStage=="audits_passed":
                 lease.value("audited").toBool()||auditState.value("audited").toBool();
             // The rail shows each ticket of this page in the very stage its Stage cell shows: a finished ticket is
             // orange there too (Alex, 17 Dec 2026).
-            const bool staged=!exactSummary&&stagedReport(display,lease);
+            const bool staged=!exactSummary&&auditsGiven&&stagedReport(QJsonObject{{"audits",ownAudits},{"reports",ownReports}},lease);
             const auto railStage=staged?QStringLiteral("pending_audits"):ticketStageForTicket(summaryStage,auditState,audited,submitted);
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
@@ -669,11 +741,11 @@ private:
                !lease.value("start").toString().contains(query)&&!lease.value("end").toString().contains(query)&&
                !lease.value("miner_script").toString().contains(query,Qt::CaseInsensitive))continue;
             const int row=renderedRows++;if(row>=table_->rowCount())table_->insertRow(row);const auto label=lease.value("ticket_number").toString();
-            QJsonObject reportRow;for(const auto& report:display.value("reports").toArray())if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
+            QJsonObject reportRow;for(const auto& report:ownReports)if(workRowForLease(report.toObject(),lease)){reportRow=report.toObject();break;}
             const auto issuedCell=issuedFor(lease,reportRow,true);
-            const auto goldText=ticketGoldText(ticketGold(display.value("reports").toArray(),lease));
+            const auto goldText=ticketGoldText(ticketGold(ownReports,lease));
             const auto& issued=issuedCell.text;if(lease.value("issued_time").toInteger()<=0&&issuedCell.text!=QString("Ledger record %1").arg(lease.value("issued").toInteger(-1)))++withoutHour;
-            const auto deadlineText=ticketExpiryText(lease,QTimeZone::systemTimeZone(),audited);
+            const auto deadlineText=ticketExpiryText(lease,leaseLocalZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,ticketRangeStartText(lease.value("start").toString()),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool presented=col>=2&&col<=4;const bool changed=!item||(!presented&&item->text()!=cells[col]);if(!item){item=new WorkTableItem;table_->setItem(row,col,item);if(col==1||col>=5)item->setTextAlignment(Qt::AlignCenter);}if(changed)item->setText(cells[col]);
                 auto flags=item->flags();
@@ -863,7 +935,7 @@ private:
                      item->setData(0,Qt::UserRole,"ticket-issued");item->setToolTip(1,issued.tooltip);}
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
-                        field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm:ss"));
+                        field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,leaseLocalZone()).toString("yyyy-MM-dd HH:mm:ss"));
                     // Report status (Alex, 10 Dec 2026): the only time shown is E, the ticket's hour.
                     if(const auto deadline=lease.contains("report_root")?ticketHour(lease):0;lease.contains("report_root")){
                         bool audited=lease.value("audited").toBool();
@@ -873,7 +945,7 @@ private:
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
                             :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
-                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,QTimeZone::systemTimeZone()).toString("yyyy-MM-dd HH:mm")+" · not audited by then, it returns to the pool"
+                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,leaseLocalZone()).toString("yyyy-MM-dd HH:mm")+" · not audited by then, it returns to the pool"
                             :QStringLiteral("Awaiting audits"));
                     }
                     field("Owner signing script",lease.value("miner_script").toString());
@@ -919,7 +991,11 @@ private:
         detailCache_.remove(id);
         // Same ticket, new block: what is shown stays until its new evidence is read (Alex, 22 Dec 2026).
         if(!selected_.isEmpty()&&changed)clearEvidence();
+        // A ticket just chosen whose evidence must be read from the node: the Refresh button says so until it is here.
+        // The same ticket read again at a new block stays silent, like the refresh of the table.
+        if(changed)evidenceAsked_=id;
         detailReader_(id,[guard,id,generation,consume](QJsonObject value,QString error){
+            if(guard&&guard->evidenceAsked_==id)guard->evidenceAsked_.clear();
             if(!guard||!guard->currentSelection(id,generation))return;
             const auto tip=guard->snapshot_.value("bestblockhash").toString();
             if(error.isEmpty()&&!tip.isEmpty()&&value.value("bestblockhash")!=tip){
@@ -947,11 +1023,12 @@ private:
     // What the tab is still reading, in the order it is needed. The first opening names every step until the last one is
     // done; later only what the user asked for is named, never the silent refresh every few seconds.
     static constexpr int OpeningLimitMs=120000; // an hour no node knows must not keep the button busy for ever
-    bool opening_{true},asked_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_;
+    bool opening_{true},asked_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_,evidenceAsked_;
     QString loadingStep(){
         if(snapshot_.isEmpty())return mine_&&ownScript_.isEmpty()?QString{}:waitingHead_?QString("Waiting for the node\u2026"):QString("Reading tickets\u2026");
         if(!openedFor_.isValid())openedFor_.start();
         if(asked_&&busy_)return "Reading tickets\u2026";
+        if(!evidenceAsked_.isEmpty()&&evidenceAsked_==selectedId_)return "Reading evidence\u2026";
         const bool late=openedFor_.hasExpired(OpeningLimitMs);
         if((opening_||asked_)&&(!blockTimesPending_.isEmpty()||(opening_&&!late&&rowsWithoutHour_>0)))return "Reading issue hours\u2026";
         asked_=false;
@@ -1009,7 +1086,10 @@ private:
         const auto coverage=guard->presentCoverage();
         if(guard->onNetworkTicketCounts&&total>=0)
             guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
-        if(guard->onNetworkGoldState&&total>=0)guard->onNetworkGoldState(state);
+        if(guard->onNetworkGoldState&&total>=0){
+            // Tab 01 counts the miners of the grey rows of this same page (Alex, 22 Dec 2026: 1 miner there, 2 grey rows here).
+            auto shown=state;if(page==0&&!guard->mine_){int rows=0;shown.insert("searching_miners",searchingMiners(state.value("leases").toArray(),&rows));shown.insert("searching_tickets",rows);}
+            guard->onNetworkGoldState(shown);}
         if(guard->onChainTip)guard->onChainTip(int(state.value("height").toInteger(-1)));
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
         const bool retryTimes=!guard->missingBlockTimes_.isEmpty();
@@ -1020,7 +1100,9 @@ private:
         // Rosettes reach this node after their report, while the rows stay the same (Alex, 22 Dec 2026).
         else if(!exact)guard->askWaitingRosettes(guard->waitingPage_);
         if(turned&&!exact)guard->table_->verticalScrollBar()->setValue(0);
-        if(guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount()){guard->table_->selectRow(0);}
+        // No ticket is chosen for the reader: the table opens at its top with nothing selected (Alex, 23 Dec 2026). Only a
+        // number searched for selects the ticket found.
+        if(exact&&guard->selectedId_.isEmpty()&&!guard->selectionDismissed_&&guard->table_->rowCount())guard->table_->selectRow(0);
         else if(!exact&&(changed||guard->retryDetail_)&&!guard->selectedId_.isEmpty())guard->inspect(guard->selectedId_);
         if(!exact&&guard->isVisible())guard->prefetchVisible();
     });}
@@ -1070,6 +1152,7 @@ public:
     // The merits are read again at each block (cc4bee1a). Only the tickets of this page are read again, nothing is cleared
     // before their new values are in hand, and the table is drawn again only when one of them changed (Alex, 22 Dec 2026).
     void rewardsRead(){
+        if(readRewardsBatch){askRewards();return;}
         const bool first=!meritsRead_;meritsRead_=true;
         QHash<QString,TicketRewards> rewards;QHash<QString,QList<qint64>> golds;
         for(const auto* page:{&snapshot_,&exactSnapshot_}){

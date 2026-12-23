@@ -3,6 +3,8 @@
 #include "ui/panel_style.h"
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QImage>
+#include <QPushButton>
 #include <QTimer>
 #include <iostream>
 #include <memory>
@@ -119,6 +121,32 @@ int main(int argc, char** argv)
     step.clear();
     spin(700);
     check(!ring->isVisible() && icon.minimumWidth() == least && icon.size() == QSize(36, 36), "and gets its exact size back");
+    // Around the outline one sees the panel, never black corners (Alex, 23 Dec 2026).
+    {
+        QWidget panel;
+        panel.setObjectName("panel");
+        panel.setStyleSheet("QWidget{background:#010b10;}QWidget#panel{background:#335577;}"
+                            "QPushButton{background:#0c2a2c;border:1px solid #397781;border-radius:4px;padding:5px 16px;}");
+        panel.resize(240, 80);
+        auto* own = new QPushButton("Refresh", &panel);
+        own->setObjectName("own");
+        own->setStyleSheet("QPushButton#own{background:#ff0000;border:1px solid #00ff00;}");
+        own->setGeometry(40, 20, 150, 30);
+        const auto sheet = own->styleSheet();
+        QString reading = "Reading tickets";
+        new LoadingOutline(own, [&] { return reading; });
+        panel.show();
+        spin(300);
+        const auto image = panel.grab().toImage();
+        const auto ratio = image.devicePixelRatio();
+        bool clean = true;
+        for (const auto& corner : {QPoint(40, 20), QPoint(189, 20), QPoint(40, 49), QPoint(189, 49)})
+            clean = clean && image.pixelColor((QPointF(corner) * ratio).toPoint()) == QColor("#335577");
+        check(clean, "the corners of a loading button show the panel behind it");
+        reading.clear();
+        spin(700);
+        check(own->text() == "Refresh" && own->styleSheet() == sheet, "the button takes its own look back");
+    }
     std::cout << checks << " checks, " << failures << " failure(s)" << std::endl;
     return failures ? 1 : 0;
 }

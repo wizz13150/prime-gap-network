@@ -60,6 +60,23 @@ int main(int argc,char** argv){
     check(next.complete(page(full,3000,chain),now).value("leases").toArray().size()==100,"a page stays a page");
     {QFile broken(file);check(broken.open(QIODevice::WriteOnly)&&broken.write("{\"schema\":")>0,"broken file written");}
     check(RememberedWorkPage(file).complete(core,now)==core,"a damaged file changes nothing");
+    {   // Written by another thread than the interface's (Alex, 22 Dec 2026: the window must never wait for the disk).
+        const auto elsewhere=file+".beside";RememberedWorkPage beside(elsewhere,true);
+        check(beside.keep(page({settled(10,0)},1,chain),now),"the page is taken");QThreadPool::globalInstance()->waitForDone();
+        check(QFile::exists(elsewhere)&&!RememberedWorkPage(elsewhere).ticket(id(10)).contains("error"),"the page is on the disk");
+        QFile written(elsewhere);check(written.open(QIODevice::ReadOnly)&&QJsonDocument::fromJson(written.readAll()).object().value("leases").toArray().size()==1,"and it is whole");
+        check(!beside.keep(page({settled(11,0)},1,chain),now+5),"still one write per half minute");
+        check(beside.keep(page({settled(11,0)},1,chain),now+31),"and the next one follows");QThreadPool::globalInstance()->waitForDone();
+        // A write that failed (its folder is a file) is offered again at the next reading, not half a minute later.
+        RememberedWorkPage nowhere(elsewhere+"/inside.json",true);
+        check(nowhere.keep(page({settled(12,0)},1,chain),now),"the page is taken");QThreadPool::globalInstance()->waitForDone();
+        check(nowhere.keep(page({settled(12,0)},1,chain),now+1),"a write that failed is tried again at the next reading");QThreadPool::globalInstance()->waitForDone();
+        // Held by a shared pointer, the kept file is read beside the interface before the Core's page is completed.
+        const auto shared=std::make_shared<RememberedWorkPage>(elsewhere,true);bool answered=false;
+        shared->whenRead([&]{answered=true;});check(!answered,"the kept file is read on the interface's thread");
+        QThreadPool::globalInstance()->waitForDone();QCoreApplication::processEvents();check(answered,"the kept file is never said read");
+        bool again=false;shared->whenRead([&]{again=true;});check(again,"a file already read is read again");
+    }
     std::cout<<(failures?"FAIL ":"PASS ")<<checks<<" checks, "<<failures<<" failures"<<std::endl;
     return failures?1:0;
 }

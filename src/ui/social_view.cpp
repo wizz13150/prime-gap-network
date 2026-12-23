@@ -10,6 +10,8 @@
 #include <atomic>
 #include <QTextCharFormat>
 #include <QThreadPool>
+#include <QMutex>
+#include <QCryptographicHash>
 #include <QSaveFile>
 #include <QRegularExpression>
 #include <QFileInfo>
@@ -164,10 +166,15 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             if(i==3&&(page.busy||!leaderboardWaiters_.at(page.filter->currentIndex()).isEmpty()))
                 leaderboardRefreshPending_.at(page.filter->currentIndex())=true;
             read(i);
-            if(i==3)refreshRankedRanges();
+            if(i==3){rangesAsked_=true;refreshRankedRanges();}
         });
         // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
-        new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
+        new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];
+            // The chat before its first messages: while they are read, and while the node that will give them starts.
+            if(i==0&&!page.loaded&&(page.busy||((nodeState_==NodeState::Starting||nodeState_==NodeState::Silent)&&!(identity_.valid()&&services_.read))))return QString("Loading messages")+QChar(0x2026);
+            // The Top 100 read beside the interface: named when it was asked for or never shown yet, silent otherwise.
+            if(i==3){if(!rangesBusy_)rangesAsked_=false;else if((rangesAsked_||!rangesRead_)&&rangeRows_&&!rangeRows_->isHidden())return QString("Reading best ranges")+QChar(0x2026);}
+            if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
         auto* browse=new QWidget;auto* browseBox=vertical(browse);
         if(i==3){browse->setObjectName("pgn-social-ranking-content");browseBox->setSpacing(0);
             auto* toolbar=new QWidget;toolbar->setObjectName("pgn-social-ranking-toolbar");auto* cap=vertical(toolbar,16);cap->setSpacing(12);
@@ -375,7 +382,7 @@ QWidget* SocialView::makeComposer(int i){
     if(p.category)connect(p.category,&QComboBox::currentTextChanged,this,[this,i]{draftChanged(i);});
     return compose;
 }
-SocialView::~SocialView(){if(dirty_&&!loadFailed_&&identity_.valid())store_.save(identity_,drafts_);}
+SocialView::~SocialView(){if(dirty_&&!loadFailed_&&identity_.valid())store_.save(identity_,drafts_);if(chatCacheTimer_.isActive())writeChatCache(true);}
 void SocialView::selectSection(social::Section section){const int i=static_cast<int>(section);if(i==0||i==3)tabs_->setCurrentIndex(i);}
 void SocialView::loadEditor(int i){
     QScopedValueRollback<bool> guard(loadingDraft_,true);auto& p=pages_[i];const auto& d=drafts_.sections[i];
@@ -437,6 +444,62 @@ void SocialView::setLeaderboardCacheScope(QString directory, QString genesis){
     restoreChainCards();
     restoreLeaderboard();
     updateAccess();
+    loadChatCache(identity_.valid()?identity_.subject:QString{});
+}
+// ---- The chat kept between two openings, and what the node is doing (Alex, 23 Dec 2026) ----
+struct SocialView::ChatCacheWriter{std::atomic_bool writing{false};QMutex guard;QByteArray digest;};
+QString SocialView::savedChatStatus()const{
+    const QString saved=QString::fromUtf8("Saved messages \u00b7 ");
+    if(identity_.valid()&&services_.read)return saved+QString::fromUtf8("updating\u2026");
+    return saved+(nodeState_==NodeState::Starting?QString::fromUtf8("the node is starting\u2026"):nodeState_==NodeState::Silent?QString("the node does not answer, trying again"):nodeState_==NodeState::Absent?QString("the node is not running"):QString("social service not connected"));
+}
+void SocialView::setNodeState(NodeState state,QString why){
+    if(state==nodeState_&&why==nodeWhy_)return;nodeState_=state;nodeWhy_=std::move(why);
+    // Only what is shown without a service changes; a reading under way keeps its own words.
+    if(!(identity_.valid()&&services_.read)){updateAccess();updateChatSend();}
+}
+void SocialView::loadChatCache(const QString& subject){
+    const auto load=++chatCacheLoad_;if(leaderboardCacheDirectory_.isEmpty())return;
+    QThreadPool::globalInstance()->start([weak=QPointer<SocialView>(this),load,subject,directory=leaderboardCacheDirectory_,genesis=leaderboardCacheGenesis_]{
+        auto found=social::chat_cache::load(directory,genesis,subject);auto* app=QCoreApplication::instance();if(!found||!app)return;
+        QMetaObject::invokeMethod(app,[weak,load,found=std::move(*found)]{
+            if(!weak||weak->chatCacheLoad_!=load||weak->pages_[0].loaded)return;
+            if(weak->identity_.valid()&&weak->identity_.subject!=found.subject)return;
+            weak->chatCache_=found;weak->showSavedChat();},Qt::QueuedConnection);});
+}
+// The channels and the last messages read from the node, until it answers again. Nothing here counts as unread, marks
+// a channel read or raises a notification: the node's answer does.
+void SocialView::showSavedChat(){
+    auto& p=pages_[0];
+    if(p.loaded||chatCache_.empty()||(identity_.valid()&&(identity_.subject!=chatCache_.subject||identity_.genesis!=leaderboardCacheGenesis_)))return;
+    QString shown=channel_.isEmpty()?chatCache_.channel:channel_;bool listed=false;
+    for(const auto& channel:chatCache_.channels)listed|=channel.id==shown;if(!listed)shown=chatCache_.channels.first().id;
+    social::Snapshot saved;saved.channel=shown;saved.channels=chatCache_.channels;
+    chatSaved_=true;savedChannel_=shown;renderChannels(saved,true);
+    p.entries=chatCache_.messages.value(shown);p.dataSlot->setCurrentIndex(0);renderChat();
+    pageState(0,"saved",savedChatStatus());
+}
+void SocialView::rememberChat(){
+    if(!identity_.valid()||identity_.genesis!=leaderboardCacheGenesis_||leaderboardCacheDirectory_.isEmpty())return;
+    social::chat_cache::remember(chatCache_,identity_.subject,currentChannel(),channelData_,pages_[0].entries);
+    // What a moderator removed since, or what a banned member wrote, does not stay on this disk in the channels that
+    // are not on screen (Alex, 23 Dec 2026: removed means deleted, not hidden).
+    if(rules_)for(auto channel=chatCache_.messages.begin();channel!=chatCache_.messages.end();++channel)
+        channel->erase(std::remove_if(channel->begin(),channel->end(),[&](const social::Entry& entry){return !rules_->shows(entry.id,entry.authorId,channel.key(),entry.createdUtc.toMSecsSinceEpoch());}),channel->end());
+    if(!chatCacheTimer_.isSingleShot()){chatCacheTimer_.setSingleShot(true);connect(&chatCacheTimer_,&QTimer::timeout,this,[this]{writeChatCache();});}
+    if(!chatCacheTimer_.isActive())chatCacheTimer_.start(int(qBound(qint64(0),30000-(QDateTime::currentMSecsSinceEpoch()-chatCacheWrittenMs_),qint64(30000))));
+}
+void SocialView::writeChatCache(bool closing){
+    const auto filename=social::chat_cache::path(leaderboardCacheDirectory_,leaderboardCacheGenesis_,chatCache_.subject);
+    if(filename.isEmpty()||chatCache_.empty())return;
+    if(!chatCacheWriter_)chatCacheWriter_=std::make_shared<ChatCacheWriter>();
+    if(chatCacheWriter_->writing.exchange(true)){if(!closing)chatCacheTimer_.start(30000);return;}
+    chatCacheWrittenMs_=QDateTime::currentMSecsSinceEpoch();
+    QThreadPool::globalInstance()->start([filename,cache=chatCache_,genesis=leaderboardCacheGenesis_,writer=chatCacheWriter_]{
+        const auto bytes=social::chat_cache::bytes(cache,genesis);const auto digest=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);
+        bool same=false;{const QMutexLocker lock(&writer->guard);same=writer->digest==digest;}
+        if(!same&&social::chat_cache::save(filename,bytes)){const QMutexLocker lock(&writer->guard);writer->digest=digest;}
+        writer->writing.store(false);});
 }
 
 bool SocialView::restoreLeaderboard(){
@@ -486,7 +549,8 @@ void SocialView::setIdentity(social::Identity identity){
     }
     const QStringList periodIds{"total","today","week","month","hour"};
     if(auto* button=findChild<QPushButton*>("pgn-social-period-"+periodIds.value(ranking.filter->currentIndex())))button->setChecked(true);
-    updateAccess();for(int i=0;i<3;++i)loadEditor(i);read(tabs_->currentIndex());
+    chatSaved_=false;if(identity_.valid()&&identity_.subject!=chatCache_.subject){chatCache_={};loadChatCache(identity_.subject);}
+    updateAccess();for(int i=0;i<3;++i)loadEditor(i);showSavedChat();read(tabs_->currentIndex());
     if(tabs_->currentIndex()!=3&&identity_.valid()&&identity_.genesis==leaderboardCacheGenesis_){
         const auto generation=leaderboardIdentityGeneration_;
         QTimer::singleShot(0,this,[this,generation]{
@@ -512,7 +576,11 @@ void SocialView::updateAccess(){
         const int count=i==3?p.miners.size():p.entries.size();p.more->setEnabled(connected&&!p.busy&&!p.nextCursor.isEmpty()&&count<LoadedLimit);
         if(i==3 && p.leaderboardSaved)continue;
         p.count->setText(p.loaded?QString("%1 %2 loaded").arg(count).arg(nouns[i]):QString{});
-        if(!connected){pageState(i,"offline","Offline · social service not connected");p.empty->setText("Connect an authenticated social service to load "+QString(nouns[i])+".");p.dataSlot->setCurrentIndex(1);}
+        if(i==0&&chatSaved_){pageState(0,"saved",savedChatStatus());continue;}
+        if(!connected&&nodeState_==NodeState::Starting){pageState(i,"loading",QString::fromUtf8("The node is starting \u00b7 ")+QString(nouns[i])+" load as soon as it answers");p.empty->setText("The node is starting. Nothing to do: the "+QString(nouns[i])+" load as soon as it answers.");p.dataSlot->setCurrentIndex(1);}
+        else if(!connected&&nodeState_==NodeState::Silent){pageState(i,"loading","The node does not answer, trying again");p.empty->setText("The node does not answer. Nothing to do: the "+QString(nouns[i])+" load as soon as it does.");p.dataSlot->setCurrentIndex(1);}
+        else if(!connected&&nodeState_==NodeState::Absent){pageState(i,"offline","The node is not running"+(nodeWhy_.isEmpty()?QString{}:QString::fromUtf8(" \u00b7 ")+nodeWhy_.left(120)),nodeWhy_);p.empty->setText("The node is not running: the "+QString(nouns[i])+" cannot be loaded.");p.dataSlot->setCurrentIndex(1);}
+        else if(!connected){pageState(i,"offline","Offline · social service not connected");p.empty->setText("Connect an authenticated social service to load "+QString(nouns[i])+".");p.dataSlot->setCurrentIndex(1);}
         else if(!p.loaded){pageState(i,"ready","Ready to load "+QString(nouns[i]));p.empty->setText("No "+QString(nouns[i])+" loaded yet.");p.dataSlot->setCurrentIndex(1);}
     }
     updateStatus();
@@ -606,12 +674,25 @@ void SocialView::setRankedRangeReader(std::function<std::optional<QVector<social
 void SocialView::showRankedRanges(bool shown){
     rankingRows_->setVisible(!shown);rangeRows_->setVisible(shown);
     // The search and "Me" act on the miners' rows only.
-    pages_[3].search->setVisible(!shown);if(auto* me=findChild<QPushButton*>("pgn-social-me"))me->setVisible(!shown);refreshRankedRanges();
+    pages_[3].search->setVisible(!shown);if(auto* me=findChild<QPushButton*>("pgn-social-me"))me->setVisible(!shown);if(shown)rangesAsked_=true;refreshRankedRanges();
 }
+void SocialView::setRankedRangeAsyncReader(std::function<void(qint64,RankedRangeAnswer)> reader){rankedRangeAsyncReader_=std::move(reader);refreshRankedRanges();}
 void SocialView::refreshRankedRanges(){
     if(!ranges_||rangeRows_->isHidden())return;
     const auto window=static_cast<social::Window>(qMax(0,pages_[3].filter->currentIndex()));
-    const auto found=rankedRangeReader_?rankedRangeReader_(social::leaderboardWindowStart(window,QDateTime::currentSecsSinceEpoch())):std::nullopt;
+    const auto from=social::leaderboardWindowStart(window,QDateTime::currentSecsSinceEpoch());
+    if(!rankedRangeAsyncReader_){presentRankedRanges(rankedRangeReader_?rankedRangeReader_(from):std::nullopt);return;}
+    // Read beside the interface (Alex, 22 Dec 2026: the window never waits for a reading). The rows shown stay until
+    // the answer; a request made during a reading is read once more, so the last one asked is the one shown.
+    if(rangesBusy_){rangesAgain_=true;return;}
+    rangesBusy_=true;rangesAgain_=false;const QPointer<SocialView> weak(this);
+    rankedRangeAsyncReader_(from,[weak](std::optional<QVector<social::RankedRange>> found,bool read){
+        if(!weak)return;weak->rangesBusy_=false;
+        if(weak->rangesAgain_){weak->refreshRankedRanges();return;}
+        if(read&&weak->ranges_&&!weak->rangeRows_->isHidden())weak->presentRankedRanges(found);});
+}
+void SocialView::presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found){
+    rangesRead_=true;
     loadKnownSigners();const auto miners=signingMiners();
     ranges_->setRanges(found.value_or(QVector<social::RankedRange>{}),[&](const QString& script){const auto known=miners.constFind(script);
         return known==miners.cend()?RankedRangesTable::Who{script,"Miner "+script.left(8),false}:RankedRangesTable::Who{known->id,known->name,ownLeaderboardRow(*known)||(!ownMiningScript_.isEmpty()&&script==ownMiningScript_)};});
@@ -637,10 +718,16 @@ void SocialView::rebuildChainCards(){
     bool learnt=false;
     for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
     for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
-    if(learnt&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){QJsonArray signers;
-        for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)signers.append(QJsonObject{{"script",it.key()},{"id",it.value().first},{"name",it.value().second}});
-        const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARD_NAMES_V1"},{"genesis",leaderboardCacheGenesis_},{"signers",signers}}).toJson(QJsonDocument::Compact);
-        QDir().mkpath(QFileInfo(namesFile).absolutePath());QSaveFile file(namesFile);if(file.open(QIODevice::WriteOnly)){file.write(bytes);file.commit();}}
+    // Written by another thread than the interface's (Alex, 22 Dec 2026: the window never waits for the disk).
+    if(learnt||!property("pgn_miner_names").isValid()){QVariantHash shown;for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!it.value().second.isEmpty())shown.insert(it.key(),it.value().second);setProperty("pgn_miner_names",shown);}
+    if((learnt||namesUnsaved_)&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){
+        if(namesWriting_->exchange(true))namesUnsaved_=true;
+        else{namesUnsaved_=false;
+            QThreadPool::globalInstance()->start([namesFile,known=knownSigners_,genesis=leaderboardCacheGenesis_,writing=namesWriting_]{QJsonArray signers;
+                for(auto it=known.cbegin();it!=known.cend();++it)signers.append(QJsonObject{{"script",it.key()},{"id",it.value().first},{"name",it.value().second}});
+                const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARD_NAMES_V1"},{"genesis",genesis},{"signers",signers}}).toJson(QJsonDocument::Compact);
+                QDir().mkpath(QFileInfo(namesFile).absolutePath());QSaveFile file(namesFile);if(file.open(QIODevice::WriteOnly)){file.write(bytes);file.commit();}
+                writing->store(false);});}}
     // A Gold whose miner is still unknown: the ranking is read once, it gives each miner's signing scripts.
     if(!askedSigners_&&identity_.valid()&&identity_.genesis==leaderboardCacheGenesis_)
         for(const auto& gold:*chainGolds_)if(!gold.owner.isEmpty()&&!names.contains(gold.owner)){askedSigners_=true;
@@ -654,7 +741,7 @@ void SocialView::rebuildChainCards(){
 void SocialView::renderChat(){
     auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
     social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
-    input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=currentChannel();
+    input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=chatSaved_&&currentChannel().isEmpty()?savedChannel_:currentChannel();
     for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
     if(social::chainCardChannel(channel))input.cards=social::chainCardsOf(channel,chainGolds_?chainCardsFromChain_:chainCards_.cards());
     if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
@@ -805,6 +892,10 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
                     weak->leaderboardWindows_={social::Window::AllTime,social::Window::Day};
             }
         }
+        // The node may still be computing the ranking it did not answer in time. Another period asked for at once would
+        // wait behind it and hold one more of its sixteen readers, until the wallet and the chat find none left
+        // (ALEX, 23 Dec 2026, 3 min 30): the periods read ahead wait a minute.
+        if(!error.isEmpty())for(auto& after:weak->leaderboardWarmAfter_)after=qMax(after,QDateTime::currentSecsSinceEpoch()+60);
         for(auto& completion:replies){
             if(!weak||weak->leaderboardIdentityGeneration_!=identityGeneration)return;
             completion(snapshot,error);
@@ -1198,7 +1289,8 @@ void SocialView::read(int i,bool more){
             else if(late)weak->pageState(i,"error",QString("The node is busy · ")+(p.loaded?"what was loaded is kept":"use Refresh in a moment"),error);
             else if(i==3 && p.leaderboardSaved)weak->pageState(i,"saved","Saved ranking · refresh unavailable", "Last verified "+stamp(p.observedUtc)+". "+error);
             else weak->pageState(i,"error","Unable to load "+QString(nouns[i])+" · "+error.left(130)+(p.loaded?" · previous snapshot retained":" · retry available"),error);
-            if(!p.loaded){p.empty->setText("Unable to load "+QString(nouns[i])+". Use Refresh to retry.");p.dataSlot->setCurrentIndex(1);}
+            if(i==0&&weak->chatSaved_)weak->pageState(0,"saved",QString::fromUtf8("Saved messages \u00b7 the node does not answer yet"),error);
+            else if(!p.loaded){p.empty->setText("Unable to load "+QString(nouns[i])+". Use Refresh to retry.");p.dataSlot->setCurrentIndex(1);}
             if(again){
                 const int tries=weak->leaderboardStartupRetries_;if(tries<2)++weak->leaderboardStartupRetries_;
                 const int delay=tries==0?2500:tries==1?8000:30000;
@@ -1231,6 +1323,7 @@ void SocialView::read(int i,bool more){
 void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 rankOffset){
     if(data.access){const auto error=social::validateAccess(*data.access,identity_);
         if(error.isEmpty())access_=data.access;else access_.reset();}
+    if(i==0)chatSaved_=false;
     if(i==0){pages_[0].canSend=data.chatSend&&data.chatSend->allowed;pages_[0].sendWhy=data.chatSend?data.chatSend->reason:QString{};if(!append)chatDirectory(data);updateChatSend();}
     auto& p=pages_[i];const bool continuous=i==0&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration==data.chatHistoryGeneration;
     const auto previousCursor=p.nextCursor;const bool historyChanged=i==0&&p.loaded&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration!=data.chatHistoryGeneration;
@@ -1286,6 +1379,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
             pendingMessages_=social::unsettled(pendingMessages_,p.entries,identity_.subject,currentChannel());
             // What is on screen has been read.
             if(readingLatest()&&!p.entries.isEmpty()){qint64 latest=0;for(const auto& e:p.entries)latest=qMax(latest,e.createdUtc.toMSecsSinceEpoch());markRead(currentChannel(),latest);}
+            rememberChat();
         }
         renderList(i);if((p.detail||p.thread)&&!p.selectedId.isEmpty()){if(i==2&&!append){++p.threadGeneration;p.threadBusy=false;}showDetail(i,true);}}
     p.refresh->setEnabled(identity_.valid()&&bool(services_.read));
@@ -1430,7 +1524,7 @@ void SocialView::markRead(const QString& channel,qint64 ms){
     if(!drafts_.readMarks.contains(channel)&&drafts_.readMarks.size()>=64)return;
     drafts_.readMarks[channel]=ms;dirty_=true;if(!autosave_.isActive())autosave_.start();
 }
-void SocialView::renderChannels(const social::Snapshot& data){
+void SocialView::renderChannels(const social::Snapshot& data,bool saved){
     QSignalBlocker guard(channels_);channelData_=data.channels.value_or(QVector<social::Channel>{});
     // Keep the rows when the directory is the same: only names and counts change.
     bool same=channels_->count()==channelData_.size();
@@ -1440,8 +1534,8 @@ void SocialView::renderChannels(const social::Snapshot& data){
     for(int row=0;row<channelData_.size();++row){const auto& channel=channelData_[row];auto* item=channels_->item(row);
         // A channel seen for the first time shows what was said there in the last day as new; before 10 Dec 2026 it
         // started read, so a message posted just before Horizon started was never shown (Robert in lounge, Alex).
-        if(!drafts_.readMarks.contains(channel.id))markRead(channel.id,now-FirstVisitNewWindowMs);
-        const bool current=channel.id==data.channel;const int unread=current&&reading?0:channel.unread;total+=unread;
+        if(!saved&&!drafts_.readMarks.contains(channel.id))markRead(channel.id,now-FirstVisitNewWindowMs);
+        const bool current=channel.id==data.channel;const int unread=saved||(current&&reading)?0:channel.unread;total+=unread;
         const QString text="#  "+channel.name;if(item->text()!=text)item->setText(text);
         const QString category=row&&channelData_[row-1].category==channel.category?QString{}:channel.category;
         if(item->data(ChannelCategoryRole).toString()!=category)item->setData(ChannelCategoryRole,category);
@@ -1449,7 +1543,7 @@ void SocialView::renderChannels(const social::Snapshot& data){
         if(item->data(ChannelUnreadRole).toInt()!=unread)item->setData(ChannelUnreadRole,unread);
         item->setToolTip(safeTip(unread>0?QString("%1 · %2 new").arg(channel.description).arg(SocialUnreadLabel(unread)):channel.description));
         if(current){if(channels_->currentItem()!=item)channels_->setCurrentItem(item);channelTitle_->setText("# "+channel.name);channelDescription_->setText(channel.description);}}
-    if(total!=unreadTotal_){unreadTotal_=total;if(unreadTotalChanged)unreadTotalChanged(total);}
+    if(!saved&&total!=unreadTotal_){unreadTotal_=total;if(unreadTotalChanged)unreadTotalChanged(total);}
 }
 void SocialView::replyToMessage(const QString& id){
     if(!replyBar_)return;
@@ -1492,6 +1586,9 @@ void SocialView::updateChatSend(){
     QString reason="Sending unavailable · no authenticated send service connected.";
     if(services_.sendChat){reason=!p.sendWhy.isEmpty()?p.sendWhy:"Sending unavailable · authenticated availability required.";
         if(connected)reason=p.sendNotice.isEmpty()?"Enter to send · Shift+Enter for a new line":p.sendNotice;}
+    if(!identity_.valid()&&nodeState_==NodeState::Starting)reason="Sending opens once the node has started.";
+    if(!identity_.valid()&&nodeState_==NodeState::Silent)reason="Sending opens again once the node answers.";
+    if(!identity_.valid()&&nodeState_==NodeState::Absent)reason="Sending unavailable · the node is not running.";
     if(!error.isEmpty())reason=error;
     p.reason->setText(reason.left(256));p.reason->setToolTip(safeTip(reason));
 }
@@ -1561,7 +1658,7 @@ void SocialView::sendChat(){
 void SocialView::selectChannel(){
     auto* item=channels_->currentItem();if(!item)return;const QString chosen=item->data(Qt::UserRole).toString();if(chosen.isEmpty()||chosen==channel_)return;
     if(dirty_)saveDrafts();static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();replyToMessage({});channel_=chosen;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberRows_.clear();chatParticipants_.reset();memberCount_->setText("Participants loading…");
-    p.chatHistoryGeneration.clear();channelTitle_->setProperty("channelId",chosen);channelTitle_->setText(item->text());loadEditor(0);renderChat();read(0);
+    p.chatHistoryGeneration.clear();channelTitle_->setProperty("channelId",chosen);channelTitle_->setText(item->text());loadEditor(0);renderChat();showSavedChat();read(0);
 }
 void SocialView::openAccess(QString member,QString channel){
     if(auto* open=dynamic_cast<SocialAccessDialog*>(accessDialog_.data())){

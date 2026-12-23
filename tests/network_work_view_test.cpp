@@ -3,6 +3,7 @@
 #include "ui/render/horizon_workspace_style.h"
 #include <QDir>
 #include <QEventLoop>
+#include <QScrollBar>
 #include <QTimer>
 #include <iostream>
 #include <memory>
@@ -13,7 +14,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QJsonArray leases,reports,audits;for(int i=1;i<=100;++i){const auto id=QString::number(i,16).rightJustified(64,'0');leases.append(QJsonObject{{"request",id},{"ticket_number",QString::number(i)},{"start","150000000000000000000"},{"end","150000200000000000000"},{"state","reported"},{"issued",i},{"report_root",QString(64,'c')}});reports.append(QJsonObject{{"request_id",id},{"report_root",QString(64,'c')},{"block",QString(64,'d')},{"height",120}});audits.append(QJsonObject{{"request_id",id},{"jobs",QJsonArray{QJsonObject{{"slot",0},{"attempt",0},{"state","assigned"}}}}});}
  QJsonObject page{{"leases",leases},{"reports",reports},{"audits",audits},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",100}};int pageReads=0,detailReads=0;QString error;
  NetworkWorkView view([&](int,NetworkWorkView::Result consume){++pageReads;consume(page,error);},[&](const QString&,NetworkWorkView::Result consume){++detailReads;consume({},"Unexpected per-ticket RPC");});view.resize(1280,800);view.show();app.processEvents();
- auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->rowCount()==100,"100 real widget rows");
+ auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->selectedItems().isEmpty()&&table->verticalScrollBar()->value()==0&&view.property("pgn_selected_ticket_evidence").toJsonObject().isEmpty(),"the table opens with a ticket chosen for the reader");table->selectRow(0);app.processEvents();need(table->rowCount()==100,"100 real widget rows");
  // Report submission and mining lease times describe different events.
  auto timed=leases[0].toObject();
  const qint64 issuedAt=1796528072, expiresAt=1796531672, reportedAt=1796552755;
@@ -293,7 +294,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  auto preciseLease=leases[0].toObject();preciseLease.insert("start",first);preciseLease.insert("end",last);
  auto preciseAudit=audits[0].toObject();auto preciseJobs=preciseAudit["jobs"].toArray();auto preciseJob=preciseJobs[0].toObject();preciseJob.insert("ranges",QJsonArray{QJsonObject{{"index",0},{"start",first},{"end",last}}});preciseJobs[0]=preciseJob;preciseAudit.insert("jobs",preciseJobs);
  auto precisePage=page;precisePage.insert("leases",QJsonArray{preciseLease});precisePage.insert("reports",QJsonArray{reports[0]});precisePage.insert("audits",QJsonArray{preciseAudit});
- NetworkWorkView precise([&](int,NetworkWorkView::Result consume){consume(precisePage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"coherent precise page needs no detail RPC");});precise.resize(1280,800);precise.show();app.processEvents();
+ NetworkWorkView precise([&](int,NetworkWorkView::Result consume){consume(precisePage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"coherent precise page needs no detail RPC");});precise.resize(1280,800);precise.show();app.processEvents();precise.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);app.processEvents();
  auto* preciseTree=precise.findChild<QTreeWidget*>();QString startText,endText;QTreeWidgetItem* partition=nullptr;
  for(QTreeWidgetItemIterator item(preciseTree);*item;++item){if((*item)->text(0)=="Start · scientific / binary")startText=(*item)->text(1);if((*item)->text(0)=="End · scientific / binary")endText=(*item)->text(1);if((*item)->text(0)=="Partition 0")partition=*item;}
  const auto coordinates=pgn::ui::positionRangeFormats(first,last);
@@ -319,7 +320,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(table->item(99,3)->data(Qt::UserRole+2).toString()=="unavailable","missing second slot on a validated aggregate remains unavailable");
  need(table->item(99,2)->data(Qt::AccessibleTextRole).toString()=="Audit 1: Passed","icon retains accessible meaning");
  auto broadLease=preciseLease;broadLease.insert("start","0");auto broadPage=precisePage;broadPage.insert("leases",QJsonArray{broadLease});
- NetworkWorkView broad([&](int,NetworkWorkView::Result consume){consume(broadPage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"wide95bit page needs no detail read");});broad.resize(640,800);broad.show();for(int n=0;n<6;++n)app.processEvents();
+ NetworkWorkView broad([&](int,NetworkWorkView::Result consume){consume(broadPage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"wide95bit page needs no detail read");});broad.resize(640,800);broad.show();for(int n=0;n<6;++n)app.processEvents();broad.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);app.processEvents();
  auto* broadTable=broad.findChild<QTableWidget*>("pgn-network-ticket-table");const auto broadCount=pgn::ui::positionFormats(last);QString broadText;
  for(QTreeWidgetItemIterator item(broad.findChild<QTreeWidget*>());*item;++item)if((*item)->text(0)=="Positions")broadText=(*item)->text(1);
  need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
@@ -346,7 +347,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(rows[0].toObject().value("gold_blocks").toArray()==QJsonArray{112,173,176}&&rows[0].toObject().value("height").toInt()==120,"a Gold report gets the blocks it found and keeps its settling height");
   need(!rows[1].toObject().contains("gold_blocks")&&rows[2].toObject().value("gold_blocks").toArray()==QJsonArray{9},"other reports and blocks the page already gives are left alone");
   need(pgn::ui::workPageWithGoldBlocks(goldPage,{})==goldPage,"without Rewards the page is unchanged");
-  broad.readGoldBlocks=[](const QString&){return QList<qint64>{112};};broad.rewardsRead();app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");}
+  broad.readGoldBlocks=[](const QString&){return QList<qint64>{112};};broad.rewardsRead();app.processEvents();need(broadTable->rowCount()==1,"Gold blocks redraw the same rows");
+  {// Read beside the interface: what is shown stays until the new values, one reading at a time, then one drawing.
+   using Batch=pgn::ui::NetworkWorkView::RewardsBatch;QList<std::function<void(Batch)>> waiting;QStringList numbers;const auto number=broadLease.value("ticket_number").toString();
+   broad.readRewardsBatch=[&](const QStringList& asked,const QStringList&,std::function<void(Batch)> done){numbers=asked;waiting.append(std::move(done));};
+   const auto before=broadTable->item(0,8)->text();broad.rewardsRead();broad.rewardsRead();app.processEvents();
+   need(waiting.size()==1&&numbers.contains(number)&&broadTable->item(0,8)->text()==before,"a new block keeps the rosettes shown while they are read, one reading at a time");
+   Batch batch;pgn::ui::NetworkWorkView::TicketRewards more;more.counts={3,0,0,0};more.goldMerit=29.5;batch.rewards.insert(number,more);
+   waiting.takeFirst()(batch);app.processEvents();
+   need(waiting.size()==1&&broadTable->item(0,8)->text()=="3","the values just read are shown, and a block that came meanwhile is read once more");
+   Batch failed;failed.read=false;waiting.takeFirst()(failed);app.processEvents();
+   need(waiting.isEmpty()&&broadTable->item(0,8)->text()=="3","a reading that failed empties nothing");
+   broad.readRewardsBatch={};broad.rewardsRead();app.processEvents();}}
  auto* mockAnimation=new QWidget;mockAnimation->setMinimumHeight(220);view.setAuditAnimation(mockAnimation);view.resize(1280,900);app.processEvents();auto* split=view.findChild<QSplitter*>("pgn-network-map-split");split->setSizes({450,200});app.processEvents();const int changedHeight=mockAnimation->height();const auto chosen=view.property("pgn_selected_ticket_evidence");const int beforeResetReads=pageReads;view.atlasCommand(QJsonObject{{"action","reset_layout"}});app.processEvents();need(changedHeight!=mockAnimation->height()&&mockAnimation->height()==290,"Reset view restores exact default animation height");need(view.property("pgn_selected_ticket_evidence")==chosen&&pageReads==beforeResetReads,"Reset view preserves selected evidence and does no RPC");
 
  {
@@ -449,7 +461,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView covered([&](int,NetworkWorkView::Result done){done(covFrame,{});},[](const QString&,NetworkWorkView::Result done){done({},"No additional details");});
  qint64 reportedTickets=-1,confirmedTickets=-1;
  covered.onNetworkTicketCounts=[&](qint64 total,qint64 confirmed){reportedTickets=total;confirmedTickets=confirmed;};
+ {const auto lease=[](const char* miner,const char* root){QJsonObject row{{"miner_script",miner}};if(*root)row.insert("report_root",root);return row;};int rows=0;
+  need(NetworkWorkView::searchingMiners(QJsonArray{lease("a",""),lease("a",""),lease("b",""),lease("c","ab"),lease("","")},&rows)==2&&rows==3,"the miners of the grey rows are counted once each, and their rows");}
+ qint64 searching=-1;covered.onNetworkGoldState=[&](const QJsonObject& state){searching=state.value("searching_miners").toInteger(-1);};
  covered.resize(1366,900);covered.show();app.processEvents();
+ need(searching==NetworkWorkView::searchingMiners(covFrame.value("leases").toArray()),"tab 01 does not get the miners of the grey rows");
  auto* covLabel=covered.findChild<QLabel*>("pgn-scientific-coverage");need(covLabel&&covLabel->accessibleDescription().contains("First unconfirmed ticket: 3"),"actual widget shows first scientific hole, not random ticket ID");
  {const auto* band=static_cast<pgn::ui::CoverageBanner*>(covLabel);QSet<QString> said;static const QRegularExpression raw("[0-9a-f]{12}");
   for(int x=0;x<band->width();x+=10)said.insert(band->explain(x));bool plain=true;for(const auto& t:said)plain&=!raw.match(t).hasMatch()&&t.count('\n')<2;
@@ -817,6 +833,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   filter->click();app.processEvents();
   const auto evidence=[&](){return mine.property("pgn_selected_ticket_evidence").toJsonObject();};
   const auto refreshMine=[&](){reload->click();app.processEvents();};
+  need(evidence().isEmpty()&&visible->selectedItems().isEmpty(),"My tickets chose a ticket for the reader");visible->selectRow(0);app.processEvents();
   need(visible->rowCount()==2&&!evidence().isEmpty()&&reads==0,"my tickets control evidence");
   for(int n=0;n<2;++n){auto row=rows[n].toObject();row.insert("report_root",QString(64,'d'));rows[n]=row;}
   refreshMine();
@@ -871,6 +888,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   const auto restored=external("1",tip);
   rows[0]=restored.value("leases").toArray().first();proofs[0]=restored.value("reports").toArray().first();checks[0]=restored.value("audits").toArray().first();
   refreshMine();search->clear();app.processEvents();
+  need(evidence().isEmpty()&&visible->selectedItems().isEmpty(),"an emptied search chose a ticket for the reader");visible->selectRow(0);app.processEvents();
   need(reads==0&&evidence().value("leases")==restored.value("leases"),"restore selection of ticket 1 for the owner checks");
   for(int n=0;n<2;++n){auto row=rows[n].toObject();row.insert("report_root",QString(64,'c'));rows[n]=row;}
   auto wrong=checks[0].toObject();wrong.insert("certified_owner",other);const auto original=checks[0].toObject();

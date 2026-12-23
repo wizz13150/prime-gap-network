@@ -77,6 +77,13 @@ int main(int argc,char** argv){
     require(valueOf("Avg search/ticket")=="200.0 s");verifyReadableLayout();
     view.presentNetworkTicketCounts(38,32);render();
     require(valueOf("Network tickets")=="38"&&valueOf("Confirmed tickets")=="32"&&valueOf("Tickets computed")=="9");
+    {const auto reporting=valueOf("Reporting miners");require(!reporting.isEmpty()&&valueOf("Active miners").isEmpty());
+     // Every miner who holds a ticket is active, even before this gateway has seen a report from them.
+     const QJsonObject gold{{"height",10},{"gold_blocks",3},{"genesis",""}};auto searching=gold;searching.insert("searching_miners",4321);
+     view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")=="4321"&&valueOf("Reporting miners").isEmpty());
+     view.presentNetworkGoldState(gold);render();require(valueOf("Active miners")=="4321");
+     searching.insert("searching_tickets",4400);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")=="4321 · 4400 tickets");
+     searching.insert("searching_tickets",0);searching.insert("searching_miners",0);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")==reporting);}
     view.presentNetworkTicketCounts(-1,-1);render();
     if(argc>1)require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("rosettes-and-measured-search.png")));
     view.findChild<QPushButton*>("pgn-summary-history")->click();render();require(valueOf("Silver")=="—"&&valueOf("Avg search/ticket")=="—");

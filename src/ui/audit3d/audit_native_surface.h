@@ -10,6 +10,9 @@
 #include <QTimer>
 #include <QFile>
 #include <QResource>
+#include <QCoreApplication>
+#include <QThreadPool>
+#include <memory>
 #include <QUrl>
 #include <QUuid>
 #include <QDesktopServices>
@@ -73,9 +76,34 @@ class Surface final:public QWidget{
    const bool permitted=numberLens_ ? name==entry_ && !url.hasQuery() : names.contains(name);
    if(url.scheme()!="https"||url.host()!=expectedHost||url.port()!=-1||!url.userInfo().isEmpty()||!permitted)return E_INVALIDARG;
   QResource resource(":"+resourcePrefix_+"/"+name);if(!resource.isValid()||resource.compressionAlgorithm()!=QResource::NoCompression||resource.size()<0||resource.size()>90*1024*1024){setProperty("pgn_audit3d_resource_error",QString("valid=%1 compression=%2 bytes=%3").arg(resource.isValid()).arg(int(resource.compressionAlgorithm())).arg(resource.size()));return E_FAIL;}
-  IStream* stream=SHCreateMemStream(resource.data(),UINT(resource.size()));if(!stream)return E_OUTOFMEMORY;
   const QString mime=name.endsWith(".html")?"text/html; charset=utf-8":name.endsWith(".js")||name.endsWith(".mjs")?"application/javascript; charset=utf-8":name.endsWith(".glb")?"model/gltf-binary":name.endsWith(".json")?"application/json":"text/plain; charset=utf-8";
-  const auto headers=("Content-Type: "+mime+"\r\nContent-Length: "+QString::number(resource.size())+"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff").toStdWString();ICoreWebView2WebResourceResponse* response{};
+  const auto headers=("Content-Type: "+mime+"\r\nContent-Length: "+QString::number(resource.size())+"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff").toStdWString();
+  // A large resource (the 77 MB model) is answered later. Its bytes are read from the disk and copied beside the
+  // interface, and only the answer itself is given from the interface's thread: read here, they held the whole window for
+  // as long as the disk took (Alex, 22 Dec 2026). The QResource kept by the reading keeps the collection in memory even
+  // if this surface goes meanwhile; then nothing more is touched, the request and its deferral are left to the process.
+  if(resource.size()>1024*1024){
+   ICoreWebView2Deferral* deferral{};auto* app=QCoreApplication::instance();
+   const auto kept=std::make_shared<QResource>(":"+resourcePrefix_+"/"+name);
+   if(app&&kept->isValid()&&kept->size()==resource.size()&&SUCCEEDED(args->GetDeferral(&deferral))&&deferral){
+    args->AddRef();const QPointer<Surface> guard(this);
+    QThreadPool::globalInstance()->start([kept,headers,args,deferral,guard,app]{
+     IStream* stream=SHCreateMemStream(kept->data(),UINT(kept->size()));
+     QMetaObject::invokeMethod(app,[kept,headers,args,deferral,guard,stream]{
+      if(!guard||!guard->environment_){if(stream)stream->Release();return;}
+      ICoreWebView2WebResourceResponse* response{};
+      if(stream&&SUCCEEDED(guard->environment_->CreateWebResourceResponse(stream,200,L"OK",headers.c_str(),&response))&&response){args->put_Response(response);response->Release();}
+      // No stream or no response: the page is told so, as for a resource it may not read, never left without an answer.
+      else{ICoreWebView2WebResourceResponse* denied{};if(SUCCEEDED(guard->environment_->CreateWebResourceResponse(nullptr,403,L"Forbidden",L"Content-Type: text/plain",&denied))&&denied){args->put_Response(denied);denied->Release();}}
+      if(stream)stream->Release();
+      deferral->Complete();deferral->Release();args->Release();
+     },Qt::QueuedConnection);
+    });
+    return S_OK;
+   }
+  }
+  IStream* stream=SHCreateMemStream(resource.data(),UINT(resource.size()));if(!stream)return E_OUTOFMEMORY;
+  ICoreWebView2WebResourceResponse* response{};
   auto hr=environment_->CreateWebResourceResponse(stream,200,L"OK",headers.c_str(),&response);stream->Release();if(SUCCEEDED(hr)){hr=args->put_Response(response);response->Release();}return hr;
  }
  void configure(){

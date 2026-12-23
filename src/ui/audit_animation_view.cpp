@@ -48,7 +48,9 @@ struct AuditAnimationView::Impl{
   // No period lit after a zoom: the graph keeps its own window.
   if(periods&&periods->checkedId()>=0)series.publish({{"action","period"},{"seconds",periods->checkedId()}});
   series.publish({{"action","zone"},{"local",!(zone&&zone->isChecked())}});
+  if(!records.isEmpty())series.publish({{"action","records"},{"records",records}});
  }
+ QJsonArray records;
  // One line under the band (Alex, 20 Dec 2026): what the pointer reads on the graph at the left, its legend and buttons at
  // the right. The audit counts belong to the animation; tab 01 lists them too. An error always shows.
  void arrangeLine(const QWidget& view){
@@ -89,7 +91,11 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
    // A miner's name is part of it: shown as text, never as markup.
    const auto said=command.value("text").toString().left(300);const auto cut=said.indexOf(QStringLiteral(" \u00b7 "));
    if(impl_->graphInfo){
-    impl_->graphInfo->setText(said.startsWith("Block ")&&cut>0?"<b>"+said.left(cut).toHtmlEscaped()+"</b>"+said.mid(cut).toHtmlEscaped():said.toHtmlEscaped());
+    // A best merit named at the end of the line wears the colour the page was given for it (Alex, 22 Dec 2026).
+    const QColor ink(command.value("ink").toString());const auto best=said.lastIndexOf(QStringLiteral(" \u00b7 Best merit "));
+    const bool block=said.startsWith("Block ")&&cut>0;const qsizetype from=block?cut:0;
+    const auto tail=best>=from&&ink.isValid()?said.mid(from,best-from).toHtmlEscaped()+"<span style='color:"+ink.name()+"'>"+said.mid(best).toHtmlEscaped()+"</span>":said.mid(from).toHtmlEscaped();
+    impl_->graphInfo->setText(block?"<b>"+said.left(cut).toHtmlEscaped()+"</b>"+tail:tail);
     impl_->arrangeLine(*this);
    }
    return;
@@ -117,6 +123,10 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
  impl_->timer.setInterval(auditPollMs);connect(&impl_->timer,&QTimer::timeout,this,[this]{refresh();});impl_->timer.start();
  QTimer::singleShot(1200,this,[this]{prepareRenderer();});
  impl_->reprojectSoon.setSingleShot(true);impl_->reprojectSoon.setInterval(120);connect(&impl_->reprojectSoon,&QTimer::timeout,this,[this]{reproject();});
+}
+void AuditAnimationView::setRecordBlocks(const QJsonArray& records){
+ if(impl_->records==records)return;impl_->records=records;
+ if(impl_->graphShown()&&impl_->series.publish)impl_->series.publish({{"action","records"},{"records",records}});
 }
 void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)

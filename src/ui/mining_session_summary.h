@@ -33,6 +33,9 @@ class MiningSessionSummary final:public QWidget {
     qint64 networkTipHeight_{-1};
     qint64 networkTickets_{-1},confirmedTickets_{-1};
     QJsonObject networkGoldState_;
+    // The miners of the grey rows of tab 02 and those rows; -1: not read yet. Older than two minutes (tab 02 left on
+    // another page), they are not shown any more.
+    qint64 searchingMiners_{-1},searchingTickets_{};QElapsedTimer searchingRead_;
     QElapsedTimer coreReceived_;
     // Historical display only. Neither cached rows nor their date imply live audit availability.
     QJsonArray verifiedRows_;
@@ -50,7 +53,7 @@ class MiningSessionSummary final:public QWidget {
     void setNetworkGenesis(const QString& genesis){
         if(genesis.isEmpty()||genesis==coreGenesis_)return;
         clearNetworkMetrics();coreGenesis_=genesis;
-        networkGoldState_={};
+        networkGoldState_={};searchingMiners_=-1;
         networkTipHash_.clear();networkTipHeight_=-1;
         networkTipKnown_=false;
     }
@@ -142,6 +145,7 @@ public:
         const auto height=state.value("height").toInteger(-1);
         const auto gold=state.value("gold_blocks").toInteger(-1);
         if(height<0||gold<0||gold>height||state.value("genesis")!=coreGenesis_)return;
+        if(state.contains("searching_miners")){searchingMiners_=state.value("searching_miners").toInteger(-1);searchingTickets_=state.value("searching_tickets").toInteger();searchingRead_.start();}
         networkGoldState_=state;
         update();
     }
@@ -238,6 +242,12 @@ protected:
         if(networkDelayed)row("UTC",verifiedUtc_,18,QColor("#edc17c"));
         QJsonArray networkRegions;
         if(rows.isEmpty())for(const auto* label:{"Registered operators","Reporting miners","Reported search","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
+        // The gateway only counts the miners who handed a ticket back in its last minutes, and starts again from nothing
+        // with it: a miner who holds a ticket is active too.
+        if(searchingMiners_>=0&&searchingRead_.isValid()&&searchingRead_.elapsed()<120000&&rows.size()>1&&rows[1].toObject().value("label")=="Reporting miners"){
+            const auto miners=std::max(searchingMiners_,rows[1].toObject().value("value").toString().toLongLong());
+            // More grey rows than miners: said here, so the two tabs never seem to disagree (Alex, 22 Dec 2026).
+            rows[1]=QJsonObject{{"label","Active miners"},{"value",searchingTickets_>miners?QString("%1 · %2 tickets").arg(miners).arg(searchingTickets_):QString::number(miners)}};}
         if(networkTickets_>=0){
             rows.prepend(QJsonObject{{"label","Confirmed tickets"},{"value",confirmedTickets_>=0?QString::number(confirmedTickets_):QString("—")}});
             rows.prepend(QJsonObject{{"label","Network tickets"},{"value",QString::number(networkTickets_)}});

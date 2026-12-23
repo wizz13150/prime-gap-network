@@ -4,10 +4,14 @@
 #include "ui/block_rewards.h"
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QThreadPool>
 #include "ui/reward_sqlite.h"
 #include <QSet>
 #include <QVariant>
 #include <algorithm>
+#include <atomic>
+#include <memory>
 
 namespace pgn::ui::rewards {
 // What the explorer read from the chain, kept on disk (Alex 20 Dec 2026: the same speed after three years of blocks).
@@ -18,6 +22,7 @@ namespace pgn::ui::rewards {
 class RewardStore {
 public:
     static constexpr int Format=5;
+    static constexpr qint64 JournalBytes=4*1024*1024;  // the journal is moved into the file from this length on
     // Golds, rosettes (Silver, Bronze, Rust) and audit pay, as the Rewards table filters them.
     enum class Group { All=-1,Golds,Rosettes,Audits };
     static Group groupOf(Kind kind){return kind==Kind::Gold||kind==Kind::Quadrigantium?Group::Golds:kind==Kind::Audit?Group::Audits:Group::Rosettes;}
@@ -42,6 +47,13 @@ public:
         close();for(const auto* end:{"","-wal","-shm"})QFile::remove(path_+QString::fromLatin1(end));
         return attach();
     }
+    // The same file, read beside the interface by the thread that opens it here. Nothing for a store kept in memory.
+    QString file()const{return path_==":memory:"?QString{}:path_;}
+    bool openToRead(const QString& file){
+        close();if(file.isEmpty())return false;path_=file;
+        if(sqlite3_open_v2(file.toUtf8().constData(),&db_,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
+        sqlite3_busy_timeout(db_,1000);return open_=true;
+    }
     void close(){open_=false;if(!db_)return;sqlite3_close_v2(db_);db_=nullptr;}
     QString lastError()const{return error_;}
     void clear(){if(!open_)return;auto db=base();db.transaction();SqlQuery q(db);
@@ -54,7 +66,7 @@ public:
         const bool kept=[&]{SqlQuery q(db);q.prepare("INSERT INTO block(height,hash,time,target,gold,explained,problem) VALUES(?,?,?,?,?,?,?)");
             q.addBindValue(block.height);q.addBindValue(text(block.hash));q.addBindValue(block.time);q.addBindValue(target);q.addBindValue(block.gold);q.addBindValue(block.explained);q.addBindValue(text(block.problem));return q.exec();}()
             &&writeAwards(db,block)&&setMeta(db,"ledger",ledger);
-        if(kept&&db.commit())return true;db.rollback();return false;
+        if(kept&&db.commit()){tidy();return true;}db.rollback();return false;
     }
     // The node lists the newest reports first. A pass over its list ends at the first report a finished pass already
     // brought; a pass that was cut short leaves older reports out, so the next one reads the whole list.
@@ -74,7 +86,7 @@ public:
                 const QVariant values[]{text(r.request),text(r.ticketRequest),text(r.ticketNumber),text(r.owner),text(r.ticket),text(r.detailsRoot),text(r.start),text(r.end),r.height,r.targetHeight,pass_};
                 for(int i=0;i<11;++i)q.bindValue(i,values[i]);if(!q.exec())return false;}
             return setMeta(db,"pass_open",!met);}();
-        if(kept&&db.commit()){if(joined)*joined=met;return true;}db.rollback();return false;
+        if(kept&&db.commit()){tidy();if(joined)*joined=met;return true;}db.rollback();return false;
     }
     // The list is read. A Gold read before its report settled gets its ticket now that the report is known.
     bool endReports(){
@@ -120,9 +132,16 @@ public:
         return t;
     }
     // "lower:gap" of every rosette the chain paid to this ticket.
-    QSet<QString> paidRosettes(const QString& number)const{
-        QSet<QString> out;if(!open_||number.isEmpty())return out;SqlQuery q(base());q.prepare("SELECT lower,gap FROM award WHERE ticket_number=? AND grp=?");q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
-        if(q.exec())while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString());return out;
+    // Named index: left to itself the planner walks every rosette of the chain for each ticket (22 Dec 2026: 10 s for 200
+    // tickets, 15 ms with it).
+    // read, when given, is set to false if the store could not answer (closed, or without its index): an empty answer
+    // then never means "nothing paid", which would count every paid rosette as waiting.
+    QSet<QString> paidRosettes(const QString& number,bool* read=nullptr)const{
+        QSet<QString> out;if(!open_){if(read)*read=false;return out;}if(number.isEmpty())return out;
+        SqlQuery q(base());if(!q.prepare("SELECT lower,gap FROM award INDEXED BY award_ticket WHERE ticket_number=? AND grp=?")){if(read)*read=false;return out;}
+        q.addBindValue(number);q.addBindValue(int(Group::Rosettes));
+        if(!q.exec()){if(read)*read=false;return out;}
+        while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString());return out;
     }
     Ticket ticket(const QString& number)const{
         Ticket t;if(!open_||number.isEmpty())return t;SqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit) FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);
@@ -203,13 +222,26 @@ private:
             if(!count({})||(!a.owner.isEmpty()&&!count(a.owner)))return false;}
         return true;
     }
+    // SQLite waits for the disk when it moves its journal into the file. It did so by itself inside a write, on the
+    // interface's thread: up to 0.9 s on a busy disk (measured 22 Dec 2026). Another thread does it now, beside the
+    // writes, which it never holds. The order of the writes and what a power cut keeps are the same as before.
+    void tidy(){
+        if(path_==":memory:"||QFileInfo(path_+"-wal").size()<JournalBytes||tidying_->exchange(true))return;
+        QThreadPool::globalInstance()->start([file=path_.toUtf8(),busy=tidying_]{sqlite3* db{};
+            if(sqlite3_open_v2(file.constData(),&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX,nullptr)==SQLITE_OK){
+                sqlite3_busy_timeout(db,1000);sqlite3_exec(db,"PRAGMA synchronous=NORMAL",nullptr,nullptr,nullptr);
+                // PASSIVE alone: TRUNCATE holds the writers while it waits for the disk. The next write starts the copied
+                // journal over and cuts it by itself (journal_size_limit), without any wait.
+                sqlite3_exec(db,"PRAGMA wal_checkpoint(PASSIVE)",nullptr,nullptr,nullptr);}
+            sqlite3_close_v2(db);busy->store(false);});
+    }
     bool attach(){
         const auto file=path_.toUtf8();
         if(sqlite3_open_v2(file.constData(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){
             error_=db_?QString::fromUtf8(sqlite3_errmsg(db_)):QString("cannot open %1").arg(path_);return false;}
         auto db=base();SqlQuery q(db);
         const auto failed=[&]{error_=db.error();return false;};
-        for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA busy_timeout=250","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
+        for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA wal_autocheckpoint=0","PRAGMA journal_size_limit=2097152","PRAGMA busy_timeout=250","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
             if(!q.exec(QString::fromLatin1(sql)))return failed();
         // Another format may hold tables of the same name: the identity is read before anything else is created.
         const auto identity=meta(db,"identity");if(identity.isValid()&&identity.toString()!=identity_){error_="another chain or format";return false;}
@@ -230,5 +262,6 @@ private:
         return open_=true;
     }
     sqlite3* db_{};QString path_,identity_,error_;bool open_{},joins_{};qint64 pass_{};
+    std::shared_ptr<std::atomic_bool> tidying_{std::make_shared<std::atomic_bool>(false)};
 };
 }

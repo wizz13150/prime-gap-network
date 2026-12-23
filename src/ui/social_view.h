@@ -2,6 +2,7 @@
 #include "social/social_ranked_range.h"
 #include "social/social_data.h"
 #include "social/social_drafts.h"
+#include "social/social_chat_cache.h"
 #include <QUrl>
 #include "social/social_timeline.h"
 #include "social/social_members.h"
@@ -13,6 +14,7 @@
 #include <QMap>
 #include <QPointer>
 #include <array>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <QJsonArray>
@@ -31,6 +33,10 @@ public:
     void setChainGolds(QVector<social::ChainGold> golds);
     // Robert's best ranges since a time (0: the whole chain); nothing when this Horizon does not read the blocks itself.
     void setRankedRangeReader(std::function<std::optional<QVector<social::RankedRange>>(qint64)> reader);
+    // The same ranges read beside the interface and answered later; false: the reading failed, what is shown stays.
+    // When set, it is used instead of the reader above.
+    using RankedRangeAnswer=std::function<void(std::optional<QVector<social::RankedRange>>,bool)>;
+    void setRankedRangeAsyncReader(std::function<void(qint64,RankedRangeAnswer)> reader);
     void refreshRankedRanges();
     void setLeaderboardNameReader(social::LeaderboardNameReader reader);
     void setLeaderboardTipReader(std::function<QString()> reader);
@@ -42,7 +48,17 @@ public:
     void refreshPublicNames();
     void refresh();void selectSection(social::Section section);bool saveDrafts();
     void refreshExpiredLeaderboardWindow(qint64 nowMs=QDateTime::currentMSecsSinceEpoch());
+    // What the node this Horizon reads is doing while no social service answers yet: the chat then says that it is
+    // starting, or that it is not running, instead of "not connected" (Alex, 23 Dec 2026). Unknown keeps the plain text.
+    enum class NodeState{Unknown,Starting,Silent,Absent};  // Silent: it runs and does not answer
+    void setNodeState(NodeState state,QString why={});
 private:
+    // The chat kept between two openings (social_chat_cache.h): shown until the node answers, read and written beside
+    // the interface, one write at a time and at most every 30 s, only when its content changed.
+    social::ChatCache chatCache_;bool chatSaved_{};QString savedChannel_;NodeState nodeState_{NodeState::Unknown};QString nodeWhy_;
+    QTimer chatCacheTimer_;qint64 chatCacheWrittenMs_{};quint64 chatCacheLoad_{};
+    struct ChatCacheWriter;std::shared_ptr<ChatCacheWriter> chatCacheWriter_;
+    void loadChatCache(const QString& subject);void showSavedChat();void rememberChat();void writeChatCache(bool closing=false);QString savedChatStatus()const;
     struct Page{
         QLabel *counter{},*saved{},*reason{},*empty{},*count{},*composeContext{},*windowInfo{};
         QLineEdit *title{},*reference{},*search{};
@@ -101,7 +117,7 @@ private:
     bool legacyAutoOnly_=false;
     bool readingLatest()const;      // the conversation is on screen, at its latest message
     void markRead(const QString& channel,qint64 ms);
-    void renderChannels(const social::Snapshot&);
+    void renderChannels(const social::Snapshot&,bool saved=false);
 public:
     // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
     void replyToMessage(const QString& id);
@@ -117,6 +133,9 @@ private:
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
     void loadKnownSigners();QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);
+    // One reading at a time; a request made meanwhile is read again once it ends, with the period then chosen.
+    std::function<void(qint64,RankedRangeAnswer)> rankedRangeAsyncReader_;bool rangesBusy_{},rangesAgain_{},rangesAsked_{},rangesRead_{};
+    void presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
@@ -152,6 +171,8 @@ private:
     QString chainCardsFile() const;void restoreChainCards();void saveChainCards();
     // Alex 20 Dec 2026, 22:55: a Gold card names its miner from the start, not only after the ranking is read again.
     QHash<QString,QPair<QString,QString>> knownSigners_;QString knownSignersGenesis_;bool askedSigners_{};
+    // The names file is written beside the interface, one write at a time; names learnt meanwhile go with the next one.
+    std::shared_ptr<std::atomic_bool> namesWriting_{std::make_shared<std::atomic_bool>(false)};bool namesUnsaved_{};
     void fetchLeaderboard(const social::ReadRequest& request,social::Services::Reply reply,bool retryExpired=true);
     void resolveLeaderboardNames(social::Snapshot snapshot, social::Services::Reply reply);
     void reuseLeaderboardNames(social::Snapshot& snapshot) const;
