@@ -101,7 +101,7 @@ class ReadyReceipt(unittest.TestCase):
             initial.append(budget(proof, claim))
             return initial[-1]
 
-        def queued(head, remaining):
+        def queued(head, remaining, proof=None):
             sizes.append(remaining)
             if broken:
                 raise settlement.CoreObservationError("relay not ready")
@@ -203,7 +203,7 @@ class WireBoundaries(unittest.TestCase):
     def check(self, witness, *, early=False):
         self.args = None
         observations = []
-        def hold(head, budget):
+        def hold(head, budget, proof=None):
             self.assertEqual(head, self.tip)
             observations.append(budget)
         self.plan.rosettes = SimpleNamespace(for_block=hold)

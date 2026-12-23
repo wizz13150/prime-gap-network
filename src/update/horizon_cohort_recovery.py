@@ -58,7 +58,7 @@ class NativeRecovery:
         had_core=self.frame.get('had_core')
         stage.require(had_core is None or type(had_core)is bool,'Invalid recorded Core profile state')
         # The UI's fixed Core copy (stable_core_program.h) is managed like the bundled path, never external.
-        fixed=self.core_runtime/'program'/self.lifecycle_class.core_relative
+        fixed=self.lifecycle_class.fixed_core_place(self.core_runtime)/'program'/self.lifecycle_class.core_relative
         managed=(previous/self.lifecycle_class.core_relative,fixed)
         if pinned is None:
             if not original or Path(original['executable']) in managed:

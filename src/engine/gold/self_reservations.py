@@ -14,8 +14,9 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    bits of the first byte of the signed generation, counted only for pieces issued at or after the genesis'
    WORKER_TICKETS_FROM time (before it, every piece is worker 0: one per owner, as before). Still per owner:
    no second piece for the same range before E, the retained hours, and no two workers on one range.
-   A received piece issued more than SKEW seconds before its reception cannot displace a known
-   reservation (no backdating).
+   A received piece issued more than SKEW seconds before its reception cannot displace a reservation
+   this node knew in time, or for more than SKEW seconds (no backdating). Two that reach it late and
+   together, as at a node that just joined, are ranked by rule 4: their order of arrival proves nothing.
 6. Every active staged report spends its range here for every owner (one request id per
    range). On report-audited chains, settlement retires an expired, unplaced report
    before a new draw. Its old signed hour never becomes a new reservation.
@@ -30,6 +31,7 @@ from binascii import Error as Base64Error
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 import re
 from secrets import SystemRandom, token_hex
 import sqlite3
@@ -261,6 +263,17 @@ class PoolShort(Exception):
     """A new ticket would be drawn among fewer ranges than the caller asked for: read the chain further up."""
 
 
+_DRAW_TAKEN = object()
+
+
+def _at_once(db, columns, rest, args):
+    """The rows of `SELECT columns` + rest, read as one row. sqlite3 gives the interpreter away at each row and takes it
+    back only after the threads that compute: a node read the leases of its hour for seconds at each reservation, after
+    a block (bench zero-doublon71, 22 Dec 2026: 5.4 s to offer a ticket; same cause as autonomous_rounds._staged)."""
+    (rows,), = db.execute("SELECT json_group_array(json_array(" + columns + "))" + rest, args)
+    return json.loads(rows)
+
+
 class SelfReservations:
     """Own and received reservations of one issuer-free chain, kept across restarts."""
 
@@ -303,11 +316,18 @@ class SelfReservations:
     def _now(self, now):
         return int(self.clock()) if now is None else now
 
-    def _rows(self, db, now):
-        rows = db.execute("""SELECT owner,range,request,deadline,generation,signature FROM self_reservations
-            WHERE genesis=? AND deadline>?""", (self.genesis, now)).fetchall()
+    def _rows(self, db, now, *, proposal=None):
+        sql = " FROM self_reservations WHERE genesis=? AND deadline>?"
+        args = (self.genesis, now)
+        if proposal is not None:
+            # Rank all rivals on the proposed range and on each range held by its owner.
+            # The second pass chooses between those winners per worker, never across owners.
+            sql += """ AND (range=? OR range IN (
+                SELECT range FROM self_reservations WHERE genesis=? AND owner=? AND deadline>?))"""
+            args += (str(proposal.range), self.genesis, proposal.owner, now)
         return [SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
-                for owner, number, request, deadline, generation, signature in rows]
+                for owner, number, request, deadline, generation, signature
+                in _at_once(db, "owner,range,request,deadline,generation,signature", sql, args)]
 
     @staticmethod
     def _winners(pieces, ended=frozenset()):
@@ -355,7 +375,15 @@ class SelfReservations:
         """Every range a live reservation kept here names, winner or not."""
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
-            return {piece.range for piece in self._rows(db, now)}
+            return {int(number) for number, in db.execute(
+                "SELECT range FROM self_reservations WHERE genesis=? AND deadline>?", (self.genesis, now))}
+
+    def is_live(self, piece, now=None):
+        """Is this exact piece the live winner? Other workers' unrelated ranges cannot affect it."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = self._rows(db, now, proposal=piece)
+            return piece in rows and self._view(db, rows, now)[0].get(piece.range) == piece
 
     def live(self, now=None):
         """The winning live reservation of each range."""
@@ -388,7 +416,7 @@ class SelfReservations:
         if verdict is not True:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
-            return self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
+            return self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
                                      self._spent(db, piece.owner) | placed)
 
     def authentic(self, piece, now=None):
@@ -443,13 +471,19 @@ class SelfReservations:
             return STALE  # a retired hour cannot be renewed through a different relay
         # A worker of an owner holds one live range; a piece that lost its range, or whose lease ended, no longer
         # counts. Two workers of one owner never share a range (the line above, per owner).
-        winners, ended = self._view(db, known, now)
-        if any(winners.get(other.range) == other and other not in ended
-               for other in same_owner if other.worker == piece.worker):
-            return False
+        if same_owner:
+            winners, ended = self._view(db, known, now)
+            if any(winners.get(other.range) == other and other not in ended
+                   for other in same_owner if other.worker == piece.worker):
+                return False
         rivals = [other for other in known if other.range == piece.range]
-        if rivals and piece.issued < now - SKEW and any(piece.rank() < other.rank() for other in rivals):
-            return STALE
+        if rivals and piece.issued < now - SKEW:
+            # Received within SKEW of its issue, or more than SKEW ago: an older piece no longer displaces it.
+            settled = set(db.execute("""SELECT owner,generation FROM self_reservations
+                WHERE genesis=? AND range=? AND received<=MAX(deadline-?,?)""",
+                                     (self.genesis, str(piece.range), HOUR - SKEW, now - SKEW)))
+            if any(piece.rank() < other.rank() and (other.owner, other.generation) in settled for other in rivals):
+                return STALE
         return True
 
     def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset(), wait=30):
@@ -469,7 +503,7 @@ class SelfReservations:
                 if piece.deadline <= now:
                     db.execute("ROLLBACK")
                     return STALE
-                verdict = self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
+                verdict = self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
                                             self._spent(db, piece.owner) | placed)
                 if verdict is True:
                     self._keep(db, piece, now, open_ranges, placed=placed)
@@ -531,11 +565,11 @@ class SelfReservations:
         if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
             return set()
-        rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?", (self.genesis,)).fetchall()
+        rows = _at_once(db, "range_hex", " FROM compact_gold_reports WHERE genesis=?", (self.genesis,))
         if self.rules.report_audits_from and db.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name='expired_self_reports'").fetchone():
-            rows.extend(db.execute("""SELECT range_hex FROM expired_self_reports
-                                      WHERE genesis=? AND included_in IS NOT NULL""", (self.genesis,)))
+            rows += _at_once(db, "range_hex",
+                             " FROM expired_self_reports WHERE genesis=? AND included_in IS NOT NULL", (self.genesis,))
         return {int(value, 16) for value, in rows}
 
     def _ended_set(self, db, now):
@@ -546,9 +580,9 @@ class SelfReservations:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ended_self_leases'").fetchone() is None:
             return frozenset()
         return frozenset(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
-                         for owner, number, request, deadline, generation, signature in db.execute(
-                             """SELECT owner,range,request,deadline,generation,lease_signature FROM ended_self_leases
-                                WHERE genesis=? AND deadline>?""", (self.genesis, now)))
+                         for owner, number, request, deadline, generation, signature in _at_once(
+                             db, "owner,range,request,deadline,generation,lease_signature",
+                             " FROM ended_self_leases WHERE genesis=? AND deadline>?", (self.genesis, now)))
 
     # ------------------------------------------------------------ lease ends (LeaseEnd)
     def judge_end(self, end, now=None):
@@ -649,9 +683,9 @@ class SelfReservations:
         """The lease ends kept here whose lease is not over yet: what this node announces."""
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
-            rows = db.execute("""SELECT owner,range,request,deadline,generation,lease_signature,report,signature
-                FROM ended_self_leases WHERE genesis=? AND deadline>? ORDER BY deadline""",
-                              (self.genesis, now)).fetchall()
+            rows = _at_once(db, "owner,range,request,deadline,generation,lease_signature,report,signature",
+                            " FROM ended_self_leases WHERE genesis=? AND deadline>?", (self.genesis, now))
+        rows.sort(key=lambda row: row[3])
         return [LeaseEnd(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, lease),
                          report, signature)
                 for owner, number, request, deadline, generation, lease, report, signature in rows]
@@ -860,6 +894,17 @@ class SelfReservations:
         when the chain says more than the drawing list (relay_self_reservations.open_ranges); the
         drawing list itself otherwise. minimum: see draw; a live ticket is kept whatever the pool holds.
         """
+        # A rival may win between the draw and the signature. Re-read once, outside
+        # the writer transaction. All other failures must remain visible to the caller.
+        for _ in range(2):
+            result = self._reserve_once(signer, window, request_for, now, open_ranges, observed_places,
+                                        before_write, minimum, worker)
+            if result is not _DRAW_TAKEN:
+                return result
+        return None
+
+    def _reserve_once(self, signer, window, request_for, now, open_ranges, observed_places,
+                      before_write, minimum, worker):
         issued = self._now(now)
         if signer.chain != self.genesis:
             raise ValueError("The signing identity belongs to another chain")
@@ -939,6 +984,9 @@ class SelfReservations:
                     return None
             if any(p.slot == slot and p not in previous for p in rows):
                 return None  # a different head or concurrent request: let the caller refresh
+            if (piece is not None and piece.deadline > current and number in admitted and number not in spent
+                    and number in winners and winners[number].owner != owner and winners[number] not in ended):
+                return _DRAW_TAKEN
             self._remember_own(db, owner, current)
             # Only this worker's pieces give way: its siblings' live tickets stay (Fable design review, B2).
             for old in (p for p in rows if p.slot == slot):

@@ -327,6 +327,61 @@ class Announcement(unittest.TestCase):
         self.assertEqual(kind.pieces(), [])
         self.assertEqual(len(signs), 2)
 
+    def test_light_change_uses_the_first_permitted_piece_and_the_same_relay(self):
+        self.mine.receive(self.piece)
+        kind = NodeLoadKind(self.other)
+        work_reads = []
+        self.other.load.place("work", lambda: (work_reads.append(True) or 5, 24))
+        self.other.load.place("light", lambda: (4, 12))
+        self.other.clock.now = 29
+        self.mine.wall.now += 30
+        self.assertEqual(kind.pieces(), [self.piece])
+        self.other.clock.now = 30
+        self.mine.wall.now -= 1
+        self.assertEqual(kind.pieces(), [self.piece])
+        self.mine.wall.now += 1
+        updated, = kind.pieces()
+        self.assertEqual(decode(updated)["places"]["light"], [4, 12])
+        self.assertIs(self.mine.judge(updated), True)
+        self.mine.receive(updated)
+        self.assertEqual(self.mine.judge(self.piece), STALE)
+        self.other.clock.now += 30
+        self.mine.wall.now += 30
+        self.other.load.place("light", lambda: (3, 12))
+        self.other.load.place("light", lambda: (4, 12))
+        self.assertEqual(kind.pieces(), [updated])
+        self.other.clock.now += 29
+        self.mine.wall.now += 29
+        self.assertEqual(kind.pieces(), [updated])
+        self.assertEqual(len(work_reads), 1)
+        self.other.clock.now += 1
+        self.mine.wall.now += 1
+        self.assertNotEqual(kind.pieces(), [updated])
+
+    def test_early_failure_never_signs_on_every_sweep(self):
+        attempts = []
+        def fail(*args):
+            attempts.append(True)
+            raise ValueError("unavailable")
+        self.other.sign = fail
+        self.other.load.place("light", lambda: (0, 12))
+        self.other.clock.now = 30
+        self.mine.wall.now += 30
+        with self.assertRaises(ValueError):
+            self.other.announcement()
+        for delta in range(1, 60):
+            self.other.clock.now = 30 + delta
+            self.mine.wall.now += 1
+            self.assertEqual(self.other.announcement(), self.piece)
+        self.assertEqual(len(attempts), 1)
+
+    def test_a_delayed_clock_keeps_the_last_valid_piece(self):
+        self.other.clock.now = 60
+        self.mine.wall.now -= 10
+        self.assertEqual(self.other.announcement(), self.piece)
+        self.mine.wall.now += 40
+        self.assertNotEqual(self.other.announcement(), self.piece)
+
     def test_one_node_announces_once_a_minute_and_an_old_piece_expires(self):
         self.mine.receive(self.piece)
         again = signed(dict(self.fields, time=self.fields["time"] + 29))

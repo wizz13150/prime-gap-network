@@ -10,7 +10,7 @@ import struct
 import threading
 from time import time
 
-from compact_gold_batches import CompactGoldBatches
+from compact_gold_batches import CompactGoldBatches, audited_reports
 from compact_receipt_queue import CompactReceiptQueue
 from compact_gold_rosettes import CompactGoldRosettes
 from genesis_audit_queue import exact_audit_states
@@ -578,7 +578,8 @@ class PlannedGoldSettlement:
         """Only for ranges with neither Gold nor qualified report at this exact Core head.
         Resolve the branch evidence before locking, then recheck tip and local evidence under lock."""
         g, tip, now = self.gateway, head["head_hash"], int(store.clock())
-        # One hour, also for a report a block carries, once the chain settles one report per range.
+        # One hour, also for a report a block carries, once the chain settles one report per range; not for a report
+        # whose two audits are done (below).
         unique = rules_for(g.genesis).unique_tickets_active(head["head_height"] + 1)
         with closing(sqlite3.connect(self.database)) as db:
             window = json.dumps([f"{n:016x}" for n in ranges])
@@ -594,6 +595,12 @@ class PlannedGoldSettlement:
                         due[request] = piece
                 except (TypeError, ValueError):
                     continue  # No trustworthy hour: keep all evidence.
+            audited = audited_reports(g)
+            if audited is None and rules_for(g.genesis).autonomous_audits_active(head["head_height"]):
+                return set(due)  # audits not read back yet after a start: nothing is given back on a guess
+            # Both audits done: the report waits for its block. Given back at its hour, its ticket was computed again
+            # (tickets 201, 412 and 472 of bench zero-doublon76: no block for 27 minutes).
+            due = {request: piece for request, piece in due.items() if request not in (audited or ())}
             deferred = self._recover_missing_places(db, head, anchor, window, due)
             self._late_places(db, head, window, deferred)
             # Gold uses the lane id. An ordinary batch report uses the owner-specific
@@ -667,7 +674,8 @@ class PlannedGoldSettlement:
         clock = getattr(self.gateway.ticket_assignments, "clock", time)
 
         def admits(report, lease):
-            return (lease.deadline > int(clock()) and (self.autonomous_admits is None or
+            return ((lease.deadline > int(clock()) or report.request in (audited_reports(self.gateway) or ()))
+                    and (self.autonomous_admits is None or
                     self.autonomous_admits(parent, height, report, lease) is True))
         return admits
 
@@ -1131,7 +1139,7 @@ class PlannedGoldSettlement:
                             remaining -= (len(witness) // 2 + 9 + 3) // 4
                     if self.rosettes is not None and remaining > 0:
                         try:
-                            rosette_script = self.rosettes.for_block(parent, remaining)
+                            rosette_script = self.rosettes.for_block(parent, remaining, proof=proof)
                         except CoreObservationError:
                             # A relay fault leaves its claims queued for a later Gold.
                             rosette_script = None

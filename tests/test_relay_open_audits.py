@@ -569,6 +569,32 @@ class RelayOpenAuditsTest(unittest.TestCase):
         self.assertEqual(miner.collect(), "ab" * 200, "a miner alone is audited and gets its receipt")
         self.assertEqual(miner.miner_work(OWNER, [])["answer"], [], "answered once, never handed again")
 
+    def test_sibling_cards_check_the_handout_again_after_the_draw(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        miner, *_ = node(self.core, OWNER, challenger=FakeChallenger(), handoff=True)
+        self.addCleanup(miner.stop)
+        miner.own_gold(report(), FakeCountProof())
+        self.core.mine(beacon=True)
+        miner.step()
+        self.core.bootstrap = self.core.solo = True
+        self.core.mine()
+        draw = miner.draw_of
+        both = Barrier(2)
+
+        def at_draw(opening, actor=None):
+            result = draw(opening, actor)
+            if actor == OWNER:
+                both.wait(timeout=3)
+            return result
+
+        miner.draw_of = at_draw
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = [pool.submit(miner.miner_work, OWNER, [], worker=i) for i in (1, 2)]
+            answers = [call.result()["answer"] for call in calls]
+        self.assertEqual(sorted(map(len, answers)), [0, 1])
+
     def test_one_audit_goes_to_one_card_of_an_identity(self):
         """Voie B, Fable audit finding 4: two cards of one identity never both receive one open audit. The card it
         was handed to gets it again; a sibling gets it only once that card's short lease ran out."""

@@ -7,6 +7,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -148,7 +149,20 @@ class NativeCohortLifecycle:
         # The UI runs Core from one fixed verified copy beside its profile (src/wallet/stable_core_program.h,
         # 19 Dec 2026: Windows Firewall asks once per installation, not after every update). That copy is managed,
         # never external: the new UI refreshes it and its pin, and a rollback restores the profile bytes.
-        return self.core_runtime/'program'/self.core_relative
+        return self.fixed_core_place(self.core_runtime)/'program'/self.core_relative
+
+    @staticmethod
+    def fixed_core_place(core_runtime):
+        # Same rule as stableCoreProgramPlace: after a chain reset the program stays in the folder of the first
+        # chain that made it, so its path never changes (21 Dec 2026).
+        chain=re.compile('[0-9a-f]{64}')
+        holds=lambda place:(place/'program'/'Core'/'core-template.json').exists()
+        if holds(core_runtime) or not chain.fullmatch(core_runtime.name) or not core_runtime.parent.is_dir():
+            return core_runtime
+        for place in sorted(core_runtime.parent.iterdir(),key=lambda item:item.name):
+            if chain.fullmatch(place.name) and not place.is_symlink() and holds(place):
+                return place
+        return core_runtime
 
     def rebind_profiles(self, candidate, *, expected_inventory_sha256=None):
         # The old paths came from the verified running base. For managed

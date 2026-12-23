@@ -69,6 +69,7 @@ class Node:
 
 class Miner:
     """A real ticket loop and a real audit handoff; only the node, the relays and the GPU are fakes."""
+    last = 1  # the loop ends as this ticket begins
 
     def __init__(self, folder, *, stage=None, audit_from=None):
         self.node, self.events, self.looks, self.lock = Node(), [], [], Lock()
@@ -116,7 +117,7 @@ class Miner:
             return assignment, "root"
         self.searched.add(assignment["ticket"])
         self.note(f"search {number}")
-        if number == 1:
+        if number == self.last:
             self.done.set()
             return assignment, "root"
         sleep(SEARCH)
@@ -124,7 +125,8 @@ class Miner:
         return assignment, "root"
 
     @contextmanager
-    def prepare_before_end(self, prepare, check):
+    def prepare_before_end(self, prepare, check, take_audits):
+        take_audits()  # less than AUDITS_AHEAD_SECONDS left as this short ticket starts
         timer = Timer(SEARCH - LEAD, prepare)
         timer.start()
         try:
@@ -157,7 +159,8 @@ class NextTicketRightAfterTheReport(unittest.TestCase):
         self.assertEqual([name for name, _ in self.miner.events if name.startswith("replay")], [])
 
     def test_the_next_ticket_is_drawn_only_after_the_report_is_staged(self):
-        # One live ticket per miner (Alex, 16 Dec 2026: never two tickets reserved ahead).
+        # A card with one worker number holds one live ticket. Alex, 16 Dec 2026: one ticket reserved ahead, not two;
+        # a card with two numbers does so (test_ticket_d_avance).
         first, second = sorted(self.miner.node.drawn, key=self.miner.node.drawn.get)[:2]
         self.assertGreaterEqual(self.miner.node.drawn[second], self.miner.node.staged[first])
 

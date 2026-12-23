@@ -87,9 +87,11 @@ class ServiceLoad:
         self._readers[kind] = reader
 
     # ------------------------------------------------------------ reading
-    def places(self):
+    def places(self, only=None):
         out = {}
         for kind, reader in list(self._readers.items()):
+            if only is not None and kind != only:
+                continue
             try:
                 used, maximum = reader()
             except Exception:

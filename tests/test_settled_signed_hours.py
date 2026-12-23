@@ -5,7 +5,6 @@ The two witnesses below are those of blocks 600 and 200 of the testnet 61589578.
 """
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 import unittest
 
 ENGINE = Path(__file__).resolve().parents[1] / "src/engine"
@@ -167,7 +166,8 @@ class SettledSignedHours(unittest.TestCase):
             calls.append(method)
             return "aa" * 32 if method == "getblockhash" else block(ONE)
 
-        page = SimpleNamespace(_call=core, _settled_hours=lambda found: receipt_hours(core("getblock", [found, 2])))
+        page = PlannedWorkGateway.__new__(PlannedWorkGateway)
+        page._call = core
         rows = [dict(settlement_height=600, ticket_number="1903", miner_script=WIZZ),
                 dict(settlement_height=600, ticket_number="1903", miner_script="0014" + "11" * 20),
                 dict(ticket_number="1904", miner_script=WIZZ)]

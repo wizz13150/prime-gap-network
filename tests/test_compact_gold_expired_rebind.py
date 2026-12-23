@@ -115,6 +115,67 @@ class RetainedReport(unittest.TestCase):
         self.assertEqual(self.f.db.execute("SELECT request_id FROM compact_gold_reports").fetchall(),
                          [(self.win.request,)])
 
+    def test_an_obsolete_observation_cannot_stage_even_if_the_same_head_returns(self):
+        self.f.now = self.old.deadline - 1
+        self.handoff.autonomous = object()
+        self.handoff._head_moved(exp.PARENT)
+        self.assertTrue(self.handoff._begin_take())
+        observe = self.pub.client.observe_compact_report
+        original = observe.side_effect
+        before = self.old_path.read_bytes()
+
+        def move_during_read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.handoff._head_moved("de" * 32)
+            self.handoff._head_moved(exp.PARENT)
+            return result
+
+        observe.side_effect = move_during_read
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_not_called()
+        self.assertEqual(self.old_path.read_bytes(), before)
+        observe.side_effect = original
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_called_once()
+
+    def test_interrupted_observation_is_retried_even_if_the_card_was_released_briefly(self):
+        self.f.now = self.old.deadline - 1
+        self.handoff.autonomous = object()
+        self.handoff._head_moved(exp.PARENT)
+        self.assertTrue(self.handoff._begin_take())
+        observe = self.pub.client.observe_compact_report
+        original = observe.side_effect
+
+        def release_during_read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.handoff._lookup_found_nothing(())
+            return result
+
+        observe.side_effect = release_during_read
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_not_called()
+        observe.side_effect = original
+        self.assertTrue(self.handoff._begin_take())
+        self.handoff.rebind_held_reports(lambda: False)
+        self.pub.client.stage_compact_report.assert_called_once()
+
+    def test_held_audit_retries_503_on_same_head_before_expiry(self):
+        self.f.now = self.old.deadline - 1
+        self.handoff.autonomous = object()
+        self.handoff._head_moved(exp.PARENT)
+        self.assertTrue(self.handoff._begin_take())
+        send = self.pub.client.stage_compact_report
+        send.side_effect = WorkServiceUnavailable("not admitted", http_status=503).at(
+            ("offline", 0, None), "/v1/planned-report", 503)
+        self.handoff.replay_pending_replies(lambda: False)
+        self.assertEqual(send.call_count, 1)
+        send.side_effect = self.stage
+        self.handoff.replay_pending_replies(lambda: False)
+        self.assertEqual(send.call_count, 2)
+        self.assertTrue(self.batch.inclusion(dict(head_hash=exp.PARENT, request_id=self.old.request))["staged_here"])
+        self.handoff.replay_pending_replies(lambda: False)
+        self.assertEqual(send.call_count, 2)
+
     def test_refused_rebind_kept_for_next_scan_and_does_not_veto_winner(self):
         self.f.now = self.old.deadline - 1
 
@@ -143,6 +204,18 @@ class RetainedReport(unittest.TestCase):
         planned = list(self.handoff._inspect(exp.FORK, rebind=True))
         self.assertEqual([(r.request, inc) for _, _, r, inc in planned], [(self.old.request, inclusion)])
         self.pub.client.stage_compact_report.assert_not_called()
+
+    def test_past_its_hour_only_an_audited_report_is_signed_again(self):
+        self.f.now = self.old.deadline + 1
+        observe, send = self.pub.client.observe_compact_report, self.pub.client.stage_compact_report
+        observe.side_effect, send.side_effect = None, None
+        for answer in ({}, dict(audited=False)):  # a node of the version before says nothing
+            observe.return_value = dict(inclusion=None, staged_here=False, **answer)
+            self.assertEqual(list(self.handoff._inspect(exp.BLOCK, rebind=True)), [])
+        send.assert_not_called()
+        observe.return_value = dict(inclusion=None, staged_here=False, audited=True)
+        self.assertEqual(list(self.handoff._inspect(exp.BLOCK, rebind=True)), [])
+        self.assertEqual([(c.args[1], c.args[2].request) for c in send.call_args_list], [(exp.BLOCK, self.old.request)])
 
     def test_head_change_or_disconnection_still_propagates(self):
         for error in (WorkHeadChanged("tip moved"), WorkServiceUnavailable("disconnected")):

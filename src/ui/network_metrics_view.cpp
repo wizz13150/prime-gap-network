@@ -241,8 +241,8 @@ private:
            &&pgn::wallet::metricInteger(recent.value("reports"))
            &&pgn::wallet::metricPositions(recent.value("reported_positions"))){
             if(coverage.toInteger()==600){
-                const auto rate=recent.value("reported_positions").toString().toDouble()/600.;
-                caption+=QString(" · Gateway reports %1 over 10 min").arg(NetworkRateText(rate));
+                const auto rate=reportedRateText(recent.value("reported_positions").toString(),600);
+                caption+=QString(" · Gateway reports %1 over 10 min").arg(rate);
             }else{
                 caption+=QString(" · Gateway sample warming up (%1 / 600 s)").arg(coverage.toInteger());
             }

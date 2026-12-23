@@ -91,7 +91,8 @@ class Miner:
         return assignment, "root"
 
     @contextmanager
-    def prepare_before_end(self, prepare, check):
+    def prepare_before_end(self, prepare, check, take_audits):
+        take_audits()  # less than AUDITS_AHEAD_SECONDS left as this short ticket starts
         timer = Timer(SEARCH - LEAD, prepare)
         timer.start()
         try:
@@ -165,6 +166,189 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
     """Bench zero-doublon44 (WIZZ, 20 Dec 2026): E01 took three audits as it began a ticket, held them closed to the
     others, and asked for them a whole ticket later, when others had answered them."""
 
+    def test_a_late_take_does_not_suspend_report_rebinding_for_a_whole_ticket(self):
+        # Bench 122: a report staged just before a block missed its six-block window.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            signing, release, searching, inspected = Event(), Event(), Event(), Event()
+            withdraw = handoff.withdraw_lookup
+
+            def opening(head):
+                if not signing.is_set() and handoff._begin_take():
+                    signing.set()
+                    self.assertTrue(release.wait(3))
+                    return (SimpleNamespace(expires_at=None),)
+                return ()
+
+            def closing():
+                free = withdraw()
+                if not free:
+                    release.set()  # the owner answers just as the card stops waiting
+                return free
+
+            def inspect(head, *, rebind, **options):
+                if rebind and searching.is_set():
+                    inspected.set()
+                return ()
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 0:
+                    miner.note("search")
+                    searching.set()
+                    handoff._head_moved("b" * 64)
+                    inspected.wait(1)
+                    searching.clear()
+                return assignment, "root"
+
+            handoff.open_audit_round = opening
+            handoff.withdraw_lookup = closing
+            del handoff.prepare_gold_candidates  # run the real scan on every head
+            handoff._inspect = inspect
+            handoff.take_gold_batch = lambda *a, **k: ()
+            miner.miner.compute_planned = search
+            with mock.patch.object(cycle, "CARD_WAIT_SECONDS", 0.2):
+                miner.run()
+            self.assertTrue(signing.is_set() and release.is_set())
+            self.assertTrue(inspected.is_set(), "the old take stopped the scan on the next head")
+            self.assertEqual([name for name, _ in miner.events], ["audit", "search"])
+
+    def test_retained_answer_cannot_delay_a_new_heads_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            handoff.autonomous = object()
+            del handoff.replay_pending_replies
+            handoff.request_lookup()
+            self.assertTrue(handoff._begin_take())
+            begin, held, released = Event(), Event(), Event()
+            handoff._catch_up_tickets = lambda stop: (begin.set(), released.wait(4))
+            handoff._inspect = lambda *a, **k: held.set() or iter(())
+            with miner.miner._audit_sender(lambda: False, handoff):
+                try:
+                    self.assertTrue(begin.wait(1))
+                    handoff._head_moved("e" * 64)
+                    self.assertTrue(held.wait(1), "report blocked behind ticket catch-up")
+                finally:
+                    released.set()
+
+    def test_open_and_compact_grants_keep_rebinding_during_a_ticket(self):
+        for source in ("open", "compact"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as folder:
+                miner = Miner(folder, progress=False)
+                handoff = miner.handoff
+                handoff.autonomous = object()
+                del handoff.replay_pending_replies
+                audit = SimpleNamespace(expires_at=None)
+                handoff.open_audit_round = lambda head: (audit,) if source == "open" else ()
+                handoff.prepare_gold_candidates = lambda cancelled: None
+                handoff.take_gold_batch = lambda *a, **k: (audit,)
+                heads = []
+                handoff._inspect = lambda head, **kw: heads.append(head) or iter(())
+                handoff.request_lookup()
+                self.assertEqual(handoff.prepare_audits(lambda: False, 3), (audit,))
+                for head in ("b" * 64, "c" * 64):
+                    handoff._head_moved(head)
+                    handoff.replay_pending_replies(lambda: False)
+                    handoff.replay_pending_replies(lambda: False)
+                self.assertEqual(heads, ["b" * 64, "c" * 64])
+
+    def test_held_audit_keeps_report_current_during_the_ticket(self):
+        # Ticket 122: a report must follow the next head even when the lookup already returned an audit.
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            handoff.autonomous = object()
+            del handoff.replay_pending_replies
+            held, scanned = [], []
+            head = [HEAD]
+            miner.miner._ready_head = lambda: head[0]
+
+            def offering(current):
+                # The next block can arrive while the owner answers the old request.
+                if current == HEAD:
+                    handoff._head_moved("b" * 64)
+                if not held and handoff._begin_take():
+                    held.append(current)
+                    return (SimpleNamespace(expires_at=None),)
+                return ()
+
+            def inspect(current, *, rebind, cancelled=None, **options):
+                self.assertTrue(rebind)
+                self.assertFalse(cancelled())
+                scanned.append(current)
+                if len(scanned) == 1:
+                    raise client.WorkServiceUnavailable("reply lost")
+                return iter(())
+
+            handoff.open_audit_round = offering
+            handoff._inspect = inspect
+            handoff.request_lookup()
+            self.assertEqual(len(handoff.prepare_audits(lambda: False, 3)), 1)
+            for _ in range(3):
+                handoff.replay_pending_replies(lambda: False)
+            handoff._head_moved("c" * 64)
+            for _ in range(3):
+                handoff.replay_pending_replies(lambda: False)
+            self.assertEqual(scanned, ["b" * 64, "b" * 64, "c" * 64])
+            self.assertEqual(held, [HEAD])
+            # A second lookup may find another audit immediately, before the next replay.
+            handoff._head_moved("d" * 64)
+            handoff.replay_pending_replies(lambda: True)
+            self.assertEqual(len(scanned), 3)
+            held.clear()
+            head[0] = "d" * 64
+            handoff.request_lookup()
+            self.assertEqual(len(handoff.prepare_audits(lambda: False, 3)), 1)
+            handoff.replay_pending_replies(lambda: False)
+            self.assertEqual(scanned[3:], ["d" * 64])
+
+    def test_autonomous_audits_are_requested_while_the_card_still_searches(self):
+        # A slow owner can reply while the card works: the request leaves with minutes of the ticket left, never before
+        # (an audit taken as the ticket began was closed to every other miner until its end).
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder)
+            miner.handoff.autonomous = mock.Mock()
+            miner.handoff.open_audit_round = lambda head: ()
+            miner.handoff.prepare_gold_candidates = lambda *a, **k: None
+            calls, held = [], Event()
+            ask = miner.handoff.request_lookup
+
+            def lookup(**options):
+                request = ask(**options)
+                if request is not None:
+                    calls.append(request)
+                return request
+
+            def take(*args, **kwargs):
+                if len(calls) >= 2 and not miner.audit_given:
+                    miner.audit_given = True
+                    held.set()
+                    return (SimpleNamespace(expires_at=None),)
+                return ()
+
+            @contextmanager
+            def progress(prepare, check, take_audits):
+                miner.prepare, miner.take_audits = prepare, take_audits
+                yield
+
+            def search(assignment, run_job, on_native_finished=None):
+                if assignment["number"] == 0:
+                    self.assertEqual(len(calls), 1, "audits asked for as the ticket began")
+                    miner.take_audits()
+                    self.assertEqual(len(calls), 2, "the card works on without asking for its next audits")
+                    self.assertTrue(held.wait(2))
+                    miner.prepare()
+                else:
+                    self.assertEqual([name for name, _ in miner.events], ["audit"])
+                return assignment, "root"
+
+            miner.handoff.request_lookup = lookup
+            miner.handoff.take_gold_batch = take
+            miner.miner.compute_planned = search
+            miner.progress = progress
+            miner.run()
+
     def test_a_second_request_never_takes_the_next_ones(self):
         with tempfile.TemporaryDirectory() as folder:
             miner, takes = Miner(folder), []
@@ -182,6 +366,39 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
         early = [t for t in takes if begin - 0.05 <= t < end - LEAD - 0.1]
         self.assertTrue(takes)
         self.assertEqual(early, [], "audits taken as the ticket began, a whole ticket before their calculation")
+
+    def test_a_withdrawn_scan_never_marks_a_sibling_on_the_next_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            handoff.request_lookup()
+            handoff._open_audit_exchange = mock.Mock(return_value={"answer": []})
+            handoff._open_audit_work(HEAD, {})
+            self.assertTrue(handoff.withdraw_lookup())
+            self.assertIsNone(handoff._open_audit_work(HEAD, {}))
+            handoff._open_audit_exchange.assert_called_once()
+
+    def test_existing_job_in_flight_must_return_to_the_ticket_loop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            handoff.request_lookup()
+            withdrawals = []
+
+            def deliver(head, action, body):
+                withdrawals.append(handoff.withdraw_lookup())
+                return {"answer": [{"opening": {}, "work": {}}]}
+
+            handoff._open_audit_exchange = deliver
+            self.assertTrue(handoff._open_audit_work(HEAD, {})["answer"])
+            self.assertEqual(withdrawals, [False])
+            self.assertFalse(handoff.withdraw_lookup())
+
+    def test_an_empty_answer_releases_the_card_before_checking_offers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            handoff.request_lookup()
+            handoff._open_audit_exchange = lambda *args: {"autonomous": ["offer"]}
+            self.assertIn("autonomous", handoff._open_audit_work(HEAD, {}))
+            self.assertTrue(handoff.withdraw_lookup())
 
     def test_a_look_under_way_takes_nothing_once_the_ticket_has_begun(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -237,6 +454,34 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
             self.assertEqual(handoff.prepare_audits(lambda: len(passes) > 3, 3), ("audit",))
         self.assertEqual(seen, [False, False], "a request was answered by a pass that began before it")
 
+    def test_the_same_refused_audits_never_hold_the_card(self):
+        """Benches 72 and 73 (22 Dec 2026): refused and offered again every 0.25 s, for the 3 s a card may wait."""
+        from autonomous_rounds import Slot
+
+        def audit(n):
+            report = SimpleNamespace(identity=bytes([n]) * 32)
+            return Slot(SimpleNamespace(draw=SimpleNamespace(report=report, beacon="b" * 64)), 0)
+        with tempfile.TemporaryDirectory() as folder:
+            handoff = Miner(folder).handoff
+            offers, passes, stop = [(audit(1),), (audit(1), audit(2)), (audit(2),)], [], Event()
+
+            def look(head):
+                passes.append(head)
+                return offers[min(len(passes), len(offers)) - 1]
+            handoff.autonomous = mock.Mock(take_ahead=lambda *a: False)
+            handoff.open_audit_round, handoff.take_gold_batch = look, lambda *a, **k: ()
+            handoff.prepare_gold_candidates = lambda cancelled: (HEAD, {}, [])
+            request = handoff.request_lookup()
+            looking = Thread(target=handoff.prepare_audits, args=(stop.is_set, 3))
+            looking.start()
+            try:
+                self.assertTrue(request.finished.wait(1.5), "the ticket waits although nothing else is offered")
+                self.assertGreaterEqual(len(passes), 3, "a new one is still asked for at once")
+            finally:
+                stop.set()
+                handoff._lookup_wake.set()
+                looking.join(5)
+
     def test_audits_taken_are_computed_when_the_ticket_ends_past_its_hour(self):
         for error in (cycle.TicketHourOver, cycle.WorkPlanChanged):
             with self.subTest(error=error.__name__), tempfile.TemporaryDirectory() as folder:
@@ -279,6 +524,33 @@ class LookupRequest(unittest.TestCase):
 
 class NoTicketWithoutAnAuditWhileReportsWait(unittest.TestCase):
     """WIZZ, 21 December 2026: 62 tickets of 129 started without an audit while finished reports waited."""
+
+    def test_third_take_cannot_overwrite_the_second_refusal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            miner = Miner(folder, progress=False)
+            handoff = miner.handoff
+            slots = [SimpleNamespace(expires_at=None, slot=i) for i in range(4)]
+            asked, computed = [], []
+            batches = iter((slots[:3], slots[3:]))
+
+            def batch(cancelled, limit, prepared, *, expected_head=None):
+                asked.append(limit)
+                return next(batches, ())
+
+            def ahead(work):
+                return () if work and work[0] is slots[1] else work
+
+            handoff.open_audit_round = lambda head: ()
+            handoff.prepare_gold_candidates = lambda *a, **k: None
+            handoff.take_gold_batch = batch
+            handoff.taken_ahead = ahead
+            del handoff.compute  # use the real handoff and stub only its native calculation
+            handoff._require_live_lease = lambda job: None
+            handoff._compute = lambda job, **kw: computed.append(job.slot)
+            miner.miner.compute_planned = lambda assignment, *a: (assignment, "root")
+            miner.run()
+            self.assertEqual(computed, [0, 2, 3])
+            self.assertEqual(asked[:2], [3, 1])
 
     def ticket(self, *, reading=None, refused=0, waiting=20):
         """The audits computed and refused between two tickets. `reading`: seconds around the end of the search while

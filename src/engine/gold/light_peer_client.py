@@ -39,16 +39,21 @@ MAX_MESSAGE = 4_000_000
 WORK_VERSION, HELLO, OFFER, REPLY, ACK = 1, 0, 1, 2, 3
 WORK_HEADER = 18
 CONNECT_SECONDS = 4.0
+NO_HEAD = "0" * 64              # after no block at all: the node answers its status at once
 ANSWER_SECONDS = 12.0        # under the 15 s Core keeps an exchange
 PARALLEL_CONNECTIONS = 8
 PARALLEL_CALLS = 3           # of the 4 exchanges Core allows one peer
 BETTER_SECONDS = 0.6         # once a full node answered, how long a higher one may still be preferred
 BOOK_LIMIT = 512
 CHECK_SECONDS = 30.0         # under light_frames.QUIET_SECONDS: both full nodes keep a place for this Light Miner
-SPARE_SECONDS = 120.0        # between two searches of a second full node while there is none
+SPARE_SECONDS = 30.0         # between two searches of a second full node while there is none
 STUCK_SECONDS = 1800.0
 REFUSED_OFFERS = 5           # tickets refused in a row before another full node is asked
 AVOID_SECONDS = 600.0
+FORGET_AFTER = 10            # failed searches before a node that never served is dropped (Bitcoin Core's addrman)
+RETRY_SECONDS = 10.0         # at most between two searches while no full node is known to answer
+QUIET_ASK_SECONDS = 2.0      # an answer this late: the connection itself is probed (P2P ping)
+DEAD_SECONDS = 4.0           # nothing at all received since that ping: this connection is dead
 OFFER_ROUTE = "/v1/self-reservation-offer"
 
 
@@ -58,6 +63,14 @@ class PeerError(OSError):
 
 class PeerTimeout(PeerError):
     """The node is connected but did not answer in time."""
+
+
+class NoWorkReply(PeerTimeout):
+    """A question went out, as opposed to waiting for a free local exchange."""
+
+
+class NodeFull(PeerError):
+    """Every Light Miner place of this node is taken."""
 
 
 def _checksum(payload):
@@ -124,6 +137,7 @@ class PeerConnection:
         self._running = 0
         self.ready, self.closed = Event(), Event()
         self._verack = False
+        self._heard = 0  # messages received, whatever they are
         until = monotonic() + timeout
         try:
             self.socket = socket.create_connection((host, port), timeout=timeout)
@@ -174,6 +188,7 @@ class PeerConnection:
                 payload = self._receive(size)
                 if _checksum(payload) != header[20:]:
                     raise PeerError("Damaged P2P message")
+                self._heard += 1
                 self._message(command, payload)
         except (OSError, ValueError):
             pass
@@ -236,10 +251,7 @@ class PeerConnection:
             self._waiting[identity] = waiter
         try:
             self._send("pgnwork", bytes([WORK_VERSION, OFFER]) + identity + body)
-            try:
-                raw = waiter.get(timeout=max(0.001, until - monotonic()))
-            except queue.Empty:
-                raise PeerTimeout("This node did not answer in time") from None
+            raw = self._answer(waiter, until)
         finally:
             with self._lock:
                 self._waiting.pop(identity, None)
@@ -254,6 +266,25 @@ class PeerConnection:
         except (ValueError, RecursionError) as problem:
             raise PeerError("This node gave a malformed answer") from problem
         return reply["status"], reply["payload"]
+
+    def _answer(self, waiter, until):
+        """The answer, or None once the connection is lost. A node that is only slow still answers a ping; a cut
+        network answers nothing: found out in seconds, so that the spare node is asked within the same question
+        (bench zero-doublon64, 21 Dec 2026: 12 s for each question to a node that was gone)."""
+        for probe in (QUIET_ASK_SECONDS, DEAD_SECONDS, None):
+            left = until - monotonic()
+            try:
+                return waiter.get(timeout=max(0.001, left if probe is None else min(probe, left)))
+            except queue.Empty:
+                if until - monotonic() <= 0:
+                    break
+            if probe == QUIET_ASK_SECONDS:
+                heard = self._heard
+                self._send("ping", token_bytes(8))
+            elif self._heard == heard:
+                self.close()
+                raise PeerError("This node went silent")
+        raise NoWorkReply("This node did not answer in time")
 
     def ask(self, route, payload=None, *, timeout=ANSWER_SECONDS):
         """(status, value) of one light route. PeerError when this node cannot answer it."""
@@ -309,6 +340,7 @@ class AddressBook:
     def __init__(self, path, genesis):
         self.path, self.genesis = path, genesis
         self._nodes = {}  # (host, port) -> last time it served this Light Miner, 0 when never
+        self._failed = {}  # (host, port) -> searches in a row that could not reach it
         self._lock = Lock()
         self._load()
 
@@ -352,19 +384,23 @@ class AddressBook:
         return fresh
 
     def forget(self, nodes):
-        """Drop the nodes that never served this computer and cannot be reached."""
+        """Drop the nodes that never served this computer and could not be reached FORGET_AFTER times in a row. One
+        failure dropped them for good (bench zero-doublon64, 21 Dec 2026): a miner was left with a single node, and
+        stopped for 192 s when that one was cut."""
         with self._lock:
             for node in nodes:
-                if self._nodes.get(node) == 0:
-                    del self._nodes[node]
+                self._failed[node] = self._failed.get(node, 0) + 1
+                if self._nodes.get(node) == 0 and self._failed[node] >= FORGET_AFTER:
+                    del self._nodes[node], self._failed[node]
 
     def served(self, node):
         with self._lock:
             self._nodes[node] = int(time())
+            self._failed.pop(node, None)
 
     def nodes(self):
         with self._lock:
-            return sorted(self._nodes, key=lambda node: -self._nodes[node])
+            return sorted(self._nodes, key=lambda node: (-self._nodes[node], self._failed.get(node, 0)))
 
 
 def core_first_contacts(core, *, peers_file=None, timeout=25.0):
@@ -465,9 +501,9 @@ class FullNodeFinder:
 
     def leave(self, connection, *, avoid=False):
         """This node failed: another one takes its place. avoid: it answers, but serves badly."""
-        if avoid:
-            self._avoid[connection.host, connection.port] = self.clock() + AVOID_SECONDS
         with self._changed:
+            if avoid:
+                self._avoid[connection.host, connection.port] = self.clock() + AVOID_SECONDS
             if self._spare is connection:
                 self._spare = None
             if self._home is connection:
@@ -496,13 +532,22 @@ class FullNodeFinder:
     def ask(self, route, payload=None, *, timeout=ANSWER_SECONDS):
         """(status, value) from the current full node; the next one is asked once when it fails."""
         until = self.clock() + timeout
-        for _ in range(2):
+        for attempt in range(2):
             connection = self.home(max(0.0, until - self.clock()))
             if connection is None:
                 break
+            spare = self._spare
+            retry = not attempt and route != STATUS_NEXT and spare is not None and not spare.closed.is_set()
+            left = until - self.clock()
+            if retry:
+                # Keep one second for the spare, leaving the owner its full ten seconds to answer a take.
+                left -= min(1.0, left / 2)
             try:
-                status, value = connection.ask(route, payload, timeout=max(.1, until - self.clock()))
-            except PeerTimeout:
+                status, value = connection.ask(route, payload, timeout=max(.1, left))
+            except PeerTimeout as problem:
+                if retry and isinstance(problem, NoWorkReply):
+                    self.leave(connection, avoid=True)
+                    continue
                 # One slow answer is not a dead node: it leaves after two in a row.
                 self._failures += 1
                 if self._failures >= 2:
@@ -524,9 +569,13 @@ class FullNodeFinder:
         return 503, error("core_observation_unavailable")
 
     # ------------------------------------------------------------ search
-    def _status(self, connection):
-        """The height of a full node that can serve this Light Miner now, otherwise None."""
-        status, value = connection.ask("/v1/status", timeout=CONNECT_SECONDS)
+    def _status(self, connection, *, homeless=False):
+        """The height of a full node that can serve this Light Miner now, otherwise None. homeless: asked as a
+        home is asked, so that a node without room gives it the place of a spare (light_frames._admit)."""
+        question = (STATUS_NEXT, {"after": NO_HEAD}) if homeless else ("/v1/status",)
+        status, value = connection.ask(*question, timeout=CONNECT_SECONDS)
+        if status == 503 and value.get("error") == "light_places_full":
+            raise NodeFull("This node has no place left")
         height = value.get("head_height")
         if (status != 200 or value.get("genesis") != self.genesis or value.get("ready") is not True
                 or value.get("light_door") is not True or type(height) is not int):
@@ -539,7 +588,7 @@ class FullNodeFinder:
         Nodes are tried several at a time; each gives the addresses it knows, which are tried in turn."""
         waiting, seen, lock = queue.Queue(), set(known), Lock()
         answers = queue.SimpleQueue()
-        done, pending, reached, silent = Event(), [0], set(), set()
+        done, pending, reached, silent, full = Event(), [0], set(), set(), []
 
         def add(nodes):
             with lock:
@@ -572,6 +621,8 @@ class FullNodeFinder:
                             if not done.is_set():
                                 answers.put((connection, height))
                                 kept = connection
+                except NodeFull:
+                    full.append(node)
                 except OSError:
                     with lock:
                         silent.add(node)
@@ -598,6 +649,9 @@ class FullNodeFinder:
             with lock:
                 idle = pending[0] == 0
             if idle and answers.empty():
+                if full and not best and self._home is None:
+                    best = self._take_a_place(full, above)  # before the first contacts, which can take 25 s
+                    full.clear()
                 if best or not contacts:
                     break
                 contact = contacts.pop(0)  # nobody known answers
@@ -622,6 +676,24 @@ class FullNodeFinder:
         for connection, _ in best[1:]:
             connection.close()
         return best[0] if best else None
+
+    def _take_a_place(self, full, above):
+        """Every node was full, of homes and of spares: one of them gives this miner a spare's place. One node at a
+        time, so that one spare at most is sent away for a miner that found a home."""
+        for node in full:
+            if self._stop.is_set():
+                break
+            connection = None
+            try:
+                connection = self.connect(*node)
+                height = self._status(connection, homeless=True)
+                if height is not None and height > above:
+                    return [(connection, height)]
+            except OSError:
+                pass
+            if connection is not None:
+                connection.close()
+        return []
 
     def _check(self, home):
         """Keep the home node only while it is ready and its chain moves."""
@@ -653,6 +725,11 @@ class FullNodeFinder:
             if better is not None:
                 self._settle(*better)
 
+    def _active_exclusions(self, now):
+        with self._changed:
+            self._avoid = {node: until for node, until in self._avoid.items() if until > now}
+            return self._avoid.copy()
+
     def _keep_spare(self, home):
         """A second full node, connected and ready. The Light Miner also works with one."""
         spare = self._spare
@@ -664,19 +741,23 @@ class FullNodeFinder:
             if height is not None:
                 self._spare_height = height
                 return
-            self.leave(spare)
-            self._next_spare = 0.0
+            self.leave(spare)  # its node may have given the place to a miner that had none
         now = self.clock()
         if now < self._next_spare:
             return
         self._next_spare = now + SPARE_SECONDS
-        found = self.search(known=[(home.host, home.port), *self._avoid], first_contacts=False)
+        found = self.search(known=[(home.host, home.port), *self._active_exclusions(now)], first_contacts=False)
         if found is None:
             return
         connection, height = found
         with self._changed:
-            waited = self._home is None and not self._stop.is_set()
-            if not waited and not self._stop.is_set():
+            # A concurrent failure can promote another home or exclude this candidate.
+            candidate = connection.host, connection.port
+            current = None if self._home is None else (self._home.host, self._home.port)
+            usable = (not self._stop.is_set() and self._spare is None and candidate != current
+                      and self._avoid.get(candidate, 0) <= self.clock())
+            waited = usable and self._home is None
+            if usable and not waited:
                 self._spare, self._spare_height = connection, height
                 connection = None
         if waited:  # the first one left meanwhile
@@ -698,11 +779,16 @@ class FullNodeFinder:
                 continue
             if home is not None:
                 self.leave(home)
+                continue  # leave may already have promoted the spare
             now = self.clock()
-            self._avoid = {node: until for node, until in list(self._avoid.items()) if until > now}
-            found = self.search(known=self._avoid)
-            if found is None and self._avoid:
-                self._avoid = {}  # no other full node: the same one again, rather than none
+            excluded = self._active_exclusions(now)
+            found = self.search(known=excluded)
+            if found is None and excluded:
+                # Retry the same nodes if necessary, preserving any new exclusions.
+                with self._changed:
+                    for node, until in excluded.items():
+                        if self._avoid.get(node) == until:
+                            del self._avoid[node]
                 continue
             self.book.save()
             if found is not None:
@@ -710,7 +796,7 @@ class FullNodeFinder:
                 pause = 2.0
                 continue
             self._stop.wait(pause)
-            pause = min(60.0, pause * 2)
+            pause = min(RETRY_SECONDS, pause * 2)
 
 
 def light_gateway_contacts(core, peers_file):

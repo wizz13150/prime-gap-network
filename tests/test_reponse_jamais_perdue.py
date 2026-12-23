@@ -56,6 +56,7 @@ def door(beacon, answers=None, prior=False):
     r.lock = RLock()
     r.answers, r.offered, r.held, r.touched, r.prior, r.disputes = {}, {}, {}, set(), {}, {}
     r.rivals, r.adopted, r.refused, r.drawn_takes, r.takes, r.searches = {}, set(), set(), {}, {}, {}
+    r.grants = {}
     r.given = set()
     r.curve, r.qualified = None, []
     r.service = SimpleNamespace(genesis=GENESIS, stats={"errors": 0, "audit_twice": 0}, receipt_pieces={},

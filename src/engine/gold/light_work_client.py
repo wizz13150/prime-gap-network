@@ -23,8 +23,8 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
-from self_reservations import (HOUR, SKEW, LeaseEnd, SelfReservation, lane_request, lease_end_challenge,
-                               reservation_challenge, worker_generation)
+from self_reservations import (HOUR, SKEW, WORKERS, LeaseEnd, SelfReservation, lane_request, lease_end_challenge,
+                               reservation_challenge, worker_generation, workers_active)
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
                            validate_report_challenge, validate_ticket_challenge, worker_ticket_challenge)
@@ -166,6 +166,54 @@ class WorkPlanChanged(WorkServiceUnavailable):
 
 class WorkClockDiffers(WorkServiceUnavailable):
     """This computer's clock is too far from the full node's: a reservation signed now would be refused."""
+
+
+def work_service_reason(error):
+    """Only fixed local messages and HTTP codes may reach the public status line."""
+    if isinstance(error, (WorkHeadChanged, WorkPlanChanged)):
+        return "New block · updating work"
+    if isinstance(error, WorkClockDiffers):
+        return "Check this computer's clock · time differs from the node"
+    code = error.http_status or (error.observation or {}).get("http_status")
+    if type(code) is int and 400 <= code <= 599:
+        return f"HTTP {code}"
+    message = str(error)
+    if message == "Work-service connection failed":
+        return "Incomplete reply · retrying" if code else "Gateway not reachable"
+    if message.startswith("The full node did not keep the reservation ("):
+        return "Ticket not reserved · checking again"
+    return {
+        "No full node that serves Light Miners is reachable": "Gateway not reachable",
+        "Work-service connection ended during the response": "Incomplete reply · retrying",
+        "Work-service public-key pin differs": "Gateway identity changed · check the node",
+        "The pinned gateways are synchronizing": "Node is syncing · waiting",
+        "The Gold network is synchronizing": "Node is syncing · waiting",
+        "The Gold audit gateway is synchronizing": "Node is syncing · waiting",
+        "Gateway is synchronizing": "Node is syncing · waiting",
+        "The active Gold ticket plan is unavailable": "No ticket plan · waiting for a block",
+        "Local clock precedes the retained ticket's signed hour": "Check this computer's clock · ticket starts later",
+        "Invalid native Work clock for the signed ticket": "Check the node clock · ticket time is invalid",
+        "The signed Gold ticket lease expired before calculation": "Ticket expired · asking for a new one",
+        "Expected the retained ticket for publication": "Saved ticket not confirmed · checking again",
+        "Missing self reservation for this chain": "No signed ticket · asking again",
+        "Invalid self reservation deadline": "Invalid ticket deadline · asking again",
+        "The full node has not received this miner's last report yet": "Waiting for the node to receive the last report",
+        "The Gold audit queue moved": "Audit queue changed · checking again",
+        "The Gold report opening queue moved": "Report queue changed · checking again",
+        "The Gold publication queue moved": "Publication queue changed · checking again",
+        "The selected gateway has not verified Gold follow-ups at this head": "Waiting for the node to check Golds",
+        "This Work relay cannot safely retain combined rosette proofs": "Node cannot store rosette proofs · check its version",
+        "The selected Work issuer is unavailable at the current chain tip": "Ticket issuer not ready · checking again",
+        "No independent Work issuer could be reached for a new ticket": "No ticket issuer reachable · retrying",
+        "The issuer retired an unissued Work route": "Ticket issuer changed · checking again",
+        "Waiting for the issuer to confirm replacement of the retained commitment": "Waiting for confirmation of the saved report",
+        "The retained compact report changed during publication": "Saved report changed · checking again",
+        "The relay opening changed while audit evidence was retained": "Saved audit changed · checking again",
+        "Missing the exact Gold parent height": "Waiting for the previous block height",
+        "Open audit not acknowledged": "Waiting for audit confirmation",
+        "The issuing audit gateway is not ready": "Waiting for the audit node",
+        "Audit relays changed during receipt collection": "Audit nodes changed · checking again",
+    }.get(message, "Work request failed · see Diagnostics")
 
 
 class WorkPlanInactive(WorkConnectionError):
@@ -319,6 +367,15 @@ def _note_key_change(host, port):
     logging.getLogger("light_work_client").warning("%s (%s)", KEY_CHANGED_MESSAGE, origin)
 
 
+# A card holds its next ticket while it computes the present one, each under a worker number of its own: its number and
+# this many above. The nodes already keep one live ticket per worker (voie B): nothing changes for them.
+AHEAD_WORKERS = WORKERS // 2
+
+
+def ahead_name(card):
+    return f"light-reservations-w{card + AHEAD_WORKERS}.json"
+
+
 class LightReservations:
     """A Light Miner's own tickets, kept on its disk (issuer-free chain, no local node).
 
@@ -331,11 +388,13 @@ class LightReservations:
     SCHEMA = "PGN_LIGHT_RESERVATIONS_V1"
     NAME = "light-reservations.json"
 
-    def __init__(self, folder, genesis, owner, worker=0, card_root=None):
+    def __init__(self, folder, genesis, owner, worker=0, card_root=None, card=None):
         # Voie B: one file per worker, so that two cards never share a ticket (worker 0 keeps the old name).
+        # card: whose folder this is, when the card holds its next ticket under a second number (AHEAD_WORKERS).
         name = self.NAME if not worker else f"light-reservations-w{worker}.json"
         self.path = None if folder is None else folder / name
         self.genesis, self.owner, self.worker = genesis, owner, worker
+        self.card = worker if card is None else card
         # The identity's state folder: worker 0 there, worker N in worker-N below it (desktop_light_worker).
         self.card_root = None if card_root is None else Path(card_root)
         self.anchor = self.piece = self.gold = None
@@ -440,16 +499,18 @@ class LightReservations:
     def _sibling_files(self):
         if self.card_root is None or self.path is None:
             return []
-        own_base = self.card_root if not self.worker else self.card_root / f"worker-{self.worker}"
+        own_base = self.card_root if not self.card else self.card_root / f"worker-{self.card}"
         try:
             relative = self.path.parent.relative_to(own_base)
         except ValueError:
             return []
-        files = [self.card_root / relative / self.NAME]
+        files = [self.card_root / relative / self.NAME, self.card_root / relative / ahead_name(0)]
         for folder in sorted(self.card_root.glob("worker-*")):
             number = folder.name[len("worker-"):]
             if number.isdigit() and 0 < int(number) < 64:
                 files.append(folder / relative / f"light-reservations-w{int(number)}.json")
+                if int(number) < AHEAD_WORKERS:
+                    files.append(folder / relative / ahead_name(int(number)))
         return [path for path in files if path != self.path]
 
     def proven_gold(self):
@@ -475,6 +536,17 @@ class LightReservations:
             if len(found) >= limit:
                 break
         return found[:limit]
+
+    def held_by_a_sibling(self, piece):
+        """Whether another card keeps this very ticket: the number of card 32 is also the second one of card 0."""
+        for path in self._sibling_files():
+            try:
+                with path.open("rb") as source:
+                    if json.loads(source.read(16385)).get("piece") == piece.wire():
+                        return True
+            except (OSError, ValueError, AttributeError):
+                continue
+        return False
 
     def _sibling_done(self, now):
         """The ranges the other cards of this identity computed, still within their signed hour."""
@@ -622,7 +694,8 @@ class LightWorkClient:
         self._work_route_lock = Lock()
         self._ca_file = ca_file
         self._door_lock = Lock()
-        self._door_tickets = None
+        self._door_tickets = None  # the reservations last used, among those of this card's two numbers
+        self._door_stores = {}
         # Voie B: the card this client mines for (0..63). Each worker keeps its own ticket under the same identity.
         self.worker = 0
         self._door_signer = None  # the ticket signer of the door dialogue: it also signs the end of each lease
@@ -630,6 +703,7 @@ class LightWorkClient:
         self._audit_paired_batches = {}
         self._local_audit_progress = {}
         self._gold_followup_heads = {}
+        self.settled_tickets = {}  # request: (head, the owner and roots of its audit) of a ticket settled without a Gold
         # Told of each new head the status calls see (about 40 a minute already): the audit worker looks for its
         # audited reports at once, their rosettes leave before the next Gold (banc zero-doublon21, 20 Dec 2026:
         # posted 32 to 90 s after the block, two Golds had passed). No call is added for it.
@@ -1390,7 +1464,8 @@ class LightWorkClient:
                 or (deposit is not None and result.get("deposit_report") != report.identity[::-1].hex())):
             raise WorkConnectionError("Compact report confirmation differs from the signed commitment")
         if self._door_tickets is not None:
-            self._door_tickets.reported(report.request, report.assigned_ticket)
+            for tickets in list(self._door_stores.values()):
+                tickets.reported(report.request, report.assigned_ticket)
             self._door_end(report, head_hash, gateway)
         if early_ack is not None:
             opening = result.get("early_audit")
@@ -1667,6 +1742,10 @@ class LightWorkClient:
                 raise WorkConfirmedReportMismatch("Invalid confirmed Gold report")
             self._verify_confirmed_report(confirmed, result["head_height"], owner,
                                           early_anchor=confirmed.get("challenge_anchor"))
+        elif type(result.get("unbound_ticket")) is dict and result.get("one_payment_per_gap") is True:
+            self.settled_tickets[request] = head_hash, result["unbound_ticket"]  # see _offer_raised_gold
+            while len(self.settled_tickets) > 256:
+                self.settled_tickets.pop(next(iter(self.settled_tickets)), None)
         return confirmed
 
     def observe_compact_report(self, head_hash, report, *, retained=None, early_anchor=None,
@@ -1691,7 +1770,7 @@ class LightWorkClient:
         result, gateway = self._exchange_with_gateway(*args) if include_gateway else (self._exchange(*args), None)
         if not result["ready"] or result["head_hash"] != head_hash or result.get("request_id") != report.request:
             raise WorkConnectionError("Gold report inclusion is outside the requested head")
-        if any(key in result and type(result[key]) is not bool for key in ("staged_here","audit_anchor_recovery")):
+        if any(key in result and type(result[key]) is not bool for key in ("staged_here","audit_anchor_recovery","audited")):
             raise WorkConnectionError("Invalid Gold report gateway observation")
         early_receipt = result.get("early_receipt")
         if early_receipt is not None and (type(early_receipt) is not dict
@@ -1852,7 +1931,8 @@ class LightWorkClient:
                 or not SHA256_HEX.fullmatch(result["block"])):
             raise WorkConnectionError("Gold admission receipt differs from the signed request")
         if self._door_tickets is not None:
-            self._door_tickets.accepted_gold(request_id)
+            for tickets in list(self._door_stores.values()):
+                tickets.accepted_gold(request_id)
         return result
 
     def submit_planned_audit_message(self, head_hash, request_id, phase, slot, message, *, batch_anchor=None):
@@ -1954,11 +2034,28 @@ class LightWorkClient:
         return self._work_issuer_gateway(head_hash, epoch, issuer)
 
     # ------------------------------------------------------------------ the door dialogue (Light Miner alone)
-    def _door_state(self, folder, owner):
-        tickets = self._door_tickets
-        if tickets is None or tickets.owner != owner or tickets.worker != self.worker:
-            tickets = self._door_tickets = LightReservations(folder, self.genesis, owner, self.worker,
-                                                             getattr(self, "card_root", None))
+    def is_newcomer(self):
+        """A Light Miner without a Gold to show: each of its live tickets takes one of the door's places for them."""
+        return self.door_dialogue and not any(tickets.proven_gold() is not None for tickets in list(self._door_stores.values()))
+
+    def ticket_worker(self, round_index):
+        """The worker number of this round's ticket. The rounds alternate between the card's two numbers, so the next
+        ticket is reserved while the present one is computed. One number only before the rule of the tickets per card,
+        and while a card of this miner uses the second one as its own."""
+        ahead, root = self.worker + AHEAD_WORKERS, getattr(self, "card_root", None)
+        if (type(round_index) is not int or not round_index & 1 or ahead >= WORKERS
+                or not workers_active(self.genesis, int(time()))
+                or (root is not None and (Path(root) / f"worker-{ahead}").is_dir())):
+            return self.worker
+        return ahead
+
+    def _door_state(self, folder, owner, worker=None):
+        worker = self.worker if worker is None else worker
+        tickets = self._door_stores.get(worker)
+        if tickets is None or tickets.owner != owner:
+            tickets = self._door_stores[worker] = LightReservations(folder, self.genesis, owner, worker,
+                                                                    getattr(self, "card_root", None), self.worker)
+        self._door_tickets = tickets
         return tickets
 
     def _door_exchange(self, gateway, route, payload, head_hash, key):
@@ -2018,6 +2115,8 @@ class LightWorkClient:
                     or piece.worker != tickets.worker
                     or piece.request != request or not now < piece.deadline <= now + HOUR + SKEW):
                 raise refuse("The full node returned a held reservation that is not this miner's ticket")
+            if tickets.held_by_a_sibling(piece):
+                raise WorkServiceUnavailable("Another card of this miner computes that ticket")
             # A node can still hold our previous ticket after we filed it elsewhere.
             # That receipt cannot change the hour or block a different signed request.
             if existing is not None and piece.request != existing.request:
@@ -2156,13 +2255,13 @@ class LightWorkClient:
             return None
         return worker
 
-    def _door_planned_work(self, head, anchor, owner, sign, folder, options):
+    def _door_planned_work(self, head, anchor, owner, sign, folder, options, round_index=0):
         """The planned work of a Light Miner alone: its own signed reservation, kept by a full node, then the
         range Core resolves for it. The hour is the one this miner signed."""
         self._door_signer = sign
         head_hash = head["head_hash"]
         with self._door_lock:
-            tickets = self._door_state(folder, owner)
+            tickets = self._door_state(folder, owner, self.ticket_worker(round_index))
             now = int(time())
             gateway = None
             piece = tickets.current(anchor, now)
@@ -2219,7 +2318,7 @@ class LightWorkClient:
     def leave_ticket(self, piece):
         """A Light Miner that stopped on a ticket another miner reserved first never takes it up again."""
         with self._door_lock:
-            tickets = self._door_tickets
+            tickets = self._door_stores.get(piece.worker)
             if tickets is not None and tickets.owner == piece.owner:
                 tickets.leave(piece.range)
 
@@ -2288,7 +2387,7 @@ class LightWorkClient:
                 if head.get("light_door") is not True:
                     raise WorkServiceUnavailable("No full node that serves Light Miners is reachable")
                 quote = self._door_planned_work(head, anchor, actor_script, ticket_signer,
-                                                None if route_root is None else route_root.parent, options)
+                                                None if route_root is None else route_root.parent, options, round_index)
                 return (head["head_hash"], quote) if include_head else quote
             journal = None
             issuer = None
@@ -2297,11 +2396,12 @@ class LightWorkClient:
             wire_round = self._wire_round(round_index)
             if ticket_signer is not None and head.get("early_gold_audits") is True:
                 epoch = head.get("work_epoch")
-                if epoch is None and self.worker and wire_round == 0:
+                worker = self.ticket_worker(round_index) if epoch is None and wire_round == 0 else 0
+                if worker:
                     # Voie B: the card's number is signed with the request for its own ticket (S2).
                     challenge = worker_ticket_challenge(self.genesis, anchor, head["head_hash"], actor_script,
-                                                        self.worker)
-                    authorization["worker"] = self.worker
+                                                        worker)
+                    authorization["worker"] = worker
                 elif epoch is None:
                     challenge = early_ticket_challenge(self.genesis, anchor, wire_round, head["head_hash"], actor_script)
                 else:

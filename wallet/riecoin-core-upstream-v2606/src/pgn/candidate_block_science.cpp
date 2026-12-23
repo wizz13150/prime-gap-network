@@ -366,6 +366,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     if (!reservation) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
     std::vector<VerifiedGoldRosetteClaim> rosette_claims;
     std::vector<GoldRosetteClaim> rosette_payout;
+    const bool one_payment=OnePaymentPerGap(GoldChainRulesFor(chain),parent.GetMedianTimePast());
     if (archive_free) {
         const GoldRosetteClaimBudget rosette_budget{budget.maximum_payload_bytes,budget.maximum_coinbase_outputs,
             budget.maximum_payload_bytes,budget.maximum_payload_bytes,followups};
@@ -391,7 +392,8 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             };
             auto own=VerifyNativeGoldRosetteClaims(coinbase,parent,*parent_ledger,rosette_budget,science_at,rosette_work);
             if (!own || std::ranges::any_of(*own,[&](const auto& item) {
-                    return view.GetPgnFact(GoldRosetteFactKey(chain,item.claim.gap_id)).has_value();
+                    return view.GetPgnFact(GoldRosetteFactKey(chain,item.claim.gap_id)).has_value() ||
+                        (one_payment && view.GetPgnFact(item.claim.gap_id));
                 })) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             auto prior=ReadNativeGoldRosetteSettlement(view,parent,history,budget.schedule.archive,*parent_ledger,
                                                       rosette_budget,science_at,rosette_work);
@@ -418,6 +420,10 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         proof->report_root,proof->signature,proof->evidence,budget.signature,
         proof->gold_membership?&*proof->gold_membership:nullptr);
     if(!checked.candidate)return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};
+    if (const auto& gap=checked.candidate->Science().Science().Key(); one_payment &&
+        (view.GetPgnFact(GoldRosetteFactKey(chain,gap)) ||
+         std::ranges::any_of(rosette_claims,[&](const auto& item) { return item.claim.gap_id==gap; })))
+        return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};
     std::optional<std::pair<Integer,Integer>> verified_gap;
     if (archive_free) {
         const auto& science=policy.policy->Definition();

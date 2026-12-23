@@ -7,12 +7,14 @@ a near miss already paid, so a claim held by many nodes is still paid once.
 """
 
 from contextlib import closing
+from hashlib import sha256
 from itertools import chain
+import json
 import logging
 import sqlite3
 from time import time
 
-from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
+from gold_audit_proof import GoldReport, MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
 from gold_publication import pushed_payload
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import canonical_hex, compact
@@ -35,7 +37,7 @@ MAX_EARLY = 4096
 MAX_EARLY_BYTES = 16 << 20
 MAX_EARLY_REPORT_BYTES = 2 * MAX_GOLD_SCRIPT_BYTES  # what one rosette-claims call can carry
 _EARLY_LIFETIME = 2 * 3600  # the ticket hour, then as long again for its audit to reach a block
-_EARLY_STATES = 100         # requests per getpgnauditstate call (Core's batch bound)
+_EARLY_STATES = 100         # keys per getpgnauditstate call (Core's batch bound)
 _EARLY_JUDGED = 64          # audited reports whose early claims are judged in one relay turn
 _GOLD_DOMAINS = {b"PGN/SCIENCE-BLOCK/1\0": False, b"PGN/SCIENCE-BLOCK/2\0": True}  # -> individual membership proof
 
@@ -135,6 +137,62 @@ def gold_position(proof):
     return request, lower
 
 
+def _preview_record(entry):
+    """Match the exact committed record. This does not certify primes or payment."""
+    request, slot, record = claim_wire_key(entry)
+    r = Reader(entry)
+    r.take(32)
+    combined = int.from_bytes(r.take(4), "little") >> 31
+    r.count()
+    if slot >= 100 or r.count() != 7:
+        raise ValueError("Invalid rosette inclusion path")
+    path = [r.take(32) for _ in range(7)]
+    raw = r.field(32768)
+    cert = Reader(r.field(MAX_GOLD_SCRIPT_BYTES))
+    cert.domain(b"PGN certified gap V" + (b"2" if cert.data[19:20] == b"2" else b"1") + b"\0")
+    lower, gap = cert.integer(), cert.integer()
+    if lower < 3 or not 0 < gap <= 1 << 32:
+        raise ValueError("Invalid rosette pair")
+    s = Reader(raw)
+    s.domain(b"PGN segment result V1\0")
+    ticket = s.take(32)
+    start, width = s.integer(), s.integer()
+    if not width or s.count() != 100 or s.count() != slot:
+        raise ValueError("Invalid rosette segment")
+    count = s.count()
+    if not record < count <= 100:
+        raise ValueError("Missing rosette record")
+    position = start + width * slot // 100
+    for i in range(count):
+        delta, distance, merit = s.integer(), s.integer(), s.count()
+        position += delta
+        if ((i and not delta) or not distance or merit >= 1 << 32
+                or position >= start + width * (slot + 1) // 100
+                or (i == record and (position, distance) != (lower, gap))):
+            raise ValueError("Rosette does not match the committed record")
+    s.end()
+    node, n = sha256(raw).digest(), 100
+    for sibling in path:
+        if slot + 1 == n and n % 2 and sibling != node:
+            raise ValueError("Noncanonical rosette branch")
+        pair = sibling + node if slot % 2 else node + sibling
+        node = sha256(b"PGN result node V1\0" + pair).digest()
+        slot, n = slot // 2, (n + 1) // 2
+
+    def integer(value):
+        size = (value.bit_length() + 7) // 8
+        return compact(size) + value.to_bytes(size, "big")
+
+    identity = ticket + integer(start) + integer(width) + compact(100)
+    root = sha256(b"PGN range root V1\0" + identity + node).digest()
+    if combined:
+        if r.take(32) != root:
+            raise ValueError("Rosette opening differs from the report")
+        root = sha256(b"PGN/GOLD-SCIENTIFIC-ROOT/2\0" + root + r.take(32)).digest()
+    r.end()
+    return (request[::-1].hex(), ticket.hex(), start, start + width, root.hex()), (lower, gap)
+
+
 class CompactGoldRosettes:
     def __init__(self, gateway, database, *, clock=time):
         self.gateway = gateway
@@ -161,6 +219,106 @@ class CompactGoldRosettes:
             for table in ("claims", "reserve"):
                 db.execute(f"""CREATE INDEX IF NOT EXISTS compact_gold_rosette_{table}_request
                            ON compact_gold_rosette_{table}(genesis,substr(entry,1,32))""")
+
+    def _preview_binding(self, db, state, lease, row, audit):
+        """Use the physical request even when the page presents the owner's audit key."""
+        from ticket_intent import _id, _tagged_hash
+        request = lease.get("ticket_request", lease["request"])
+        owner, root = lease["miner_script"], lease["report_root"]
+        number = int(lease["ticket_number"]) - 1
+        start = int(state["range_origin"]) + number * int(state["ticket_width"])
+        end = min(start + int(state["ticket_width"]), int(state["range_limit"]))
+        ticket = _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request))).hex()
+        if (number < 0 or start >= end or (str(start), str(end)) != (lease["start"], lease["end"])
+                or row.get("ticket_request", request) != request or row.get("ticket", ticket) != ticket
+                or row.get("miner_script") != owner or row.get("report_root") != root or not _hash(root)
+                or audit.get("miner_script", owner) != owner or audit.get("report_root", root) != root):
+            return None
+        if row.get("source") == "gateway_pending":
+            if lease.get("source") != "gateway_pending" or row.get("scientific_accepted") is not False:
+                return None
+            saved = db.execute("""SELECT range_hex,round,actor_script,count_root,scientific_root
+                                  FROM compact_gold_reports WHERE genesis=? AND request_id=?""",
+                               (self.gateway.genesis, request)).fetchone()
+            if not saved or int(saved[0], 16) != number or saved[2] != owner:
+                return None
+            report = GoldReport(self.gateway.genesis, request, number, saved[1], owner, saved[3], saved[4])
+            if report.identity[::-1].hex() != root:
+                return None
+            science = report.scientific_root
+        else:
+            science = audit["details_root"]
+            if (not _hash(science) or row.get("ticket") != ticket or row.get("scientific_accepted") is not True
+                    or row["height"] != lease["settlement_height"] or audit.get("audited") is not True):
+                return None
+        return request, ticket, start, end, science
+
+    def preview(self, view, head):
+        """Read a bounded slice of the existing queues, never taking the writer's lock or calling Core."""
+        import json
+        state = view["state"]
+        if (view.get("kind") != "tickets" or state.get("genesis") != self.gateway.genesis
+                or state.get("bestblockhash") != head["head_hash"] or state.get("height") != head["head_height"]
+                or not 0 < len(view["reports"]) <= 100):
+            return
+        leases = {item["request"]: item for item in state["leases"]}
+        audits = {item["request_id"]: item for item in view["audits"]}
+        bindings, pairs = {}, {}
+        with closing(sqlite3.connect(self.database, timeout=0)) as db:
+            db.execute("BEGIN")
+            for row in view["reports"]:
+                key = row["request_id"]
+                try:
+                    lease = leases[key]
+                    scope = self._preview_binding(db, state, lease, row, audits.get(key, {}))
+                except (KeyError, TypeError, ValueError, OverflowError, sqlite3.Error):
+                    continue
+                if scope:
+                    # A wire entry contains no owner. Never guess between two competing generations.
+                    bindings[scope] = None if scope in bindings else (lease, row)
+            if not bindings:
+                return
+            requests = sorted({key[0] for key in bindings})
+            slots = ",".join("?" * len(requests))
+            claims = db.execute(f"""SELECT entry FROM compact_gold_rosette_claims
+                                    WHERE genesis=? AND substr(entry,1,32) IN ({slots})
+                                    AND length(entry)<=? LIMIT 512""",
+                                (self.gateway.genesis, *(bytes.fromhex(k)[::-1] for k in requests), MAX_GOLD_SCRIPT_BYTES))
+            early = db.execute(f"""SELECT entry FROM compact_gold_rosette_early
+                                   WHERE genesis=? AND request IN ({slots}) AND received BETWEEN ? AND ?
+                                   AND length(entry)<=? LIMIT 512""",
+                               (self.gateway.genesis, *requests, int(self.clock()) - _EARLY_LIFETIME,
+                                int(self.clock()), MAX_GOLD_SCRIPT_BYTES))
+            remaining = 2 * MAX_GOLD_SCRIPT_BYTES
+            for source in (claims, early):
+                for entry, in source:
+                    if type(entry) is not bytes:
+                        continue
+                    remaining -= len(entry)
+                    if remaining < 0:
+                        break
+                    try:
+                        scope, pair = _preview_record(entry)
+                    except (ValueError, OverflowError):
+                        continue
+                    if not bindings.get(scope):
+                        continue
+                    group = pairs.setdefault(scope, {})
+                    if pair in group or len(group) >= 128:
+                        continue
+                    lower, gap = pair
+                    # Inclusion is observable, unlike the identity of the eventual payee.
+                    group[pair] = [str(lower), str(gap)]
+        budget = min(65536, 524288 - len(json.dumps(view, separators=(",", ":"))))
+        for scope, found in pairs.items():
+            lease, row = bindings[scope]
+            preview = dict(genesis=self.gateway.genesis, head=head["head_hash"], request=scope[0],
+                           details_root=scope[4], pairs=list(found.values()),
+                           **{key: lease[key] for key in ("ticket_number", "start", "end", "miner_script", "report_root")})
+            size = len(json.dumps({"rosette_preview": preview}, separators=(",", ":")))
+            if size <= budget:
+                row["rosette_preview"] = preview
+                budget -= size
 
     @staticmethod
     def _confirmed(db, genesis, head, gap, wire, *, staged=False):
@@ -347,17 +505,30 @@ class CompactGoldRosettes:
                               (self.gateway.genesis, *requests)).fetchone()[0]
 
     def _audited(self, head, requests):
-        """The requests whose audit a block of this branch carries: Core judges their near misses from then on. One
-        call per hundred requests, Core's own batch bound."""
-        audited = set()
-        for start in range(0, len(requests), _EARLY_STATES):
-            rows = self.gateway._call("getpgnauditstate", [0, _EARLY_STATES, None, requests[start:start + _EARLY_STATES],
-                                                           head])
+        """The requests whose audit a block of this branch carries: Core judges their near misses from then on. Core
+        lists the audit of a Gold under its request, and the one of a ticket without a Gold under a key of its own
+        (planned_gold_settlement asks both too): fifty requests a call, Core's own batch bound being a hundred."""
+        from ticket_intent import _id, _script, _tagged_hash
+        genesis, audited = self.gateway.genesis, set()
+        with closing(sqlite3.connect(self.database)) as db:
+            # In one row: a question a request keeps this thread waiting among busy ones (autonomous_rounds._staged).
+            (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,actor_script)) FROM compact_gold_reports
+                                     WHERE genesis=? AND request_id IN (SELECT value FROM json_each(?))""",
+                                  (genesis, json.dumps(list(requests))))
+            owners = dict(json.loads(rows))
+        for start in range(0, len(requests), _EARLY_STATES // 2):
+            keys = {}
+            for request in requests[start:start + _EARLY_STATES // 2]:
+                keys[request] = request
+                if request in owners:
+                    subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(request) + _script(owners[request]))
+                    keys[_tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(genesis) + _id(subject))] = request
+            rows = self.gateway._call("getpgnauditstate", [0, len(keys), None, list(keys), head])
             if type(rows) is not list:
                 raise CoreObservationError("Unreadable audit state")
-            audited.update(row["request_id"] for row in rows
-                           if type(row) is dict and row.get("audited") is True and type(row.get("request_id")) is str)
-        return audited & set(requests)
+            audited.update(keys[row["request_id"]] for row in rows
+                           if type(row) is dict and row.get("audited") is True and row.get("request_id") in keys)
+        return audited
 
     def _judge(self, head, requests):
         """Core's verdict at this head on the early claims of these audited reports: (verified rows, judged wires).
@@ -395,7 +566,7 @@ class CompactGoldRosettes:
 
     def _ripen(self, head):
         """At each new head, once: drop the early claims past their lifetime, read the audit state of every waiting
-        report (at most MAX_EARLY, a hundred per call: none waits unseen, Astra point 2) and judge those a block now
+        report (at most MAX_EARLY, fifty per call: none waits unseen, Astra point 2) and judge those a block now
         carries, the oldest first, _EARLY_JUDGED per relay turn. Never from the Gold block's
         preparation (Astra, point a). A turn that could not finish tries again at the next relay turn."""
         if self._ripened == head:
@@ -411,7 +582,7 @@ class CompactGoldRosettes:
             self._ripened = head
             return
         try:
-            known = self._audited(head, requests)  # once: one call per hundred requests
+            known = self._audited(head, requests)  # once: one call per fifty requests
             audited = [request for request in requests if request in known]
             rows, processed = self._judge(head, audited[:_EARLY_JUDGED])
             self.gateway._ready_head(head, "early rosette claims")
@@ -468,17 +639,30 @@ class CompactGoldRosettes:
         return added
 
     def waiting(self, limit):
-        """The unpaid claims held here, oldest first, within a bounded count and size."""
-        entries, size = [], 0
-        with closing(sqlite3.connect(self.database)) as db:
-            for wire, _ in self._oldest(db, self.gateway.genesis, "entry"):
+        """The unpaid claims held here that the neighbours are told of, within a bounded count and size: the oldest
+        and, for half of both bounds, the newest. With the oldest alone, one that arrives behind a long line reaches
+        no other node until the line is paid (testnet, 22 Dec 2026: 3,801 waiting, about a hundred a block)."""
+        def take(rows, limit, room, known=frozenset()):
+            entries, size = [], 0
+            for wire, _ in rows:
                 if type(wire) is not bytes:
                     continue
                 size += len(wire)
-                if len(entries) >= limit or size > _ANNOUNCED_BYTES:
+                if len(entries) >= limit or size > room or wire in known:
                     break
                 entries.append(wire)
-        return entries
+            return entries
+
+        genesis = self.gateway.genesis
+        with closing(sqlite3.connect(self.database)) as db:
+            oldest = take(self._oldest(db, genesis, "entry"), limit, _ANNOUNCED_BYTES)
+            newest = take(db.execute("""SELECT entry,0 FROM compact_gold_rosette_claims NOT INDEXED
+                                        WHERE genesis=? ORDER BY rowid DESC""", (genesis,)),
+                          limit // 2, _ANNOUNCED_BYTES // 2, frozenset(oldest))
+            if not newest:
+                return oldest  # everything fits, or the line is announced to its end
+            kept = take(((wire, 0) for wire in oldest), limit - len(newest), _ANNOUNCED_BYTES - sum(map(len, newest)))
+            return kept + newest[::-1]
 
     @staticmethod
     def _oldest(db, genesis, columns):
@@ -592,18 +776,25 @@ class CompactGoldRosettes:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
         return selected, returning
 
-    def for_block(self, head, max_bytes, gold=None):
+    def for_block(self, head, max_bytes, gold=None, proof=None):
         """The claims of all finders this Gold block carries, oldest first; the rest waits for the next Gold.
 
         gold: the (request, native proof) of a further Gold of an already audited range. A range's first Gold
-        needs none: Core takes the near misses of a range only once a block carries its audit."""
+        needs none: Core takes the near misses of a range only once a block carries its audit.
+        proof: the native proof of this block's Gold, never carried as a rosette too."""
         if max_bytes <= 0:
             self._nothing_carried(head, max_bytes, None, "no room left")
             return None
+        proof = gold[1] if gold is not None else proof
+        try:
+            # The target fell back: a gap waiting as a rosette can be a Gold again, of its miner or of another one.
+            itself = None if proof is None else gold_position(proof)[1]
+        except ValueError:
+            itself = None
         if gold is not None:
-            request, proof = canonical_hex(gold[0], 32)[::-1], gold[1]
+            request = canonical_hex(gold[0], 32)[::-1]
             try:
-                owner, position = gold_position(proof)
+                owner, position = gold_position(gold[1])
                 if owner != request:
                     position = None
             except ValueError:
@@ -629,7 +820,7 @@ class CompactGoldRosettes:
                 break  # what is verified already still rides
             before = len(claims)
             for gap, key, wire, seen in verified:
-                if not seen and gap not in gaps:
+                if not seen and gap not in gaps and (itself is None or claim_position(wire)[1] != itself):
                     claims[key] = wire
                     body += len(wire)
                 gaps.add(gap)  # carried here or paid already: no other proof of it rides in this block

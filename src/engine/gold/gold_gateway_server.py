@@ -1310,12 +1310,15 @@ def keep_journal(path):
     connection: in the former journal it waited for the disk about four times, and a reader kept every writer out.
     Bench zero-doublon43 (20 Dec 2026): 70,000 disk waits in 20 minutes, 0.2 to 0.6 s per write, a reservation 6 s
     late. Now one wait, as durable (synchronous FULL stays). None: the database keeps the journal it has."""
+    journal = None
     try:
         journal = sqlite3.connect(path, timeout=5, check_same_thread=False)
         journal.execute("PRAGMA journal_mode=WAL").fetchone()
         journal.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the journal: the last one to close removes it
         return journal
     except sqlite3.Error:
+        if journal is not None:
+            journal.close()
         logging.warning("The node database keeps its former journal")
         return None
 

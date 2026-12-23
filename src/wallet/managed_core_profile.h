@@ -113,7 +113,16 @@ inline CoreProfilePreparation prepareManagedCoreProfile(const QString& root,cons
         if(bundled.error.isEmpty()){
             const auto next=replacement(original,bundled.deployment);
             const bool same=next==original;
-            const bool samePath=QFileInfo(result.profile.executable).canonicalFilePath()==bundled.deployment.value("executable").toString();
+            const auto savedProgram=QFileInfo(result.profile.executable).canonicalFilePath();
+            // The product folder may also have been replaced in place (a package extracted over the old one): the
+            // saved path then holds this very verified bundle, no longer the previous one (WIZZ, 21 Dec 2026: the
+            // fixed copy was made, but its Core was refused and never started).
+            const auto inPlace=[&]{
+                if(bundleRoot==root||savedProgram.isEmpty())return false;
+                const auto own=readCoreBundle(root,chain);
+                return own.error.isEmpty()&&savedProgram==own.deployment.value("executable").toString();
+            };
+            const bool samePath=savedProgram==bundled.deployment.value("executable").toString()||inPlace();
             if(!next.isEmpty()&&!same&&(samePath||previousBundle(result.profile)||missingManagedProgram(result.profile,original))){
                 bool ownerOkay{};ownerRaw=read(ownerPath,8192,&ownerOkay);
                 if(!ownerOkay)return reject("Saved Core ownership could not be read");

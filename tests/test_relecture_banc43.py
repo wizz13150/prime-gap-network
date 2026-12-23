@@ -129,6 +129,11 @@ class FollowedAtOnce(tickets.FromTheHeight):
         miner = self.new_miner()
         miner.open_audit_round(self.core.head)
         self.assertIn(self.report.request, miner._open_audit_reports())
+        # The handover may still be reading the report when the temporary directory closes.
+        handover = miner._handover
+        if handover is not None:
+            handover.join(3)
+            self.assertFalse(handover.is_alive())
 
 
     def catch_up(self, miner):

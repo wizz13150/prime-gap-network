@@ -5,6 +5,7 @@
 #include <pgn/native_retarget_policy.h>
 #include <pgn/native_hourly_activation.h>
 #include <pgn/native_hourly_consensus_quote.h>
+#include <pgn/gold_steady_target.h>
 #include <pgn/native_gold_hourly_target.h>
 #include <pgn/gold_chain_rules.h>
 #include <numeric>
@@ -55,9 +56,12 @@ ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView& view,const CBlo
         }else if(const auto gold_rules=GoldChainRulesFor(payload.genesis->Chain());
                  HourlyGoldTargetActive(gold_rules,parent.GetMedianTimePast())){
             // Six Golds an hour: the target of every block on top of this parent (gold_hourly_target.h).
-            const auto quote=hourly_gold::Quote(parent,target->minimum_q16,target->maximum_q16,[&](const CBlockIndex& block){
-                return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);},
-                HourlyTenthsActive(gold_rules,parent.GetMedianTimePast()));
+            const auto tickets=[&](const CBlockIndex& block){
+                return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);};
+            const auto quote=SteadyTargetActive(gold_rules,parent.GetMedianTimePast())
+                ?steady_gold::Quote(parent,target->minimum_q16,target->maximum_q16,tickets)
+                :hourly_gold::Quote(parent,target->minimum_q16,target->maximum_q16,tickets,
+                    HourlyTenthsActive(gold_rules,parent.GetMedianTimePast()));
             if(!quote)return {ChainRangePolicyVerdict::MissingHistory,{}};
             definition->evidence.target_numerator=quote->proof_numerator;
             definition->evidence.target_denominator=quote->proof_denominator;

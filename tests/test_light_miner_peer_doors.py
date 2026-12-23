@@ -280,11 +280,24 @@ class Mining(PeerCase):
         home, spare = connected()
         self.assertEqual({home, spare}, set(both))
         finder.book.learn([third.core.address], private=True)
-        # Nothing is searched for the next question: the second one is already there.
-        with mock.patch.object(finder, "connect", side_effect=AssertionError("no search is needed")):
-            both[home].core.stop()
-            self.assertEqual(finder.ask("/v1/status")[0], 200, "the very question that met the failure")
-            self.assertEqual(finder.home().port, spare)
+        # The spare serves this very question even while its own replacement is blocked.
+        release, timed_out = Event(), Event()
+        connect = finder.connect
+
+        def delayed(*args, **kwargs):
+            if not release.wait(5):
+                timed_out.set()
+                raise OSError("the request waited for a new connection")
+            return connect(*args, **kwargs)
+
+        with mock.patch.object(finder, "connect", delayed):
+            try:
+                both[home].core.stop()
+                self.assertEqual(finder.ask("/v1/status")[0], 200, "the very question that met the failure")
+                self.assertEqual(finder.home().port, spare)
+                self.assertFalse(timed_out.is_set())
+            finally:
+                release.set()
         finder._next_spare = 0.0
         finder._wake.set()
         wait(lambda: connected() == (spare, third.core.address[1]))
@@ -460,14 +473,67 @@ class FullNode(PeerCase):
         for thread in asking:
             thread.join(5)
 
+    def test_a_miner_without_a_home_goes_before_a_young_spare(self):
+        """Bench zero-doublon68 (22 Dec 2026): a node cut, the others full of spares less than a minute old, and a
+        card stopped 23 s until its miner found a place."""
+        nodes = [self.node(name) for name in ("first", "second")]
+        homes, spares = [], []
+        for node in nodes:
+            node.light_peers.places, node.social, node.head_room = 2, lambda payload: {}, mock.Mock()
+            homes.append(self.connect(node))
+            self.assertEqual(homes[-1].ask("/v1/social", {})[0], 200)
+            spares.append(self.connect(node))
+            self.assertEqual(spares[-1].ask("/v1/status")[0], 200)
+        # One that has a home and looks for a spare node takes no young spare's place.
+        looking = FullNodeFinder(CHAIN, self.book(*nodes, name="looking.json"))
+        looking._home = mock.Mock()
+        self.assertIsNone(looking.search(first_contacts=False))
+        self.assertFalse(any(spare.closed.is_set() for spare in spares))
+        contact = mock.Mock(side_effect=AssertionError("a place comes before the first contacts, up to 25 s"))
+        homeless = FullNodeFinder(CHAIN, self.book(*nodes, name="homeless.json"), first_contacts=[contact])
+        connection, _ = homeless.search()
+        self.addCleanup(connection.close)
+        until = monotonic() + 5
+        while not any(spare.closed.is_set() for spare in spares) and monotonic() < until:
+            sleep(.02)
+        self.assertEqual(sum(spare.closed.is_set() for spare in spares), 1, "one spare gave its place, not one a node")
+        # Homes are never sent away, whoever asks.
+        for node in nodes:
+            node.light_peers._working.update(node.light_peers._peers)
+        late = FullNodeFinder(CHAIN, self.book(*nodes, name="late.json"))
+        self.assertIsNone(late.search(first_contacts=False))
+        self.assertFalse(connection.closed.is_set() or any(home.closed.is_set() for home in homes))
+
+    def test_an_unknown_route_takes_nobodys_place(self):
+        node = self.node()
+        node.light_peers.places = 1
+        spare = self.connect(node)
+        self.assertEqual(spare.ask("/v1/status")[0], 200)
+        try:
+            self.assertEqual(self.connect(node).ask("/v1/nothing")[0], 503)
+        except PeerError:
+            pass  # released before its answer was read
+        self.assertFalse(spare.closed.is_set())
+
+    def test_a_question_given_up_while_it_waited_is_not_executed(self):
+        node, sent = self.node(), mock.Mock()
+        lights = node.light_peers
+        with mock.patch.object(lights, "answer") as answer:
+            lights._slots.acquire()
+            lights._serve(7, "00" * 16, "", sent, lights.clock() - light_frames.GIVEN_UP_SECONDS - 1)
+        answer.assert_not_called()
+        sent.assert_called_once_with(503, light_frames.error("work_queue_full"))
+
     def test_light_miners_leave_half_of_the_core_to_the_neighbours(self):
         import re
         text = (Path(light_frames.__file__).parents[3] / "wallet/riecoin-core-upstream-v2606/src/pgn"
                 / "work_transport.h").read_text(encoding="utf-8")
         inbound = int(re.search(r"MAX_INBOUND_PEERS\{(\d+)\}", text).group(1))
-        exchanges = int(re.search(r"MAX_EXCHANGES\{(\d+)\}", text).group(1)) // 2  # each way
+        each = int(re.search(r"MAX_PER_PEER\{(\d+)\}", text).group(1))
         self.assertLessEqual(light_frames.MAX_LIGHT_PEERS, inbound // 2)
-        self.assertLessEqual(light_frames.LIGHT_SLOTS, exchanges // 2)
+        # Every question Core takes from a Light Miner with a place has its slot: none is turned away at a new block.
+        self.assertEqual(light_frames.CALLS_PER_PEER, each)
+        self.assertEqual(light_frames.LIGHT_SLOTS, light_frames.MAX_LIGHT_PEERS * each)
         self.assertLess(light_peer_client.CHECK_SECONDS * 1.5, light_frames.QUIET_SECONDS)
 
     def test_a_light_miner_without_a_place_keeps_none_in_the_core(self):
@@ -718,6 +784,49 @@ class RealCore(PeerCase):
         self.assertLess(monotonic() - started, 20)
         self.assertTrue(nodes)
         self.assertTrue(all(0 < port < 65536 for _, port in nodes))
+
+
+class SpareRecovery(PeerCase):
+    def test_expired_exclusion_is_retried_while_the_home_stays_ready(self):
+        now = [1000.0]
+        finder = FullNodeFinder(CHAIN, mock.Mock(), clock=lambda: now[0])
+        home = mock.Mock(host="home", port=1)
+        home.closed.is_set.return_value = False
+        previous = mock.Mock(host="previous", port=2)
+        finder._home = previous
+        finder._spare = home
+        finder.leave(previous, avoid=True)
+        self.assertIs(finder.home(), home)
+        seen = []
+        recovered = mock.Mock(host="previous", port=2)
+
+        def search(*, known, first_contacts):
+            seen.append(set(known))
+            return None if ("previous", 2) in known else (recovered, 20)
+
+        finder.search = search
+        finder._keep_spare(home)
+        self.assertIsNone(finder._spare)
+        now[0] += light_peer_client.AVOID_SECONDS
+        finder._keep_spare(home)
+        self.assertEqual(seen, [{("home", 1), ("previous", 2)}, {("home", 1)}])
+        self.assertIs(finder._spare, recovered)
+        self.assertIs(finder.home(), home)
+
+    def test_disconnect_during_spare_search_does_not_restore_an_excluded_node(self):
+        finder = FullNodeFinder(CHAIN, mock.Mock())
+        home = mock.Mock(host="home", port=1)
+        finder._home = home
+        stale = mock.Mock(host="gone", port=2)
+
+        def search(*, known, first_contacts):
+            finder.leave(mock.Mock(host="gone", port=2), avoid=True)
+            return stale, 21
+
+        finder.search = search
+        finder._keep_spare(home)
+        self.assertIsNone(finder._spare)
+        stale.close.assert_called_once_with()
 
 
 class Wire(unittest.TestCase):

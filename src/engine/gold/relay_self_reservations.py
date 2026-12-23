@@ -554,7 +554,7 @@ class SelfReservationService:
             # Closed by a Gold, or our view lags: the miner asks for a new offer.
             return {**result, "kept": False, "refusal": "closed"}
         check = (lambda: self._check_tip(head)) if store.rules.report_audits_from else None
-        known = store.live(now).get(piece.range) == piece
+        known = store.is_live(piece, now)
         verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, before_write=check)
         if (verdict == FULL and proven_range is not None
                 and door.proven(self.gateway, piece.owner, proven_range, head)):
@@ -714,7 +714,7 @@ class ReservationKind:
             return None
         if piece.range not in open_ranges:
             return STALE
-        if store.live().get(piece.range) == piece:
+        if store.is_live(piece):
             # The winner this node holds (its own or one it kept): valid, and what it announces.
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True

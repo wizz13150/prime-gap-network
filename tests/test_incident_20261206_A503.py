@@ -35,7 +35,7 @@ class FunctionalAvailability(fork.ForkRoute):
             events.append("admitted")
             return dict(quote, early_audit=grant, issued_round=number)
 
-        def pause(seconds, stopping):
+        def pause(seconds, stopping, woken=None):
             self.assertEqual(journal.read_bytes(), initial)
             self.now += seconds
 
