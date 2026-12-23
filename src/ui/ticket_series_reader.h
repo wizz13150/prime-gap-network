@@ -12,6 +12,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QThreadPool>
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -132,6 +133,7 @@ public:
 
 private:
     static constexpr auto Schema = "PGN_TICKET_CURVE_V1";
+    static constexpr int PieceRows = 2048;
     static constexpr qint64 MostBytes = 64 * 1024 * 1024;
     bool active_{}, winnerBusy_{}, onPage_{}, fileRead_{}, reading_{};
     quint64 generation_{};
@@ -144,8 +146,13 @@ private:
     void present() {
         if (onPage_) { publish({{"action","cached"}}); return; }
         onPage_ = true;
-        publish({{"action","blocks"},{"tip",cachedTip_},{"height",cachedHeight_},{"offset",0},
-                 {"extend",false},{"done",true},{"blocks",rows_}});
+        // In the same pieces as a read from the node: one message never carries the whole chain, whatever its length.
+        for (int offset = 0; offset == 0 || offset < rows_.size(); offset += PieceRows) {
+            QJsonArray piece;
+            for (int i = offset; i < std::min(int(rows_.size()), offset + PieceRows); ++i) piece.append(rows_[i]);
+            publish({{"action","blocks"},{"tip",cachedTip_},{"height",cachedHeight_},{"offset",offset},{"extend",false},
+                     {"done",offset + PieceRows >= rows_.size()},{"blocks",piece}});
+        }
     }
 
     // Beside the interface: a write waits for the disk. One at a time; the next block writes what this one could not.
@@ -163,7 +170,7 @@ private:
 
     void request(int offset, bool extend) {
         const int remaining = height_ - offset - (extend ? cachedHeight_ : 0);
-        const int limit = qBound(1, remaining, 2048);
+        const int limit = qBound(1, remaining, PieceRows);
         const auto token = generation_;
         const QPointer<TicketSeriesReader> guard(this);
         read(offset, limit, [this, guard, token, offset, limit, extend](QJsonObject view, QString error) {
