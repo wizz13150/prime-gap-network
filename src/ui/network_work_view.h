@@ -576,7 +576,13 @@ private:
         details_->clear();details_->setProperty("pgn_evidence_id",QString{});
         details_->setHeaderLabels({"Evidence","Value"});
         setProperty("pgn_selected_ticket_evidence",QJsonObject{});
-        openBlock_->setEnabled(false);copy_->setEnabled(false);
+        sayBlock(ChooseFirst);copy_->setEnabled(false);
+    }
+    static constexpr const char* ChooseFirst="Choose a ticket in the table first: this opens the block that holds its report.";
+    // The button that opens the block, and in its tooltip why it cannot yet.
+    void sayBlock(const QString& why={}){
+        openBlock_->setEnabled(why.isEmpty());openBlock_->setToolTip(why.isEmpty()?QString("Open the block that holds the report of this ticket"):why);
+        openBlock_->setAccessibleDescription(openBlock_->toolTip());
     }
     void clearInspection(){
         ++selectionGeneration_;
@@ -917,13 +923,14 @@ private:
         revealSelectedRow();
         const QPointer<NetworkWorkView> guard(this);
         if(changed){const QSignalBlocker guard(table_);table_->clearSelection();for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->data(Qt::UserRole).toString()==id){table_->selectRow(row);break;}}
-        if(changed){openBlock_->setEnabled(false);copy_->setEnabled(false);presentStatus("Reading report and audit details…");if(!detailCache_.contains(id)){details_->setUpdatesEnabled(false);details_->clear();details_->setProperty("pgn_evidence_id",QString{});for(const auto& item:snapshot_.value("leases").toArray()){const auto lease=item.toObject();if(lease.value("request").toString()!=id)continue;new QTreeWidgetItem(details_,{"Ticket",lease.value("ticket_number").toString()});new QTreeWidgetItem(details_,{"Owned interval","["+lease.value("start").toString()+", "+lease.value("end").toString()+")"});new QTreeWidgetItem(details_,{"Stage",lease.value("state").toString()});if(lease.contains("report_root"))new QTreeWidgetItem(details_,{"Report root",lease.value("report_root").toString()});break;}details_->setUpdatesEnabled(true);}}
+        if(changed){sayBlock("Reading this ticket\u2026");copy_->setEnabled(false);presentStatus("Reading report and audit details…");if(!detailCache_.contains(id)){details_->setUpdatesEnabled(false);details_->clear();details_->setProperty("pgn_evidence_id",QString{});for(const auto& item:snapshot_.value("leases").toArray()){const auto lease=item.toObject();if(lease.value("request").toString()!=id)continue;new QTreeWidgetItem(details_,{"Ticket",lease.value("ticket_number").toString()});new QTreeWidgetItem(details_,{"Owned interval","["+lease.value("start").toString()+", "+lease.value("end").toString()+")"});new QTreeWidgetItem(details_,{"Stage",lease.value("state").toString()});if(lease.contains("report_root"))new QTreeWidgetItem(details_,{"Report root",lease.value("report_root").toString()});break;}details_->setUpdatesEnabled(true);}}
         auto consume=[guard,id,generation](QJsonObject value,QString error){
             if(!guard||!guard->currentSelection(id,generation))return;
-            if(!error.isEmpty()){guard->presentStatus(error,true);return;}
+            if(!error.isEmpty()){guard->presentStatus(error,true);if(!guard->openBlock_->isEnabled())guard->sayBlock("This ticket could not be read for now. Refresh asks again.");return;}
             const auto reports=value.value("reports").toArray();
             guard->block_=reports.isEmpty()?QString{}:reports.first().toObject().value("block").toString();
-            guard->openBlock_->setEnabled(!guard->block_.isEmpty());
+            guard->sayBlock(!guard->block_.isEmpty()?QString{}:reports.isEmpty()?QString("This ticket has no report yet, so no block holds it.")
+                :QString("The report of this ticket waits for its block. This button works once a block holds it."));
             guard->copy_->setEnabled(true);
             const auto old=guard->selected_;const bool same=guard->details_->property("pgn_evidence_id").toString()==id&&old.value("leases")==value.value("leases")&&old.value("reports")==value.value("reports")&&old.value("audits")==value.value("audits");guard->selected_=value;guard->setProperty("pgn_selected_ticket_evidence",value);if(!guard->revealSelectedRow()&&guard->seekRequest_!=id&&!value.value("leases").toArray().isEmpty()){guard->seekRequest_=id;
                 const auto item=value.value("leases").toArray().first().toObject();
@@ -1350,14 +1357,14 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
         pager_=new TablePager;pager_->setObjectName("pgn-work-pager");pager_->setCompact(22);pager_->setGapFields(true);pager_->onPage=[this](int page){openPage(page);};
         auto* footer=new TableFooter(tablePanel,pager_);
         pageTotal_=new QLabel(footer);pageTotal_->setObjectName("pgn-work-page-total");pageTotal_->hide();
-        openBlock_=new QPushButton("Open block");openBlock_->setToolTip("Open the selected report's confirming block");copy_=new QPushButton("Copy evidence");auto* audits=new QPushButton("Audit explorer");
+        openBlock_=new QPushButton("Open block");copy_=new QPushButton("Copy evidence");auto* audits=new QPushButton("Audit explorer");
         for(auto* b:{openBlock_,copy_,audits}){
             b->setStyleSheet("QPushButton{min-height:0;min-width:0;background:transparent;color:#a9d8d2;border:1px solid #23525a;border-radius:5px;padding:3px 10px;font:12px 'Segoe UI';}"
                              "QPushButton:hover{background:#0d3a40;color:#ffffff;border-color:#4bc9b0;} QPushButton:pressed{background:#082d31;}"
                              "QPushButton:disabled{color:#3c5d64;border-color:#163239;background:transparent;}");
             b->setFixedHeight(pager_->sizeHint().height());footer->addAction(b);
         }
-        box->addWidget(footer);openBlock_->setEnabled(false);copy_->setEnabled(false);
+        box->addWidget(footer);sayBlock(ChooseFirst);copy_->setEnabled(false);
         connect(table_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{prefetchVisible();});
         auto* header=table_->horizontalHeader();
         header->setSectionsClickable(true);

@@ -150,6 +150,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   }
   need(rows&&fields&&reload&&open&&rows->rowCount()==1,"staged ticket controls");
   const auto stage=[&](){return rows->item(0,4)->text();};
+  need(!open->isEnabled()&&open->toolTip().startsWith("Choose a ticket"),"Open block says what it waits for");
   need(stage()=="Awaiting audits","a finished ticket is orange at once: its audits are available");
   for(int col:{2,3})need(rows->item(0,col)->data(Qt::UserRole+2)=="awaiting","a finished ticket's audit dots are orange: available");
   need(rows->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(lease)&&
@@ -160,6 +161,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
     if(auto* item=fields->topLevelItem(i);item->text(0)==name)return item->text(1);
    return QString{};
   };
+  need(open->toolTip().contains("waits for its block"),"a report without a block says so on the button");
   need(!reads&&!open->isEnabled()&&field("Report status")=="Awaiting audits","atomic page suffices without a block");
   need(field("Report received (local)")==QDateTime::fromSecsSinceEpoch(issuedAt+75).toString("yyyy-MM-dd HH:mm:ss"),
        "display the recorded receipt time separately");
