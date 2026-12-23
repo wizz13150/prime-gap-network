@@ -149,6 +149,7 @@ inline std::optional<QUrl> pageLink(const QByteArray& html, const QString& text)
 
 // The rows a Workbench selection exports (Alex, 21 Dec 2026): [block, report, lower prime, gap] each, checked one by
 // one because they come from the page. The upper prime and the merit are worked out here, never taken from it.
+// A gap of this computer's reports has no block: height -1.
 struct SelectedGap {
     qint64 height{}, gap{};
     QString report, lower, upper;
@@ -159,8 +160,8 @@ inline std::optional<SelectedGap> selectedGap(const QJsonArray& row)
     static const QRegularExpression request(QStringLiteral("^[A-Za-z0-9_.:-]{1,96}$")), prime(QStringLiteral("^[1-9][0-9]{0,79}$"));
     if (row.size() < 4 || !row.at(0).isDouble() || !row.at(3).isDouble()) return std::nullopt;
     const double height = row.at(0).toDouble(), gap = row.at(3).toDouble();
-    SelectedGap out{qint64(height), qint64(gap), row.at(1).toString(), row.at(2).toString(), {}, 0};
-    if (height < 0 || height > 1e9 || height != std::floor(height) || gap < 1 || gap > 1e7 || gap != std::floor(gap) ||
+    SelectedGap out{row.at(0).toInteger(-1), row.at(3).toInteger(), row.at(1).toString(), row.at(2).toString(), {}, 0};
+    if (height < -1 || height > 1e9 || height != std::floor(height) || gap < 1 || gap > 1e7 || gap != std::floor(gap) ||
         !request.match(out.report).hasMatch() || !prime.match(out.lower).hasMatch())
         return std::nullopt;
     // Upper prime: decimal addition, exact at any size.
@@ -185,7 +186,7 @@ inline QString writeSelectionCsv(const QJsonArray& rows, QIODevice& out, const s
         if (step && !step(i, rows.size())) return QStringLiteral("cancelled");
         const auto gap = selectedGap(rows.at(i).toArray());
         if (!gap) return QStringLiteral("a row of the selection is malformed");
-        out.write(QByteArray::number(gap->height) + ',' + gap->report.toLatin1() + ',' + gap->lower.toLatin1() + ',' + gap->upper.toLatin1() +
+        out.write((gap->height < 0 ? QByteArray() : QByteArray::number(gap->height)) + ',' + gap->report.toLatin1() + ',' + gap->lower.toLatin1() + ',' + gap->upper.toLatin1() +
                   ',' + QByteArray::number(gap->gap) + ',' + QByteArray::number(gap->merit, 'f', 6) + '\n');
     }
     return {};
@@ -197,7 +198,7 @@ inline QString writeSelectionJson(const QJsonArray& rows, const QJsonObject& hea
     writeJsonRows(out, head, QStringLiteral("gaps"), rows.size(), [&](qsizetype i) {
         const auto gap = selectedGap(rows.at(i).toArray());
         whole = whole && gap;
-        return gap ? QJsonObject{{"block", gap->height}, {"report", gap->report}, {"lower_prime", gap->lower}, {"upper_prime", gap->upper},
+        return gap ? QJsonObject{{"block", gap->height < 0 ? QJsonValue() : QJsonValue(gap->height)}, {"report", gap->report}, {"lower_prime", gap->lower}, {"upper_prime", gap->upper},
                                  {"gap", gap->gap}, {"merit", gap->merit}} : QJsonObject{};
     }, step);
     return whole ? QString() : QStringLiteral("a row of the selection is malformed");

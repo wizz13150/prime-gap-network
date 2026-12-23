@@ -47,6 +47,8 @@ int main(int argc, char** argv)
         require(csv && csv->startsWith("block,report,lower_prime,upper_prime,gap,merit\n"), "The selection file has no header");
         require(csv->contains("317,997,150249027458716157561,150249027458716159087,1526,32.84"), "The upper prime or the merit of a gap is wrong");
         require(csv->contains("12,108,99999999999999999999,100000000000000000001,2,"), "A carry past the first digit was lost");
+        const auto unplaced = selectionCsv(QJsonArray{QJsonArray{-1, "own", "7", 4}}, &why);
+        require(unplaced && unplaced->contains("\n,own,7,11,4,"), "A gap of this computer, which has no block, was refused");
         require(!selectionCsv(QJsonArray{QJsonArray{1, "x", "-5", 2}}, &why), "A negative prime was accepted");
         require(!selectionCsv(QJsonArray{QJsonArray{1, "a,b", "7", 2}}, &why), "A comma in a report name was accepted");
         require(!selectionCsv(QJsonArray{QJsonArray{1.5, "a", "7", 2}}, &why), "A fractional block was accepted");

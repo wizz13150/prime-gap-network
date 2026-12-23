@@ -4670,9 +4670,11 @@ show(location.hash.slice(1));
   const hide = () => { tip.hidden = true; };
   const store = () => window.pgnScience?.store?.[pick.source.value]?.gaps || [];
   const ticketOf = g => g.request;
+  // The gaps of this computer's reports carry no block: limits of block cannot leave them out.
+  const placed = g => g.height >= 0;
   function base() {
     const mlo = +pick.mlo.value || 0, mhi = +pick.mhi.value || Infinity, blo = +pick.blo.value || 0, bhi = pick.bhi.value === "" ? Infinity : +pick.bhi.value;
-    return store().filter(g => g.merit >= mlo && g.merit <= mhi && g.height >= blo && g.height <= bhi);
+    return store().filter(g => g.merit >= mlo && g.merit <= mhi && (!placed(g) || g.height >= blo && g.height <= bhi));
   }
   const maxima = gs => { const m = new Map(); for (const g of gs) { const c = m.get(ticketOf(g)); if (!c || g.merit > c.merit) m.set(ticketOf(g), g); } return [...m.values()]; };
   function selected(gs) {
@@ -4847,6 +4849,8 @@ show(location.hash.slice(1));
   }
   function drawChain(all, lit) {
     const svg = byId("workbench-chain"); svg.innerHTML = "";
+    svg.style.display = all.length && !placed(all[0]) ? "none" : "";
+    if (svg.style.display) { byId("workbench-chain-head").textContent = "Your reports carry no block: this view needs one. Choose “Published on the chain” to see it."; return; }
     const W = svg.clientWidth || 1100, H = 220, P = 38; if (!all.length) return;
     const hs = all.map(g => g.height), ms = all.map(g => g.merit), h0 = least(hs), h1 = most(hs), m0 = Math.floor(least(ms)), m1 = Math.ceil(most(ms));
     const sx = h => P + (W - P - 8) * (h - h0) / Math.max(1, h1 - h0), sy = m => H - 20 - (H - 28) * (m - m0) / Math.max(1, m1 - m0);
@@ -4873,14 +4877,14 @@ show(location.hash.slice(1));
     const k = sortKey, cmp = k === "lower" ? (a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : 0) : k === "mod" ? (a, b) => a.gap % m - b.gap % m : (a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0);
     rows = [...list].sort((a, b) => cmp(a, b) * sortDir);
     const shown = rows.slice(0, 400);
-    byId("workbench-rows").innerHTML = shown.map(g => `<tr><td>${fmt.format(g.height)}</td><td>${g.request}</td><td class="hot">${g.merit.toFixed(3)}</td><td>${fmt.format(g.gap)}</td><td>${g.gap % m}</td><td>${g.lower}</td></tr>`).join("") +
+    byId("workbench-rows").innerHTML = shown.map(g => `<tr><td>${placed(g) ? fmt.format(g.height) : "—"}</td><td>${g.request}</td><td class="hot">${g.merit.toFixed(3)}</td><td>${fmt.format(g.gap)}</td><td>${g.gap % m}</td><td>${g.lower}</td></tr>`).join("") +
       (rows.length > 400 ? `<tr><td colspan="6" class="quiet">${fmt.format(rows.length - 400)} more rows in the CSV export</td></tr>` : "");
     byId("workbench-table-head").textContent = `${fmt.format(rows.length)} gaps${cls !== null ? ` with g ≡ ${cls} (mod ${m})` : ""}${brush ? ` · tickets whose largest merit is ${brush[0].toFixed(2)}–${brush[1].toFixed(2)}` : ""}${single ? " · one gap picked" : ""} · click a header to sort`;
   }
   // One line that names the view exactly: data, chain height, every setting and the selection.
   function viewCode(height) {
-    const parts = ["workbench", pick.source.value, "h" + height, "m" + pick.mod.value, "merit" + pick.mlo.value + "-" + pick.mhi.value,
-      "block" + pick.blo.value + "-" + pick.bhi.value, "q" + pick.q.value];
+    const parts = ["workbench", pick.source.value, ...height < 0 ? [] : ["h" + height], "m" + pick.mod.value, "merit" + pick.mlo.value + "-" + pick.mhi.value,
+      ...height < 0 ? [] : ["block" + pick.blo.value + "-" + pick.bhi.value], "q" + pick.q.value];
     if (brush) parts.push("max" + brush[0].toFixed(3) + "-" + brush[1].toFixed(3));
     if (cls !== null) parts.push("class" + cls);
     if (single) parts.push("gap" + single.lower);
@@ -4896,6 +4900,7 @@ show(location.hash.slice(1));
       none ? "Show every gap" : (away || bare) && theirs ? other === "chain" ? "Show the gaps of the chain" : "Show your reports" : "",
       () => { if (none) { pick.mlo.value = 0; pick.mhi.value = 100; pick.blo.value = 0; pick.bhi.value = ""; } else pick.source.value = other; brush = null; cls = null; single = null; draw(); });
     for (const part of [...pane.querySelectorAll(".wb-grid"), byId("workbench-code").parentElement]) part.hidden = !gs.length;
+    for (const e of [pick.blo, pick.bhi]) { e.disabled = gs.length > 0 && !placed(gs[0]); e.title = e.disabled ? "Your reports carry no block." : ""; }
     if (!gs.length) {  // nothing of the source shown before may stay on screen, or leave in the file
       rows = [];
       labels(0);
@@ -4923,7 +4928,7 @@ show(location.hash.slice(1));
     const n = rows.length;
     pick.csv.disabled = pick.json.disabled = !n;
     pick.csv.textContent = n ? "Export " + (n === 1 ? "this gap" : "these " + fmt.format(n) + " gaps") + " (CSV)" : "No gap to export";
-    pick.csv.title = n ? "Exactly the table below, in its order, up to block " + fmt.format(height) + ": block, report, both primes, gap and merit." : "";
+    pick.csv.title = n ? "Exactly the table below, in its order" + (height < 0 ? "" : ", up to block " + fmt.format(height)) + ": block, report, both primes, gap and merit." : "";
     pick.json.title = n ? "The same " + (n === 1 ? "gap" : fmt.format(n) + " gaps") + ", with the settings of this view." : "";
     pick.json.setAttribute("aria-label", "Export as JSON");
   }

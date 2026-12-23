@@ -891,11 +891,12 @@ private:
         if (rows.size() != message.value("count").toInteger()) return refuse(key, "a part of the list is missing: try again");
         if (key != "workbench-csv" && key != "workbench-json") return writeExport(key, false, rows);
         const bool csv = key.endsWith("-csv"), own = head.value("source") == "own";
-        const auto height = head.value("height").toInteger();
+        const auto height = head.value("height").toInteger(-1);  // the reports of this computer carry no block
+        const auto upTo = height < 0 ? QString() : QStringLiteral(", up to block %1").arg(height);
         const QJsonObject about{{"schema", "PGN_NUMBER_LENS_SELECTION_V1"}, {"genesis", sources_.genesis}, {"source", own ? "own" : "chain"},
-                                {"height", height}, {"view", head.value("view").toString().left(400)}};
-        writeFile({key, QStringLiteral("pgn-workbench-%1-h%2-%3-gaps.%4").arg(own ? "your-reports" : "chain").arg(height).arg(rows.size()).arg(csv ? "csv" : "json"),
-                   QStringLiteral("%1, up to block %2").arg(counted(rows.size(), "selected gap")).arg(height), {},
+                                {"height", height < 0 ? QJsonValue() : QJsonValue(height)}, {"view", head.value("view").toString().left(400)}};
+        writeFile({key, QStringLiteral("pgn-workbench-%1%2-%3-gaps.%4").arg(own ? "your-reports" : "chain", height < 0 ? QString() : QStringLiteral("-h%1").arg(height)).arg(rows.size()).arg(csv ? "csv" : "json"),
+                   counted(rows.size(), "selected gap") + upTo, {},
                    [csv, rows, about](QIODevice& out, number_lens::ExportRun& run) {
                        return csv ? number_lens::writeSelectionCsv(rows, out, run.step()) : number_lens::writeSelectionJson(rows, about, out, run.step());
                    }});
