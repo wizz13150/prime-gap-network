@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
@@ -222,6 +223,55 @@ struct CoreRuntimeRecoveryTest {
   core.suspendRecoveryForMaintenance();
   settle(650);
  }
+ // The number of the departed Core may already belong to another program: this
+ // proves the Core is gone. The same program still running proves the contrary.
+ static void recycledNumber(){
+  Fixture f;CoreRuntime core(f.root,nullptr,true,f.runtime);core.profile_=f.profile;
+  const auto self=QCoreApplication::applicationPid();
+#ifdef Q_OS_WIN
+  FILETIME made{},ended{},kernel{},user{};need(GetProcessTimes(GetCurrentProcess(),&made,&ended,&kernel,&user),"cannot read own creation time");
+  const auto birth=QString::number((quint64(made.dwHighDateTime)<<32)|made.dwLowDateTime);
+  const auto saved=[&](const QString& value){core.departedOwner_=coreOwnershipBinding(core.profile_,self,value);
+   write(f.runtime+"/wallet-owned.json",QJsonDocument(core.departedOwner_).toJson(QJsonDocument::Compact));};
+  saved("1");need(core.departedOwnerAbsent(),"a number given to another program was taken for the old Core");
+  saved(birth);need(!core.departedOwnerAbsent(),"a Core still running was taken for a departed one");
+#endif
+  // A profile that cannot be read for a moment is asked again, never given up.
+  core.captureRecoveryBinding();core.recovery_.explicitStart();need(core.recovery_.diskExit(true,true,0),"disk stop did not arm");
+  need(QFile::rename(f.runtime+"/wallet-core.json",f.runtime+"/away.json"),"cannot hide the private profile");
+  settle(20);core.recoveryTick();need(core.recovery_.waiting(),"one failed reading gave the restart up for good");
+  need(QFile::rename(f.runtime+"/away.json",f.runtime+"/wallet-core.json"),"cannot bring the private profile back");
+  write(f.runtime+"/wallet-core.json",f.receipt+" ");
+  core.departedOwner_=coreOwnershipBinding(core.profile_,2147483646,"1");
+  write(f.runtime+"/wallet-owned.json",QJsonDocument(core.departedOwner_).toJson(QJsonDocument::Compact));
+  settle(20);core.recoveryTick();need(core.recovery_.state()==CoreRecoveryPolicy::State::Attention,"a changed profile was restarted");
+ }
+ // A disk that fills, then has room again (ALEX, 23 Dec 2026): Core stops cleanly with
+ // code 0 and Horizon alone starts it again, on its own clock.
+ static void diskFullRecovery(){
+  Fixture f;
+  CoreRuntime core(f.root,nullptr,true,f.runtime);
+  CoreProfilePreparation prepared;
+  prepared.profile=f.profile;prepared.digest=f.profile.executableSha256;
+  core.preparationForTest_=[prepared]{return prepared;};
+  write(f.data+"/inert-disk-once","1");
+  QStringList said;core.onStatus=[&](const QString& text){said<<text;};
+  const auto until=[&](int limit,const auto& observed,const char* reason){
+   QElapsedTimer timer;timer.start();
+   while(timer.elapsed()<limit&&!observed())settle(40);
+   if(!observed())std::cerr<<"state "<<int(core.recovery_.state())<<" last: "<<said.mid(std::max(0,int(said.size())-4)).join(" | ").toStdString()<<"\n";
+   need(observed(),reason);
+  };
+  core.launch();
+  until(8000,[&]{return core.processId()>0&&QFileInfo::exists(f.data+"/inert-starts.txt");},"private Core did not start");
+  const auto first=core.processId();
+  write(f.data+"/inert-exit-now","1");
+  until(9000,[&]{return core.recovery_.state()==CoreRecoveryPolicy::State::WaitingDisk;},"a clean stop for lack of space did not arm the restart");
+  until(40000,[&]{return read(f.data+"/inert-starts.txt").count("INERT CHILD STARTED")==2;},"Core was not started again once the disk had room");
+  need(core.processId()>0&&core.processId()!=first,"the restarted Core is not followed");
+  core.suspendRecoveryForMaintenance();
+  settle(650);
+ }
  // Fake Core: every start writes the exact 1.0.29 recheck refusal and exits 1.
  static QStringList recheckStarts(const Fixture& f){
   QFile file(f.data+"/inert-args.txt");if(!file.open(QIODevice::ReadOnly))return {};
@@ -411,6 +461,20 @@ int main(int argc,char** argv){
    });
    return application.exec();
   }
+  if(QFileInfo::exists(data+"/inert-disk-once")){
+   need(QFile::remove(data+"/inert-disk-once"),"cannot consume private exit marker");
+   QTimer gate;
+   gate.setInterval(30);
+   QObject::connect(&gate,&QTimer::timeout,&application,[data]{
+    if(!QFileInfo::exists(data+"/inert-exit-now"))return;
+    write(data+"/testnet/debug.log","2026-12-23T09:40:19Z [error] Shutting down due to lack of disk space!\n"
+     "2026-12-23T09:40:20Z Shutdown in progress...\n2026-12-23T09:40:25Z scheduler thread exit\n2026-12-23T09:40:28Z Shutdown done\n",true);
+    ExitProcess(0);
+   });
+   gate.start();
+   QTimer::singleShot(12000,&application,&QCoreApplication::quit);
+   return application.exec();
+  }
   if(QFileInfo::exists(data+"/inert-memory-once")){
    need(QFile::remove(data+"/inert-memory-once"),"cannot consume private exit marker");
    QTimer gate;
@@ -437,6 +501,8 @@ int main(int argc,char** argv){
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(false);
   pgn::wallet::CoreRuntimeRecoveryTest::otherStopsNeverRebuild();
   pgn::wallet::CoreRuntimeRecoveryTest::memoryCrashRecovery();
+  pgn::wallet::CoreRuntimeRecoveryTest::recycledNumber();
+  pgn::wallet::CoreRuntimeRecoveryTest::diskFullRecovery();
 #endif
   for(bool maintenance:{false,true})for(bool automatic:{false,true})pgn::wallet::CoreRuntimeRecoveryTest::cancelledHash(maintenance,automatic);
   std::cout<<"PASS "<<assertions<<" recovery assertions; private clocks/space/owner/log/hash fixtures, no Core/GPU/disk-fill\n";

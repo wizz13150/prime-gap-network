@@ -570,7 +570,7 @@ bool CoreRuntime::processAlive(){
     setLinkState(CoreLinkState::Stopped,"Core ran out of memory. Waiting for stable memory headroom before restarting.");
     report("CORE WAITING FOR MEMORY · automatic recovery is armed");
    }else{
-    setLinkState(CoreLinkState::Stopped,"Core stopped because storage filled; saved wallet and chain are retained. Waiting for stable free space before retrying.");
+    setLinkState(CoreLinkState::Stopped,"The disk is full. The node starts again by itself once 1 GB is free; your wallet is safe.");
     report("CORE WAITING FOR STORAGE · automatic recovery is armed");
    }
   }else if(databaseFailure!=CoreDatabaseFailure::None&&recovery_.state()!=CoreRecoveryPolicy::State::Suppressed){
@@ -700,14 +700,15 @@ bool CoreRuntime::departedOwnerAbsent()const{
  if(!handle)return GetLastError()==ERROR_INVALID_PARAMETER;
  // The image path can become unavailable once the process object is signaled.
  const bool departed=WaitForSingleObject(handle,0)==WAIT_OBJECT_0;
- const auto birth=departed?windowsProcessBirth(handle):QString{};
+ const auto birth=windowsProcessBirth(handle);
  CloseHandle(handle);
- // The original creation time excludes a recycled PID.
- return !birth.isEmpty()&&birth==oldBirth;
+ // Another creation time: Windows gave the number to another program, so the
+ // original Core is gone. The same one: gone only once its process has ended.
+ return !birth.isEmpty()&&(birth!=oldBirth||departed);
 #elif defined(Q_OS_LINUX)
  QString birth,image;bool exited{};
- if(processIdentity(oldPid,birth,image,&exited))return false;
- if(exited)return birth==oldBirth;
+ if(processIdentity(oldPid,birth,image,&exited))return birth!=oldBirth; // the number now belongs to another program
+ if(exited)return true;
  return ::kill(pid_t(oldPid),0)<0&&errno==ESRCH;
 #else
  return false;
@@ -722,7 +723,13 @@ void CoreRuntime::recoveryTick(){
  }
  if(!recovery_.waiting())return;
  const auto sample=readRecoveryStorage(profile_,runtimeDirectory_);
- if(!recoveryBindingMatches(sample)||!departedOwnerAbsent()){
+ // Right after a wake-up or on a full disk, one reading may fail: it is not a
+ // changed identity. Ask again at the next tick; giving up here left the node
+ // of 23 Dec 2026 stopped although the disk had room again.
+ const bool readable=sample.layoutKnown&&!sample.dataId.isEmpty()&&!sample.runtimeId.isEmpty()&&!sample.blocksId.isEmpty()&&
+  !sample.dataDevice.isEmpty()&&!sample.runtimeDevice.isEmpty()&&!sample.blocksDevice.isEmpty()&&!boundedProfileBytes(runtimeDirectory_).isEmpty();
+ if(recoveryBindingValid_&&(!readable||!departedOwnerAbsent())){recovery_.probe(now,false,true,false,-1);return;}
+ if(!recoveryBindingMatches(sample)){
   recovery_.attention();recoveryClock_.stop();
   report("Core recovery stopped: approved profile, process ownership or storage identity changed; no client launched");return;
  }
