@@ -133,10 +133,13 @@ inline std::optional<GoldClaim> ReadGoldClaim(const CTransaction& coinbase, Wire
 
 inline std::optional<uint64_t> GoldPhysicalRange(const RangePoolDefinition& domain, const Integer& start)
 {
-    if (domain.width <= 0 || start < domain.origin) return {};
-    const Integer offset = start-domain.origin;
+    // The inverse of TicketRangeStart. A place below the genesis origin belongs to the moved search.
+    if (domain.width <= 0 || start < TicketGridOrigin(domain)) return {};
+    const bool moved = start < domain.origin;
+    const Integer offset = start-(moved ? TicketGridOrigin(domain) : domain.origin);
     if (offset % domain.width != 0) return {};
-    const Integer index = offset/domain.width;
+    const Integer index = offset/domain.width+(moved ? domain.move_from : 0);
+    if (!moved && domain.move_from && index >= domain.move_from) return {};
     if (index >= domain.slots || index > std::numeric_limits<uint64_t>::max()) return {};
     return index.convert_to<uint64_t>();
 }
@@ -192,6 +195,7 @@ inline std::optional<GoldSelfFrontier> GoldSelfFrontierAt(const CCoinsView& view
 inline bool GoldSelfWindowAdmits(const CCoinsView& view, const uint256& chain, const CBlockIndex& parent,
     uint64_t first, const GoldChainRules& rules, uint64_t range)
 {
+    if (!TicketRangeOpen(rules, range, parent.nHeight + 1)) return false;
     const auto is_closed = [&](uint64_t value) { return GoldRangeClosedOnBranch(view, chain, value); };
     if (rules.self_reach) {
         const auto frontier = GoldSelfFrontierAt(view, chain, parent);

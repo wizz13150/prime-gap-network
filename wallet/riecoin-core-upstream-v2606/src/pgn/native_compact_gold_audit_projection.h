@@ -49,7 +49,7 @@ inline std::optional<VerifiedLaneReceipt> VerifyLaneReceipt(const CCoinsView& vi
 
     const auto& pool = policy.Definition();
     if (Integer{entry.range} >= pool.slots) return {};
-    const Integer start = pool.origin + pool.width*entry.range;
+    const Integer start = TicketRangeStart(pool, entry.range);
     Integer end = start + pool.width;
     if (pool.limit && end > *pool.limit) end = *pool.limit;
     if (end <= start) return {};

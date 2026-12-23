@@ -98,6 +98,32 @@ class GoldChainRules:
         return (type(parent_median_time) is int and 0 < self.steady_target_from <= parent_median_time
                 and 0 < self.hourly_target_from <= parent_median_time)
 
+    # Core ticket_move_from / ticket_move_back / ticket_closed_first / ticket_closed_from (Robert and Alex, 23 Dec
+    # 2026: back to 1.48e20 on the same chain). The ranges from ticket_move_from up lie ticket_move_back widths below
+    # the genesis origin; those from ticket_closed_first to ticket_move_from - 1 take no ticket any more.
+    ticket_move_from: int = 0
+    ticket_move_back: int = 0
+    ticket_closed_first: int = 0
+    ticket_closed_from: int = 0
+
+    def ticket_number(self, physical):
+        """The 1-based number every screen shows for a range of the chain (0-based).
+
+        It follows the place: start = range_origin + (number - 1) x ticket_width, range_origin as Core gives it."""
+        if type(physical) is not int or physical < 0:
+            raise ValueError("Expected a range index")
+        if self.ticket_move_from and physical >= self.ticket_move_from:
+            return physical - self.ticket_move_from + 1
+        return physical + self.ticket_move_back + 1
+
+    def ticket_range(self, number):
+        """The range of the chain a shown ticket number stands for: the inverse of ticket_number."""
+        if type(number) is not int or number < 1:
+            raise ValueError("Expected a ticket number")
+        if number <= self.ticket_move_back:
+            return self.ticket_move_from + number - 1
+        return number - self.ticket_move_back - 1
+
     def ticket_rosettes_active(self, carrier_height):
         """Core TicketRosettesActive."""
         return (type(carrier_height) is int and 0 < self.ticket_rosettes_from <= carrier_height
@@ -177,11 +203,19 @@ TICKET_ROSETTES_FROM_551F12D3 = 668
 HOURLY_TENTHS_FROM_551F12D3 = 1797624000
 # Core SteadyTargetFrom551f12d3: the same time. 0: not decided yet, nothing changes. The delivery sets both.
 STEADY_TARGET_FROM_551F12D3 = 0
+# Core TicketMoveFrom551f12d3 and the three constants after it: the same values.
+TICKET_MOVE_FROM_551F12D3 = 5000
+TICKET_MOVE_BACK_551F12D3 = 8000
+TICKET_CLOSED_FIRST_551F12D3 = 4000
+TICKET_CLOSED_FROM_551F12D3 = 943
 # Core ColourGoldRules (Alex, 17 Dec 2026): the audits of a finished ticket at once, from block 1.
 COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor_from=1,
                        prior_anchor_reach=PRIOR_ANCHOR_REACH, ticket_rosettes_from=TICKET_ROSETTES_FROM_551F12D3,
                        hourly_tenths_from=HOURLY_TENTHS_FROM_551F12D3,
-                       steady_target_from=STEADY_TARGET_FROM_551F12D3)
+                       steady_target_from=STEADY_TARGET_FROM_551F12D3,
+                       ticket_move_from=TICKET_MOVE_FROM_551F12D3, ticket_move_back=TICKET_MOVE_BACK_551F12D3,
+                       ticket_closed_first=TICKET_CLOSED_FIRST_551F12D3,
+                       ticket_closed_from=TICKET_CLOSED_FROM_551F12D3)
 
 # Same order and values as GoldChainRuleTable in Core.
 RULE_TABLE = (

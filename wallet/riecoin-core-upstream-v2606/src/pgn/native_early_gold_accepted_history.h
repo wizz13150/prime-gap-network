@@ -83,8 +83,9 @@ inline std::optional<FactClaim> TicketRosetteFact(const CCoinsView& view,const u
     const auto& proof=claim.evidence.scientific_bytes;
     try {
         const auto lower=ReadCertifiedGap(proof,{0,proof.size(),32,0}).first;
-        if (domain.width<=0 || lower<domain.origin) return {};
-        const auto range=compact_gold_audit::GoldPhysicalRange(domain,lower-(lower-domain.origin)%domain.width);
+        const auto origin=TicketGridOrigin(domain); // both parts of the search lie on one grid
+        if (domain.width<=0 || lower<origin) return {};
+        const auto range=compact_gold_audit::GoldPhysicalRange(domain,lower-(lower-origin)%domain.width);
         if (!range) return {};
         return view.GetPgnFact(compact_gold_audit::EarlyTicketRangeKey(chain,*range));
     } catch (const std::invalid_argument&) {

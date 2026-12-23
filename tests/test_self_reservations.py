@@ -629,11 +629,12 @@ class SelfReservationTest(unittest.TestCase):
 
     def test_draw_keeps_the_older_of_two_and_skips_others(self):
         store = self.store(rng=random.Random(81))
-        window = list(range(2000, 2400))
+        window = list(range(2000, 3000))
         for number in (2000, 2001, 2002):
             self.assertIs(store.receive(piece("0014" + f"{number:040x}", number, NOW + HOUR), NOW), True)
         counts = Counter(store.draw(window, NOW) for _ in range(20_000))
-        self.assertEqual(set(counts), set(window[3:3 + POOL]))  # the three taken are replaced at once
+        self.assertLessEqual(set(counts), set(window[3:3 + POOL]))  # the three taken are replaced at once
+        self.assertGreater(len(counts), 0.97 * POOL)  # the last ones come out once in 250,000 draws
         # "pouce": the k-th of n free ranges (k from 0) comes out with chance (2(n-k)-1)/n^2.
         free = window[3:3 + POOL]
         n = len(free)
@@ -650,7 +651,7 @@ class SelfReservationTest(unittest.TestCase):
         """9 Dec 2026: WIZZ, its store empty after a reinstall, drew 28 tickets in a row among the lowest
         free ranges, all searched long ago by the others, and the chain had no block for three hours."""
         store = self.store(rng=random.Random(81))
-        window = list(range(2000, 2400))
+        window = list(range(2000, 3000))
         self.assertEqual(store.hinted(), set())
         # Told of the 150 lowest ranges, of one outside the window (ignored) and of nothing twice.
         self.assertEqual(store.learn(window[:150] + [9999], window), 150)
@@ -659,7 +660,7 @@ class SelfReservationTest(unittest.TestCase):
         drawn = {store.draw(window, NOW) for _ in range(2_000)}
         self.assertTrue(drawn <= set(window[150:150 + POOL]) and len(drawn) > POOL // 2, sorted(drawn)[:5])
         # Hearsay never empties the draw: when every free range is hinted, they are drawn as before.
-        self.assertEqual(store.learn(window[150:], window), 250)
+        self.assertEqual(store.learn(window[150:], window), 850)
         self.assertTrue({store.draw(window, NOW) for _ in range(500)} <= set(window[:POOL]))
         # A range that left the chain window (a Gold closed it) is forgotten: one window at most is kept.
         self.assertEqual(store.learn([], window[10:]), 0)

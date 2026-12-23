@@ -2127,7 +2127,7 @@ class CompactAuditHandoff:
         def send():
             # Only a positive reply for this exact subject confirms delivery to
             # this relay. Neither that reply nor the calculation is a receipt.
-            label = f"Ticket {job.opening.audit.report.range_number + 1}"
+            label = f"Ticket {rules_for(self.client.genesis).ticket_number(job.opening.audit.report.range_number)}"
             try:
                 try:
                     reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)

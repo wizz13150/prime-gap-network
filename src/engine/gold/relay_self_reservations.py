@@ -205,7 +205,7 @@ class SelfReservationService:
                     if (not _range_text(number) or not number.isascii() or number.startswith("0")
                             or row.get("state") != "audits_passed"):
                         raise CoreObservationError("Invalid settled ticket range")
-                    covered.add(int(number) - 1)  # tickets are 1-based, reservations are 0-based
+                    covered.add(rules_for(self.gateway.genesis).ticket_range(int(number)))  # shown number to range
                 offset += len(rows)  # a duplicate range is still a row on the next page boundary
                 total = count
             self._settled = tip, frozenset(covered)

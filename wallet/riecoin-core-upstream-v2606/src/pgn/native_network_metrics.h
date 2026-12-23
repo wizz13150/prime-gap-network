@@ -103,12 +103,13 @@ inline UniValue NativeNetworkMetrics(const NativeAuditLedger& ledger,const CBloc
     result.pushKV("reporting_operators_in_window",uint64_t(recent_operators.size()));
     result.pushKV("audit_enabled_operators",uint64_t(enabled_operators.size()));
     if(range_domain){
+        const Integer grid_origin=TicketGridOrigin(*range_domain);
         const Integer limit=range_domain->limit.value_or(range_domain->origin+range_domain->width*range_domain->slots);
         UniValue coverage{UniValue::VOBJ},bands{UniValue::VARR};
         coverage.pushKV("schema","PGN_BIT_RANGE_COVERAGE_V1");
         coverage.pushKV("scope","unique_reported_ranges_audited_subset_excluded_prefix_separate");
-        coverage.pushKV("origin",range_domain->origin.convert_to<std::string>());coverage.pushKV("limit",limit.convert_to<std::string>());
-        for(const auto& band:ComputeBitRangeCoverage(range_domain->origin,limit,std::move(reported_ranges),std::move(audited_ranges))){
+        coverage.pushKV("origin",grid_origin.convert_to<std::string>());coverage.pushKV("limit",limit.convert_to<std::string>());
+        for(const auto& band:ComputeBitRangeCoverage(grid_origin,limit,std::move(reported_ranges),std::move(audited_ranges))){
             UniValue row{UniValue::VOBJ};row.pushKV("bits",band.bits);
             const auto integer=[&](const char* name,const Integer& number){row.pushKV(name,number.convert_to<std::string>());};
             integer("lower",band.lower);integer("upper",band.upper);integer("search_start",band.search_start);integer("search_end",band.search_end);

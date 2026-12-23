@@ -206,6 +206,23 @@ class Display(unittest.TestCase):
         self.queue.clock = lambda: 100000
         self.assertIsNone(self.preview())
 
+    def test_a_report_of_the_moved_search_keeps_its_rosettes(self):
+        # 23 Dec 2026: ticket number 1 is range 5000 of the chain. The report signs 5000, the page shows 1.
+        moved = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
+        self.gateway.genesis = self.view["state"]["genesis"] = moved
+        self.insert(evidence()[0], genesis=moved)
+        root = GoldReport(moved, REQUEST, 5000, 0, OWNER, OTHER, evidence()[1]).identity[::-1].hex()
+        row, lease = self.view["reports"][0], self.view["state"]["leases"][0]
+        row.update(source="gateway_pending", scientific_accepted=False, report_root=root)
+        row.pop("ticket")
+        self.view["audits"][0]["report_root"] = root
+        lease.update(source="gateway_pending", report_root=root)
+        lease.pop("settlement_height")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("CREATE TABLE compact_gold_reports(genesis,request_id,range_hex,round,actor_script,count_root,scientific_root)")
+            db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?,?,?,?,?)", (moved, REQUEST, "1388", 0, OWNER, OTHER, evidence()[1]))
+        self.assertEqual(self.preview()["pairs"], [[str(START + 11), "1250"]])
+
 
 if __name__ == "__main__":
     unittest.main()

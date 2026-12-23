@@ -140,6 +140,18 @@ struct GoldChainRules {
     //    audited tickets of the last hours, checked by the Golds, at every block, by 0.1. A Core update sets it: every
     //    node must run that Core before the time, an older one refuses the blocks.
     int64_t steady_target_from{0};
+    // Where the search goes on (Robert and Alex, 23 Dec 2026: back to 1.48e20 without a new chain, and never into the
+    // numbers from 1.51e20 up, searched by somebody else).
+    // 0: ranges follow each other from the genesis origin.
+    // > 0: the ranges from ticket_move_from up lie ticket_move_back widths below the genesis origin and there are
+    //    ticket_move_back of them, so they end where the first tickets of the chain begin (TicketRangeStart). The
+    //    number must be above every range the chain ever used: no past range moves, at any height.
+    uint32_t ticket_move_from{0};
+    uint32_t ticket_move_back{0};
+    // From this carrier height on, no ticket is accepted on the ranges ticket_closed_first .. ticket_move_from - 1.
+    // Those placed below it stay valid. A Core update sets it: every node must run that Core before the height.
+    uint32_t ticket_closed_first{0};
+    int32_t ticket_closed_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -150,6 +162,10 @@ struct GoldChainRules {
 
 inline constexpr GoldChainRules GenesisIssuerGoldRules{};
 inline constexpr uint32_t GoldSelfReservationWindow{400};
+// How many free ranges a node lists for the draw when its audit ledger answers (node-local, not a validity rule).
+// The draw is made among the 500 lowest ones nobody holds (self_reservations.py POOL): with 400 the engine had to ask
+// a second question at every tip.
+inline constexpr uint32_t GoldSelfDrawList{1000};
 inline constexpr GoldChainRules SelfReservationGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw};
 // The reach of a self reservation above the highest Gold. A chain stops only if this many ranges in a row
@@ -244,6 +260,13 @@ inline constexpr int64_t SteadyTargetFrom551f12d3{0};
 // Every miner audits every miner (Alex, 20 Dec 2026), from this claim height on 551f12d3. 0: not delivered yet, the
 // chain keeps its rules bit for bit. The delivery sets the height here, ahead of the tip.
 inline constexpr int32_t FreeAuditorsFrom551f12d3{668};
+// The move to 1.48e20 (Robert and Alex, 23 Dec 2026). Range 5000 starts at 1.48e20 and range 12999 ends at 1.50e20,
+// where the chain began; at block 941 no range above 4093 was ever used. Ranges 4000 to 4999 (1.51e20 and up) are
+// closed from the height below. Same values in src/engine/gold/gold_chain_rules.py (TICKET_..._551F12D3).
+inline constexpr uint32_t TicketMoveFrom551f12d3{5000};
+inline constexpr uint32_t TicketMoveBack551f12d3{8000};
+inline constexpr uint32_t TicketClosedFirst551f12d3{4000};
+inline constexpr int32_t TicketClosedFrom551f12d3{943};
 inline constexpr GoldChainRules ColourGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = 1;
@@ -253,8 +276,21 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.hourly_tenths_from = HourlyTenthsFrom551f12d3;
     rules.steady_target_from = SteadyTargetFrom551f12d3;
     rules.draw.free_from_height = FreeAuditorsFrom551f12d3;
+    rules.ticket_move_from = TicketMoveFrom551f12d3;
+    rules.ticket_move_back = TicketMoveBack551f12d3;
+    rules.ticket_closed_first = TicketClosedFirst551f12d3;
+    rules.ticket_closed_from = TicketClosedFrom551f12d3;
     return rules;
 }()};
+
+// True when a block at `carrier_height` may place a ticket on `range`: always on a chain whose search never moved,
+// else outside the closed ranges and never past the end of the moved search.
+constexpr bool TicketRangeOpen(const GoldChainRules& rules, uint64_t range, int32_t carrier_height)
+{
+    if (!rules.ticket_move_from) return true;
+    if (range >= rules.ticket_move_from) return range - rules.ticket_move_from < rules.ticket_move_back;
+    return range < rules.ticket_closed_first || rules.ticket_closed_from <= 0 || carrier_height < rules.ticket_closed_from;
+}
 
 // True when a block at carrier_height settles at most one ticket report per range.
 constexpr bool UniqueTicketsActive(const GoldChainRules& rules, int32_t carrier_height)

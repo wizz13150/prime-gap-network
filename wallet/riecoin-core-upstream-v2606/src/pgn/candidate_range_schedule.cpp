@@ -111,7 +111,7 @@ CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView& v
     if (!plan || !leases.available || !VerifyGoldClaim(claim,view,parent,*plan,policy,batch,leases.Policy(),signatures))
         return {CandidateReservationVerdict::NotReserved,{},{}};
     const auto& pool=policy.Definition();
-    const Integer start=pool.origin+pool.width*claim.range;
+    const Integer start=TicketRangeStart(pool,claim.range);
     Integer end=start+pool.width;
     if (pool.limit && end>*pool.limit) end=*pool.limit;
     if (end<=start) return {CandidateReservationVerdict::NotReserved,{},{}};

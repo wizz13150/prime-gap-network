@@ -461,7 +461,7 @@ class LiveAudit(Case):
                       target_numerator="6", target_denominator="1")
         sign = lambda message: fake.sign(fake.AUDITOR, message)
         expected = answer_open_audit(opening.audit, source, fake.AUDITOR, fake.run_jobs, sign)
-        cycle = SimpleNamespace(script=fake.AUDITOR, client=None, _report_state_lock=threading.Lock(),
+        cycle = SimpleNamespace(script=fake.AUDITOR, client=SimpleNamespace(genesis=report.chain), _report_state_lock=threading.Lock(),
                                 sign=sign, note_completed_computation=lambda: None, _ready_head=lambda: fake.HEAD)
         handoff = CompactAuditHandoff(cycle, fake.run_jobs, fake.verify, lambda *_: None,
                                       observe=self.progress.monitor_audit)

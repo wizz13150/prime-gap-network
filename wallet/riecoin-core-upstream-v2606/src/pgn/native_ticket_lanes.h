@@ -504,7 +504,7 @@ public:
         const auto& definition = range_policy.Definition();
         if (Integer{range} >= definition.slots) return {};
         const auto& report = m_reports.at(range);
-        Integer start = definition.origin + definition.width * range;
+        Integer start = TicketRangeStart(definition, range);
         Integer end = start + definition.width;
         if (definition.limit && end > *definition.limit) end = *definition.limit;
         if (end <= start) return {};

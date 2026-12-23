@@ -66,6 +66,7 @@ private:
     std::optional<std::pair<Int,Int>> activityBounds_;
     // The tickets the table shows now: a ticket taken since the last block is here before the Core knows it.
     std::optional<std::pair<Int,Int>> tableBounds_;
+    static constexpr int ActiveTicketsShown=1000; // twice the draw of a new ticket (self_reservations.py POOL)
     std::optional<Int> settledFrom_; // a few tickets before the first missing one (Robert, 20 Dec 2026)
     int embeddedPanSequence_{};
     // Ticket by ticket around the pointer, 512 at a time: a bin does not say which of its tickets nobody took
@@ -165,7 +166,13 @@ private:
         }
         if(!bounds)return false;
         // Robert 20 Dec 2026: the settled history before the first missing ticket stays out of the first view.
-        if(!wholeHistory_&&settledFrom_&&*settledFrom_<bounds->second)bounds->first=std::max(bounds->first,*settledFrom_);
+        if(!wholeHistory_&&settledFrom_&&*settledFrom_<bounds->second){
+            bounds->first=std::max(bounds->first,*settledFrom_);
+            // 23 Dec 2026: the search went back to 1.48e20, below everything already done. New tickets are drawn among
+            // the 500 lowest free ones: the view holds twice that, and the old tickets above stay one click away.
+            const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width"));
+            if(width>0)bounds->second=std::min(bounds->second,Int(*settledFrom_+width*ActiveTicketsShown));
+        }
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin"));
         const Int limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
         const Int a=std::max(bounds->first,origin),b=std::min(bounds->second,limit);

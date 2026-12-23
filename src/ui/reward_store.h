@@ -21,7 +21,11 @@ namespace pgn::ui::rewards {
 // It is the only place the rewards live: every answer costs what it shows, never the length of the chain.
 class RewardStore {
 public:
-    static constexpr int Format=5;
+    static constexpr int Format=6;
+    // Format 6 (23 Dec 2026): the search of 551f12d3 went back to 1.48e20 and ticket 1 is there now, so every ticket
+    // found before stands 8,000 numbers higher (TicketMoveBack551f12d3 in the node). Nothing else changed: the numbers
+    // are rewritten here at once, and the chain is not read again.
+    static constexpr qint64 MovedTickets=8000;
     static constexpr qint64 JournalBytes=4*1024*1024;  // the journal is moved into the file from this length on
     // Golds, rosettes (Silver, Bronze, Rust) and audit pay, as the Rewards table filters them.
     enum class Group { All=-1,Golds,Rosettes,Audits };
@@ -39,6 +43,7 @@ public:
     bool open(const QString& directory,const QString& genesis,const QByteArray& policy){
         close();if(genesis.size()!=64)return false;
         identity_=genesis+":"+QString::number(Format)+":"+QString::fromLatin1(policy.toHex());
+        before_=genesis.startsWith("551f12d3bf09cd5a")?genesis+":5:"+QString::fromLatin1(policy.toHex()):QString{};
         if(directory.isEmpty()){path_=":memory:";return attach();}
         if(!QDir().mkpath(directory))return false;
         path_=QDir(directory).filePath(genesis.left(16)+"-rewards.sqlite");
@@ -244,7 +249,8 @@ private:
         for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA wal_autocheckpoint=0","PRAGMA journal_size_limit=2097152","PRAGMA busy_timeout=250","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
             if(!q.exec(QString::fromLatin1(sql)))return failed();
         // Another format may hold tables of the same name: the identity is read before anything else is created.
-        const auto identity=meta(db,"identity");if(identity.isValid()&&identity.toString()!=identity_){error_="another chain or format";return false;}
+        auto identity=meta(db,"identity");if(identity.isValid()&&identity.toString()==before_){if(!renumber(db))return failed();identity=identity_;}
+        if(identity.isValid()&&identity.toString()!=identity_){error_="another chain or format";return false;}
         for(const auto* sql:{
             "CREATE TABLE IF NOT EXISTS block(height INTEGER PRIMARY KEY,hash TEXT NOT NULL,time INTEGER NOT NULL,target INTEGER NOT NULL,gold INTEGER NOT NULL,explained INTEGER NOT NULL,problem TEXT NOT NULL)",
             "CREATE INDEX IF NOT EXISTS block_unexplained ON block(height) WHERE explained=0",
@@ -261,7 +267,17 @@ private:
         if(!identity.isValid()&&!setMeta(db,"identity",identity_))return failed();
         return open_=true;
     }
-    sqlite3* db_{};QString path_,identity_,error_;bool open_{},joins_{};qint64 pass_{};
+    // One transaction: the numbers of the awards, of the reports and of the rosettes still waiting, and the new format.
+    bool renumber(SqlBase& db){
+        if(!db.transaction())return false;SqlQuery q(db);const auto by=QString::number(MovedTickets);bool done=true;
+        for(const auto* table:{"award","report"})
+            done=done&&(!hasTable(db,table)||q.exec(QString("UPDATE %1 SET ticket_number=CAST(CAST(ticket_number AS INTEGER)+%2 AS TEXT) WHERE ticket_number<>''").arg(QString::fromLatin1(table),by)));
+        const auto kept=meta(db,"ledger").toByteArray();
+        if(done&&!kept.isEmpty()){Ledger ledger{Policy{}};done=ledger.restore(kept);if(done){ledger.shiftTickets(MovedTickets);done=setMeta(db,"ledger",ledger.save());}}
+        if(done&&setMeta(db,"identity",identity_)&&db.commit())return true;db.rollback();return false;
+    }
+    static bool hasTable(SqlBase& db,const char* name){SqlQuery q(db);q.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");q.addBindValue(QString::fromLatin1(name));return q.exec()&&q.next();}
+    sqlite3* db_{};QString path_,identity_,before_,error_;bool open_{},joins_{};qint64 pass_{};
     std::shared_ptr<std::atomic_bool> tidying_{std::make_shared<std::atomic_bool>(false)};
 };
 }

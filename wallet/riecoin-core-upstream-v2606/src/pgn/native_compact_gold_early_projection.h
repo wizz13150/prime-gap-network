@@ -33,7 +33,7 @@ inline std::optional<NativeReportAudit> ProjectVerifiedEarlyReceipt(
     const auto& claim = receipt.report;
     const auto& domain = policy.Definition();
     if (Integer{claim.range} >= domain.slots) return {};
-    const Integer start = domain.origin + domain.width * claim.range;
+    const Integer start = TicketRangeStart(domain, claim.range);
     Integer end = start + domain.width;
     if (domain.limit && end > *domain.limit) end = *domain.limit;
     if (end <= start) return {};

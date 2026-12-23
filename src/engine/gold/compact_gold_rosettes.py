@@ -15,6 +15,7 @@ import sqlite3
 from time import time
 
 from gold_audit_proof import GoldReport, MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch
+from gold_chain_rules import rules_for
 from gold_publication import pushed_payload
 from horizon_core_rpc import CoreRpcError
 from horizon_gold_proof import canonical_hex, compact
@@ -229,7 +230,7 @@ class CompactGoldRosettes:
         from ticket_intent import _id, _tagged_hash
         request = lease.get("ticket_request", lease["request"])
         owner, root = lease["miner_script"], lease["report_root"]
-        number = int(lease["ticket_number"]) - 1
+        number = int(lease["ticket_number"]) - 1  # its place; the range of the chain differs since the search moved
         start = int(state["range_origin"]) + number * int(state["ticket_width"])
         end = min(start + int(state["ticket_width"]), int(state["range_limit"]))
         ticket = _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request))).hex()
@@ -244,9 +245,10 @@ class CompactGoldRosettes:
             saved = db.execute("""SELECT range_hex,round,actor_script,count_root,scientific_root
                                   FROM compact_gold_reports WHERE genesis=? AND request_id=?""",
                                (self.gateway.genesis, request)).fetchone()
-            if not saved or int(saved[0], 16) != number or saved[2] != owner:
+            physical = rules_for(self.gateway.genesis).ticket_range(number + 1)
+            if not saved or int(saved[0], 16) != physical or saved[2] != owner:
                 return None
-            report = GoldReport(self.gateway.genesis, request, number, saved[1], owner, saved[3], saved[4])
+            report = GoldReport(self.gateway.genesis, request, physical, saved[1], owner, saved[3], saved[4])
             if report.identity[::-1].hex() != root:
                 return None
             science = report.scientific_root

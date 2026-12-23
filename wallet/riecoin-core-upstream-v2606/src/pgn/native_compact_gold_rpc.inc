@@ -124,10 +124,19 @@ RPCMethod getpgngoldticketplan()
                         result.pushKV("self_draw_from",from_ledger?"lowest_unsearched":"frontier");
                         UniValue window{UniValue::VARR};
                         uint64_t free_ranges{0};
-                        // Bounded: every step either adds one of self_window free ranges or passes a range that is
+                        const uint64_t listed{from_ledger?GoldSelfDrawList:rules.self_window};
+                        // Bounded: every step either adds one of the listed free ranges or passes a range that is
                         // closed (at most self_closed_count) or searched (at most the ledger size).
                         for (auto range=from_ledger?plan->first_range:GoldSelfDrawStart(plan->first_range,rules.self_window,*frontier);
-                             free_ranges<rules.self_window && range<std::numeric_limits<uint64_t>::max(); ++range) {
+                             free_ranges<listed && range<std::numeric_limits<uint64_t>::max(); ++range) {
+                            // A moved search: nothing new is drawn on the ranges left behind, and it has an end.
+                            if (rules.ticket_move_from) {
+                                if (range>=rules.ticket_closed_first && range<rules.ticket_move_from) {
+                                    range=rules.ticket_move_from-1;
+                                    continue;
+                                }
+                                if (!TicketRangeOpen(rules,range,tip.nHeight+1)) break;
+                            }
                             const bool closed=GoldRangeClosedOnBranch(view,chain,range);
                             if (closed || searched.count(range)) continue;
                             if (!GoldRangeInReach(plan->first_range,range,rules.self_reach,*frontier,closed)) break;

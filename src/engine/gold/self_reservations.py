@@ -6,7 +6,7 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
 2. The hour is E = issue + 3600 s, written in the signed piece. Nothing moves it:
    not a Gold, not a block, not a fork. A second piece for the same range and owner
    before E is refused.
-3. Pool = the 100 lowest free ranges of the chain window, minus the live reservations
+3. Pool = the 500 lowest free ranges of the chain window, minus the live reservations
    of others. See draw() for the selection rule.
 4. Two live reservations on one range: the earlier deadline wins, then the smaller
    digest. Every node computes the same winner whatever the arrival order.
@@ -45,7 +45,7 @@ from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge,
 
 HOUR = 3600
 SKEW = 120
-POOL = 100
+POOL = 500  # Robert and Alex, 23 Dec 2026 (100 before)
 STALE = "stale"
 KEPT = "kept"  # internal verdict of _judge_end_known: the very end is already kept here
 # The "local" column: how a stored piece reached this node.
@@ -861,7 +861,7 @@ class SelfReservations:
         return sorted(set(window) - gone)
 
     def draw(self, window, now=None, *, owner=None, exclude=(), offer_request=None, minimum=0, worker=0):
-        """A range among the 100 lowest available ones.
+        """A range among the POOL lowest available ones.
 
         Alex, 16 Dec 2026: a ticket that is taken is replaced at once, 100 tickets are always available.
         The issuer did so (epoch_issuance, refill). From 8 Dec (be2b840) this draw cut the 100 lowest free

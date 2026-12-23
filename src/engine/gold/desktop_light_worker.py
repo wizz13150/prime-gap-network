@@ -369,7 +369,7 @@ def main():
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return result.returncode == 0
 
-        progress = OwnedTicketProgress(state, read_object, status)
+        progress = OwnedTicketProgress(state, read_object, status, client.genesis)
         continuous = settings.get("kind") == "planned_ticket" and settings.get("continuous") is True
         # The front end already reads live progress from the owned ticket status.
         engine_environment = dict(os.environ, PGN_ENGINE_QUIET_PROGRESS="1")

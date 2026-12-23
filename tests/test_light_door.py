@@ -68,7 +68,7 @@ class Signer:
 class Gateway(PlannedWorkGateway):
     """A PlannedWorkGateway reduced to what the door reads: the head, the window, Core's claim of a range."""
 
-    def __init__(self, folder, name, owner=NODE, window=range(100, 500)):  # noqa: super().__init__ needs a Core
+    def __init__(self, folder, name, owner=NODE, window=range(100, 1100)):  # noqa: super().__init__ needs a Core
         self.genesis, self.ready, self.head = CHAIN, True, HEAD
         self.window = [str(value) for value in window]
         self.golds = {}  # range -> (owner, confirmations)
@@ -202,10 +202,10 @@ class FrontierDoor(DoorCase):
         piece = signed(MINER, offer)
         self.assertIs(self.deposit(door, piece)["reservation"]["kept"], True)
         self.assertNotIn("self_ranges", door.core_calls)
-        # Another miner's Gold, 200 ranges above: the list moves up, the miner's range stays free below it.
-        other, _ = self.door("other", window=range(301, 701))
+        # Another miner's Gold, 600 ranges above: the list moves up, the miner's range stays free below it.
+        other, _ = self.door("other", window=range(701, 1701))
         for gateway in (door, other):
-            gateway.head, gateway.window = HEAD_AFTER, [str(value) for value in range(301, 701)]
+            gateway.head, gateway.window = HEAD_AFTER, [str(value) for value in range(701, 1701)]
             gateway.admitted = {piece.range}
         again = door.self_reservation_offer({"owner": MINER, "head_hash": HEAD_AFTER, "done": []})["offer"]
         self.assertEqual((again["range"], again["held"]["deadline"]), (str(piece.range), piece.deadline))
@@ -215,13 +215,13 @@ class FrontierDoor(DoorCase):
         # A Gold on that very range: now it is closed, and the miner gets a new offer in the list.
         for gateway in (door, other):
             gateway.head, gateway.admitted = HEAD_CLOSED, set()
-        fresh = self.door("fresh", window=range(301, 701))[0]
+        fresh = self.door("fresh", window=range(701, 1701))[0]
         fresh.head = HEAD_CLOSED
         refused = fresh.self_reservation({"head_hash": HEAD_CLOSED, "reservation": piece.wire()})["reservation"]
         self.assertEqual((refused["kept"], refused["refusal"]), (False, "closed"))
         new = door.self_reservation_offer({"owner": MINER, "head_hash": HEAD_CLOSED, "done": []})["offer"]
         self.assertNotIn("held", new)
-        self.assertIn(int(new["range"]), range(301, 701))
+        self.assertIn(int(new["range"]), range(701, 1701))
 
 
 class Dialogue(DoorCase):
@@ -233,7 +233,7 @@ class Dialogue(DoorCase):
         offer = reply["offer"]
         self.assertEqual(set(offer), {"anchor", "time", "skew", "range", "request"})
         self.assertEqual((offer["anchor"], offer["time"], offer["skew"]), (ANCHOR, NOW, SKEW))
-        self.assertIn(int(offer["range"]), range(100, 200))
+        self.assertIn(int(offer["range"]), range(100, 600))
         self.assertEqual(kind.pieces(), [], "an offer keeps nothing")
         piece = signed(MINER, offer)
         kept = self.deposit(door, piece)["reservation"]

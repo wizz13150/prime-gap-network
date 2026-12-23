@@ -657,6 +657,43 @@ static void CountedWindow()
          GoldSelfClosedCountKey(chain, other) != GoldSelfClosedCountKey(other, other), "One count per chain and block");
 }
 
+// Back to 1.48e20 on the same chain (Robert and Alex, 23 Dec 2026): places, inverse, closed ranges.
+static void MovedSearch()
+{
+    const auto& rules = ColourGoldRules;
+    Need(rules.ticket_move_from == 5000 && rules.ticket_move_back == 8000 && rules.ticket_closed_first == 4000 &&
+         rules.ticket_closed_from == TicketClosedFrom551f12d3, "551f12d3: the move as delivered");
+    RangePoolDefinition domain;
+    domain.width = Integer{"250000000000000"};
+    domain.slots = Integer{"1000000000"};
+    domain.origin = Integer{"150000000000000000000"};
+    const Integer first{"148000000000000000000"};
+    // Without a move nothing changes, and a place below the origin is no range.
+    Need(TicketGridOrigin(domain) == domain.origin && TicketRangeStart(domain, 7) == domain.origin + domain.width * 7 &&
+         !GoldPhysicalRange(domain, first) && *GoldPhysicalRange(domain, domain.origin + domain.width * 7) == 7,
+         "A chain that never moved keeps its places");
+    domain.move_from = rules.ticket_move_from;
+    domain.move_back = rules.ticket_move_back;
+    Need(TicketGridOrigin(domain) == first && TicketRangeStart(domain, 5000) == first &&
+         TicketRangeStart(domain, 12999) + domain.width == domain.origin, "8,000 tickets from 1.48e20 to 1.50e20");
+    for (const uint64_t range : {0ULL, 3293ULL, 4093ULL, 4999ULL})
+        Need(TicketRangeStart(domain, range) == domain.origin + domain.width * range, "A past range never moves");
+    std::set<std::string> places;
+    for (uint64_t range = 0; range < 13000; ++range) {
+        const auto start = TicketRangeStart(domain, range);
+        const auto back = GoldPhysicalRange(domain, start);
+        Need(back && *back == range && places.insert(start.str()).second, "One range, one place, both ways");
+    }
+    Need(!GoldPhysicalRange(domain, first - domain.width) && !GoldPhysicalRange(domain, first + 1) &&
+         !GoldPhysicalRange(domain, domain.origin + domain.width * 5000), "No range elsewhere");
+    const int32_t from = rules.ticket_closed_from;
+    Need(TicketRangeOpen(rules, 3999, from) && TicketRangeOpen(rules, 4000, from - 1) && !TicketRangeOpen(rules, 4000, from) &&
+         !TicketRangeOpen(rules, 4999, from + 5) && TicketRangeOpen(rules, 5000, 1) && TicketRangeOpen(rules, 12999, from) &&
+         !TicketRangeOpen(rules, 13000, 1), "Which ranges take a ticket, block by block");
+    Need(TicketRangeOpen(FrontierGoldRules, 4000, from) && TicketRangeOpen(ReportAuditGoldRules, 99999, from),
+         "The other chains are untouched");
+}
+
 // Every ticket audited (Alex, 10 Dec 2026): a chain with report_audits_from audits every report of a
 // block's report batch, not only its Gold. The receipt carries the report's place in the batch.
 static void ReportAudits()
@@ -1149,6 +1186,7 @@ int main()
         LeaseWire();
         OwnerCache();
         ReportAudits();
+        MovedSearch();
         UniqueTickets();
         TicketRosettes();
         ReceiptGate();

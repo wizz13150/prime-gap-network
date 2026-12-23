@@ -265,7 +265,8 @@ inline bool TicketAuditAdmitted(const CCoinsView& view, const CBlockIndex& claim
     const GoldClaim& report)
 {
     const auto* source = history.BlockSource();
-    if (!claimed_at.pprev || !rules.self_reach || !source) return false;
+    if (!claimed_at.pprev || !rules.self_reach || !source ||
+        !TicketRangeOpen(rules, report.range, claimed_at.nHeight)) return false;
     const auto before = [&](const std::optional<FactClaim>& fact) {
         if (!fact) return false;
         const auto* index = source->m_blockman.LookupBlockIndex(fact->block);

@@ -45,7 +45,7 @@ public:
         return true;
     }
     static bool write(const QString& path,const QJsonObject& page){
-        QJsonObject kept{{"schema","PGN_LAST_TICKET_PAGE_V1"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
+        QJsonObject kept{{"schema","PGN_LAST_TICKET_PAGE_V2"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
             {"reports",page.value("reports")},{"audits",page.value("audits")}};
         addCoverage(kept,page);
         const auto bytes=QJsonDocument(kept).toJson(QJsonDocument::Compact);
@@ -61,7 +61,19 @@ public:
     }
     static QJsonObject readKept(const QString& path){
         QFile file(path);
-        return file.size()>0&&file.size()<=MostBytes&&file.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(file.readAll()).object():QJsonObject{};
+        return file.size()>0&&file.size()<=MostBytes&&file.open(QIODevice::ReadOnly)?renumbered(QJsonDocument::fromJson(file.readAll()).object()):QJsonObject{};
+    }
+    // A page kept before 23 Dec 2026: the search of 551f12d3 went back to 1.48e20 and ticket 1 is there now, so its
+    // tickets stand 8,000 numbers higher (RewardStore::MovedTickets). Its band counted from the old first ticket.
+    static QJsonObject renumbered(QJsonObject page){
+        if(page.value("schema")!="PGN_LAST_TICKET_PAGE_V1")return page;
+        page.insert("schema","PGN_LAST_TICKET_PAGE_V2");
+        if(!page.value("genesis").toString().startsWith("551f12d3bf09cd5a"))return page;
+        auto leases=page.value("leases").toArray();
+        for(auto&& entry:leases){auto lease=entry.toObject();const auto number=lease.value("ticket_number").toString().toLongLong();
+            if(number>0){lease.insert("ticket_number",QString::number(number+8000));entry=lease;}}
+        page.insert("leases",leases);page.remove("scientific_coverage");
+        return page;
     }
     // then() runs on the interface's thread once the kept file is read. A page written beside the interface and held by
     // a shared pointer reads it beside the interface too, once; any other runs then() at once and complete() reads it.
@@ -81,7 +93,7 @@ public:
     // whose hour ended since is left out: nobody here knows yet what became of it. Empty when nothing usable is kept.
     QJsonObject alone(const QString& genesis,qint64 now){
         if(!read_){read_=true;last_=readKept(file_);}
-        if(last_.value("schema")!="PGN_LAST_TICKET_PAGE_V1"||genesis.isEmpty()||last_.value("genesis")!=genesis)return {};
+        if(last_.value("schema")!="PGN_LAST_TICKET_PAGE_V2"||genesis.isEmpty()||last_.value("genesis")!=genesis)return {};
         using Source=pgn::wallet::PublicWorkSource;
         QJsonArray leases,reports,audits;
         for(const auto& row:Source::rows({{"state",last_},{"reports",last_.value("reports")},{"audits",last_.value("audits")}})){
@@ -101,7 +113,7 @@ public:
         using Source=pgn::wallet::PublicWorkSource;
         if(!read_){read_=true;last_=readKept(file_);}
         const auto& last=last_;
-        if(last.value("schema")!="PGN_LAST_TICKET_PAGE_V1"||last.value("genesis").toString().isEmpty()||last.value("genesis")!=page.value("genesis"))return page;
+        if(last.value("schema")!="PGN_LAST_TICKET_PAGE_V2"||last.value("genesis").toString().isEmpty()||last.value("genesis")!=page.value("genesis"))return page;
         const auto rows=[](const QJsonObject& from){return Source::rows({{"state",from},{"reports",from.value("reports")},{"audits",from.value("audits")}});};
         auto chain=rows(page);const auto known=rows(last);
         Source::addDates(chain,known);

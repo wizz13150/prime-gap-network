@@ -215,7 +215,7 @@ RPCMethod getpgnstate(){
     result.pushKV("merit_retarget_half_life_seconds",uint64_t(retarget->half_life_seconds));
     result.pushKV("merit_retarget_minimum_q16",uint64_t(retarget->higher_floor_q16&&tip.GetMedianTimePast()>=retarget->higher_floor_activation_mtp?std::max(retarget->retained_floor_q16,retarget->higher_floor_q16):retarget->retained_floor_q16));
   }
-  result.pushKV("range_origin",range.policy->Definition().origin.convert_to<std::string>());result.pushKV("ticket_width",range.policy->Definition().width.convert_to<std::string>());result.pushKV("range_limit",range.policy->Definition().limit.value_or(range.policy->Definition().origin+range.policy->Definition().width*range.policy->Definition().slots).convert_to<std::string>());result.pushKV("selection_window",range.policy->Definition().selection_window);
+  result.pushKV("range_origin",TicketGridOrigin(range.policy->Definition()).convert_to<std::string>());result.pushKV("ticket_width",range.policy->Definition().width.convert_to<std::string>());result.pushKV("range_limit",range.policy->Definition().limit.value_or(range.policy->Definition().origin+range.policy->Definition().width*range.policy->Definition().slots).convert_to<std::string>());result.pushKV("selection_window",range.policy->Definition().selection_window);
   if(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock).SelfReservation())
     result.pushKV("self_reservation_seconds",uint64_t{3600}); // self_reservations.py HOUR
   if(budget.schedule.scan.request.allow_time_leases)
@@ -228,7 +228,7 @@ RPCMethod getpgnstate(){
     item.pushKV("deadline_time",lease.time_lease->deadline);item.pushKV("lease_seconds",lease.owner.Request().lease_seconds);
    }else{item.pushKV("deadline_clock","ledger_height");item.pushKV("deadline",lease.deadline);}
    item.pushKV("state",lease.report_root?"submitted_pending_audits":"assigned");if(lease.report_root)item.pushKV("report_root",lease.report_root->GetHex());
-   const Integer number=(lease.assignment.start-range.policy->Definition().origin)/range.policy->Definition().width+1;item.pushKV("ticket_number",number.convert_to<std::string>());
+   const Integer number=(lease.assignment.start-TicketGridOrigin(range.policy->Definition()))/range.policy->Definition().width+1;item.pushKV("ticket_number",number.convert_to<std::string>());
    item.pushKV("miner_script",HexStr(lease.owner.Request().miner));item.pushKV("reward_script",HexStr(lease.owner.Request().reward));leases.push_back(item);
   }result.pushKV("leases",leases);return result;
  }};
@@ -531,7 +531,7 @@ RPCMethod getpgnscientificwork(){
   if(!work||!challenge||!policy)throw JSONRPCError(RPC_MISC_ERROR,"Native scientific challenge unavailable");
   UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_NATIVE_SCIENTIFIC_WORK1");
   out.pushKV("genesis",context->chain.GetHex());out.pushKV("parent",tip.GetBlockHash().GetHex());out.pushKV("height",tip.nHeight+1);out.pushKV("request_id",idText);
-  out.pushKV("ticket_number",((reservation->Start()-range.policy->Definition().origin)/range.policy->Definition().width+1).convert_to<std::string>());
+  out.pushKV("ticket_number",((reservation->Start()-TicketGridOrigin(range.policy->Definition()))/range.policy->Definition().width+1).convert_to<std::string>());
   out.pushKV("ticket",HexStr(context->range.ticket_id));out.pushKV("start",context->range.start.convert_to<std::string>());out.pushKV("length",context->range.length.convert_to<std::string>());
   out.pushKV("segments",uint64_t(context->range.segments));out.pushKV("report_root",HexStr(root));out.pushKV("work_id",work->GetHex());out.pushKV("challenge",*challenge);
   out.pushKV("miner_script",HexStr(reservation->MinerScript()));out.pushKV("reward_script",HexStr(reservation->RewardScript()));out.pushKV("target_numerator",context->policy.target_numerator.convert_to<std::string>());
@@ -1201,7 +1201,7 @@ static UniValue PgnAuditDrawOf(ChainstateManager& manager,const History& history
   const auto& science=science_of(*claim_parent);
   if(ranges.policy&&science.policy){
     const auto& pool=ranges.policy->Definition();
-    const Integer start=pool.origin+pool.width*range;
+    const Integer start=TicketRangeStart(pool,range);
     Integer end=start+pool.width;
     if(pool.limit&&end>*pool.limit)end=*pool.limit;
     if(end>start){
@@ -1433,7 +1433,7 @@ RPCMethod getpgngoldpriordraw()
       &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
   if(ranges.policy&&science.policy){
     const auto& pool=ranges.policy->Definition();
-    const Integer start=pool.origin+pool.width*range;
+    const Integer start=TicketRangeStart(pool,range);
     Integer end=start+pool.width;
     if(pool.limit&&end>*pool.limit)end=*pool.limit;
     if(end>start){
@@ -1723,7 +1723,7 @@ RPCMethod getpgncoverage(){
     qualified.emplace_back(report.range.start,report.range.start+report.range.length);
   }
   const auto& definition=policy.policy->Definition();
-  const auto coverage=BuildValidatedRangeCoverage(definition.origin,definition.width,qualified);
+  const auto coverage=BuildValidatedRangeCoverage(TicketGridOrigin(definition),definition.width,qualified);
   if(!coverage)throw JSONRPCError(RPC_MISC_ERROR,"Qualified ranges do not match the authenticated scientific grid");
   const Integer missing_end=coverage->contiguous_end+coverage->width;
   UniValue out{UniValue::VOBJ};
@@ -1894,7 +1894,7 @@ RPCMethod getpgnworkview(){
     const auto& row=*rows[index];const auto& commitment=row.report.commitment;
     const auto height=settledHeight(row);const auto* block=tip.GetAncestor(height);
     if(!block||!block->phashBlock||height<=0)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated Gold settlement held");
-    const Integer number=(row.range.start-domain.origin)/domain.width+1;
+    const Integer number=(row.range.start-TicketGridOrigin(domain))/domain.width+1;
     const Integer upper=row.range.start+row.range.length;
     UniValue lease{UniValue::VOBJ};lease.pushKV("request",commitment.request.GetHex());
     lease.pushKV("gold",!tickets.contains(&row));
@@ -1959,8 +1959,8 @@ RPCMethod getpgnticketatlas(){
    const auto history=ReadOwnHistory(manager);const auto& budget=*manager.m_options.pgn_candidate_science_budget;
    const auto policy=ReadChainRangePolicy(active.CoinsTip(),tip,history.archive,budget.schedule.archive,budget.policy);
    if(!policy.policy)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated range policy held");
-   const auto& definition=policy.policy->Definition();const Integer origin=definition.origin;
-   const Integer limit=definition.limit.value_or(origin+definition.width*definition.slots);
+   const auto& definition=policy.policy->Definition();const Integer origin=TicketGridOrigin(definition);
+   const Integer limit=definition.limit.value_or(definition.origin+definition.width*definition.slots);
    const auto integer=[](const UniValue& value)->Integer{
     const auto text=value.get_str();if(text.empty()||text.size()>160||(text.size()>1&&text.front()=='0')||
      !std::all_of(text.begin(),text.end(),[](char c){return c>='0'&&c<='9';}))

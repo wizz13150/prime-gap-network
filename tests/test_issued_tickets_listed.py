@@ -74,6 +74,7 @@ class LiveTickets(unittest.TestCase):
 class Page(unittest.TestCase):
     def test_live_tickets_lead_the_page(self):
         gateway = object.__new__(PlannedWorkGateway)
+        gateway.genesis = ""
         confirmed = {"request": "9" * 64, "ticket_number": "1", "start": "100", "end": "110"}
         view = {"state": {"leases": [confirmed], "active_lease_count": 40, "range_origin": "100",
                           "ticket_width": "10", "range_limit": "1000"}}

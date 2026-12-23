@@ -20,7 +20,7 @@ class SettledRanges(unittest.TestCase):
 
     def core(self, mode=None):
         self.g.mode = mode
-        self.g.window = list(range(FIRST, FIRST + 400))
+        self.g.window = list(range(FIRST, FIRST + 1000))  # Core GoldSelfDrawList
         self.g.light_door = LightDoor(clock=lambda: self.now)
         self.pages, self.closed, self.settled = [], set(), [FIRST]
         self.mutate = lambda view: None
@@ -81,6 +81,7 @@ class SettledRanges(unittest.TestCase):
 
     def test_all_400_settled_continues_using_only_admitted_ranges(self):
         self.core()
+        self.g.window = self.g.window[:400]  # a Core without the audit ledger lists self_window ranges
         self.settled = self.g.window[:]
         self.closed.add(FIRST+400)
         self.assertEqual(self.service.reserve().range, FIRST+401)

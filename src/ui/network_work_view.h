@@ -825,7 +825,8 @@ private:
         if(atlas_){std::optional<pgn::wallet::AtlasInteger> from;
             if(coverage.available)try{const auto value=snapshot_.value("scientific_coverage").toObject();
                 const auto end=pgn::wallet::atlasInteger(value.value("contiguous_end")),width=pgn::wallet::atlasInteger(value.value("range_width")),origin=pgn::wallet::atlasInteger(value.value("origin"));
-                if(width>0&&end>origin)from=std::max(origin,pgn::wallet::AtlasInteger(end-width*SettledTicketsShown));}catch(const std::exception&){}
+                // Nothing done from the first ticket up, but tickets done above it: the bar still opens at the first one.
+                if(width>0&&(end>origin||value.value("validated_ranges").toInteger()>0))from=std::max(origin,pgn::wallet::AtlasInteger(end-width*SettledTicketsShown));}catch(const std::exception&){}
             atlas_->setSettledFrom(from);}
         return coverage;
     }

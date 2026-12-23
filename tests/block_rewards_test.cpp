@@ -175,6 +175,22 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      QFile damaged(folder.filePath(genesis.left(16)+"-rewards.sqlite"));require(damaged.open(QIODevice::WriteOnly)&&damaged.write(QByteArray(9000,'x'))==9000,"fixture");damaged.close();
      Store repaired;require(repaired.open(folder.path(),genesis,"policy")&&!repaired.last()&&repaired.add(k1,28*65536,one.save())&&repaired.last(),"a damaged store was not replaced");
      Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");}
+    // Back to 1.48e20 on the same chain (23 Dec 2026): a store kept before is renumbered in place, never read again.
+    {QTemporaryDir folder;const QString genesis="551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd";
+     using Store=rewards::RewardStore;rewards::Ledger one(*parsed);rewards::BlockRewards k1,k2,k3;
+     require(one.add(1,QString(64,'1'),1700000000,block1,targets,book,&k1),"moved block refused");
+     const auto waiting=one.save();require(one.add(2,QString(64,'2'),1700000600,block2,targets,book,&k2),"moved block refused");
+     {Store store;require(store.open(folder.path(),genesis,"policy")&&store.beginReports()&&store.addReports(book.reports.values())&&store.endReports()&&store.add(k1,28*65536,waiting)&&store.add(k2,28*65536,waiting),"fixture");}
+     const auto path=folder.filePath(genesis.left(16)+"-rewards.sqlite");
+     const auto old=[&]{sqlite3* raw{};require(sqlite3_open(path.toUtf8().constData(),&raw)==SQLITE_OK&&sqlite3_exec(raw,"UPDATE meta SET value=replace(value,':6:',':5:') WHERE key='identity'",nullptr,nullptr,nullptr)==SQLITE_OK&&sqlite3_changes(raw)==1,"fixture");sqlite3_close(raw);};
+     old();
+     for(int pass=0;pass<2;++pass){Store moved;require(moved.open(folder.path(),genesis,"policy")&&moved.last()&&moved.last()->height==2,"the kept blocks were read again");
+      QStringList numbers;for(const auto& a:moved.block(2,QString(64,'2'))->awards)if(!a.ticketNumber.isEmpty())numbers<<a.ticketNumber;numbers.sort();
+      require(numbers==QStringList({"8007","8008","8009"}),"the kept rosettes did not follow their tickets, or moved twice");
+      for(const auto& r:book.reports)if(!r.ticketNumber.isEmpty())require(moved.report(r.request).ticketNumber==QString::number(r.ticketNumber.toLongLong()+8000),"a kept report kept its old number");
+      rewards::Ledger resumed(*parsed);require(resumed.restore(moved.last()->ledger)&&resumed.pendingClaims()==3&&resumed.height()==1,"the waiting rosettes were lost");
+      require(resumed.add(2,QString(64,'2'),1700000600,block2,targets,book,&k3),"fixture");int shifted=0;
+      for(const auto& a:k3.awards)if(!a.ticketNumber.isEmpty()){require(a.ticketNumber.toInt()>8000,"a waiting rosette kept its old number");++shifted;}require(shifted==3,"waiting rosettes without a ticket");}}
     // The explorer itself, on a chain of plain blocks: a second opening reads only what is new.
     {QTemporaryDir folder;const QString genesis(64,'5');int tip=30,coinbases=0,ticketPages=0;char branch='a';
      const auto hashOf=[&](int h){return QString::number(h).rightJustified(8,'0')+QString(56,h>25?branch:'a');};

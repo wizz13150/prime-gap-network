@@ -189,8 +189,9 @@ def receipt_hours(block):
 
 
 class ChainGoldClaims:
-    def __init__(self, call):
+    def __init__(self, call, shown=lambda number: str(number + 1)):
         self.call = call
+        self._shown = shown  # range of the chain -> the ticket number of Core's work view
         self._lock = Lock()
         self._scopes = {}  # height -> (claim block, request, report, owner) from the native draw
         self._blocks = []        # [(height, hash, claimed range or None)], heights 1.. in order
@@ -276,7 +277,7 @@ class ChainGoldClaims:
                 if (number is None or not scope or scope[0] != block
                         or not all(isinstance(value, str) and value for value in scope[1:])):
                     continue
-                key = (str(number + 1), *scope[1:])
+                key = (self._shown(number), *scope[1:])
                 # A draw ambiguous even within this branch must not override the native commitment.
                 result[key] = None if key in result else (h, block)
             return result
@@ -297,5 +298,5 @@ class ChainGoldClaims:
         """{ticket number: (height, block hash)} of the block where each ticket's Gold was claimed, as followed by
         the last pending() call. Read from the blocks already followed: no Core call."""
         with self._lock:
-            return {str(number + 1): (height, block_hash)
+            return {self._shown(number): (height, block_hash)
                     for height, block_hash, number in self._blocks if number is not None}

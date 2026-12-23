@@ -9,7 +9,24 @@ struct RangePoolDefinition {
     Integer origin,width,slots;uint32_t seed_delay,lease_blocks;
     uint32_t selection_window{};
     std::optional<Integer> limit{};
+    // Where the search continues after a move (GoldChainRules::ticket_move_from). Never encoded: the genesis payload
+    // and its identity do not change. ReadChainRangePolicy fills both from the rules of the chain. 0: no move.
+    uint64_t move_from{0};
+    uint64_t move_back{0};
 };
+// The first integer a ticket of this chain can cover: the genesis origin, or where the moved search starts.
+// Ticket number 1 starts there, so a number always gives a place: start = grid origin + (number - 1) x width.
+inline Integer TicketGridOrigin(const RangePoolDefinition& domain)
+{
+    return domain.move_from ? Integer{domain.origin - domain.width * domain.move_back} : domain.origin;
+}
+// Where the range `range` of the chain starts. Ranges below move_from keep their place for ever, at every height.
+inline Integer TicketRangeStart(const RangePoolDefinition& domain, uint64_t range)
+{
+    if (domain.move_from && range >= domain.move_from)
+        return TicketGridOrigin(domain) + domain.width * (range - domain.move_from);
+    return domain.origin + domain.width * range;
+}
 struct RangePolicyReadBudget {
     uint32_t maximum_outputs,maximum_integer_bytes;
     uint64_t maximum_script_bytes,maximum_payload_bytes;
