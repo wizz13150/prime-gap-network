@@ -50,7 +50,7 @@ QJsonObject test(bool late, bool mismatch=false)
     const auto pump=[](){ for(int n=0;n<4;++n) QApplication::processEvents(); };
     pump();
     auto table = view.findChild<QTableWidget *>("pgn-network-ticket-table");
-    auto refresh = view.findChild<QPushButton *>("pgn-network-work-refresh");
+    auto refresh = view.findChild<QPushButton *>("pgn-work-refresh");
     if (!refresh) for (auto *button : view.findChildren<QPushButton *>())
         if (button->text()=="Refresh") refresh=button;
     if (!refresh || !table || table->rowCount()!=20) std::exit(3);
@@ -108,7 +108,7 @@ QJsonObject staleDetail()
     view.resize(1200,850);view.show();
     const auto pump=[](){for(int n=0;n<4;++n) QApplication::processEvents();};
     pump();
-    auto* refresh=view.findChild<QPushButton *>("pgn-network-work-refresh");
+    auto* refresh=view.findChild<QPushButton *>("pgn-work-refresh");
     if(!refresh)for(auto* button:view.findChildren<QPushButton *>())
         if(button->text()=="Refresh")refresh=button;
     if(!refresh)std::exit(4);
