@@ -82,6 +82,9 @@ int main(int argc,char** argv){
     world.say(noisy,"BUY CHEAP COINS NOW >>> totally-not-a-scam.example",12);
     world.say(gapfan,"My rig found its first Gold tonight.",9);
     world.say(wizz,"Well done! Roles, channels and moderation are now decided here, signed by our wallets.",4);
+    // Emoji: the pictures that come with Horizon inside a sentence, and large in a message made only of emoji.
+    world.say(gapfan,QString::fromUtf8("A :gap: of merit 31.4 \U0001F525 two audits done :audit: and a :gold: for the block \U0001F389"),3);
+    world.say(dejan,QString::fromUtf8(":gold: :theorem: \U0001F44F"),2);
     const QString spam=world.messages[4].id,pinned=world.messages[0].id;
     // Some members chose a profile picture, the others keep their coloured initials.
     world.faces=std::make_shared<const QHash<QString,Face>>(QHash<QString,Face>{{wizz,portrait("#2b7a78","#def2f1")},{rob,portrait("#7b4fa3","#f1e4ff")},{mart,portrait("#c9902b","#fff3d6")},{dejan,portrait("#2f6fb0","#e0efff")}});
@@ -171,6 +174,10 @@ int main(int argc,char** argv){
         need(asked.contains("noface")&&world.state->faceless.contains(mart),"Removing a profile picture was not decided");
         save("chat-15-photo-retiree");
     }
+    // The emoji picker, opened from its button over the message box.
+    {auto* open=view.findChild<QPushButton*>("pgn-social-format-emoji");need(open&&open->isEnabled(),"The message box has no emoji button that can be used");open->click();for(int i=0;i<10;++i)app.processEvents();
+     auto* picker=view.findChild<QFrame*>("pgn-social-emoji-picker");need(picker&&picker->isVisible(),"The emoji picker did not open");
+     save("chat-17-emojis-selecteur",{picker});picker->hide();for(int i=0;i<5;++i)app.processEvents();}
     // The profile button at the top right of the window, with the picture of the identity in use.
     {QWidget bar;bar.setStyleSheet("background:#061b22;");auto* line=new QHBoxLayout(&bar);line->setContentsMargins(24,12,24,12);line->addStretch(1);
      auto* button=ui::createPublicProfileButton(&bar);line->addWidget(button);bar.resize(360,60);bar.show();for(int i=0;i<10;++i)app.processEvents();
