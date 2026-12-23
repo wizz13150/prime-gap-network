@@ -3,6 +3,7 @@ le ticket suivant, toute attente sera complètement invisible »).
 
 A node keeps one live ticket per worker number (voie B). A card has two numbers, its own and the one 32 above, and its
 rounds alternate between them. Nothing changes for the nodes: these tests ask the real door over HTTP."""
+from contextlib import contextmanager
 import tempfile
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest import mock
 import test_light_miner_door_client as base  # sets the engine path
 import light_work_client  # noqa: E402
 import self_reservations  # noqa: E402
+import compact_audit_worker as cycle_worker  # noqa: E402
 import light_ticket_cycle as cycle  # noqa: E402
 import test_pause_entre_deux_tickets as pause  # noqa: E402
 import test_self_ticket_planned_work as own  # noqa: E402
@@ -182,13 +184,14 @@ class TheCardNeverWaits(unittest.TestCase):
     """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
     ANSWER = 2.0
 
-    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, newcomer=False, refusals=0):
+    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, newcomer=False, refusals=0,
+                  autonomous=None):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
                 pause.sleep(3.0)
                 miner.node.stage(ticket)
             miner = pause.Miner(folder, stage=stage)
-            miner.node, miner.asked = TwoNumbers(), []
+            miner.node, miner.asked, miner.handoff.autonomous = TwoNumbers(), [], autonomous
 
             def slow(anchor, script, number, **options):
                 miner.asked.append((number, pause.monotonic()))
@@ -248,6 +251,33 @@ class TheCardNeverWaits(unittest.TestCase):
         print("\nGPU idle: " + ", ".join(f"{name} {1000 * gap:.0f} ms" for name, gap in gaps.items()))
         self.assertLess(max(gaps.values()), 0.3, gaps)
         self.assertGreaterEqual(min(gaps.values()), 0, gaps)
+
+    def test_no_audit_is_asked_for_before_the_time_left_says_so(self):
+        """Ticket 412 of bench 76: a card kept a report's second audit during its whole ticket of 24 minutes."""
+        asked = []
+        ask = cycle_worker.CompactAuditHandoff.request_lookup
+
+        def noted(handoff, **options):
+            asked.append(pause.monotonic())
+            return ask(handoff, **options)
+
+        @contextmanager
+        def late(miner, prepare, check, take_audits):
+            timers = [pause.Timer(4.0, take_audits), pause.Timer(pause.SEARCH - 1, prepare)]
+            for timer in timers:
+                timer.start()
+            try:
+                yield
+            finally:
+                for timer in timers:
+                    timer.cancel()
+        with mock.patch.object(cycle_worker.CompactAuditHandoff, "request_lookup", noted), \
+                mock.patch.object(pause.Miner, "prepare_before_end", late):
+            miner = self.run_miner(audits=2, autonomous=mock.Mock())
+        begin, end = miner.at("search 0"), miner.at("end 0")
+        during = [round(at - begin, 1) for at in asked if begin - 0.3 < at < end]
+        self.assertGreater(min(during), 3.5, during)
+        self.assertLess(miner.at("audit 0") - end, 0.3)
 
     def test_a_slow_card_asks_near_the_end_so_that_its_hour_does_not_run_out(self):
         miner = self.run_miner(last_ticket=cycle.RESERVE_AT_START_SECONDS + 1)

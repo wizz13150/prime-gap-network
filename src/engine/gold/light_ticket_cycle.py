@@ -1225,6 +1225,11 @@ class LightTicketCycle:
                     if prepared_audit is None or not prepared_audit.done():
                         early_lookup = audit_handoff.request_lookup()
 
+                def take_audits():
+                    nonlocal early_lookup
+                    if prepared_audit is not None and not stopping() and not self.draining():
+                        early_lookup = audit_handoff.request_lookup()
+
                 def start_closing_check(*, early=False):
                     if not next_preparation or final_validation or stopping():
                         return
@@ -1241,7 +1246,7 @@ class LightTicketCycle:
 
                     final_validation.append(network.submit(validate))
 
-                prefetch = (prepare_during_search(schedule_next, lambda: start_closing_check(early=True))
+                prefetch = (prepare_during_search(schedule_next, lambda: start_closing_check(early=True), take_audits)
                             if (prepare_during_search is not None and follow_gold_plan and audit_handoff
                                 and following and len(pending) + 1 < MAX_PENDING_REPORTS)
                             else nullcontext())
@@ -1255,10 +1260,6 @@ class LightTicketCycle:
                         if local_rounds:
                             raise
                 saved = self._planned_report_path(assignment["ticket"])
-                if (follow_gold_plan and prepared_audit is not None and not self.draining()
-                        and getattr(audit_handoff, "autonomous", None) is not None):
-                    # Let the owner decide while the card computes this ticket.
-                    early_lookup = audit_handoff.request_lookup()
                 if follow_gold_plan and following is not None and self._reserves_at_start(round_index):
                     reserve_next(staged, at_start=True)
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):

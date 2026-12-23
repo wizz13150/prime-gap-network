@@ -258,10 +258,10 @@ class LiveTicket(Case):
     def job(self):
         return dict(ticket_id=NATIVE, start=str(START), end=str(START + WIDTH))
 
-    def drive(self, samples, *, prepare=None, check=None, pause=0.35):
+    def drive(self, samples, *, prepare=None, check=None, audits=None, pause=0.35):
         folder = self.ticket_folder()
         self.progress.announce("computing", work())
-        context = (self.progress.prepare_before_search_finishes(prepare, check)
+        context = (self.progress.prepare_before_search_finishes(prepare, check, audits)
                    if prepare is not None else None)
         if context is not None:
             context.__enter__()
@@ -297,6 +297,16 @@ class LiveTicket(Case):
         self.drive([(1000, 1.0), (WIDTH - 5, 1.0), (WIDTH - 1, 10.0)],
                    prepare=lambda: calls.append("prepare"), check=lambda: calls.append("check"))
         self.assertEqual(calls, ["prepare", "check"])
+
+    def test_the_next_audits_are_taken_with_three_minutes_left(self):
+        """Taken as the ticket began, an audit stayed closed to everybody for a whole ticket (ticket 412, bench 76)."""
+        calls = []
+        self.drive([(1000, 1.0), (WIDTH - 190, 1.0)], prepare=lambda: calls.append("prepare"),
+                   audits=lambda: calls.append("audits"))
+        self.assertEqual(calls, [])
+        self.drive([(WIDTH - 170, 1.0), (WIDTH - 100, 1.0), (WIDTH - 5, 1.0)], prepare=lambda: calls.append("prepare"),
+                   audits=lambda: calls.append("audits"))
+        self.assertEqual(calls, ["audits", "prepare"])
 
     def test_a_failed_early_preparation_does_not_freeze_the_display(self):
         def broken():
