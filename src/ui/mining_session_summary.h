@@ -87,7 +87,7 @@ public:
     // Wide enough for its longest lines, so that neither a label nor the three buttons are cut while the panel has room.
     QSize sizeHint()const override{
         QFont font("Consolas");font.setPixelSize(13);const QFontMetrics line(font);int wide=0;
-        for(const auto& [label,value]:{std::pair{"Registered operators","8888"},std::pair{"Reported search","≈ 888.8 Tpos/s"},std::pair{"Avg search/ticket","88h 88m"}})
+        for(const auto& [label,value]:{std::pair{"Registered operators","8888"},std::pair{"Reported search","≈ 888.8 Tpos/s"},std::pair{"Avg search/range","88h 88m"}})
             wide=std::max(wide,line.horizontalAdvance(QString::fromUtf8(label))+line.horizontalAdvance(QString::fromUtf8(value)));
         return {wide+10+16+12,0};  // gap and margin of a row, side margins, scroll bar
     }
@@ -150,20 +150,20 @@ public:
         update();
     }
 protected:
-    bool event(QEvent* event)override{if(event->type()==QEvent::ToolTip){auto* help=static_cast<QHelpEvent*>(event);if(trackedRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),"Distinct tickets calculated, still running or paused on this client, within the selected period.",this,trackedRect_.toRect());}else if(timingRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),QString("Average compute time of %1 complete search tickets measured from the start. Audits and waiting are excluded. Partial or interrupted clock measurements are excluded.").arg(scope().value("completed_timed_tickets").toVariant().toLongLong()),this,timingRect_.toRect());}else if(rosettesRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),"Discovered rosettes against each ticket's original unrounded target. These counts do not mean audited, accepted or paid. A dash means older statistics did not retain that complete count.",this,rosettesRect_.toRect());}else QToolTip::hideText();event->accept();return true;}return QWidget::event(event);}
+    bool event(QEvent* event)override{if(event->type()==QEvent::ToolTip){auto* help=static_cast<QHelpEvent*>(event);if(trackedRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),"Distinct ranges computed, still running or paused on this client, within the selected period.",this,trackedRect_.toRect());}else if(timingRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),QString("Average compute time of %1 complete ranges measured from the start. Audits and waiting are excluded. Partial or interrupted clock measurements are excluded.").arg(scope().value("completed_timed_tickets").toVariant().toLongLong()),this,timingRect_.toRect());}else if(rosettesRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),"Rosettes found in each range, against its ticket's original unrounded target. These counts do not mean audited, accepted or paid. A dash means older statistics did not retain that complete count.",this,rosettesRect_.toRect());}else QToolTip::hideText();event->accept();return true;}return QWidget::event(event);}
     void contextMenuEvent(QContextMenuEvent* event)override{
-        QMenu menu(this);auto* detail=menu.addMenu("Tickets/h details");
+        QMenu menu(this);auto* detail=menu.addMenu("Ranges/h details");
         const auto observed=productivity_.value("observed").toObject();
         auto* caption=detail->addAction("Observed · includes confirmed waiting");caption->setEnabled(false);
         for(const auto& item:observed.value("devices").toArray()){
             const auto row=item.toObject();const auto value=row.value("tickets_per_hour");
             const auto seconds=row.value("wall_time_ns").toString().toDouble()/1e9;
-            const auto text=value.isDouble()?QString("%1 · %2 tickets/h · %3s").arg(row.value("label").toString(),QString::number(value.toDouble(),'g',4),QString::number(seconds,'f',0)):QString("%1 · %2").arg(row.value("label").toString(),row.value("state").toString());
+            const auto text=value.isDouble()?QString("%1 · %2 ranges/h · %3s").arg(row.value("label").toString(),QString::number(value.toDouble(),'g',4),QString::number(seconds,'f',0)):QString("%1 · %2").arg(row.value("label").toString(),row.value("state").toString());
             detail->addAction(text)->setEnabled(false);
         }
         detail->addSeparator();detail->addAction("Calculation estimate · excludes waiting")->setEnabled(false);
         for(const auto& item:productivity_.value("devices").toArray()){
-            const auto row=item.toObject();const auto value=row.value("tickets_per_hour");detail->addAction(QString("%1 · %2").arg(row.value("label").toString(),value.isDouble()?QString::number(value.toDouble(),'g',4)+" tickets/h":QString("—")))->setEnabled(false);
+            const auto row=item.toObject();const auto value=row.value("tickets_per_hour");detail->addAction(QString("%1 · %2").arg(row.value("label").toString(),value.isDouble()?QString::number(value.toDouble(),'g',4)+" ranges/h":QString("—")))->setEnabled(false);
         }
         menu.addSeparator();auto* positions=menu.addAction("Copy exact positions");auto* tests=menu.addAction("Copy exact test count");auto* start=menu.addAction("Copy exact range start");auto* end=menu.addAction("Copy exact range end (exclusive)");const auto chosen=menu.exec(event->globalPos());if(chosen==positions)QGuiApplication::clipboard()->setText(scalar(scope(),"positions"));else if(chosen==tests)QGuiApplication::clipboard()->setText(scalar(scope(),"tests"));else if(chosen==start)QGuiApplication::clipboard()->setText(scalar(context_,"start"));else if(chosen==end)QGuiApplication::clipboard()->setText(scalar(context_,"end"));
     }
@@ -176,7 +176,7 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.setRenderHint(QPainter::TextAntialiasing);
-        const QStringList labels{"Tickets computed","Local tickets","Integers","PRP tests","Active time","Avg search/ticket","Gold","Silver","Bronze","Rust","Largest gap"};
+        const QStringList labels{"Ranges computed","Local ranges","Integers","PRP tests","Active time","Avg search/range","Gold","Silver","Bronze","Rust","Largest gap"};
         const auto& data=scope();const auto v=values();
         const auto network=networkSummary();
         const auto coverage=networkBitCoverage(coreMetrics_,coreGenesis_,context_.value("bits").toInt(),coreReceived_.isValid()?coreReceived_.elapsed():90001);
@@ -232,7 +232,7 @@ protected:
         setProperty("pgn_summary_range_regions",QJsonArray{QJsonObject{{"text",domain},{"y",domainRect.y()-offset},{"height",domainRect.height()},{"font_px",font.pixelSize()}}});
         const auto observed=productivity_.value("observed").toObject().value("total_tickets_per_hour");
         const auto total=observed.isDouble()?observed:productivity_.value("total_tickets_per_hour");const QString rate=total.isDouble()?(observed.isDouble()?QString{}:QString("≈ "))+QString::number(total.toDouble(),'g',3):QString("—");
-        const double rateY=y;row("Tickets/h",rate,rateHeight);setProperty("pgn_productivity_regions",QJsonArray{QJsonObject{{"label","Tickets/h"},{"value",rate},{"y",rateY-offset},{"height",rateHeight}}});
+        const double rateY=y;row("Ranges/h",rate,rateHeight);setProperty("pgn_productivity_regions",QJsonArray{QJsonObject{{"label","Ranges/h"},{"value",rate},{"y",rateY-offset},{"height",rateHeight}}});
         p.setPen(QColor("#2b5961"));p.drawLine(QPointF(left,y+3),QPointF(left+usable,y+3));y+=8;
         p.setFont(font);p.setPen(QColor(networkDelayed?"#edc17c":"#69efc5"));
         const auto seconds=network.value("window_seconds").toInteger();

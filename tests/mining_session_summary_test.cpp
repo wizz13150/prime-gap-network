@@ -52,7 +52,7 @@ int main(int argc,char** argv){
     require(pgn::ui::ticketProductivity({devices.last()},"200000000000000").value("total_tickets_per_hour").isNull());
     for(const auto& size:QList<QSize>{{147,260},{275,560}}){
         view.resize(size);view.presentProductivity(devices,"200000000000000");app.processEvents();QPixmap image(size);view.render(&image);
-        const auto rows=view.property("pgn_productivity_regions").toJsonArray();require(rows.size()==1&&rows.first().toObject().value("label")=="Tickets/h"&&rows.first().toObject().value("value")=="≈ 18");verifyReadableLayout();
+        const auto rows=view.property("pgn_productivity_regions").toJsonArray();require(rows.size()==1&&rows.first().toObject().value("label")=="Ranges/h"&&rows.first().toObject().value("value")=="≈ 18");verifyReadableLayout();
         if(argc>1)require(image.save(QDir(QString::fromLocal8Bit(argv[1])).filePath(QString("productivity-%1x%2.png").arg(size.width()).arg(size.height()))));
     }
     auto* history=view.findChild<QPushButton*>("pgn-summary-history");history->click();require(history->isChecked()&&view.property("pgn_summary_scope")=="history");require(view.property("pgn_summary_range_start")=="30000000000000000000000000000");
@@ -74,9 +74,9 @@ int main(int argc,char** argv){
     view.resize(420,780);view.present(measuredScope,scope,networkPacket);view.findChild<QPushButton*>("pgn-summary-session")->click();render();
     const auto valueOf=[&](const QString& label){for(const auto& item:view.property("pgn_summary_layout_regions").toJsonArray()){const auto row=item.toObject();if(row.value("label")==label)return row.value("text").toString();}return QString{};};
     require(valueOf("Gold")=="1"&&valueOf("Silver")=="2"&&valueOf("Bronze")=="3"&&valueOf("Rust")=="4");
-    require(valueOf("Avg search/ticket")=="200.0 s");verifyReadableLayout();
+    require(valueOf("Avg search/range")=="200.0 s");verifyReadableLayout();
     view.presentNetworkTicketCounts(38,32);render();
-    require(valueOf("Network tickets")=="38"&&valueOf("Confirmed tickets")=="32"&&valueOf("Tickets computed")=="9");
+    require(valueOf("Network tickets")=="38"&&valueOf("Confirmed tickets")=="32"&&valueOf("Ranges computed")=="9");
     {const auto reporting=valueOf("Reporting miners");require(!reporting.isEmpty()&&valueOf("Active miners").isEmpty());
      // Every miner who holds a ticket is active, even before this gateway has seen a report from them.
      const QJsonObject gold{{"height",10},{"gold_blocks",3},{"genesis",""}};auto searching=gold;searching.insert("searching_miners",4321);
@@ -86,9 +86,9 @@ int main(int argc,char** argv){
      searching.insert("searching_tickets",0);searching.insert("searching_miners",0);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")==reporting);}
     view.presentNetworkTicketCounts(-1,-1);render();
     if(argc>1)require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("rosettes-and-measured-search.png")));
-    view.findChild<QPushButton*>("pgn-summary-history")->click();render();require(valueOf("Silver")=="—"&&valueOf("Avg search/ticket")=="—");
+    view.findChild<QPushButton*>("pgn-summary-history")->click();render();require(valueOf("Silver")=="—"&&valueOf("Avg search/range")=="—");
     view.presentTicket(measuredScope);auto auditContext=networkPacket;auditContext.insert("work_role","audit");view.present(measuredScope,scope,auditContext);
-    view.findChild<QPushButton*>("pgn-summary-ticket")->click();render();require(valueOf("Gold")=="—"&&valueOf("Silver")=="—"&&valueOf("Avg search/ticket")=="—");
+    view.findChild<QPushButton*>("pgn-summary-ticket")->click();render();require(valueOf("Gold")=="—"&&valueOf("Silver")=="—"&&valueOf("Avg search/range")=="—");
     view.present(measuredScope,scope,networkPacket);view.findChild<QPushButton*>("pgn-summary-session")->click();render();
     // Real widget clock and adapter, synthetic counters: no mining benchmark.
     QElapsedTimer measured;measured.start();QJsonObject measuredDevice{{"id","observed-widget"},{"kind","GPU"},{"label","Test GPU"},{"active",true},{"selected",true},{"counter_fresh",true},{"counter_epoch","widget-fixture"},{"positions_per_second",1e12},{"completed_positions","0"}};

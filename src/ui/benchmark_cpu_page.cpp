@@ -292,7 +292,7 @@ private:
                                       "again. This result is kept here but is not comparable.").arg(spread)) +
             "\n" + verdictSentence(v, t.driftPercent));
         const auto width = latestTicketWidth(data_);
-        meaning_->setText(width > 0 ? QStringLiteral("On this processor alone, one ticket of this network (%1 positions) "
+        meaning_->setText(width > 0 ? QStringLiteral("On this processor alone, one range of this network (%1 positions) "
                                                      "takes %2.")
                                           .arg(QString::number(double(width), 'g', 3))
                                           .arg(QString::fromStdString(duration(double(width) / t.rate)))

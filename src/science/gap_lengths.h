@@ -178,7 +178,7 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
     auto draws = freeGaps(tickets);
     r.gaps = int(draws.size());
     if (r.gaps < MinGaps) {
-        r.error = QStringLiteral("%1 kept gap(s) above their ticket's level: at least %2 are needed.").arg(r.gaps).arg(MinGaps);
+        r.error = QStringLiteral("%1 kept gap(s) above their range's level: at least %2 are needed.").arg(r.gaps).arg(MinGaps);
         return r;
     }
     int longest = 0;
