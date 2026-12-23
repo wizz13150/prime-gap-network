@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
     sources.fullNode = true;
     sources.genesis = genesis;
     sources.minerState = argc > 3 ? QString::fromLocal8Bit(argv[3]) : QString();
-    sources.disclosures = [genesis](pgn::ui::NumberLensReply reply) {
+    sources.disclosures = [genesis](pgn::ui::NumberLensReply reply, std::function<void(int, int)> progress) {
         static int asked = 0;
         if (starting(asked)) return reply({}, "Verified Core connection required");
         pgn::wallet::readDisclosedReports(genesis, "full_node", [](int offset, pgn::wallet::DisclosedPageReply page) {
@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
             // The same joining of each ticket with its report and audits as CoreRuntime::readWorkView.
             const bool bound = pgn::wallet::bindNativeTicketRows(view, {});
             page(bound ? view : QJsonObject{}, bound ? QString() : QStringLiteral("Native ticket evidence mismatch"));
-        }, std::move(reply));
+        }, std::move(reply), std::move(progress));
     };
     sources.blocks.tip = [](std::function<void(int, QString, QString)> reply) {
         static int asked = 0;

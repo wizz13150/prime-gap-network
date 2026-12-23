@@ -7,14 +7,20 @@
 // browser refuses downloads and new windows, so the host does both itself.
 
 #include <QByteArray>
+#include <QFile>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QString>
 #include <QUrl>
 
+#include <atomic>
+#include <exception>
+#include <functional>
 #include <optional>
 
 namespace pgn::ui::number_lens {
@@ -37,6 +43,75 @@ struct ExportFile {
     QString fileName, mimeType;
     QByteArray bytes;
 };
+
+// Writes a file whole or not at all: the rows go to a temporary file beside it, which takes its name only once every
+// byte is there (QSaveFile). An error, an interruption or a closed Horizon leaves the former file, or none.
+// write returns why the file cannot be whole, or nothing. Returns the same, or nothing once the file is saved.
+struct ExportRun {
+    std::atomic<qsizetype> done{0}, total{0};  // rows written, rows in all (0: not known before the end)
+    std::atomic_bool stop{false};              // asked by the user or by a closing Horizon
+    QString note;                              // what the user must know of the saved file; read once it is written
+    std::function<bool(qsizetype, qsizetype)> step()
+    {
+        return [this](qsizetype now, qsizetype all) { done = now; total = all; return !stop; };
+    }
+};
+using ExportWrite = std::function<QString(QIODevice&, ExportRun&)>;
+// A write that a full disk cuts short is not an error for QSaveFile (seen with Qt 6.4.2): it is one here.
+class WholeFile final : public QSaveFile {
+public:
+    using QSaveFile::QSaveFile;
+    bool cut = false;
+
+protected:
+    qint64 writeData(const char* data, qint64 size) override
+    {
+        const auto done = QSaveFile::writeData(data, size);
+        if (done != size) {
+            cut = true;
+            cancelWriting();
+        }
+        return done;
+    }
+};
+inline QString saveWhole(const QString& path, const ExportWrite& write, ExportRun& run)
+{
+    WholeFile out(path);
+    const auto refused = [&out, &path] {
+        return QFile::exists(path) ? QStringLiteral("%1: close the file if another program has it open, or save under another name").arg(out.errorString())
+                                   : out.errorString();
+    };
+    if (!out.open(QIODevice::WriteOnly)) return refused();
+    try {
+        if (const auto why = write(out, run); !why.isEmpty()) return why;
+        if (run.stop) return QStringLiteral("cancelled");
+    } catch (const std::exception& why) {
+        return QString::fromUtf8(why.what());
+    }
+    if (out.commit()) return {};  // refused after any write that failed
+    if (out.cut) return QStringLiteral("the disk is full or refuses the file: free some space, or save it elsewhere");
+    return refused();
+}
+
+// The bytes QJsonDocument would give for `object` holding `count` rows in its array `key`, one row in memory at a time.
+template <class Row>
+void writeJsonRows(QIODevice& out, QJsonObject object, const QString& key, qsizetype count, Row row,
+                   const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+{
+    object.insert(key, QJsonArray{});
+    const auto frame = QJsonDocument(object).toJson(QJsonDocument::Indented);
+    const auto open = "\n    \"" + key.toUtf8() + "\": [\n";
+    const auto at = frame.indexOf(open) + open.size();
+    out.write(frame.left(at));
+    for (qsizetype i = 0; i < count; ++i) {
+        if (step && !step(i, count)) return;
+        auto text = QJsonDocument(row(i)).toJson(QJsonDocument::Indented);
+        text.chop(1);
+        text.replace("\n", "\n        ");
+        out.write("        " + text + (i + 1 < count ? ",\n" : "\n"));
+    }
+    out.write(frame.mid(at));
+}
 
 inline bool exportFileName(const QString& name)
 {
@@ -74,35 +149,59 @@ inline std::optional<QUrl> pageLink(const QByteArray& html, const QString& text)
 
 // The rows a Workbench selection exports (Alex, 21 Dec 2026): [block, report, lower prime, gap] each, checked one by
 // one because they come from the page. The upper prime and the merit are worked out here, never taken from it.
-inline std::optional<QByteArray> selectionCsv(const QJsonArray& rows, QString* error)
+// A gap of this computer's reports has no block: height -1.
+struct SelectedGap {
+    qint64 height{}, gap{};
+    QString report, lower, upper;
+    double merit{};
+};
+inline std::optional<SelectedGap> selectedGap(const QJsonArray& row)
 {
     static const QRegularExpression request(QStringLiteral("^[A-Za-z0-9_.:-]{1,96}$")), prime(QStringLiteral("^[1-9][0-9]{0,79}$"));
-    const auto fail = [error](const QString& why) { if (error) *error = why; return std::optional<QByteArray>{}; };
-    if (rows.isEmpty()) return fail(QStringLiteral("the selection is empty"));
-    if (rows.size() > 50000) return fail(QStringLiteral("the selection holds more than 50,000 gaps"));
-    QByteArray out("block,report,lower_prime,upper_prime,gap,merit\n");
-    for (const auto& value : rows) {
-        const auto row = value.toArray();
-        if (row.size() != 4 || !row.at(0).isDouble() || !row.at(3).isDouble()) return fail(QStringLiteral("a row of the selection is malformed"));
-        const double height = row.at(0).toDouble(), gap = row.at(3).toDouble();
-        const auto report = row.at(1).toString(), lower = row.at(2).toString();
-        if (height < 0 || height > 1e9 || height != std::floor(height) || gap < 1 || gap > 1e7 || gap != std::floor(gap) ||
-            !request.match(report).hasMatch() || !prime.match(lower).hasMatch())
-            return fail(QStringLiteral("a row of the selection is malformed"));
-        // Upper prime: decimal addition, exact at any size.
-        QByteArray upper = lower.toLatin1();
-        qint64 carry = qint64(gap);
-        for (int i = upper.size() - 1; i >= 0 && carry; --i) {
-            const qint64 digit = (upper[i] - '0') + carry;
-            upper[i] = char('0' + digit % 10);
-            carry = digit / 10;
-        }
-        if (carry) upper.prepend(QByteArray::number(carry));
-        const long double ln = std::log(std::stold(lower.toStdString()));
-        out += QByteArray::number(qint64(height)) + ',' + report.toLatin1() + ',' + lower.toLatin1() + ',' + upper + ',' +
-               QByteArray::number(qint64(gap)) + ',' + QByteArray::number(double(gap / ln), 'f', 6) + '\n';
+    if (row.size() < 4 || !row.at(0).isDouble() || !row.at(3).isDouble()) return std::nullopt;
+    const double height = row.at(0).toDouble(), gap = row.at(3).toDouble();
+    SelectedGap out{row.at(0).toInteger(-1), row.at(3).toInteger(), row.at(1).toString(), row.at(2).toString(), {}, 0};
+    if (height < -1 || height > 1e9 || height != std::floor(height) || gap < 1 || gap > 1e7 || gap != std::floor(gap) ||
+        !request.match(out.report).hasMatch() || !prime.match(out.lower).hasMatch())
+        return std::nullopt;
+    // Upper prime: decimal addition, exact at any size.
+    QByteArray upper = out.lower.toLatin1();
+    qint64 carry = out.gap;
+    for (int i = upper.size() - 1; i >= 0 && carry; --i) {
+        const qint64 digit = (upper[i] - '0') + carry;
+        upper[i] = char('0' + digit % 10);
+        carry = digit / 10;
     }
+    if (carry) upper.prepend(QByteArray::number(carry));
+    out.upper = QString::fromLatin1(upper);
+    out.merit = double(gap / std::log(std::stold(out.lower.toStdString())));
     return out;
+}
+// Both return why the file cannot be whole, or nothing.
+inline QString writeSelectionCsv(const QJsonArray& rows, QIODevice& out, const std::function<bool(qsizetype, qsizetype)>& step = {})
+{
+    if (rows.isEmpty()) return QStringLiteral("the selection is empty");
+    out.write("block,report,lower_prime,upper_prime,gap,merit\n");
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        if (step && !step(i, rows.size())) return QStringLiteral("cancelled");
+        const auto gap = selectedGap(rows.at(i).toArray());
+        if (!gap) return QStringLiteral("a row of the selection is malformed");
+        out.write((gap->height < 0 ? QByteArray() : QByteArray::number(gap->height)) + ',' + gap->report.toLatin1() + ',' + gap->lower.toLatin1() + ',' + gap->upper.toLatin1() +
+                  ',' + QByteArray::number(gap->gap) + ',' + QByteArray::number(gap->merit, 'f', 6) + '\n');
+    }
+    return {};
+}
+inline QString writeSelectionJson(const QJsonArray& rows, const QJsonObject& head, QIODevice& out,
+                                  const std::function<bool(qsizetype, qsizetype)>& step = {})
+{
+    bool whole = true;
+    writeJsonRows(out, head, QStringLiteral("gaps"), rows.size(), [&](qsizetype i) {
+        const auto gap = selectedGap(rows.at(i).toArray());
+        whole = whole && gap;
+        return gap ? QJsonObject{{"block", gap->height < 0 ? QJsonValue() : QJsonValue(gap->height)}, {"report", gap->report}, {"lower_prime", gap->lower}, {"upper_prime", gap->upper},
+                                 {"gap", gap->gap}, {"merit", gap->merit}} : QJsonObject{};
+    }, step);
+    return whole ? QString() : QStringLiteral("a row of the selection is malformed");
 }
 
 }  // namespace pgn::ui::number_lens

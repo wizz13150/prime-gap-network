@@ -73,25 +73,11 @@ inline void run(QApplication& app,const QString& path){
     }
     auto child=s;Availability childAvailability{AccessAction::RemoveContent,"reply",{},{},true,{}};childAvailability.scope=AccessScope::Forum;childAvailability.parent="topic-a";child.availability.append(childAvailability);
     auto childRequest=request(child,AccessAction::RemoveContent,"reply");childRequest.scope=AccessScope::Forum;childRequest.parent="topic-a";expect(unavailable(&child,childRequest,true).isEmpty(),"Reply parent availability lost");childRequest.parent="topic-b";expect(!unavailable(&child,childRequest,true).isEmpty(),"Reply action escaped its parent topic");
-    int mutations=0;Services manage;manage.manage=[&](auto operation,auto done){expect(operation.permissions.contains("VIEW_CHANNEL")&&!operation.permissions.contains("View channel"),"Display label used as canonical permission");++mutations;done(AccessResult{operation.identity,operation.community,operation.channel,operation.requestId,AccessOutcome::Denied,"Current service policy denies this request",{}});};
-    s.availability.append({AccessAction::EditRole,{},"member",{},true,{}});
-    ui::SocialAccessDialog accessDialog(identity(),s,manage,"general",{});accessDialog.show();app.processEvents();
-    auto* roles=control<QListWidget>(accessDialog,"pgn-social-role-list");roles->setCurrentRow(1);control<QLineEdit>(accessDialog,"pgn-social-role-name")->setText("Requested local edit");
-    control<QPushButton>(accessDialog,"pgn-social-save-role")->click();expect(mutations==1&&control<QLabel>(accessDialog,"pgn-social-access-status")->text().contains("Denied"),"Service refusal not explicit");
-    expect(roles->item(1)->text()=="Member","Client optimistically changed role");accessDialog.close();
-    std::function<void(AccessResult)> pendingAction;AccessRequest pendingOperation;Services deferred;deferred.manage=[&](auto operation,auto done){pendingOperation=operation;pendingAction=done;};
-    ui::SocialAccessDialog pendingDialog(identity(),s,deferred,"general",{});pendingDialog.show();control<QListWidget>(pendingDialog,"pgn-social-role-list")->setCurrentRow(1);control<QPushButton>(pendingDialog,"pgn-social-save-role")->click();expect(bool(pendingAction),"No pending role action");
-    auto changed=s.session;changed.state=AuthState::Revoked;pendingDialog.invalidateAccess(changed,"Session revoked");pendingAction({pendingOperation.identity,pendingOperation.community,pendingOperation.channel,pendingOperation.requestId,AccessOutcome::Accepted,{},{}});
-    expect(control<QLabel>(pendingDialog,"pgn-social-access-status")->text()=="Session revoked"&&!control<QPushButton>(pendingDialog,"pgn-social-save-role")->isEnabled(),"Late mutation response restored revoked access");pendingDialog.close();
-    QVector<QPair<AuthRequest,std::function<void(AuthResult)>>> authPending;Services auth;auth.authenticate=[&](auto req,auto done){authPending.append({req,done});};
-    ui::SocialAccessDialog account(identity(),s,auth,"general",{});account.show();app.processEvents();
-    control<QPushButton>(account,"pgn-social-auth-0")->click();expect(authPending.size()==1,"Sign-in adapter not invoked");
-    auto first=authPending[0];auto revoked=s.session;revoked.state=AuthState::Revoked;first.second({first.first.identity,first.first.requestId,"Revoked by service",revoked});
-    expect(control<QLabel>(account,"pgn-social-auth-status")->text().contains("revoked"),"Revocation not visible");first.second({first.first.identity,first.first.requestId,{},s.session});
-    expect(control<QLabel>(account,"pgn-social-auth-status")->text().contains("revoked"),"Duplicate/replayed completion re-elevated UI");
-    control<QPushButton>(account,"pgn-social-auth-0")->click();const auto old=authPending.last();control<QPushButton>(account,"pgn-social-auth-2")->click();const auto fresh=authPending.last();
-    auto recovery=s.session;recovery.state=AuthState::RecoveryRequired;fresh.second({fresh.first.identity,fresh.first.requestId,{},recovery});old.second({old.first.identity,old.first.requestId,{},s.session});
-    expect(control<QLabel>(account,"pgn-social-auth-status")->text().contains("Recovery required"),"Old device flow replaced newer recovery state");account.close();
+    // The settings window is driven by tests/social_settings_test.cpp. Here: with no owner written in Horizon it
+    // decides nothing, whoever opens it.
+    {int decisions=0;Services none;none.govern=[&](auto,auto){++decisions;};
+     ui::SocialAccessDialog settings(Identity{QString(64,'a'),"0014"+QString(40,'a')},nullptr,{},none,{},{});settings.show();app.processEvents();
+     expect(!control<QPushButton>(settings,"pgn-social-save-role")->isEnabled()&&!control<QPushButton>(settings,"pgn-social-create-role")->isEnabled()&&decisions==0,"Settings without owners can decide");settings.close();}
 
     ui::SocialView local(path+"/drafts.json");local.resize(1280,677);local.show();local.setIdentity(identity());app.processEvents();
     auto* draft=control<QPlainTextEdit>(local,"pgn-social-draft-body-0");
@@ -100,7 +86,7 @@ inline void run(QApplication& app,const QString& path){
         const auto expected="["+QString(tag)+"]text[/"+QString(tag)+"]";expect(draft->toPlainText()=="text","Visible formatting exposed source tags");expect(rich->wireSource()==expected,"Visible formatting changed existing wire contract");bbcode::Document received;bbcode::render(received,rich->wireSource());expect(received.toPlainText()==draft->toPlainText(),"Editor and recipient text differ");}
     expect(!local.findChild<QPushButton*>("pgn-social-preview-chat")&&!local.findChild<QPushButton*>("pgn-social-bbcode-code"),"Retired Preview/BBCode controls still exposed");
     expect(local.saveDrafts(),"Formatted draft save failed");Drafts saved;expect(DraftStore(path+"/drafts.json").load(identity(),saved).isEmpty()&&saved.sections[0].body==rich->wireSource(),"Native formatted draft lost the existing stored representation");
-    control<QPushButton>(local,"pgn-social-open-access")->click();app.processEvents();auto* unverified=local.findChild<QDialog*>("pgn-social-access-dialog");expect(unverified&&!control<QPushButton>(*unverified,"pgn-social-assign-role")->isEnabled(),"Local identity auto-granted a role");
+    control<QPushButton>(local,"pgn-social-open-access")->click();app.processEvents();auto* unverified=local.findChild<QDialog*>("pgn-social-access-dialog");expect(unverified&&!control<QPushButton>(*unverified,"pgn-social-save-role")->isEnabled()&&!control<QPushButton>(*unverified,"pgn-social-ban")->isEnabled(),"Local identity auto-granted a role");
     local.setIdentity({QString(64,'b'),identity().subject});expect(!local.findChild<QDialog*>("pgn-social-access-dialog"),"Identity change retained access dialog");local.close();
     struct PendingRead{ReadRequest request;Services::Reply done;};QVector<PendingRead> reads;
     Services injected;injected.read=[&](auto req,auto done){reads.append({req,done});};
@@ -156,8 +142,8 @@ inline void run(QApplication& app,const QString& path){
             auto* dialog=network.findChild<QDialog*>("pgn-social-access-dialog");
             expect(dialog,"Canonical member action did not open access dialog");
             auto* people=control<QListWidget>(*dialog,"pgn-social-member-list");
-            expect(people->currentItem()&&people->currentItem()->data(Qt::UserRole).toString()==identity().subject,"Display name replaced canonical member target");
-            expect(!control<QPushButton>(*dialog,"pgn-social-assign-role")->isEnabled(),"Username granted local moderator authority");
+            expect(!people->currentItem(),"Something that is no chat identity became the target of a sanction");
+            expect(!control<QPushButton>(*dialog,"pgn-social-ban")->isEnabled()&&!control<QPushButton>(*dialog,"pgn-social-apply-roles")->isEnabled(),"Username granted local moderator authority");
             dialog->close();if(menu)menu->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         }
     }

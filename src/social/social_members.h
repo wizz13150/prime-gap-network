@@ -15,6 +15,7 @@ struct MemberRow {
     bool heading{};QString title;int count{};        // a group title and its size
     QString id,name,status;bool mining{},self{};     // a person
     QString minerId;                                 // their leaderboard row, when known
+    QString color;                                   // of their highest coloured role
     bool operator==(const MemberRow&)const=default;
 };
 struct MembersInput {
@@ -22,7 +23,8 @@ struct MembersInput {
     QVector<Miner> miners;               // leaderboard rows already loaded
     qint64 tip{-1};                      // height of that leaderboard; -1 when unknown
     QString self;
-    QVector<AccessRole> roles;           // empty until roles exist on the network
+    QVector<AccessRole> roles;           // the roles shown apart, each with its height; empty: no group by role
+    QHash<QString,QString> colors;       // person -> the colour of their highest coloured role
 };
 inline QString miningStatus(qint64 blocksAgo){
     // The height is that of the miner's last recorded work (a ticket, an audit or a Gold), not of a Gold it found:
@@ -50,7 +52,7 @@ inline QVector<MemberRow> memberRows(const MembersInput& in){
         const auto* miner=byScript.value(participant.id,nullptr);if(miner){present.insert(miner);row.minerId=miner->id;}
         row.name=!participant.name.isEmpty()?participant.name:miner?miner->name:QString{};
         const auto blocks=ago(miner);row.mining=blocks>=0&&blocks<=MiningNowBlocks;
-        row.status=row.mining?miningStatus(blocks):row.self?QString("you"):participant.presence;
+        row.status=row.mining?miningStatus(blocks):row.self?QString("you"):participant.presence;row.color=in.colors.value(participant.id);
         for(const auto& role:in.roles)if(participant.roleIds.contains(role.id)&&role.position>person.rolePosition){person.rolePosition=role.position;person.role=role.name;}
         people.append(person);
     }

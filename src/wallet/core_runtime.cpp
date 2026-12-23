@@ -11,6 +11,7 @@
 #include "wallet/explorer_projection.h"
 #include <algorithm>
 #include "wallet/core_runtime.h"
+#include "wallet/wallet_backup.h"
 #include "social/social_signing_contract.h"
 #include "social/social_rpc_queue.h"
 #include "social/social_leaderboard.h"
@@ -30,6 +31,7 @@
 #include <QDateTime>
 #include <QStorageInfo>
 #include <QCoreApplication>
+#include <QThread>
 #include <QUuid>
 #include <QTimeZone>
 #include <QNetworkReply>
@@ -941,7 +943,7 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
  });
 }
 void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){
- static const QStringList allowed{"getaddressinfo","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","sendtoaddress","walletpassphrase","walletlock"};
+ static const QStringList allowed{"getaddressinfo","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","walletcreatefundedpsbt","sendtoaddress","walletpassphrase","walletlock"};
  if(!allowed.contains(method)||!displayWalletReady()||!processAlive()){consume({},"Verified loaded display wallet required");return;}
  const auto owner=epoch();const auto display=walletManager_->displayGeneration();const auto name=walletManager_->displayWallet();
  if(walletManager_->selecting()){consume({},"Wait for the wallet selection to finish");return;}
@@ -951,7 +953,54 @@ void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,s
     if(mutating)walletManager_->finishDisplayOperation(display);
    if(!owner.matches(epoch())||!connected_||!processAlive()||display!=walletManager_->displayGeneration()){consume({},"Displayed wallet changed; result discarded");return;}
    consume(value,error);
-  },true,3000,name.isNull()?QString(""):name);
+  // Choosing and signing coins, or opening an encrypted wallet, can take longer than a read: an answer given up too early
+  // would show a payment as failed while Core sends it.
+ },true,QStringList{"sendtoaddress","walletcreatefundedpsbt","walletpassphrase"}.contains(method)?60000:3000,name.isNull()?QString(""):name);
+}
+void CoreRuntime::readOpenWallet(const QString& name,WalletReply consume){
+ if(!connected_||!processAlive()||!walletManager_->isLoaded(name)){consume({},"This wallet isn't open in PGN Core.");return;}
+ const auto owner=epoch();
+ rpc("getwalletinfo",{},[this,owner,name,consume=std::move(consume)](QJsonValue value,QString error){
+  if(!owner.matches(epoch())||!connected_){consume({},"PGN Core restarted. Try again.");return;}
+  if(error.isEmpty()&&value.toObject().value("walletname").toString()!=name)error="Core answered for another wallet.";
+  consume(error.isEmpty()?value:QJsonValue{},error);
+ },true,3000,name.isNull()?QString(""):name);
+}
+void CoreRuntime::backupWallet(const QString& name,const QString& destination,WalletReply consume){
+ if(!connected_||!processAlive()||!walletManager_->isLoaded(name)){consume({},"This wallet isn't open in PGN Core.");return;}
+ QStringList active{walletManager_->dataDirectory(),walletManager_->walletDirectory(),runtimeDirectory_};
+ if(QFileInfo(name).isAbsolute()&&QFileInfo(name).isDir())active.append(name);
+ const auto refused=walletBackupDestinationError(destination,active);
+ if(!refused.isEmpty()){consume({},refused);return;}
+ if(!walletManager_->holdDisplayOperation()){consume({},"Wait for the current wallet operation to finish");return;}
+ // Core writes into a folder of its own, next to the chosen name: an interrupted copy never looks like a backup.
+ const QFileInfo target(destination);const auto work=QDir(target.absolutePath()).filePath(".pgn-backup-"+QUuid::createUuid().toString(QUuid::Id128));
+ const auto partial=work+"/wallet.dat",journal=walletBackupJournal(),genesis=profile_.genesisHash,walletFolder=walletManager_->walletDirectory();
+ const auto display=walletManager_->displayGeneration();const auto owner=epoch();
+ const auto clean=[work,partial]{for(const auto* suffix:{"","-journal","-wal","-shm"})QFile::remove(partial+suffix);QDir().rmdir(work);};
+ if(!QDir().mkdir(work)){walletManager_->finishDisplayOperation(display);consume({},"Horizon can't write in this folder. Choose another one.");return;}
+ QFile::setPermissions(work,QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);
+ rpc("backupwallet",{QDir::toNativeSeparators(partial)},[this,owner,display,name,destination,partial,journal,genesis,walletFolder,clean,consume=std::move(consume)](QJsonValue,QString error){
+  walletManager_->finishDisplayOperation(display);
+  if(error.isEmpty()&&!owner.matches(epoch()))error="PGN Core restarted during the copy.";
+  if(!error.isEmpty()){(void)QtConcurrent::run(clean);consume({},"No backup was saved. "+error);return;}
+  auto* check=new QFutureWatcher<QPair<QJsonObject,QString>>(this);
+  connect(check,&QFutureWatcherBase::finished,this,[check,consume]{const auto result=check->result();check->deleteLater();consume(result.second.isEmpty()?QJsonValue(result.first):QJsonValue{},result.second);});
+  check->setFuture(QtConcurrent::run([name,destination,partial,journal,genesis,walletFolder,clean]()->QPair<QJsonObject,QString>{
+   auto fault=walletBackupContentError(partial);
+   if(fault.isEmpty()){
+    QFile::setPermissions(partial,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+    // QFile::rename refuses an existing file. An antivirus may hold a new file for a moment.
+    bool named=false;for(int attempt=0;attempt<10&&!named;++attempt){if(attempt)QThread::msleep(200);named=QFile::rename(partial,destination);if(!named&&QFileInfo::exists(destination))break;}
+    if(!named)fault="The copy could not be given its name. Choose another folder or name.";
+   }
+   clean();
+   if(!fault.isEmpty())return {{},"No backup was saved. "+fault};
+   const auto now=QDateTime::currentDateTimeUtc();recordWalletBackup(journal,genesis,name,{now,destination});
+   return {{{"file",destination},{"size",QFileInfo(destination).size()},{"at",now.toString(Qt::ISODate)},
+    {"same_drive",QStorageInfo(QFileInfo(destination).absolutePath()).device()==QStorageInfo(walletFolder).device()}},{}};
+  }));
+ },true,600000,name.isNull()?QString(""):name);
 }
 void CoreRuntime::serviceWalletRequest(const QString& method,const QJsonArray& params,WalletReply consume){
  if(method!="getaddressinfo"||!connected_||!walletReady_||!processAlive()){consume({},"Verified service wallet required");return;}

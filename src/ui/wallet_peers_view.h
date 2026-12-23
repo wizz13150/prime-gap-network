@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/wallet_style.h"
 #include "ui/loading_outline.h"
 #include "ui/peer_map_widget.h"
 #include <QButtonGroup>
@@ -46,7 +47,8 @@ public:
  explicit WalletPeersView(Reader read,QWidget* parent=nullptr):WalletPeersView(std::move(read),{},parent){}
  WalletPeersView(Reader read,Reader workRead,QWidget* parent=nullptr):QWidget(parent),read_(std::move(read)),workRead_(std::move(workRead)){
   auto readable=font();readable.setPixelSize(13);setFont(readable);
-  setStyleSheet("QTableWidget{font-size:13px;}QHeaderView::section{font-size:12px;font-weight:600;}QLabel{font-size:13px;}QPushButton{font-size:12px;min-height:28px;}"
+  // The same tables, letters and buttons as the wallet's other pages.
+  setStyleSheet(WalletAccountStyle()+"QHeaderView::section{border-right:0;}QTableWidget::item{padding:5px 8px;border:0;}QPushButton{min-height:28px;}"
    // Map | Table read like the wallet's own page switches (Balances, Send…): framed, the open one filled.
    "QPushButton[pgnPeersMode=\"true\"]{min-height:26px;padding:0 14px;border-radius:6px;color:#8aa7ab;background:transparent;border:1px solid #23474b;}"
    "QPushButton[pgnPeersMode=\"true\"]:checked{color:#e8fffb;background:#0c2a2c;border:1px solid #3fb89a;}"
@@ -56,10 +58,10 @@ public:
    "QWidget#pgn-peers-map,QWidget#pgn-peers-exchanges{background:transparent;}"
    "QFrame#pgn-peers-detail{background:#0b252c;border:1px solid #27525b;border-radius:6px;}"
    "QFrame#pgn-peers-detail QLabel{background:transparent;border:0;}"
-   "QLabel[pgnRole=\"title\"]{font:600 11px 'Segoe UI';color:#a9c6ca;letter-spacing:1px;}"
+   "QLabel[pgnRole=\"title\"]{font:600 12px 'Segoe UI';color:#a9c6ca;letter-spacing:1px;}"
    "QLabel[pgnRole=\"line\"]{font:12px 'Segoe UI';color:#cfe3e6;}"
    "QLabel#pgn-peers-legend{font:12px 'Segoe UI';color:#9fc4c4;}");
-  auto* layout=new QVBoxLayout(this);layout->setContentsMargins(8,8,8,8);
+  auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,10,20,10);
   auto* tools=new QHBoxLayout;status_=new QLabel("Peer information has not been read yet");status_->setObjectName("pgn-peers-status");status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);tools->addWidget(status_,1);
   auto* modes=new QButtonGroup(this);modes->setExclusive(true);
   for(const auto& [name,label]:{std::pair{"map","Map"},std::pair{"table","Table"}}){
@@ -91,7 +93,7 @@ public:
   detailRows_=new QLabel;detailRows_->setObjectName("pgn-peers-detail-rows");detailRows_->setTextFormat(Qt::RichText);detailRows_->setWordWrap(true);detailRows_->setTextInteractionFlags(Qt::TextSelectableByMouse);card->addWidget(detailRows_);
   auto* exchangesTitle=new QLabel("EXCHANGES");exchangesTitle->setProperty("pgnRole","title");card->addSpacing(4);card->addWidget(exchangesTitle);
   exchanges_=new PeerExchangeBars;card->addWidget(exchanges_);card->addStretch(1);
-  detailHint_=new QLabel;detailHint_->setObjectName("pgn-peers-detail-hint");detailHint_->setStyleSheet("font:11px 'Segoe UI';color:#7fa9ad;");detailHint_->setWordWrap(true);card->addWidget(detailHint_);
+  detailHint_=new QLabel;detailHint_->setObjectName("pgn-peers-detail-hint");detailHint_->setStyleSheet("font:12px 'Segoe UI';color:#7fa9ad;");detailHint_->setWordWrap(true);card->addWidget(detailHint_);
   mapRow->addWidget(detail_);
   pages_->addWidget(mapPage);
   map_->onFocusChanged=[this](qint64 id){presentDetail(id);};
@@ -101,7 +103,7 @@ public:
   auto* sizeDelegate=new TransferSizeDelegate(table_);
   table_->setItemDelegateForColumn(6,sizeDelegate);
   table_->setItemDelegateForColumn(7,sizeDelegate);
-  table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->verticalHeader()->hide();table_->verticalHeader()->setDefaultSectionSize(26);table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);table_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);table_->setSortingEnabled(true);table_->sortItems(0);pages_->addWidget(table_);
+  table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->verticalHeader()->hide();table_->verticalHeader()->setDefaultSectionSize(32);table_->setShowGrid(false);table_->setWordWrap(false);table_->horizontalHeader()->setHighlightSections(false);table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);for(const int number:{0,5,6,7})table_->horizontalHeaderItem(number)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);table_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);table_->setSortingEnabled(true);table_->sortItems(0);pages_->addWidget(table_);
   connect(table_,&QTableWidget::currentCellChanged,this,[this](int row){if(filling_||row<0||!table_->item(row,0))return;map_->setSelectedPeer(table_->item(row,0)->data(Qt::DisplayRole).toLongLong());});
   connect(mapMode_,&QPushButton::clicked,this,[this]{showMap();});connect(tableMode_,&QPushButton::clicked,this,[this]{showTable();});
   showMap();presentLegend();presentDetail(-1);

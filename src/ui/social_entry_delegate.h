@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_bbcode.h"
 #include "ui/social_presentation.h"
+#include "ui/social_face_cache.h"
 #include "ui/social_dark.h"
 #include <QStyledItemDelegate>
 #include <QListWidget>
@@ -48,7 +49,8 @@ public:
             if(day){const auto date=index.data(MessageDateRole).toDateTime().toUTC().date();const auto title=date==QDateTime::currentDateTimeUtc().date()?"Today · "+date.toString("d MMMM yyyy"):date.toString("d MMMM yyyy");const int label=painter->fontMetrics().horizontalAdvance(title)+28,center=option.rect.center().x(),y=option.rect.top()+18;
                 painter->setPen(QPen(D::color(D::Border),1));painter->drawLine(option.rect.left()+20,y,center-label/2,y);painter->drawLine(center+label/2,y,option.rect.right()-20,y);painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Surface));painter->drawRoundedRect(QRect(center-label/2,y-10,label,20),10,10);painter->setPen(D::color(D::TextMuted));painter->drawText(QRect(center-label/2,y-10,label,20),Qt::AlignCenter,title);}
             const int x=option.rect.left()+68,y=option.rect.top()+gap+(grouped?12:4);const auto id=index.data(AuthorIdRole).toString(),author=SocialDisplayName(id,index.data(AuthorRole).toString());
-            if(grouped){const QRect avatar(option.rect.left()+20,y,32,32);painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(id));painter->drawEllipse(avatar);font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,author));
+            if(grouped){const QRect avatar(option.rect.left()+20,y,32,32);font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);
+                if(!SocialDrawFace(painter,avatar,id)){painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(id));painter->drawEllipse(avatar);painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,author));}
                 font.setPixelSize(14);font.setWeight(QFont::Bold);painter->setFont(font);if(parent())parent()->setProperty("pgn_actual_author_font",SocialActualFont(painter->font()));painter->setPen(D::color(D::Text));const auto name=painter->fontMetrics().elidedText(author,Qt::ElideRight,qMax(80,option.rect.width()-190));painter->drawText(x,y+12,name);const int clock=x+painter->fontMetrics().horizontalAdvance(name)+12;
                 font.setPixelSize(11);font.setWeight(QFont::Normal);painter->setFont(font);painter->setPen(D::color(D::TextMuted));painter->drawText(clock,y+12,index.data(TimeRole).toString()+(index.data(PinnedRole).toBool()?QString(" · Pinned"):QString{}));
             }else if(option.state&QStyle::State_MouseOver){font.setPixelSize(10);painter->setFont(font);painter->setPen(D::color(D::TextFaint));painter->drawText(QRect(option.rect.left()+11,y+1,49,18),Qt::AlignCenter,index.data(TimeRole).toString());}
@@ -94,6 +96,7 @@ public:
 constexpr int MemberMiningRole=Qt::UserRole+80;
 constexpr int MemberSelfRole=Qt::UserRole+81;
 constexpr int MemberMinerRole=Qt::UserRole+82;
+constexpr int MemberColorRole=Qt::UserRole+83;   // the colour of the member's highest coloured role
 // The column of people: group titles, then one row per person with an
 // avatar, a presence dot (lit while the chain shows them mining), the name
 // and one line saying what is known about them.
@@ -114,13 +117,14 @@ public:using QStyledItemDelegate::QStyledItemDelegate;
   const auto text=index.data().toString().split('\n');const auto name=text.value(0),status=text.value(1);const QRect avatar(r.left()+7,r.top()+6,32,32);
   // People the chain does not show at work are drawn quieter.
   painter->setOpacity(mining||self||lit?1:.62);
+  if(!SocialDrawFace(painter,avatar,id)){   // their profile picture, or the coloured initials
   painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(id));painter->drawEllipse(avatar);
-  font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));
+  font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));}
   painter->setOpacity(1);
   const QRect dot=dotRect(r);painter->setPen(Qt::NoPen);painter->setBrush(D::color(lit?D::Raised:D::Surface));painter->drawEllipse(dot);
   if(mining){painter->setBrush(D::color(D::Accent));painter->drawEllipse(dot.adjusted(2,2,-2,-2));}
   else{painter->setBrush(Qt::NoBrush);painter->setPen(QPen(D::color(D::TextFaint),1.6));painter->drawEllipse(QRectF(dot).adjusted(2.8,2.8,-2.8,-2.8));}
-  font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(self?D::Accent:mining?D::Text:D::TextSoft));const int x=avatar.right()+10,width=qMax(20,r.right()-x-7);
+  font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::roleColor(index.data(MemberColorRole).toString(),self?D::Accent:mining?D::Text:D::TextSoft));const int x=avatar.right()+10,width=qMax(20,r.right()-x-7);
   const QRect nameRect(x,r.top()+(status.isEmpty()?0:5),width,status.isEmpty()?r.height():18);
   painter->drawText(nameRect,Qt::AlignVCenter|Qt::AlignLeft,painter->fontMetrics().elidedText(name,Qt::ElideRight,width));
   if(!status.isEmpty()){font.setPixelSize(11);font.setWeight(QFont::Normal);painter->setFont(font);painter->setPen(D::color(mining?D::AccentDim:D::TextMuted));

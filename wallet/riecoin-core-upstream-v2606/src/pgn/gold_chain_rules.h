@@ -279,13 +279,13 @@ inline constexpr int32_t FreeAuditorsFrom551f12d3{668};
 // Audits judged on the median times of the two blocks, no longer on their distance (Alex, 23 Dec 2026). 0: not
 // delivered yet, the chain keeps its rules bit for bit. The delivery sets the height here and in
 // src/engine/gold/gold_chain_rules.py (TIMED_PRIOR_ANCHOR_FROM_551F12D3), far enough ahead for every node to update.
-inline constexpr int32_t TimedPriorAnchorFrom551f12d3{0};
+inline constexpr int32_t TimedPriorAnchorFrom551f12d3{967};
 // Tickets signed from this time on last two hours (Alex, 23 Dec 2026). Core checks no reservation's length, it only shows
 // it (getpgnwork). 0: not delivered yet. The same time as TWO_HOURS_FROM in src/engine/gold/gold_chain_rules.py.
-inline constexpr int64_t TwoHoursFrom551f12d3{0};
+inline constexpr int64_t TwoHoursFrom551f12d3{1798110000};
 // Four GPUs for one identity (GoldChainRules::four_cards_from). 0: not delivered yet, the chain keeps its rules bit for
 // bit. The same time as FOUR_CARDS_FROM in src/engine/gold/self_reservations.py and in src/app/horizon_card_workers.h.
-inline constexpr int64_t FourCardsFrom551f12d3{0};
+inline constexpr int64_t FourCardsFrom551f12d3{1798110000};
 constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
 {
     return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
@@ -312,7 +312,7 @@ constexpr bool FourCardsAllow(const GoldChainRules& rules, uint64_t deadline, un
 inline constexpr uint32_t TicketMoveFrom551f12d3{5000};
 inline constexpr uint32_t TicketMoveBack551f12d3{8000};
 inline constexpr uint32_t TicketClosedFirst551f12d3{4000};
-inline constexpr int32_t TicketClosedFrom551f12d3{943};
+inline constexpr int32_t TicketClosedFrom551f12d3{967};
 inline constexpr GoldChainRules ColourGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = 1;

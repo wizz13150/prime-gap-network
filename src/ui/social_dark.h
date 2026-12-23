@@ -44,6 +44,12 @@ inline QString qss(QString sheet){
     for(const auto& name:names)sheet.replace(QLatin1Char('@')+QLatin1String(name.first),css(name.second));
     return sheet;
 }
+// The colour of a role, as it is shown on the dark base: whatever was written on the network, a name stays readable.
+inline QColor roleColor(const QString& hex,QRgb otherwise=Text){
+    QColor c(hex);if(hex.size()!=7||!c.isValid())return color(otherwise);
+    float h,s,l;c.getHslF(&h,&s,&l);if(l<.58f)c=QColor::fromHslF(h<0?0:h,s,.58f);
+    return c;
+}
 inline social::bbcode::Theme bbcode(){return {color(TextSoft),color(Link),color(Surface)};}
 // Avatar discs: saturated mid tones that hold white initials on the dark base.
 inline QColor avatar(const QString& id){

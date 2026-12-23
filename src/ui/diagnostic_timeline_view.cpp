@@ -1,5 +1,6 @@
 #include "ui/diagnostic_timeline_view.h"
 #include "ui/loading_outline.h"
+#include "ui/empty_hint.h"
 #include "ui/panel_style.h"
 
 #include <QComboBox>
@@ -7,6 +8,16 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QSet>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QToolTip>
+#include <QApplication>
+#include <QClipboard>
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
@@ -30,10 +41,65 @@ QColor toneColor(int tone)
     }
 }
 
+QString lasted(double seconds)
+{
+    const auto s = qint64(seconds);
+    if (s < 60) return QStringLiteral("%1 s").arg(s);
+    if (s < 3600) return QStringLiteral("%1 min").arg((s + 30) / 60);
+    return QStringLiteral("%1 h %2 min").arg(s / 3600).arg(s % 3600 / 60);
+}
+// The facts recorded with an event, as words: "reason publisher unverified · before that 10 min". The exact record stays
+// in the tooltip and in what Ctrl+C copies.
+QString readableDetail(const QString& detail, const QString& sentence)
+{
+    const auto document = QJsonDocument::fromJson(detail.toUtf8());
+    if (!document.isObject()) return detail;
+    QStringList parts;
+    const auto facts = document.object();
+    for (auto i = facts.begin(); i != facts.end(); ++i) {
+        const auto key = i.key();
+        if (key == QLatin1String("observed_utc") || key == QLatin1String("utc") || i->isNull()) continue;
+        if (key == QLatin1String("previous_lasted_s") && i->isDouble()) {
+            parts << QStringLiteral("before that: %1").arg(lasted(i->toDouble()));
+            continue;
+        }
+        const auto name = QString(key).replace('_', ' ');
+        if (i->isBool()) { parts << name + (i->toBool() ? QStringLiteral(": yes") : QStringLiteral(": no")); continue; }
+        if (i->isArray()) {
+            QStringList items;
+            for (const auto& item : i->toArray()) if (const auto word = item.toVariant().toString(); !word.isEmpty()) items << word;
+            if (!items.isEmpty() && !sentence.contains(items.join(", "))) parts << name + ": " + items.join(", ");
+            continue;
+        }
+        // A record inside the record, kept as text or as it is: its own facts, in the same words.
+        const auto inner = i->isObject() ? i->toObject() : QJsonDocument::fromJson(i->toString().toUtf8()).object();
+        if (!inner.isEmpty()) {
+            if (const auto words = readableDetail(QString::fromUtf8(QJsonDocument(inner).toJson(QJsonDocument::Compact)), sentence); !words.isEmpty()) parts << name + " (" + words + ")";
+            continue;
+        }
+        QString value = i->isString() ? i->toString() : i->isDouble() ? QString::number(i->toDouble(), 'g', 12) : QString{};
+        if (i->isString() && !value.contains(' ')) value.replace('_', ' ');
+        // Nothing is said twice: what the sentence already tells is left out.
+        if (QString(sentence).replace(QLatin1Char('_'), QLatin1Char(' ')).contains(value, Qt::CaseInsensitive) || (i->isDouble() && sentence.contains(QString::number(i->toDouble(), 'f', 1)))) continue;
+        if (!value.trimmed().isEmpty()) parts << name + ": " + value;
+    }
+    return parts.join(QStringLiteral(" \u00b7 "));
+}
+
 // One track: a slice per value, -1 empty (Horizon was not observing).
 class Track final : public QWidget {
 public:
-    explicit Track(QWidget* parent) : QWidget(parent) { setFixedHeight(16); setMinimumWidth(240); }
+    explicit Track(QWidget* parent) : QWidget(parent)
+    {
+        setFixedHeight(16);
+        setMinimumWidth(240);
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
+    }
+    std::function<void(int)> onSlice;                  // a click: the events of that moment
+    std::function<QString(int)> sliceText;             // what the pointer is on
+    int value(int slice) const { return slice >= 0 && slice < values.size() ? values[slice] : -1; }
+    void mark(int slice) { if (marked != slice) { marked = slice; update(); } }
     void set(const QList<int>& slices)
     {
         values = slices;
@@ -57,11 +123,29 @@ protected:
             } else {
                 p.fillRect(r, toneColor(values[i]));
             }
+            if (i == marked) {
+                p.setPen(QPen(QColor("#e8fffb"), 2));
+                p.setBrush(Qt::NoBrush);
+                p.drawRect(r.adjusted(1, 0, -1, -1));
+            }
         }
     }
 
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        const int slice = sliceAt(event->position().x());
+        if (slice >= 0 && sliceText) QToolTip::showText(event->globalPosition().toPoint(), sliceText(slice), this);
+    }
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        const int slice = sliceAt(event->position().x());
+        if (event->button() == Qt::LeftButton && slice >= 0 && onSlice) onSlice(slice);
+    }
+
 private:
+    int sliceAt(double x) const { return values.isEmpty() || x < 0 || x >= width() ? -1 : std::min(int(values.size()) - 1, int(x * values.size() / width())); }
     QList<int> values;
+    int marked = -1;
 };
 
 class Timeline final : public QWidget {
@@ -83,6 +167,8 @@ public:
             auto* name = new QLabel(titles[k]);
             tracks[k] = new Track(this);
             tracks[k]->setObjectName(QStringLiteral("pgn-timeline-track-%1").arg(names[k]));
+            tracks[k]->onSlice = [this](int slice) { choose(slice == chosenSlice ? -1 : slice); };
+            tracks[k]->sliceText = [this](int slice) { return sliceTimes(slice) + QStringLiteral(" \u00b7 click for what happened then"); };
             grid->addWidget(name, k, 0);
             grid->addWidget(tracks[k], k, 1);
         }
@@ -103,11 +189,22 @@ public:
             filter->addItem(pgn::diagnostics::checkGroupName(group), int(group));
         refreshButton = new QPushButton("Refresh");
         refreshButton->setObjectName("pgn-timeline-refresh");
+        search = new QLineEdit;
+        search->setObjectName("pgn-timeline-search");
+        search->setPlaceholderText("Find an event");
+        search->setClearButtonEnabled(true);
+        search->setMaximumWidth(280);
+        moment = new QPushButton;
+        moment->setObjectName("pgn-timeline-moment");
+        moment->setToolTip("Show every moment again");
+        moment->hide();
         count = new QLabel;
         count->setObjectName("pgn-timeline-count");
         bar->addWidget(filter);
-        bar->addWidget(refreshButton);
+        bar->addWidget(search, 1);
+        bar->addWidget(moment);
         bar->addWidget(count, 1);
+        bar->addWidget(refreshButton);
         box->addLayout(bar);
 
         table = new QTableWidget(0, 3);
@@ -117,16 +214,16 @@ public:
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setWordWrap(true);
+        table->installEventFilter(this);
         table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
         box->addWidget(table, 1);
-        empty = new QLabel("Nothing recorded yet. Events appear here as Horizon observes them.");
-        empty->setObjectName("pgn-timeline-empty");
-        empty->setStyleSheet("color:#8fb9bd;");
-        box->addWidget(empty);
+        empty = new EmptyHint(table, "Reading the events of this computer\u2026", [this] { return !shown; });
 
         connect(filter, &QComboBox::currentIndexChanged, this, [this] { apply(); });
+        connect(search, &QLineEdit::textChanged, this, [this] { apply(); });
+        connect(moment, &QPushButton::clicked, this, [this] { choose(-1); });
         connect(refreshButton, &QPushButton::clicked, this, [this] { if (refresh) refresh(); });
         // Horizon reads the events in another thread, and says here while it does.
         new LoadingOutline(refreshButton, [this] { return property("pgn_reading").toBool() ? QStringLiteral("Reading events\u2026") : QString{}; });
@@ -135,10 +232,19 @@ public:
     void present(const QList<TimelineEntry>& list, const pgn::diagnostics::TimelineTracks& t, qint64 nowMs)
     {
         entries = list;
+        // The moment chosen stays the same moment while the tracks move on; past the two hours it is let go.
+        const auto slices = std::max<qsizetype>(1, t.core.size());
+        sliceMs = Span / slices;
+        if (chosenSlice >= 0) {
+            chosenSlice = int((chosenFrom - (nowMs - Span) + sliceMs / 2) / sliceMs);
+            if (chosenFrom < nowMs - Span - sliceMs / 2 || chosenSlice < 0) chosenSlice = -1;
+        }
+        endMs = nowMs;
+        for (auto* track : tracks) track->mark(chosenSlice);
         tracks[0]->set(t.core);
         tracks[1]->set(t.mining);
         tracks[2]->set(t.nodes);
-        const auto from = QDateTime::fromMSecsSinceEpoch(nowMs - 2 * 3600 * 1000).toLocalTime().toString("HH:mm");
+        const auto from = QDateTime::fromMSecsSinceEpoch(nowMs - Span).toLocalTime().toString("HH:mm");
         span->setText(QStringLiteral("%1 → %2 (local time) · green fine · amber to watch · red problem · dotted: not observing")
                           .arg(from, QDateTime::fromMSecsSinceEpoch(nowMs).toLocalTime().toString("HH:mm")));
         table->setRowCount(int(entries.size()));
@@ -147,7 +253,7 @@ public:
             const auto local = QDateTime::fromMSecsSinceEpoch(e.atMs).toLocalTime();
             auto* time = new QTableWidgetItem(local.toString(local.date() == QDate::currentDate() ? "HH:mm:ss" : "dd MMM HH:mm"));
             auto* group = new QTableWidgetItem(pgn::diagnostics::checkGroupName(e.group));
-            auto* what = new QTableWidgetItem(e.sentence + (e.detail.isEmpty() ? QString{} : "\n" + e.detail));
+            auto* what = new QTableWidgetItem(e.sentence + (readableDetail(e.detail, e.sentence).isEmpty() ? QString{} : "\n" + readableDetail(e.detail, e.sentence)));
             what->setToolTip(e.kind + (e.detail.isEmpty() ? QString{} : "\n" + e.detail));
             what->setForeground(e.tone == TimelineTone::Normal ? QColor("#e8fffb") : toneColor(int(e.tone)));
             table->setItem(row, 0, time);
@@ -161,21 +267,86 @@ public:
     void apply()
     {
         const int choice = filter->currentData().toInt();
-        int shown = 0;
+        const auto words = search->text().trimmed().split(' ', Qt::SkipEmptyParts);
+        const auto because = reasons();
+        shown = 0;
         for (int row = 0; row < entries.size(); ++row) {
             const auto& e = entries[row];
-            const bool keep = choice == -1 || (choice == -2 && e.tone != TimelineTone::Normal) || (choice >= 0 && int(e.group) == choice);
+            bool keep = choice == -1 || (choice == -2 && e.tone != TimelineTone::Normal) || (choice >= 0 && int(e.group) == choice);
+            if (keep && chosenSlice >= 0) keep = (e.atMs >= chosenFrom && e.atMs < chosenFrom + sliceMs) || because.contains(row);
+            for (const auto& word : words)
+                keep = keep && (table->item(row, 2)->text().contains(word, Qt::CaseInsensitive) || table->item(row, 1)->text().contains(word, Qt::CaseInsensitive));
             table->setRowHidden(row, !keep);
             shown += keep;
         }
         count->setText(QStringLiteral("%1 of %2 event(s)").arg(shown).arg(entries.size()));
         setProperty("pgn_timeline_shown", shown);
-        empty->setVisible(entries.isEmpty());
-        table->setVisible(!entries.isEmpty());
+        moment->setVisible(chosenSlice >= 0);
+        if (chosenSlice >= 0) moment->setText(times(chosenFrom) + QString::fromUtf8("  \u2715"));
+        empty->setText(entries.isEmpty() ? QStringLiteral("Nothing recorded yet. Events appear here as Horizon observes them.")
+                       : chosenSlice >= 0 && words.isEmpty() && choice == -1 ? tracks[0]->value(chosenSlice) < 0 && tracks[1]->value(chosenSlice) < 0 && tracks[2]->value(chosenSlice) < 0
+                             ? QStringLiteral("Horizon was not observing at that moment.") : QStringLiteral("Nothing changed at that moment, and nothing was wrong.")
+                                                                             : chosenSlice >= 0 ? QStringLiteral("No event matches at that moment. Press the moment above to look at every other one.")
+                                                                                                      : QStringLiteral("No event matches. Clear the search or choose All events."));
+        empty->refresh();
+    }
+    // A colour lasts until something changes: a slice without an event of its own still has a reason. For each track that
+    // is amber or red there, the last event before it with that colour.
+    QSet<int> reasons() const
+    {
+        QSet<int> rows;
+        if (chosenSlice < 0) return rows;
+        for (int k = 0; k < 3; ++k) {
+            const int tone = tracks[k]->value(chosenSlice);
+            if (tone <= 0) continue;
+            for (int row = 0; row < entries.size(); ++row) {  // newest first
+                const auto& e = entries[row];
+                const bool here = k == 0 ? e.group == CheckGroup::Chain : k == 1 ? e.group == CheckGroup::Engine || e.group == CheckGroup::Gpu : e.group == CheckGroup::Network;
+                if (here && int(e.tone) == tone && e.atMs < chosenFrom + sliceMs) { rows.insert(row); break; }
+            }
+        }
+        return rows;
+    }
+    QString sliceTimes(int slice) const
+    {
+        return times(endMs - Span + slice * sliceMs);
+    }
+    QString times(qint64 from) const
+    {
+        const auto clock = [](qint64 ms) { return QDateTime::fromMSecsSinceEpoch(ms).toLocalTime().toString("HH:mm:ss"); };
+        return clock(from) + QString::fromUtf8(" \u2192 ") + clock(from + sliceMs);
+    }
+    void choose(int slice)
+    {
+        chosenSlice = slice;
+        chosenFrom = endMs - Span + slice * sliceMs;
+        for (auto* track : tracks) track->mark(slice);
+        apply();
+    }
+    // Ctrl+C gives the time, the group, the sentence and the exact record of the chosen lines: what one pastes to ask for help.
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == table && event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->matches(QKeySequence::Copy)) {
+            QStringList lines;
+            for (const auto& index : table->selectionModel()->selectedRows()) {
+                if (table->isRowHidden(index.row()) || index.row() >= entries.size()) continue;
+                const auto& e = entries[index.row()];
+                lines << QStringList{table->item(index.row(), 0)->text(), table->item(index.row(), 1)->text(), e.sentence, e.detail}.join('\t').trimmed();
+            }
+            if (!lines.isEmpty()) QApplication::clipboard()->setText(lines.join('\n'));
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
     }
 
+    static constexpr qint64 Span = 2 * 3600 * 1000;
+    qint64 endMs = 0, sliceMs = Span, chosenFrom = 0;
+    int chosenSlice = -1, shown = 0;
+    QLineEdit* search{};
+    QPushButton* moment{};
     Track* tracks[3]{};
-    QLabel *span{}, *count{}, *empty{};
+    QLabel *span{}, *count{};
+    EmptyHint* empty{};
     QComboBox* filter{};
     QPushButton* refreshButton{};
     QTableWidget* table{};

@@ -22,7 +22,7 @@ int main(int argc,char** argv){
  std::unique_ptr<QWidget> view(pgn::ui::createWalletCoreView(empty.path()));view->resize(1380,800);view->show();app.processEvents();
  auto* outer=view->findChild<QTabWidget*>("pgn-wallet-subtabs");auto* account=view->findChild<QWidget*>("pgn-wallet-account");
  if(!outer||outer->count()!=3||!account||account->isEnabled()||view->property("pgn_wallet_frontend_loaded").toBool())return 1;
- auto* pages=account->findChild<QTabWidget*>();if(!pages||pages->count()!=4)return 2;
+ auto* pages=account->findChild<QTabWidget*>();if(!pages||pages->count()!=5)return 2;
  auto* nav=view->findChild<QFrame*>("horizonNavigation");if(!nav||!outer->tabBar()->isHidden())return 3;
  auto* group=nav->findChild<QButtonGroup*>();if(!group||group->buttons().size()!=3)return 4;
  for(int i=0;i<3;++i){group->button(i)->click();app.processEvents();if(outer->currentIndex()!=i)return 5;}

@@ -1,5 +1,6 @@
 #include "wallet/disclosed_reports.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QJsonDocument>
 
@@ -204,7 +205,10 @@ int main(int argc, char** argv)
         require(none.size() == 1 && none[0].value("rows").toArray().isEmpty(), "An empty chain gave no packet");
 
         // CSV keeps exact decimals as quoted text.
-        const auto csv = QString::fromUtf8(disclosuresCsv(collect(chain)));
+        QBuffer file;
+        require(file.open(QIODevice::WriteOnly), "No buffer");
+        writeDisclosuresCsv(collect(chain), file);
+        const auto csv = QString::fromUtf8(file.data());
         require(csv.startsWith("\"Start (inclusive)\"") && csv.count("\r\n") == 104, "CSV shape is wrong");
         require(csv.contains("\"passed / passed\""), "CSV audits lost");
     } catch (const std::exception& failure) {

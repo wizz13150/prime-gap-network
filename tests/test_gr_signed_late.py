@@ -3,6 +3,7 @@ import json,sqlite3,unittest
 from unittest.mock import patch
 import test_gr_perte_accuse as fixture
 from light_ticket_cycle import ASSIGNMENT_CHECK_SECONDS
+from receipt_budget_contract import real_receipt_request
 from relay_gold import PlacedBatchKind
 m=fixture.m
 exp=m.exp
@@ -66,6 +67,7 @@ class LegacyAtSameHeight(unittest.TestCase):
             s=reader._exchange('GET','/v1/status','unused')
             p.client.preferred_gateway=reader.preferred_gateway
             p.client.collect_compact_receipts.return_value=(None,reader.preferred_gateway)
+            p.client.collect_compact_receipts.side_effect=real_receipt_request
             p.client.gold_followup_head=reader.gold_followup_head
             return s
         p.client.status.side_effect=status

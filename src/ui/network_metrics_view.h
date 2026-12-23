@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QWidget>
 #include "wallet/difficulty_history.h"
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -26,6 +27,8 @@ public:
     void observeGatewaySearch(const QString& hash,const QJsonObject& sample);
     void setSpan(int);
     int span()const{return span_;}
+    bool reading()const{return busy_;}
+    bool hasSnapshot()const{return !snapshot_.isEmpty();}
     // The shortest period this source can answer: 86400 by default, 3600 for a local node.
     void setFinestSpan(int seconds);
     int finestSpan()const{return finestSpan_;}
@@ -50,6 +53,7 @@ private:
     qint64 chainSeconds_{-1};
     std::shared_ptr<const pgn::wallet::DifficultySeries> blockDifficulty_;
     QFutureWatcher<pgn::wallet::DifficultySeries>* archiveReader_{};
+    std::shared_ptr<std::atomic_bool> archiveCancel_=std::make_shared<std::atomic_bool>(false);
     std::optional<std::pair<QString,pgn::wallet::DifficultySummary>> archivePending_;
 };
 QWidget* createNetworkMetricsView(NetworkMetricsHub*);

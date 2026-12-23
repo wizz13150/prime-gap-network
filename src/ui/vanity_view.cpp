@@ -265,7 +265,7 @@ private:
   // unchanged files instead of re-reading them for every keystroke.
   const auto revision=patternRevision_;
   verifyRuntime(VanityRuntimeCheck::ReuseVerified,[this,revision]{if(revision==patternRevision_)planPattern(revision);},[this,revision](const QString&){
-   if(revision!=patternRevision_)return;setProperty("pgn_vanity_validation_pending",false);patternFeedback_->setText("Generator unavailable; no search will start.");
+   if(revision!=patternRevision_)return;setProperty("pgn_vanity_validation_pending",false);patternFeedback_->clear(); // the status line below says why, once
   });
  }
  void planPattern(quint64 revision){

@@ -359,12 +359,8 @@ struct PublishedGapSnapshot {
     QVector<int> targetsQ16;         // targetsQ16[i]: Gold target of the block at height i + 1, -1 if unknown
 };
 
-// Memory bound of the index: at most maxBlocks cached blocks (one hash each)
-// and maxGaps decoded gaps (three decimal strings each), about 100 MB at worst.
-// Past either bound the read stops with an error and keeps what it has.
+// The index has no maximum of blocks or gaps: a full index used to stop every list and every export.
 struct PublishedGapLimits {
-    int maxBlocks = 200000;
-    int maxGaps = 250000;
     int batchBlocks = 16;      // blocks fetched, then decoded together on a worker thread
     int maxReorgDepth = 1000;  // deeper than this, the cache restarts from block 1
 };
@@ -458,7 +454,7 @@ private:
     }
 
     // Anything unexpected gives no block at all: the chain is then read again.
-    static QVector<CachedBlock> unpackKept(const QString& path, const QString& genesis, const Limits& limits)
+    static QVector<CachedBlock> unpackKept(const QString& path, const QString& genesis)
     {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) return {};
@@ -473,14 +469,13 @@ private:
         qint32 count = 0, target = 0, gaps = 0;
         quint8 status = 0, kind = 0;
         in >> chain >> count;
-        if (in.status() != QDataStream::Ok || QString::fromLatin1(chain) != genesis || count < 0 || count > limits.maxBlocks) return {};
+        if (in.status() != QDataStream::Ok || QString::fromLatin1(chain) != genesis || count < 0 || count > plain.size()) return {};
         QVector<CachedBlock> blocks;
         blocks.reserve(count);
-        qint64 total = 0;
         for (int i = 0; i < count; ++i) {
             in >> hash >> target >> status >> problem >> gaps;
             if (in.status() != QDataStream::Ok || hash.size() != 64 || status > quint8(BlockScience::Status::Unreadable) ||
-                gaps < 0 || (total += gaps) > limits.maxGaps) return {};
+                gaps < 0 || gaps > plain.size()) return {};
             CachedBlock block;
             block.hash = QString::fromLatin1(hash);
             block.targetQ16 = target;
@@ -517,15 +512,13 @@ private:
             self->m_keptReading = false;
             if (self->m_blocks.isEmpty() && !blocks.isEmpty()) {
                 self->m_blocks = std::move(blocks);
-                self->m_gapCount = 0;
-                for (const auto& block : self->m_blocks) self->m_gapCount += int(block.science.gaps.size());
                 self->m_keptTip = self->m_blocks.last().hash;
                 if (self->onKept) self->onKept(self->snapshot());
             }
             if (self->m_done) self->start();
         });
-        watcher->setFuture(QtConcurrent::run([path = m_keptFile, genesis = m_genesis, limits = m_limits] {
-            return unpackKept(path, genesis, limits);
+        watcher->setFuture(QtConcurrent::run([path = m_keptFile, genesis = m_genesis] {
+            return unpackKept(path, genesis);
         }));
     }
 
@@ -592,8 +585,7 @@ private:
             if (m_blocks.isEmpty() || m_blocks.last().hash == m_tipHash) return finish({});
             return restart();  // the tip moved while we read
         }
-        if (next > m_limits.maxBlocks) return finish(QStringLiteral("The published gap index is full"));
-        const int last = std::min({m_tipHeight, next + m_limits.batchBlocks - 1, m_limits.maxBlocks});
+        const int last = std::min(m_tipHeight, next + m_limits.batchBlocks - 1);
         m_batch = QVector<ChainBlock>(last - next + 1);
         fetch(next, last);
     }
@@ -655,9 +647,6 @@ private:
                 if (m_blocks.isEmpty()) return finish(QStringLiteral("The blocks do not belong to this chain"));
                 return restart();  // a reorganisation during the read
             }
-            if (m_gapCount + science.gaps.size() > m_limits.maxGaps)
-                return finish(QStringLiteral("The published gap index is full"));
-            m_gapCount += int(science.gaps.size());
             m_blocks.append({block.hash, science, block.targetQ16});
         }
         if (m_progress) m_progress(int(m_blocks.size()), m_tipHeight);
@@ -673,10 +662,7 @@ private:
 
     void dropFrom(int height)
     {
-        while (m_blocks.size() >= height) {
-            m_gapCount -= int(m_blocks.last().science.gaps.size());
-            m_blocks.removeLast();
-        }
+        while (m_blocks.size() >= height) m_blocks.removeLast();
     }
 
     bool stopped(const QString& error)
@@ -711,7 +697,7 @@ private:
     Progress m_progress;
     Done m_done;
     QString m_tipHash;
-    int m_tipHeight = 0, m_walked = 0, m_attempts = 3, m_gapCount = 0, m_generation = 0, m_due = 0;
+    int m_tipHeight = 0, m_walked = 0, m_attempts = 3, m_generation = 0, m_due = 0;
     bool m_cancelled = false;
     QString m_keptFile, m_keptTip;
     QElapsedTimer m_keptAt;

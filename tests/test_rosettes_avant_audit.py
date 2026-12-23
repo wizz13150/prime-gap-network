@@ -11,7 +11,10 @@ the node keeps the claims of a report it holds until a block carries the audit, 
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 import test_compact_gold_rosettes as r  # noqa: I100 (sets the engine path)
 import compact_gold_rosettes as module  # noqa: E402
@@ -55,6 +58,49 @@ class OwnerNeverComesBack(early.EarlyRosettes):
         self.assertTrue(self.queue.waiting(10), "queued, so relayed to every node")
         self.assertTrue(self.next_gold(), "the next Gold of any node carries them")
         self.assertTrue(self.chain.counted)
+
+    def test_a_fifth_card_that_waits_for_a_place_still_gives_the_rosettes_of_its_earlier_gold(self):
+        """Trial essai144-f (24 Dec 2026), block 26: a fifth card had found the Gold, then its identity mined on four.
+        It never asked its node anything again, and the ten rosettes of its Gold stayed on its disk."""
+        import light_ticket_cycle as cycle
+        from light_work_client import WorkIdentityFull
+        self.service_holds_no_report()
+        miner = self.new_miner()
+        miner.autonomous = Mock()
+        miner.take_gold_batch = miner.compute = Mock(side_effect=AssertionError("a waiting card takes no audit"))
+        self.idle(miner)  # its one look, too early: the node has not received the report
+        self.assertEqual((len(self.sent), self.queue._waiting_for([early.data.REQUEST])), (1, 0))
+        self.node_receives_the_report()
+        self.core.mine(audited=7)
+        client = SimpleNamespace(genesis=early.data.CHAIN, wait_head_move=lambda seen, wait: False, status=lambda: {
+            "ready": True, "head_hash": self.core.head, "ticket_plan": {"anchor": early.data.CHAIN}})
+        waiting = cycle.LightTicketCycle(client, actor="a", actor_script=early.data.OWNER, sign=None,
+                                         state=Path(self.root) / "fifth-card")
+        looks = []
+
+        def look_then_wait(*args):
+            looks.append(1)
+            deadline = monotonic() + 5
+            while miner._rosettes_due and monotonic() < deadline:
+                sleep(0.01)  # the offer runs beside the loop
+        with patch.object(waiting, "stream_planned", side_effect=WorkIdentityFull()), \
+                patch.object(cycle, "_wait_to_retry", look_then_wait):
+            waiting._stream_gold_plans(early.data.CHAIN, 0, None, lambda: len(looks) >= 2, audit_handoff=miner,
+                                       publish_report=None, observe_plan=None, submit_audit=None)
+        self.assertEqual(len(self.sent), 2, "offered again at its audit, once")
+        self.assertTrue(self.next_gold(), "the next Gold of any node carries them")
+        miner.autonomous.assignments.assert_not_called()
+        self.assertFalse(miner._may_take(), "still closed to audits")
+        self.assertIsNotNone(miner.request_lookup(min_interval=60), "a place found: the first request is never too soon")
+
+    def service_holds_no_report(self):
+        with closing(sqlite3.connect(self.queue.database)) as db, db:
+            db.execute("DELETE FROM compact_gold_reports")
+
+    def node_receives_the_report(self):
+        with closing(sqlite3.connect(self.queue.database)) as db, db:
+            db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?)",
+                       (early.data.CHAIN, early.data.REQUEST, early.data.OWNER))
 
     def carried(self):
         script = self.next_gold()
