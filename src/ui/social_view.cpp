@@ -223,7 +223,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         auto* rowsBox=browseBox;
         if(i==3){rankingRows_=new QWidget;rowsBox=vertical(rankingRows_);rowsBox->setSpacing(0);browseBox->addWidget(rankingRows_,1);
             rangeRows_=new QWidget;auto* rangeBox=vertical(rangeRows_);rangeBox->setSpacing(8);ranges_=new RankedRangesTable;ranges_->setStyleSheet(SocialLeaderboardTableStyle());ranges_->minersShowGap=[this]{return pages_[3].ranking&&!pages_[3].ranking->isColumnHidden(11);};rangeBox->addWidget(ranges_,1);
-            rangesNote_=text({});rangesNote_->setObjectName("pgn-social-record-ranges-note");rangesNote_->setProperty("caption",true);rangeBox->addWidget(rangesNote_);rangeRows_->hide();browseBox->addWidget(rangeRows_,1);}
+            rangesNote_=text({});rangesNote_->setObjectName("pgn-social-record-ranges-note");rangesNote_->setProperty("caption",true);rangesNote_->setAlignment(Qt::AlignCenter);rangeBox->addWidget(rangesNote_);rangeRows_->hide();browseBox->addWidget(rangeRows_,1);}
         rowsBox->addWidget(p.dataSlot,1);
         auto* pager=new QHBoxLayout;p.count=text({});p.count->setObjectName(QString("pgn-social-loaded-%1").arg(i));pager->addWidget(p.count,1);
         if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);
@@ -1369,7 +1369,8 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
     if(i==0&&data.connection){const auto& state=*data.connection;network_->setText(state.networkLabel);network_->setToolTip(safeTip(identity_.genesis));pageState(i,state.connectedPeers?"loaded":"ready",state.connectedPeers?QString("Connected · %1 peer%2").arg(state.connectedPeers).arg(state.connectedPeers==1?"":"s"):"Waiting for a peer connection");}
     else if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · "+stamp(data.observedUtc));
     // The node hands the ranking out by validated positions: before its last page, another order only ranks what is here.
-    else if(i==3&&(!p.nextCursor.isEmpty()||p.leaderboardRankOffset>0))pageState(i,"loaded",QString::fromUtf8("Ranks among the %1 loaded \u00b7 updated %2 UTC").arg(total==1?QString("1 miner"):QString("%1 miners").arg(total)).arg(data.observedUtc.toUTC().toString("HH:mm")));
+    else if(i==3&&p.leaderboardRankOffset>0)pageState(i,"loaded",QString::fromUtf8("Miners %1 to %2 by positions \u00b7 updated %3 UTC").arg(p.leaderboardRankOffset+1).arg(p.leaderboardRankOffset+total).arg(data.observedUtc.toUTC().toString("HH:mm")));
+    else if(i==3&&!p.nextCursor.isEmpty())pageState(i,"loaded",QString::fromUtf8("Ranks among the %1 loaded \u00b7 updated %2 UTC").arg(total==1?QString("1 miner"):QString("%1 miners").arg(total)).arg(data.observedUtc.toUTC().toString("HH:mm")));
     else pageState(i,total?"loaded":"empty",total||i==3?"Updated "+data.observedUtc.toUTC().toString("HH:mm")+" UTC":"Empty snapshot · "+data.observedUtc.toUTC().toString("HH:mm")+" UTC");
 }
 void SocialView::renderMiners(){
