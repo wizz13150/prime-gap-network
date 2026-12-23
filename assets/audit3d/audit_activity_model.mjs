@@ -48,7 +48,7 @@ function applyTableStages(atlas, markers) {
   if (!HASH.test(row?.request) || !STAGES.has(row.stage)) continue;
   const native = markers.get(row.request);
   // Committed audits keep their lane but wear the table's blue (Alex, 18 Dec 2026).
-  const shade = row.shade === 'audits_committed' ? {shade:row.shade} : {};
+  const shade = row.shade === 'audits_committed' || row.shade === 'reserved' ? {shade:row.shade} : {};
   if (native) { const {shade:_old, ...rest} = native; markers.set(row.request, {...rest, stage:row.stage, ...shade}); }
   else if (typeof row.start === 'string' && typeof row.end === 'string')
    markers.set(row.request, {request:row.request, start:row.start, end:row.end, stage:row.stage, ...shade});

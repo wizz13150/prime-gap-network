@@ -28,7 +28,9 @@ inline AuditStatusPresentation auditStatusPresentation(const QString& state){
 // Ticket stages aggregate audit jobs. A search assignment is distinct from
 // an assigned audit; assigned and committed audit slots share the atlas lane.
 inline AuditStatusPresentation ticketStagePresentation(const QString& state){
-    if(state=="assigned")return {"Searching","Search ticket assigned; no report has been submitted.",QColor("#9aacb4")};
+    // Alex, 23 Dec 2026: grey while the ticket is only reserved, turquoise once its range is being computed.
+    if(state=="reserved")return {"Reserved","This ticket is reserved. The computation of its range has not begun.",QColor("#9aacb4")};
+    if(state=="assigned")return {"Searching","The range of this ticket is being computed. Its report has not been handed back yet.",QColor("#2fd6d0")};
     auto result=auditStatusPresentation(state=="pending_audits"?"awaiting":state=="audits_assigned"?"assigned":state=="audits_passed"?"passed":state=="audit_failed"?"failed":"unknown");
     if(state=="pending_audits")result.text="Awaiting audits";
     if(state=="audits_assigned")result.text="Audits assigned";
@@ -37,17 +39,17 @@ inline AuditStatusPresentation ticketStagePresentation(const QString& state){
     return result;
 }
 // The engine holds this finished ticket's report and no audit is drawn yet: its audits are available, orange
-// (Alex, 16 Dec 2026: one grey only, "Searching"; a finished ticket is orange, then violet, blue, green).
+// (Alex, 16 Dec 2026: a finished ticket is orange, then violet, blue, green).
 inline AuditStatusPresentation stagedReportPresentation(){
     auto result=ticketStagePresentation("pending_audits");
     result.tooltip="The ticket is finished: its audits are available to the next miners.";
     return result;
 }
-// The six stages of the ticket table, in order, with the colour their rows carry.
+// The seven stages of the ticket table, in order, with the colour their rows carry.
 struct TicketStageLegendEntry{QString key,text;QColor color;};
 inline QList<TicketStageLegendEntry> ticketStageLegend(){
     const auto color=[](const char* state){return ticketStagePresentation(state).color;};
-    return {{"assigned","Searching",color("assigned")},{"pending_audits","Awaiting audits",color("pending_audits")},{"audits_assigned","Audits assigned",color("audits_assigned")},
+    return {{"reserved","Reserved",color("reserved")},{"assigned","Searching",color("assigned")},{"pending_audits","Awaiting audits",color("pending_audits")},{"audits_assigned","Audits assigned",color("audits_assigned")},
             {"audits_committed","Audits committed",auditStatusPresentation("committed").color},{"audits_passed","Passed",color("audits_passed")},{"audit_failed","Failed",color("audit_failed")}};
 }
 
@@ -108,13 +110,16 @@ inline AuditStatusPresentation ticketAuditPresentation(const QString& summary, c
     return ticketStagePresentation(stage);
 }
 
+// "started" of a lease: false while the ticket is only reserved. A node that does not know says nothing.
+inline bool rangeBegun(const QJsonObject& lease){return lease.value("started")!=QJsonValue(false);}
 // The legend entry of the very status a row shows. Empty: the status is unknown, and its row is never hidden.
-inline QString ticketLegendKey(const QString& summary,const QJsonObject& audit,bool audited,bool submitted,bool staged){
+// begun: false only when the node says that the computation of this range has not begun (rangeBegun).
+inline QString ticketLegendKey(const QString& summary,const QJsonObject& audit,bool audited,bool submitted,bool staged,bool begun=true){
     if(staged)return "pending_audits";
     const auto stage=ticketStageForTicket(summary,audit,audited,submitted);
     if(stage=="audits_assigned"&&ticketAuditPresentation(summary,audit,audited,submitted).color==auditStatusPresentation("committed").color)
         return "audits_committed";
-    return stage;
+    return stage=="assigned"&&!begun?QStringLiteral("reserved"):stage;
 }
 
 inline QIcon auditStatusIcon(const QColor& color){

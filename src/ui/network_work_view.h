@@ -728,14 +728,15 @@ private:
             // orange there too (Alex, 17 Dec 2026).
             const bool staged=!exactSummary&&auditsGiven&&stagedReport(QJsonObject{{"audits",ownAudits},{"reports",ownReports}},lease);
             const auto railStage=staged?QStringLiteral("pending_audits"):ticketStageForTicket(summaryStage,auditState,audited,submitted);
+            const auto legendKey=ticketLegendKey(summaryStage,auditState,audited,submitted,staged,rangeBegun(lease));
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
                 railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
                     {"start",lease.value("start")},{"end",lease.value("end")},{"stage",railStage},
-                    // Committed audits stay in their lane but in the blue of the Stage cell (Alex, 18 Dec 2026).
-                    {"shade",ticketLegendKey(summaryStage,auditState,audited,submitted,staged)=="audits_committed"?QStringLiteral("audits_committed"):QString{}}});
+                    // Committed audits and reserved tickets stay in their lane, in the colour of the Stage cell (Alex, 18 Dec 2026).
+                    {"shade",legendKey=="audits_committed"||legendKey=="reserved"?legendKey:QString{}}});
             // A ticket asked for by its number always shows.
-            if(number.isEmpty()&&hiddenStages_.contains(ticketLegendKey(summaryStage,auditState,audited,submitted,staged)))continue;
+            if(number.isEmpty()&&hiddenStages_.contains(legendKey))continue;
             const auto id=lease.value("request").toString();
             if(number.isEmpty()&&!query.isEmpty()&&!id.contains(query,Qt::CaseInsensitive)&&
                !(QString("Ticket ")+ticketNumber).contains(query,Qt::CaseInsensitive)&&
@@ -760,7 +761,7 @@ private:
                     if(item->data(Qt::AccessibleDescriptionRole).toString()!=goldText)item->setData(Qt::AccessibleDescriptionRole,goldText);}
                 if(!presented&&item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4){QTableWidgetItem stage;presentAuditStatus(&stage,staged
-                    ?stagedReportPresentation()
+                    ?stagedReportPresentation():legendKey=="reserved"?ticketStagePresentation(legendKey)
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
                     if(stage.text()=="Assigned audits passed")stage.setText("Passed"); // the switch above says the same
                     adoptCell(item,stage);}
