@@ -223,7 +223,7 @@ struct TestChain {
     QVector<ChainBlock> blocks;
     int blockReads = 0;
     std::function<void(int height)> beforeBlock;
-    std::function<void()> held;
+    QList<std::function<void()>> held;
     bool hold = false;
 
     void extend(const QByteArray& coinbase, const QString& salt)
@@ -253,7 +253,7 @@ struct TestChain {
             if (beforeBlock) beforeBlock(height);
             if (height < 1 || height > blocks.size()) return reply({}, QStringLiteral("no such block"));
             const auto block = blocks[height - 1];
-            if (hold) held = [reply, block] { reply(block, {}); };
+            if (hold) held.append([reply, block] { reply(block, {}); });
             else reply(block, {});
         };
         return source;
@@ -357,10 +357,12 @@ void checkIndex(const QVector<Fixture>& real)
     QString cancelError;
     require(index->refresh({}, [&](PublishedGapSnapshot, QString error) { cancelled = true; cancelError = error; }), "refresh refused");
     QCoreApplication::processEvents();
-    require(static_cast<bool>(chain.held), "the read did not wait for its block");
+    require(!chain.held.isEmpty(), "the read did not wait for its blocks");
     index->cancel();
     chain.hold = false;
-    std::exchange(chain.held, nullptr)();
+    auto late = std::exchange(chain.held, {});
+    require(late.size() > 1, "the blocks of a batch are asked one by one");
+    while (!late.isEmpty()) late.takeLast()();  // the node may answer in any order
     require(cancelled && cancelError == "cancelled" && !index->running(), "cancel did not stop the read");
     outcome = run(*index);
     require(outcome.error.isEmpty() && outcome.snapshot.height == int(chain.blocks.size()), "the read after a cancel failed");

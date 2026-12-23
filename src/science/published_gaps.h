@@ -21,6 +21,7 @@
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -401,6 +402,7 @@ public:
         m_done = std::move(done);
         m_cancelled = false;
         m_attempts = 3;
+        m_keptAt.start();
         ++m_generation;  // replies still due from an earlier read are ignored
         open();
         if (!m_keptReading) start();  // otherwise once the disk is read
@@ -437,6 +439,7 @@ private:
 
     // The kept file: magic, SHA-256 of the body, compressed body. To be raised when the decoding of a block changes.
     inline static const QByteArray KeptMagic = QByteArrayLiteral("PGN-PUBLISHED-GAPS-1");
+    static constexpr int KeepEveryMs = 5000;
     static constexpr qint64 MaxKeptBytes = 128LL * 1024 * 1024;
 
     static QByteArray packKept(const QString& genesis, const QVector<CachedBlock>& blocks)
@@ -532,6 +535,7 @@ private:
     {
         if (m_keptFile.isEmpty() || m_blocks.isEmpty() || m_blocks.last().hash == m_keptTip || m_writing->exchange(true)) return;
         m_keptTip = m_blocks.last().hash;
+        m_keptAt.start();
         (void)QtConcurrent::run([path = m_keptFile, genesis = m_genesis, blocks = m_blocks, writing = m_writing] {
             QDir().mkpath(QFileInfo(path).absolutePath());
             const auto bytes = packKept(genesis, blocks);
@@ -591,19 +595,22 @@ private:
         }
         if (next > m_limits.maxBlocks) return finish(QStringLiteral("The published gap index is full"));
         const int last = std::min({m_tipHeight, next + m_limits.batchBlocks - 1, m_limits.maxBlocks});
-        m_batch.clear();
+        m_batch = QVector<ChainBlock>(last - next + 1);
         fetch(next, last);
     }
 
-    void fetch(int height, int last)
+    // The blocks of a batch are asked together: one by one, the first reading of the chain took minutes (23 Dec 2026).
+    void fetch(int first, int last)
     {
-        m_source.blockAt(height, guarded([height, last](PublishedGapIndex& self, ChainBlock block, QString error) {
-            if (self.stopped(error)) return;
-            if (block.height != height) return self.finish(QStringLiteral("The node returned another block"));
-            self.m_batch.append(std::move(block));
-            if (height < last) return self.fetch(height + 1, last);
-            self.decode();
-        }));
+        m_due = last - first + 1;
+        const auto generation = m_generation;
+        for (int height = first; height <= last && m_done && m_generation == generation; ++height)
+            m_source.blockAt(height, guarded([height, first](PublishedGapIndex& self, ChainBlock block, QString error) {
+                if (self.stopped(error)) return;
+                if (block.height != height) return self.finish(QStringLiteral("The node returned another block"));
+                self.m_batch[height - first] = std::move(block);
+                if (--self.m_due == 0) self.decode();
+            }));
     }
 
     // Hex conversion and envelope decoding run on a worker thread.
@@ -655,6 +662,7 @@ private:
             m_blocks.append({block.hash, science, block.targetQ16});
         }
         if (m_progress) m_progress(int(m_blocks.size()), m_tipHeight);
+        if (m_keptAt.hasExpired(KeepEveryMs)) keep();  // closing Horizon loses seconds, not all of it
         readNext();
     }
 
@@ -704,9 +712,10 @@ private:
     Progress m_progress;
     Done m_done;
     QString m_tipHash;
-    int m_tipHeight = 0, m_walked = 0, m_attempts = 3, m_gapCount = 0, m_generation = 0;
+    int m_tipHeight = 0, m_walked = 0, m_attempts = 3, m_gapCount = 0, m_generation = 0, m_due = 0;
     bool m_cancelled = false;
     QString m_keptFile, m_keptTip;
+    QElapsedTimer m_keptAt;
     bool m_keptRead = false, m_keptReading = false;
     std::shared_ptr<std::atomic_bool> m_writing = std::make_shared<std::atomic_bool>(false);
 };
