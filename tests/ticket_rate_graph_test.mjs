@@ -32,6 +32,10 @@ data.append({...chunk,tip:'B',height:4,extend:true,blocks:[[4,0]],done:true});
 assert.deepEqual(data.blocks,[[1,1],[2,2],[3,3],[4,0]]);
 data.append({...chunk,tip:'C',height:1,blocks:[[7,9]],done:true});
 assert.deepEqual(data.blocks,[[7,9]]);
+// One message as long as five years of blocks: no limit of the browser on the number of arguments is met.
+const years=Array.from({length:300000},(_,i)=>[1000+(300000-i)*600,i%5]);
+assert.equal(data.append({tip:'D',height:years.length,extend:false,offset:0,blocks:years,done:true}),true);
+assert.equal(data.points.length,years.length);
 
 // Exercise the actual canvas entry point in a small DOM, including the zero
 // case, a true multi-ticket block, a zoom, and a failed subsequent read.

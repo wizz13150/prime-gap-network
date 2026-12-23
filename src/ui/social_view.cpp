@@ -1,5 +1,6 @@
 #include "ui/social_view.h"
 #include "ui/loading_outline.h"
+#include "ui/empty_hint.h"
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
 #include "social/social_mining_operator.h"
@@ -163,8 +164,9 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         });
         // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
         new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];
-            // The chat before its first messages: while they are read, and while the node that will give them starts.
-            if(i==0&&!page.loaded&&(page.busy||((nodeState_==NodeState::Starting||nodeState_==NodeState::Silent)&&!(identity_.valid()&&services_.read))))return QString("Loading messages")+QChar(0x2026);
+            // The chat before its first messages: while they are read, and while the node that will give them starts. A node
+            // that no longer answers is told in words, in the page: nothing turns for it.
+            if(i==0&&!page.loaded&&(page.busy||(nodeState_==NodeState::Starting&&!(identity_.valid()&&services_.read))))return QString("Loading messages")+QChar(0x2026);
             // The Top 100 read beside the interface: named when it was asked for or never shown yet, silent otherwise.
             if(i==3){if(!rangesBusy_)rangesAsked_=false;else if((rangesAsked_||!rangesRead_)&&rangeRows_&&!rangeRows_->isHidden())return QString("Reading best ranges")+QChar(0x2026);}
             if(!page.busy){page.asked=false;return QString{};}return page.asked||!page.loaded||page.leaderboardSaved?QString("Reading "+QString(i==3?"ranking":nouns[i])+QChar(0x2026)):QString{};});connect(p.search,&QLineEdit::textChanged,this,[this,i]{filter(i);});
@@ -188,7 +190,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         }else browseBox->addLayout(tools);
         p.dataSlot=i==3?new LeaderboardStack:new QStackedWidget;p.dataSlot->setObjectName(QString("pgn-social-data-slot-%1").arg(i));
         if(i==3){
-            auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");
+            auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");new EmptyHint(p.ranking,"Nobody has a validated ticket in this period yet.\nTotal shows every miner since the beginning.");
             table->onProfileAction=[this](QString action,QString id){profileAction(action,id);};
             auto* header=new LeaderboardHeader(p.ranking);p.ranking->setHorizontalHeader(header);
             p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Ranges reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
@@ -221,7 +223,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         auto* rowsBox=browseBox;
         if(i==3){rankingRows_=new QWidget;rowsBox=vertical(rankingRows_);rowsBox->setSpacing(0);browseBox->addWidget(rankingRows_,1);
             rangeRows_=new QWidget;auto* rangeBox=vertical(rangeRows_);rangeBox->setSpacing(8);ranges_=new RankedRangesTable;ranges_->setStyleSheet(SocialLeaderboardTableStyle());ranges_->minersShowGap=[this]{return pages_[3].ranking&&!pages_[3].ranking->isColumnHidden(11);};rangeBox->addWidget(ranges_,1);
-            rangesNote_=text({});rangesNote_->setObjectName("pgn-social-record-ranges-note");rangesNote_->setProperty("caption",true);rangeBox->addWidget(rangesNote_);rangeRows_->hide();browseBox->addWidget(rangeRows_,1);}
+            rangesNote_=text({});rangesNote_->setObjectName("pgn-social-record-ranges-note");rangesNote_->setProperty("caption",true);rangesNote_->setAlignment(Qt::AlignCenter);rangeBox->addWidget(rangesNote_);rangeRows_->hide();browseBox->addWidget(rangeRows_,1);}
         rowsBox->addWidget(p.dataSlot,1);
         auto* pager=new QHBoxLayout;p.count=text({});p.count->setObjectName(QString("pgn-social-loaded-%1").arg(i));pager->addWidget(p.count,1);
         if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);
@@ -564,7 +566,7 @@ void SocialView::updateAccess(){
         p.count->setText(p.loaded?QString("%1 %2 loaded").arg(count).arg(nouns[i]):QString{});
         if(i==0&&chatSaved_){pageState(0,"saved",savedChatStatus());continue;}
         if(!connected&&nodeState_==NodeState::Starting){pageState(i,"loading",QString::fromUtf8("The node is starting \u00b7 ")+QString(nouns[i])+" load as soon as it answers");p.empty->setText("The node is starting. Nothing to do: the "+QString(nouns[i])+" load as soon as it answers.");p.dataSlot->setCurrentIndex(1);}
-        else if(!connected&&nodeState_==NodeState::Silent){pageState(i,"loading","The node does not answer, trying again");p.empty->setText("The node does not answer. Nothing to do: the "+QString(nouns[i])+" load as soon as it does.");p.dataSlot->setCurrentIndex(1);}
+        else if(!connected&&nodeState_==NodeState::Silent){pageState(i,"offline","The node does not answer, trying again");p.empty->setText("The node does not answer. Nothing to do: the "+QString(nouns[i])+" load as soon as it does.");p.dataSlot->setCurrentIndex(1);}
         else if(!connected&&nodeState_==NodeState::Absent){pageState(i,"offline","The node is not running"+(nodeWhy_.isEmpty()?QString{}:QString::fromUtf8(" \u00b7 ")+nodeWhy_.left(120)),nodeWhy_);p.empty->setText("The node is not running: the "+QString(nouns[i])+" cannot be loaded.");p.dataSlot->setCurrentIndex(1);}
         else if(!connected){pageState(i,"offline","Offline · social service not connected");p.empty->setText("Connect an authenticated social service to load "+QString(nouns[i])+".");p.dataSlot->setCurrentIndex(1);}
         else if(!p.loaded){pageState(i,"ready","Ready to load "+QString(nouns[i]));p.empty->setText("No "+QString(nouns[i])+" loaded yet.");p.dataSlot->setCurrentIndex(1);}
@@ -1267,14 +1269,15 @@ void SocialView::read(int i,bool more){
             if(i==0){p.canSend=false;p.sendWhy=error;weak->access_.reset();weak->updateChatSend();}
             // Alex, 22 Dec 2026: a node that answers late is no error to read. The ranking stays, and asks again by itself.
             const bool late=error.startsWith("Core RPC read failed (1):")||error.startsWith("Core RPC read failed (2):")||
-                            error.startsWith("Core RPC read failed (4):")||error.startsWith("Core RPC read failed (7):");
+                            error.startsWith("Core RPC read failed (4):")||error.startsWith("Core RPC read failed (7):")||
+                            error.startsWith("Core RPC read failed (5):"); // 5: our own limit of time was reached
             const bool again=late&&i==3&&!more;
             if(again){const auto why=QString("The node is busy and answers late. Horizon asks again by itself.");
                 if(p.leaderboardSaved)weak->pageState(i,"saved","Saved ranking · updating…","Last verified "+stamp(p.observedUtc)+". "+why);
                 else weak->pageState(i,"loading",p.loaded?"Updating ranking…":"Loading "+QString(nouns[i])+"…",why);}
             else if(late)weak->pageState(i,"error",QString("The node is busy · ")+(p.loaded?"what was loaded is kept":"use Refresh in a moment"),error);
             else if(i==3 && p.leaderboardSaved)weak->pageState(i,"saved","Saved ranking · refresh unavailable", "Last verified "+stamp(p.observedUtc)+". "+error);
-            else weak->pageState(i,"error","Unable to load "+QString(nouns[i])+" · "+error.left(130)+(p.loaded?" · previous snapshot retained":" · retry available"),error);
+            else weak->pageState(i,"error","Unable to load "+QString(nouns[i])+" · "+(error.startsWith("Core RPC")?QString("the node could not answer"):error.left(130))+(p.loaded?" · previous snapshot retained":" · retry available"),error);
             if(i==0&&weak->chatSaved_)weak->pageState(0,"saved",QString::fromUtf8("Saved messages \u00b7 the node does not answer yet"),error);
             else if(!p.loaded){p.empty->setText("Unable to load "+QString(nouns[i])+". Use Refresh to retry.");p.dataSlot->setCurrentIndex(1);}
             if(again){
@@ -1365,6 +1368,9 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
     const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&total<LoadedLimit);
     if(i==0&&data.connection){const auto& state=*data.connection;network_->setText(state.networkLabel);network_->setToolTip(safeTip(identity_.genesis));pageState(i,state.connectedPeers?"loaded":"ready",state.connectedPeers?QString("Connected · %1 peer%2").arg(state.connectedPeers).arg(state.connectedPeers==1?"":"s"):"Waiting for a peer connection");}
     else if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · "+stamp(data.observedUtc));
+    // The node hands the ranking out by validated positions: before its last page, another order only ranks what is here.
+    else if(i==3&&p.leaderboardRankOffset>0)pageState(i,"loaded",QString::fromUtf8("Miners %1 to %2 by positions \u00b7 updated %3 UTC").arg(p.leaderboardRankOffset+1).arg(p.leaderboardRankOffset+total).arg(data.observedUtc.toUTC().toString("HH:mm")));
+    else if(i==3&&!p.nextCursor.isEmpty())pageState(i,"loaded",QString::fromUtf8("Ranks among the %1 loaded \u00b7 updated %2 UTC").arg(total==1?QString("1 miner"):QString("%1 miners").arg(total)).arg(data.observedUtc.toUTC().toString("HH:mm")));
     else pageState(i,total?"loaded":"empty",total||i==3?"Updated "+data.observedUtc.toUTC().toString("HH:mm")+" UTC":"Empty snapshot · "+data.observedUtc.toUTC().toString("HH:mm")+" UTC");
 }
 void SocialView::renderMiners(){
@@ -1390,7 +1396,7 @@ void SocialView::renderMiners(){
     for(int row=0;row<values.size();++row){const auto& m=values[row];
         const bool own=ownLeaderboardRow(m);
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
-            const qint64 rank=row+1+((sortColumn_==1||sortColumn_==3)&&sortDescending_?p.leaderboardRankOffset:0);
+            const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);  // the node only orders by positions
             item->setData(LeaderboardRankRole,rank);
             if(!col)profiles.insert(m.id,social::minerProfile(m,rank,own,profileContext));
             QString info;if(!col)info=QString(own?"You\n":"")+"Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);

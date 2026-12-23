@@ -4357,7 +4357,7 @@ private:
         const auto pages=pgn::ui::cpuMemoryPagesPresentation(lane.raw.value("pgn_cpu_status").toObject(),lane.raw.value("pgn_cpu_control").toBool());
         const qreal badgeWidth=std::min(112.,(pod.width()-24)*.44);
         const QRectF budgetCaption(pod.left()+12,pod.bottom()-24,pod.width()-28-badgeWidth,12);
-        const QString budgetText=QString("%1 selected · %2 resident · %3 tasks").arg(wanted).arg(lane.raw.value("pgn_cpu_status").toObject().value("resident_workers").toInt()).arg(active);
+        const QString budgetText=QString("%1 of %2 threads · %3").arg(wanted).arg(maximum).arg(active?QString("%1 at work").arg(active):QString("idle"));
         const auto displayedBudget=painter.fontMetrics().elidedText(budgetText,Qt::ElideRight,int(budgetCaption.width()));
         painter.drawText(budgetCaption,Qt::AlignLeft|Qt::AlignVCenter,displayedBudget);
         const QRectF pagesCaption(pod.right()-12-badgeWidth,pod.bottom()-24,badgeWidth,12);

@@ -81,5 +81,21 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir dir
   const auto seen=a.scope();require(seen.value("statistics").toObject().value("at_or_above_target").toVariant().toInt()==golds);
   require(seen.contains("distinct_gold_discoveries")==(golds<100));
  }
+ // A full list whose last row is no Gold proves nothing by itself: near a smaller prime a shorter gap can be one, and
+ // targets that changed say nothing of the rows left out. A last row too short for any Gold still gives the exact count.
+ for(const int kind:{0,1,2}){
+  MiningScopeArchive a({},false,true);const int gap=kind==2?1000:1330;
+  for(int i=1;i<=150;++i){
+   const double target=kind==1&&i>100?27.:28.5;auto f=frame(i,10,1,target);f.insert("ticket_id",QString::number(i).rightJustified(64,'0'));auto scopes=f.value("scopes").toObject();auto ticket=scopes.value("ticket").toObject();
+   const bool gold=i<=40;
+   auto stats=ticket.value("statistics").toObject();stats.insert("statistics_target",target);stats.insert("at_or_above_target",gold?1:0);stats.insert("merit_band_counts",gold?QJsonObject{}:QJsonObject{{"21",1}});
+   auto row=ticket.value("best").toArray().first().toObject();row.insert("lower_prime",QString("1480000000000000%1").arg(i,5,10,QChar('0')));
+   row.insert("gap",gold?1400:gap);row.insert("merit",gold?"30.1":"28.4");row.insert("target_merit",target);
+   ticket.insert("statistics",stats);ticket.insert("best",QJsonArray{row});ticket.insert("recent",QJsonArray{row});scopes.insert("ticket",ticket);f.insert("scopes",scopes);require(a.observe(f));
+  }
+  const auto seen=a.scope();require(seen.value("best").toArray().size()==100);
+  require(seen.contains("distinct_gold_discoveries")==(kind==2));
+  if(kind==2)require(seen.value("distinct_gold_discoveries")=="40");
+ }
  std::cout<<"PASS "<<checks<<" compact archive checks\n";
 }

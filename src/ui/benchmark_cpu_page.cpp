@@ -5,6 +5,7 @@
 #include "mining/benchmark_score.h"
 #include "mining/benchmark_workload.h"
 #include "ui/benchmark_overview.h"
+#include "ui/empty_hint.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -172,16 +173,18 @@ public:
 
         passes_ = table(this, {"Pass", "Seconds", "Rate", "Answer"}, "pgn-benchmark-cpu-passes");
         box->addWidget(passes_, 1);
+        new EmptyHint(passes_, "Press Measure the processor: each pass and its checked answer appear here, one after the other.");
         auto* historyTitle = new QLabel("EARLIER RESULTS ON THIS COMPUTER");
         historyTitle->setStyleSheet("font:700 12px 'Segoe UI';color:#9fd8cf");
         box->addWidget(historyTitle);
         history_ = table(this, {"Measured", "Processor", "Rate", "Steadiness", "State"}, "pgn-benchmark-cpu-history");
         box->addWidget(history_, 1);
+        new EmptyHint(history_, "No earlier result. Each complete measurement stays here, to compare settings and computers.");
 
         if (!workload_) phase_->setText("The benchmark cannot run: " + why + ".");
-        else phase_->setText(QStringLiteral("Ready. Workload %1 · %2 slices of %3 positions.")
-                                 .arg(workload_->id).arg(workload_->slices.size())
-                                 .arg(QString::number(double(workload_->slicePositions), 'g', 3)));
+        else phase_->setText(QStringLiteral("Ready."));
+        if (workload_) phase_->setToolTip(QStringLiteral("Workload %1 · %2 slices of %3 positions").arg(workload_->id).arg(workload_->slices.size())
+                                              .arg(QString::number(double(workload_->slicePositions), 'g', 3)));
         setProperty("pgn_benchmark_cpu_workload", workload_ ? workload_->sha256 : QString());
         loadHistory();
         refresh();

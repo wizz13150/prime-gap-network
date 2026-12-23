@@ -1,5 +1,6 @@
 // Every read of tab 02 is told on its button, in order, and the button takes back its own text (Alex, 20 Dec 2026).
 #include "ui/network_work_view.h"
+#include "ui/node_presence.h"
 #include "ui/panel_style.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -146,6 +147,98 @@ int main(int argc, char** argv)
         reading.clear();
         spin(700);
         check(own->text() == "Refresh" && own->styleSheet() == sheet, "the button takes its own look back");
+    }
+    // A click is answered even when everything was read before the outline could be seen.
+    {
+        QPushButton quick("Reload");
+        auto* told = new LoadingOutline(&quick, [] { return QString{}; });
+        quick.show();
+        spin(120);
+        quick.click();
+        spin(60);
+        check(told->isVisible() && quick.text() == "Reload", "a click answered at once is still seen");
+        spin(700);
+        check(!told->isVisible() && quick.toolTip().isEmpty(), "and it ends");
+    }
+    // Nothing turns for ever: a reading that never answers gives the button back, and a click starts again.
+    {
+        LoadingOutline::StalledMs = 600;
+        QPushButton stuck("Refresh");
+        stuck.setToolTip("Read again");
+        QString said = "Reading audits";
+        auto* told = new LoadingOutline(&stuck, [&] { return said; });
+        stuck.show();
+        spin(400);
+        said = "Reading audits, 2 of 3";
+        spin(450);
+        check(told->isVisible(), "a step that moves goes on");
+        spin(700);
+        check(!told->isVisible() && stuck.text() == "Refresh" && stuck.toolTip().startsWith("Read again\nNo answer"), "a step that stopped moving gives the button back and says why");
+        spin(400);
+        check(!told->isVisible(), "and does not start again by itself");
+        stuck.click();
+        spin(150);
+        check(told->isVisible(), "until it is asked again");
+        said.clear();
+        spin(700);
+        check(!told->isVisible() && stuck.toolTip().startsWith("Read again\nLast reading: "), "an answer ends it and its duration can be read");
+        // Left for longer than the limit while a reading goes on: coming back starts the count again.
+        said = "Reading audits";
+        spin(300);
+        stuck.hide();
+        spin(900);
+        stuck.show();
+        spin(250);
+        check(told->isVisible() && !stuck.toolTip().contains("No answer"), "time spent on another tab is not a silence");
+        said.clear();
+        spin(700);
+        // A real reading that starts while a short click is still answered is timed, and stops like any other.
+        stuck.click();
+        spin(120);
+        said = "Reading reports";
+        spin(350);
+        said.clear();
+        spin(700);
+        check(stuck.property("pgn_loading_last_ms").toInt() >= 200, "a reading begun during that short answer is timed");
+        stuck.click();
+        spin(120);
+        said = "Reading reports";
+        spin(1000);
+        check(!told->isVisible() && stuck.toolTip().contains("No answer"), "and it ends when nothing comes");
+        LoadingOutline::StalledMs = 120000;
+    }
+    // The node of this computer: the chat and the tickets say the same thing of it.
+    {
+        using Is = NodePresence::Is;
+        using Link = pgn::wallet::CoreLinkState;
+        NodePresence node;
+        check(node.observe(Link::Starting, false, 0) == Is::Starting && node.observe(Link::RpcUnavailable, false, 119000) == Is::Starting, "a node may take two minutes to answer");
+        check(node.observe(Link::RpcUnavailable, false, 121000) == Is::Silent, "after them it is silent");
+        check(node.observe(Link::WarmingUp, false, 122000) == Is::Starting && node.observe(Link::Starting, false, 200000) == Is::Starting, "a node that loads its blocks answers: the wait starts again");
+        check(node.observe(Link::Ready, false, 201000) == Is::Answering && node.observe(Link::RpcUnavailable, true, 202000) == Is::Silent, "a node that answered before is silent at once");
+        check(node.observe(Link::Stopped, true, 203000) == Is::Absent && node.observe(Link::Rejected, false, 204000) == Is::Absent, "a stopped node is absent");
+        check(NodePresence::trouble(Is::Starting, "x").isEmpty() && NodePresence::trouble(Is::Absent, {}) == "The node is not running", "nothing is said while it starts");
+    }
+    // Without a node the tickets say so once, in words, and nothing turns.
+    {
+        QString trouble = "The node is not running";
+        int asked = 0;
+        NetworkWorkView alone([&](int, NetworkWorkView::Result done) { ++asked; done(QJsonObject{}, "no connection"); }, [](const QString&, NetworkWorkView::Result) {});
+        alone.initialPageReady = [](const QJsonObject&) { return false; };
+        alone.nodeTrouble = [&] { return trouble; };
+        alone.resize(900, 600);
+        alone.show();
+        spin(1500);
+        auto* refresh = [&] { for (auto* b : alone.findChildren<QPushButton*>()) if (b->findChild<QWidget*>("pgn-loading-outline")) return b; return static_cast<QPushButton*>(nullptr); }();
+        const auto says = [&](const QString& words) { for (auto* label : alone.findChildren<QLabel*>()) if (label->text().contains(words)) return true; return false; };
+        check(refresh && refresh->text() == "Refresh" && !refresh->findChild<QWidget*>("pgn-loading-outline")->isVisible(), "no animation for an absent node");
+        check(says("The node is not running"), "the page says that the node is not running");
+        trouble.clear();
+        spin(1300);
+        check(refresh->text() == QString::fromUtf8("Waiting for the node…"), "a node that starts is awaited");
+        alone.initialPageReady = {};
+        spin(3000);
+        check(asked >= 2 && refresh->text() == "Refresh" && says("cannot be read yet"), "a reading that fails is told once and tried again in silence");
     }
     std::cout << checks << " checks, " << failures << " failure(s)" << std::endl;
     return failures ? 1 : 0;

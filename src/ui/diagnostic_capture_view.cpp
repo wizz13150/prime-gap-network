@@ -1,4 +1,5 @@
 #include "ui/diagnostic_capture_view.h"
+#include "ui/loading_outline.h"
 #include "diagnostics/zip_archive.h"
 #include <QtEndian>
 #include <QWidget>
@@ -222,6 +223,7 @@ public:
    box->setStretch(box->indexOf(maintenance),hasInventory?1:0);
    box->setStretch(box->count()-1,hasInventory?0:1);
   });
+  new LoadingOutline(inspectStorage_,[this]{return storageScan_.isRunning()?QStringLiteral("Measuring folders\u2026"):storageBusy_?QStringLiteral("Analyzing storage\u2026"):QString{};});
   connect(inspectStorage_,&QPushButton::clicked,this,[this]{analyzeFolders();storage("inspect_storage");});connect(cleanStorage_,&QPushButton::clicked,this,[this]{storage("clean_storage");});
   timer_.setTimerType(Qt::PreciseTimer);timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{capture();});
   connect(start_,&QPushButton::clicked,this,[this]{startRecording();});

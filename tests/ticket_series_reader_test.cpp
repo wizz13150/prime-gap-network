@@ -76,6 +76,27 @@ static void keptBetweenStarts(QCoreApplication& app) {
         check(second.requests == 2 && !second.messages.last()["extend"].toBool() &&
               second.messages.last()["blocks"].toArray().size() == 302);
     }
+    // A long chain leaves in pieces, in order, and only the last one closes it.
+    {
+        const auto longFile = file + ".long";
+        QJsonArray rows;
+        for (int i = 0; i < 5000; ++i) rows.append(QJsonArray{qint64(1800000000) + 600 * (5000 - i), i % 7});
+        QFile kept(longFile);
+        check(kept.open(QIODevice::WriteOnly));
+        kept.write(QJsonDocument(QJsonObject{{"schema","PGN_TICKET_CURVE_V1"},{"genesis",genesis},{"tip",a},{"height",5000},{"blocks",rows}}).toJson());
+        kept.close();
+        Start start(longFile, genesis);
+        start.reader.open();
+        until([&] { return !start.messages.isEmpty(); });
+        check(start.messages.size() == 3 && start.requests == 0);
+        QJsonArray joined;
+        for (const auto& message : start.messages) {
+            check(message["offset"].toInt() == joined.size() && message["blocks"].toArray().size() <= 2048 && !message["extend"].toBool());
+            for (const auto& row : message["blocks"].toArray()) joined.append(row);
+            check(message["done"].toBool() == (joined.size() == 5000));
+        }
+        check(joined == rows);
+    }
     {
         Start third(file, genesis); // the kept branch lost: everything is replaced
         third.reader.open();
