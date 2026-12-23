@@ -185,12 +185,12 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      const auto old=[&]{sqlite3* raw{};require(sqlite3_open(path.toUtf8().constData(),&raw)==SQLITE_OK&&sqlite3_exec(raw,"UPDATE meta SET value=replace(value,':6:',':5:') WHERE key='identity'",nullptr,nullptr,nullptr)==SQLITE_OK&&sqlite3_changes(raw)==1,"fixture");sqlite3_close(raw);};
      old();
      for(int pass=0;pass<2;++pass){Store moved;require(moved.open(folder.path(),genesis,"policy")&&moved.last()&&moved.last()->height==2,"the kept blocks were read again");
-      QStringList numbers;for(const auto& a:moved.block(2,QString(64,'2'))->awards)if(!a.ticketNumber.isEmpty())numbers<<a.ticketNumber;numbers.sort();
-      require(numbers==QStringList({"8007","8008","8009"}),"the kept rosettes did not follow their tickets, or moved twice");
+      const auto kept=moved.block(2,QString(64,'2'))->awards;int numbered=0;require(kept.size()==k2.awards.size(),"a kept payment was lost");
+      for(int i=0;i<kept.size();++i){const auto was=k2.awards[i].ticketNumber;numbered+=!was.isEmpty();require(kept[i].ticketNumber==(was.isEmpty()?was:QString::number(was.toLongLong()+8000)),"the kept rosettes did not follow their tickets, or moved twice");}require(numbered>=3,"fixture");
       for(const auto& r:book.reports)if(!r.ticketNumber.isEmpty())require(moved.report(r.request).ticketNumber==QString::number(r.ticketNumber.toLongLong()+8000),"a kept report kept its old number");
       rewards::Ledger resumed(*parsed);require(resumed.restore(moved.last()->ledger)&&resumed.pendingClaims()==3&&resumed.height()==1,"the waiting rosettes were lost");
       require(resumed.add(2,QString(64,'2'),1700000600,block2,targets,book,&k3),"fixture");int shifted=0;
-      for(const auto& a:k3.awards)if(!a.ticketNumber.isEmpty()){require(a.ticketNumber.toInt()>8000,"a waiting rosette kept its old number");++shifted;}require(shifted==3,"waiting rosettes without a ticket");}}
+      for(int i=0;i<k3.awards.size();++i)if(k3.awards[i].kind!=Kind::Gold&&!k2.awards[i].ticketNumber.isEmpty()){require(k3.awards[i].ticketNumber==QString::number(k2.awards[i].ticketNumber.toLongLong()+8000),"a waiting rosette kept its old number");++shifted;}require(shifted==3,"waiting rosettes without a ticket");}}
     // The explorer itself, on a chain of plain blocks: a second opening reads only what is new.
     {QTemporaryDir folder;const QString genesis(64,'5');int tip=30,coinbases=0,ticketPages=0;char branch='a';
      const auto hashOf=[&](int h){return QString::number(h).rightJustified(8,'0')+QString(56,h>25?branch:'a');};
