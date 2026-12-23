@@ -135,6 +135,21 @@ class LeaseEndTest(Clocked):
         self.now = old.deadline
         self.assertEqual(store.ended(), [])
 
+    def test_an_ended_lease_beats_a_rival_of_the_same_second_after_its_owner_moved_on(self):
+        """Bench zero-doublon77, ticket 1318: the first reported it and took its next ticket, which removes its row;
+        the second, which held it ahead, was told that it was its own and computed it again."""
+        store = self.store()
+        first, second = piece(OWNER_ONE, 1000, NOW + HOUR), piece(OWNER_TWO, 1000, NOW + HOUR + 1)
+        for lease in (second, first):
+            self.assertIs(store.receive(lease, NOW + 1), True)
+        self.assertTrue(store.lost(second, NOW + 1))
+        self.assertIs(store.end(end_of(first), NOW + 2), True)
+        stage_report(store, first)
+        self.assertIs(store.receive(piece(OWNER_ONE, 1001, NOW + HOUR + 3), NOW + 3), True)
+        self.assertTrue(store.lost(second, NOW + 3))
+        self.assertFalse(store.is_live(second, NOW + 3))
+        self.assertIsNone(store.own_range(OWNER_TWO, NOW + 3), "its card draws another ticket")
+
     def test_the_end_of_one_lease_never_frees_another(self):
         store = self.store()
         first = piece(OWNER_ONE, 1000, NOW + HOUR - 600, "01" * 16)

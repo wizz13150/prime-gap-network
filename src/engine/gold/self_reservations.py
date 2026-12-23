@@ -362,9 +362,11 @@ class SelfReservations:
             return {lease.range for lease in self._ended_set(db, now)}
 
     def _view(self, db, rows, now):
-        """_winners with the leases ended here, and that set."""
-        ended = self._ended_set(db, now)
-        return self._winners(rows, ended), ended
+        """_winners with the leases ended here, and that set. The row of an ended lease leaves the table as its owner
+        takes its next ticket, yet it still holds its range against a rival (bench zero-doublon77, ticket 1318: two
+        miners drew it in the same second, the second computed it again after the report of the first)."""
+        ended, ranges = self._ended_set(db, now), {piece.range for piece in rows}
+        return self._winners([*rows, *(piece for piece in ended if piece.range in ranges)], ended), ended
 
     def own_range(self, owner, now=None, *, worker=0):
         """The range of the live reservation this owner's worker holds here, or None (an ended lease holds none)."""

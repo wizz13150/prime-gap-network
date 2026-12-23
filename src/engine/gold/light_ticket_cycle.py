@@ -500,6 +500,22 @@ class LightTicketCycle:
         return (self._cursor is not None and self._cursor[0] == anchor and number > self._cursor[1]
                 and self._holds_two_tickets(self._cursor[1]))
 
+    def _reservation(self, planned):
+        return SelfReservation.from_lease(self.client.genesis, planned["request_id"], int(planned["range"]), self.script,
+                                          planned["assigned_ticket"])
+
+    def _lost_ahead(self, planned, local_rounds):
+        """Did another miner reserve this ticket held ahead first? Asked while the present one is still computed."""
+        try:
+            piece = self._reservation(planned)
+            if not self.client.ticket_taken(piece):
+                return False
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, WorkConnectionError):
+            return False  # any doubt: _watch_ticket asks again once that ticket has begun
+        if not local_rounds:
+            self.client.leave_ticket(piece)
+        return True
+
     def _already_computed(self, planned, in_hand):
         return planned["ticket"] == in_hand["ticket"] or self._planned_report_path(planned["ticket"]).is_file()
 
@@ -1213,6 +1229,14 @@ class LightTicketCycle:
                             final_validation.clear()
                             following = _OnDemand(observe, next_round)
 
+                def replace_if_lost(held, searched=searched):
+                    nonlocal following
+                    if self._lost_ahead(held.result()[1], local_rounds) and not searched.is_set():
+                        following = _OnDemand(observe, next_round)
+                        reserve_next()
+                        next_preparation[:-1] = []
+                        final_validation.clear()
+
                 def schedule_next():
                     nonlocal early_lookup
                     if stopping() or self._drain_refuses(anchor, next_ticket=True):
@@ -1220,6 +1244,8 @@ class LightTicketCycle:
                     ask_again_if_useless()
                     if not next_preparation:
                         reserve_next()
+                    elif next_preparation[0].done():
+                        network.submit(replace_if_lost, next_preparation[0])
                     # Ask the relays for the next ticket's audits now too, while the GPU still
                     # searches, so that the answer is in when the next ticket is ready.
                     if prepared_audit is None or not prepared_audit.done():
@@ -1253,9 +1279,7 @@ class LightTicketCycle:
                 piece = None
                 if own_tickets:
                     try:
-                        piece = SelfReservation.from_lease(self.client.genesis, assignment["request_id"],
-                                                           int(assignment["range"]), self.script,
-                                                           assignment["assigned_ticket"])
+                        piece = self._reservation(assignment)
                     except (KeyError, TypeError, ValueError):
                         if local_rounds:
                             raise

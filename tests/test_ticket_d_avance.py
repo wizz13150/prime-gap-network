@@ -177,7 +177,7 @@ class TheCardNeverWaits(unittest.TestCase):
     ANSWER = 2.0
 
     def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, begun=(), refusals=0,
-                  autonomous=None, given_from="search 0"):
+                  autonomous=None, given_from="search 0", taken=None):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
                 pause.sleep(3.0)
@@ -193,6 +193,10 @@ class TheCardNeverWaits(unittest.TestCase):
                 return miner.node.observe(anchor, script, number, **options)
             miner.miner.client.observe_planned_work = slow
             miner.miner.client.ticket_worker = lambda number: AHEAD_WORKERS * (number & 1)
+            if taken is not None:  # another miner reserved this one first: the node says it, and gives another
+                miner.miner._reservation = lambda planned: planned["number"]
+                miner.miner.client.ticket_taken = lambda number: number == taken
+                miner.miner.client.leave_ticket = lambda number: miner.node.slots.pop(number & 1)
             miner.miner._planned_report_path = lambda ticket: mock.Mock(
                 is_file=lambda: ticket in miner.searched and any(name == f"end {int(ticket, 16)}"
                                                                  for name, _ in miner.events))
@@ -301,6 +305,21 @@ class TheCardNeverWaits(unittest.TestCase):
         second = miner.node.drawn[f"{1:064x}"]
         self.assertLess(second - miner.at("search 0"), self.ANSWER + 0.5)
         self.assertLess(miner.at("search 1") - miner.at("end 0"), 0.3)
+
+    def test_a_ticket_held_ahead_that_another_miner_reserved_first_is_never_begun(self):
+        """Bench zero-doublon77, ticket 1318: begun nine minutes after it was reserved, once the other had done it."""
+        @contextmanager
+        def late(miner, prepare, check, take_audits):
+            timer = pause.Timer(pause.SEARCH - 3, prepare)  # as light_owned_progress does, seconds before the end
+            timer.start()
+            yield
+            timer.cancel()
+        with mock.patch.multiple(pause.Miner, prepare_before_end=late, last=2), \
+                mock.patch.object(self, "ANSWER", 0.5):
+            miner = self.run_miner(taken=1)
+        searches = [name for name, _ in miner.events if name.startswith("search")]
+        self.assertEqual(searches[:2], ["search 0", "search 2"])
+        self.assertLess(miner.at("search 2") - miner.at("end 0"), 0.3)
 
     def test_a_refused_ask_is_made_again_during_the_same_ticket(self):
         with mock.patch.object(cycle, "RESERVE_AGAIN_SECONDS", 0.5):
