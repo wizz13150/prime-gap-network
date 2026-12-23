@@ -1,6 +1,8 @@
 // Every read of tab 02 is told on its button, in order, and the button takes back its own text (Alex, 20 Dec 2026).
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
+#include "ui/empty_hint.h"
+#include <QTableWidget>
 #include "ui/panel_style.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -206,6 +208,59 @@ int main(int argc, char** argv)
         spin(1000);
         check(!told->isVisible() && stuck.toolTip().contains("No answer"), "and it ends when nothing comes");
         LoadingOutline::StalledMs = 120000;
+    }
+    // An empty list says what comes there, leaves with the first row, and never shows half a sentence.
+    {
+        QTableWidget list(0, 2);
+        auto* hint = new EmptyHint(&list, "Each measurement stays here, to compare settings and computers.");
+        list.resize(420, 260);
+        list.show();
+        spin(50);
+        check(hint->isVisible() && hint->testAttribute(Qt::WA_TransparentForMouseEvents) && list.viewport()->rect().contains(hint->geometry()), "an empty list speaks, and keeps its clicks");
+        list.setRowCount(1);
+        check(!hint->isVisible(), "the sentence leaves with the first row");
+        list.setRowCount(0);
+        check(hint->isVisible(), "and comes back when the list is empty again");
+        list.resize(90, 60);
+        spin(50);
+        check(!hint->isVisible(), "a list too small keeps its silence");
+        list.resize(420, 260);
+        spin(50);
+        check(hint->isVisible(), "until there is room again");
+        QTableWidget blank(20, 2);
+        bool empty = true;
+        auto* over = new EmptyHint(&blank, "The gaps found appear here.", [&] { return empty; });
+        blank.resize(420, 260);
+        blank.show();
+        spin(50);
+        check(over->isVisible(), "blank rows are an empty list too");
+        empty = false;
+        over->refresh();
+        check(!over->isVisible(), "until they hold something");
+    }
+    // The button that restarts the node is given back when the node answers, and never kept for ever.
+    {
+        QWidget node;
+        node.setProperty("pgn_core_link_state", "starting");
+        QPushButton answered, silent, orphan;
+        int one = 0, two = 0, three = 0;
+        giveBackWhenNodeAnswers(&answered, &node, [&] { ++one; }, 60000, 10);
+        spin(120);
+        check(one == 0, "a node that starts is waited for");
+        giveBackWhenNodeAnswers(&silent, &node, [&] { ++two; }, 150, 10);
+        spin(60);
+        check(two == 0, "a silent node has its time");
+        spin(250);
+        check(two == 1 && one == 0, "then the button comes back without it, once");
+        node.setProperty("pgn_core_link_state", "ready");
+        spin(120);
+        check(one == 1, "the button comes back with the node, once");
+        auto* gone = new QWidget;
+        gone->setProperty("pgn_core_link_state", "starting");
+        giveBackWhenNodeAnswers(&orphan, gone, [&] { ++three; }, 60000, 10);
+        delete gone;
+        spin(60);
+        check(three == 1, "a closed wallet keeps no button");
     }
     // The node of this computer: the chat and the tickets say the same thing of it.
     {

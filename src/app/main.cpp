@@ -1342,12 +1342,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!error.isEmpty()||!*restartNode){back();if(!error.isEmpty()&&alive)QMessageBox::warning(alive,"Restart node",error);return;}
     // Launched is not back yet: the button is given back when the node answers, or after three minutes of silence.
     (*restartNode)->setText("Waiting for the node\u2026");
-    auto* watch=new QTimer(*restartNode);auto since=std::make_shared<QElapsedTimer>();since->start();watch->setInterval(500);
-    QObject::connect(watch,&QTimer::timeout,watch,[watch,since,back,node=QPointer<QWidget>(inspectWallet)]{
-     const auto link=node?pgn::wallet::coreLinkState(node->property("pgn_core_link_state").toString()):pgn::wallet::CoreLinkState::Stopped;
-     if(node&&link!=pgn::wallet::CoreLinkState::Ready&&since->elapsed()<180000)return;
-     watch->stop();watch->deleteLater();back();});
-    watch->start();
+    pgn::ui::giveBackWhenNodeAnswers(*restartNode,inspectWallet,back);
    });
   });
  }

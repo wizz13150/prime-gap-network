@@ -2,7 +2,11 @@
 #include "wallet/core_link_state.h"
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
+#include <QTimer>
 #include <QVariant>
+#include <QWidget>
+#include <functional>
 
 namespace pgn::ui {
 // What a view may say of this computer's node while it has nothing to show. An animation tells that something is coming:
@@ -47,4 +51,20 @@ private:
     qint64 quietSince_{-1};
     QElapsedTimer clock_;
 };
+// A node launched again is not back yet: "back" is called once, when it answers, or after limitMs of silence. A button is
+// never kept for ever by a node that does not come.
+inline void giveBackWhenNodeAnswers(QObject* owner, const QWidget* node, std::function<void()> back, int limitMs = 180000, int everyMs = 500)
+{
+    auto* watch = new QTimer(owner);
+    QElapsedTimer since;
+    since.start();
+    QObject::connect(watch, &QTimer::timeout, watch, [=, node = QPointer<const QWidget>(node), back = std::move(back)] {
+        const bool answers = node && pgn::wallet::coreLinkState(node->property("pgn_core_link_state").toString()) == pgn::wallet::CoreLinkState::Ready;
+        if (node && !answers && since.elapsed() < limitMs) return;
+        watch->stop();
+        watch->deleteLater();
+        back();
+    });
+    watch->start(everyMs);
+}
 } // namespace pgn::ui
