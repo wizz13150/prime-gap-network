@@ -57,9 +57,8 @@ int main(int argc, char **argv)
     page.insert("bestblockhash",QString(64,'f'));
     detail=page;
     detail.insert("reports",QJsonArray{report});
-    auto *refresh=view.findChild<QPushButton *>("pgn-network-work-refresh");
-    for(auto *button:view.findChildren<QPushButton *>())
-        if(button->text()=="Refresh"){refresh=button;break;}
+    auto *refresh=view.findChild<QPushButton *>("pgn-work-refresh");
+    // By its name: while a read is under way the button shows that step instead of its own text.
     if(!refresh)return 3;
     refresh->click();
     app.processEvents();
