@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <iostream>
 #include <random>
+#include <algorithm>
 using namespace pgn::social;
 using namespace pgn::social::gov;
 static int checks{};
@@ -233,6 +234,113 @@ static void fromAbove(){
     need(s.level(Eve,perm::Ban)<180||s.level(Eve,perm::Ban)<0||s.level(Carl,perm::Roles)==100,"raising a role is the owner's decision, never a way up for those below");
     need(!refusal(s,Eve,ops::ban(Carl,{},40),40).isEmpty(),"a role given from below never reaches above its giver");
 }
+static void renewedOwner(){
+    // Owners are miners; the chain says which chat codes speak for them. Alex renews his: the chain names New.
+    const QString Old=Alex,New=member('9');QSet<QString> today=Owners;today.remove(Old);today.insert(New);
+    const QVector<Event> log{by(Old,10,{ops::grant(Ann,"administrator")}),by(Ann,20,{ops::ban(Eve,"spam",20)}),by(Old,30,{ops::grant(Bob,"moderator")})};
+    need(resolve(log,Owners).rank(Ann)==200&&resolve(log,Owners).banned(Eve),"before the renewal the old code decides");
+    need(resolve(log,today).rank(Ann)==0&&!resolve(log,today).banned(Eve),"a renewed code decides nothing by itself any more");
+    // The owner says which code was theirs, until the renewal: nothing is lost.
+    auto told=log;told<<by(New,100,{ops::heir(Old,100)});auto s=resolve(told,today);
+    need(s.rank(Ann)==200&&s.banned(Eve)&&s.rank(Bob)==100&&s.formers.value(Old).heir==New&&s.formers.value(Old).until==100,"a renewal loses what the owner had decided");
+    // What the old code signs after that moment counts for nothing: a stolen copy governs nobody.
+    auto thief=told;thief<<by(Old,150,{ops::grant(Eve,"administrator"),ops::lift(Eve,true)});s=resolve(thief,today);
+    need(s.rank(Eve)==0&&s.banned(Eve),"a renewed code still decides");
+    // The copy was stolen at 25: the owner dates the end before the theft, and what the thief decided falls.
+    auto stolen=log;stolen<<by(New,100,{ops::heir(Old,25)});s=resolve(stolen,today);
+    need(s.rank(Ann)==200&&s.rank(Bob)==0,"the owner cannot date the end of an old code before a theft");
+    // Only an owner of today says so, about a code that is not one; and never for later than their own word.
+    need(resolve({by(Old,10,{ops::grant(Ann,"administrator")}),by(Eve,50,{ops::heir(Old,50)})},today).rank(Ann)==0,"anyone names an owner's former code");
+    need(!refusal(resolve(told,today),New,ops::heir(Robert,100),200).isEmpty()&&!refusal(resolve(told,today),Ann,ops::heir(Old,100),200).isEmpty(),"an owner's code of today is named former, or a member names one");
+    auto ahead=log;ahead<<by(New,100,{ops::heir(Old,100000)})<<by(Old,500,{ops::grant(Eve,"administrator")});
+    need(resolve(ahead,today).rank(Eve)==0&&resolve(ahead,today).formers.value(Old).until==100,"an old code is trusted beyond the word that names it");
+    // The latest word wins, and the old code's own pictures follow the same rule.
+    auto twice=told;twice<<by(New,200,{ops::heir(Old,15)});need(resolve(twice,today).rank(Bob)==0&&resolve(twice,today).rank(Ann)==200,"the owner cannot correct the moment");
+    QVector<Event> pictured=log;const auto full=resolve(log,Owners);const auto cut=parts(pictureOps(full,40));
+    for(int i=0;i<cut.size();++i){auto e=by(Old,40+i,cut[i]);e.snapId="old";e.snapParts=cut.size();e.snapIndex=i;e.snapAt=40;pictured<<e;}
+    need(resolve(pictured,today).snapshotAt==0,"a picture by a renewed code is used without its owner's word");
+    pictured<<by(New,100,{ops::heir(Old,100)});s=resolve(pictured,today);
+    need(s.snapshotAt==40&&s.rank(Ann)==200&&s.banned(Eve),"the pictures an owner published before renewing are lost");
+    // Renewed twice: each word follows one renewal back.
+    const QString Newer=member('8');QSet<QString> later=today;later.remove(New);later.insert(Newer);
+    auto chain=told;chain<<by(Newer,300,{ops::heir(New,300)});
+    need(resolve(chain,later).rank(Ann)==200&&resolve(chain,later).banned(Eve),"a second renewal loses the first");
+}
+// Two owners out of three set the third aside: the answer to an owner whose miner was stolen.
+static void twoOwnersOutOfThree(){
+    const auto pictured=[](QVector<Event> log,const State& of,const QString& author,qint64 at,const QString& id){
+        const auto cut=parts(pictureOps(of,at));for(int i=0;i<cut.size();++i){auto e=by(author,at+i,cut[i]);e.snapId=id;e.snapParts=cut.size();e.snapIndex=i;e.snapAt=at;log<<e;}return log;};
+    QVector<Event> log{by(Alex,10,{ops::role(role("og","OG",50,{}))}),by(Ben,20,{ops::grant(Eve,"administrator")}),by(Robert,100,{ops::oust(Ben,100)})};
+    auto s=resolve(log,Owners);
+    need(s.owner(Ben)&&s.ousted.isEmpty()&&s.votes.size()==1&&s.rank(Eve)==200,"one owner alone sets another aside");
+    // Who may vote, and about whom.
+    need(refusal(s,Alex,ops::oust(Ben,500),500).isEmpty()&&refusal(s,Alex,ops::unoust(Ben),500).isEmpty(),"an owner cannot vote about another owner");
+    need(!refusal(s,Eve,ops::oust(Ben,500),500).isEmpty(),"an administrator votes about an owner");
+    need(!refusal(s,Alex,ops::oust(Alex,500),500).isEmpty()&&!refusal(s,Alex,ops::oust(Eve,500),500).isEmpty()&&!refusal(s,Alex,ops::oust(Ben,9000000),500).isEmpty(),"a vote about oneself, about a member, or dated in the future is accepted");
+    need(resolve({by(Eve,10,{ops::oust(Ben,10)}),by(Dave,20,{ops::oust(Ben,20)})},Owners).ousted.isEmpty(),"two members set an owner aside");
+    // The second vote does it, from the earliest of the two dates given.
+    log<<by(Alex,200,{ops::oust(Ben,150)});s=resolve(log,Owners);
+    need(!s.owner(Ben)&&s.ousted.contains(Ben)&&s.ousted.value(Ben).from==100&&s.owner(Alex)&&s.owner(Robert),"two owners do not set the third aside");
+    need(s.rank(Eve)==200&&s.roles.contains("og"),"what an owner decided before being set aside is lost");
+    need(s.level(Ben,perm::Roles)<0&&!refusal(s,Ben,ops::grant(Dave,"og"),300).isEmpty(),"an owner set aside still has an owner's rights");
+    // What it signs from that date on is nobody's: decisions, votes, and its own picture of the rules.
+    log<<by(Ben,120,{ops::grant(Dave,"administrator")})<<by(Ben,300,{ops::ban(Eve,"x",300)})<<by(Ben,301,{ops::oust(Alex,301)});s=resolve(log,Owners);
+    need(s.rank(Dave)==0&&!s.banned(Eve)&&s.owner(Alex)&&s.votes.size()==2,"an owner set aside still decides");
+    {const auto t=resolve(pictured(log,resolve({},Owners),Ben,500,"thief"),Owners);
+     need(t.snapshotAt==0&&t.rank(Eve)==200&&t.roles.contains("og"),"the picture of an owner set aside replaces the chat's rules");}
+    // The votes outlive an owner's picture of the rules: no single owner's picture speaks for the others. And once
+    // that picture is there, nothing dated before it is read: a decision slipped in with an old date is dead.
+    {auto with=pictured(log,s,Alex,1000,"a1");auto t=resolve(with,Owners);
+     need(t.snapshotAt==1000&&!t.owner(Ben)&&t.ousted.contains(Ben)&&t.rank(Eve)==200,"an owner's picture of the rules brings back the owner set aside");
+     with<<by(Ben,90,{ops::grant(Carl,"administrator")});need(resolve(with,Owners).rank(Carl)==0,"after the picture, a decision dated before the vote is still read");}
+    // The order of arrival changes nothing.
+    {auto mixed=log;std::mt19937 dice(7);for(int round=0;round<20;++round){std::shuffle(mixed.begin(),mixed.end(),dice);const auto t=resolve(mixed,Owners);
+        need(t.ousted==s.ousted&&t.owners==s.owners&&t.grants==s.grants&&t.bans.size()==s.bans.size(),"the order of arrival changes who is set aside");}}
+    // A vote withdrawn: the owner is back, with what it had decided.
+    log<<by(Robert,400,{ops::unoust(Ben)});s=resolve(log,Owners);
+    need(s.owner(Ben)&&s.ousted.isEmpty()&&s.rank(Dave)==200&&s.banned(Eve),"a withdrawn vote still sets the owner aside");
+    // Each owner has one voice, however many codes speak for it (owners are miners), and setting the miner aside
+    // silences every code of it: renewing the chat code escapes nothing.
+    {const QString Ben2=member('d');const QSet<QString> named{Alex,Robert,Ben,Ben2};const QHash<QString,QString> groups{{Ben,Ben},{Ben2,Ben}};
+     auto t=resolve({by(Ben,10,{ops::oust(Alex,10)}),by(Ben2,20,{ops::oust(Alex,20)})},named,groups);
+     need(t.owner(Alex)&&t.ousted.isEmpty()&&t.votes.size()==1,"one owner with two codes has two voices");
+     t=resolve({by(Alex,10,{ops::oust(Ben,10)}),by(Robert,20,{ops::oust(Ben,20)}),by(Ben2,30,{ops::grant(Eve,"administrator")})},named,groups);
+     need(!t.owner(Ben)&&!t.owner(Ben2)&&t.rank(Eve)==0,"a second code of the owner set aside still decides");
+     need(!refusal(t,Alex,ops::oust(Ben2,40),40).isEmpty(),"a vote names a chat code instead of the owner");}
+    // Two owners are never both set aside: the first exclusion completed stands, and the word of the owner it sets
+    // aside no longer counts against anyone.
+    {const auto t=resolve({by(Ben,5,{ops::oust(Robert,5)}),by(Alex,10,{ops::oust(Ben,10)}),by(Robert,20,{ops::oust(Ben,20)}),by(Alex,30,{ops::oust(Robert,30)})},Owners);
+     need(!t.owner(Ben)&&t.owner(Robert)&&t.owner(Alex)&&t.ousted.size()==1,"two owners were set aside");}
+}
+// Profile pictures: who may take one down, and what is hidden.
+static void profilePictures(){
+    QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator"),ops::grant(Carl,"moderator")})};auto s=resolve(log,Owners);
+    need(s.faceShown(Eve,100)&&s.faceShown(Alex,100),"a profile picture is hidden though nobody decided so");
+    need(refusal(s,Bob,ops::removeFace(Eve,50),50).isEmpty(),"a moderator cannot take down a member's picture");
+    need(!refusal(s,Eve,ops::removeFace(Dave,50),50).isEmpty(),"a plain member takes down someone's picture");
+    need(!refusal(s,Bob,ops::removeFace(Alex,50),50).isEmpty(),"an owner's picture is taken down");
+    need(!refusal(s,Bob,ops::removeFace(Carl,50),50).isEmpty(),"a moderator takes down the picture of another moderator");
+    need(!refusal(s,Bob,ops::removeFace(Eve,9000000),50).isEmpty()&&!opError(ops::removeFace(Eve,0)).isEmpty(),"a picture not published yet is taken down");
+    log<<by(Bob,200,{ops::removeFace(Eve,200)});s=resolve(log,Owners);
+    need(!s.faceShown(Eve,150)&&!s.faceShown(Eve,200),"the picture a moderator took down still shows");
+    need(s.faceShown(Eve,201)&&s.faceShown(Dave,150),"taking a picture down hides the member's next one, or someone else's");
+    // What Eve or a stranger says about it does not count.
+    log<<by(Eve,210,{ops::allowFace(Eve)})<<by(Dave,220,{ops::removeFace(Bob,220)});s=resolve(log,Owners);
+    need(!s.faceShown(Eve,150)&&s.faceShown(Bob,100),"a member without the right decides about pictures");
+    // An owner's full picture of the rules carries it.
+    {const auto cut=parts(pictureOps(s,1000));QVector<Event> picture;
+     for(int i=0;i<cut.size();++i){auto e=by(Robert,1000+i,cut[i]);e.snapId="pf";e.snapParts=cut.size();e.snapIndex=i;e.snapAt=1000;picture<<e;}
+     const auto fresh=resolve(picture,Owners);need(!fresh.faceShown(Eve,150)&&fresh.faceShown(Eve,201),"a newcomer with the picture of the rules alone shows a picture that was taken down");}
+    // Another moderator gives it back.
+    log<<by(Carl,300,{ops::allowFace(Eve)});s=resolve(log,Owners);
+    need(s.faceShown(Eve,150),"a moderator cannot allow a picture again");
+    // A banned member has no picture; it comes back with them.
+    log<<by(Bob,400,{ops::ban(Eve,"spam",400)});s=resolve(log,Owners);need(!s.faceShown(Eve,500),"a banned member keeps their picture");
+    log<<by(Carl,500,{ops::lift(Eve,true)});s=resolve(log,Owners);need(s.faceShown(Eve,500),"the picture does not come back when the ban is lifted");
+    // The right taken away from who took the picture down: their decision no longer counts.
+    {QVector<Event> gone{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::removeFace(Eve,20)}),by(Alex,30,{ops::revoke(Bob,"moderator")})};
+     need(resolve(gone,Owners).faceShown(Eve,15),"a picture stays down by the word of someone who lost the right");}
+}
 static void newcomerAndCutHistory(){
     // A long history, then an owner's Horizon publishes the full picture. A newcomer who only receives the picture
     // sees the same chat as someone who saw everything.
@@ -329,6 +437,6 @@ static void fastEnough(){
 }
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
-    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();newcomerAndCutHistory();olderHorizons();malformed();fastEnough();
+    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();newcomerAndCutHistory();olderHorizons();malformed();fastEnough();
     std::cout<<"PASS chat governance: owners, roles, channels, sanctions, removals; order, replay, withdrawn rights, newcomers, cut history, older versions, forgery; checks="<<checks<<'\n';
 }

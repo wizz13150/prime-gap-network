@@ -2,6 +2,7 @@
 #include "app/horizon_portable_social.h"
 #include "ui/public_profile_store.h"
 #include "ui/social_presentation.h"
+#include "ui/social_face_cache.h"
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -43,6 +44,7 @@ public:
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::StrongFocus);
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        SocialFaces::shared().watch(this);   // drawn again when the profile picture changes
     }
 
     // A name saved only on this device says so: the network does not show it.
@@ -91,6 +93,8 @@ protected:
         p.drawRoundedRect(bounds, 14, 14);
 
         const QRectF disc(6, (height() - 20) / 2., 20, 20);
+        // The profile picture chosen for the chat, the same on every computer of this identity; else the initials.
+        if (!SocialDrawFace(&p, disc.toRect(), SocialFaces::shared().self())) {
         p.setPen(Qt::NoPen);
         p.setBrush(avatar_);
         p.drawEllipse(disc);
@@ -100,6 +104,7 @@ protected:
         p.setFont(initials);
         p.setPen(QColor("#214b50"));
         p.drawText(disc, Qt::AlignCenter, initials_);
+        }
 
         p.setFont(font());
         p.setPen(QColor("#d2eee9"));

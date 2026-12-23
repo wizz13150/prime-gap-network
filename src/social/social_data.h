@@ -155,6 +155,11 @@ struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringLi
 // Waiting: not settled, the service keeps sending it and answers again with the final outcome.
 enum class SendOutcome {Accepted,Posted,Rejected,Uncertain,Waiting};
 struct SendResult {Identity identity;QString channel,requestId;SendOutcome outcome{SendOutcome::Uncertain};QString messageId,reason;};
+// A member's profile picture: a small square JPEG the service has already checked, and when it was published.
+// Chosen from a file of the member's; the service reads, cuts and reduces it away from the interface.
+struct Face{qint64 time{};QByteArray jpeg;bool operator==(const Face&)const=default;};
+struct FaceRequest{Identity identity;QString requestId,file;bool remove{};};
+struct FaceResult{Identity identity;QString requestId;bool accepted{};QString reason;};
 // A decision about the chat (a role, a channel, a sanction, a removed message): signed by this identity and read by
 // every Horizon. lost: what the decision undoes of other members' work and its author may not take over.
 // preview: nothing is signed or sent; the answer says whether it would be accepted and what could not be kept.
@@ -191,6 +196,7 @@ struct Snapshot {
     // Chat: who may do what, computed from the signed decisions read so far; and everyone those decisions or the
     // conversations name, for the settings window.
     std::shared_ptr<const gov::State> governance;
+    std::shared_ptr<const QHash<QString,Face>> faces;   // chat: the profile pictures known, by member
     QVector<Participant> people;
 };
 struct ThreadRequest {Identity identity;QString topic,cursor;int limit{50};};
@@ -213,6 +219,8 @@ struct Services {
     // never assertions, bearer tokens, recovery codes or private key material.
     std::function<void(AuthRequest,std::function<void(AuthResult)>)> authenticate;
     std::function<void(ThreadRequest,std::function<void(ThreadSnapshot,QString)>)> readThread;
+    // The member's own profile picture: chosen from a file, or removed. Signed and sent like a message.
+    std::function<void(FaceRequest,std::function<void(FaceResult)>)> setFace;
     // requestId is stable across retries of this operation, including lost replies.
     // The adapter/service must enforce idempotence. No optimistic message insertion.
     std::function<void(SendRequest,std::function<void(SendResult)>)> sendChat;

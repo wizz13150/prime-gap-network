@@ -48,7 +48,7 @@ inline const QVector<Permission>& catalog(){
         {perm::Channels,"Manage channels","Create, rename, order and delete channels and categories, and choose who may write in each.","Community"},
         {perm::Ban,"Ban members","Ban a member of a lower rank, and delete their messages when banning.","Moderation"},
         {perm::Timeout,"Time out members","Silence a member of a lower rank for a chosen time, 28 days at most.","Moderation"},
-        {perm::Messages,"Manage messages","Remove the messages of members of a lower rank.","Moderation"},
+        {perm::Messages,"Manage messages","Remove the messages, and the profile picture, of members of a lower rank.","Moderation"},
         {perm::Pin,"Pin messages","Pin and unpin messages in a channel.","Moderation"},
     };
     return list;
@@ -153,6 +153,17 @@ inline QJsonObject removeMessage(const QString& id){return {{"t","del"},{"id",id
 inline QJsonObject restoreMessage(const QString& id){return {{"t","del-"},{"id",id}};}
 // In an owner's picture only: the removal as it was asked, with the names of those who asked.
 inline QJsonObject removedMessage(const QString& id,QStringList by){by.sort();return {{"t","del"},{"id",id},{"by",QJsonArray::fromStringList(by)}};}
+// A member's profile picture is taken down: the one published until `until`; a later one shows again.
+inline QJsonObject removeFace(const QString& member,qint64 until){return {{"t","noface"},{"m",member},{"until",double(until)}};}
+inline QJsonObject allowFace(const QString& member){return {{"t","noface-"},{"m",member}};}
+// An owner who renewed their chat code says which code was theirs, and until when: what that code decided until then
+// counts under the new one; after, nothing. "until" is the moment the old code stopped being trusted: the renewal,
+// or earlier if a copy of it was stolen before.
+// Two owners out of three set the third aside: each signs this about the owner, named by a code that never changes
+// (the miner's own, where owners are miners). What that owner signs from `from` on counts for nothing.
+inline QJsonObject oust(const QString& owner,qint64 from){return {{"t","oust"},{"m",owner},{"from",double(from)}};}
+inline QJsonObject unoust(const QString& owner){return {{"t","oust-"},{"m",owner}};}
+inline QJsonObject heir(const QString& old,qint64 until){return {{"t","heir"},{"old",old},{"until",double(until)}};}
 inline QJsonObject pin(const QString& room,const QString& id,bool on=true){return {{"t",on?"pin":"pin-"},{"c",room},{"id",id}};}
 }
 // Empty when the decision is well formed. Rights are judged elsewhere (refusal()).
@@ -210,6 +221,11 @@ inline QString opError(const QJsonObject& op){
         for(const auto who:by){if(!who.isString()||!memberText(who.toString())||who.toString()<=last)return "Invalid message removal.";last=who.toString();}
         return {};
     }
+    if(type=="noface")return fields({"t","m","until"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid removal of a profile picture.";
+    if(type=="noface-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid removal of a profile picture.";
+    if(type=="oust")return fields({"t","m","from"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["from"],1,maxTime)?QString{}:"Invalid vote about an owner.";
+    if(type=="oust-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid vote about an owner.";
+    if(type=="heir")return fields({"t","old","until"})&&op["old"].isString()&&memberText(op["old"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid former identity.";
     if(type=="pin"||type=="pin-")return fields({"t","c","id"})&&op["c"].isString()&&idText(op["c"].toString())&&op["id"].isString()
         &&messageText(op["id"].toString())?QString{}:"Invalid pin.";
     return "Unknown decision.";
@@ -227,6 +243,9 @@ inline QString opKey(const QJsonObject& op,const QString& author){
     if(type=="wipe")return "wipe/"+op["m"].toString();
     if(type=="del")return "del/"+op["id"].toString()+"/"+author;
     if(type=="pin")return "pin/"+op["c"].toString()+"/"+op["id"].toString();
+    if(type=="heir")return "heir/"+op["old"].toString();
+    if(type=="oust")return "oust/"+op["m"].toString()+"/"+author;
+    if(type=="noface")return "noface/"+op["m"].toString();
     return {};
 }
 
@@ -260,6 +279,22 @@ inline std::optional<Event> decode(const QString& id,const QString& author,qint6
 // ---- The state every Horizon computes. ----
 struct State {
     QSet<QString> owners;
+    QHash<QString,qint64> faceless;                // member -> their profile picture published until then is taken down
+    // Is this member's profile picture shown? Not a banned member's, nor one a moderator took down: every Horizon
+    // then deletes it from its disk as well.
+    bool faceShown(const QString& member,qint64 published)const{
+        if(owners.contains(member))return true;if(bans.contains(member))return false;
+        const auto down=faceless.constFind(member);return down==faceless.cend()||published>*down;}
+    // Owners: who each code speaks for, and who was set aside by two of the others.
+    struct Ousted{qint64 from{},at{};QStringList voters;QString heir;bool operator==(const Ousted&)const=default;};
+    struct Vote{QString voter,by,target,event;qint64 from{},time{};bool operator==(const Vote&)const=default;};   // voter and target: owners; by: the code that signed
+    QHash<QString,QString> ownerCodes;             // every code named as an owner's, set aside or not -> its owner
+    QSet<QString> ownerNames;                      // the owners, by the name that never changes
+    QHash<QString,Ousted> ousted;                  // owner -> set aside from when, by whom
+    QVector<Vote> votes;                           // the votes standing now
+    QString ownerOf(const QString& code)const{return ownerCodes.value(code);}
+    struct Former{qint64 until{};QString heir;bool operator==(const Former&)const=default;};
+    QHash<QString,Former> formers;                 // an owner's former code -> until when it counted, and whose it was
     QHash<QString,Sanction> wipes;                 // member -> everything written up to `until` is removed
     // What was deleted, as it was, so that a slip can be taken back (not carried by an owner's picture).
     QMap<QString,Role> removedRoles;QMap<QString,Room> removedRooms;
@@ -451,6 +486,17 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
     // who asked: anyone else speaks for themselves.
     if(type=="del")return op.contains("by")?QString("Only an owner's picture names who removed a message."):QString{};
     if(type=="del-")return {};
+    if(type=="noface"||type=="noface-"){const auto member=op["m"].toString();
+        if(s.owner(member))return "An owner's picture cannot be removed.";
+        if(type=="noface"&&qint64(op["until"].toDouble())>at+60000)return "A picture not published yet cannot be removed.";
+        return need(perm::Messages,s.rank(member),"This member is not below you.");}
+    if(type=="oust"||type=="oust-"){const auto target=op["m"].toString();
+        if(!s.owner(actor))return "Only an owner votes about an owner.";
+        if(!s.ownerNames.contains(target))return "This is not an owner.";
+        if(s.ownerOf(actor)==target)return "An owner does not vote about themselves.";
+        if(type=="oust"&&qint64(op["from"].toDouble())>at+60000)return "This vote does not start now.";
+        return {};}
+    if(type=="heir")return !s.owner(actor)?QString("Only an owner says which chat identity was theirs."):s.owner(op["old"].toString())?QString("This identity is an owner today."):QString{};
     if(type=="pin"||type=="pin-"){
         if(!s.rooms.contains(op["c"].toString()))return "This channel no longer exists.";
         if(type=="pin"&&s.pins.value(op["c"].toString()).size()>=MaxPins&&!s.pins.value(op["c"].toString()).contains(op["id"].toString()))return "This channel already has as many pins as it can hold.";
@@ -476,6 +522,11 @@ inline QString describe(const State& s,const QJsonObject& op){
     if(type=="wipe-")return "restored the messages of "+shortMember(op["m"].toString());
     if(type=="del")return "removed a message";
     if(type=="del-")return "restored a message";
+    if(type=="noface")return "removed the profile picture of "+shortMember(op["m"].toString());
+    if(type=="noface-")return "allowed again the profile picture of "+shortMember(op["m"].toString());
+    if(type=="oust")return "voted to set aside the owner "+shortMember(op["m"].toString());
+    if(type=="oust-")return "withdrew their vote against the owner "+shortMember(op["m"].toString());
+    if(type=="heir")return "took over what the former owner identity "+shortMember(op["old"].toString())+" had decided";
     if(type=="pin")return "pinned a message in #"+s.rooms.value(op["c"].toString()).name;
     if(type=="pin-")return "unpinned a message in #"+s.rooms.value(op["c"].toString()).name;
     return "unknown decision";
@@ -495,6 +546,8 @@ inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
     else if(type=="ban")s.bans.insert(op["m"].toString(),{qint64(op["from"].toDouble()),0,op["why"].toString(),event.author});
     else if(type=="mute")s.mutes.insert(op["m"].toString(),{qint64(op["from"].toDouble()),qint64(op["until"].toDouble()),{},event.author});
     else if(type=="free"){if(op["what"].toString()=="ban")s.bans.remove(op["m"].toString());else s.mutes.remove(op["m"].toString());}
+    else if(type=="noface")s.faceless.insert(op["m"].toString(),qint64(op["until"].toDouble()));
+    else if(type=="noface-")s.faceless.remove(op["m"].toString());
     else if(type=="wipe")s.wipes.insert(op["m"].toString(),{0,qint64(op["until"].toDouble()),{},event.author});
     else if(type=="wipe-")s.wipes.remove(op["m"].toString());
     else if(type=="del-"){auto it=s.deletions.find(op["id"].toString());if(it!=s.deletions.end()){it->removeAll(event.author);if(it->isEmpty())s.deletions.erase(it);}}
@@ -530,7 +583,80 @@ inline State replay(const State& base,const QVector<Event>& events,const QHash<Q
 }
 // The state all Horizons agree on, from the decisions one of them knows. Deterministic: the order in which the
 // decisions arrived does not matter, nor the dates their authors wrote beyond breaking ties between allowed ones.
-inline State resolve(QVector<Event> events,const QSet<QString>& owners){
+// True when the event carries a vote about an owner: such events are read whatever their age, and kept.
+inline bool carriesVote(const Event& event){
+    if(event.snapParts>0)return false;
+    for(const auto value:event.ops){const auto type=value.toObject().value("t").toString();if(type=="oust"||type=="oust-")return true;}
+    return false;
+}
+// `named`: the codes that speak for an owner today. `groups`: which owner each of them speaks for, where an owner
+// has several codes (owners are miners); a code not listed there is an owner by itself.
+inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHash<QString,QString>& groups={}){
+    // 0. Owners are miners, and the chain says which chat codes speak for them today (`owners`). An owner who renewed
+    //    their code says which one was theirs and until when: what the old code signed until then is read as signed by
+    //    the new one, pictures included; what it signs afterwards is a stranger's. So a renewal loses nothing, and a
+    //    stolen copy of the old code decides nothing once its owner has renewed, even backwards if they say so.
+    QHash<QString,State::Former> formers;
+    for(int round=0;round<4;++round){   // a code renewed several times: each round follows one renewal back
+        QHash<QString,qint64> said;bool found=false;
+        for(const auto& event:events){
+            if(!named.contains(event.author)||event.snapParts>0)continue;
+            for(const auto value:event.ops){const auto op=value.toObject();
+                if(op.value("t").toString()!="heir"||!opError(op).isEmpty())continue;
+                const auto old=op["old"].toString();if(named.contains(old)||(formers.contains(old)&&!said.contains(old)))continue;
+                const auto known=said.constFind(old);
+                if(known!=said.cend()&&(event.time<*known||(event.time==*known&&event.author<=formers[old].heir)))continue;   // the latest word wins
+                said.insert(old,event.time);formers.insert(old,{qMin(qint64(op["until"].toDouble()),event.time),event.author});found=true;}}
+        if(!found)break;
+        for(auto& event:events){
+            const auto was=formers.constFind(event.author);
+            if(was!=formers.cend()&&said.contains(event.author)&&event.time<=was->until&&(event.snapParts<=0||event.snapAt<=was->until))event.author=was->heir;}
+    }
+    // 0b. Two owners set a third aside. A vote names the owner, not one of its codes, so a renewed code changes
+    //     nothing; each owner has one word about each other owner, the latest; votes are read whatever their age,
+    //     because no single owner's picture may speak for the others. From `from` on, what the owner set aside
+    //     signs is nobody's; what it decided before is taken over by one of the two who voted.
+    const auto ownerOf=[&](const QString& code){return groups.value(code,code);};
+    QHash<QString,QString> ownerCodes;QSet<QString> ownerNames;
+    for(const auto& code:named){ownerCodes.insert(code,ownerOf(code));ownerNames.insert(ownerOf(code));}
+    struct Word{qint64 time{},from{};QString id,by;bool standing{};};
+    QMap<QString,QMap<QString,Word>> words;   // owner voted about -> owner voting -> their latest word
+    for(const auto& event:events){
+        if(event.snapParts>0||!named.contains(event.author))continue;
+        for(const auto value:event.ops){const auto op=value.toObject();const auto type=op.value("t").toString();
+            if((type!="oust"&&type!="oust-")||!opError(op).isEmpty())continue;
+            const auto target=op["m"].toString(),voter=ownerOf(event.author);
+            if(!ownerNames.contains(target)||target==voter)continue;
+            auto& word=words[target][voter];
+            if(!word.id.isEmpty()&&(event.time<word.time||(event.time==word.time&&event.id<=word.id)))continue;   // the latest word wins
+            word.time=event.time;word.id=event.id;word.by=event.author;word.standing=type=="oust";word.from=word.standing?qMin(qint64(op["from"].toDouble()),event.time):0;}}
+    QHash<QString,State::Ousted> ousted;
+    for(;;){   // one at a time, the earliest first: the word of an owner set aside no longer counts against another
+        QString pick;qint64 pickTime=0;
+        for(auto target=words.cbegin();target!=words.cend();++target){
+            if(ousted.contains(target.key()))continue;
+            QVector<qint64> times;for(auto voter=target->cbegin();voter!=target->cend();++voter)if(voter->standing&&!ousted.contains(voter.key()))times<<voter->time;
+            if(times.size()<2)continue;
+            std::sort(times.begin(),times.end());
+            if(pick.isEmpty()||times[1]<pickTime){pick=target.key();pickTime=times[1];}}
+        if(pick.isEmpty())break;
+        State::Ousted out;out.at=pickTime;out.from=pickTime;
+        for(auto voter=words[pick].cbegin();voter!=words[pick].cend();++voter)if(voter->standing&&!ousted.contains(voter.key())){
+            out.from=qMin(out.from,voter->from);out.voters<<voter.key();if(out.heir.isEmpty()||voter->by<out.heir)out.heir=voter->by;}
+        ousted.insert(pick,out);
+    }
+    QVector<State::Vote> votes;
+    for(auto target=words.cbegin();target!=words.cend();++target)for(auto voter=target->cbegin();voter!=target->cend();++voter)
+        if(voter->standing&&!ousted.contains(voter.key()))votes.append({voter.key(),voter->by,target.key(),voter->id,voter->from,voter->time});
+    QSet<QString> owners=named;
+    if(!ousted.isEmpty()){
+        for(const auto& code:named)if(ousted.contains(ownerOf(code)))owners.remove(code);
+        for(auto it=events.begin();it!=events.end();){
+            const auto out=named.contains(it->author)?ousted.constFind(ownerOf(it->author)):ousted.cend();
+            if(out==ousted.cend()){++it;continue;}
+            if(it->time>=out->from||(it->snapParts>0&&it->snapAt>=out->from))it=events.erase(it);
+            else{it->author=out->heir;++it;}}
+    }
     // 1. An owner's full picture replaces everything older than itself: what a newcomer needs, and what lets the
     //    old decisions be forgotten.
     struct Picture{qint64 at{};QString author,id;QMap<int,const Event*> parts;int wanted{};};
@@ -561,6 +687,7 @@ inline State resolve(QVector<Event> events,const QSet<QString>& owners){
         if(!base.rooms.contains("global"))base.rooms.insert("global",fresh.rooms.value("global"));
         base.latest=latest->at;
     }
+    base.ownerCodes=ownerCodes;base.ownerNames=ownerNames;base.ousted=ousted;   // known while the decisions are judged
     const qint64 floor=base.snapshotAt;
     events.erase(std::remove_if(events.begin(),events.end(),[&](const Event& e){return e.snapParts>0||e.time<=floor;}),events.end());
     std::sort(events.begin(),events.end(),[](const Event& a,const Event& b){return a.time!=b.time?a.time<b.time:a.id<b.id;});
@@ -580,18 +707,22 @@ inline State resolve(QVector<Event> events,const QSet<QString>& owners){
             for(const auto& p:role->perms){auto& held=levels[member.key()];if(held.value(p,-1)<next)held.insert(p,next);}}
         threshold=next;
     }
-    return detail::replay(base,events,levels,true);
+    auto state=detail::replay(base,events,levels,true);state.formers=std::move(formers);
+    state.votes=std::move(votes);return state;
 }
 
 // ---- Taking a decision. ----
 // What must be signed along with `proposed` so that nothing else changes: when a decision takes a right away from
 // someone, what that person had rightfully decided is taken over by the author of the decision. `lost` names what
 // cannot be kept, because the author may not decide it either.
-inline QJsonArray preserving(const QVector<Event>& known,const QSet<QString>& owners,const QString& actor,const QJsonArray& proposed,qint64 at,QStringList* lost=nullptr){
-    const auto before=resolve(known,owners);
+inline QJsonArray preserving(const QVector<Event>& known,const QSet<QString>& owners,const QString& actor,const QJsonArray& proposed,qint64 at,QStringList* lost=nullptr,const QHash<QString,QString>& groups={}){
+    // A vote about an owner takes nothing over: what the owner set aside signed since the date given is meant to
+    // fall, and what it decided before is kept by the rules themselves.
+    for(const auto op:proposed){const auto type=op.toObject().value("t").toString();if(type=="oust"||type=="oust-")return {};}
+    const auto before=resolve(known,owners,groups);
     const QString probe(64,'f');
     auto with=known;with.append(Event{probe,actor,at,proposed});
-    const auto after=resolve(with,owners);
+    const auto after=resolve(with,owners,groups);
     QSet<QString> touched;for(const auto op:proposed)touched.insert(opKey(op.toObject(),actor));
     QJsonArray keep;QStringList keys;
     for(auto it=before.regs.cbegin();it!=before.regs.cend();++it){
@@ -613,7 +744,7 @@ inline QJsonArray preserving(const QVector<Event>& known,const QSet<QString>& ow
      keep=QJsonArray();for(const auto& op:ordered)keep.append(op);}
     // Only what the author may decide can be kept: check it against the state the decision leaves.
     QJsonArray all=keep;for(const auto op:proposed)all.append(op);
-    with.last().ops=all;const auto kept=resolve(with,owners);
+    with.last().ops=all;const auto kept=resolve(with,owners,groups);
     QJsonArray out;
     for(int i=0;i<keep.size();++i){
         const auto op=keep[i].toObject();const auto key=opKey(op,actor);const auto now=kept.regs.constFind(key);
@@ -633,6 +764,7 @@ inline QJsonArray pictureOps(const State& s,qint64 now,int removals=MaxPictureDe
     for(auto it=s.bans.cbegin();it!=s.bans.cend();++it)out.append(ops::ban(it.key(),it->reason,it->since));
     for(auto it=s.mutes.cbegin();it!=s.mutes.cend();++it)if(it->until>now)out.append(ops::timeout(it.key(),it->since,it->until));
     for(auto it=s.wipes.cbegin();it!=s.wipes.cend();++it)out.append(ops::wipe(it.key(),it->until));
+    for(auto it=s.faceless.cbegin();it!=s.faceless.cend();++it)out.append(ops::removeFace(it.key(),*it));
     for(auto it=s.pins.cbegin();it!=s.pins.cend();++it)for(const auto& id:*it)out.append(ops::pin(it.key(),id));
     // Removed messages: the latest ones, as many as a picture carries, each with the names of those who asked (the
     // right to remove is judged when the message is shown, so the names must travel). Those older than a month are

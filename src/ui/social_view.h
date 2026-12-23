@@ -130,6 +130,11 @@ private:
     void decide(QJsonArray decisions,QString doing,bool rehearse=false);
     void memberActions(QMenu* menu,const QString& member,const QString& name);
     void channelMenu(const QPoint& pos);
+public:
+    // The member's own profile picture, from the profile menu: choose a file, or remove the picture.
+    void chooseFace(bool remove=false);
+private:
+    void publishFace(const QString& file,bool remove);
     void editMessage(const QString& id,const QString& text,const QString& channel);
     void askText(const QString& title,const QString& label,const QString& value,int limit,std::function<void(QString)> done);
     void confirm(const QString& title,const QString& body,const QString& act,std::function<void()> yes);

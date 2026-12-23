@@ -32,6 +32,9 @@
 #include "social/social_access.h"
 #include "social/social_governance.h"
 #include <QInputDialog>
+#include "ui/social_face_cache.h"
+#include <QStandardPaths>
+#include <QFileDialog>
 #include <QMessageBox>
 #include "ui/social_controls.h"
 #include "ui/social_presentation.h"
@@ -235,7 +238,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
         if(i==0){
             layout->setContentsMargins(0,0,0,0);auto* columns=new QHBoxLayout;columns->setSpacing(0);
-            auto* rail=new QFrame;rail->setObjectName("pgn-social-channels-pane");rail->setFixedWidth(190);auto* railBox=vertical(rail,14);railBox->setSpacing(12);
+            auto* rail=new QFrame;rail->setObjectName("pgn-social-channels-pane");rail->setFixedWidth(220);auto* railBox=vertical(rail,14);railBox->setSpacing(12);
             auto* heading=text("Network");heading->setProperty("heading",true);railBox->addWidget(heading);auto* caption=text("Text channels");caption->setProperty("caption",true);railBox->addWidget(caption);
             channels_=new QListWidget;channels_->setObjectName("pgn-social-chat-channels");channels_->setItemDelegate(new SocialChannelDelegate(channels_));channels_->setMouseTracking(true);channels_->setAccessibleName("Text channels from the authenticated service");railBox->addWidget(channels_,1);
             connect(channels_,&QListWidget::itemActivated,this,[this]{selectChannel();});connect(channels_,&QListWidget::itemClicked,this,[this]{selectChannel();});
@@ -297,6 +300,8 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     auto* context=new QWidget;context->setProperty("socialSurface",true);context->setProperty("socialChrome",true);context->setFixedHeight(30);auto* contextBox=new QHBoxLayout(context);contextBox->setContentsMargins(14,2,14,2);contextBox->setSpacing(12);
     account_=text({});account_->setObjectName("pgn-social-account");account_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);contextBox->addWidget(account_,1);
     account_->setFocusPolicy(Qt::StrongFocus);account_->setAccessibleDescription("Public Social identity; Shift+F10 opens identity and name-link actions.");account_->setContextMenuPolicy(Qt::CustomContextMenu);connect(account_,&QLabel::customContextMenuRequested,this,[this](QPoint pos){if(identity_.subject.isEmpty())return;auto* menu=SocialMenu(this);auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[this]{QApplication::clipboard()->setText(identity_.subject);});auto* link=menu->addAction("Link / withdraw public mining name...");link->setEnabled(bool(services_.publicNameLink));connect(link,&QAction::triggered,this,[this]{if(services_.publicNameLink)services_.publicNameLink(identity_,{});});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(account_->mapToGlobal(pos));});
+    // The conversation and the members column are drawn again when a profile picture arrives or changes.
+    if(members_)SocialFaces::shared().watch(members_->viewport());if(pages_[0].list)SocialFaces::shared().watch(pages_[0].list->viewport());
     network_=text({});network_->setObjectName("pgn-social-network");network_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);contextBox->addWidget(network_,1);box->addWidget(context);
     status_=text({});status_->setProperty("socialSurface",true);status_->setProperty("socialChrome",true);status_->setObjectName("pgn-social-status");status_->setFixedHeight(22);status_->setContentsMargins(0,0,0,0);status_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);status_->setMinimumWidth(180);status_->setMaximumWidth(540);contextBox->insertWidget(1,status_);box->addWidget(tabs_,1);
     tabs_->setFocusPolicy(Qt::NoFocus);tabs_->tabBar()->setFocusPolicy(Qt::NoFocus);
@@ -446,7 +451,8 @@ bool SocialView::restoreLeaderboard(){
 }
 
 void SocialView::setIdentity(social::Identity identity){
-    if(identity==identity_)return;if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
+    if(identity==identity_)return;if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);
+    SocialFaces::shared().set({},{});SocialFaces::shared().setSelf(identity_.subject);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
     legacyDraftChannel_.clear();legacyAutoOnly_=false;channelTitle_->setProperty("channelId",QString{});
     static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();rules_.reset();people_.clear();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
@@ -1386,12 +1392,18 @@ void SocialView::chatDirectory(const social::Snapshot& data){
     renderChannels(data);
     channels_->setToolTip(data.channels?"Only channels supplied by the authenticated service.":"Channel directory unavailable.");
     rules_=data.governance;people_=data.people;
+    SocialFaces::shared().set(data.faces,rules_);
     if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_);
     chatParticipants_=data.participants;renderMembers();
 }
 void SocialView::renderMembers(){
     social::MembersInput in;in.self=identity_.subject;if(chatParticipants_)in.participants=*chatParticipants_;
     // The owners, then the roles shown apart, each group under its name; a name takes the colour of its highest coloured role.
+    // Owners and members of a role shown apart are listed even when they have not written in this channel.
+    if(rules_){QSet<QString> present;for(const auto& person:in.participants)present.insert(person.id);
+        for(auto person:people_){if(present.contains(person.id)||in.participants.size()>=400)continue;
+            bool apart=rules_->owner(person.id);for(const auto& role:rules_->rolesOf(person.id))apart=apart||role.hoist;if(!apart)continue;
+            if(person.presence.isEmpty())person.presence="No recent message";in.participants.append(person);}}
     if(rules_){in.roles.append({"@owner","Owners",social::gov::Top,{},false});
         for(const auto& role:rules_->roles)if(role.hoist)in.roles.append({role.id,role.name,role.position,{},false});
         for(auto& person:in.participants){if(rules_->owner(person.id))person.roleIds<<"@owner";const auto colour=rules_->nameColor(person.id);if(!colour.isEmpty())in.colors.insert(person.id,colour);}}
@@ -1611,6 +1623,29 @@ void SocialView::editMessage(const QString& id,const QString& text,const QString
     });
     box->open();
 }
+// The member's own profile picture. The file is only named here: the service reads it, cuts it to a square and
+// reduces it away from the interface, then signs and sends it. Every computer of this identity then shows it.
+void SocialView::chooseFace(bool remove){
+    if(!identity_.valid()||!services_.setFace){auto* box=new QMessageBox(QMessageBox::NoIcon,"Profile picture","The chat is not connected yet. Try again once the Social tab shows the conversation.",QMessageBox::Ok,window());
+        box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);box->setStyleSheet(SocialQuestionStyle());box->open();return;}
+    if(remove){confirm("Profile picture","Remove your profile picture?\n\nEvery computer that shares your chat identity, and every other member, goes back to your initials.","Remove picture",[this]{publishFace({},true);});return;}
+    // The window stays alive while the file is chosen: nothing here waits for the disk.
+    auto* dialog=new QFileDialog(window(),"Choose your profile picture",QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),"Pictures (*.png *.jpg *.jpeg *.gif)");
+    dialog->setObjectName("pgn-social-face-file");dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setFileMode(QFileDialog::ExistingFile);dialog->setAcceptMode(QFileDialog::AcceptOpen);
+    connect(dialog,&QFileDialog::fileSelected,this,[this](const QString& file){if(!file.isEmpty())publishFace(file,false);});
+    dialog->open();
+}
+void SocialView::publishFace(const QString& file,bool remove){
+    if(!identity_.valid()||!services_.setFace)return;
+    const QPointer<SocialView> weak(this);const auto identity=identity_;
+    pageState(0,"loading",remove?QString::fromUtf8("Removing your profile picture\u2026"):QString::fromUtf8("Preparing your profile picture\u2026"));
+    services_.setFace({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),file,remove},[weak,identity,remove](social::FaceResult result){
+        if(!weak||weak->identity_!=identity)return;
+        if(!result.accepted){weak->pageState(0,"denied",QString::fromUtf8("Profile picture not changed \u00b7 ")+result.reason.left(160),result.reason);
+            auto* box=new QMessageBox(QMessageBox::NoIcon,"Profile picture","Your profile picture was not changed.\n\n"+result.reason.left(300),QMessageBox::Ok,weak->window());
+            box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);box->setStyleSheet(SocialQuestionStyle());box->open();return;}
+        weak->pageState(0,"ready",remove?"Profile picture removed":"Profile picture published");weak->read(0);});
+}
 // What may be done about a member, in a menu: only what this identity may decide, as in Discord.
 void SocialView::memberActions(QMenu* menu,const QString& member,const QString& name){
     namespace gov=social::gov;
@@ -1642,6 +1677,13 @@ void SocialView::memberActions(QMenu* menu,const QString& member,const QString& 
             connect(entry,&QAction::triggered,this,[this,decision,label,has]{decide({decision},label,has);});
         }
     }
+    // A profile picture that has no place here is taken down by who may remove this member's messages.
+    if(const auto now=QDateTime::currentMSecsSinceEpoch();member!=identity_.subject){
+        if(SocialFaces::shared().has(member)&&refusedDecision(social::gov::ops::removeFace(member,now)).isEmpty()){auto* down=menu->addAction("Remove profile picture");down->setObjectName("pgn-social-remove-face");
+            connect(down,&QAction::triggered,this,[this,member,name]{confirm("Profile picture","Remove the profile picture of "+SocialDisplayName(member,name).left(60)+"?\n\nEvery Horizon of this version deletes it from its memory and its disk. A picture they publish later shows again.\n\nThe nodes that relay the chat still carry it until newer messages push it out.","Delete picture",
+                [this,member,name]{decide({social::gov::ops::removeFace(member,QDateTime::currentMSecsSinceEpoch())},"Removing the profile picture of "+SocialDisplayName(member,name).left(60));});});}
+        else if(rules_&&rules_->faceless.contains(member)&&refusedDecision(social::gov::ops::allowFace(member)).isEmpty()){auto* back=menu->addAction("Show their profile picture again");
+            connect(back,&QAction::triggered,this,[this,member,name]{decide({social::gov::ops::allowFace(member)},"Showing again the profile picture of "+SocialDisplayName(member,name).left(60));});}}
     auto* settings=menu->addAction(QString::fromUtf8("Member settings\u2026"));connect(settings,&QAction::triggered,this,[this,member]{openAccess(member);});
 }
 // The rail's menu: creating, renaming, ordering and deleting channels and categories, for who may; for everyone

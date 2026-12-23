@@ -3,6 +3,9 @@
 // kept on disk, and what the reader is shown afterwards. The node and the wallet are fakes; nothing leaves this test.
 #include "social/social_core_service.h"
 #include "social/social_governance.h"
+#include "social/social_faces.h"
+#include <QBuffer>
+#include <QImage>
 #include "social/social_signing_contract.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -239,6 +242,168 @@ int main(int argc,char** argv){
   expect(waitFor([&]{return shown(chat(service,me),idOf(word));}),"A message did not arrive");
   expect(govern(service,me,{gov::ops::removeMessage(idOf(word))}).accepted&&waitFor([&]{return !shown(chat(service,me),idOf(word));}),"Without owners, one's own message cannot be removed");
   service.stop();
+ }
+ // ---- Two owners out of three set the third aside. Their votes outlive an owner's picture of the rules and a
+ //      restart; what the owner set aside signs afterwards counts for nothing. ----
+ {
+  Node fresh;QTemporaryDir place;expect(place.isValid(),"No folder for the owners");
+  auto trio=context;trio.owners={owner,og,moderator};trio.decisionsFile=place.filePath("trio/decisions.json");const QString thief=moderator;
+  {
+   CoreSocialService service(trio,fresh.crypto(),fresh.rpc(),place.filePath("outbox.json"));service.start();
+   expect(waitFor([&]{return chat(service,me).authenticated;}),"The chat did not open for the three owners");
+   const auto rules=[&]{return chat(service,me).governance;};
+   fresh.add(decisionBy(fresh,thief,{gov::ops::role({"mine","Mine","#ff0000",150,gov::administratorPermissions(),false}),gov::ops::grant(stranger,"mine")},now()));
+   expect(waitFor([&]{return rules()->roles.contains("mine")&&!rules()->rolesOf(stranger).isEmpty();}),"An owner's decision did not arrive");
+   GovernResult vote;expect(waitFor([&]{vote=govern(service,me,{gov::ops::oust(thief,now()-3600000)},true);return vote.accepted||!vote.reason.contains("still being read");})&&vote.accepted,"An owner cannot vote about another owner");
+   expect(govern(service,me,{gov::ops::oust(thief,now()-3600000)}).accepted,"An owner's vote was refused");
+   expect(waitFor([&]{return rules()->votes.size()==1;})&&rules()->owner(thief)&&rules()->roles.contains("mine"),"One vote alone set an owner aside");
+   expect(!govern(service,me,{gov::ops::oust(owner,now())}).accepted&&!govern(service,me,{gov::ops::oust(stranger,now())}).accepted,"A vote about oneself or about a member was signed");
+   // The second owner's vote, from their own Horizon.
+   fresh.add(decisionBy(fresh,og,{gov::ops::oust(thief,now()-1800000)},now()));
+   expect(waitFor([&]{const auto g=rules();return !g->owner(thief)&&g->ousted.contains(thief)&&!g->roles.contains("mine")&&g->rolesOf(stranger).isEmpty();}),"Two owners did not set the third aside, or what it signed since the date given still counts");
+   // Whatever it signs now is nobody's.
+   fresh.add(decisionBy(fresh,thief,{gov::ops::grant(stranger,"administrator"),gov::ops::oust(owner,now())},now()+5));
+   waitFor([]{return false;},600);expect(rules()->rolesOf(stranger).isEmpty()&&rules()->owner(owner)&&rules()->votes.size()==2,"An owner set aside still decides");
+   // Another owner's picture of the rules, dated after the votes: the older decisions are forgotten, not the votes.
+   const auto at=now();const auto cut=gov::parts(gov::pictureOps(*rules(),at));expect(!cut.isEmpty(),"No picture of the rules to send");
+   for(int i=0;i<cut.size();++i)fresh.add(eventBy(fresh,og,gov::channelId(),gov::encode(cut[i],"pz",cut.size(),i,at),at+i));
+   expect(waitFor([&]{return rules()->snapshotAt==at;}),"An owner's picture of the rules was not applied");
+   waitFor([]{return false;},300);expect(!rules()->owner(thief)&&rules()->ousted.contains(thief)&&rules()->votes.size()==2,"A picture of the rules brought back the owner set aside");
+   service.stop();
+  }
+  // Restart on a node that has forgotten everything: the votes kept on disk still hold.
+  {
+   Node empty;empty.generation=QString(64,'6');
+   CoreSocialService service(trio,empty.crypto(),empty.rpc(),place.filePath("outbox-2.json"));service.start();
+   expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->ousted.contains(thief)&&!v.governance->owner(thief);}),"The votes about an owner were lost with a restart");
+   // Withdrawn: the owner is back.
+   GovernResult back;expect(waitFor([&]{back=govern(service,me,{gov::ops::unoust(thief)},true);return back.accepted||!back.reason.contains("still being read");})&&govern(service,me,{gov::ops::unoust(thief)}).accepted,"A vote cannot be withdrawn");
+   expect(waitFor([&]{const auto g=chat(service,me).governance;return g->owner(thief)&&g->ousted.isEmpty();}),"A withdrawn vote still sets the owner aside");
+   service.stop();
+  }
+ }
+ // ---- Profile pictures: chosen from a file, signed, carried by the node, kept on disk, read back from there. ----
+ {
+  Node fresh;QTemporaryDir place;expect(place.isValid(),"No folder for the pictures");
+  auto a=context;a.decisionsFile=place.filePath("a/decisions.json");
+  auto b=context;b.identity.subject=og;b.address="fixture-bbbb";b.device=QString(32,'b');b.decisionsFile=place.filePath("b/decisions.json");
+  const auto drawn=[](int w,int h,int tint){QImage image(w,h,QImage::Format_RGB32);for(int y=0;y<h;++y)for(int x=0;x<w;++x)image.setPixel(x,y,qRgb((x*3+tint)%256,(y*2)%256,(x+y+tint)%256));return image;};
+  expect(drawn(640,400,0).save(place.filePath("photo.png"))&&drawn(300,500,90).save(place.filePath("second.png")),"The trial photos could not be written");
+  {QFile junk(place.filePath("notes.png"));expect(junk.open(QIODevice::WriteOnly)&&junk.write("this is not a picture")>0,"No junk file");}
+  const auto pictures=[&]{int n=0;for(const auto& row:fresh.rows)if(row.toObject().value("canonical_message").toString().contains("\"channel\":\""+faces::channelId()+"\""))++n;return n;};
+  const auto faceOf=[&](CoreSocialService& service,const Identity& identity,const QString& member){const auto s=chat(service,identity);return s.faces?s.faces->value(member):Face{};};
+  const auto choose=[&](CoreSocialService& service,const Identity& identity,const QString& file,bool remove=false){
+   // Asked again only while the service says it is still starting; never twice once it has answered for good.
+   static int n=0;FaceResult out;QElapsedTimer clock;clock.start();
+   for(;;){bool answered=false;service.services().setFace({identity,QString("11111111-1111-4111-8111-%1").arg(++n,12,10,QChar('0')),file,remove},[&](FaceResult r){out=std::move(r);answered=true;});
+    expect(waitFor([&]{return answered;},20000),"A profile picture got no answer");
+    if(out.accepted||!(out.reason.contains("still being read")||out.reason.contains("not connected"))||clock.elapsed()>6000)break;
+    waitFor([]{return false;},30);}
+   lastReason=out.reason;return out;};
+  {
+   CoreSocialService one(a,fresh.crypto(),fresh.rpc(),place.filePath("outbox-a.json")),two(b,fresh.crypto(),fresh.rpc(),place.filePath("outbox-b.json"));one.start();two.start();
+   expect(waitFor([&]{return chat(one,a.identity).authenticated&&chat(two,b.identity).authenticated;}),"The chat did not open for the pictures");
+   // A file that is not a picture: refused with a reason, nothing signed.
+   auto answer=choose(one,a.identity,place.filePath("notes.png"));
+   expect(!answer.accepted&&!answer.reason.isEmpty()&&pictures()==0,"A file that is not a picture was sent as a profile picture");
+   // A photo far larger than a thumbnail: cut to a square, reduced, and sent in a few messages.
+   answer=choose(one,a.identity,place.filePath("photo.png"));
+   expect(answer.accepted,"A profile picture was refused");
+   const auto mine=faceOf(one,a.identity,owner);
+   expect(!mine.jpeg.isEmpty()&&mine.jpeg.size()<=faces::MaxBytes&&faces::checked(mine.jpeg).size()==QSize(faces::Side,faces::Side),"The profile picture is not a small square of the expected size");
+   const int sent=pictures();expect(sent>=1&&sent<=faces::MaxParts,"A profile picture took more messages than allowed");
+   // The other Horizon, another member: the same picture, and no message shown in any conversation.
+   expect(waitFor([&]{return faceOf(two,b.identity,owner).jpeg==mine.jpeg;}),"The profile picture did not reach another Horizon");
+   expect(chat(two,b.identity).entries.isEmpty()&&chat(two,b.identity).channels->size()==shippedChannels().size(),"A profile picture shows as a message or as a channel");
+   // Read again from the node: the picture is not sent a second time by anyone.
+   waitFor([]{return false;},400);expect(pictures()==sent,"A profile picture travelled again though nothing changed");
+   // A second computer of the same identity: it shows the picture chosen on the first one.
+   auto twin=a;twin.device=QString(32,'9');twin.decisionsFile=place.filePath("twin/decisions.json");
+   CoreSocialService other(twin,fresh.crypto(),fresh.rpc(),place.filePath("outbox-twin.json"));other.start();
+   expect(waitFor([&]{return faceOf(other,twin.identity,owner).jpeg==mine.jpeg;}),"Another computer of the same identity does not show its picture");
+   // Changed on the second computer: the first one follows, whatever picture it had.
+   answer=choose(other,twin.identity,place.filePath("second.png"));expect(answer.accepted,"The picture could not be changed from the second computer");
+   const auto changed=faceOf(other,twin.identity,owner);expect(!changed.jpeg.isEmpty()&&changed.jpeg!=mine.jpeg,"The second picture is the first one");
+   expect(waitFor([&]{return faceOf(one,a.identity,owner).jpeg==changed.jpeg&&faceOf(two,b.identity,owner).jpeg==changed.jpeg;}),"A changed picture did not replace the old one everywhere");
+   other.stop();
+   // What a stranger's Horizon may send: nonsense, a picture of another size, pieces that do not fit. None is shown.
+   const auto send=[&](const QString& who,const QStringList& texts,qint64 at){for(int i=0;i<texts.size();++i)fresh.add(eventBy(fresh,who,faces::channelId(),texts[i],at+i));};
+   const auto jpegOf=[&](const QImage& image){QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);image.save(&buffer,"jpeg",60);return bytes;};
+   send(stranger,{"{\"v\":1,\"id\":\"zz\"}","hello","[b]picture[/b]"},now());
+   send(stranger,faces::encode(jpegOf(drawn(64,64,5)),"00000000000000a1"),now()+10);
+   {QByteArray png;QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);drawn(faces::Side,faces::Side,7).save(&buffer,"png");
+    QStringList forged;const auto base=png.left(6000).toBase64();forged<<QString("{\"d\":\"%1\",\"i\":0,\"id\":\"00000000000000a2\",\"n\":1,\"v\":1}").arg(QString::fromLatin1(base.left(faces::ChunkChars)));send(stranger,forged,now()+20);}
+   {// A picture rich enough to need two messages, with its last one missing.
+    QImage rich(faces::Side,faces::Side,QImage::Format_RGB32);for(int y=0;y<faces::Side;++y)for(int x=0;x<faces::Side;++x)rich.setPixel(x,y,qRgb((x*37+y*91)%256,(x*x+y*17)%256,(x*y+9)%256));
+    QStringList cut;for(int quality=30;quality<=95&&cut.size()<2;quality+=5){QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);rich.save(&buffer,"jpeg",quality);if(bytes.size()<=faces::MaxBytes)cut=faces::encode(bytes,"00000000000000a3");}
+    expect(cut.size()>=2,"The trial picture fits one message: nothing to cut");cut.removeLast();send(stranger,cut,now()+30);}
+   waitFor([]{return false;},700);
+   expect(faceOf(two,b.identity,stranger).jpeg.isEmpty()&&faceOf(one,a.identity,stranger).jpeg.isEmpty(),"A malformed profile picture is shown");
+   // And a well-formed one, as another Horizon signs it, is.
+   const auto good=jpegOf(drawn(faces::Side,faces::Side,40));send(stranger,faces::encode(good,"00000000000000a4"),now()+40);
+   expect(waitFor([&]{return faceOf(two,b.identity,stranger).jpeg==good;}),"A member's picture, sent by their own Horizon, is not shown");
+   // An older picture arriving late does not replace a newer one.
+   send(stranger,faces::encode(jpegOf(drawn(faces::Side,faces::Side,80)),"00000000000000a5"),now()-600000);
+   waitFor([]{return false;},500);expect(faceOf(two,b.identity,stranger).jpeg==good,"An older picture replaced a newer one");
+   // Another member's picture, to stay.
+   const auto kept=jpegOf(drawn(faces::Side,faces::Side,120));send(moderator,faces::encode(kept,"00000000000000a6"),now()+50);
+   expect(waitFor([&]{return faceOf(two,b.identity,moderator).jpeg==kept;}),"A second member's picture is not shown");
+   const auto onDisk=[&](const QByteArray& jpeg){QFile f(place.filePath("b/chat-pictures.json"));return f.open(QIODevice::ReadOnly)&&f.readAll().contains(jpeg.toBase64());};
+   expect(waitFor([&]{return onDisk(good)&&onDisk(kept);}),"The pictures are not kept on this computer's disk");
+   // The owner takes the stranger's picture down: every Horizon deletes it, memory and disk, and does not fetch it
+   // again from the node, which still carries it.
+   const auto published=faceOf(two,b.identity,stranger).time;
+   expect(!govern(two,b.identity,{gov::ops::removeFace(stranger,now())}).accepted,"A plain member took a picture down");
+   expect(govern(one,a.identity,{gov::ops::removeFace(stranger,now())}).accepted,"An owner cannot take a member's picture down");
+   expect(waitFor([&]{const auto g=chat(two,b.identity).governance;return g&&!g->faceShown(stranger,published)&&g->faceShown(stranger,now()+100000);}),"A picture taken down still shows on another Horizon");
+   expect(waitFor([&]{return faceOf(two,b.identity,stranger).jpeg.isEmpty()&&faceOf(one,a.identity,stranger).jpeg.isEmpty()&&!onDisk(good);}),"A picture taken down stays in memory or on the disk");
+   expect(faceOf(two,b.identity,moderator).jpeg==kept&&onDisk(kept),"Taking one picture down deleted another one");
+   // A Horizon that starts and reads everything again from the node does not bring it back.
+   {auto late=b;late.device=QString(32,'8');late.decisionsFile=place.filePath("late/decisions.json");
+    CoreSocialService third(late,fresh.crypto(),fresh.rpc(),place.filePath("outbox-late.json"));third.start();
+    expect(waitFor([&]{const auto v=chat(third,late.identity);return v.governance&&v.governance->faceless.contains(stranger)&&faceOf(third,late.identity,moderator).jpeg==kept;}),"A Horizon that starts does not receive the pictures and the rules");
+    const auto kept2=[&]{QFile f(place.filePath("late/chat-pictures.json"));return f.open(QIODevice::ReadOnly)&&f.readAll().contains(good.toBase64());};
+    expect(waitFor([&]{return faceOf(third,late.identity,stranger).jpeg.isEmpty()&&!kept2();}),"A Horizon that starts keeps a picture that was taken down");
+    waitFor([]{return false;},400);expect(faceOf(third,late.identity,stranger).jpeg.isEmpty()&&!kept2(),"A picture that was taken down came back from the node");
+    third.stop();}
+   // The picture they publish afterwards is theirs to show.
+   const auto next=jpegOf(drawn(faces::Side,faces::Side,200));send(stranger,faces::encode(next,"00000000000000a7"),now()+2000);
+   expect(waitFor([&]{return faceOf(two,b.identity,stranger).jpeg==next;}),"After a picture was taken down, the member's next one is not shown");
+   // A banned member has no picture any more, on any disk.
+   expect(govern(one,a.identity,{gov::ops::ban(stranger,"trial",now())}).accepted,"An owner cannot ban");
+   expect(waitFor([&]{return faceOf(two,b.identity,stranger).jpeg.isEmpty()&&!onDisk(next);}),"A banned member's picture stays in memory or on the disk");
+   one.stop();two.stop();
+  }
+  // Restart on a node that has forgotten everything: the pictures come from this computer's disk.
+  {
+   Node empty;empty.generation=QString(64,'7');
+   CoreSocialService again(b,empty.crypto(),empty.rpc(),place.filePath("outbox-b2.json"));again.start();
+   expect(waitFor([&]{return chat(again,b.identity).authenticated&&!faceOf(again,b.identity,owner).jpeg.isEmpty()&&!faceOf(again,b.identity,moderator).jpeg.isEmpty();}),"The pictures kept on disk were not read after a restart");
+   expect(faceOf(again,b.identity,stranger).jpeg.isEmpty(),"A deleted picture came back from the disk");
+   expect(empty.rows.isEmpty(),"Reading the pictures from the disk sent something");
+   again.stop();
+  }
+  // The file on disk is not trusted either: bytes that are not a picture of the expected shape are left out.
+  {
+   QFile f(place.filePath("b/chat-pictures.json"));expect(f.open(QIODevice::ReadOnly),"No pictures file");auto root=QJsonDocument::fromJson(f.readAll()).object();f.close();
+   auto list=root.value("pictures").toArray();list.append(QJsonObject{{"m","0014"+QString(40,'e')},{"t",double(now())},{"id","00000000000000b1"},{"d",QString::fromLatin1(QByteArray("not a picture").toBase64())}});root.insert("pictures",list);
+   expect(f.open(QIODevice::WriteOnly|QIODevice::Truncate),"Pictures file not writable");f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));f.close();
+   Node empty;empty.generation=QString(64,'8');
+   CoreSocialService again(b,empty.crypto(),empty.rpc(),place.filePath("outbox-b3.json"));again.start();
+   expect(waitFor([&]{return chat(again,b.identity).authenticated&&!faceOf(again,b.identity,owner).jpeg.isEmpty();}),"The pictures were not read again");
+   expect(faceOf(again,b.identity,"0014"+QString(40,'e')).jpeg.isEmpty(),"Bytes written in the pictures file were shown without being checked");
+   // Removing one's picture: one small message, and the picture is gone from this computer too.
+   const auto answer=choose(again,b.identity,{},true);expect(answer.accepted,"Removing a picture one never had is refused");
+   again.stop();
+  }
+  {
+   // The owner removes theirs: gone for them and for the others.
+   CoreSocialService one(a,fresh.crypto(),fresh.rpc(),place.filePath("outbox-a2.json")),two(b,fresh.crypto(),fresh.rpc(),place.filePath("outbox-b4.json"));one.start();two.start();
+   expect(waitFor([&]{return chat(one,a.identity).authenticated&&!faceOf(two,b.identity,owner).jpeg.isEmpty();}),"The owner's picture was lost");
+   const int before=pictures();expect(choose(one,a.identity,{},true).accepted&&pictures()==before+1,"Removing one's picture is refused, or takes more than one message");
+   expect(waitFor([&]{return faceOf(two,b.identity,owner).jpeg.isEmpty()&&faceOf(one,a.identity,owner).jpeg.isEmpty();}),"A removed profile picture still shows");
+   one.stop();two.stop();
+  }
  }
  Q_UNUSED(late);
  std::printf("social governance service: %d checks passed\n",checks);return 0;

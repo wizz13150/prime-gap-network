@@ -16,7 +16,8 @@ struct CoreSocialContext {
     QString address,device,channel{"global"},networkLabel{"PGN network"};
     // The keys whose decisions about the chat need nobody's permission, and where the decisions read are kept
     // (one file per chain; empty: in memory only).
-    QSet<QString> owners{chatOwners()};
+    QSet<QString> owners{chatOwners()};            // chat codes that are owners by themselves
+    QSet<QString> ownerMiners{chatOwnerMiners()};  // miners that are owners: the chain says which codes speak for them
     QString decisionsFile{};
 };
 enum class CoreSocialCall { SubmitEvent, ReadEvents, ReadPeers };

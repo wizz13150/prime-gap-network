@@ -4,6 +4,11 @@
 // removed. Nothing is signed and nothing leaves this program.  Usage: social_chat_capture <folder>
 #include "social/social_governance.h"
 #include "ui/social_view.h"
+#include "ui/public_profile_button.h"
+#include "social/social_faces.h"
+#include <QBuffer>
+#include <QHBoxLayout>
+#include <QSettings>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QDir>
@@ -24,6 +29,7 @@ void need(bool good,const char* why){if(!good){std::fprintf(stderr,"FAILED: %s\n
 QString member(char c){return "0014"+QString(40,c);}
 struct World {
     QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;
+    std::shared_ptr<const QHash<QString,Face>> faces=std::make_shared<const QHash<QString,Face>>();
     void decide(const QString& who,const QJsonArray& ops){const auto at=qMax(QDateTime::currentMSecsSinceEpoch(),state->latest+1);
         events.append(gov::Event{QString("%1").arg(events.size()+1,64,16,QChar('0')),who,at,ops});state=std::make_shared<const gov::State>(gov::resolve(events,owners));}
     QString name(const QString& id)const{for(const auto& person:people)if(person.id==id)return person.name;return id;}
@@ -36,10 +42,20 @@ struct World {
         out.channels=directory;
         QVector<Participant> present;for(auto person:people){for(const auto& role:rules.rolesOf(person.id))person.roleIds<<role.id;present<<person;}
         out.participants=present;out.people=people;out.governance=state;out.chatSend=SendAvailability{true,{}};
+        out.faces=faces;
         if(out.channel=="global")for(auto e:messages)if(rules.shows(e.id,e.authorId,"global",e.createdUtc.toMSecsSinceEpoch())){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned("global",e.id);if(edits.contains(e.id)){e.body=edits.value(e.id);e.edited=true;}out.entries<<e;}
         return out;
     }
 };
+// A trial profile picture: a head and shoulders on a coloured ground, as small and as compressed as a real one.
+Face portrait(const QColor& ground,const QColor& figure){
+    QImage image(faces::Side,faces::Side,QImage::Format_RGB32);
+    {QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);QLinearGradient shade(0,0,0,faces::Side);shade.setColorAt(0,ground.lighter(135));shade.setColorAt(1,ground.darker(150));
+     painter.fillRect(image.rect(),shade);painter.setPen(Qt::NoPen);painter.setBrush(figure);painter.drawEllipse(QPointF(48,38),17,19);painter.drawEllipse(QRectF(14,62,68,70));}
+    QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);image.save(&buffer,"jpeg",82);
+    need(!faces::checked(bytes).isNull(),"A trial profile picture is not of the expected shape");
+    return {QDateTime::currentMSecsSinceEpoch()-3600000,bytes};
+}
 // The page, and over it the menus or questions that float above it.
 QImage picture(QWidget& page,const QList<QWidget*>& above){
     QImage image=page.grab().toImage();QPainter painter(&image);
@@ -50,10 +66,13 @@ QListWidgetItem* row(QListWidget* list,const QString& id){for(int r=0;r<list->co
 }
 int main(int argc,char** argv){
     QApplication app(argc,argv);need(argc==2,"Usage: social_chat_capture <folder>");
+    // Nothing of this program reads or writes the settings of an installed Horizon.
+    QCoreApplication::setOrganizationName("pgn-chat-pictures");QCoreApplication::setApplicationName("trial");
     const QString out=QString::fromLocal8Bit(argv[1]);need(QDir().mkpath(out),"No folder for the pictures");QTemporaryDir temp;need(temp.isValid(),"No temporary folder");
+    QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path());
     const auto wizz=member('a'),rob=member('b'),ben=member('c'),dejan=member('d'),mart=member('e'),ath=member('1'),gapfan=member('2'),noisy=member('3');
     World world;world.owners={wizz,rob,ben};world.state=std::make_shared<const gov::State>(gov::resolve({},world.owners));
-    world.people={{wizz,"Wizz","Online",{}},{rob,"Rob44444uk","Online",{}},{ben,"Benxy",{},{}},{dejan,"Dejan","Online",{}},{mart,"mart","Online",{}},{ath,"ATH",{},{}},{gapfan,"gapfan","Online",{}},{noisy,"noisy",{},{}}};
+    world.people={{wizz,"Wizz","Online",{}},{rob,"Rob44444uk","Online",{}},{ben,"Benxy","Last message 21:14",{}},{dejan,"Dejan","Online",{}},{mart,"mart","Online",{}},{ath,"ATH","Last message 23:29",{}},{gapfan,"gapfan","Online",{}},{noisy,"noisy","Last message 23:50",{}}};
     world.decide(wizz,{gov::ops::role({"og","OG","#f2c94c",50,{},true}),gov::ops::grant(mart,"og"),gov::ops::grant(ath,"og"),gov::ops::grant(dejan,"moderator"),
                        gov::ops::category({"guests","Guests",10}),gov::ops::room(gov::Room{"mersenne","mersenne-forum","For our friends of the Mersenne forum","guests",10})});
     world.say(rob,"Welcome to the friends of the Mersenne forum. You have your own colour here.",42);
@@ -64,6 +83,8 @@ int main(int argc,char** argv){
     world.say(gapfan,"My rig found its first Gold tonight.",9);
     world.say(wizz,"Well done! Roles, channels and moderation are now decided here, signed by our wallets.",4);
     const QString spam=world.messages[4].id,pinned=world.messages[0].id;
+    // Some members chose a profile picture, the others keep their coloured initials.
+    world.faces=std::make_shared<const QHash<QString,Face>>(QHash<QString,Face>{{wizz,portrait("#2b7a78","#def2f1")},{rob,portrait("#7b4fa3","#f1e4ff")},{mart,portrait("#c9902b","#fff3d6")},{dejan,portrait("#2f6fb0","#e0efff")}});
     world.decide(rob,{gov::ops::pin("global",pinned,true)});
     QStringList asked;
     Services services;
@@ -134,5 +155,25 @@ int main(int argc,char** argv){
     editor->accept();for(int i=0;i<40;++i)app.processEvents();
     need(world.edits.contains(mine),"An edited message was not sent");
     save("chat-12-message-modifie");
+    // Profile pictures: in the conversation and in the members column; who may remove messages may take one down.
+    if(auto* members=view.findChild<QListWidget*>("pgn-social-chat-members")){
+        need(row(members,mart),"A member with a role shown apart is not in the members column");
+        emit members->customContextMenuRequested(members->visualItemRect(row(members,mart)).center());app.processEvents();
+        QMenu* faceMenu=nullptr;QAction* down=nullptr;
+        for(auto* each:view.findChildren<QMenu*>())if(each->isVisible())for(auto* action:each->actions())if(action->objectName()=="pgn-social-remove-face"){faceMenu=each;down=action;}
+        need(down,"An owner is not offered to remove a member's profile picture");
+        save("chat-13-photo-menu-retirer",{faceMenu});
+        down->trigger();faceMenu->hide();app.processEvents();
+        QMessageBox* ask=nullptr;for(auto* each:view.window()->findChildren<QMessageBox*>("pgn-social-confirm"))if(each->isVisible())ask=each;need(ask,"Removing a profile picture asks nothing");
+        save("chat-14-photo-retirer-confirmation",{ask});
+        auto* sure=ask->findChild<QPushButton*>("pgn-social-confirm-yes");need(sure,"The question about a picture has no button that acts");sure->click();
+        for(int i=0;i<40;++i)app.processEvents();
+        need(asked.contains("noface")&&world.state->faceless.contains(mart),"Removing a profile picture was not decided");
+        save("chat-15-photo-retiree");
+    }
+    // The profile button at the top right of the window, with the picture of the identity in use.
+    {QWidget bar;bar.setStyleSheet("background:#061b22;");auto* line=new QHBoxLayout(&bar);line->setContentsMargins(24,12,24,12);line->addStretch(1);
+     auto* button=ui::createPublicProfileButton(&bar);line->addWidget(button);bar.resize(360,60);bar.show();for(int i=0;i<10;++i)app.processEvents();
+     need(bar.grab().save(out+"/chat-16-photo-vignette-en-haut-a-droite.png"),"The profile button was not drawn");std::printf("%s/chat-16-photo-vignette-en-haut-a-droite.png\n",qPrintable(out));}
     return 0;
 }

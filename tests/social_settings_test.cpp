@@ -9,6 +9,7 @@
 #include <QMenu>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFrame>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
@@ -77,6 +78,8 @@ void fill(World& world){
     world.decide(wizz,{gov::ops::removeRoom("lounge")});   // a slip, to show how it is taken back
 }
 }
+// What a menu offers: its entries, without its title or its separators.
+QList<QAction*> entries(QMenu* menu){QList<QAction*> out;for(auto* action:menu->actions())if(action->isEnabled()&&!action->isSeparator())out<<action;return out;}
 int main(int argc,char** argv){
     QApplication app(argc,argv);
     const auto wizz=member('a'),rob=member('b'),ben=member('c'),dejan=member('d'),mart=member('e'),guest=member('2');
@@ -92,6 +95,8 @@ int main(int argc,char** argv){
         if(auto* offered=w.dialog->findChild<QMenu*>("pgn-social-restore-channel-menu")){QImage image=w.dialog->grab().toImage();{QPainter painter(&image);painter.drawPixmap(offered->mapToGlobal(QPoint(0,0))-w.dialog->mapToGlobal(QPoint(0,0)),offered->grab());}
             expect(image.save(out+"/reglages-9-restaurer-un-salon.png"),"A picture was not saved");offered->close();}
         w.page(3);save("reglages-6-sanctions");w.page(4);save("reglages-7-journal");
+        // The Owners line as an owner sees it, with one vote already cast by another owner.
+        world.decide(rob,{gov::ops::oust(ben,QDateTime::currentMSecsSinceEpoch())});w.arrive();w.page(0);w.pick("pgn-social-role-list","@owners");w.get<QTabWidget>("pgn-social-role-tabs")->setCurrentIndex(0);save("reglages-10-proprietaires");
         Opened reader(world,mart);reader.pick("pgn-social-role-list","moderator");QApplication::processEvents();expect(reader.dialog->grab().save(out+"/reglages-8-lecture-seule.png"),"A picture was not saved");
         std::printf("pictures saved in %s\n",qPrintable(out));return 0;
     }
@@ -199,18 +204,38 @@ int main(int argc,char** argv){
         w.dialog->openMember(guest);auto* admin=w.row("pgn-social-member-roles","administrator");auto* moderator=w.row("pgn-social-member-roles","moderator");
         expect(admin&&!(admin->flags()&Qt::ItemIsEnabled)&&moderator&&(moderator->flags()&Qt::ItemIsEnabled),"An administrator can give their own role, or cannot give a lower one");
     }
+    // ---- Two owners out of three set the third aside (its miner was stolen); a vote can be withdrawn.
+    {
+        World trio({wizz,rob,ben});fill(trio);
+        Opened w(trio,wizz);w.page(0);w.pick("pgn-social-role-list","@owners");
+        expect(w.get<QFrame>("pgn-social-owner-vote")->isVisibleTo(w.dialog.get()),"An owner is not offered to vote about another owner");
+        auto* about=w.get<QPushButton>("pgn-social-owner-vote-1");expect(about->property("pgn_owner").toString()==ben&&about->isEnabled(),"The vote does not name the third owner");
+        w.get<QComboBox>("pgn-social-owner-vote-from")->setCurrentIndex(1);about->click();w.yes();w.arrive();
+        expect(trio.state->votes.size()==1&&trio.state->owner(ben)&&w.get<QLabel>("pgn-social-owner-vote-state-1")->text().contains("1 vote"),"One vote alone set an owner aside, or is not shown");
+        expect(w.get<QPushButton>("pgn-social-owner-vote-1")->text().contains("Withdraw"),"A vote cannot be withdrawn");
+        Opened second(trio,rob);second.page(0);second.pick("pgn-social-role-list","@owners");
+        expect(second.get<QPushButton>("pgn-social-owner-vote-1")->property("pgn_owner").toString()==ben,"The second owner is not offered the same vote");
+        second.get<QPushButton>("pgn-social-owner-vote-1")->click();second.yes();second.arrive();w.arrive();
+        expect(!trio.state->owner(ben)&&trio.state->ousted.contains(ben)&&trio.state->owner(wizz)&&trio.state->owner(rob),"Two owners did not set the third aside");
+        expect(w.get<QLabel>("pgn-social-owner-vote-state-1")->text().contains("set aside"),"The window does not say that an owner was set aside");
+        // The owner set aside decides nothing any more.
+        {Opened third(trio,ben);third.page(0);third.pick("pgn-social-role-list","@owners");
+         expect(!third.get<QPushButton>("pgn-social-create-role")->isEnabled()&&!third.get<QFrame>("pgn-social-owner-vote")->isVisibleTo(third.dialog.get()),"An owner set aside still manages the chat");}
+        w.get<QPushButton>("pgn-social-owner-vote-1")->click();w.yes();w.arrive();
+        expect(trio.state->owner(ben)&&trio.state->ousted.isEmpty(),"A withdrawn vote still sets the owner aside");
+    }
     // ---- A slip is taken back: a deleted channel, a deleted role, the messages removed with a ban.
     {
         World slips({wizz,rob,ben});fill(slips);Opened w(slips,wizz);
         w.page(2);auto* back=w.get<QPushButton>("pgn-social-restore-channel");expect(back->isVisibleTo(w.dialog.get())&&back->isEnabled()&&!slips.state->rooms.contains("lounge"),"A deleted channel is not offered back");
-        back->click();QApplication::processEvents();auto* offered=w.dialog->findChild<QMenu*>("pgn-social-restore-channel-menu");expect(offered&&offered->actions().size()==1,"The deleted channels are not listed");
-        offered->actions().first()->trigger();offered->close();w.arrive();
+        back->click();QApplication::processEvents();auto* offered=w.dialog->findChild<QMenu*>("pgn-social-restore-channel-menu");expect(offered&&entries(offered).size()==1,"The deleted channels are not listed");
+        entries(offered).first()->trigger();offered->close();w.arrive();
         expect(slips.state->rooms.contains("lounge")&&slips.state->rooms.value("lounge").name=="lounge"&&!back->isVisibleTo(w.dialog.get()),"A deleted channel cannot be restored");
         expect(w.get<QListWidget>("pgn-social-channel-list")->currentItem()->data(Qt::UserRole).toString()=="c:lounge","After restoring, the window does not show the channel");
         slips.decide(wizz,{gov::ops::removeRole("og")});w.dialog->setRules(slips.state,slips.people);w.page(0);
         auto* role=w.get<QPushButton>("pgn-social-restore-role");expect(role->isVisibleTo(w.dialog.get())&&role->isEnabled(),"A deleted role is not offered back");
-        role->click();QApplication::processEvents();auto* roles=w.dialog->findChild<QMenu*>("pgn-social-restore-role-menu");expect(roles&&roles->actions().size()==1,"The deleted roles are not listed");
-        roles->actions().first()->trigger();roles->close();w.arrive();
+        role->click();QApplication::processEvents();auto* roles=w.dialog->findChild<QMenu*>("pgn-social-restore-role-menu");expect(roles&&entries(roles).size()==1,"The deleted roles are not listed");
+        entries(roles).first()->trigger();roles->close();w.arrive();
         expect(slips.state->roles.contains("og")&&slips.state->rank(member('e'))==50,"A deleted role does not come back with its members");
         // The ban question: a confirmation and a box, as in Discord.
         w.dialog->openMember(guest);w.click("pgn-social-ban");QApplication::processEvents();

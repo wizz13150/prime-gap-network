@@ -1,6 +1,8 @@
 #pragma once
 #include "social/social_data.h"
 #include <QMap>
+#include <QSet>
+#include <optional>
 
 namespace pgn::social {
 // Public labels are display data, never credentials or permissions. A complete
@@ -58,6 +60,14 @@ public:
     bool collecting()const{return collecting_;}
     int remaining()const{return MaximumRows-rows_;}
     quint64 revision()const{return revision_;}
+    // Every code the chain lists today for the miners these codes belong to; an anchor is any code of the miner
+    // that never changes (a script it mined with). Nothing while the registry is not complete and current.
+    std::optional<QSet<QString>> codesOfMiners(const Identity& context,const QSet<QString>& anchors,QDateTime now=QDateTime::currentDateTimeUtc())const{
+        if(context!=publishedIdentity_||!current(publishedUtc_,now))return {};
+        QSet<QString> miners;for(const auto& anchor:anchors){const auto it=published_.constFind(anchor);if(it!=published_.cend())miners.insert(it->operatorId);}
+        QSet<QString> out;for(auto it=published_.cbegin();it!=published_.cend();++it)if(miners.contains(it->operatorId))out.insert(it.key());
+        return out;
+    }
     QString display(const Identity& context,const QString& script,QDateTime now=QDateTime::currentDateTimeUtc())const{
         if(context!=publishedIdentity_||!current(publishedUtc_,now))return {};
         return published_.value(script).display;

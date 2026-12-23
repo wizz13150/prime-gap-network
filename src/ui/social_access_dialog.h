@@ -8,7 +8,7 @@ class QMessageBox;
 #include <QVector>
 #include <functional>
 #include <memory>
-class QLabel;class QLineEdit;class QListWidget;class QListWidgetItem;class QPushButton;class QComboBox;class QTabWidget;
+class QVBoxLayout;class QLabel;class QLineEdit;class QListWidget;class QListWidgetItem;class QPushButton;class QComboBox;class QTabWidget;
 class QStackedWidget;class QTableWidget;class QToolButton;class QCheckBox;class QWidget;class QFrame;
 namespace pgn::ui {
 // The settings of the chat: roles, members, channels, sanctions, and the log of what was decided.
@@ -51,6 +51,9 @@ private:
     QTableWidget *sanctions_{},*log_{};QPushButton* lift_{};
     // Taking a slip back: a deleted role or channel, the messages removed with a ban.
     QPushButton *restoreRole_{},*restoreRoom_{},*restoreMessages_{};
+    // An owner who renewed their chat code says which one was theirs.
+    QFrame* ownerVote_{};QComboBox* ownerVoteFrom_{};QVBoxLayout* ownerVoteRows_{};QString ownerVoteShape_;
+    QFrame* ownerRenew_{};QLineEdit* ownerOld_{};QComboBox* ownerUntil_{};QPushButton* ownerHeir_{};QLabel* ownerFormers_{};
     void restoreMenu(bool channels);
     QString name(const QString& id)const;
     QString refused(const QJsonObject& decision)const;

@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_bbcode.h"
 #include "ui/social_presentation.h"
+#include "ui/social_face_cache.h"
 #include "ui/social_dark.h"
 #include <QStyledItemDelegate>
 #include <QListWidget>
@@ -115,8 +116,9 @@ public:using QStyledItemDelegate::QStyledItemDelegate;
   const auto text=index.data().toString().split('\n');const auto name=text.value(0),status=text.value(1);const QRect avatar(r.left()+7,r.top()+6,32,32);
   // People the chain does not show at work are drawn quieter.
   painter->setOpacity(mining||self||lit?1:.62);
+  if(!SocialDrawFace(painter,avatar,id)){   // their profile picture, or the coloured initials
   painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(id));painter->drawEllipse(avatar);
-  font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));
+  font.setPixelSize(12);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));}
   painter->setOpacity(1);
   const QRect dot=dotRect(r);painter->setPen(Qt::NoPen);painter->setBrush(D::color(lit?D::Raised:D::Surface));painter->drawEllipse(dot);
   if(mining){painter->setBrush(D::color(D::Accent));painter->drawEllipse(dot.adjusted(2,2,-2,-2));}

@@ -5,6 +5,7 @@
 #include "ui/social_dark.h"
 #include "ui/social_miner_profile_panel.h"
 #include "ui/social_presentation.h"
+#include "ui/social_face_cache.h"
 #include <QAbstractTextDocumentLayout>
 #include <QAbstractItemView>
 #include <QHelpEvent>
@@ -270,8 +271,10 @@ public:
                 }
             }
             const QRect avatar(r.left()+M::AvatarLeft,top,M::Avatar,M::Avatar);
-            painter->setOpacity(waiting?.6:1);painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(message.authorId));painter->drawEllipse(avatar);
-            painter->setFont(face(13,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(message.authorId,author));
+            painter->setOpacity(waiting?.6:1);
+            if(!SocialDrawFace(painter,avatar,message.authorId)){   // their profile picture, or the coloured initials
+            painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(message.authorId));painter->drawEllipse(avatar);
+            painter->setFont(face(13,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(message.authorId,author));}
             painter->setOpacity(1);
             painter->setFont(face(15,QFont::DemiBold));
             if(!probed_&&parent()){probed_=true;parent()->setProperty("pgn_actual_author_font",SocialActualFont(painter->font()));

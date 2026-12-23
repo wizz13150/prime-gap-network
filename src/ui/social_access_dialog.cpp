@@ -265,6 +265,24 @@ QWidget* SocialAccessDialog::rolesPage(){
     colours->addStretch();db->addLayout(colours);
     db->addWidget(label("Members show the colour of their highest coloured role, in the conversation and in the members column.","note"));
     auto* apart=new PillSwitch;apart->setText("Show these members apart in the members column");apart->setObjectName("pgn-social-role-hoist");hoist_=apart;db->addWidget(apart,0,Qt::AlignLeft);
+    // Owners only, on the Owners line: the code I wrote with before I renewed it.
+    ownerRenew_=panel();ownerRenew_->setObjectName("pgn-social-owner-renew");auto* renew=column(ownerRenew_,12,8);renew->addWidget(label("YOU RENEWED YOUR CHAT CODE?","section"));
+    renew->addWidget(label("Paste the chat identity you wrote with before, and say since when it must no longer be trusted. What it had decided until then stays in force under your name; what it signs afterwards counts for nothing. Choose an earlier moment if a copy of it was stolen.","note"));
+    auto* heirRow=new QHBoxLayout;heirRow->setSpacing(8);ownerOld_=new QLineEdit;ownerOld_->setObjectName("pgn-social-owner-old");ownerOld_->setMaxLength(44);ownerOld_->setPlaceholderText(QString::fromUtf8("0014\u2026 (your former chat identity, 44 characters)"));heirRow->addWidget(ownerOld_,1);
+    ownerUntil_=new QComboBox;ownerUntil_->setObjectName("pgn-social-owner-until");
+    for(const auto& [text,back]:std::initializer_list<std::pair<const char*,qint64>>{{"Trusted until now",0},{"Until 1 hour ago",3600000},{"Until 1 day ago",86400000},{"Until 3 days ago",3*86400000LL},{"Until 7 days ago",7*86400000LL}})ownerUntil_->addItem(QString::fromLatin1(text),back);
+    heirRow->addWidget(ownerUntil_);ownerHeir_=key("Take over its decisions","pgn-social-owner-heir",true);heirRow->addWidget(ownerHeir_);renew->addLayout(heirRow);
+    ownerFormers_=label({},"note");ownerFormers_->setObjectName("pgn-social-owner-formers");renew->addWidget(ownerFormers_);db->addWidget(ownerRenew_);
+    connect(ownerOld_,&QLineEdit::textChanged,this,[this]{checkRole();});
+    connect(ownerHeir_,&QPushButton::clicked,this,[this]{const auto old=ownerOld_->text().trimmed().toLower();const auto back=ownerUntil_->currentData().toLongLong();
+        ask("Former chat identity","Take over what "+old.left(8)+QString::fromUtf8("\u2026")+old.right(6)+" decided "+(back?QString("until ")+when(nowMs()-back):QString("until now"))+"?\n\nEvery Horizon then reads those decisions as yours, and ignores whatever that identity signs after that moment.",
+            "Take over",[this,old,back]{ownerOld_->clear();decide({gov::ops::heir(old,nowMs()-back)},"Taking over your former identity",false);});});
+    // Owners only: two owners out of three set aside the one whose miner was stolen.
+    ownerVote_=panel();ownerVote_->setObjectName("pgn-social-owner-vote");auto* vote=column(ownerVote_,12,8);vote->addWidget(label("AN OWNER'S MINER WAS STOLEN?","section"));
+    vote->addWidget(label("Two owners out of three can set the third aside. From the moment you choose, whatever that owner signs counts for nothing on every Horizon, even if the thief renews the chat code; what it had decided before stays in force. If you do not know when the theft happened, choose 7 days: nothing can then be slipped in with an older date. A vote can be withdrawn.","note"));
+    ownerVoteFrom_=new QComboBox;ownerVoteFrom_->setObjectName("pgn-social-owner-vote-from");
+    for(const auto& [text,back]:std::initializer_list<std::pair<const char*,qint64>>{{"Ignore what it signs from now on",0},{"From 1 hour ago",3600000},{"From 1 day ago",86400000},{"From 3 days ago",3*86400000LL},{"From 7 days ago",7*86400000LL}})ownerVoteFrom_->addItem(QString::fromLatin1(text),back);
+    vote->addWidget(ownerVoteFrom_,0,Qt::AlignLeft);ownerVoteRows_=new QVBoxLayout;ownerVoteRows_->setSpacing(6);vote->addLayout(ownerVoteRows_);db->addWidget(ownerVote_);
     db->addStretch();
     roleDanger_=new QFrame;roleDanger_->setProperty("pgnDanger",true);auto* danger=column(roleDanger_,12,8);danger->addWidget(label("DELETE THIS ROLE","section"));
     danger->addWidget(label("Its members keep their other roles. What they decided with this role stays in force under your name, when you may decide it yourself.","note"));
@@ -367,9 +385,45 @@ void SocialAccessDialog::checkRole(){
         it.value()->setEnabled(may);it.value()->setToolTip(may||!reach?QString{}:QString("You can only give a permission you hold yourself, to a role below yours."));}
     for(auto* profile:profiles_)profile->setEnabled(reach);
     roleDanger_->setVisible(known&&!all);deleteRole_->setEnabled(reach&&known&&!all);
+    {const bool mine=owners&&rules_->owner(me)&&bool(services_.govern);ownerRenew_->setVisible(mine);
+     const auto old=ownerOld_->text().trimmed().toLower();const auto why=!gov::memberText(old)?QString("A chat identity is 0014 followed by 40 characters."):refused(gov::ops::heir(old,nowMs()));
+     ownerHeir_->setEnabled(mine&&!busy_&&why.isEmpty());ownerHeir_->setToolTip(old.isEmpty()?QString{}:why);
+     QStringList lines;for(auto it=rules_->formers.cbegin();it!=rules_->formers.cend();++it)lines<<it.key().left(8)+QString::fromUtf8("\u2026")+it.key().right(6)+" was "+name(it->heir)+" until "+when(it->until);
+     lines.sort();ownerFormers_->setText(lines.isEmpty()?QString{}:"Former identities: "+lines.join(QString::fromUtf8(" \u00b7 ")));ownerFormers_->setVisible(!lines.isEmpty());}
+    {const bool mine=owners&&rules_->owner(me)&&bool(services_.govern)&&rules_->ownerNames.size()>=3;ownerVote_->setVisible(mine);
+     if(mine){
+      const auto self=rules_->ownerOf(me);QStringList others=rules_->ownerNames.values();others.removeAll(self);others.sort();
+      // The owner as members know it: the name of one of the chat identities that speak for it.
+      const auto called=[this](const QString& owner){QString code;for(auto it=rules_->ownerCodes.cbegin();it!=rules_->ownerCodes.cend();++it)if(*it==owner&&(code.isEmpty()||it.key()<code))code=it.key();return name(code.isEmpty()?owner:code);};
+      QString shape=busy_?QString("busy"):QString("free");for(const auto& word:rules_->votes)shape+="|"+word.voter+">"+word.target;
+      for(auto it=rules_->ousted.cbegin();it!=rules_->ousted.cend();++it)shape+="|x"+it.key()+QString::number(it->from);
+      for(const auto& other:others)shape+="|"+other+"="+called(other);
+      if(shape!=ownerVoteShape_){ownerVoteShape_=shape;   // built again only when something changed
+       while(auto* item=ownerVoteRows_->takeAt(0)){delete item->widget();delete item;}   // never from a click on one of these rows: their buttons only open a question
+       int index=0;
+       for(const auto& other:others){
+        QStringList voters;bool voted=false;for(const auto& word:rules_->votes)if(word.target==other){voters<<called(word.voter);if(word.voter==self)voted=true;}
+        const auto out=rules_->ousted.constFind(other);
+        const QString state=out!=rules_->ousted.cend()?"set aside: nothing it signs since "+when(out->from)+" counts (voted by "+voters.join(" and ")+")"
+                           :voters.isEmpty()?QString("no vote"):QString("%1 vote of the 2 needed (%2)").arg(voters.size()).arg(voters.join(", "));
+        auto* row=new QWidget;auto* line=new QHBoxLayout(row);line->setContentsMargins(0,0,0,0);line->setSpacing(8);
+        auto* text=label(called(other)+QString::fromUtf8(" \u2014 ")+state,"value");text->setObjectName("pgn-social-owner-vote-state-"+QString::number(index));line->addWidget(text,1);
+        const auto decision=voted?gov::ops::unoust(other):gov::ops::oust(other,nowMs());const auto why=refused(decision);
+        auto* act=key(voted?QString("Withdraw my vote"):QString::fromUtf8("Vote to set aside\u2026"),"pgn-social-owner-vote-act",true);act->setObjectName("pgn-social-owner-vote-"+QString::number(index));
+        act->setProperty("pgn_owner",other);if(!voted)act->setProperty("pgn_danger",true);act->setEnabled(!busy_&&why.isEmpty());act->setToolTip(why);line->addWidget(act);
+        const auto shown=called(other);
+        connect(act,&QPushButton::clicked,this,[this,other,voted,shown]{
+         if(voted){ask("Owners","Withdraw your vote to set "+shown+" aside?\n\nWith fewer than two votes, this owner decides again, and what it signed meanwhile counts again.","Withdraw my vote",[this,other,shown]{decide({gov::ops::unoust(other)},"Withdrawing your vote about "+shown,false);});return;}
+         const auto back=ownerVoteFrom_->currentData().toLongLong();
+         ask("Owners","Vote to set the owner "+shown+" aside?\n\nOnce a second owner votes too, every Horizon ignores whatever this owner signs "+(back?QString("since ")+when(nowMs()-back):QString("from now on"))
+             +", even under a renewed chat code. What it decided before stays in force under the name of one of the two voters.\n\nUse this only when the miner of this owner is no longer in its hands.",
+             "Vote to set aside",[this,other,shown,back]{decide({gov::ops::oust(other,nowMs()-back)},"Voting to set "+shown+" aside",false);},true);});
+        ownerVoteRows_->addWidget(row);++index;}
+      }
+     }else ownerVoteShape_.clear();}
     QString no;
     if(owners)no=rules_->owners.isEmpty()?QString("No owner is written in this Horizon yet. Until one is, nobody can change roles or channels.")
-                                         :QString("Owners are written in Horizon itself and hold every permission. They cannot be changed from here.");
+                                         :QString("Owners are miners named in Horizon itself; the chain says which chat identities speak for them. They hold every permission and cannot be changed from here.");
     else if(!services_.govern)no="Read only: this Horizon is not connected to the chat yet.";
     else if(!all&&!gov::nameText(roleName_->text().trimmed(),32))no="A role needs a name of 1 to 32 characters.";
     else no=refused(roleDecision());
@@ -668,7 +722,10 @@ void SocialAccessDialog::moveRoom(int direction){
 // a role with its members. Known until the owners' next picture of the chat.
 void SocialAccessDialog::restoreMenu(bool channels){
     auto* menu=new QMenu(this);menu->setObjectName(channels?"pgn-social-restore-channel-menu":"pgn-social-restore-role-menu");menu->setAttribute(Qt::WA_DeleteOnClose);
-    menu->setStyleSheet("QMenu{background:#061b22;color:#e8fffb;border:1px solid #256573;border-radius:8px;padding:4px;font:13px 'Segoe UI';}QMenu::item{padding:6px 16px;border-radius:5px;}QMenu::item:selected{background:#0d4948;}QMenu::item:disabled{color:#6f9296;}");
+    menu->setStyleSheet("QMenu{background:#061b22;color:#e8fffb;border:1px solid #256573;border-radius:8px;padding:4px;font:13px 'Segoe UI';}QMenu::item{padding:6px 16px;border-radius:5px;}QMenu::item:selected{background:#0d4948;}QMenu::item:disabled{color:#6f9296;}QMenu::separator{height:1px;background:#17434d;margin:4px 8px;}");
+    // Read as a list with its title, as wide as the button it opens from.
+    auto* from=channels?restoreRoom_:restoreRole_;menu->setMinimumWidth(from->width());
+    auto* title=menu->addAction(channels?QString::fromUtf8("DELETED CHANNELS \u2014 click one to restore it"):QString::fromUtf8("DELETED ROLES \u2014 click one to restore it"));title->setEnabled(false);menu->addSeparator();
     if(channels)for(const auto& gone:rules_->removedRooms){
         auto room=gone;if(!rules_->categories.contains(room.category))room.category.clear();room.position=gov::newRoom(*rules_,room.name,room.category).position;
         const auto decision=gov::ops::room(room);const auto no=refused(decision);auto* entry=menu->addAction("#  "+room.name);entry->setEnabled(no.isEmpty());entry->setToolTip(no);
@@ -676,7 +733,7 @@ void SocialAccessDialog::restoreMenu(bool channels){
     else for(const auto& gone:rules_->removedRoles){
         const auto decision=gov::ops::role(gone);const auto no=refused(decision);auto* entry=menu->addAction(dot(SocialDark::roleColor(gone.color,SocialDark::TextMuted)),gone.name);entry->setEnabled(no.isEmpty());entry->setToolTip(no);
         connect(entry,&QAction::triggered,this,[this,decision,id=gone.id,shown=gone.name]{roleExpected_=id;decide({decision},"Restoring the role "+shown,false);});}
-    menu->setToolTipsVisible(true);auto* from=channels?restoreRoom_:restoreRole_;menu->popup(from->mapToGlobal(QPoint(0,-menu->sizeHint().height()-4)));
+    menu->setToolTipsVisible(true);menu->popup(from->mapToGlobal(QPoint(0,-menu->sizeHint().height()-4)));
 }
 void SocialAccessDialog::removeRoom(){
     const auto id=room_.mid(2);

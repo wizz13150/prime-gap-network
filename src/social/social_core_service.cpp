@@ -1,6 +1,7 @@
 #include "social/social_core_service.h"
 #include "social/social_channels.h"
 #include "social/social_governance.h"
+#include "social/social_faces.h"
 #include "social/social_signing_contract.h"
 #include "social/social_public_names.h"
 #include <QElapsedTimer>
@@ -47,6 +48,7 @@ struct CoreSocialService::Impl {
  QString decisionsPath;QThreadPool worker;bool decisionsRead{},decisionsDirty{},checkingSaved{},picturing{},resolving{},resolveAgain{};
  qint64 startedMs{},pictureDue{},pictureHold{},pictureTime{},recordsSincePicture{};int savedChecked{};
  using SavedRows=QVector<QPair<QByteArray,QString>>;
+ struct Saved{SavedRows rows;QSet<QString> owners;QHash<QString,QString> groups;};
  // Nothing long runs on the interface's thread (Alex, 22 Dec 2026: a loading time is allowed, a frozen screen is
  // not). Files and the computing of rights go to one worker, in order; the answer comes back on this thread.
  // current: false when the connection changed meanwhile.
@@ -57,28 +59,195 @@ struct CoreSocialService::Impl {
    if(auto* app=QCoreApplication::instance())QMetaObject::invokeMethod(app,[weak,e,result,then]()mutable{if(weak)then(*weak->impl_,std::move(*result),weak->impl_->running&&weak->impl_->epoch==e);},Qt::QueuedConnection);
   });
  }
+ // ---- Profile pictures. Each member's latest one, as their identity signed it; kept on this computer so that a
+ // picture travels when it changes, not each time Horizon starts. ----
+ struct FaceParts{qint64 time{};int count{};QMap<int,QByteArray> chunks;};
+ QHash<QString,Face> faces;                 // member -> picture; an empty one says "removed", so an older one stays away
+ QHash<QString,QString> faceIds;            // member -> the id of that picture
+ QHash<QString,FaceParts> faceParts;        // "member/id" -> the pieces received so far
+ std::shared_ptr<const QHash<QString,Face>> facesShown=std::make_shared<const QHash<QString,Face>>();
+ QString facesPath;bool facesRead{},faceSending{};
+ // Messages read since my own picture was published: what tells when it is about to leave the relays.
+ int faceRecords{},faceResend{900};
+ QSet<QString> faceSeen;                    // pictures' messages whose signature was checked already
+ static constexpr int MaxFaces=1000,MaxFaceParts=200;
+ void facesChanged(bool save=true){
+  while(faces.size()>MaxFaces){auto oldest=faces.end();for(auto it=faces.begin();it!=faces.end();++it)if(it.key()!=context.identity.subject&&(oldest==faces.end()||it->time<oldest->time))oldest=it;
+   if(oldest==faces.end())break;faceIds.remove(oldest.key());faces.erase(oldest);}
+  auto shown=std::make_shared<QHash<QString,Face>>();for(auto it=faces.cbegin();it!=faces.cend();++it)if(!it->jpeg.isEmpty())shown->insert(it.key(),*it);
+  facesShown=std::move(shown);changed();if(save)saveFaces();
+ }
+ // A picture a moderator took down, or a banned member's, is not only hidden: its bytes are deleted from this
+ // computer, memory and disk (Alex, 23 Dec 2026). Its date stays, so that the same picture is never fetched again.
+ bool purgeFaces(){
+  bool any=false;
+  for(auto it=faces.begin();it!=faces.end();++it)if(!it->jpeg.isEmpty()&&!governance->faceShown(it.key(),it->time)){it->jpeg.clear();any=true;}
+  for(auto it=faceParts.begin();it!=faceParts.end();){if(!governance->faceShown(it.key().section('/',0,0),it->time))it=faceParts.erase(it);else ++it;}
+  return any;
+ }
+ // A message of the pictures' channel whose signature was checked.
+ void admitFace(const QJsonObject& body){
+  const auto who=body.value("sender_script").toString();const auto time=body.value("created_ms").toInteger();
+  const auto part=faces::decode(QString::fromUtf8(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1())));
+  if(!part||!gov::memberText(who))return;
+  if(part->count>0&&!governance->faceShown(who,time))return;   // taken down, or banned: not even kept in pieces
+  const auto known=faces.constFind(who);
+  if(faceIds.value(who)==part->id||(known!=faces.cend()&&known->time>=time))return;   // held already, or older than what is held
+  if(part->count==0){if(who==context.identity.subject)faceRecords=0;faces.insert(who,{time,{}});faceIds.insert(who,part->id);facesChanged();return;}
+  const auto key=who+"/"+part->id;
+  if(!faceParts.contains(key)&&faceParts.size()>=MaxFaceParts){auto oldest=faceParts.begin();for(auto it=faceParts.begin();it!=faceParts.end();++it)if(it->time<oldest->time)oldest=it;faceParts.erase(oldest);}
+  auto& held=faceParts[key];if(held.count==0)held.count=part->count;
+  if(held.count!=part->count){faceParts.remove(key);return;}   // pieces that disagree make no picture
+  held.time=qMax(held.time,time);held.chunks.insert(part->index,part->chunk);
+  if(held.chunks.size()<held.count)return;
+  QVector<QByteArray> chunks;for(const auto& chunk:held.chunks)chunks<<chunk;const auto when=held.time;const auto id=part->id;faceParts.remove(key);
+  // Decoding a stranger's image is never done on the interface's thread.
+  aside([chunks]{const auto bytes=faces::join(chunks);return faces::checked(bytes).isNull()?QByteArray{}:bytes;},
+        [who,when,id](Impl& p,QByteArray bytes,bool current){
+   if(!current||bytes.isEmpty()||!p.governance->faceShown(who,when))return;const auto known=p.faces.constFind(who);
+   if(known!=p.faces.cend()&&known->time>=when)return;
+   if(who==p.context.identity.subject)p.faceRecords=0;   // mine, from another computer of this identity or sent again
+   p.faces.insert(who,{when,bytes});p.faceIds.insert(who,id);p.facesChanged();});
+ }
+ void saveFaces(){
+  if(facesPath.isEmpty()||!facesRead)return;   // never write over a file that was not read yet
+  worker.start([file=facesPath,genesis=context.identity.genesis,all=faces,ids=faceIds]{
+   QJsonArray list;for(auto it=all.cbegin();it!=all.cend();++it)list.append(QJsonObject{{"m",it.key()},{"t",double(it->time)},{"id",ids.value(it.key())},{"d",QString::fromLatin1(it->jpeg.toBase64())}});
+   const auto bytes=QJsonDocument(QJsonObject{{"schema",1},{"genesis",genesis},{"pictures",list}}).toJson(QJsonDocument::Compact);
+   QDir().mkpath(QFileInfo(file).absolutePath());QSaveFile f(file);if(f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size())f.commit();
+  });
+ }
+ struct SavedFaces{QHash<QString,Face> all;QHash<QString,QString> ids;};
+ void readFaces(){
+  facesRead=false;
+  if(facesPath.isEmpty()){facesRead=true;return;}
+  aside([file=facesPath,genesis=context.identity.genesis]{
+   SavedFaces saved;QFile f(file);
+   if(!f.open(QIODevice::ReadOnly)||f.size()>32*1024*1024)return saved;
+   const auto root=QJsonDocument::fromJson(f.readAll()).object();
+   if(root.value("schema").toInt()!=1||root.value("genesis").toString()!=genesis)return saved;
+   for(const auto entry:root.value("pictures").toArray()){
+    if(saved.all.size()>=MaxFaces)break;const auto o=entry.toObject();const auto who=o.value("m").toString(),id=o.value("id").toString();
+    const auto bytes=QByteArray::fromBase64(o.value("d").toString().toLatin1());const auto time=qint64(o.value("t").toDouble());
+    // The disk is checked like the network: only a picture of the expected shape is ever decoded.
+    if(!gov::memberText(who)||!faces::pictureId(id)||time<=0||(!bytes.isEmpty()&&faces::checked(bytes).isNull()))continue;
+    saved.all.insert(who,{time,bytes});saved.ids.insert(who,id);}
+   return saved;
+  },[](Impl& p,SavedFaces saved,bool current){
+   if(!current)return;
+   for(auto it=saved.all.cbegin();it!=saved.all.cend();++it){const auto known=p.faces.constFind(it.key());if(known!=p.faces.cend()&&known->time>=it->time)continue;p.faces.insert(it.key(),*it);p.faceIds.insert(it.key(),saved.ids.value(it.key()));}
+   p.facesRead=true;p.facesChanged(p.purgeFaces());
+  });
+ }
+ // The member's own picture, from a file of theirs or removed.
+ void setFace(FaceRequest request,std::function<void(FaceResult)> done){
+  const auto answer=[done,request](bool ok,QString why){done({request.identity,request.requestId,ok,std::move(why)});};
+  if(!running||!ready||!validContext()||outboxBad||request.identity!=context.identity||!requestId(request.requestId)){answer(false,"The chat is not connected yet.");return;}
+  if(!facesRead){answer(false,"The pictures kept on this computer are still being read. Try again in a moment.");return;}
+  if(faceSending){answer(false,"A picture is already being sent.");return;}
+  faceSending=true;
+  // The file is read, cut and reduced away from the interface.
+  aside([file=request.file,remove=request.remove]{QString error;QByteArray bytes;if(!remove)bytes=faces::prepare(file,&error);return qMakePair(bytes,error);},
+        [answer,request](Impl& p,QPair<QByteArray,QString> made,bool current){
+   if(!current){p.faceSending=false;answer(false,"The chat connection changed.");return;}
+   if(!request.remove&&made.first.isEmpty()){p.faceSending=false;answer(false,made.second);return;}
+   p.publishFace(made.first,request.requestId,answer);});
+ }
+ void publishFace(const QByteArray& jpeg,const QString& request,std::function<void(bool,QString)> done){
+  const auto id=QString("%1").arg(QRandomGenerator::global()->generate64(),16,16,QChar('0'));
+  const auto texts=faces::encode(jpeg,id);
+  if(texts.isEmpty()){faceSending=false;done(false,"This picture is too large.");return;}
+  sendFacePart(texts,0,request,jpeg,id,QDateTime::currentMSecsSinceEpoch(),std::move(done));
+ }
+ void sendFacePart(QStringList texts,int index,QString requestId,QByteArray jpeg,QString id,qint64 at,std::function<void(bool,QString)> done){
+  if(index>=texts.size()){   // shown here at once; the other computers of this identity receive it from the relays
+   faceSending=false;faces.insert(context.identity.subject,{at,jpeg});faceIds.insert(context.identity.subject,id);faceRecords=0;facesChanged();done(true,{});return;}
+  SendRequest request{context.identity,faces::channelId(),index==0?requestId:QUuid::createUuid().toString(QUuid::WithoutBraces),texts[index],{}};
+  const auto settled=std::make_shared<bool>(false);const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
+  send(request,[=](SendResult result){
+   if(*settled||result.outcome==SendOutcome::Waiting)return;*settled=true;
+   if(!weak||!weak->impl_->running||weak->impl_->epoch!=e){done(false,"The chat connection changed.");return;}
+   auto& p=*weak->impl_;
+   if(result.outcome==SendOutcome::Accepted||result.outcome==SendOutcome::Posted)p.sendFacePart(texts,index+1,requestId,jpeg,id,at+1,done);
+   else{p.faceSending=false;done(false,result.reason.isEmpty()?QString("The picture could not be sent."):result.reason);}
+  },true,at);
+ }
+ // The relays keep the last 2000 messages only, and a Horizon that starts reads the latest of them. When about a
+ // thousand messages have passed since my picture was published, it is sent once more, so that a newcomer still
+ // receives it. Nothing else makes a picture travel again: every Horizon reads the pictures from its own disk.
+ void maybeFace(){
+  if(!ready||!facesRead||faceSending||outboxBad||faceRecords<faceResend)return;
+  const auto mine=faces.constFind(context.identity.subject);
+  if(mine==faces.cend()){faceRecords=0;return;}   // never chose one: nothing to say
+  faceSending=true;faceRecords=0;
+  publishFace(mine->jpeg,QUuid::createUuid().toString(QUuid::WithoutBraces),[](bool,QString){});
+ }
+ // My votes about an owner must stay readable by a Horizon that starts: the relays keep the last 2000 messages,
+ // so each vote is signed again, as it stands, once about 1200 messages have passed since it was sent.
+ qint64 voteTime{};int voteRecords{};bool voting{};
+ void maybeVotes(){
+  if(!ready||voting||resolving||decisionsDirty||!decisionsRead||pendingSaved()||outboxBad||voteTime==0||voteRecords<1200)return;
+  QJsonArray again;const auto now=QDateTime::currentMSecsSinceEpoch();
+  for(const auto& vote:governance->votes)if(vote.by==context.identity.subject)again.append(gov::ops::oust(vote.target,vote.from));
+  voteRecords=0;if(again.isEmpty())return;
+  voting=true;const QPointer<CoreSocialService> weak(owner);
+  publish({again},0,QUuid::createUuid().toString(QUuid::WithoutBraces),{},0,0,qMax(now,governance->latest+1),[weak](bool,QString){if(weak)weak->impl_->voting=false;});
+ }
+ // Who the owners are now: the codes written in Horizon, and those the chain lists for the owner miners.
+ QSet<QString> owners;
+ // Which owner each of these codes speaks for (the miner's code that never changes). Two owners out of three set
+ // the third aside by naming the miner, so that renewing a chat code escapes nothing.
+ QHash<QString,QString> ownerGroups;
+ // The owners are miners; the chain says which chat codes speak for each of them today. A renewed code leaves the
+ // list, so a stolen copy of the old one decides nothing any more. While the registry cannot say, or does not know
+ // these miners (a chain started again), what was known last is kept: the chat is never left without its owners.
+ void followOwnerMiners(){
+  if(context.ownerMiners.isEmpty())return;
+  auto next=context.owners;QHash<QString,QString> groups;
+  for(const auto& miner:context.ownerMiners){
+   const auto codes=names.codesOfMiners(context.identity,{miner});
+   if(!codes)return;                       // the registry cannot say now
+   for(const auto& code:*codes){next.insert(code);groups.insert(code,miner);}}
+  if(groups.isEmpty()||(next==owners&&groups==ownerGroups))return;
+  owners=std::move(next);ownerGroups=std::move(groups);if(owner->diagnostic)owner->diagnostic(QString("Chat owners: %1 codes named by the chain").arg(owners.size()));
+  saveDecisions();resolveDecisions();
+ }
  QVector<gov::Event> knownRulings()const{QVector<gov::Event> out;out.reserve(rulings.size());for(const auto& e:rulings)out<<e;return out;}
  bool pendingSaved()const{for(const auto& row:decisions)if(!row.verified&&row.tries<5)return true;return false;}
  // The state is computed again from everything known, away from the interface; one computation at a time.
  void resolveDecisions(){
   if(resolving){resolveAgain=true;return;}
   resolving=true;
-  aside([events=knownRulings(),owners=context.owners]{return std::make_shared<const gov::State>(gov::resolve(events,owners));},
+  aside([events=knownRulings(),owners=owners,groups=ownerGroups]{return std::make_shared<const gov::State>(gov::resolve(events,owners,groups));},
         [](Impl& p,std::shared_ptr<const gov::State> state,bool current){if(current)p.resolved(std::move(state));});
  }
  void resolved(std::shared_ptr<const gov::State> state){
   resolving=false;
   const bool newPicture=state->snapshotId!=governance->snapshotId||state->snapshotAt!=governance->snapshotAt;
   // An owner's picture replaces what came before it: the older decisions are forgotten, here and on disk.
+  // Votes about an owner are the exception: no single owner's picture speaks for the others, so the votes standing
+  // now are kept whatever their age (a handful at most: one word of each owner about each other owner).
+  QSet<QString> standing;qint64 firstVote=0;
+  for(const auto& vote:state->votes){standing.insert(vote.event);if(vote.by==context.identity.subject&&(firstVote==0||vote.time<firstVote))firstVote=vote.time;}
+  if(firstVote!=voteTime){voteTime=firstVote;voteRecords=0;}
   qint64 seen=0;
   for(auto it=rulings.begin();it!=rulings.end();){
-   const bool part=it->snapParts>0&&state->snapshotAt>0&&it->snapAt==state->snapshotAt&&it->snapId==state->snapshotId&&context.owners.contains(it->author);
+   const bool part=it->snapParts>0&&state->snapshotAt>0&&it->snapAt==state->snapshotAt&&it->snapId==state->snapshotId&&state->owners.contains(it->author);
    if(part)seen=qMax(seen,it->time);
-   const bool old=state->snapshotAt>0&&!part&&(it->snapParts>0?it->snapAt<state->snapshotAt:it->time<=state->snapshotAt);
+   const bool old=state->snapshotAt>0&&!part&&(it->snapParts>0?it->snapAt<state->snapshotAt:it->time<=state->snapshotAt)&&!standing.contains(it.key());
    if(old){decisions.remove(it.key());it=rulings.erase(it);}else ++it;}
-  while(rulings.size()>gov::MaxEvents){auto oldest=rulings.begin();for(auto it=rulings.begin();it!=rulings.end();++it)if(it->time<oldest->time)oldest=it;decisions.remove(oldest.key());rulings.erase(oldest);}
+  // Memory is bounded. What a member without any right signed leaves first: nobody pushes the decisions that
+  // count out of it by signing many that do not.
+  while(rulings.size()>gov::MaxEvents){auto oldest=rulings.end(),idle=rulings.end();
+   for(auto it=rulings.begin();it!=rulings.end();++it){
+    if(!standing.contains(it.key())&&(oldest==rulings.end()||it->time<oldest->time))oldest=it;
+    if(standing.contains(it.key()))continue;
+    if(!state->owner(it->author)&&!state->formers.contains(it->author)&&!state->levels.contains(it->author)&&(idle==rulings.end()||it->time<idle->time))idle=it;}
+   const auto gone=idle!=rulings.end()?idle:oldest;if(gone==rulings.end())break;decisions.remove(gone.key());rulings.erase(gone);}
   if(newPicture)recordsSincePicture=0;
-  pictureTime=seen;governance=std::move(state);saveDecisions();changed();
+  pictureTime=seen;governance=std::move(state);saveDecisions();
+  if(facesRead&&purgeFaces())facesChanged();
+  changed();
   if(resolveAgain){resolveAgain=false;resolveDecisions();}
  }
  // A message of the decisions' channel whose signature was checked. True when it adds to what is known.
@@ -87,25 +256,31 @@ struct CoreSocialService::Impl {
   if(rulings.contains(id))return false;
   const auto event=gov::decode(id,body.value("sender_script").toString(),body.value("created_ms").toInteger(),QString::fromUtf8(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1())));
   // Not a decision this version reads, a picture not signed by an owner, or something the current picture already replaced.
-  if(!event||(event->snapParts>0&&!context.owners.contains(event->author))
-     ||(event->snapParts>0?event->snapAt<governance->snapshotAt:event->time<=governance->snapshotAt)){decisions.remove(id);return false;}
+  // (A picture signed by a code that is not an owner today is kept: its author may be one whose code was renewed
+  //  and whose heir has spoken; the rules decide.)
+  // A vote about an owner is read whatever its age; the rules keep the latest word of each owner and drop the rest.
+  if(!event
+     ||(!(gov::carriesVote(*event)&&owners.contains(event->author))&&(event->snapParts>0?event->snapAt<governance->snapshotAt:event->time<=governance->snapshotAt))){decisions.remove(id);return false;}
   rulings.insert(id,*event);decisions.insert(id,{message,signature,true});return true;
  }
  void saveDecisions(){
   if(decisionsPath.isEmpty()||!decisionsRead)return;   // never write over a file that was not read yet
-  worker.start([file=decisionsPath,genesis=context.identity.genesis,rows=decisions]{
+  QJsonArray named;QJsonObject grouped;if(!context.ownerMiners.isEmpty()){for(const auto& code:owners)named.append(code);for(auto it=ownerGroups.cbegin();it!=ownerGroups.cend();++it)grouped.insert(it.key(),*it);}
+  worker.start([file=decisionsPath,genesis=context.identity.genesis,rows=decisions,named,grouped]{
    QJsonArray list;for(const auto& row:rows)list.append(QJsonObject{{"message",QString::fromUtf8(row.message)},{"signature",row.signature}});
-   const auto bytes=QJsonDocument(QJsonObject{{"schema",1},{"genesis",genesis},{"decisions",list}}).toJson(QJsonDocument::Compact);
+   const auto bytes=QJsonDocument(QJsonObject{{"schema",1},{"genesis",genesis},{"decisions",list},{"owners",named},{"owner_miners",grouped}}).toJson(QJsonDocument::Compact);
    QDir().mkpath(QFileInfo(file).absolutePath());QSaveFile f(file);if(f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size())f.commit();
   });
  }
  void readDecisions(){
   if(decisionsPath.isEmpty()){decisionsRead=true;return;}
   aside([file=decisionsPath,genesis=context.identity.genesis,now=QDateTime::currentMSecsSinceEpoch()]{
-   SavedRows rows;QFile f(file);
-   if(!f.open(QIODevice::ReadOnly)||f.size()>48*1024*1024)return rows;
+   Saved saved;auto& rows=saved.rows;QFile f(file);
+   if(!f.open(QIODevice::ReadOnly)||f.size()>48*1024*1024)return saved;
    const auto root=QJsonDocument::fromJson(f.readAll()).object();
-   if(root.value("schema").toInt()!=1||root.value("genesis").toString()!=genesis)return rows;
+   if(root.value("schema").toInt()!=1||root.value("genesis").toString()!=genesis)return saved;
+   for(const auto code:root.value("owners").toArray())if(saved.owners.size()<64&&gov::memberText(code.toString()))saved.owners.insert(code.toString());
+   {const auto grouped=root.value("owner_miners").toObject();for(auto it=grouped.constBegin();it!=grouped.constEnd();++it)if(saved.owners.contains(it.key())&&gov::memberText(it.value().toString()))saved.groups.insert(it.key(),it.value().toString());}
    for(const auto entry:root.value("decisions").toArray()){
     if(rows.size()>=gov::MaxEvents)break;
     const auto message=entry.toObject().value("message").toString().toUtf8();const auto signature=entry.toObject().value("signature").toString();const auto body=fields(message);
@@ -113,9 +288,14 @@ struct CoreSocialService::Impl {
     if(message.startsWith("PGN/SOCIAL/EVENT/1\n")&&body.value("channel").toString()==gov::channelId()&&!signature.isEmpty()&&signature.size()<=512
        &&signingRequestError({genesis,body.value("sender_script").toString(),body.value("signing_address").toString()},message,now,EnvelopeUse::StoredVerification).isEmpty())rows.append({message,signature});
    }
-   return rows;
-  },[](Impl& p,SavedRows rows,bool current){
-   if(!current)return;
+   return saved;
+  },[](Impl& p,Saved saved,bool current){
+   if(!current)return;const auto& rows=saved.rows;
+   // Until the chain speaks again, the owner miners' codes are those it named last time.
+   if(!p.context.ownerMiners.isEmpty()&&!saved.owners.isEmpty()&&p.owners==p.context.owners){
+    // Only the miners written in this Horizon are owners: a file cannot name another one.
+    for(const auto& code:saved.owners){const auto miner=saved.groups.value(code);if(!p.context.ownerMiners.contains(miner))continue;p.owners.insert(code);p.ownerGroups.insert(code,miner);}
+    p.resolveDecisions();}
    for(const auto& row:rows){const auto id=fields(row.first).value("event_id").toString();if(!p.decisions.contains(id))p.decisions.insert(id,{row.first,row.second,false});}
    p.decisionsRead=true;p.checkSavedDecision();
   });
@@ -141,15 +321,15 @@ struct CoreSocialService::Impl {
  // What has to be signed for `wanted`: what must be taken over first, then `wanted`; or why this identity may not
  // decide it, judged as every Horizon will judge it. Computed on the worker.
  struct Decided{QString refusal;QJsonArray all;QStringList lost;qint64 at{};};
- static Decided decide(const QVector<gov::Event>& known,const QSet<QString>& owners,const QString& me,const QJsonArray& wanted,qint64 now){
+ static Decided decide(const QVector<gov::Event>& known,const QSet<QString>& owners,const QHash<QString,QString>& groups,const QString& me,const QJsonArray& wanted,qint64 now){
   Decided out;
   if(wanted.isEmpty()||wanted.size()>gov::MaxOps){out.refusal="Nothing to decide.";return out;}
   for(const auto op:wanted)if(!op.isObject()||!gov::opError(op.toObject()).isEmpty()){out.refusal="This decision is not well formed.";return out;}
-  const auto before=gov::resolve(known,owners);
+  const auto before=gov::resolve(known,owners,groups);
   out.at=qMax(now,before.latest+1);
-  out.all=gov::preserving(known,owners,me,wanted,out.at,&out.lost);for(const auto op:wanted)out.all.append(op);
+  out.all=gov::preserving(known,owners,me,wanted,out.at,&out.lost,groups);for(const auto op:wanted)out.all.append(op);
   auto probe=known;const QString id(64,'f');probe.append(gov::Event{id,me,out.at,out.all});
-  const auto after=gov::resolve(probe,owners);
+  const auto after=gov::resolve(probe,owners,groups);
   for(const auto op:out.all){
    const auto reg=after.regs.constFind(gov::opKey(op.toObject(),me));
    if(reg!=after.regs.cend()&&reg->event==id)continue;
@@ -176,7 +356,7 @@ struct CoreSocialService::Impl {
   const auto answer=[done,request](bool ok,QString why,QStringList lost={}){done({request.identity,request.requestId,ok,std::move(why),std::move(lost)});};
   if(!running||!ready||!validContext()||outboxBad||request.identity!=context.identity||!requestId(request.requestId)){answer(false,"The chat is not connected yet.");return;}
   if(!decisionsRead||pendingSaved()){answer(false,"The chat's rules are still being read. Try again in a moment.");return;}
-  aside([known=knownRulings(),owners=context.owners,me=context.identity.subject,wanted=request.decisions,now=QDateTime::currentMSecsSinceEpoch()]{return decide(known,owners,me,wanted,now);},
+  aside([known=knownRulings(),owners=owners,groups=ownerGroups,me=context.identity.subject,wanted=request.decisions,now=QDateTime::currentMSecsSinceEpoch()]{return decide(known,owners,groups,me,wanted,now);},
         [answer,request](Impl& p,Decided decided,bool current){
    if(!current){answer(false,"The chat connection changed.");return;}
    if(!decided.refusal.isEmpty()){answer(false,decided.refusal,decided.lost);return;}
@@ -190,14 +370,21 @@ struct CoreSocialService::Impl {
  // so a decision still travelling is not lost, and nobody can hold pictures back by deciding without pause.
  void maybePicture(){
   const auto me=context.identity.subject;
-  if(!ready||picturing||resolving||decisionsDirty||!decisionsRead||pendingSaved()||outboxBad||!context.owners.contains(me))return;
+  if(!ready||picturing||resolving||decisionsDirty||!decisionsRead||pendingSaved()||outboxBad||!owners.contains(me))return;
   const auto now=QDateTime::currentMSecsSinceEpoch();const auto& s=*governance;
   if(now<pictureHold||now-startedMs<15*60000){pictureDue=0;return;}   // let the history arrive first
   const qint64 age=now-s.snapshotAt,hour=3600000;
   const bool fresh=s.events>0&&(s.snapshotAt==0||age>=6*hour||(s.events>=200&&age>=hour));
   const bool leaving=s.snapshotAt>0&&recordsSincePicture>=1200;   // the relays are about to drop the picture itself
+  // After an owner said which code was theirs, their picture closes the past: nothing dated before a picture is read
+  // any more, so a stolen copy of the old code cannot slip in a decision dated "before the renewal".
+  bool renewed=false;
+  for(auto it=s.formers.cbegin();it!=s.formers.cend();++it){if(it->heir!=me)continue;
+   const auto word=s.regs.constFind("heir/"+it.key());if(word!=s.regs.cend()&&word->time>s.snapshotAt&&word->time<=now-600000)renewed=true;}
+  // The same after an owner was set aside: one of the two who voted closes the past with a picture.
+  for(auto it=s.ousted.cbegin();it!=s.ousted.cend();++it)if(it->voters.contains(s.ownerOf(me))&&it->at>s.snapshotAt&&it->at<=now-600000)renewed=true;
   const auto at=qMax(s.snapshotAt+1,qMin(s.latest,now-600000));
-  if((!fresh&&!leaving)||at>now-600000){pictureDue=0;return;}
+  if((!fresh&&!leaving&&!renewed)||at>now-600000){pictureDue=0;return;}
   if(!pictureDue){pictureDue=now+qint64(QRandomGenerator::global()->bounded(5,600))*1000;return;}   // the owners do not all answer at once
   if(now<pictureDue)return;
   pictureDue=0;picturing=true;
@@ -214,9 +401,10 @@ struct CoreSocialService::Impl {
   });
  }
  Impl(CoreSocialService* o,CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString p):owner(o),context(std::move(c)),crypto(std::move(k)),rpc(std::move(r)),path(std::move(p)){
-  clock.setInterval(2000);QObject::connect(&clock,&QTimer::timeout,owner,[this]{poll();retry();pollNames();checkSavedDecision();maybePicture();});
-  worker.setMaxThreadCount(1);governance=std::make_shared<gov::State>(gov::resolve({},context.owners));
+  clock.setInterval(2000);QObject::connect(&clock,&QTimer::timeout,owner,[this]{poll();retry();pollNames();checkSavedDecision();maybePicture();maybeVotes();maybeFace();});
+  worker.setMaxThreadCount(1);owners=context.owners;governance=std::make_shared<gov::State>(gov::resolve({},owners));
   decisionsPath=context.decisionsFile;   // empty: kept in memory only
+  if(!decisionsPath.isEmpty())facesPath=QFileInfo(decisionsPath).absolutePath()+"/chat-pictures.json";
  }
  void changed(){if(owner->changed)owner->changed();}
  bool namesFailed(QString reason,bool transient=false){const auto previous=names.revision();
@@ -241,7 +429,7 @@ struct CoreSocialService::Impl {
    failure=p.names.append(request,snapshot);
    if(!failure.isEmpty()){p.namesFailed(std::move(failure));if(before!=p.names.revision())p.changed();return;}
    if(p.names.collecting()){const auto next=p.names.nextCursor();QTimer::singleShot(0,weak,[weak,e,lookup,next]{if(weak&&weak->impl_->running&&weak->impl_->epoch==e)weak->impl_->namePage(next,lookup);});}
-   else{p.nameReading=false;p.nextNames=p.nameClock.elapsed()+60000;p.nameError.clear();if(before!=p.names.revision())p.changed();}
+   else{p.nameReading=false;p.nextNames=p.nameClock.elapsed()+60000;p.nameError.clear();p.followOwnerMiners();if(before!=p.names.revision())p.changed();}
   });
  }
  void pollNames(){
@@ -309,7 +497,7 @@ struct CoreSocialService::Impl {
  // decision: a message of the decisions' channel, written by govern() or maybePicture() and by nothing else.
  void send(SendRequest request,std::function<void(SendResult)> done,bool decision=false,qint64 atLeast=0){
   const auto reject=[&](QString reason){done({request.identity,request.channel,request.requestId,SendOutcome::Rejected,{},reason});};
-  if(!running||!validContext()||outboxBad||request.identity!=context.identity||!(decision?request.channel==gov::channelId():knownChannel(request.channel))||!requestId(request.requestId)||request.bbcode.trimmed().isEmpty()||request.bbcode.size()>4000||QString::fromUtf8(request.bbcode.toUtf8())!=request.bbcode){reject("Verified Social identity, channel and message required.");return;}
+  if(!running||!validContext()||outboxBad||request.identity!=context.identity||!(decision?request.channel==gov::channelId()||request.channel==faces::channelId():knownChannel(request.channel))||!requestId(request.requestId)||request.bbcode.trimmed().isEmpty()||request.bbcode.size()>4000||QString::fromUtf8(request.bbcode.toUtf8())!=request.bbcode){reject("Verified Social identity, channel and message required.");return;}
   // Every Horizon hides what a silenced member writes: say so here rather than let the message leave for nothing.
   if(!decision&&governance->rooms.contains(request.channel)){const auto silent=governance->sendRefusal(context.identity.subject,request.channel,QDateTime::currentMSecsSinceEpoch());if(!silent.isEmpty()){reject(silent);return;}}
   const auto digest=hash(request.bbcode.toUtf8());auto existing=operations.find(request.requestId);
@@ -334,7 +522,7 @@ struct CoreSocialService::Impl {
  }
  void receiptFor(const Record& record){
   const auto& v=record.object;if(v.value("kind").toString()!="chat"||v.value("sender_script").toString()==context.identity.subject)return;
-  if(v.value("channel").toString()==gov::channelId())return;   // a decision is read by all: its author waits for no reader's receipt
+  if(v.value("channel").toString().startsWith("sys/"))return;   // a decision or a picture is read by all: its author waits for no reader's receipt
   const auto id=v.value("event_id").toString();if(receipting.contains(id))return;
   // One receipt per message is enough to tell its author "a reader has it". With N readers, one
   // receipt each (N-1 per message) pushed the conversation out of the bounded history (9 Dec 2026):
@@ -363,17 +551,24 @@ struct CoreSocialService::Impl {
   if(!invalid.isEmpty()||signature.isEmpty()||signature.size()>512){done("Social page contains a malformed proof.");return;}
   // A decision about the chat: kept apart from the conversations, so that it never pushes a message out of them.
   const bool decision=message.startsWith("PGN/SOCIAL/EVENT/1\n")&&body.value("channel").toString()==gov::channelId();
+  // A profile picture: kept apart too, on its own shelf.
+  const bool face=message.startsWith("PGN/SOCIAL/EVENT/1\n")&&body.value("channel").toString()==faces::channelId();
   if(decision){const auto known=decisions.constFind(body.value("event_id").toString());
    if(known!=decisions.cend()&&known->verified){observePosted({message,signature,body});receive(rows,index+1,std::move(done));return;}}
-  const auto key=hash(message);if(records.contains(key)){if(records[key].signature!=signature){done("Conflicting Social proof bytes.");return;}observePosted(records[key]);receive(rows,index+1,std::move(done));return;}
+  const auto key=hash(message);
+  if(face&&faceSeen.contains(key)){observePosted({message,signature,body});receive(rows,index+1,std::move(done));return;}
+  if(records.contains(key)){if(records[key].signature!=signature){done("Conflicting Social proof bytes.");return;}observePosted(records[key]);receive(rows,index+1,std::move(done));return;}
   const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
-  crypto.verify(script,message,signature,[weak,e,rows,index,message,signature,body,key,decision,done=std::move(done)](bool valid,QString reason)mutable{
+  crypto.verify(script,message,signature,[weak,e,rows,index,message,signature,body,key,decision,face,done=std::move(done)](bool valid,QString reason)mutable{
    if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;if(!valid){done(reason.isEmpty()?QString("Social signature refused."):reason);return;}
    if(body.value("created_ms").toInteger()>p.pictureTime)++p.recordsSincePicture;
+   if(p.voteTime>0&&body.value("created_ms").toInteger()>p.voteTime)++p.voteRecords;
+   if(const auto mine=p.faces.constFind(p.context.identity.subject);mine!=p.faces.cend()&&body.value("created_ms").toInteger()>mine->time)++p.faceRecords;
+   if(face){if(p.faceSeen.size()>8000)p.faceSeen.clear();p.faceSeen.insert(key);p.observePosted({message,signature,body});p.admitFace(body);p.receive(rows,index+1,std::move(done));return;}
    if(decision){p.observePosted({message,signature,body});if(p.admitDecision(message,signature,body))p.decisionsDirty=true;p.receive(rows,index+1,std::move(done));return;}
    // A receipt for a decision (older Horizons send one) settles the pending decision below and is not kept: only
    // conversations fill the bounded history.
-   const bool kept=body.value("channel").toString()!=gov::channelId();
+   const bool kept=!body.value("channel").toString().startsWith("sys/");
    if(kept){p.records.insert(key,{message,signature,body});p.observePosted(p.records[key]);}
    if(message.startsWith("PGN/SOCIAL/RECEIPT/1\n")&&body.value("recipient_script").toString()==p.context.identity.subject&&body.value("sender_script").toString()!=p.context.identity.subject){
     for(auto it=p.operations.begin();it!=p.operations.end();++it)if(fields(it->message).value("event_id")==body.value("event_id")&&fields(it->message).value("channel")==body.value("channel")){it->confirmed=true;it->receipt=message;it->receiptSignature=signature;const auto id=it.key();const auto saved=p.save();if(saved.isEmpty())p.finish(id,SendOutcome::Accepted,"Delivered · signed peer receipt verified");else p.report(saved);break;}
@@ -450,23 +645,29 @@ struct CoreSocialService::Impl {
     out.entries.append(entry);}if(begin>0)out.nextCursor=visible[begin].object.value("event_id").toString();
    QVector<Participant> members{{context.identity.subject,displayName(context.identity.subject),"You",rolesOf(context.identity.subject)}};for(auto it=authors.begin();it!=authors.end()&&members.size()<200;++it)if(it.key()!=context.identity.subject)members.append({it.key(),displayName(it.key()),"Last message "+it.value().toLocalTime().toString("HH:mm"),rolesOf(it.key())});out.participants=members;
    // Everyone the settings window may name: the owners, whoever holds a role or a sanction, whoever wrote anywhere.
-   QSet<QString> listed;const auto person=[&](const QString& script){if(!gov::memberText(script)||listed.contains(script)||out.people.size()>=500)return;listed.insert(script);out.people.append({script,displayName(script),{},rolesOf(script)});};
+   // With, for each, when they last wrote in any channel this node still holds.
+   QHash<QString,qint64> lastAny;for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n")&&!r.object.value("channel").toString().startsWith("sys/")){
+    const auto who=r.object.value("sender_script").toString();const auto at=r.object.value("created_ms").toInteger();if(at>lastAny.value(who))lastAny.insert(who,at);}
+   const auto seen=[&lastAny](const QString& script){const auto at=lastAny.value(script);if(at<=0)return QString{};
+    const auto when=QDateTime::fromMSecsSinceEpoch(at).toLocalTime();return "Last message "+when.toString(when.date()==QDate::currentDate()?"HH:mm":"d MMM");};
+   QSet<QString> listed;const auto person=[&](const QString& script){if(!gov::memberText(script)||listed.contains(script)||out.people.size()>=500)return;listed.insert(script);out.people.append({script,displayName(script),seen(script),rolesOf(script)});};
    person(context.identity.subject);for(const auto& root:rules.owners)person(root);
    for(auto it=rules.grants.cbegin();it!=rules.grants.cend();++it)person(it.key());
    for(auto it=rules.bans.cbegin();it!=rules.bans.cend();++it)person(it.key());
    for(auto it=rules.mutes.cbegin();it!=rules.mutes.cend();++it)person(it.key());
    for(auto it=rules.wipes.cbegin();it!=rules.wipes.cend();++it)person(it.key());
    for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))person(r.object.value("sender_script").toString());
-   out.governance=governance;return out;
+   out.governance=governance;out.faces=facesShown;return out;
  }
 };
 CoreSocialService::CoreSocialService(CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString path,QObject* parent):QObject(parent),impl_(std::make_unique<Impl>(this,std::move(c),std::move(k),std::move(r),std::move(path))){}
 CoreSocialService::~CoreSocialService(){stop();}
 const Identity& CoreSocialService::identity()const{return impl_->context.identity;}
-void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.load();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;p.checkSaved(p.operations.keys(),0,[weak,e]{if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.clock.start();p.poll();p.retry();p.pollNames();});}
+void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.load();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;p.checkSaved(p.operations.keys(),0,[weak,e]{if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.clock.start();p.poll();p.retry();p.pollNames();});}
 void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=false;++p.epoch;p.clock.stop();p.nameReading=false;++p.nameLookup;p.names.clear();const auto ids=p.waiting.keys();for(const auto& id:ids)p.finish(id,SendOutcome::Uncertain,"Social connection changed; pending message preserved.");}
 Services CoreSocialService::services(){Services out;const QPointer<CoreSocialService> weak(this);
  out.read=[weak](ReadRequest request,Services::Reply done){if(!weak){done({},"Social connection closed.");return;}auto& p=*weak->impl_;if(request.identity!=p.context.identity||request.limit<1||request.limit>100){done({},"Social identity or page mismatch.");return;}if(request.section==Section::Miners){if(weak->leaderboard)weak->leaderboard(request,std::move(done));else done({},"Authenticated per-miner counters are not available yet.");return;}if(request.section!=Section::Chat){done({},"This section is deferred.");return;}if(!p.ready){done({},p.error.isEmpty()?QString("Connecting to the native Social relay…"):p.error);return;}done(p.snapshot(request),{});};
+ out.setFace=[weak](FaceRequest request,std::function<void(FaceResult)> done){if(weak)weak->impl_->setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed."});};
  out.govern=[weak](GovernRequest request,std::function<void(GovernResult)> done){if(weak)weak->impl_->govern(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed.",{}});};
  out.sendChat=[weak](SendRequest request,std::function<void(SendResult)> done){if(weak)weak->impl_->send(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,SendOutcome::Uncertain,{},"Social connection closed; draft preserved."});};return out;
 }

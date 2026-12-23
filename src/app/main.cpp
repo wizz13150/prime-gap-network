@@ -1569,7 +1569,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  socialServices.govern=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().govern(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat is not connected yet.",{}});};
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
+ socialServices.setFace=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat is not connected yet."});};
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
+ // conversation and in the members column, on every computer that shares this chat identity.
+ pgn::ui::addProfileTool(toolsButton,QString::fromUtf8("Profile picture\u2026"),[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(false);});
+ pgn::ui::addProfileTool(toolsButton,"Remove profile picture",[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(true);});
  // Something new for this user in the Chat: a dot in the corner of SOCIAL, gone once read (Alex, 10 Dec 2026).
  social->unreadTotalChanged=[socialButton,socialNotification](int count){
    pgn::ui::showNotification(socialButton,socialNotification,count,"Chat and miner ranking. Alt+S opens Social.",count==1?"message":"messages");};

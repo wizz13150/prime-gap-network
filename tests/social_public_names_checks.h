@@ -34,6 +34,16 @@ inline void run(QApplication& app,const QString& path){
     expect(directory.append(second,final).isEmpty()&&!directory.collecting(),"Complete pinned name registry failed");
     const auto nameA=directory.display(identity(),scriptA),nameB=directory.display(identity(),scriptB);
     expect(nameA==initial.miners[0].name&&nameB==final.miners[0].name&&nameA!=nameB,"Homonyms merged or names differ from Leaderboard");
+    // The chat's owners are miners: from any code of a miner that never changes, every code the chain lists for it
+    // today, and nothing of another miner's. An unknown code names nobody; another identity's registry is not used.
+    {PublicNames chain;chain.begin(identity());const QString renewed="0014"+QString(40,'7'),other="0014"+QString(40,'8');
+     const auto miner=decode(first,wire({row(QString(64,'2'),"Wizz",{scriptA,renewed}),row(QString(64,'3'),"Rob",{scriptB})},0,2));
+     expect(chain.append(first,miner).isEmpty()&&!chain.collecting(),"Owner fixture failed");
+     const auto codes=chain.codesOfMiners(identity(),{scriptA});
+     expect(codes&&*codes==QSet<QString>{scriptA,renewed},"The codes the chain lists for a miner are not those of the chat's owner");
+     const auto none=chain.codesOfMiners(identity(),{other});expect(none&&none->isEmpty(),"A code the chain does not know names an owner");
+     expect(!chain.codesOfMiners(Identity{QString(64,'b'),scriptA},{scriptA}),"Another network's registry names the chat's owners");
+     PublicNames partial;partial.begin(identity());expect(partial.append(first,initial).isEmpty()&&!partial.codesOfMiners(identity(),{scriptA}),"A registry read in part names the chat's owners");}
     directory.begin(identity());
     expect(directory.append(first,initial).isEmpty()&&directory.collecting(),"Recent name refresh did not accept first page");
     directory.abandonRefresh();
