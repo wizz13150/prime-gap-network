@@ -1178,19 +1178,26 @@ class LightTicketCycle:
                         return  # under drain, only a ticket reserved before the request is asked again
 
                     def prepare_next(future, number, searched=searched):
-                        while after is not None and not after.wait(0.1):
-                            if searched.is_set() or stopping() or audit_cancelled.is_set() or self.draining():
-                                break  # a report that cannot leave never holds the card at the end of its search
+                        def over():
+                            return searched.is_set() or stopping() or audit_cancelled.is_set() or self.draining()
+
+                        while after is not None and not after.wait(0.1) and not over():
+                            pass  # a report that cannot leave never holds the card at the end of its search
                         while True:
                             try:
                                 head, planned = future.result()
                                 if not at_start or not self._already_computed(planned, assignment):
                                     break
+                            except WorkPlanChanged:
+                                raise
                             except WorkServiceUnavailable:
-                                if not at_start or stopping() or searched.is_set():
+                                if not at_start:
                                     raise
-                            if searched.wait(RESERVE_AGAIN_SECONDS) or stopping():
-                                raise WorkServiceUnavailable("No next ticket was reserved during this one")
+                            again = monotonic() + RESERVE_AGAIN_SECONDS
+                            while monotonic() < again:
+                                if over():
+                                    raise WorkServiceUnavailable("No next ticket was reserved during this one")
+                                searched.wait(0.2)
                             future = _OnDemand(observe, number)
                         return refresh_assignment(head, planned, number)
 
@@ -1199,10 +1206,11 @@ class LightTicketCycle:
                 def ask_again_if_useless():
                     """The ask made as this ticket started failed, or named a ticket already done."""
                     nonlocal following
-                    if next_preparation and not final_validation and next_preparation[0].done():
+                    if next_preparation and next_preparation[0].done():
                         early = next_preparation[0]
                         if early.exception() is not None or self._already_computed(early.result()[1], assignment):
                             next_preparation.clear()
+                            final_validation.clear()
                             following = _OnDemand(observe, next_round)
 
                 def schedule_next():
@@ -1345,6 +1353,8 @@ class LightTicketCycle:
                     break
                 try:
                     if self._holds_two_tickets(round_index):
+                        while next_preparation and not stopping() and not wait_futures(next_preparation, timeout=0.2).done:
+                            pass
                         ask_again_if_useless()
                     held = next((ready for ready in (*final_validation, *next_preparation)
                                  if ready.done() and ready.exception() is None), None)

@@ -210,6 +210,11 @@ class TheCardNeverWaits(unittest.TestCase):
         idle = miner.at("search 1") - miner.at("end 0")
         self.assertLess(idle, 0.5)
 
+    def test_an_ask_refused_during_the_whole_ticket_is_made_afresh_at_its_end(self):
+        with mock.patch.object(cycle, "RESERVE_AGAIN_SECONDS", 60):
+            miner = self.run_miner(refusals=1)
+        self.assertLess(miner.at("search 1") - miner.at("end 0"), 2 * self.ANSWER + 0.5)
+
     def test_stop_asked_while_the_audits_run_leaves_the_ticket_reserved_ahead(self):
         miner = self.run_miner(audits=2, drain_at=pause.SEARCH + 1)
         self.assertEqual([name for name, _ in miner.events if name.startswith(("search", "audit end"))],
