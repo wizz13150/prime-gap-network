@@ -48,6 +48,8 @@ public:
     {
         auto step = step_ ? step_() : QString{};
         const bool pressed = std::exchange(clicked_, false);
+        // A real reading begins while a short click is still being answered: it is timed and followed like any other.
+        if (answered_ && !step.isEmpty()) { answered_ = false; tookMs_ = -1; since_.start(); moved_.start(); }
         if (!stalled_.isEmpty()) {
             if (step == stalled_) return;  // still the same silence
             stalled_.clear();
@@ -99,7 +101,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (watched == button_) {
-            if (event->type() == QEvent::Show) { poll_.start(); if (!shown_.isEmpty()) frame_.start(); }
+            if (event->type() == QEvent::Show) { poll_.start(); if (!shown_.isEmpty()) { moved_.start(); frame_.start(); } }  // nobody watched it while hidden
             else if (event->type() == QEvent::Hide) { poll_.stop(); frame_.stop(); }
             else if (event->type() == QEvent::Resize) setGeometry(button_->rect());
         }

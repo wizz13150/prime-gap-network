@@ -182,6 +182,29 @@ int main(int argc, char** argv)
         said.clear();
         spin(700);
         check(!told->isVisible() && stuck.toolTip().startsWith("Read again\nLast reading: "), "an answer ends it and its duration can be read");
+        // Left for longer than the limit while a reading goes on: coming back starts the count again.
+        said = "Reading audits";
+        spin(300);
+        stuck.hide();
+        spin(900);
+        stuck.show();
+        spin(250);
+        check(told->isVisible() && !stuck.toolTip().contains("No answer"), "time spent on another tab is not a silence");
+        said.clear();
+        spin(700);
+        // A real reading that starts while a short click is still answered is timed, and stops like any other.
+        stuck.click();
+        spin(120);
+        said = "Reading reports";
+        spin(350);
+        said.clear();
+        spin(700);
+        check(stuck.property("pgn_loading_last_ms").toInt() >= 200, "a reading begun during that short answer is timed");
+        stuck.click();
+        spin(120);
+        said = "Reading reports";
+        spin(1000);
+        check(!told->isVisible() && stuck.toolTip().contains("No answer"), "and it ends when nothing comes");
         LoadingOutline::StalledMs = 120000;
     }
     // The node of this computer: the chat and the tickets say the same thing of it.
