@@ -18,6 +18,7 @@ import unittest
 sys.dont_write_bytecode = True
 import autonomous_rounds as ar  # noqa: E402
 import relay_open_audits as relay  # noqa: E402
+import gold_chain_rules as rules  # noqa: E402
 from gold_chain_rules import COLOUR_RULES, PRIOR_ANCHOR_REACH, PRIOR_ANCHOR_SECONDS, TWO_HOURS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,7 +140,9 @@ class AnchorInTime(unittest.TestCase):
         times = chain(60)
         self.assertTrue(allowed(TIMED, times, FROM, FROM - 7) and not before(FROM, FROM - 7),
                         "from the height on an older program refuses the block")
-        self.assertFalse(COLOUR_RULES.timed_prior_anchor_from or COLOUR_RULES.prior_anchor_timed(1 << 30))
+        self.assertFalse(replace(COLOUR_RULES, timed_prior_anchor_from=0).prior_anchor_timed(1 << 30))
+        # Beta 144 turns it on for the running network, at the height where the search moves.
+        self.assertEqual(COLOUR_RULES.timed_prior_anchor_from, rules.TICKET_CLOSED_FROM_551F12D3)
 
     def test_an_unknown_time_is_not_an_answer(self):
         self.assertIsNone(TIMED.prior_anchor_allowed(FROM, FROM - 1, None, T0))
