@@ -215,7 +215,7 @@ inline Result analyse(const std::vector<std::pair<QString, quint64>>& input, int
             fit.chiSquare = chi(m.observed);
             auto world = std::vector<double>(std::size_t(worlds));
             auto counts = std::vector<int>(cells);
-            for (int w = 0; w < worlds; ++w) {
+            for (int w = 0; w < worlds && !extremes::stopping; ++w) {
                 std::fill(counts.begin(), counts.end(), 0);
                 for (std::size_t k = 0; k < draws.size(); ++k) {
                     const auto& cumulative = draws[k].second;

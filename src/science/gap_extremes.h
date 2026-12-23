@@ -26,6 +26,7 @@
 // Everything here is pure C++ and deterministic for a given seed.
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,10 @@ inline constexpr int MinShapeTickets = 50;  // below this, the GEV shape is not 
 inline constexpr int MaxWindows = 8;        // parameter evolution: at most 8 groups of tickets
 inline constexpr std::uint64_t DefaultSeed = 20261207;
 inline constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+
+// Horizon closes: a comparison under way ends at once and its result is not used. Without it the program stayed behind its
+// closed window until the last simulated world (23 Dec 2026).
+inline std::atomic_bool stopping{false};
 
 struct Ticket {
     std::vector<double> gaps;  // known largest gaps of the ticket, largest first
@@ -165,10 +170,65 @@ inline double logLikelihood(const Sample& s, const Params& p)
     return total;
 }
 
+// The same sample by distinct value, with how often each occurs. Gap lengths are even integers, so there are a few hundred
+// of them whatever the size of the chain: a fit no longer costs more as the chain grows (23 Dec 2026: 148 s of one core at
+// block 874). Selection lengths are read to 1/8 of an integer, about 1/500 of the scale.
+struct Weighted {
+    std::vector<std::pair<double, double>> z, level, selected;  // (value, how often)
+    double tickets = 0, gaps = 0, sumZ = 0, chosen = 0;
+};
+inline double selectionStep(double t) { return std::round(t * 8) / 8; }
+
+inline std::vector<std::pair<double, double>> distinct(std::vector<double> values)
+{
+    std::sort(values.begin(), values.end());
+    std::vector<std::pair<double, double>> out;
+    for (const double v : values)
+        if (!out.empty() && out.back().first == v) ++out.back().second;
+        else out.emplace_back(v, 1);
+    return out;
+}
+
+inline Weighted weighted(const Sample& s)
+{
+    Weighted w;
+    w.z = distinct(s.z);
+    w.level = distinct(s.level);
+    std::vector<double> selected;
+    for (const double t : s.selected)
+        if (std::isfinite(t)) selected.push_back(selectionStep(t));
+    w.tickets = double(s.tickets());
+    w.gaps = double(s.z.size());
+    w.chosen = double(selected.size());
+    for (const double v : s.z) w.sumZ += v;
+    w.selected = distinct(std::move(selected));
+    return w;
+}
+
+inline double logLikelihood(const Weighted& s, const Params& p)
+{
+    constexpr double none = -std::numeric_limits<double>::infinity();
+    if (!(p.scale > 0) || !std::isfinite(p.location) || !std::isfinite(p.shape)) return none;
+    double total = 0;
+    for (const auto& [y, n] : s.level) total -= n * detail::count(y, p);
+    for (const auto& [t, n] : s.selected) total -= n * std::log(-std::expm1(-detail::count(t, p)));
+    if (detail::gumbel(p.shape)) total -= s.gaps * std::log(p.scale) + (s.sumZ - s.gaps * p.location) / p.scale;
+    else
+        for (const auto& [y, n] : s.z) total += n * detail::logDensity(y, p);
+    return std::isfinite(total) ? total : none;
+}
+
+// How far a search goes. The refits of a bootstrap start from the fit of the whole sample and need fewer digits than it.
+struct Search {
+    int restarts = 3;
+    double value = 1e-12, size = 1e-7;
+};
+
 namespace detail {
 // Downhill simplex on a function to MINIMISE.
 template <typename F>
-std::vector<double> nelderMead(F f, std::vector<double> x0, const std::vector<double>& step, int iterations = 4000)
+std::vector<double> nelderMead(F f, std::vector<double> x0, const std::vector<double>& step, const Search& search = {},
+                               int iterations = 4000)
 {
     const std::size_t n = x0.size();
     std::vector<std::vector<double>> pts(n + 1, x0);
@@ -180,11 +240,11 @@ std::vector<double> nelderMead(F f, std::vector<double> x0, const std::vector<do
         std::iota(idx.begin(), idx.end(), 0);
         std::sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) { return val[a] < val[b]; });
         const auto best = idx[0], worst = idx[n], second = idx[n - 1];
-        if (std::abs(val[worst] - val[best]) <= 1e-12 * (1 + std::abs(val[best]))) {
+        if (std::abs(val[worst] - val[best]) <= search.value * (1 + std::abs(val[best]))) {
             double size = 0;
             for (std::size_t i = 0; i <= n; ++i)
                 for (std::size_t k = 0; k < n; ++k) size = std::max(size, std::abs(pts[i][k] - pts[best][k]) / (std::abs(step[k]) + 1e-300));
-            if (size < 1e-7) break;
+            if (size < search.size) break;
         }
         std::vector<double> centre(n, 0.0);
         for (std::size_t i = 0; i <= n; ++i)
@@ -282,37 +342,32 @@ inline Estimate interval(double value, double se)
     return {value, value - 1.959963984540054 * se, value + 1.959963984540054 * se};
 }
 
-inline double spread(const Sample& s)
+inline double spread(const Weighted& s)
 {
-    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
-    for (const double v : s.z) lo = std::min(lo, v), hi = std::max(hi, v);
-    for (const double v : s.level) lo = std::min(lo, v), hi = std::max(hi, v);
-    return hi - lo;
+    if (s.z.empty() || s.level.empty()) return 0;
+    return std::max(s.z.back().first, s.level.back().first) - std::min(s.z.front().first, s.level.front().first);
 }
 }  // namespace detail
 
 // Gumbel fit. For a fixed scale the location has a closed form, so the
 // likelihood is maximised over one variable (log scale), by grid then golden section.
-inline Fit fitGumbel(const Sample& s, bool intervals = true)
+inline Fit fitGumbel(const Weighted& s, bool intervals = true)
 {
     Fit fit;
-    fit.tickets = s.tickets();
-    fit.gaps = s.z.size();
-    fit.shortTickets = s.shortTickets;
+    fit.tickets = int(s.tickets);
+    fit.gaps = std::size_t(s.gaps);
     const double width = detail::spread(s);
-    if (s.tickets() < 2 || s.z.size() < 2 || !(width > 0)) return fit;
-    const double n = double(s.z.size());
-    const double lowest = *std::min_element(s.level.begin(), s.level.end());
-    double sumZ = 0;
-    for (const double v : s.z) sumZ += v;
+    if (s.tickets < 2 || s.gaps < 2 || !(width > 0)) return fit;
+    const double n = s.gaps;
+    const double lowest = s.level.front().first;
     const auto locationFor = [&](double sigma) {
         double a = 0;
-        for (const double v : s.level) a += std::exp(-(v - lowest) / sigma);
+        for (const auto& [v, times] : s.level) a += times * std::exp(-(v - lowest) / sigma);
         return sigma * (std::log(n) - std::log(a)) + lowest;
     };
     const auto profile = [&](double logSigma) {
         const double sigma = std::exp(logSigma), mu = locationFor(sigma);
-        return -n - n * logSigma - (sumZ - n * mu) / sigma;
+        return -n - n * logSigma - (s.sumZ - n * mu) / sigma;
     };
     double lo = std::log(width * 1e-4), hi = std::log(width * 20 + 1);
     int bestK = 0;
@@ -323,7 +378,7 @@ inline Fit fitGumbel(const Sample& s, bool intervals = true)
         if (v > bestV) bestV = v, bestK = k;
     }
     double a = lo + (hi - lo) * std::max(0, bestK - 1) / Grid, b = lo + (hi - lo) * std::min(Grid, bestK + 1) / Grid;
-    for (int it = 0; it < 200; ++it) {
+    for (int it = 0; it < 80; ++it) {  // 0.618^80: below the last digit of a double
         const double c = b - (b - a) * 0.6180339887498949, d = a + (b - a) * 0.6180339887498949;
         if (profile(c) > profile(d)) b = d;
         else a = c;
@@ -331,7 +386,7 @@ inline Fit fitGumbel(const Sample& s, bool intervals = true)
     double sigma = std::exp((a + b) / 2), mu = locationFor(sigma);
     if (!std::isfinite(sigma) || !std::isfinite(mu)) return fit;
     // With selected tickets the closed form no longer holds: start from it and maximise the conditional likelihood.
-    if (std::any_of(s.selected.begin(), s.selected.end(), [](double v) { return std::isfinite(v); })) {
+    if (!s.selected.empty()) {
         const auto objective = [&](const std::vector<double>& t) {
             const double ll = logLikelihood(s, {t[0], std::exp(t[1]), 0});
             return std::isfinite(ll) ? -ll : std::numeric_limits<double>::infinity();
@@ -356,10 +411,16 @@ inline Fit fitGumbel(const Sample& s, bool intervals = true)
     return fit;
 }
 
-// GEV fit (free shape, |xi| <= 1), started from the Gumbel optimum.
-inline Fit fitGev(const Sample& s, bool intervals = true)
+inline Fit fitGumbel(const Sample& s, bool intervals = true)
 {
-    const auto gumbel = fitGumbel(s, false);
+    auto fit = fitGumbel(weighted(s), intervals);
+    fit.shortTickets = s.shortTickets;
+    return fit;
+}
+
+// GEV fit (free shape, |xi| <= 1), started from the Gumbel optimum of the same sample.
+inline Fit fitGev(const Weighted& s, const Fit& gumbel, bool intervals = true)
+{
     Fit fit = gumbel;
     fit.ok = false;
     if (!gumbel.ok) return fit;
@@ -391,6 +452,30 @@ inline Fit fitGev(const Sample& s, bool intervals = true)
         fit.shape = detail::interval(xi, se[2]);
     }
     return fit;
+}
+inline Fit fitGev(const Sample& s, bool intervals = true)
+{
+    const auto w = weighted(s);
+    auto gumbel = fitGumbel(w, false);
+    gumbel.shortTickets = s.shortTickets;
+    return fitGev(w, gumbel, intervals);
+}
+
+// The same fit of a resample, from the parameters of the whole sample (shape 0 stays 0: Gumbel). Not ok when it failed.
+inline Params refit(const Weighted& s, const Params& from, bool shape, bool& ok)
+{
+    const auto params = [&](const std::vector<double>& t) { return Params{t[0], std::exp(t[1]), shape ? t[2] : 0.0}; };
+    const auto objective = [&](const std::vector<double>& t) {
+        if (shape && !(std::abs(t[2]) <= 1)) return std::numeric_limits<double>::infinity();
+        const double ll = logLikelihood(s, params(t));
+        return std::isfinite(ll) ? -ll : std::numeric_limits<double>::infinity();
+    };
+    std::vector<double> x{from.location, std::log(from.scale)}, step{0.1 * from.scale, 0.05};
+    if (shape) x.push_back(from.shape), step.push_back(0.02);
+    constexpr Search search{2, 1e-10, 1e-3};
+    for (int restart = 0; restart < search.restarts; ++restart) x = detail::nelderMead(objective, x, step, search);
+    ok = std::isfinite(objective(x));
+    return params(x);
 }
 
 // Observed minus expected, in standard errors: (estimate - expected) / se, with
@@ -562,14 +647,19 @@ inline std::vector<double> selectedReducedVariates(const std::vector<double>& se
         std::none_of(selected.begin(), selected.end(), [](double v) { return std::isfinite(v); }))
         return y;
     const auto F = [&](double v) { return std::exp(-std::exp(-(v - mu) / sigma)); };
+    // (F(v) - F(t)) / (1 - F(t)) = 1 - S(v) / S(t) for every selection length t below v: with the lengths sorted, one look-up
+    // and one running sum of 1 / S(t). Ticket by ticket, this step grew with the square of the chain.
+    const auto S = [&](double v) { return -std::expm1(-std::exp(-(v - mu) / sigma)); };
+    std::vector<double> lengths;
+    for (const double t : selected)
+        if (std::isfinite(t)) lengths.push_back(t);
+    std::sort(lengths.begin(), lengths.end());
+    std::vector<double> inverse(lengths.size() + 1, 0.0);
+    for (std::size_t i = 0; i < lengths.size(); ++i) inverse[i + 1] = inverse[i] + 1 / S(lengths[i]);
+    const double free = double(n - lengths.size());
     const auto mixture = [&](double v) {
-        double total = 0;
-        for (const double t : selected) {
-            if (!std::isfinite(t)) { total += F(v); continue; }
-            const double ft = F(t);
-            total += v <= t ? 0 : (F(v) - ft) / (1 - ft);
-        }
-        return total / double(n);
+        const auto k = std::size_t(std::lower_bound(lengths.begin(), lengths.end(), v) - lengths.begin());
+        return (free * F(v) + (k ? double(k) - S(v) * inverse[k] : 0.0)) / double(n);
     };
     for (std::size_t i = 0; i < n; ++i) {
         const double q = (double(i + 1) - 0.44) / (double(n) + 0.12);
@@ -599,20 +689,48 @@ inline Band bootstrap(const std::vector<double>& maxima, const std::vector<doubl
     Rng rng(seed);
     std::vector<std::vector<double>> lines(reduced.size());
     std::vector<double> shapes;
-    std::vector<Ticket> drawn(maxima.size());
-    for (int b = 0; b < resamples; ++b) {
-        for (auto& t : drawn) {
+    // The whole sample once: its distinct values, the place of each ticket among them, and the fits every resample starts from.
+    std::vector<Ticket> tickets(maxima.size());
+    for (std::size_t i = 0; i < maxima.size(); ++i) {
+        tickets[i].gaps.assign(1, maxima[i]);
+        tickets[i].selected = i < selected.size() ? selected[i] : NaN;
+    }
+    const auto whole = weighted(sample(tickets, 1));
+    const auto one = fitGumbel(whole, false);
+    if (!one.ok) return band;
+    const auto free = shape ? fitGev(whole, one, false) : Fit{};
+    const auto placeOf = [](const std::vector<std::pair<double, double>>& values, double v) {
+        return std::size_t(std::lower_bound(values.begin(), values.end(), std::pair{v, 0.0}) - values.begin());
+    };
+    std::vector<std::size_t> gapPlace(maxima.size()), chosenPlace(maxima.size());
+    for (std::size_t i = 0; i < maxima.size(); ++i) {
+        gapPlace[i] = placeOf(whole.z, maxima[i]);
+        chosenPlace[i] = std::isfinite(tickets[i].selected) ? placeOf(whole.selected, selectionStep(tickets[i].selected)) : whole.selected.size();
+    }
+    std::vector<double> gapTimes, chosenTimes;
+    for (int b = 0; b < resamples && !stopping; ++b) {
+        gapTimes.assign(whole.z.size(), 0.0);
+        chosenTimes.assign(whole.selected.size() + 1, 0.0);
+        for (std::size_t i = 0; i < maxima.size(); ++i) {
             const auto k = rng.below(maxima.size());
-            t.gaps.assign(1, maxima[k]);
-            t.selected = k < selected.size() ? selected[k] : NaN;
+            ++gapTimes[gapPlace[k]];
+            ++chosenTimes[chosenPlace[k]];
         }
-        const auto s = sample(drawn, 1);
-        const auto g = fitGumbel(s, false);
-        if (!g.ok) continue;
-        for (std::size_t j = 0; j < reduced.size(); ++j) lines[j].push_back(g.location.value + g.scale.value * reduced[j]);
-        if (shape) {
-            const auto v = fitGev(s, false);
-            if (v.ok) shapes.push_back(v.shape.value);
+        Weighted s;
+        s.tickets = s.gaps = double(maxima.size());
+        for (std::size_t i = 0; i < gapTimes.size(); ++i)
+            if (gapTimes[i] > 0) s.z.emplace_back(whole.z[i].first, gapTimes[i]), s.sumZ += gapTimes[i] * whole.z[i].first;
+        s.level = s.z;  // one gap per ticket: it is its own completeness level
+        for (std::size_t i = 0; i < whole.selected.size(); ++i)
+            if (chosenTimes[i] > 0) s.selected.emplace_back(whole.selected[i].first, chosenTimes[i]), s.chosen += chosenTimes[i];
+        if (!(detail::spread(s) > 0)) continue;
+        bool ok = false;
+        const auto g = refit(s, {one.location.value, one.scale.value, 0}, false, ok);
+        if (!ok) continue;
+        for (std::size_t j = 0; j < reduced.size(); ++j) lines[j].push_back(g.location + g.scale * reduced[j]);
+        if (shape && free.ok) {
+            const auto v = refit(s, {free.location.value, free.scale.value, free.shape.value}, true, ok);
+            if (ok) shapes.push_back(v.shape);
         }
         ++band.resamples;
     }

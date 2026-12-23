@@ -58,6 +58,7 @@ class LensHost : public QWidget {
 public:
     LensHost(NumberLensSources sources, QWidget* parent) : QWidget(parent), sources_(std::move(sources)) {
         setObjectName("pgn-number-lens-views");
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [] { science::extremes::stopping = true; });
     }
 
 protected:
@@ -358,7 +359,31 @@ protected:
     // Extremes per ticket and, from the same gaps, the Gap length histogram, the Residue maps, Merit over your
     // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9), and Spacing of large gaps (step 11); from the
     // reports' 100 counts, Rhythms along a ticket (step 10); the Map of tickets and the Persistence diagram (step 12).
+    // The comparisons of the chain change only with its blocks and its revealed tickets. The same ones are shown again as
+    // they were; they used to be computed anew at every reading.
+    void analyseChain(const science::PublishedGapSnapshot& snapshot) {
+        QStringList starts;
+        for (const auto& row : snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
+        const auto key = snapshot.tip + QLatin1Char('|') + QString::number(starts.size());
+        if (key == chainKey_) {
+            for (const auto& packet : chainPackets_) present(packet);
+            return;  // those still being computed arrive by themselves
+        }
+        chainKey_ = key;
+        chainPackets_.clear();
+        analyseExtremes("chain", science::chainExtremeInput(snapshot, snapshot_.value("range_origin").toString(),
+                                                            snapshot_.value("ticket_width").toString(), starts));
+    }
+    void presentAnalysis(const QString& source, const QString& key, const QJsonObject& packet) {
+        if (source == QStringLiteral("chain")) {
+            if (key != chainKey_) return;  // a newer block is being compared
+            chainPackets_.append(packet);
+        }
+        present(packet);
+    }
+
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
+        const auto key = chainKey_;
         // Keep only one local page in flight until all three groups of
         // charts have been replaced. Published-chain jobs are independent.
         const auto finished = [this, local = source == QStringLiteral("own")] {
@@ -367,8 +392,8 @@ protected:
         if (source == QStringLiteral("own")) ownJobs_ = 3;
         // The shapes take a few seconds (a map, and a diagram per world): their own job too.
         auto* shapes = new QFutureWatcher<QJsonObject>(this);
-        connect(shapes, &QFutureWatcherBase::finished, this, [this, shapes, finished] {
-            present(shapes->result());
+        connect(shapes, &QFutureWatcherBase::finished, this, [this, shapes, finished, source, key] {
+            presentAnalysis(source, key, shapes->result());
             shapes->deleteLater();
             finished();
         });
@@ -384,8 +409,8 @@ protected:
         }));
         // The rhythms take a few seconds (a thousand shuffled worlds): their own job, so the others do not wait.
         auto* rhythms = new QFutureWatcher<QJsonObject>(this);
-        connect(rhythms, &QFutureWatcherBase::finished, this, [this, rhythms, finished] {
-            present(rhythms->result());
+        connect(rhythms, &QFutureWatcherBase::finished, this, [this, rhythms, finished, source, key] {
+            presentAnalysis(source, key, rhythms->result());
             rhythms->deleteLater();
             finished();
         });
@@ -400,8 +425,8 @@ protected:
         }));
         using Packets = std::array<QJsonObject, 6>;
         auto* watcher = new QFutureWatcher<Packets>(this);
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, finished] {
-            for (const auto& packet : watcher->result()) present(packet);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, finished, source, key] {
+            for (const auto& packet : watcher->result()) presentAnalysis(source, key, packet);
             watcher->deleteLater();
             finished();
         });
@@ -510,10 +535,7 @@ protected:
                     return;
                 }
                 owner->presentGaps(snapshot);
-                QStringList starts;
-                for (const auto& row : owner->snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
-                owner->analyseExtremes("chain", science::chainExtremeInput(snapshot, owner->snapshot_.value("range_origin").toString(),
-                                                                           owner->snapshot_.value("ticket_width").toString(), starts));
+                owner->analyseChain(snapshot);
             });
     }
 
@@ -765,6 +787,8 @@ private:
     int generation_{};
     std::map<QString, NullSlot> nullJobs_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
+    QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
+    QList<QJsonObject> chainPackets_;
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;
     std::shared_ptr<science::OwnReportCursor> ownCursor_;
