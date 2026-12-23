@@ -328,6 +328,7 @@ private:
     {
         if (!recorder_ || !sources_.doctor || checking_) return;
         checking_ = true;
+        sources_.doctor->setProperty("pgn_reading", true);
         const auto now = QDateTime::currentMSecsSinceEpoch();
         const auto report = liveReport(now);
         const QString role = sources_.fullNode ? "Full Node" : "Light Miner";
@@ -335,6 +336,7 @@ private:
         connect(watcher, &QFutureWatcher<DoctorRun>::finished, watcher, [this, watcher, role, now] {
             watcher->deleteLater();
             checking_ = false;
+            sources_.doctor->setProperty("pgn_reading", false);
             const auto run = watcher->result();
             discordText_ = run.discord;
             // Recorded only when the counts change: the timeline shows when a problem appeared and went.
@@ -358,12 +360,14 @@ private:
     {
         if (!recorder_ || !sources_.timeline || reading_) return;
         reading_ = true;
+        sources_.timeline->setProperty("pgn_reading", true);
         const auto now = QDateTime::currentMSecsSinceEpoch();
         using Read = QPair<QList<diagnostics::TimelineEntry>, diagnostics::TimelineTracks>;
         auto* watcher = new QFutureWatcher<Read>(sources_.timeline);
         connect(watcher, &QFutureWatcher<Read>::finished, watcher, [this, watcher, now] {
             watcher->deleteLater();
             reading_ = false;
+            sources_.timeline->setProperty("pgn_reading", false);
             const auto read = watcher->result();
             ui::presentDiagnosticTimeline(sources_.timeline, read.first, read.second, now);
         });

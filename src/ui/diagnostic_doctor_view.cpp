@@ -1,4 +1,5 @@
 #include "ui/diagnostic_doctor_view.h"
+#include "ui/loading_outline.h"
 #include "ui/diagnostic_doctor_model.h"
 #include "ui/panel_style.h"
 
@@ -140,6 +141,8 @@ public:
         box->addWidget(hero);
         connect(primary, &QPushButton::clicked, this, [this] { act(primaryAction); });
         connect(run, &QPushButton::clicked, this, [this] { if (runAgain) runAgain(); });
+        // Horizon runs the checks in another thread, and says here while it does.
+        new LoadingOutline(run, [this] { return property("pgn_reading").toBool() ? QStringLiteral("Running checks\u2026") : QString{}; });
         connect(copy, &QPushButton::clicked, this, [this] { if (copyReport) copyReport(); });
 
         auto* strip = new QHBoxLayout;

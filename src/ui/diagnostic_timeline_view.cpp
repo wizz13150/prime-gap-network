@@ -1,4 +1,5 @@
 #include "ui/diagnostic_timeline_view.h"
+#include "ui/loading_outline.h"
 #include "ui/panel_style.h"
 
 #include <QComboBox>
@@ -127,6 +128,8 @@ public:
 
         connect(filter, &QComboBox::currentIndexChanged, this, [this] { apply(); });
         connect(refreshButton, &QPushButton::clicked, this, [this] { if (refresh) refresh(); });
+        // Horizon reads the events in another thread, and says here while it does.
+        new LoadingOutline(refreshButton, [this] { return property("pgn_reading").toBool() ? QStringLiteral("Reading events\u2026") : QString{}; });
     }
 
     void present(const QList<TimelineEntry>& list, const pgn::diagnostics::TimelineTracks& t, qint64 nowMs)
