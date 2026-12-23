@@ -61,6 +61,26 @@ inline constexpr qint64 GoldGatewayStableRunMs = 60'000;
 inline constexpr int GoldGatewayProbeTimeoutMs = 20'000;
 inline constexpr int GoldGatewayProbeRetryMs = 30'000;
 
+// A node that is slow to answer is still the same node. Horizon used to stop its own gateway at the first silence
+// (ALEX, 23 Dec 2026, 02:32: node busy for 10 s, gateway stopped, started again, and asking the busy node everything
+// once more). The gateway stays through two minutes of silence; another node behind the same port still ends it at once.
+class GoldGatewayCoreSilence {
+public:
+    static constexpr qint64 PatienceMs = 120'000;
+    bool tooLong(bool answered, qint64 nowMs)
+    {
+        if (answered) {
+            since_ = -1;
+            return false;
+        }
+        if (since_ < 0) since_ = nowMs;
+        return nowMs - since_ >= PatienceMs;
+    }
+
+private:
+    qint64 since_ = -1;
+};
+
 inline qint64 goldGatewayRetryDelayMs(int quickExits)
 {
     if (quickExits <= 0) return 0;

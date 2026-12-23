@@ -199,9 +199,11 @@ private:
             if (!owner) return;
             const auto cookie = binding.value("cookie_file").toString();
             const auto port = binding.value("rpc_port").toInt();
-            if (!error.isEmpty() || binding.value("schema") != "PGN_CORE_LOCAL_CONNECTION_V1" ||
-                binding.value("genesis") != owner->genesis_ || port < 1 || port > 65535 || !regular(cookie, 4096)) {
-                owner->stop();
+            const bool answered = error.isEmpty() && binding.value("schema") == "PGN_CORE_LOCAL_CONNECTION_V1" &&
+                binding.value("genesis") == owner->genesis_ && port >= 1 && port <= 65535 && regular(cookie, 4096);
+            const bool tooLong = owner->silence_.tooLong(answered, owner->clock_.elapsed());
+            if (!answered) {
+                if (tooLong) owner->stop();
                 return;
             }
             if (owner->process_.state() != QProcess::NotRunning) {
@@ -242,6 +244,7 @@ private:
     bool stopRequested_ = false;
     int quickExits_ = 0;
     qint64 retryAtMs_ = 0;
+    GoldGatewayCoreSilence silence_;
     QElapsedTimer clock_, running_;
     QTimer timer_;
 };
