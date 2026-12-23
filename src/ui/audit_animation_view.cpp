@@ -312,7 +312,7 @@ void AuditAnimationView::refresh(){
    d.fastReplies=0;
    d.timer.setInterval(std::max(auditPollMs,interval-1000));
   }
-  if(!error.isEmpty()){d.status->setText(QStringLiteral("Audit activity unavailable \u00b7 ")+error);guard->setProperty("pgn_audit_animation_error",error);d.arrangeLine(*guard);return;}
+  if(!error.isEmpty()){d.status->setText((d.last.isEmpty()?QStringLiteral("Waiting for the node\u2019s audit activity \u00b7 "):QStringLiteral("Audit activity unavailable \u00b7 "))+error);guard->setProperty("pgn_audit_animation_error",error);d.arrangeLine(*guard);return;}
   d.reset=false;d.last=view;const auto state=view.value("state").toObject();d.height=state.value("height").toInteger();d.hash=state.value("bestblockhash").toString();
   if(d.graphShown())d.series.observe(d.hash,int(d.height));
   const auto rows=auditAnimationRows(view);
