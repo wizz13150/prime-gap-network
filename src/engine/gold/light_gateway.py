@@ -71,6 +71,14 @@ class SelfReservationNotAdmitted(CoreObservationError):
     own Gold). Still answered "try later" (503) as before; only its name says it is a verdict, not a failure."""
 
 
+class IdentityPlaceHeld(CoreObservationError):
+    """The place this node's own card asked for is mined by another computer of the identity (self_reservations.PlaceHeld).
+    shared: the card has a ticket there too and finishes it first; else it tries the next place at once."""
+
+    def __init__(self, shared):
+        super().__init__("identity_place_shared" if shared else "identity_place_held")
+
+
 def _validate_signature(signature):
     if not isinstance(signature, str) or not 0 < len(signature) <= 2048:
         raise InvalidScope("Expected a bounded native signature")

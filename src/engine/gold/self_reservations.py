@@ -17,6 +17,9 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    A received piece issued more than SKEW seconds before its reception cannot displace a reservation
    this node knew in time, or for more than SKEW seconds (no backdating). Two that reach it late and
    together, as at a node that just joined, are ranked by rule 4: their order of arrival proves nothing.
+   From FOUR_CARDS_FROM on (Robert and Alex, 23 Dec 2026) a piece names one of four places (its number, whose
+   ticket is computed, and the one AHEAD_WORKERS above, the next one): four GPUs for one identity, all its
+   computers together. A piece of another place is refused, without a fault of the relay that carried it.
 6. Every active staged report spends its range here for every owner (one request id per
    range). On report-audited chains, settlement retires an expired, unplaced report
    before a new draw. Its old signed hour never becomes a new reservation.
@@ -51,8 +54,8 @@ KEPT = "kept"  # internal verdict of _judge_end_known: the very end is already k
 # The "local" column: how a stored piece reached this node.
 RECEIVED, OWN, SERVED, SERVED_PROVEN = 0, 1, 2, 3
 # Door refusals (serve): each is a word the Light Miner can act on.
-FORGED, EXPIRED, BACKDATED, AHEAD, TAKEN, HELD, FULL = (
-    "forged", "expired", "backdated", "ahead", "taken", "held", "full")
+FORGED, EXPIRED, BACKDATED, AHEAD, TAKEN, HELD, FULL, FIFTH = (
+    "forged", "expired", "backdated", "ahead", "taken", "held", "full", "fifth-card")
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 # Voie B: the signed issue time (SelfReservation.issued) from which a piece's worker number counts, per genesis.
@@ -63,6 +66,15 @@ WORKERS = 64  # worker numbers 0..63: the low six bits of the first generation b
 # A card holds its next ticket while it computes the present one, each under a worker number of its own: its number and
 # this many above.
 AHEAD_WORKERS = WORKERS // 2
+# The four GPUs of an identity: the signed issue time from which a piece must name a place below CARD_PLACES. Same time
+# as FourCardsFrom551f12d3 (Core gold_chain_rules.h) and fourCardsActivations (horizon_card_workers.h). 0: not yet.
+CARD_PLACES = 4
+FOUR_CARDS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
+
+
+def four_cards(genesis, issued):
+    """Whether what is signed at this second must name one of the identity's four places."""
+    return 0 < FOUR_CARDS_FROM.get(genesis, 0) <= issued
 
 
 def worker_of(genesis, generation, issued):
@@ -166,6 +178,12 @@ class SelfReservation:
         """Who holds one live reservation: the owner and its worker (voie B)."""
         return self.owner, self.worker
 
+    @property
+    def fifth_card(self):
+        """Signed under the rule of the four GPUs, for none of the four places. Core refuses it too."""
+        return (int(self.generation[:2], 16) % AHEAD_WORKERS >= CARD_PLACES
+                and four_cards(self.genesis, self.issued))
+
     def challenge(self):
         return reservation_challenge(self.genesis, self.request, self.range, self.owner,
                                      self.generation, self.deadline)
@@ -266,6 +284,15 @@ class PoolShort(Exception):
     """A new ticket would be drawn among fewer ranges than the caller asked for: read the chain further up."""
 
 
+class PlaceHeld(Exception):
+    """Another computer of this identity mines on the place asked for. mine: this node has a live ticket there too, so
+    its card finishes it before it takes another place."""
+
+    def __init__(self, mine):
+        super().__init__("Another computer of this identity mines on this place")
+        self.mine = mine
+
+
 _DRAW_TAKEN = object()
 
 
@@ -341,7 +368,7 @@ class SelfReservations:
                 winners[piece.range] = piece
         # One live reservation per worker of an owner: each keeps only its best-ranked range. An ended lease (LeaseEnd)
         # no longer holds its worker, yet still holds its range until its hour E: nobody else computes a range already
-        # reported.
+        # reported. So does a second piece of one worker under the rule of the four GPUs (_judge_known, relayed).
         best = {}
         for piece in winners.values():
             if piece in ended:
@@ -351,7 +378,7 @@ class SelfReservations:
                 best[piece.slot] = piece
         result = {piece.range: piece for piece in best.values()}
         for piece in winners.values():
-            if piece in ended:
+            if piece in ended or four_cards(piece.genesis, piece.issued):
                 result.setdefault(piece.range, piece)
         return result
 
@@ -404,7 +431,9 @@ class SelfReservations:
         and all the others learn they lost it. A report already staged changes nothing here: the holder of
         the range is never told to stop."""
         winner = self.live(now).get(piece.range)
-        return winner is not None and winner.owner != piece.owner and winner.rank() < piece.rank()
+        # Under the rule of the four GPUs two computers of one identity can draw one range too: the same order.
+        return (winner is not None and (winner.owner != piece.owner or four_cards(piece.genesis, piece.issued))
+                and winner.rank() < piece.rank())
 
     def judge(self, piece, now=None, *, open_ranges=None, placed=frozenset()):
         """The verdict receive would give, without keeping anything.
@@ -422,7 +451,7 @@ class SelfReservations:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
             return self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
-                                     self._spent(db, piece.owner) | placed)
+                                     self._spent(db, piece.owner) | placed, relayed=True)
 
     def authentic(self, piece, now=None):
         """True when the piece alone is valid (chain, hour, its owner's signature); else the verdict of judge."""
@@ -436,6 +465,8 @@ class SelfReservations:
             return STALE
         if piece.issued > now + SKEW:
             return False
+        if piece.fifth_card:
+            return STALE  # refused for good, without a strike: an older relay may carry it in good faith
         if not self.verify(piece.owner, piece.signature, piece.challenge()):
             return False
         return True
@@ -449,9 +480,13 @@ class SelfReservations:
                     WHERE genesis=? AND request_id=? AND proof=?""",
                                (piece.genesis, piece.request, piece.lease_wire())).fetchone() is not None)
 
-    def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset()):
+    def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset(), *, relayed=False):
         """The verdict against the stored live pieces (read in the caller's transaction).
-        spent: the ranges this node holds the piece owner's report for (rule 6)."""
+        spent: the ranges this node holds the piece owner's report for (rule 6).
+        relayed: another node already keeps this piece. Under the rule of the four GPUs two computers of one identity
+        can take one place at two nodes in the same seconds, and both compute. Each node then keeps both pieces, never
+        a third: the first one (rank) holds the place, both hold their ranges, so nobody else computes either."""
+        shared = relayed and four_cards(piece.genesis, piece.issued)
         if any(other == piece for other in known) or self._archived(db, piece):
             return STALE
         if piece.range in spent:
@@ -465,21 +500,26 @@ class SelfReservations:
         known = [other for other in known if other.owner != piece.owner or other.range not in spent]
         same_owner = [other for other in known if other.owner == piece.owner]
         # The hour cannot be moved: no second piece for the same range and owner before E.
-        if any(other.range == piece.range for other in same_owner):
-            if all(other.worker != piece.worker for other in same_owner if other.range == piece.range):
+        twins = [other for other in same_owner if other.range == piece.range]
+        if shared and twins and all(piece.rank() < other.rank() for other in twins):
+            pass  # two computers drew one range: the first one keeps it everywhere (lost); an hour never moves later
+        elif twins:
+            if shared or all(other.worker != piece.worker for other in same_owner if other.range == piece.range):
                 # Two cards of one owner drew one range at two doors at once: the first kept wins, the other
                 # is not kept and no relay takes a strike for it (Fable audit of voie B, finding 8).
                 return STALE
             return False
         saved = self._withdrawn(db, piece.owner, piece.range, piece.request, now)
-        if saved is not None and (saved.generation, saved.deadline) != (piece.generation, piece.deadline):
+        if (saved is not None and (saved.generation, saved.deadline) != (piece.generation, piece.deadline)
+                and not (shared and piece.rank() < saved.rank())):
             return STALE  # a retired hour cannot be renewed through a different relay
         # A worker of an owner holds one live range; a piece that lost its range, or whose lease ended, no longer
         # counts. Two workers of one owner never share a range (the line above, per owner).
         if same_owner:
             winners, ended = self._view(db, known, now)
-            if any(winners.get(other.range) == other and other not in ended
-                   for other in same_owner if other.worker == piece.worker):
+            holders = sum(winners.get(other.range) == other and other not in ended
+                          for other in same_owner if other.worker == piece.worker and other not in twins)
+            if holders > shared:
                 return False
         rivals = [other for other in known if other.range == piece.range]
         if rivals and piece.issued < now - SKEW:
@@ -510,7 +550,7 @@ class SelfReservations:
                     db.execute("ROLLBACK")
                     return STALE
                 verdict = self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
-                                            self._spent(db, piece.owner) | placed)
+                                            self._spent(db, piece.owner) | placed, relayed=True)
                 if verdict is True:
                     self._keep(db, piece, now, open_ranges, placed=placed)
                 db.execute("COMMIT")
@@ -749,6 +789,39 @@ class SelfReservations:
                      if piece.slot == (owner, worker) and piece.range not in spent and piece not in ended
                      and (open_ranges is None or piece.range in open_ranges)), None)
 
+    def on_place(self, owner, worker, now=None, *, open_ranges=None, placed=frozenset()):
+        """The live tickets of this owner on the place of this worker number, both numbers, the first one first."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            winners, ended = self._view(db, self._rows(db, now), now)
+            spent = self._spent(db, owner) | placed
+        return self._of_place(winners, ended, owner, worker, spent, open_ranges)
+
+    @staticmethod
+    def _of_place(winners, ended, owner, worker, spent, open_ranges):
+        return sorted((p for p in winners.values() if p.owner == owner and p not in ended
+                       and p.worker % AHEAD_WORKERS == worker % AHEAD_WORKERS and p.range not in spent
+                       and (open_ranges is None or p.range in open_ranges)), key=SelfReservation.rank)
+
+    def _signed_here(self, db, piece):
+        """Whether this node signed this very piece: the relay also brings those of the identity's other computers."""
+        key = (self.genesis, piece.owner, str(piece.range), piece.generation)
+        return (db.execute("""SELECT 1 FROM self_reservations WHERE genesis=? AND owner=? AND range=? AND generation=?
+                              AND local=?""", (*key, OWN)).fetchone() is not None
+                or db.execute("""SELECT 1 FROM own_reservation_hours WHERE genesis=? AND owner=? AND range=?
+                                 AND generation=?""", key).fetchone() is not None)
+
+    def _own_on_place(self, db, winners, ended, slot, spent, admitted):
+        """This node's live ticket under this number, or None. PlaceHeld when another computer has the place: always
+        with a ticket under this very number, else unless this node's ticket there came first."""
+        place = self._of_place(winners, ended, *slot, spent, admitted)
+        mine = [p for p in place if self._signed_here(db, p)]
+        own = next((p for p in mine if p.slot == slot), None)
+        others = [p for p in place if p not in mine]
+        if own is None and others and (not mine or place[0] in others or any(p.slot == slot for p in others)):
+            raise PlaceHeld(bool(mine))
+        return own
+
     def _strangers(self, db, now, open_ranges, asking=None):
         """The cards without proven work that hold a ticket of this door (its quota), the one asking apart. A card holds
         its ticket and its next one, under two worker numbers (AHEAD_WORKERS), on one place."""
@@ -782,6 +855,8 @@ class SelfReservations:
             return FORGED
         if piece.deadline <= now:
             return EXPIRED
+        if piece.fifth_card:
+            return FIFTH
         with closing(sqlite3.connect(self.path)) as db:
             winners, ended = self._view(db, self._rows(db, now), now)
             winner = winners.get(piece.range)
@@ -844,7 +919,8 @@ class SelfReservations:
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
         # Others' ranges and this owner's other workers' ranges: two workers never draw the same range.
-        gone = {number for number, piece in self.live(now).items() if piece.slot != (owner, worker)}
+        gone = {number for number, piece in self.live(now).items()
+                if piece.slot != (owner, worker) or four_cards(piece.genesis, piece.issued)}
         gone |= self.spent(owner)
         gone |= self.ended_ranges(now)  # reported: drawn by nobody, its own owner included, until the lease's E
         gone.update(exclude)
@@ -918,6 +994,9 @@ class SelfReservations:
             raise ValueError("The signing identity belongs to another chain")
         if worker and not workers_active(self.genesis, issued):
             raise ValueError("Tickets per card are not active on this chain yet")
+        four = four_cards(self.genesis, issued)
+        if four and worker % AHEAD_WORKERS >= CARD_PLACES:
+            raise ValueError("An identity has four places")
         owner = signer.script
         slot = (owner, worker)
         admitted = set(window) if open_ranges is None else open_ranges
@@ -927,7 +1006,10 @@ class SelfReservations:
             rows = self._rows(db, issued)
             previous = {p for p in rows if p.slot == slot}
             winners, ended = self._view(db, rows, issued)
-            own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
+            if four:
+                own = self._own_on_place(db, winners, ended, slot, self._spent(db, owner), admitted)
+            else:
+                own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
             adopting = own is not None and own.range in admitted and own.range not in self._spent(db, owner)
             if adopting:
                 # A relay may have restored this signer's own piece to an empty store.
@@ -944,7 +1026,8 @@ class SelfReservations:
             request = request_for(number)
             with closing(sqlite3.connect(self.path)) as db:
                 piece = self._withdrawn(db, owner, number, request, issued)
-            if piece is not None and piece.worker != worker:
+                elsewhere = four and piece is not None and not self._signed_here(db, piece)
+            if elsewhere or (piece is not None and piece.worker != worker):
                 # Another card withdrew this range: its hour is that card's, never handed to a sibling
                 # (Fable audit of voie B, finding 2). The caller asks again and draws another range.
                 return None
@@ -965,7 +1048,10 @@ class SelfReservations:
             rows = self._rows(db, current)
             spent = self._spent(db, owner)
             winners, ended = self._view(db, rows, current)
-            own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
+            if four:
+                own = self._own_on_place(db, winners, ended, slot, spent, admitted)
+            else:
+                own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
             if own is not None and own.range in admitted and own.range not in spent:
                 # This also covers a piece delivered while our local signer was busy.
                 saved = self._withdrawn(db, owner, own.range, own.request, current)

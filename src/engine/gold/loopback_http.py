@@ -13,7 +13,7 @@ from autonomous_deposit import _MAX_SCRIPT
 from gold_audit_proof import MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES
 from gold_chain_rules import rules_for
 from gold_publication import MAX_PROOF_HEX
-from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited, SelfReservationNotAdmitted, TicketPlanInactive
+from light_gateway import ActorOrRoundNotAssigned, CoreObservationError, HeadChanged, IdentityPlaceHeld, InvalidScope, RoundAlreadyAudited, SelfReservationNotAdmitted, TicketPlanInactive
 
 
 MAX_BODY_BYTES = 4096
@@ -197,7 +197,7 @@ def _log_refusal(operation, error):
 refusal_counter = None
 served_counter = None
 # CoreObservationError names that are a cause of their own; every other one is "core_observation_unavailable".
-_NAMED_REFUSALS = frozenset({"light_door_full", "issuer_work_window_unavailable"})
+_NAMED_REFUSALS = frozenset({"light_door_full", "issuer_work_window_unavailable", "identity_card_limit"})
 
 
 def _count_refusal(cause):
@@ -232,6 +232,9 @@ def work_operation_result(operation, *args):
         status, error = HTTPStatus.FORBIDDEN, "actor_or_round_not_assigned"
     except TicketPlanInactive:
         status, error = HTTPStatus.FORBIDDEN, "ticket_plan_inactive"
+    except IdentityPlaceHeld as held:
+        _count_refusal("identity_place_held")
+        status, error = HTTPStatus.CONFLICT, held.args[0]
     except SelfReservationNotAdmitted as rejected:
         # Same answer as any Core refusal (503, try later): only the name changes, so the miner stops counting
         # this verdict as a refused connection (RF, Robert 10 Dec: "20 refused in 10 min").
