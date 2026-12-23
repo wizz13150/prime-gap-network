@@ -21,8 +21,14 @@
 namespace {
 QJsonObject chain;
 
+// A node that still starts: its first two answers to each read are refusals, as on 23 Dec 2026 when the tab stayed on
+// "Not connected". Every check of the .cjs therefore also proves that the tab asks again by itself.
+bool starting(int& asked) { return ++asked <= 2; }
+
 // The atlas as Core answers it: the whole domain, or the range asked for.
 void atlas(const QString& start, const QString& end, pgn::ui::NumberLensReply reply) {
+    static int asked = 0;
+    if (starting(asked)) return reply({}, "Verified Core connection and bounded atlas required");
     const auto views = chain.value("atlases").toArray();
     if (start.isEmpty()) return reply(views.at(0).toObject(), {});
     for (const auto& view : views)
@@ -55,6 +61,8 @@ int main(int argc, char** argv) {
     sources.genesis = genesis;
     sources.minerState = argc > 3 ? QString::fromLocal8Bit(argv[3]) : QString();
     sources.disclosures = [genesis](pgn::ui::NumberLensReply reply) {
+        static int asked = 0;
+        if (starting(asked)) return reply({}, "Verified Core connection required");
         pgn::wallet::readDisclosedReports(genesis, "full_node", [](int offset, pgn::wallet::DisclosedPageReply page) {
             auto view = chain.value("pages").toArray().at(offset / 100).toObject();
             // The same joining of each ticket with its report and audits as CoreRuntime::readWorkView.
@@ -63,6 +71,8 @@ int main(int argc, char** argv) {
         }, std::move(reply));
     };
     sources.blocks.tip = [](std::function<void(int, QString, QString)> reply) {
+        static int asked = 0;
+        if (starting(asked)) return reply(0, {}, "Verified Core connection required");
         reply(chain.value("height").toInt(), chain.value("tip").toString(), {});
     };
     sources.blocks.hashAt = [blocks](int height, std::function<void(QString, QString)> reply) {
