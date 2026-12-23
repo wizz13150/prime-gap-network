@@ -1,0 +1,264 @@
+// The files of the Number Lens hold everything, once, or do not exist (Alex, 23 Dec 2026: an export of the whole chain
+// stopped at 3,897 lines, without the latest tickets). Every count below is past a maximum that used to be there.
+#include "science/published_gaps_json.h"
+#include "ui/number_lens_bridge.h"
+#include "wallet/disclosed_reports.h"
+
+#include <QBuffer>
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QProcess>
+#include <QTemporaryDir>
+
+#ifdef Q_OS_LINUX
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+using namespace pgn;
+
+namespace {
+const QString genesis(64, 'a');
+
+void require(bool ok, const char* why)
+{
+    if (!ok) throw std::runtime_error(why);
+}
+QString hex(int n)
+{
+    return QString::number(n, 16).rightJustified(64, '0');
+}
+QByteArray written(const ui::number_lens::ExportWrite& write)
+{
+    QBuffer out;
+    ui::number_lens::ExportRun run;
+    require(out.open(QIODevice::WriteOnly) && write(out, run).isEmpty(), "A file was refused");
+    return out.data();
+}
+QByteArray content(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// The node lists its reports from the newest settlement to the oldest; number i + 1 is the i-th settled of the chain.
+QJsonObject page(int offset, int rows, int pending = 0, int skip = 0)
+{
+    QJsonArray leases, reports, audits;
+    const int total = pending + rows - skip;
+    for (int i = offset; i < std::min(total, offset + 100); ++i) {
+        if (i < pending) {
+            leases.append(QJsonObject{{"request", hex(9000000 + skip + i)}, {"source", "gateway_pending"}});
+            continue;
+        }
+        const int number = rows - skip - (i - pending), height = 1 + number / 6;
+        const qint64 start = 1000000 + qint64(number) * 7919 % 1000003 * 1000;
+        const auto id = hex(number);
+        leases.append(QJsonObject{{"request", id}, {"start", QString::number(start)}, {"end", QString::number(start + 1000)},
+                                  {"ticket_number", QString::number(number)}, {"state", "audits_passed"}, {"settlement_height", height}});
+        reports.append(QJsonObject{{"request_id", id}, {"block", hex(height)}, {"height", height}, {"commitment_height", height}});
+        audits.append(QJsonObject{{"request_id", id}, {"audited", true}});
+    }
+    return {{"schema", "PGN_WORK_VIEW_V1"}, {"kind", "tickets"}, {"offset", offset}, {"reports", reports}, {"audits", audits},
+            {"state", QJsonObject{{"genesis", genesis}, {"bestblockhash", hex(77)}, {"height", 1 + rows / 6}, {"leases", leases},
+                                  {"active_lease_count", total}}}};
+}
+QJsonObject read(const wallet::DisclosedPageRead& pages)
+{
+    QJsonObject snapshot;
+    QString error = "no answer";
+    wallet::readDisclosedReports(genesis, "full_node", pages, [&](QJsonObject value, QString why) { snapshot = value; error = why; });
+    require(error.isEmpty(), "The chain could not be read");
+    return snapshot;
+}
+
+void checkTickets()
+{
+    constexpr int tickets = 45678;
+    const auto snapshot = read([](int offset, wallet::DisclosedPageReply reply) { reply(page(offset, tickets), {}); });
+    const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun&) { wallet::writeDisclosuresCsv(snapshot, out); return QString(); });
+    require(csv.endsWith("\r\n"), "The last line is cut");
+    const auto lines = csv.split('\n');
+    require(lines.size() == tickets + 2, "The file does not hold one line per ticket");
+    QSet<int> seen;
+    int before = 1 << 30;
+    for (int i = 1; i <= tickets; ++i) {
+        const auto cells = lines[i].split(',');
+        require(cells.size() == 8 && lines[i].endsWith("\"\r"), "A line of the file is broken");
+        const auto cell = [&](int k) { return cells[k].mid(1, cells[k].size() - 2).toInt(); };
+        const int number = cell(2), settled = cell(4);
+        require(settled <= before, "The newest tickets are not first");
+        require(settled == 1 + number / 6, "A line does not hold its own ticket");
+        before = settled;
+        seen.insert(number);
+    }
+    require(seen.size() == tickets && seen.contains(tickets) && seen.contains(1), "A ticket is missing or written twice");
+    require(lines[1].contains("\"" + QByteArray::number(1 + tickets / 6) + "\""), "The latest ticket is not at the top");
+
+    // The JSON file holds the same bytes as before, without its whole text in memory.
+    const auto rows = snapshot.value("rows").toArray();
+    require(written([&](QIODevice& out, ui::number_lens::ExportRun&) {
+                ui::number_lens::writeJsonRows(out, snapshot, "rows", rows.size(), [&](qsizetype i) { return rows.at(i).toObject(); });
+                return QString();
+            }) == QJsonDocument(snapshot).toJson(QJsonDocument::Indented),
+            "The JSON file changed");
+
+    // Unsettled rows are listed first. Some leave between two pages of one tip: the ticket that moved up is still read.
+    int asked = 0;
+    const auto shifted = read([&](int offset, wallet::DisclosedPageReply reply) { reply(page(offset, 350, ++asked == 1 ? 9 : 4), {}); });
+    require(shifted.value("disclosed").toInt() == 350, "A ticket that moved up between two pages was lost");
+}
+
+void checkGaps()
+{
+    science::PublishedGapSnapshot snapshot;
+    snapshot.genesis = genesis;
+    snapshot.height = 3;
+    for (int i = 0; i < 300; ++i) {
+        science::PublishedGap gap;
+        gap.lower = QString::number(1000003 + 1000 * i);
+        gap.gap = 100 + 2 * i;
+        gap.upper = QString::number(1000003 + 1000 * i + gap.gap);
+        gap.height = 1 + i / 100;
+        gap.block = hex(gap.height);
+        gap.request = hex(i + 1);
+        snapshot.gaps.append(gap);
+    }
+    auto whole = science::publishedGapsHead(snapshot);
+    QJsonArray gaps;
+    for (const auto& gap : snapshot.gaps) gaps.append(science::publishedGapJson(gap, "1000000", "1000"));
+    whole.insert("gaps", gaps);
+    const auto file = [&](const science::PublishedGapSnapshot& from) {
+        return written([&](QIODevice& out, ui::number_lens::ExportRun&) {
+            ui::number_lens::writeJsonRows(out, science::publishedGapsHead(from), "gaps", from.gaps.size(),
+                                           [&](qsizetype i) { return science::publishedGapJson(from.gaps.at(i), "1000000", "1000"); });
+            return QString();
+        });
+    };
+    require(file(snapshot) == QJsonDocument(whole).toJson(QJsonDocument::Indented), "The JSON of the gaps changed");
+    snapshot.gaps.clear();
+    whole.insert("gaps", QJsonArray{});
+    require(file(snapshot) == QJsonDocument(whole).toJson(QJsonDocument::Indented), "The JSON without a gap changed");
+
+    QJsonArray selection;
+    for (int i = 0; i < 60000; ++i) selection.append(QJsonArray{i / 5, hex(i + 1), QString::number(1000003 + i), 100});
+    QString why;
+    const auto csv = ui::number_lens::selectionCsv(selection, &why);
+    require(csv && csv->count('\n') == 60001, "The Workbench selection has a maximum");
+}
+
+// The screen shows this computer's reports 512 at a time; the file holds them all.
+void checkOwnGaps(const QString& fixtures)
+{
+    const auto entries = QDir(fixtures).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    require(!entries.isEmpty(), "No sealed report to copy");
+    auto sealed = QJsonDocument::fromJson(content(fixtures + "/" + entries.first() + "/network-report.json")).object();
+    auto body = sealed.value("body").toObject();
+    const auto chain = body.value("genesis").toString();
+    const auto kept = body.value("computed").toObject().value("best").toArray().size();
+    QTemporaryDir state;
+    constexpr int reports = 1100;
+    for (int i = 1; i <= reports; ++i) {
+        auto computed = body.value("computed").toObject();
+        computed["ticket_id"] = hex(i);
+        body["computed"] = computed;
+        body["ticket"] = body["request_id"] = body["issue_context"] = hex(i);
+        sealed["body"] = body;
+        sealed["report_root"] = QString::fromLatin1(
+            QCryptographicHash::hash(QJsonDocument(body).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+        const auto folder = state.filePath("tickets/" + hex(i));
+        QFile file(folder + "/network-report.json");
+        require(QDir().mkpath(folder) && file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(sealed).toJson()) > 0, "No report written");
+    }
+    const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun&) { return science::writeOwnGapsCsv(state.path(), chain, {}, {}, out); });
+    require(kept > 0 && csv.count("\r\n") == 1 + reports * kept, "Only a page of this computer's reports was written");
+    for (int i = 1; i <= reports; ++i) require(csv.count("\"" + hex(i).toLatin1() + "\"") == kept, "A report is missing or written twice");
+    const std::atomic_bool stop{true};
+    QBuffer cut;
+    cut.open(QIODevice::WriteOnly);
+    require(!science::writeOwnGapsCsv(state.path(), chain, {}, {}, cut, &stop).isEmpty(), "An interrupted reading passed for a whole file");
+}
+
+// Never a cut file under the name the user chose: the former one stays, or none.
+void checkInterrupted()
+{
+    using ui::number_lens::ExportRun;
+    const auto saveWhole = [](const QString& to, const ui::number_lens::ExportWrite& write) {
+        ExportRun run;
+        return ui::number_lens::saveWhole(to, write, run);
+    };
+    QTemporaryDir folder;
+    const auto path = folder.filePath("tickets.csv");
+    const QByteArray rows(3 << 20, 'x');
+    const auto some = [&](QIODevice& out) { out.write(rows); };
+    require(!saveWhole(path, [&](QIODevice& out, ExportRun&) { some(out); return QString("stopped"); }).isEmpty() && !QFile::exists(path),
+            "A stopped export left a file");
+    require(saveWhole(path, [](QIODevice& out, ExportRun&) { out.write("whole\r\n"); return QString(); }).isEmpty() && content(path) == "whole\r\n",
+            "A whole export was not saved");
+    require(saveWhole(path, [&](QIODevice& out, ExportRun&) -> QString { some(out); throw std::runtime_error("no memory left"); }) == "no memory left" &&
+                content(path) == "whole\r\n",
+            "An export that failed replaced the former file");
+    // Cancel, in the middle of the rows.
+    const auto snapshot = read([](int offset, wallet::DisclosedPageReply reply) { reply(page(offset, 5000), {}); });
+    ExportRun run;
+    qsizetype last = 0;
+    const auto cancelled = ui::number_lens::saveWhole(path, [&](QIODevice& out, ExportRun& own) {
+        wallet::writeDisclosuresCsv(snapshot, out, [&, step = own.step()](qsizetype done, qsizetype total) {
+            last = done;
+            if (done == 2500) own.stop = true;
+            return step(done, total);
+        });
+        return QString();
+    }, run);
+    require(cancelled == "cancelled" && last == 2500 && run.total == 5000 && content(path) == "whole\r\n",
+            "A cancelled export went on, or replaced the former file");
+    require(!saveWhole(folder.filePath("absent/tickets.csv"), [](QIODevice&, ExportRun&) { return QString(); }).isEmpty(), "A missing folder was not reported");
+#ifdef Q_OS_LINUX
+    // A disk that fills up: the write itself fails, in the middle.
+    std::signal(SIGXFSZ, SIG_IGN);
+    rlimit before{};
+    getrlimit(RLIMIT_FSIZE, &before);
+    auto small = before;
+    small.rlim_cur = 1 << 20;
+    setrlimit(RLIMIT_FSIZE, &small);
+    const auto full = saveWhole(path, [&](QIODevice& out, ExportRun&) { some(out); return QString(); });
+    setrlimit(RLIMIT_FSIZE, &before);
+    require(!full.isEmpty() && content(path) == "whole\r\n", "A full disk replaced the former file or passed for a success");
+#endif
+    // Horizon stopped dead in the middle of the rows.
+    QProcess cut;
+    cut.start(QCoreApplication::applicationFilePath(), {"--stop-inside", path});
+    require(cut.waitForFinished() && cut.exitCode() == 3, "The interrupted export did not run");
+    require(content(path) == "whole\r\n", "An export cut by a stop replaced the former file");
+    require(QDir(folder.path()).entryList({"*.csv"}, QDir::Files) == QStringList{"tickets.csv"}, "A cut file looks like an export");
+}
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    if (argc > 2 && QByteArray(argv[1]) == "--stop-inside")
+        ui::number_lens::saveWhole(QString::fromLocal8Bit(argv[2]), [](QIODevice& out, ui::number_lens::ExportRun&) -> QString {
+            out.write(QByteArray(3 << 20, 'x'));
+            std::_Exit(3);
+        }, *std::make_unique<ui::number_lens::ExportRun>());
+    try {
+        checkTickets();
+        checkGaps();
+        if (argc > 1) checkOwnGaps(QString::fromLocal8Bit(argv[1]));
+        checkInterrupted();
+    } catch (const std::exception& failure) {
+        std::cerr << "FAIL number lens export: " << failure.what() << "\n";
+        return 1;
+    }
+    std::cout << "PASS number lens export: 45,678 tickets once each and newest first, same JSON bytes, every page of this "
+                 "computer's reports, no maximum in a selection, no cut file after an error, a cancel, a full disk or a stop\n";
+    return 0;
+}

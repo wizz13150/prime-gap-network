@@ -5,6 +5,7 @@
 #include "science/published_gaps_json.h"
 #include "wallet/core_block_source.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -460,13 +461,14 @@ void checkPackets(const QVector<Fixture>& real)
     require(seen == snapshot.gaps.size(), "gaps were lost between the pages");
 
     const auto& gap = snapshot.gaps.first();
-    const auto csv = publishedGapsCsv(snapshot, gap.lower, "1000");
+    QBuffer file;
+    require(file.open(QIODevice::WriteOnly), "no buffer");
+    writePublishedGapsCsv(snapshot, gap.lower, "1000", file);
+    const auto csv = file.data();
     require(csv.count("\r\n") == snapshot.gaps.size() + 1 && csv.contains(("\"" + gap.lower + "\",\"" + gap.upper + "\"").toUtf8()) &&
                 csv.contains(",\"1\",\"" + gap.request.toUtf8()),
             "the spreadsheet is not complete or not exact");
-    const auto json = publishedGapsJson(snapshot, {}, {});
-    require(json.value("gaps").toArray().size() == snapshot.gaps.size() &&
-                json.value("gaps").toArray().at(0).toObject().value("ticket").toString().isEmpty(),
+    require(publishedGapJson(gap, {}, {}).value("lower") == gap.lower && publishedGapJson(gap, {}, {}).value("ticket").toString().isEmpty(),
             "a ticket number was invented without the grid of the chain");
     require(publishedGapPackets({}, 1).size() == 1, "an empty chain must still answer");
 
@@ -478,7 +480,6 @@ void checkPackets(const QVector<Fixture>& real)
     const auto own = ownGapPackets(scan, 2);
     require(own.size() == 1 && own[0].value("source") == "own" && own[0].value("rows").toArray().at(0).toArray().at(3) == gap.lower,
             "the gaps of this computer are not sent as its own");
-    require(ownGapsCsv(scan, {}, {}).count("\r\n") == 2, "the export of this computer's gaps is incomplete");
 }
 // The Core adapter answers with an error, never silence, once Core is gone.
 void checkCoreAdapter()

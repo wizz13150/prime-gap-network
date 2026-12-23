@@ -7,14 +7,19 @@
 // browser refuses downloads and new windows, so the host does both itself.
 
 #include <QByteArray>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QString>
 #include <QUrl>
 
+#include <atomic>
+#include <exception>
+#include <functional>
 #include <optional>
 
 namespace pgn::ui::number_lens {
@@ -37,6 +42,70 @@ struct ExportFile {
     QString fileName, mimeType;
     QByteArray bytes;
 };
+
+// Writes a file whole or not at all: the rows go to a temporary file beside it, which takes its name only once every
+// byte is there (QSaveFile). An error, an interruption or a closed Horizon leaves the former file, or none.
+// write returns why the file cannot be whole, or nothing. Returns the same, or nothing once the file is saved.
+struct ExportRun {
+    std::atomic<qsizetype> done{0}, total{0};  // rows written, rows in all (0: not known before the end)
+    std::atomic_bool stop{false};              // asked by the user or by a closing Horizon
+    QString note;                              // what the user must know of the saved file; read once it is written
+    std::function<bool(qsizetype, qsizetype)> step()
+    {
+        return [this](qsizetype now, qsizetype all) { done = now; total = all; return !stop; };
+    }
+};
+using ExportWrite = std::function<QString(QIODevice&, ExportRun&)>;
+// A write that a full disk cuts short is not an error for QSaveFile (seen with Qt 6.4.2): it is one here.
+class WholeFile final : public QSaveFile {
+public:
+    using QSaveFile::QSaveFile;
+    bool cut = false;
+
+protected:
+    qint64 writeData(const char* data, qint64 size) override
+    {
+        const auto done = QSaveFile::writeData(data, size);
+        if (done != size) {
+            cut = true;
+            cancelWriting();
+        }
+        return done;
+    }
+};
+inline QString saveWhole(const QString& path, const ExportWrite& write, ExportRun& run)
+{
+    WholeFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) return out.errorString();
+    try {
+        if (const auto why = write(out, run); !why.isEmpty()) return why;
+        if (run.stop) return QStringLiteral("cancelled");
+    } catch (const std::exception& why) {
+        return QString::fromUtf8(why.what());
+    }
+    if (out.commit()) return {};  // refused after any write that failed
+    return out.cut ? QStringLiteral("the disk is full or refuses the file") : out.errorString();
+}
+
+// The bytes QJsonDocument would give for `object` holding `count` rows in its array `key`, one row in memory at a time.
+template <class Row>
+void writeJsonRows(QIODevice& out, QJsonObject object, const QString& key, qsizetype count, Row row,
+                   const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+{
+    object.insert(key, QJsonArray{});
+    const auto frame = QJsonDocument(object).toJson(QJsonDocument::Indented);
+    const auto open = "\n    \"" + key.toUtf8() + "\": [\n";
+    const auto at = frame.indexOf(open) + open.size();
+    out.write(frame.left(at));
+    for (qsizetype i = 0; i < count; ++i) {
+        if (step && !step(i, count)) return;
+        auto text = QJsonDocument(row(i)).toJson(QJsonDocument::Indented);
+        text.chop(1);
+        text.replace("\n", "\n        ");
+        out.write("        " + text + (i + 1 < count ? ",\n" : "\n"));
+    }
+    out.write(frame.mid(at));
+}
 
 inline bool exportFileName(const QString& name)
 {
@@ -79,7 +148,6 @@ inline std::optional<QByteArray> selectionCsv(const QJsonArray& rows, QString* e
     static const QRegularExpression request(QStringLiteral("^[A-Za-z0-9_.:-]{1,96}$")), prime(QStringLiteral("^[1-9][0-9]{0,79}$"));
     const auto fail = [error](const QString& why) { if (error) *error = why; return std::optional<QByteArray>{}; };
     if (rows.isEmpty()) return fail(QStringLiteral("the selection is empty"));
-    if (rows.size() > 50000) return fail(QStringLiteral("the selection holds more than 50,000 gaps"));
     QByteArray out("block,report,lower_prime,upper_prime,gap,merit\n");
     for (const auto& value : rows) {
         const auto row = value.toArray();
