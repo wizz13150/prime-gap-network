@@ -36,6 +36,9 @@ _ANNOUNCED_BYTES = 8 << 20
 MAX_EARLY = 4096
 MAX_EARLY_BYTES = 16 << 20
 MAX_EARLY_REPORT_BYTES = 2 * MAX_GOLD_SCRIPT_BYTES  # what one rosette-claims call can carry
+# Those handed over at another node take half of the room at most: this node's own miners always find theirs.
+MAX_EARLY_RELAYED = MAX_EARLY // 2
+MAX_EARLY_RELAYED_BYTES = MAX_EARLY_BYTES // 2
 _EARLY_LIFETIME = 2 * 3600  # the ticket hour, then as long again for its audit to reach a block
 _EARLY_STATES = 100         # keys per getpgnauditstate call (Core's batch bound)
 _EARLY_JUDGED = 64          # audited reports whose early claims are judged in one relay turn
@@ -199,6 +202,7 @@ class CompactGoldRosettes:
         self.database = database
         self.clock = clock
         self.revision = 0       # moves with the waiting claims: the relay rebuilds its list only then
+        self.early_revision = 0  # the same for the claims waiting for their audit
         self._swept = None, None
         self._ripened = None    # the head at which the early claims were last judged
         with closing(sqlite3.connect(database)) as db, db:
@@ -442,6 +446,7 @@ class CompactGoldRosettes:
         except sqlite3.Error as error:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
         self.revision += 1
+        self.early_revision += bool(processed)
 
     # ------------------------------------------------------------ claims handed over before their audit's block
     def _too_early(self, head, script):
@@ -496,7 +501,86 @@ class CompactGoldRosettes:
                     raise
         except sqlite3.Error as error:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
+        self.early_revision += bool(added)
         return requests
+
+    # A claim waiting for its audit travels too (Alex, 23 Dec 2026: the rosettes of a report not audited yet showed at
+    # the node of its miner alone). Core cannot judge it before the audit's block, but its place in the report can be
+    # checked here: it opens the scientific root the report was signed with. A neighbour can therefore only pass on
+    # what the owner of the report committed, and nothing is paid from here: _ripen asks Core as for any other.
+    def early_known(self, entry):
+        """True when this near miss waits here for its audit already, whatever the encoding of its proof."""
+        key = claim_wire_key(entry)
+        with closing(sqlite3.connect(self.database)) as db:
+            return any(_key_or_none(wire) == key for wire in self._early_of(db, key[0]))
+
+    def _early_of(self, db, request):
+        # An entry starts with its request: the key of the table finds them, no other proof is read.
+        return [wire for wire, in db.execute("""SELECT entry FROM compact_gold_rosette_early
+                                                WHERE genesis=? AND entry BETWEEN ? AND ?""",
+                                             (self.gateway.genesis, request, request + b"\xff" * 8))]
+
+    def early_matches(self, entry):
+        """Whether this claim opens the report held here for its ticket; None while no such report is held."""
+        from ticket_intent import _id, _tagged_hash
+        (request, ticket, _, _, root), _ = _preview_record(entry)  # ValueError: not one committed record
+        with closing(sqlite3.connect(self.database)) as db:
+            if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                             AND name='compact_gold_reports'""").fetchone() is None:
+                return None
+            row = db.execute("SELECT scientific_root FROM compact_gold_reports WHERE genesis=? AND request_id=?",
+                             (self.gateway.genesis, request)).fetchone()
+        if row is None:
+            return None
+        return row[0] == root and _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request))).hex() == ticket
+
+    def early_room(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            count, size = db.execute("""SELECT COUNT(*), COALESCE(SUM(LENGTH(entry)),0)
+                                        FROM compact_gold_rosette_early WHERE genesis=?""",
+                                     (self.gateway.genesis,)).fetchone()
+        return count < MAX_EARLY_RELAYED and size < MAX_EARLY_RELAYED_BYTES
+
+    def receive_early(self, entry):
+        """Keep a neighbour's claim early_matches accepted, within the relayed share of the bounds. Returns whether
+        it was added; one already here, or already judged by Core, is not."""
+        key, genesis = claim_wire_key(entry), self.gateway.genesis
+        request = key[0][::-1].hex()
+        if self.held(entry) is not None:
+            return False
+        with closing(sqlite3.connect(self.database, timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")  # the bounds and the insertion in one writer, as _too_early
+            try:
+                count, size = db.execute("""SELECT COUNT(*), COALESCE(SUM(LENGTH(entry)),0)
+                                            FROM compact_gold_rosette_early WHERE genesis=?""", (genesis,)).fetchone()
+                wires = self._early_of(db, key[0])
+                added = (count < MAX_EARLY_RELAYED and size + len(entry) <= MAX_EARLY_RELAYED_BYTES
+                         and sum(map(len, wires)) + len(entry) <= MAX_EARLY_REPORT_BYTES
+                         and all(_key_or_none(wire) != key for wire in wires))
+                if added:
+                    db.execute("INSERT OR IGNORE INTO compact_gold_rosette_early VALUES (?,?,?,?)",
+                               (genesis, request, entry, int(self.clock())))
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        self.early_revision += added
+        return added
+
+    def early_waiting(self, limit):
+        """The claims waiting here for their audit that the neighbours are told of, the newest first."""
+        entries, size = [], 0
+        with closing(sqlite3.connect(self.database)) as db:
+            for wire, in db.execute("""SELECT entry FROM compact_gold_rosette_early WHERE genesis=? AND received>=?
+                                       ORDER BY rowid DESC LIMIT ?""",
+                                    (self.gateway.genesis, int(self.clock()) - _EARLY_LIFETIME, limit)):
+                if type(wire) is not bytes:
+                    continue
+                size += len(wire)
+                if size > _ANNOUNCED_BYTES:
+                    break
+                entries.append(wire)
+        return entries
 
     def _waiting_for(self, requests):
         with closing(sqlite3.connect(self.database)) as db:

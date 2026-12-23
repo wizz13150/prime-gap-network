@@ -57,6 +57,7 @@ from work_relay import MAX_PIECE, STALE
 REPORT = "report"
 AUDIT = "audit"
 ROSETTE = "rosette"
+EARLY_ROSETTE = "early-rosette"
 MAX_REPORT_BYTES = MAX_PIECE   # the relay's own piece limit, well under the Core's 64 KB frame
 MAX_AUDIT_BYTES = MAX_PIECE
 HELD_REPORTS = 1024            # reports remembered for announcement, newest kept
@@ -65,6 +66,7 @@ ROSETTE_DOMAIN = b"PGN/RELAY-ROSETTE/1\0"
 MAX_ROSETTE_BYTES = MAX_PIECE  # measured on chain 551f12d3: 4 KB each
 HELD_ROSETTES = 1024           # unpaid near misses announced per sweep: the oldest and the newest (a block carries about 100)
 ROSETTE_CHECKS = 600           # neighbours' near misses this node's Core verifies per minute at most
+HELD_EARLY_ROSETTES = 512      # near misses waiting for their audit announced per sweep, the newest
 ROSETTE_REANNOUNCE = 60.0      # seconds between two announcements of the same waiting near misses
 REPORT_SCOPE = frozenset({"anchor", "actor_script", "round", "head_hash"})
 REPORT_ROOTS = frozenset({"count_root", "scientific_root", "signature"})
@@ -606,6 +608,64 @@ class RosetteKind:
         return held
 
 
+class EarlyRosetteKind:
+    """Near misses of a report whose audit no block carries yet: every node shows them, not the miner's own alone.
+
+    Same bytes as a RosetteKind piece. Core judges a claim only once the audit is in a block; until then a node keeps
+    one that opens the report it holds itself (CompactGoldRosettes.early_matches) and asks Core later, as it does for
+    the claims its own miners hand over. A node that does not carry this kind drops the piece without a strike."""
+
+    name = EARLY_ROSETTE
+
+    def __init__(self, gateway):
+        self.gateway = gateway
+        self._pieces = None, []
+
+    @property
+    def queue(self):
+        return self.gateway.gold_settlement.rosettes
+
+    def verify(self, data):
+        queue = self.queue
+        try:
+            genesis, entry = decode_rosette(data)
+        except ValueError:
+            return False
+        if genesis != self.gateway.genesis:
+            return False
+        if queue.held(entry) is not None:
+            return STALE  # its audit is known here already: the ordinary kind carries it
+        try:
+            matches = queue.early_matches(entry)
+        except (ValueError, OverflowError):
+            return STALE  # not one committed record: a node hands on what its own miners gave it, it did not lie
+        if matches is None:
+            return None  # its report travels too
+        if not matches:
+            return STALE  # another report of the same ticket: nobody lied
+        if queue.early_known(entry):
+            return True
+        return True if queue.early_room() else None
+
+    def wake_keys(self, data):
+        """Judged again at each new head, and before that at the relay's own delays: its report may be on its way."""
+        return {("head",)}, ()
+
+    def deliver(self, data):
+        return self.queue.receive_early(decode_rosette(data)[1])
+
+    def pieces(self):
+        g, queue = self.gateway, self.queue
+        revision = queue.early_revision
+        if self._pieces[0] != revision:
+            try:
+                pieces = [encode_rosette(g.genesis, entry) for entry in queue.early_waiting(HELD_EARLY_ROSETTES)]
+            except sqlite3.Error:
+                return self._pieces[1]
+            self._pieces = revision, [piece for piece in pieces if len(piece) <= MAX_ROSETTE_BYTES]
+        return self._pieces[1]
+
+
 def register_report_kinds(relay, gateway):
     """Carry reports, audit offers and near misses on this engine's relay, when its gateway serves them."""
     kinds = []
@@ -618,4 +678,5 @@ def register_report_kinds(relay, gateway):
     if getattr(getattr(gateway, "gold_settlement", None), "rosettes", None) is not None:
         kinds.append(relay.add_kind(RosetteKind(gateway, reannounce=relay.reannounce,
                                                 wake=getattr(relay, "wake_for", None))))
+        kinds.append(relay.add_kind(EarlyRosetteKind(gateway)))
     return kinds
