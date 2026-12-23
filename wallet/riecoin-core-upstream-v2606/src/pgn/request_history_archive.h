@@ -3,6 +3,8 @@
 #include <pgn/ticket_request_confirmation.h>
 #include <dbwrapper.h>
 
+#include <deque>
+
 class ChainstateManager;
 
 namespace pgn::core {
@@ -14,6 +16,12 @@ enum class ReplayCacheStorage {Persistent, MemoryOnly};
 class NativeRequestHistoryArchive {
     mutable CDBWrapper m_db;
     const ChainstateManager* m_block_source{};
+    // The records authenticated last by this process, under the hash of their block, oldest first. One Gold block
+    // reads the same few blocks before it many times.
+    struct Authenticated {VerifiedNativeRequestBlock block;size_t bytes;};
+    static constexpr size_t AUTHENTICATED_BYTES{32*1024*1024},AUTHENTICATED_BLOCKS{256};
+    mutable std::deque<Authenticated> m_authenticated;
+    mutable size_t m_authenticated_bytes{};
 public:
     void SetBlockSource(const ChainstateManager& source) { m_block_source=&source; }
     const ChainstateManager* BlockSource() const { return m_block_source; }
