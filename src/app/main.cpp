@@ -1,4 +1,5 @@
 #include "ui/render/network_status_label.h"
+#include "science/record_submissions.h"
 #include "app/live_gpu_sampler.h"
 #include "app/horizon_user_paths.h"
 #include "app/horizon_startup.h"
@@ -1620,6 +1621,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(auto* explorer=inspectWallet?dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")):nullptr){
   *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
+  // The Explorer names a miner as the chat does, and measures a Gold against the world records RESULTS keeps. Read only.
+  explorer->minerName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& script){return weak?weak->property("pgn_miner_names").toHash().value(script).toString():QString{};};
+  explorer->worldRecords=[file=pgn::app::mutableDataRoot(root)+"/testnet/record-reference.json"]{
+   QHash<quint64,double> merits;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return merits;
+   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(const double start=it.value().toDouble();start>2)merits.insert(it.key(),it.key()/std::log(start));
+   return merits;};
   if(networkWork){
    // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).
    networkWork->readRewardsBatch=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QStringList& numbers,const QStringList& requests,std::function<void(pgn::ui::NetworkWorkView::RewardsBatch)> done){

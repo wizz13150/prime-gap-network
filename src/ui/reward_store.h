@@ -36,7 +36,7 @@ public:
     // Gold, Silver, Bronze and Rust paid to one ticket, and the best merit of its Golds (below zero when it has none).
     struct Ticket { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
     // One block in one line: its Gold, the rosettes and the coins it pays.
-    struct Summary { int height{};qint64 time{},target{};bool gold{};QString owner;quint64 gap{};double merit{std::nan("")};int rosettes[3]{};qint64 rosetteCoins{},coins{};
+    struct Summary { int height{};QString hash;qint64 time{},target{};bool gold{};QString owner;quint64 gap{};double merit{std::nan("")};int rosettes[3]{};qint64 rosetteCoins{},coins{};
         double searched{};   // positions of the ranges settled in the PowerSeconds before this block, itself included
         double power()const{return searched/double(PowerSeconds);} };
     static constexpr qint64 PowerSeconds=3*3600;
@@ -66,10 +66,20 @@ public:
         if(sqlite3_open_v2(file.toUtf8().constData(),&db_,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
         sqlite3_busy_timeout(db_,1000);return open_=true;
     }
+    // The same file, for the thread that keeps the pages of reports: the interface never waits for that write.
+    bool openToKeepReports(const QString& file){
+        close();if(file.isEmpty())return false;path_=file;
+        if(sqlite3_open_v2(file.toUtf8().constData(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
+        sqlite3_busy_timeout(db_,5000);auto db=base();SqlQuery q(db);return open_=q.exec("PRAGMA synchronous=NORMAL")&&q.exec("PRAGMA wal_autocheckpoint=0")&&q.exec("PRAGMA journal_size_limit=2097152");
+    }
     void close(){open_=false;if(!db_)return;sqlite3_close_v2(db_);db_=nullptr;}
     QString lastError()const{return error_;}
-    void clear(){if(!open_)return;auto db=base();db.transaction();SqlQuery q(db);
-        for(const auto* table:{"block","report","award","total","ranked","audited","summary"})q.exec(QString("DELETE FROM %1").arg(QString::fromLatin1(table)));q.exec("DELETE FROM meta WHERE key<>'identity'");if(!db.commit())db.rollback();}
+    void clear(){if(!open_)return;auto db=base();SqlQuery q(db);q.exec("PRAGMA busy_timeout=2000");db.transaction();  // a page of reports may be being kept beside
+        for(const auto* table:{"block","report","award","total","ranked","audited","summary"})q.exec(QString("DELETE FROM %1").arg(QString::fromLatin1(table)));q.exec("DELETE FROM meta WHERE key<>'identity' AND key<>'era'");setMeta(db,"era",era(db)+1);if(!db.commit())db.rollback();q.exec("PRAGMA busy_timeout=250");}
+    // Counts the times the store was emptied: a page of reports asked before that is not kept after it.
+    qint64 era()const{auto db=base();return era(db);}
+    // False until one whole pass brought every report with its auditors, and while a pass was cut short.
+    bool reportsComplete()const{if(!open_)return true;auto db=base();return meta(db,"audited").toBool()&&!meta(db,"pass_open").toBool();}
 
     // ---- Writing ----
     // One transaction per block: its rewards, the running totals and the ledger that expects the next block.
@@ -81,21 +91,35 @@ public:
         if(kept&&db.commit()){tidy();return true;}db.rollback();return false;
     }
     // The node lists the newest reports first. A pass over its list ends at the first report a finished pass already
-    // brought; a pass that was cut short leaves older reports out, so the next one reads the whole list.
-    bool beginReports(bool whole=false){
-        if(!open_)return false;auto db=base();pass_=meta(db,"pass").toLongLong()+1;// Until 21 Dec 2026 the reports without a Gold were kept without their ticket number: the list is read whole once.
-        joins_=!whole&&!meta(db,"pass_open").toBool()&&meta(db,"numbered").toBool()
-            &&meta(db,"audited").toBool();  // 23 Dec 2026: the auditors are kept too, the list is read whole once more
-        return setMeta(db,"pass",pass_);
+    // brought. A pass cut short (Horizon closed) goes on where it was: its number and how far it read are kept.
+    struct ReportsStep { bool kept{},done{};int next{}; };
+    // One page of the list, read at this offset. The answer says where the next page starts, or that the pass is over.
+    ReportsStep keepReports(const QVector<Report>& reports,int offset,bool whole,qint64 era){
+        if(!open_)return {};auto db=base();era_=era;if(this->era(db)!=era)return {};
+        if(offset==0){if(!beginReports(whole))return {};}else{pass_=meta(db,"pass").toLongLong();joins_=meta(db,"joins").toBool();}
+        bool joined=false,again=false;const int read=offset+int(reports.size());const int reached=meta(db,"reached").toInt();
+        if(!addReports(reports,&joined,&again))return {};
+        if(joined||reports.size()<100)return {endReports(),true,0};
+        if(read>reached&&!setMeta(db,"reached",read))return {};
+        // The new reports are read: the ones this pass read before it was cut are passed over, but for one page of margin.
+        return {true,false,again?std::max(read,reached-100):read};
     }
-    // joined: this page reached the reports of an earlier pass.
-    bool addReports(const QVector<Report>& reports,bool* joined=nullptr){
+    bool beginReports(bool whole=false){
+        if(!open_)return false;auto db=base();const bool cut=meta(db,"pass_open").toBool();if(cut&&!whole&&meta(db,"reached").toInt()>0){pass_=meta(db,"pass").toLongLong();joins_=meta(db,"joins").toBool();return true;}
+        pass_=meta(db,"pass").toLongLong()+1;// Until 21 Dec 2026 the reports without a Gold were kept without their ticket number: the list is read whole once.
+        joins_=!whole&&!cut&&meta(db,"numbered").toBool()
+            &&meta(db,"audited").toBool();  // 23 Dec 2026: the auditors are kept too, the list is read whole once more
+        return setMeta(db,"pass",pass_)&&setMeta(db,"joins",joins_)&&setMeta(db,"reached",0);
+    }
+    // joined: this page reached the reports of an earlier pass. again: it holds reports this very pass already read.
+    bool addReports(const QVector<Report>& reports,bool* joined=nullptr,bool* again=nullptr){
         bool met=false;if(joined)*joined=false;if(!open_)return false;auto db=base();if(!db.transaction())return false;
-        const bool kept=[&]{
-            SqlQuery seen(db),q(db),audit(db);audit.prepare("INSERT OR REPLACE INTO audited(request,slot,auditor) VALUES(?,?,?)");seen.prepare("SELECT 1 FROM report WHERE request=? AND pass<?");
+        const bool kept=[&]{if(era_>=0&&era(db)!=era_)return false;
+            SqlQuery seen(db),mine(db),q(db),audit(db);audit.prepare("INSERT OR REPLACE INTO audited(request,slot,auditor) VALUES(?,?,?)");seen.prepare("SELECT 1 FROM report WHERE request=? AND pass<?");mine.prepare("SELECT 1 FROM report WHERE request=? AND pass=?");
             q.prepare("INSERT OR REPLACE INTO report(request,ticket_request,ticket_number,owner,ticket,details_root,start,end,height,target_height,pass) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
             for(const auto& r:reports){
                 if(joins_&&!met){seen.bindValue(0,text(r.request));seen.bindValue(1,pass_);if(!seen.exec())return false;met=seen.next();seen.finish();}
+                if(again&&!*again){mine.bindValue(0,text(r.request));mine.bindValue(1,pass_);if(!mine.exec())return false;*again=mine.next();mine.finish();}
                 const QVariant values[]{text(r.request),text(r.ticketRequest),text(r.ticketNumber),text(r.owner),text(r.ticket),text(r.detailsRoot),text(r.start),text(r.end),r.height,r.targetHeight,pass_};
                 for(int i=0;i<11;++i)q.bindValue(i,values[i]);if(!q.exec())return false;
                 for(int slot=0;slot<r.auditors.size();++slot){audit.bindValue(0,text(r.request));audit.bindValue(1,slot);audit.bindValue(2,text(r.auditors[slot]));if(!audit.exec())return false;}}
@@ -107,7 +131,7 @@ public:
         if(!open_)return false;auto db=base();if(!db.transaction())return false;SqlQuery q(db);
         if(q.exec("UPDATE award SET ticket_number=(SELECT ticket_number FROM report WHERE report.request=award.request) "
                   "WHERE ticket_number='' AND request<>'' AND EXISTS(SELECT 1 FROM report WHERE report.request=award.request AND ticket_number<>'')")
-           &&setMeta(db,"pass_open",false)&&setMeta(db,"numbered",true)&&setMeta(db,"audited",true)&&db.commit())return true;
+           &&setMeta(db,"pass_open",false)&&setMeta(db,"reached",0)&&setMeta(db,"numbered",true)&&setMeta(db,"audited",true)&&db.commit())return true;
         db.rollback();return false;
     }
 
@@ -202,10 +226,10 @@ public:
     // The blocks from `from` to `to`, oldest first, each with the power of the network at its time when asked.
     QVector<Summary> summaries(int from,int to,bool power=false)const{
         QVector<Summary> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
-        q.prepare("SELECT b.height,b.time,b.target,b.gold,s.owner,s.gap,s.merit,s.silver,s.bronze,s.rust,s.rosette_coin,s.coin FROM block b LEFT JOIN summary s ON s.height=b.height WHERE b.height BETWEEN ? AND ? ORDER BY b.height");
+        q.prepare("SELECT b.height,b.time,b.target,b.gold,s.owner,s.gap,s.merit,s.silver,s.bronze,s.rust,s.rosette_coin,s.coin,b.hash FROM block b LEFT JOIN summary s ON s.height=b.height WHERE b.height BETWEEN ? AND ? ORDER BY b.height");
         q.addBindValue(from);q.addBindValue(to);if(!q.exec())return out;
         while(q.next()){Summary s;s.height=q.value(0).toInt();s.time=q.value(1).toLongLong();s.target=q.value(2).toLongLong();s.gold=q.value(3).toBool();s.owner=q.value(4).toString();s.gap=q.value(5).toULongLong();if(!q.value(6).isNull())s.merit=q.value(6).toDouble();
-            for(int i=0;i<3;++i)s.rosettes[i]=q.value(7+i).toInt();s.rosetteCoins=q.value(10).toLongLong();s.coins=q.value(11).toLongLong();out.append(s);}
+            for(int i=0;i<3;++i)s.rosettes[i]=q.value(7+i).toInt();s.rosetteCoins=q.value(10).toLongLong();s.coins=q.value(11).toLongLong();s.hash=q.value(12).toString();out.append(s);}
         if(power&&!out.isEmpty())addPower(out);return out;
     }
     // The height of the oldest block that is not older than this time.
@@ -227,6 +251,13 @@ public:
         for(const int span:{100,1000}){q.prepare("SELECT owner,COUNT(*) FROM award WHERE grp=0 AND height>? GROUP BY owner");q.addBindValue(tip-span);if(q.exec())while(q.next())if(at.contains(q.value(0).toString()))(span==100?out[at[q.value(0).toString()]].last100:out[at[q.value(0).toString()]].last1000)=q.value(1).toLongLong();}
         for(auto& m:out)if(m.golds)for(const bool newest:{false,true}){q.prepare(QString("SELECT height FROM award WHERE owner=? AND grp=0 ORDER BY height%1 LIMIT 1").arg(newest?" DESC":""));q.addBindValue(m.owner);if(q.exec()&&q.next())(newest?m.last:m.first)=q.value(0).toInt();q.finish();}
         std::sort(out.begin(),out.end(),[](const Miner& a,const Miner& b){return a.last100!=b.last100?a.last100>b.last100:a.golds!=b.golds?a.golds>b.golds:a.rosettes!=b.rosettes?a.rosettes>b.rosettes:a.owner<b.owner;});return out;
+    }
+    // The best Golds of the chain by merit, best first, with the best merit before each of them.
+    struct Best { Award gold;double before{std::nan("")}; };
+    QVector<Best> bestGolds(qint64 offset,int limit)const{
+        QVector<Best> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
+        q.prepare("SELECT "+columns()+",best FROM award INDEXED BY award_merit WHERE grp=0 AND merit IS NOT NULL ORDER BY merit DESC,height LIMIT ? OFFSET ?");q.addBindValue(limit);q.addBindValue(offset);
+        if(q.exec())while(q.next()){Best b;b.gold=award(q);if(!q.value(14).isNull())b.before=q.value(14).toDouble();out.append(b);}return out;
     }
     // A block whose hash starts with these characters, for the search field.
     int blockLike(const QString& start)const{if(!open_||start.size()<4)return -1;SqlQuery q(base());q.prepare("SELECT height FROM block INDEXED BY block_hash WHERE hash>=? AND hash<? LIMIT 1");q.addBindValue(start);q.addBindValue(start+"g");return q.exec()&&q.next()?q.value(0).toInt():-1;}
@@ -330,7 +361,7 @@ private:
             "CREATE TABLE IF NOT EXISTS summary(height INTEGER PRIMARY KEY,owner TEXT NOT NULL,gap INTEGER NOT NULL,merit REAL,silver INTEGER NOT NULL,bronze INTEGER NOT NULL,rust INTEGER NOT NULL,rosette_coin INTEGER NOT NULL,coin INTEGER NOT NULL)",
             // An earlier Horizon that empties this file knows nothing of the lines: they go with their blocks.
             "CREATE TRIGGER IF NOT EXISTS summary_gone AFTER DELETE ON block BEGIN DELETE FROM summary WHERE height=OLD.height; END",
-            "CREATE INDEX IF NOT EXISTS report_height ON report(height)","CREATE INDEX IF NOT EXISTS report_number ON report(ticket_number)","CREATE INDEX IF NOT EXISTS award_claimed ON award(claimed_at) WHERE grp=1","CREATE INDEX IF NOT EXISTS block_time ON block(time)","CREATE INDEX IF NOT EXISTS block_hash ON block(hash)"})
+            "CREATE INDEX IF NOT EXISTS report_height ON report(height)","CREATE INDEX IF NOT EXISTS report_number ON report(ticket_number)","CREATE INDEX IF NOT EXISTS award_merit ON award(merit DESC,height) WHERE grp=0 AND merit IS NOT NULL","CREATE INDEX IF NOT EXISTS award_claimed ON award(claimed_at) WHERE grp=1","CREATE INDEX IF NOT EXISTS block_time ON block(time)","CREATE INDEX IF NOT EXISTS block_hash ON block(hash)"})
             if(!q.exec(QString::fromLatin1(sql)))return failed();
         if(!q.exec("CREATE INDEX IF NOT EXISTS award_record ON award(height DESC) WHERE grp=0 AND "+record()))return failed();
         if(!identity.isValid()&&!setMeta(db,"identity",identity_))return failed();
@@ -346,8 +377,9 @@ private:
         if(done&&!kept.isEmpty()){Ledger ledger{Policy{}};done=ledger.restore(kept);if(done){ledger.shiftTickets(MovedTickets);done=setMeta(db,"ledger",ledger.save());}}
         if(done&&setMeta(db,"identity",identity_)&&db.commit())return true;db.rollback();return false;
     }
+    static qint64 era(SqlBase& db){return meta(db,"era").toLongLong();}
     static bool hasTable(SqlBase& db,const char* name){SqlQuery q(db);q.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");q.addBindValue(QString::fromLatin1(name));return q.exec()&&q.next();}
-    sqlite3* db_{};QString path_,identity_,before_,error_;bool open_{},joins_{};qint64 pass_{};
+    sqlite3* db_{};QString path_,identity_,before_,error_;bool open_{},joins_{};qint64 pass_{},era_{-1};
     std::shared_ptr<std::atomic_bool> tidying_{std::make_shared<std::atomic_bool>(false)};
 };
 }

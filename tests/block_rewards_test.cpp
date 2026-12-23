@@ -203,17 +203,19 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
          else if(method=="getblockhash")done(hashOf(params[0].toInt()),{});
          else done(QJsonObject{{"time",1700000000},{"merit_target_q16",28*65536}},{});};
      services.rewardsDirectory=folder.path();
-     const auto opened=[&]{coinbases=0;BlockExplorerView view(services,nullptr,"test");view.wantRewards();view.presentSnapshot(emptyPage(tip));QApplication::processEvents();return coinbases;};
+     // The reports are kept beside the interface: the read ends some moments later.
+     const auto settle=[](BlockExplorerView& view){QElapsedTimer clock;clock.start();do QApplication::processEvents(QEventLoop::AllEvents,5);while(view.rewardsReading()&&clock.elapsed()<10000);require(!view.rewardsReading(),"the read of the rewards never ends");};
+     const auto opened=[&]{coinbases=0;BlockExplorerView view(services,nullptr,"test");view.wantRewards();view.presentSnapshot(emptyPage(tip));settle(view);return coinbases;};
      require(opened()==30,"the first opening does not read the whole chain");
      require(opened()==0,"a second opening reads the chain again");
      tip=33;require(opened()==3,"an opening after new blocks reads more than them");
      branch='b';require(opened()==33,"blocks of an abandoned branch were kept");
      require(opened()==0,"the new branch was not kept");
      // Tab 02 alone is open: the new blocks are read without another snapshot of the explorer.
-     {coinbases=0;BlockExplorerView view(services,nullptr,"test");view.wantRewards();view.presentSnapshot(emptyPage(tip));QApplication::processEvents();
-      int read=0;view.onRewardsRead=[&]{++read;};tip=36;view.followTip(tip);QApplication::processEvents();
+     {coinbases=0;BlockExplorerView view(services,nullptr,"test");view.wantRewards();view.presentSnapshot(emptyPage(tip));settle(view);
+      int read=0;view.onRewardsRead=[&]{++read;};tip=36;view.followTip(tip);settle(view);
       require(coinbases==3&&read>0,"tab 02 does not read the blocks that arrive while it is open");
-      view.followTip(tip);view.followTip(tip-1);QApplication::processEvents();require(coinbases==3,"the same tip is read twice");}
+      view.followTip(tip);view.followTip(tip-1);settle(view);require(coinbases==3,"the same tip is read twice");}
      tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
      tip=36;require(opened()==0,"a node that caught up read everything again");}
     // What the explorer shows of a block: who won it, what it inscribed, what it settled, and who audited.
@@ -231,6 +233,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      const auto two=store.settled(2);require(two.size()==1&&two[0].report.ticketNumber=="9"&&two[0].report.auditors==QStringList{"bb","aa"}&&two[0].paid==QList<int>{2,0,1,0},"a settled ticket lost its auditors or what it was paid");
      require(store.ticketSettled("8").size()==1&&store.ticketSettled("8")[0].report.auditors==QStringList{"aa","aa"}&&store.ticketSettled("").isEmpty(),"the report of a ticket is not found by its number");
      const auto who=store.miners(3);require(who.size()==2&&who[0].owner=="aa"&&who[0].last100==2&&who[0].golds==2&&who[0].first==1&&who[0].last==3&&who[0].rosettes==2&&who[0].coins==250&&who[1].last1000==1,"the shares of the miners are wrong");
+     const auto best=store.bestGolds(0,2);require(best.size()==2&&best[0].gold.height==1&&std::isnan(best[0].before)&&best[1].gold.height==2&&std::abs(best[1].before-28.5)<1e-9&&store.bestGolds(2,5).size()==1,"the best Golds are not in order");
      require(store.heightAt(10001)==2&&store.blockLike(QString(63,'0'))==1&&store.blockLike("ffff")<0,"a block is not found by its time or by the start of its hash");
      // A file kept by an earlier version has no lines: they are made once from what it holds, and its list is read again.
      store.close();sqlite3* raw{};require(sqlite3_open(QDir(folder.path()).filePath(genesis.left(16)+"-rewards.sqlite").toUtf8().constData(),&raw)==SQLITE_OK,"fixture file");
@@ -238,6 +241,15 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      require(store.open(folder.path(),genesis,"policy")&&store.summaries(1,3).size()==3&&store.summaries(2,2)[0].rosetteCoins==33,"the blocks already read got no line");
      bool joined=true;require(store.beginReports()&&store.addReports({settled("9","aa",2,{"bb","aa"})},&joined)&&!joined&&store.addReports({settled("8","bb",1,{"aa","aa"})},&joined)&&!joined&&store.endReports()&&store.settled(1)[0].report.auditors.size()==2,"the auditors of the reports already kept were not read once");
      require(store.beginReports()&&store.addReports({settled("9","aa",2,{"bb","aa"})},&joined)&&joined&&store.endReports(),"the whole list is read again at each pass");
+     // The list of 451 reports is cut after three pages; 30 new ones come first meanwhile. The pass goes on where it was: nothing is
+     // missed, and the pages already read are not asked for again. A store emptied meanwhile refuses the page.
+     {QTemporaryDir place;QVector<rewards::Report> list;for(int n=450;n>=0;--n)list.append(settled(QByteArray::number(1000+n).constData(),"aa",1,{"bb","cc"}));int asked=0;
+      const auto step=[&](Store& s,int at){++asked;return s.keepReports(list.mid(at,100),at,false,s.era());};
+      {Store s;require(s.open(place.path(),genesis,"policy")&&!s.reportsComplete(),"fixture");for(int at=0;at<300;){const auto r=step(s,at);require(r.kept&&!r.done&&r.next==at+100,"a page of reports was not followed by the next one");at=r.next;}require(!s.reportsComplete(),"a pass cut short is taken as whole");}
+      for(int n=30;n>0;--n)list.prepend(settled(QByteArray::number(2000+n).constData(),"aa",2,{"bb","cc"}));
+      Store s;require(s.openToKeepReports(QDir(place.path()).filePath(genesis.left(16)+"-rewards.sqlite")),"no connection to keep the reports");asked=0;for(int at=0;;){const auto r=step(s,at);require(r.kept,"a page was refused");if(r.done)break;at=r.next;}
+      require(asked==4&&s.reportsComplete()&&s.settled(1).size()==451&&s.settled(2).size()==30&&s.settled(1)[7].report.auditors.size()==2,"a pass cut short did not go on where it was");
+      require(step(s,0).done&&!s.keepReports(list.mid(0,100),0,false,s.era()+1).kept,"a later pass went past the first page, or a page of an emptied store was kept");}
      store.clear();require(store.summaries(1,3).isEmpty()&&store.settled(2).isEmpty()&&store.miners(3).isEmpty(),"a cleared store kept lines");}
     // Rosettes found and not paid yet, read from the node's own file: every miner's, each counted once, none already paid.
     {QTemporaryDir folder;const auto file=folder.filePath("publications.sqlite"),genesis=QString(64,'7');const qint64 target=28*65536;
