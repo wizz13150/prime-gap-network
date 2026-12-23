@@ -288,6 +288,24 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transpa
         }
         show(); search_->setFocus();
     }
+    // Beside a place of a widget (a message's action, a row): above it when there is room, under it otherwise.
+    void openNear(QWidget* in, const QRect& spot)
+    {
+        search_->clear(); fill(); describe({});
+        scroll_->verticalScrollBar()->setValue(0);
+        if (in) {
+            const QPoint top = in->mapToGlobal(spot.topRight()), bottom = in->mapToGlobal(spot.bottomRight());
+            QPoint corner(top.x() - width(), top.y() - height() - 6);
+            if (const auto* screen = in->screen()) {
+                const QRect room = screen->availableGeometry();
+                if (corner.y() < room.top() + 4) corner.setY(bottom.y() + 6);
+                corner.setX(qBound(room.left() + 4, corner.x(), qMax(room.left() + 4, room.right() - width() - 4)));
+                corner.setY(qBound(room.top() + 4, corner.y(), qMax(room.top() + 4, room.bottom() - height() - 4)));
+            }
+            move(corner);
+        }
+        show(); search_->setFocus();
+    }
     SocialEmojiGrid* grid() const { return grid_; }
     QLineEdit* search() const { return search_; }
     // Brings the first category of a tab to the top of the grid.

@@ -36,6 +36,8 @@ struct TimelineRow {
     bool groupStart{true},dayStart{},firstNew{},mentionsMe{};
     Delivery delivery{Delivery::Published};QString deliveryNote;
     QString replyTo,replyAuthor,replyExcerpt;bool replyMissing{};
+    QVector<Reaction> reactions;         // under the message: each emoji, how many members chose it, whether the reader did
+    quint64 reacted()const{quint64 h=0;for(const auto& r:reactions)h=h*131+qHash(r.id)+qHash(r.count.value_or(QString{}))*7+quint64(r.selected)*3+qHash(r.label)*11;return h*59;}
     ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle,cardTimeFallback;
     qint64 cardMerit{-1},cardBeaten{-1},cardHeight{-1},cardGap{-1};QList<int> cardRosettes;
     int editing{};                       // its author is correcting it in place: the height kept for the field, the text left undrawn
@@ -45,7 +47,7 @@ struct TimelineRow {
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
               |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
             ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
-            ^(quint64(editing)*53)^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1);
+            ^(quint64(editing)*53)^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1)^reacted();
     }
 };
 struct TimelineInput {
@@ -126,7 +128,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
     QVector<TimelineRow> rows;rows.reserve(in.entries.size()+in.pending.size()+in.cards.size());
     for(const auto& e:in.entries){
         TimelineRow row;row.id=e.id;row.authorId=e.authorId;row.author=e.author;row.body=e.body;row.time=e.createdUtc;
-        row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;row.nameColor=e.nameColor;row.edited=e.edited;
+        row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;row.nameColor=e.nameColor;row.edited=e.edited;if(e.reactions)row.reactions=*e.reactions;
         answer(row,e.parents);if(!row.own&&timelineMentions(e.body,in.selfNames))row.mentionsMe=true;rows.append(row);
     }
     for(const auto& card:in.cards){

@@ -238,10 +238,12 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
             connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{if(pages_[0].away){rejoinLatest();return;}chat->jumpToLatest();read(0);});
             chat->linkActivated=[this](QString url){confirmLink(url);};
+            chat->reactionClicked=[this](QString id,QString emoji){toggleReaction(id,emoji);};
             // The actions on the message under the pointer: answer, correct one's own where it is, or its whole menu.
             chat->toolActivated=[this,chat](QString id,SocialMessageDelegate::Tool tool,QPoint at){
                 if(id.isEmpty())return;
-                if(tool==SocialMessageDelegate::ToolReply)replyToMessage(id);
+                if(tool==SocialMessageDelegate::ToolReact)pickReaction(id,chat->toolRectOf(id,tool));
+                else if(tool==SocialMessageDelegate::ToolReply)replyToMessage(id);
                 else if(tool==SocialMessageDelegate::ToolEdit){for(const auto& entry:std::as_const(pages_[0].entries))if(entry.id==id&&entry.authorId==identity_.subject){editMessage(id,entry.body,currentChannel());break;}}
                 else if(tool==SocialMessageDelegate::ToolMore){if(auto* item=chat->itemAt(at))chat->setCurrentItem(item);contextMenu(0,at);}};
             // A message found by search, clicked or chosen with Enter, is shown in its conversation (Alex, 18 Dec 2026).
@@ -385,7 +387,8 @@ QWidget* SocialView::makeComposer(int i){
             connect(button,&QPushButton::clicked,this,[this,button]{
                 // Made at the first opening. It carries no Q_OBJECT, so it is found as the frame it is.
                 auto* picker=static_cast<SocialEmojiPicker*>(findChild<QFrame*>("pgn-social-emoji-picker"));
-                if(!picker){picker=new SocialEmojiPicker(this);picker->picked=[this](const QString& text){static_cast<SocialComposeEdit*>(pages_[0].draft)->insert(text);};}
+                if(!picker)picker=new SocialEmojiPicker(this);
+                picker->picked=[this](const QString& text){static_cast<SocialComposeEdit*>(pages_[0].draft)->insert(text);};   // the same picker also serves the reactions
                 picker->openAbove(button);});}
         toolbar->addStretch();
         chatEditor_=new SocialComposeFrame(p.draft);box->addWidget(chatEditor_);
@@ -1435,6 +1438,13 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
         // A message its author corrected takes its new text.
         if(i==0&&!append){QHash<QString,const social::Entry*> fresh;for(const auto& e:data.entries)if(e.edited)fresh.insert(e.id,&e);
             if(!fresh.isEmpty())for(auto& e:p.entries)if(const auto it=fresh.constFind(e.id);it!=fresh.cend()){e.body=(*it)->body;e.edited=true;}}
+        // Reactions follow what the node says now, for the messages of the page it sent; what the reader just asked
+        // stays shown until the node says the same.
+        if(i==0&&!append){QHash<QString,const social::Entry*> now;for(const auto& e:data.entries)now.insert(e.id,&e);
+            for(auto& e:p.entries)if(const auto it=now.constFind(e.id);it!=now.cend())e.reactions=(*it)->reactions;}
+        if(i==0&&!reactionsWanted_.isEmpty()){const auto at=QDateTime::currentMSecsSinceEpoch();
+            for(auto it=reactionsWanted_.begin();it!=reactionsWanted_.end();)if(it->second<at)it=reactionsWanted_.erase(it);else ++it;
+            for(auto& e:p.entries)showWanted(e);}
         // Messages already on screen follow the decisions too: one removed, or written by someone since banned, leaves;
         // a name takes the colour of its role, a pin shows.
         if(i==0&&data.governance){const auto& rules=*data.governance;const auto room=data.channel;
@@ -1813,6 +1823,42 @@ void SocialView::editMessage(const QString& id,const QString& text,const QString
     chatEditHeight_=qBound(52,lines*20+20,196)+24;
     renderChat();
 }
+// What the reader just asked for a reaction, put on a message as the node will say it a moment later.
+void SocialView::showWanted(social::Entry& entry)const{
+    for(auto it=reactionsWanted_.cbegin();it!=reactionsWanted_.cend();++it){
+        const int cut=it.key().indexOf(QChar('\n'));if(cut<0||it.key().left(cut)!=entry.id)continue;
+        const QString emoji=it.key().mid(cut+1);const bool on=it->first;auto list=entry.reactions.value_or(QVector<social::Reaction>{});int found=-1;
+        for(int n=0;n<list.size();++n)if(list[n].id==emoji)found=n;
+        if(found>=0&&list[found].selected==on)continue;
+        if(on){if(found>=0){list[found].selected=true;list[found].count=QString::number(list[found].count.value_or("0").toInt()+1);list[found].label=list[found].label.isEmpty()?QString("You"):"You, "+list[found].label;}
+            else if(list.size()<social::ChatReactionKinds)list.append({emoji,"You",QString("1"),true});}
+        else if(found>=0){const int left=list[found].count.value_or("1").toInt()-1;if(left<=0)list.remove(found);else{list[found].selected=false;list[found].count=QString::number(left);if(list[found].label.startsWith("You, "))list[found].label.remove(0,5);}}
+        if(list.isEmpty())entry.reactions.reset();else entry.reactions=list;}
+}
+// A reaction is signed like any message: the mark, the emoji, and the message it answers. It shows at once and the
+// node confirms it; older Horizons show it as a short reply.
+void SocialView::react(const QString& id,const QString& emoji,bool on){
+    auto& p=pages_[0];if(id.isEmpty()||id.startsWith("pending:")||id.startsWith("card:")||!services_.sendChat||!p.canSend||!social::chatReactionText(emoji)||!SocialMessageDelegate::reactionKnown(emoji))return;
+    social::Entry* entry=nullptr;for(auto& e:p.entries)if(e.id==id)entry=&e;if(!entry)return;
+    bool mine=false;int kinds=0;if(entry->reactions){kinds=entry->reactions->size();for(const auto& r:*entry->reactions)if(r.id==emoji)mine=r.selected;}
+    if(mine==on)return;
+    if(on&&!mine&&kinds>=social::ChatReactionKinds){bool known=false;for(const auto& r:*entry->reactions)known|=r.id==emoji;if(!known){pageState(0,"denied",QString::fromUtf8("This message already has %1 different reactions").arg(social::ChatReactionKinds));return;}}
+    const QString key=id+QChar('\n')+emoji;reactionsWanted_.insert(key,{on,QDateTime::currentMSecsSinceEpoch()+20000});showWanted(*entry);renderChat();
+    const QPointer<SocialView> weak(this);const auto identity=identity_;
+    services_.sendChat({identity_,currentChannel(),QUuid::createUuid().toString(QUuid::WithoutBraces),(on?social::chatReactMark():social::chatUnreactMark())+emoji,{id}},[weak,identity,key](social::SendResult result){
+        if(!weak||weak->identity_!=identity||result.outcome==social::SendOutcome::Waiting)return;
+        if(result.outcome==social::SendOutcome::Rejected||result.outcome==social::SendOutcome::Uncertain){weak->reactionsWanted_.remove(key);weak->pageState(0,"denied",QString::fromUtf8("Reaction not sent \u00b7 ")+result.reason.left(160),result.reason);}
+        weak->read(0);});
+}
+void SocialView::toggleReaction(const QString& id,const QString& emoji){
+    for(const auto& e:std::as_const(pages_[0].entries))if(e.id==id){bool mine=false;if(e.reactions)for(const auto& r:*e.reactions)if(r.id==emoji)mine=r.selected;react(id,emoji,!mine);return;}
+}
+void SocialView::pickReaction(const QString& id,const QRect& spot){
+    if(id.isEmpty()||!services_.sendChat||!pages_[0].canSend)return;
+    auto* picker=static_cast<SocialEmojiPicker*>(findChild<QFrame*>("pgn-social-emoji-picker"));if(!picker)picker=new SocialEmojiPicker(this);
+    picker->picked=[this,id](const QString& text){react(id,text.trimmed(),true);};
+    picker->openNear(pages_[0].list->viewport(),spot);
+}
 // Leaves the correction without saving it.
 void SocialView::endEdit(){
     if(chatEditId_.isEmpty())return;
@@ -1997,6 +2043,8 @@ void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
         connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);if(point.x()<0||point.y()<0)point={24,24};menu->popup(target->mapToGlobal(point));return;}
     if(i==0&&!reading&&!id.startsWith("pending:")){
         auto* reply=menu->addAction("Reply");connect(reply,&QAction::triggered,this,[this,id]{replyToMessage(id);});
+        if(services_.sendChat&&p.canSend){auto* add=menu->addAction(QString::fromUtf8("Add reaction\u2026"));add->setObjectName("pgn-social-add-reaction");
+            connect(add,&QAction::triggered,this,[this,id]{auto* list=pages_[0].list;for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==id){pickReaction(id,list->visualItemRect(list->item(r)).adjusted(0,0,-40,0));break;}});}
         const auto name=p.list->currentItem()&&p.list->currentItem()->data(Qt::UserRole).toString()==id?p.list->currentItem()->data(AuthorRole).toString():QString{};
         QString author=name;if(author.isEmpty())for(int row=0;row<p.list->count();++row)if(p.list->item(row)->data(Qt::UserRole).toString()==id){author=p.list->item(row)->data(AuthorRole).toString();break;}
         if(!author.isEmpty()&&member!=identity_.subject){auto* mention=menu->addAction("Mention "+author.left(40));connect(mention,&QAction::triggered,this,[this,author]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+author+" ");editor->setFocus(Qt::OtherFocusReason);});}

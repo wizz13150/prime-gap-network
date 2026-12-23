@@ -39,7 +39,7 @@ namespace {
 void need(bool good,const char* why){if(!good){std::fprintf(stderr,"FAILED: %s\n",why);std::fflush(stderr);std::exit(1);}}
 QString member(char c){return "0014"+QString(40,c);}
 struct World {
-    QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;
+    QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;QHash<QString,QVector<Reaction>> under;
     std::shared_ptr<const QHash<QString,Face>> faces=std::make_shared<const QHash<QString,Face>>();
     void decide(const QString& who,const QJsonArray& ops){const auto at=qMax(QDateTime::currentMSecsSinceEpoch(),state->latest+1);
         events.append(gov::Event{QString("%1").arg(events.size()+1,64,16,QChar('0')),who,at,ops});state=std::make_shared<const gov::State>(gov::resolve(events,owners));}
@@ -66,7 +66,7 @@ struct World {
             for(int n=begin;n<end;++n){Entry e;const auto& who=people[(n*7+n/3)%people.size()];e.id=QString("%1").arg(n,64,10,QChar('0'));e.author=who.name;e.authorId=who.id;e.body=QString::fromUtf8(lines[(n*3+n/5)%10]);e.bbcode=true;
                 e.createdUtc=QDateTime::currentDateTimeUtc().addSecs(-60*7*(all-n));e.nameColor=rules.nameColor(e.authorId);out.entries<<e;}
             return out;}
-        if(out.channel=="global")for(auto e:messages)if(rules.shows(e.id,e.authorId,"global",e.createdUtc.toMSecsSinceEpoch())){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned("global",e.id);if(edits.contains(e.id)){e.body=edits.value(e.id);e.edited=true;}out.entries<<e;}
+        if(out.channel=="global")for(auto e:messages)if(rules.shows(e.id,e.authorId,"global",e.createdUtc.toMSecsSinceEpoch())){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned("global",e.id);if(under.contains(e.id))e.reactions=under.value(e.id);if(edits.contains(e.id)){e.body=edits.value(e.id);e.edited=true;}out.entries<<e;}
         return out;
     }
 };
@@ -108,6 +108,10 @@ int main(int argc,char** argv){
     // Emoji: the pictures that come with Horizon inside a sentence, and large in a message made only of emoji.
     world.say(gapfan,QString::fromUtf8("A :gap: of merit 31.4 \U0001F525 two audits done :audit: and a :gold: for the block \U0001F389"),3);
     world.say(dejan,QString::fromUtf8(":gold: :theorem: \U0001F44F"),2);
+    // Reactions under two messages, as the node counts them.
+    for(const auto& said:std::as_const(world.messages)){
+        if(said.body.startsWith("Well done!"))world.under[said.id]={{QString::fromUtf8("\U0001F389"),"Rob44444uk, Benxy, Dejan",QString("3"),false},{QString::fromUtf8("\U0001F44D"),"ATH, mart",QString("2"),false}};
+        if(said.body.startsWith("Thanks! Happy"))world.under[said.id]={{QString::fromUtf8("\U0001F525"),"You, Dejan, ATH, Benxy",QString("4"),true},{":gold:","Rob44444uk",QString("1"),false},{":gap:","mart, Dejan",QString("2"),false}};}
     world.messages.last().parents={world.messages[world.messages.size()-2].id};   // an answer: the excerpt above it shows its emoji as pictures too
     const QString spam=world.messages[4].id,pinned=world.messages[0].id;
     // Some members chose a profile picture, the others keep their coloured initials.
@@ -122,6 +126,12 @@ int main(int argc,char** argv){
     // An edit: the new text answers the message and starts with the mark, as the service folds it.
     services.sendChat=[&](SendRequest request,std::function<void(SendResult)> done){
         if(request.bbcode.startsWith(chatEditMark())&&!request.parents.isEmpty())world.edits.insert(request.parents.first(),request.bbcode.mid(chatEditMark().size()).trimmed());
+        else if((request.bbcode.startsWith(chatReactMark())||request.bbcode.startsWith(chatUnreactMark()))&&!request.parents.isEmpty()){   // the reader's own reaction, counted as the node would
+            const bool on=request.bbcode.startsWith(chatReactMark());const auto emoji=request.bbcode.mid((on?chatReactMark():chatUnreactMark()).size());auto& list=world.under[request.parents.first()];int found=-1;
+            for(int n=0;n<list.size();++n)if(list[n].id==emoji)found=n;
+            if(on&&found<0)list.append({emoji,"You",QString("1"),true});
+            else if(on&&!list[found].selected){list[found].selected=true;list[found].count=QString::number(list[found].count.value_or("0").toInt()+1);}
+            else if(!on&&found>=0&&list[found].selected){const int left=list[found].count.value_or("1").toInt()-1;if(left<=0)list.remove(found);else{list[found].selected=false;list[found].count=QString::number(left);}}}
         else world.say(request.identity.subject,request.bbcode,0);
         asked<<"sent";done({request.identity,request.channel,request.requestId,SendOutcome::Posted,QString(64,'9'),{}});};
     ui::SocialView view(temp.filePath("drafts.json"),services);view.resize(1366,768);view.show();view.setIdentity({QString(64,'a'),wizz});view.selectSection(Section::Chat);
@@ -230,6 +240,16 @@ int main(int argc,char** argv){
      need(newer->isHidden(),"The latest messages did not come back");
      QListWidgetItem* general=nullptr;for(int r=0;r<channels->count();++r)if(channels->item(r)->data(Qt::UserRole).toString()=="global")general=channels->item(r);
      if(general){channels->setCurrentItem(general);emit channels->itemClicked(general);for(int i=0;i<20;++i)app.processEvents();}}
+    // Reactions: the reader adds a thumb under their own message by a click on the cell.
+    {auto* chat=static_cast<ui::SocialChatList*>(list);QString target;for(const auto& said:std::as_const(world.messages))if(said.body.startsWith("Well done!"))target=said.id;
+     const QString thumb=QString::fromUtf8("\U0001F44D");const QRect at=chat->reactionRectOf(target,thumb);need(!at.isEmpty()&&list->viewport()->rect().contains(at),"The reactions of a message are not on screen");
+     const QPointF p=at.center(),global=list->viewport()->mapToGlobal(p);
+     QMouseEvent press(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&press);
+     QMouseEvent release(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&release);for(int i=0;i<20;++i)app.processEvents();
+     need(asked.last()=="sent","A click on a reaction signs nothing");list->clearSelection();list->setCurrentItem(nullptr);
+     QHoverEvent over(QEvent::HoverMove,p,global,QPointF(-1,-1));QApplication::sendEvent(list->viewport(),&over);
+     QMouseEvent move(QEvent::MouseMove,p,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&move);for(int i=0;i<10;++i)app.processEvents();
+     save("chat-22-reactions");}
     // The actions on the message under the pointer: answer, correct one's own, the rest of its menu.
     {auto* chat=static_cast<ui::SocialChatList*>(list);QString mine;for(int r=0;r<list->count();++r)if(list->item(r)->data(ui::AuthorIdRole).toString()==wizz&&!list->item(r)->data(Qt::UserRole).toString().startsWith("pending:"))mine=list->item(r)->data(Qt::UserRole).toString();
      need(!mine.isEmpty(),"The conversation of the pictures holds no message of the reader");list->clearSelection();list->setCurrentItem(nullptr);

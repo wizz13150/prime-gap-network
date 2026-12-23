@@ -33,6 +33,7 @@ constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=
 constexpr int BodyPixels=15;
 constexpr int EmojiInline=20;      // an emoji inside a sentence, the height of its line
 constexpr int EmojiAlone=44;       // the emoji of a message made only of emoji, as in Discord
+constexpr int ChipHigh=24,ChipGap=6,ChipTop=4,ChipEmoji=17;   // a reaction under a message: its cell, the room between cells and above them, its picture
 constexpr int EmojiExcerpt=15;     // in the excerpt of the message someone answers
 constexpr int EmojiAloneMost=30;   // beyond that many they are shown at the size of the text
 constexpr int CardGap=6;          // air above and below a chain card
@@ -92,7 +93,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         for(auto cursor=document.find(words);!cursor.isNull();cursor=document.find(words,cursor))cursor.mergeCharFormat(found);
     }
     // Vertical offsets of one row, shared by sizeHint, paint and bodyOrigin.
-    struct Frame { int day{},fresh{},head{},reply{},name{},body{},note{},height{}; };
+    struct Frame { int day{},fresh{},head{},reply{},name{},body{},reactions{},note{},height{}; };
     Frame frame(const social::TimelineRow& row,int width)const{
         namespace M=SocialMessageMetrics;Frame f;int y=0;
         if(row.dayStart){f.day=y;y+=M::DayBand;}
@@ -102,6 +103,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         if(row.groupStart){y+=M::GroupTop;if(!row.replyTo.isEmpty()){f.reply=y;y+=M::ReplyLine;}f.name=y;y+=M::NameLine;}
         else y+=M::GroupedTop;
         f.body=y;y+=row.editing>0?row.editing:layout(row,width).height;
+        if(row.editing<=0&&!row.reactions.isEmpty()){const auto cells=chips(reactionsShown(row),width);if(!cells.isEmpty()){y+=SocialMessageMetrics::ChipTop;f.reactions=y;y+=cells.last().bottom()+1+2;}}
         if(row.delivery==social::Delivery::Failed){f.note=y;y+=M::NoteLine;}
         f.height=y+M::Bottom;return f;
     }
@@ -140,6 +142,7 @@ public:
         if(event&&view&&event->type()==QEvent::ToolTip&&index.isValid()){
             const auto message=row(index);
             if(const auto tool=toolAt(option,index,event->pos());tool!=NoTool){QToolTip::showText(event->globalPos(),toolName(tool),view->viewport());return true;}
+            {QString who;if(!reactionAt(option,index,event->pos(),&who).isEmpty()&&!who.isEmpty()){QToolTip::showText(event->globalPos(),who,view->viewport());return true;}}
             if(message.kind!=social::TimelineRow::Kind::Card&&stampRect(option,index).contains(event->pos())){QToolTip::showText(event->globalPos(),fullStamp(message.time),view->viewport());return true;}
         }
         return QStyledItemDelegate::helpEvent(event,view,option,index);
@@ -218,17 +221,37 @@ public:
         painter->setPen(D::color(D::TextMuted));
         if(right-at>30)painter->drawText(QRect(at,line,right-at,18),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(rest,Qt::ElideRight,right-at));
     }
-    // The actions offered on the message under the pointer, at its top right as in Discord: answer it, correct it
-    // when it is one's own, and the rest of what its menu holds.
-    enum Tool{NoTool,ToolReply,ToolEdit,ToolMore};
+    // The reactions under a message: one rounded cell per emoji, its picture and how many members chose it. One whose
+    // emoji this Horizon cannot draw is left out.
+    static bool reactionKnown(const QString& emoji){const auto spans=SocialEmojiSpans(emoji);return spans.size()==1&&spans[0].start==0&&spans[0].length==emoji.size();}
+    static QVector<social::Reaction> reactionsShown(const social::TimelineRow& row){QVector<social::Reaction> out;for(const auto& r:row.reactions)if(reactionKnown(r.id))out.append(r);return out;}
+    QVector<QRect> chips(const QVector<social::Reaction>& shown,int width)const{   // from the left of the text, top of the first line
+        namespace M=SocialMessageMetrics;const QFontMetrics digits(face(12,QFont::DemiBold));QVector<QRect> out;int x=0,y=0;const int room=bodyWidth(width);
+        for(const auto& r:shown){const int w=8+M::ChipEmoji+5+digits.horizontalAdvance(r.count.value_or("1"))+9;if(x>0&&x+w>room){x=0;y+=M::ChipHigh+M::ChipGap;}out.append({x,y,w,M::ChipHigh});x+=w+M::ChipGap;}
+        return out;}
+    QRect reactionRect(const QStyleOptionViewItem& option,const QModelIndex& index,const QString& emoji)const{
+        const auto message=row(index);const auto f=frame(message,option.rect.width());if(!f.reactions)return {};
+        const auto shown=reactionsShown(message);const auto cells=chips(shown,option.rect.width());
+        for(int n=0;n<shown.size();++n)if(shown[n].id==emoji)return cells[n].translated(option.rect.left()+SocialMessageMetrics::TextLeft,option.rect.top()+f.reactions);
+        return {};}
+    // The reaction under a point of the row: its emoji, and through `tip` who chose it.
+    QString reactionAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point,QString* tip=nullptr)const{
+        const auto message=row(index);if(message.kind!=social::TimelineRow::Kind::Message||message.reactions.isEmpty())return {};
+        const auto f=frame(message,option.rect.width());if(!f.reactions)return {};
+        const auto shown=reactionsShown(message);const auto cells=chips(shown,option.rect.width());const QPoint local=point-QPoint(option.rect.left()+SocialMessageMetrics::TextLeft,option.rect.top()+f.reactions);
+        for(int n=0;n<shown.size();++n)if(cells[n].contains(local)){if(tip)*tip=shown[n].label;return shown[n].id;}
+        return {};}
+    // The actions offered on the message under the pointer, at its top right as in Discord: react to it, answer it,
+    // correct it when it is one's own, and the rest of what its menu holds.
+    enum Tool{NoTool,ToolReply,ToolEdit,ToolMore,ToolReact};
     static constexpr int ToolSide=28,ToolHigh=24;
     void setPointer(QPoint point){pointer_=point;}
     void setCanEdit(bool can){canEdit_=can;}
     bool canEdit()const{return canEdit_;}
     QVector<Tool> tools(const social::TimelineRow& message)const{
         if(message.kind!=social::TimelineRow::Kind::Message||message.delivery!=social::Delivery::Published||message.editing>0||message.id.startsWith("pending:"))return {};
-        QVector<Tool> out{ToolReply};if(message.own&&canEdit_)out<<ToolEdit;out<<ToolMore;return out;}
-    static const char* toolName(Tool tool){return tool==ToolReply?"Reply":tool==ToolEdit?"Edit":tool==ToolMore?"More":"";}
+        QVector<Tool> out;if(canEdit_)out<<ToolReact;out<<ToolReply;if(message.own&&canEdit_)out<<ToolEdit;out<<ToolMore;return out;}
+    static const char* toolName(Tool tool){return tool==ToolReact?"Add reaction":tool==ToolReply?"Reply":tool==ToolEdit?"Edit":tool==ToolMore?"More":"";}
     QRect toolsRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
         const auto message=row(index);const int count=tools(message).size();if(!count)return {};
         const auto f=frame(message,option.rect.width());const auto& r=option.rect;const int top=r.top()+f.head+(message.groupStart?SocialMessageMetrics::GroupTop-4:0)+1;
@@ -336,6 +359,13 @@ public:
             painter->drawText(QRect(r.left()+M::TextLeft,r.top()+f.note,bodyWidth(r.width()),M::NoteLine),Qt::AlignLeft|Qt::AlignVCenter,
                               painter->fontMetrics().elidedText(message.deliveryNote.isEmpty()?QString("Not sent. Press Enter in the message box to try again."):message.deliveryNote,Qt::ElideRight,bodyWidth(r.width())));
         }
+        if(f.reactions){const auto shown=reactionsShown(message);const auto cells=chips(shown,r.width());
+            for(int n=0;n<shown.size();++n){const QRect cell=cells[n].translated(r.left()+M::TextLeft,r.top()+f.reactions);const bool mine=shown[n].selected,on=cell.contains(pointer_);
+                painter->setPen(QPen(D::color(mine?D::AccentDim:on?D::BorderStrong:D::Border),1));painter->setBrush(D::color(mine?D::AccentDeep:on?D::Raised:D::Surface));painter->drawRoundedRect(QRectF(cell).adjusted(.5,.5,-.5,-.5),8,8);
+                SocialEmojiDrawLine(*painter,QRect(cell.left()+8,cell.top()+(M::ChipHigh-M::ChipEmoji)/2,M::ChipEmoji+2,M::ChipEmoji),shown[n].id,M::ChipEmoji);
+                painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(mine?D::Text:D::TextSoft));
+                painter->drawText(QRect(cell.left()+8+M::ChipEmoji+5,cell.top(),cell.width()-8-M::ChipEmoji-5-4,cell.height()),Qt::AlignLeft|Qt::AlignVCenter,shown[n].count.value_or("1"));}
+            painter->setBrush(Qt::NoBrush);}
         // Under the pointer: what can be done with this message, one click away.
         if(hover){const auto offered=tools(message);if(!offered.isEmpty()){
             const QRect strip=toolsRect(option,index);
@@ -343,7 +373,7 @@ public:
             for(int n=0;n<offered.size();++n){const QRect cell=toolRect(strip,n);const bool on=cell.contains(pointer_);
                 if(on){painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Selected));painter->drawRoundedRect(QRectF(cell).adjusted(1,1,-1,-1),4,4);}
                 const int side=qMin(16,cell.height()-4);
-                SocialIcon(offered[n]==ToolReply?SocialGlyph::Reply:offered[n]==ToolEdit?SocialGlyph::Pencil:SocialGlyph::More,D::color(on?D::Text:D::TextMuted))
+                SocialIcon(offered[n]==ToolReact?SocialGlyph::React:offered[n]==ToolReply?SocialGlyph::Reply:offered[n]==ToolEdit?SocialGlyph::Pencil:SocialGlyph::More,D::color(on?D::Text:D::TextMuted))
                     .paint(painter,QRect(cell.center().x()-side/2,cell.center().y()-side/2,side,side));}}}
         painter->restore();
     }

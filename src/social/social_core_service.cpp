@@ -831,10 +831,16 @@ struct CoreSocialService::Impl {
   const auto textOf=[](const Record& r){return QString::fromUtf8(QByteArray::fromBase64(r.object.value("bbcode_b64").toString().toLatin1()));};
   // A correction: an ordinary message that answers one of its author's and starts with the mark.
   const auto correction=[&textOf](const Record& r){return !r.object.value("parents").toArray().isEmpty()&&textOf(r).startsWith(chatEditMark());};
+  // A reaction: an ordinary message that answers another and is only a mark and one emoji. +1 added, -1 taken back.
+  const auto reaction=[&textOf](const Record& r)->QPair<int,QString>{
+   if(r.object.value("parents").toArray().isEmpty())return {0,{}};
+   const auto text=textOf(r);const bool on=text.startsWith(chatReactMark()),off=!on&&text.startsWith(chatUnreactMark());if(!on&&!off)return {0,{}};
+   const auto emoji=text.mid((on?chatReactMark():chatUnreactMark()).size()).trimmed();
+   return chatReactionText(emoji)?QPair<int,QString>{on?1:-1,emoji}:QPair<int,QString>{0,{}};};
   QVector<Channel> directory;for(const auto& room:rules.directory())directory.append({room.id,room.name,room.topic,0,room.category.isEmpty()?QString{}:rules.categories.value(room.category).name});
   if(!rules.rooms.contains(context.channel))directory.prepend({context.channel,context.channel,{}});
   for(const auto& r:records){if(!r.message.startsWith("PGN/SOCIAL/EVENT/1\n")||r.object.value("sender_script").toString()==context.identity.subject)continue;
-   const auto mark=request.readMarks.constFind(r.object.value("channel").toString());if(mark==request.readMarks.cend()||r.object.value("created_ms").toInteger()<=*mark||!shown(r)||correction(r))continue;
+   const auto mark=request.readMarks.constFind(r.object.value("channel").toString());if(mark==request.readMarks.cend()||r.object.value("created_ms").toInteger()<=*mark||!shown(r)||correction(r)||reaction(r).first)continue;
    for(auto& entry:directory)if(entry.id==mark.key()){if(entry.unread<100000)++entry.unread;break;}}
   const auto silent=rules.rooms.contains(channel)?rules.sendRefusal(context.identity.subject,channel,QDateTime::currentMSecsSinceEpoch()):QString{};
   out.channels=directory;out.chatSend=SendAvailability{ready&&!outboxBad&&silent.isEmpty(),outboxBad?QString("Pending-message file needs attention; existing file preserved."):!silent.isEmpty()?silent:QString("Wallet-signed publication; recipient delivery is confirmed separately.")};
@@ -844,6 +850,15 @@ struct CoreSocialService::Impl {
   for(const auto& r:held)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n")&&r.object.value("channel").toString()==channel&&shown(r)){visible.append(r);const auto script=r.object.value("sender_script").toString();const auto time=QDateTime::fromMSecsSinceEpoch(r.object.value("created_ms").toInteger(),Qt::UTC);if(!authors.contains(script)||authors[script]<time)authors[script]=time;}
   // The latest correction by a message's own author replaces its text and leaves the list. One that corrects a
   // message which is hidden here stays hidden with it; one whose message this node never read shows as it is.
+  // Reactions leave the list of messages and are counted under the one they answer: for each member and each emoji,
+  // their latest word. One by a member who is hidden here (banned, timed out) was not kept above, and counts nothing.
+  struct Said{qint64 time{};QString id;bool on{};};QHash<QString,QMap<QString,QHash<QString,Said>>> reacted;
+  {QVector<Record> kept;kept.reserve(visible.size());
+   for(const auto& r:visible){const auto word=reaction(r);if(!word.first){kept.append(r);continue;}
+    const auto& v=r.object;const auto time=v.value("created_ms").toInteger();const auto id=v.value("event_id").toString();
+    auto& said=reacted[v.value("parents").toArray().first().toString()][word.second][v.value("sender_script").toString()];
+    if(said.id.isEmpty()||time>said.time||(time==said.time&&id>said.id))said={time,id,word.first>0};}
+   visible=std::move(kept);}
   struct Edit{qint64 time{};QString id,text;};QHash<QString,Edit> edits;QSet<QString> unfolded;
   {QHash<QString,QString> authorOf,everyone;for(const auto& r:visible)authorOf.insert(r.object.value("event_id").toString(),r.object.value("sender_script").toString());
    for(const auto& r:held)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))everyone.insert(r.object.value("event_id").toString(),r.object.value("sender_script").toString());
@@ -868,6 +883,17 @@ struct CoreSocialService::Impl {
    for(int i=begin;i<end;++i){const auto& v=visible[i].object;Entry entry;entry.id=v.value("event_id").toString();entry.authorId=v.value("sender_script").toString();entry.author=displayName(entry.authorId);entry.createdUtc=QDateTime::fromMSecsSinceEpoch(v.value("created_ms").toInteger(),Qt::UTC);entry.body=QString::fromUtf8(QByteArray::fromBase64(v.value("bbcode_b64").toString().toLatin1()));entry.bbcode=true;for(const auto parent:v.value("parents").toArray())entry.parents.append(parent.toString());entry.nameColor=rules.nameColor(entry.authorId);entry.pinned=rules.pinned(channel,entry.id);
     if(const auto edit=edits.constFind(entry.id);edit!=edits.cend()){entry.body=edit->text;entry.edited=true;}
     else if(unfolded.contains(entry.id)){entry.body=entry.body.mid(chatEditMark().size()).trimmed();entry.edited=true;entry.parents.clear();}
+    if(const auto under=reacted.constFind(entry.id);under!=reacted.cend()){
+     struct Shown{qint64 first{};Reaction r;};QVector<Shown> list;
+     for(auto emoji=under->cbegin();emoji!=under->cend();++emoji){
+      QVector<QPair<qint64,QString>> members;for(auto member=emoji->cbegin();member!=emoji->cend();++member)if(member->on)members.append({member->time,member.key()});
+      if(members.isEmpty())continue;std::sort(members.begin(),members.end());
+      Reaction r;r.id=emoji.key();r.count=QString::number(members.size());QStringList names;
+      for(const auto& member:members){if(member.second==context.identity.subject)r.selected=true;if(names.size()<10)names<<(member.second==context.identity.subject?QString("You"):displayName(member.second));}
+      r.label=names.join(", ")+(members.size()>names.size()?QString(" and %1 more").arg(members.size()-names.size()):QString{});
+      list.append({members.first().first,r});}
+     std::sort(list.begin(),list.end(),[](const Shown& a,const Shown& b){return a.first!=b.first?a.first<b.first:a.r.id<b.r.id;});
+     if(!list.isEmpty()){QVector<Reaction> cells;for(const auto& one:list){if(cells.size()>=ChatReactionKinds)break;cells.append(one.r);}entry.reactions=cells;}}
     out.entries.append(entry);}if(begin>0&&!after)out.nextCursor=visible[begin].object.value("event_id").toString();
    QVector<Participant> members{{context.identity.subject,displayName(context.identity.subject),"You",rolesOf(context.identity.subject)}};for(auto it=authors.begin();it!=authors.end()&&members.size()<200;++it)if(it.key()!=context.identity.subject)members.append({it.key(),displayName(it.key()),"Last message "+it.value().toLocalTime().toString("HH:mm"),rolesOf(it.key())});out.participants=members;
    // Everyone the settings window may name: the owners, whoever holds a role or a sanction, whoever wrote anywhere.

@@ -111,6 +111,24 @@ struct Entry {
 // A member corrects their own message with an ordinary signed message that answers it and starts with this mark.
 // Horizons of this version show the new text in place of the old one; older ones show it as a reply.
 inline QString chatEditMark(){return QStringLiteral("[edit]");}
+// A member reacts to a chat message with an ordinary signed message that answers it and holds only this mark and one
+// emoji; the other mark takes the reaction back. Horizons of this version count the reactions under the message
+// (Reaction: id = the emoji, count, selected = the reader chose it, label = who did); older ones show each as a reply.
+inline QString chatReactMark(){return QStringLiteral("[react]");}
+inline QString chatUnreactMark(){return QStringLiteral("[unreact]");}
+constexpr int ChatReactionKinds=20;   // different emoji under one message, as in Discord
+// What may follow the mark: one emoji as it is written (no letter of any alphabet, no space), or the code of a PGN
+// emoji (":gap:").
+inline bool chatReactionText(const QString& text){
+    if(text.isEmpty()||text.size()>32)return false;
+    if(text.startsWith(QChar(':'))){
+        if(text.size()<4||text.size()>14||!text.endsWith(QChar(':')))return false;
+        for(int i=1;i<text.size()-1;++i){const auto c=text.at(i).unicode();if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')))return false;}
+        return true;}
+    bool picture=false;
+    for(const auto ch:text){const auto c=ch.unicode();if(c<=0x20||c==0x7f||(ch.isLetter()&&c!=0x2139)||c=='['||c==']'||c==':')return false;   // 0x2139: the "information" emoji is a letter for Unicodeif(c>=0xa9)picture=true;}
+    return picture;
+}
 struct Provenance { QString genesis, source; QDateTime observedUtc; bool authenticated{}; };
 struct Counter { std::optional<QString> value; Provenance provenance; };
 struct Activity { std::optional<QDateTime> value; Provenance provenance; };

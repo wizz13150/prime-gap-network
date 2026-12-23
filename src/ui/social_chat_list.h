@@ -78,18 +78,20 @@ class SocialChatList final:public QListWidget {
     QStyleOptionViewItem optionAt(const QModelIndex& index)const{QStyleOptionViewItem option;option.rect=visualRect(index);return option;}
     QString linkAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->linkAt(optionAt(index),index,point):QString{};}
     SocialMessageDelegate::Tool toolAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->toolAt(optionAt(index),index,point):SocialMessageDelegate::NoTool;}
+    QString reactionAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->reactionAt(optionAt(index),index,point):QString{};}
     QPersistentModelIndex pointed_;   // the row whose actions follow the pointer
     void point(const QPoint& at){if(!messages_)return;messages_->setPointer(at);const QPersistentModelIndex now=indexAt(at);
         if(pointed_.isValid())viewport()->update(visualRect(pointed_));if(now.isValid())viewport()->update(visualRect(now));pointed_=now;}
     QString replyAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()&&messages_->replyRect(optionAt(index),index).contains(point)?SocialMessageDelegate::row(index).replyTo:QString{};}
 protected:
     void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);point(event->pos());
-        const bool hand=toolAt(event->pos())!=SocialMessageDelegate::NoTool||!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
+        const bool hand=toolAt(event->pos())!=SocialMessageDelegate::NoTool||!reactionAt(event->pos()).isEmpty()||!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
         if(hand!=(viewport()->cursor().shape()==Qt::PointingHandCursor))viewport()->setCursor(hand?Qt::PointingHandCursor:Qt::ArrowCursor);}
     void mousePressEvent(QMouseEvent* event)override{pressed_=event->pos();QListWidget::mousePressEvent(event);}
     void mouseReleaseEvent(QMouseEvent* event)override{QListWidget::mouseReleaseEvent(event);
         if(event->button()!=Qt::LeftButton||(event->pos()-pressed_).manhattanLength()>4)return;
         if(const auto tool=toolAt(event->pos());tool!=SocialMessageDelegate::NoTool){if(toolActivated)toolActivated(indexAt(event->pos()).data(Qt::UserRole).toString(),tool,event->pos());return;}
+        if(const auto emoji=reactionAt(event->pos());!emoji.isEmpty()){if(reactionClicked)reactionClicked(indexAt(event->pos()).data(Qt::UserRole).toString(),emoji);return;}
         if(const auto url=linkAt(event->pos());!url.isEmpty()){if(linkActivated)linkActivated(url);return;}
         if(const auto id=replyAt(event->pos());!id.isEmpty()){showMessage(id);return;}
         if(searching()&&foundActivated)if(const auto index=indexAt(event->pos());index.isValid())foundActivated(index.data(Qt::UserRole).toString());}
@@ -123,6 +125,11 @@ public:
     std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
     // One of the actions shown on the message under the pointer was clicked: which message, which action, where.
     std::function<void(QString,SocialMessageDelegate::Tool,QPoint)> toolActivated;
+    std::function<void(QString,QString)> reactionClicked;   // a reaction under a message was clicked: which message, which emoji
+    QRect reactionRectOf(const QString& id,const QString& emoji)const{   // where a reaction of a message is drawn
+        if(!messages_)return {};
+        for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id){const auto index=model()->index(r,0);return messages_->reactionRect(optionAt(index),index,emoji);}
+        return {};}
     void setCanEdit(bool can){if(messages_&&messages_->canEdit()!=can){messages_->setCanEdit(can);viewport()->update();}}
     QRect toolRectOf(const QString& id,SocialMessageDelegate::Tool tool)const{   // where an action of a message is drawn, for whoever clicks for the user
         if(!messages_)return {};

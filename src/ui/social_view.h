@@ -131,6 +131,8 @@ private:
 public:
     // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
     void replyToMessage(const QString& id);
+    // Reactions under a chat message: add or take back one's own, choose one in the emoji picker.
+    void react(const QString& id,const QString& emoji,bool on);void toggleReaction(const QString& id,const QString& emoji);void pickReaction(const QString& id,const QRect& spot);
     // Opens a web address once the reader agreed. Tests replace it; the default is the system browser.
     std::function<void(const QUrl&)> openLink;
     // Messages waiting: every channel, except the one on screen at its latest message.
@@ -149,6 +151,8 @@ private:
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
+    QHash<QString,QPair<bool,qint64>> reactionsWanted_;   // message + emoji -> what the reader just asked, shown until the node says the same (or a few seconds pass)
+    void showWanted(social::Entry& entry)const;
     QString chatEditId_,chatEditOriginal_,chatEditText_;int chatEditHeight_{};   // one's own message being corrected where it is: its text before, its text now, the room kept
     QPointer<QWidget> editHost_;                                                // the field of that correction, over its row
     void confirmLink(const QString& url);

@@ -42,9 +42,9 @@ struct Node {
 };
 // A message as another Horizon would sign it: an ordinary one, or a decision when the channel is the decisions' one.
 int counter=0;
-QByteArray eventBy(const Node& node,const QString& who,const QString& channel,const QString& text,qint64 at=QDateTime::currentMSecsSinceEpoch()){
+QByteArray eventBy(const Node& node,const QString& who,const QString& channel,const QString& text,qint64 at=QDateTime::currentMSecsSinceEpoch(),const QStringList& parents={}){
  QJsonObject b{{"v",1},{"genesis",node.genesis},{"origin","pgn-social://"+node.genesis},{"sender_script",who},{"signing_address","fixture-"+who.right(4)},{"device",QString(32,who.at(4))},{"channel",channel},{"created_ms",at},
-               {"nonce",digest(QByteArray::number(++counter))},{"kind","chat"},{"bbcode_b64",QString::fromLatin1(text.toUtf8().toBase64())},{"parents",QJsonArray{}}};
+               {"nonce",digest(QByteArray::number(++counter))},{"kind","chat"},{"bbcode_b64",QString::fromLatin1(text.toUtf8().toBase64())},{"parents",QJsonArray::fromStringList(parents)}};
  b.insert("event_id",digest("PGN/SOCIAL/EVENT-ID/1\n"+canonical(b)));return "PGN/SOCIAL/EVENT/1\n"+canonical(b);
 }
 QString idOf(const QByteArray& message){return QJsonDocument::fromJson(message.mid(message.indexOf('\n')+1)).object().value("event_id").toString();}
@@ -555,6 +555,51 @@ int main(int argc,char** argv){
    expect(waitFor([&]{return lines().size()==1105;}),"A new message is not added to the history kept");
    service.stop();
   }
+ }
+ // Reactions under a message: counted for each emoji from each member's latest word, never listed as messages,
+ // never counted as unread; a banned member's count for nothing; the reader's own are told apart.
+ {Node relay;QTemporaryDir place;expect(place.isValid(),"No folder for the reactions");
+  const QString ann="0014"+QString(40,'a'),bob="0014"+QString(40,'b'),cat="0014"+QString(40,'c');
+  CoreSocialContext reader{{relay.genesis,ann},"fixture-A",QString(32,'a'),"global","Isolated test"};reader.owners={ann};reader.ownerMiners.clear();reader.decisionsFile=place.filePath("chat/decisions.json");
+  const qint64 t=QDateTime::currentMSecsSinceEpoch()-600000;const QString up=QString::fromUtf8("\U0001F44D"),fire=QString::fromUtf8("\U0001F525");
+  const auto first=eventBy(relay,bob,"global","A new maximal gap",t),second=eventBy(relay,cat,"global","Well done",t+1000);relay.add(first);relay.add(second);
+  const QString target=idOf(first);
+  relay.add(eventBy(relay,bob,"global",chatReactMark()+up,t+2000,{target}));
+  relay.add(eventBy(relay,cat,"global",chatReactMark()+up,t+3000,{target}));
+  relay.add(eventBy(relay,cat,"global",chatReactMark()+fire,t+4000,{target}));
+  relay.add(eventBy(relay,cat,"global",chatReactMark()+":gap:",t+5000,{target}));
+  const auto words=eventBy(relay,cat,"global",chatReactMark()+" hello there",t+6000,{target});relay.add(words);   // words after the mark: an ordinary answer
+  relay.add(eventBy(relay,bob,"global",chatReactMark()+fire,t+7000));                                             // answers nothing: an ordinary message
+  expect(chatReactionText(up)&&chatReactionText(":gap:")&&!chatReactionText("hello")&&!chatReactionText(up+" x")&&!chatReactionText(":Gap:")&&!chatReactionText("")&&!chatReactionText("[b]")&&!chatReactionText(QString::fromUtf8("\u00e9t\u00e9")),"What may be a reaction is not told from words");
+  CoreSocialService service(reader,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+  expect(waitFor([&]{return chat(service,reader.identity).entries.size()==4;},8000),"Reactions are listed as messages, or an answer that only looks like one is hidden");
+  const auto under=[](const Snapshot& snap,const QString& id){for(const auto& e:snap.entries)if(e.id==id)return e.reactions.value_or(QVector<Reaction>{});return QVector<Reaction>{};};
+  auto s=chat(service,reader.identity);auto list=under(s,target);
+  expect(list.size()==3&&list[0].id==up&&list[0].count==QString("2")&&!list[0].selected&&list[1].id==fire&&list[1].count==QString("1")&&list[2].id==":gap:","Reactions are not counted per emoji, in the order they came");
+  expect(list.size()==3&&list[0].label.contains(", ")&&!list[0].label.contains("You")&&under(s,idOf(second)).isEmpty()&&shown(s,idOf(words)),"Who reacted is not told, or a message nobody reacted to has reactions");
+  // Unread: the two messages, the answer in words and the lone mark count; the four reactions do not.
+  {ReadRequest request{Section::Chat,reader.identity};request.channel="mining";request.readMarks.insert("global",t-1);Snapshot seen;bool answered=false;
+   service.services().read(request,[&](Snapshot got,QString){seen=std::move(got);answered=true;});waitFor([&]{return answered;},4000);
+   int waiting=-1;if(seen.channels)for(const auto& room:*seen.channels)if(room.id=="global")waiting=room.unread;
+   expect(waiting==4,"Reactions count as unread messages");}
+  // The reader reacts, as the screen does: a signed message that answers the original.
+  const auto send=[&](const QString& text,const QString& request){auto sent=std::make_shared<bool>(false);service.services().sendChat({reader.identity,"global",request,text,{target}},[sent](SendResult r){if(r.outcome==SendOutcome::Posted||r.outcome==SendOutcome::Accepted)*sent=true;});return waitFor([sent]{return *sent;},8000);};
+  expect(send(chatReactMark()+up,"11111111-1111-4111-8111-111111111111"),"A reaction cannot be sent");
+  expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return !now.isEmpty()&&now[0].count==QString("3")&&now[0].selected;},8000),"The reader's reaction is not counted or not told apart");
+  list=under(chat(service,reader.identity),target);expect(!list.isEmpty()&&list[0].label.contains("You")&&chat(service,reader.identity).entries.size()==4,"The reader is not named among those who reacted, or the reaction became a message");
+  // Taking it back: the latest word of a member on an emoji is the one that counts.
+  QThread::msleep(5);expect(send(chatUnreactMark()+up,"22222222-2222-4222-8222-222222222222"),"A reaction cannot be taken back");
+  expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return !now.isEmpty()&&now[0].count==QString("2")&&!now[0].selected;},8000),"A reaction taken back still counts");
+  relay.add(eventBy(relay,cat,"global",chatUnreactMark()+fire,QDateTime::currentMSecsSinceEpoch(),{target}));
+  expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return now.size()==2&&now[0].id==up&&now[1].id==":gap:";},8000),"An emoji nobody keeps stays under the message");
+  // A member banned with their messages deleted: their reactions go with them.
+  {const qint64 at=QDateTime::currentMSecsSinceEpoch();expect(govern(service,reader.identity,{gov::ops::ban(cat,{},at),gov::ops::wipe(cat,at)}).accepted,"An owner cannot ban");}
+  expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return now.size()==1&&now[0].id==up&&now[0].count==QString("1");},8000),"The reactions of a member whose messages were deleted still count");
+  // More kinds than a message may hold: the first ones stay.
+  {const qint64 at=QDateTime::currentMSecsSinceEpoch();int n=0;
+   for(uint code=0x1F600;n<ChatReactionKinds+5;++code,++n)relay.add(eventBy(relay,bob,"global",chatReactMark()+QString::fromUcs4(reinterpret_cast<const char32_t*>(&code),1),at+n,{target}));
+   expect(waitFor([&]{return under(chat(service,reader.identity),target).size()==ChatReactionKinds;},8000),"A message holds more kinds of reactions than it may");}
+  service.stop();
  }
  Q_UNUSED(late);
  std::printf("social governance service: %d checks passed\n",checks);return 0;

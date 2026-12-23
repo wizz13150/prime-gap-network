@@ -3,6 +3,7 @@
 #include "ui/social_view.h"
 #include "ui/ranked_ranges_table.h"
 #include "ui/social_chat_list.h"
+#include "ui/social_emoji_picker.h"
 #include "ui/social_channel_delegate.h"
 #include <QMenu>
 #include <QMouseEvent>
@@ -274,8 +275,8 @@ static void view(const QString& path){
      const auto rowOf=[&](const QString& id){for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==id)return r;return -1;};
      const auto offered=[&](const QString& id){return delegate->tools(T::row(list->model()->index(rowOf(id),0)));};
      check(rowOf(records[10].id)>=0&&rowOf(records[11].id)>=0,"The messages of the trial are not in the list");
-     check(offered(records[10].id)==QVector<T::Tool>{T::ToolReply,T::ToolMore},"Someone else's message does not offer to answer it and its menu, or offers to correct it");
-     check(offered(records[11].id)==QVector<T::Tool>{T::ToolReply,T::ToolEdit,T::ToolMore},"One's own message does not offer to answer, correct and its menu");
+     check(offered(records[10].id)==QVector<T::Tool>{T::ToolReact,T::ToolReply,T::ToolMore},"Someone else's message does not offer to react, to answer it and its menu, or offers to correct it");
+     check(offered(records[11].id)==QVector<T::Tool>{T::ToolReact,T::ToolReply,T::ToolEdit,T::ToolMore},"One's own message does not offer to react, answer, correct and its menu");
      const auto click=[&](const QString& id,T::Tool tool){list->scrollToItem(list->item(rowOf(id)),QAbstractItemView::PositionAtCenter);settle();const QRect at=list->toolRectOf(id,tool);if(at.isEmpty()||!list->viewport()->rect().contains(at))return false;
          const QPointF p=at.center();const QPointF global=list->viewport()->mapToGlobal(p);
          QMouseEvent move(QEvent::MouseMove,p,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&move);
@@ -291,6 +292,37 @@ static void view(const QString& path){
      check(click(records[10].id,T::ToolMore),"The menu action of a message is not on screen");
      {QMenu* menu=nullptr;for(auto* each:social.findChildren<QMenu*>("pgn-social-context-0"))if(each->isVisible())menu=each;
       bool reply=false;if(menu)for(auto* action:menu->actions())reply|=action->text()=="Reply";check(menu&&reply,"The menu action of a message does not open its menu");if(menu)menu->close();settle();}
+     // Reactions under a message: a cell per emoji with its count; a click adds one's own or takes it back, at once
+     // on screen and as a signed message that answers the original; the picker adds any emoji.
+     {const QString up=QString::fromUtf8("\U0001F44D"),fire=QString::fromUtf8("\U0001F525"),party=QString::fromUtf8("\U0001F389"),target=records[10].id;
+      const auto rowHigh=[&]{return list->visualItemRect(list->item(rowOf(target))).height();};const int plain=rowHigh();
+      const auto under=[&]{return T::row(list->model()->index(rowOf(target),0)).reactions;};
+      const auto has=[&](const QString& emoji,const char* count,bool mine){for(const auto& r:under())if(r.id==emoji)return r.count==QString(count)&&r.selected==mine;return false;};
+      const auto press=[&](const QString& emoji){list->scrollToItem(list->item(rowOf(target)),QAbstractItemView::PositionAtCenter);settle();const QRect at=list->reactionRectOf(target,emoji);if(at.isEmpty()||!list->viewport()->rect().contains(at))return false;
+          const QPointF p=at.center();const QPointF global=list->viewport()->mapToGlobal(p);
+          QMouseEvent down(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&down);
+          QMouseEvent released(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&released);settle();return true;};
+      records[10].reactions=QVector<social::Reaction>{{up,"Bo, Cy",QString("2"),false},{fire,"You",QString("1"),true},{QString(QChar(0xE000)),"Bo",QString("1"),false}};
+      social.refresh();settle(80);
+      check(under().size()==3&&rowHigh()>plain+20&&!list->reactionRectOf(target,up).isEmpty()&&!list->reactionRectOf(target,fire).isEmpty(),"Reactions are not shown under their message");
+      check(list->reactionRectOf(target,QString(QChar(0xE000))).isEmpty()&&list->reactionRectOf(target,up).right()<list->reactionRectOf(target,fire).left(),"An emoji this Horizon cannot draw has a cell, or the cells are not side by side");
+      const int before=sent.size();
+      check(press(up)&&sent.size()==before+1&&sent.last().bbcode==social::chatReactMark()+up&&sent.last().parents==QStringList{target},"A click on a reaction does not sign one's own for that message");
+      check(has(up,"3",true),"One's reaction does not show at once");
+      check(press(fire)&&sent.size()==before+2&&sent.last().bbcode==social::chatUnreactMark()+fire&&sent.last().parents==QStringList{target},"A click on one's own reaction does not take it back");
+      check(under().size()==2&&has(up,"3",true),"A reaction taken back, the last of its emoji, stays under the message");
+      // The node has not heard yet: what the reader asked stays on screen through a refresh.
+      social.refresh();settle(80);check(has(up,"3",true)&&!list->reactionRectOf(target,up).isEmpty()&&list->reactionRectOf(target,fire).isEmpty(),"A refresh before the node heard undoes what the reader just did");
+      // The node says the same: nothing moves.
+      records[10].reactions=QVector<social::Reaction>{{up,"You, Bo, Cy",QString("3"),true}};social.refresh();settle(80);check(under().size()==1&&has(up,"3",true),"The node's word on the reactions is not shown");
+      // The action under the pointer opens the picker; the emoji chosen there is the reaction.
+      check(click(target,T::ToolReact),"The react action of a message is not on screen");
+      auto* picker=static_cast<ui::SocialEmojiPicker*>(social.findChild<QFrame*>("pgn-social-emoji-picker"));check(picker&&picker->isVisible()&&picker->picked,"The react action does not open the emoji picker");
+      if(picker&&picker->picked){picker->picked(party);picker->hide();settle();}
+      check(sent.size()==before+3&&sent.last().bbcode==social::chatReactMark()+party&&sent.last().parents==QStringList{target}&&has(party,"1",true),"The emoji chosen in the picker is not the reaction sent and shown");
+      // Words are no reaction.
+      social.react(target,"hello",true);check(sent.size()==before+3,"Words were sent as a reaction");
+      records[10].reactions.reset();social.refresh();settle(80);}
      // Arrow up in the empty box.
      auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");QString lastMine,lastText;for(const auto& e:records)if(e.authorId=="a"){lastMine=e.id;lastText=e.body;}
      box->setPlainText("Something being written");{QKeyEvent up(QEvent::KeyPress,Qt::Key_Up,Qt::NoModifier);QApplication::sendEvent(box,&up);}settle();
