@@ -3175,6 +3175,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      else recordMiningRequested("device card switch cancelled");
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,true,"Mining is stopped");return;
     }
+    // The attached GPU counts among the four of the identity like the others.
+    if(on&&deviceId==device->deviceId&&!lightWorker->running()&&!lightWorker->requested()&&cardWorkers->full()){
+     pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,pgn::app::HorizonCardWorkers::fullMessage());return;
+    }
     if(deviceId!=device->deviceId||!requestLightMining(on,"device card")){
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"No miner is attached to this GPU");return;
     }
@@ -3225,6 +3229,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
            canvas->property("pgn_vanity_gpu_lease").toString().isEmpty();
    };
    cardWorkers->attachedDevice=[device]{return device->deviceId;};
+   cardWorkers->attachedMining=[lightWorker]{return lightWorker->running()||lightWorker->requested();};
    cardWorkers->canReconnect=[&window]{
     return !window.property("pgn_closing").toBool()&&!window.property("pgn_update_shutdown").toBool();
    };

@@ -23,7 +23,8 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
-from self_reservations import (AHEAD_WORKERS, SKEW, WORKERS, LeaseEnd, SelfReservation, lane_request,
+from self_reservations import (AHEAD_WORKERS, CARD_PLACES, FOUR_CARDS_FROM, SKEW, WORKERS, LeaseEnd, SelfReservation,
+                               four_cards, lane_request,
                                lease_end_challenge, reservation_challenge, worker_generation, workers_active)
 from ticket_intent import (_id, _script, _tagged_hash, audit_challenge, early_ticket_challenge,
                            genesis_audit_seed, planned_report_intent,
@@ -164,6 +165,30 @@ class WorkPlanChanged(WorkServiceUnavailable):
     pass
 
 
+class WorkIdentityFull(WorkServiceUnavailable):
+    """The four places of this identity are mined: this card waits (self_reservations.FOUR_CARDS_FROM)."""
+    TEXT = "This mining identity already has 4 GPUs mining."
+
+    def __init__(self):
+        super().__init__(self.TEXT)
+
+
+class WorkPlaceShared(WorkServiceUnavailable):
+    """Another computer of this identity took this card's place too, at another node, in the same seconds. The card
+    finishes the ticket it has there, takes no next one on it, then moves to a free place."""
+
+
+class _ReservationRefused(WorkServiceUnavailable):
+    """The full node answered that it does not keep this new reservation."""
+
+
+class _PlaceHeld(WorkServiceUnavailable):
+    """This place is mined by another card or computer of the identity: try the next one."""
+
+    def __init__(self):
+        super().__init__("Another card of this identity mines on this place")
+
+
 class WorkClockDiffers(WorkServiceUnavailable):
     """This computer's clock is too far from the full node's: a reservation signed now would be refused."""
 
@@ -174,6 +199,10 @@ def work_service_reason(error):
         return "New block · updating work"
     if isinstance(error, WorkClockDiffers):
         return "Check this computer's clock · time differs from the node"
+    if isinstance(error, WorkIdentityFull):
+        return WorkIdentityFull.TEXT
+    if isinstance(error, WorkPlaceShared):
+        return "Another computer mines here · next ticket after this one"
     code = error.http_status or (error.observation or {}).get("http_status")
     if type(code) is int and 400 <= code <= 599:
         return f"HTTP {code}"
@@ -415,7 +444,7 @@ class LightReservations:
                 if (piece.genesis != self.genesis or piece.owner != self.owner
                         or not SHA256_HEX.fullmatch(str(saved.get("anchor")))):
                     raise ValueError("The saved reservation belongs to another miner")
-                if piece.worker != self.worker:
+                if piece.worker != self.worker and not four_cards(self.genesis, piece.issued):
                     # Signed before this miner had a card number (a random first byte): only this piece is left
                     # out, the computed ranges and the last Gold are kept (Fable audit of voie B, nit of finding 3).
                     piece = None
@@ -504,8 +533,7 @@ class LightReservations:
             number = folder.name[len("worker-"):]
             if number.isdigit() and 0 < int(number) < 64:
                 files.append(folder / relative / f"light-reservations-w{int(number)}.json")
-                if int(number) < AHEAD_WORKERS:
-                    files.append(folder / relative / ahead_name(int(number)))
+                files.append(folder / relative / ahead_name(int(number)))
         return [path for path in files if path != self.path]
 
     def proven_gold(self):
@@ -601,6 +629,150 @@ class LightReservations:
             if number is not None and number != self.gold:
                 self.gold = number
                 self._save()
+
+
+class CardPlaces:
+    """The place of one card among the four of its identity, and the tickets it signed (FOUR_CARDS_FROM).
+
+    A card keeps its folder and its number on this computer (worker-N); the place it signs is another thing. No server
+    gives the places out: a place is free when no other computer of the identity has a live ticket on it. The full
+    nodes know the tickets, only this file knows which of them this computer signed. It is written before a signed
+    ticket leaves, so a restart finds its own again. One file per card, read by its siblings; the place itself is held
+    by an operating system lock while the card runs, so two cards of this computer never mine on one place."""
+    SCHEMA = "PGN_CARD_PLACE_V1"
+
+    def __init__(self, root, card, genesis, owner):
+        self.folder = None if root is None else Path(root) / "card-places"
+        self.card, self.genesis, self.owner = card, genesis, owner
+        self.place, self.signed = None, {}  # generation -> [number, request, deadline, finished]
+        self._lock, self._claim = Lock(), None
+        saved = self._read(self._path(card)) if self.folder is not None else None
+        if saved is not None:
+            self.place, self.signed = saved
+
+    def _path(self, card):
+        return self.folder / f"card-{card}.json"
+
+    def _read(self, path):
+        try:
+            with path.open("rb") as source:
+                saved = json.loads(source.read(16385))
+            if (type(saved) is not dict or saved.get("schema") != self.SCHEMA or saved.get("genesis") != self.genesis
+                    or saved.get("owner") != self.owner):
+                return None
+            place, signed = saved.get("place"), saved.get("signed")
+            if ((place is not None and (type(place) is not int or not 0 <= place < CARD_PLACES)) or type(signed) is not dict
+                    or any(type(row) is not list or list(map(type, row)) != [int, str, int, bool]
+                           for row in signed.values())):
+                return None
+            return place, signed
+        except (OSError, ValueError):
+            return None
+
+    def _save(self, now):
+        self.signed = {key: row for key, row in self.signed.items() if row[2] > now}
+        if self.folder is None:
+            return
+        self.folder.mkdir(parents=True, exist_ok=True)
+        document = dict(schema=self.SCHEMA, genesis=self.genesis, owner=self.owner, place=self.place, signed=self.signed)
+        atomic_bytes(self._path(self.card), json.dumps(document, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+
+    def _siblings(self):
+        found = {}
+        for path in sorted(self.folder.glob("card-*.json")) if self.folder is not None else ():
+            number = path.stem[len("card-"):]
+            if number.isdigit() and int(number) != self.card:
+                saved = self._read(path)
+                if saved is not None:
+                    found[int(number)] = saved
+        return found
+
+    def mine(self, piece):
+        with self._lock:
+            return piece.generation in self.signed
+
+    def of_a_sibling(self, piece):
+        """Signed by another card of this computer. Before the rule the number says which one."""
+        if self.mine(piece):
+            return False
+        return (any(piece.generation in signed for _, signed in self._siblings().values())
+                or (not four_cards(self.genesis, piece.issued)
+                    and piece.worker % AHEAD_WORKERS != self.card % AHEAD_WORKERS))
+
+    def signs(self, piece, now):
+        """This card has or had this ticket: written before it leaves this computer."""
+        with self._lock:
+            row = [piece.worker, piece.request, piece.deadline, False]
+            if self.signed.get(piece.generation) == row:
+                return
+            for other in self.signed.values():
+                if other[0] == piece.worker:
+                    other[3] = True  # one live ticket per number: the one before is over
+            self.signed[piece.generation] = row
+            self._save(now)
+
+    def forgets(self, piece, now):
+        """The full node did not keep it: nobody has this ticket."""
+        with self._lock:
+            if self.signed.pop(piece.generation, None) is not None:
+                self._save(now)
+
+    def finished(self, request, now):
+        """No calculation of this ticket is left here: its report is staged, or it was given up."""
+        with self._lock:
+            rows = [row for row in self.signed.values() if row[1] == request and not row[3]]
+            for row in rows:
+                row[3] = True
+            if rows:
+                self._save(now)
+
+    def free(self, now):
+        """The places this card may try, in order: its own, its number's, the others. Never one where a sibling has a
+        ticket, and last those of siblings that are switched off."""
+        siblings = self._siblings().values()
+        busy = {row[0] % AHEAD_WORKERS for _, signed in siblings for row in signed.values()
+                if row[2] > now and not row[3]}
+        theirs = {place for place, _ in siblings}
+        order = [place for place in (self.place, self.card) if place is not None and place < CARD_PLACES]
+        order += [place for place in range(CARD_PLACES) if place not in order]
+        order.sort(key=lambda place: place != self.place and place in theirs)
+        return [place for place in order if place not in busy]
+
+    def take(self, place, now):
+        """Make this place the card's own on this computer. False: a sibling that runs has it."""
+        with self._lock:
+            if self._claim is not None and self.place == place:
+                return True
+            claim = None
+            if self.folder is not None:
+                self.folder.mkdir(parents=True, exist_ok=True)
+                try:
+                    claim = open(self.folder / f"place-{place}.lock", "a+b")
+                    if os.name == "nt":
+                        import msvcrt
+                        claim.seek(0)
+                        msvcrt.locking(claim.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(claim.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    if claim is not None:
+                        claim.close()
+                    return False
+            self.release()
+            self._claim = claim
+            if self.place != place:
+                self.place = place
+                for row in self.signed.values():  # a card moves without a ticket in hand: those left behind are over
+                    row[3] = row[3] or row[0] % AHEAD_WORKERS != place
+                self._save(now)
+            return True
+
+    def release(self):
+        """The lock ends with its file, also when the card's process dies."""
+        if self._claim is not None:
+            self._claim.close()
+            self._claim = None
 
 
 class LightWorkClient:
@@ -978,10 +1150,17 @@ class LightWorkClient:
                 if reply.status == 409:
                     # A replayed round, or a report whose range the node already sees closed (its Gold in a
                     # block): nothing is left to send for it.
-                    if ((route == "/v1/planned-report" or (route == "/v1/planned-work" and payload
-                                                           and "ticket_authorization" in payload))
-                            and _planned_work_error_fields(reply) == {
-                                "schema": "PGN_LIGHT_ERROR_V1", "error": "round_already_audited"}):
+                    named = None
+                    if route == "/v1/planned-report" or (route == "/v1/planned-work" and payload
+                                                         and "ticket_authorization" in payload):
+                        fields = _planned_work_error_fields(reply) or {}
+                        named = fields.get("error") if fields.get("schema") == "PGN_LIGHT_ERROR_V1" and len(
+                            fields) == 2 else None
+                    if named == "identity_place_held":
+                        raise _PlaceHeld()
+                    if named == "identity_place_shared":
+                        raise WorkPlaceShared("Another computer of this identity mines on this place too")
+                    if named == "round_already_audited":
                         raise WorkRoundAlreadyAudited("The report for this issued Gold round has already been audited")
                     raise WorkHeadChanged("The requested Gold head changed")
                 if reply.status == 410 and route == "/v1/planned-work" and payload and "ticket_authorization" in payload:
@@ -1465,6 +1644,7 @@ class LightWorkClient:
             for tickets in list(self._door_stores.values()):
                 tickets.reported(report.request, report.assigned_ticket)
             self._door_end(report, head_hash, gateway)
+        self._ticket_finished(report.request)
         if early_ack is not None:
             opening = result.get("early_audit")
             if (type(opening) is not dict or opening.keys() != {"anchor", "challenger", "nonce", "report"}
@@ -2035,13 +2215,53 @@ class LightWorkClient:
     def ticket_worker(self, round_index):
         """The worker number of this round's ticket. The rounds alternate between the card's two numbers, so the next
         ticket is reserved while the present one is computed. One number only before the rule of the tickets per card,
-        and while a card of this miner uses the second one as its own."""
+        and while a card of this miner uses the second one as its own. Under the rule of the four GPUs: the two
+        numbers of this card's place."""
+        if four_cards(self.genesis, int(time())):
+            places = self.__dict__.get("_places")
+            place = self.worker if places is None or places.place is None else places.place
+            return (place if place < CARD_PLACES else 0) + AHEAD_WORKERS * self._lane(round_index)
         ahead, root = self.worker + AHEAD_WORKERS, getattr(self, "card_root", None)
         if (type(round_index) is not int or not round_index & 1 or ahead >= WORKERS
                 or not workers_active(self.genesis, int(time()))
                 or (root is not None and (Path(root) / f"worker-{ahead}").is_dir())):
             return self.worker
         return ahead
+
+    @staticmethod
+    def _lane(round_index):
+        return round_index & 1 if type(round_index) is int else 0
+
+    def _card_places(self, owner):
+        """This card's place among the four of its identity (CardPlaces), kept from the delivery of the rule on, so that
+        the tickets signed before its hour are known. None on a chain without the rule."""
+        if not FOUR_CARDS_FROM.get(self.genesis, 0):
+            return None
+        places = self.__dict__.get("_places")
+        if places is None or places.owner != owner:
+            if places is not None:
+                places.release()
+            places = self._places = CardPlaces(getattr(self, "card_root", None), self.worker, self.genesis, owner)
+        return places
+
+    def _ticket_finished(self, request):
+        places = self.__dict__.get("_places")
+        if places is not None:
+            places.finished(request, int(time()))
+
+    def _on_a_place(self, places, lane, ask, stay):
+        """ask(number) on this card's place, or on the first one that no other card of the identity mines.
+        stay: this card has a ticket on its place, which it never leaves before that one is finished."""
+        now = int(time())
+        for place in [places.place] if stay else places.free(now):
+            if not places.take(place, now):
+                continue
+            try:
+                return ask(place + AHEAD_WORKERS * lane)
+            except _PlaceHeld:
+                if stay:
+                    raise WorkPlaceShared("Another computer of this identity mines on this place too") from None
+        raise WorkIdentityFull()
 
     def _door_state(self, folder, owner, worker=None):
         worker = self.worker if worker is None else worker
@@ -2073,15 +2293,33 @@ class LightWorkClient:
             raise WorkClockDiffers(f"This computer's clock differs from the network by {difference}. "
                                    "Set the date and time of this computer to mine.")
 
-    def _door_offer(self, tickets, head_hash, anchor, owner, sign, now, *, existing=None, gateway=None):
-        """Ask a full node for a free range, sign the reservation, deposit it. Returns (piece, gateway)."""
-        fence = self.__dict__.get("_end_fences", {}).get(tickets.worker or 0)
+    def _of_others(self, offer, places, owner, number, now):
+        """Whether another card or computer of this identity mines on the place of this number, as the full node knows
+        it: with a ticket under this very number, or with the first ticket of the place."""
+        shown = offer.get("place", [])
+        if type(shown) is not list or len(shown) > 16:
+            raise ValueError("Malformed list of tickets")
+        pieces = [SelfReservation.from_wire(item) for item in [*shown, *([offer["held"]] if "held" in offer else [])]]
+        pieces = [p for p in pieces if p.genesis == self.genesis and p.owner == owner and p.deadline > now
+                  and p.worker % AHEAD_WORKERS == number % AHEAD_WORKERS]
+        kept = [tickets.piece for tickets in self._door_stores.values() if tickets.owner == owner and tickets.piece]
+        others = [p for p in pieces if not places.mine(p) and p not in kept]
+        mine = [p for p in kept if p.deadline > now and p.worker % AHEAD_WORKERS == number % AHEAD_WORKERS]
+        return bool(others) and (not mine or any(p.worker == number for p in others)
+                                 or min(p.rank() for p in others) < min(p.rank() for p in mine))
+
+    def _door_offer(self, tickets, head_hash, anchor, owner, sign, now, *, existing=None, gateway=None, places=None,
+                    number=None):
+        """Ask a full node for a free range, sign the reservation, deposit it. Returns (piece, gateway).
+        places, number: under the rule of the four GPUs, the worker number of this card's place (_on_a_place)."""
+        worker = tickets.worker if number is None else number
+        fence = self.__dict__.get("_end_fences", {}).get(worker or 0)
         if fence is not None and not fence.is_set():
             fence.wait(self.END_FENCE_SECONDS)  # the end of this card's previous lease leaves first
         done = tickets.exclusions(now)
         payload = dict(owner=owner, head_hash=head_hash, done=done)
-        if tickets.worker:
-            payload["worker"] = tickets.worker  # worker 0 sends nothing: an older door still answers it
+        if worker:
+            payload["worker"] = worker  # worker 0 sends nothing: an older door still answers it
         if tickets.proven_gold() is not None:
             payload["proven_range"] = tickets.proven_gold()
         offer, gateway = self._door_exchange(gateway, "/v1/self-reservation-offer", payload, head_hash, "offer")
@@ -2098,6 +2336,15 @@ class LightWorkClient:
         if offer.get("request") != request:
             raise refuse("The full node named a different request for the offered range")
         self._door_clock(offer, now)
+        if places is not None:
+            try:
+                others = self._of_others(offer, places, owner, worker, now)
+            except (TypeError, ValueError) as error:
+                raise refuse("The full node returned a malformed list of this miner's tickets") from error
+            if others:
+                if existing is not None:
+                    return existing, gateway  # signed and kept elsewhere: its calculation goes on
+                raise _PlaceHeld()
         if "held" in offer:
             # The full node still holds a live ticket of this miner. Its hour cannot be moved: go on with it.
             try:
@@ -2106,7 +2353,7 @@ class LightWorkClient:
             except (TypeError, ValueError) as error:
                 raise refuse("The full node returned a malformed held reservation") from error
             if (piece.genesis != self.genesis or piece.owner != owner or piece.range != int(number)
-                    or piece.worker != tickets.worker
+                    or piece.worker != worker
                     or piece.request != request or not (now < piece.deadline and piece.issued <= now + SKEW)):
                 raise refuse("The full node returned a held reservation that is not this miner's ticket")
             if tickets.held_by_a_sibling(piece):
@@ -2126,14 +2373,22 @@ class LightWorkClient:
             return existing, gateway  # No longer held here. Never sign a new hour for a retry.
         if number in done:
             raise refuse("The full node offered a range this miner already computed")
-        generation, deadline = worker_generation(tickets.worker), now + reserved_seconds(self.genesis, now)
+        generation, deadline = worker_generation(worker), now + reserved_seconds(self.genesis, now)
         signature = sign(reservation_challenge(self.genesis, request, int(number), owner, generation, deadline))
         try:
             piece = SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
             piece.lease_wire()
         except (TypeError, ValueError) as error:
             raise ValueError("The local key provider returned an invalid reservation signature") from error
-        self._door_deposit(tickets, piece, gateway, head_hash, now, fresh=True)
+        signed = self._card_places(owner)
+        if signed is not None:
+            signed.signs(piece, now)
+        try:
+            self._door_deposit(tickets, piece, gateway, head_hash, now, fresh=True)
+        except _ReservationRefused:
+            if signed is not None:
+                signed.forgets(piece, now)
+            raise
         return piece, gateway
 
     def _door_deposit(self, tickets, piece, gateway, head_hash, now, *, fresh):
@@ -2176,10 +2431,11 @@ class LightWorkClient:
                     return piece if folder is not None and folder.is_dir() else None
                 # Another generation of the same ticket may have reached this node first.
                 # Prefer the earlier signed hour. A held reply alone cannot mint a new one.
-                return self._door_offer(tickets, head_hash, tickets.anchor, piece.owner, None, now,
-                                        existing=piece, gateway=gateway)[0]
+                places = self._card_places(piece.owner) if four_cards(self.genesis, now) else None
+                return self._door_offer(tickets, head_hash, tickets.anchor, piece.owner, None, now, existing=piece,
+                                        gateway=gateway, places=places, number=piece.worker)[0]
             return None if refusal in ("closed", "expired") else piece
-        raise WorkServiceUnavailable(f"The full node did not keep the reservation ({refusal})")
+        raise _ReservationRefused(f"The full node did not keep the reservation ({refusal})")
 
     # Attempts to deliver one lease end, seconds after the report (Astra: a signature may wait 15 then 60 s, a door may
     # be busy); never past the lease's hour E, when the end means nothing any more.
@@ -2255,8 +2511,11 @@ class LightWorkClient:
         self._door_signer = sign
         head_hash = head["head_hash"]
         with self._door_lock:
-            tickets = self._door_state(folder, owner, self.ticket_worker(round_index))
             now = int(time())
+            places = self._card_places(owner) if four_cards(self.genesis, now) else None
+            # The files keep the card's own two numbers; the place is in the signed piece.
+            tickets = self._door_state(folder, owner, self.ticket_worker(round_index) if places is None else
+                                       self.worker + AHEAD_WORKERS * self._lane(round_index))
             gateway = None
             piece = tickets.current(anchor, now)
             if piece is not None:
@@ -2266,10 +2525,21 @@ class LightWorkClient:
                     started = tickets.path is not None and (
                         tickets.path.parent / "tickets" / saved.ticket_hex()).is_dir()
                     (tickets.spend if started else tickets.leave)(saved.range)
+                    self._ticket_finished(saved.request)
                 elif piece != saved:
                     tickets.keep(piece, anchor)
-            if piece is None:
+            if piece is None and places is None:
                 piece, gateway = self._door_offer(tickets, head_hash, anchor, owner, sign, now)
+                tickets.keep(piece, anchor)
+            elif piece is None:
+                other = self._door_state(folder, owner, self.worker + AHEAD_WORKERS * (1 - self._lane(round_index)))
+                self._door_tickets = tickets
+                in_hand = other.current(anchor, now)
+                piece, gateway = self._on_a_place(
+                    places, self._lane(round_index), lambda number: self._door_offer(
+                        tickets, head_hash, anchor, owner, sign, now, places=places, number=number),
+                    stay=in_hand is not None and in_hand.worker % AHEAD_WORKERS == places.place)
+                places.signs(piece, now)  # also a ticket the full node gave back
                 tickets.keep(piece, anchor)
         lease = piece.lease_wire()
         quote = self.planned_work(anchor, owner, 0, head_hash, assigned_ticket=lease, gateway=gateway, **options)
@@ -2278,6 +2548,30 @@ class LightWorkClient:
             raise WorkConnectionError("The full node returned a ticket other than the one this miner signed")
         # The hour E written and signed in the piece; no full node can shorten or move it.
         return dict(quote, ticket_hour_left=max(0, piece.deadline - int(time())))
+
+    def _own_node_work(self, head, anchor, owner, sign, round_index, options):
+        """The planned work of this full node's own card, on a place no other computer of the identity mines. The node
+        says which tickets it signed itself; this card's file says which of those are its siblings'."""
+        places, now = self._card_places(owner), int(time())
+        if places is None:
+            raise ValueError("The rule of the four GPUs needs its places")
+
+        def ask(number):
+            challenge = worker_ticket_challenge(self.genesis, anchor, head["head_hash"], owner, number)
+            quote = self.planned_work(anchor, owner, 0, head["head_hash"], ticket_authorization=sign(challenge),
+                                      worker=number, **options)
+            try:
+                piece = SelfReservation.from_lease(self.genesis, quote["request_id"], int(quote["range"]), owner,
+                                                   quote["assigned_ticket"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise WorkConnectionError("The full node returned no reservation of this miner") from error
+            if places.of_a_sibling(piece):
+                raise _PlaceHeld()
+            places.signs(piece, now)
+            return quote
+
+        # The node itself keeps a card on its place while it has a ticket there (identity_place_shared).
+        return self._on_a_place(places, self._lane(round_index), ask, stay=False)
 
     def ticket_taken(self, piece):
         """Who reserved this ticket first, when it is another miner: True from this miner's own full node (its
@@ -2303,8 +2597,11 @@ class LightWorkClient:
             return False
         holder, now = SelfReservation.from_wire(result["holder"]), int(time())
         # A holder whose hour is over, or signed too far ahead, is no rival: a replayed old piece never stops anyone.
+        # Under the rule of the four GPUs the rival can be another computer of this identity.
+        places = self._card_places(piece.owner) if four_cards(self.genesis, piece.issued) else None
         if not (holder.genesis == piece.genesis and holder.range == piece.range and holder.request == piece.request
-                and holder.owner != piece.owner and holder.rank() < piece.rank()
+                and (holder.owner != piece.owner or (places is not None and not places.mine(holder)))
+                and holder.rank() < piece.rank()
                 and now < holder.deadline and holder.issued <= now + SKEW):
             return False
         return holder.owner
@@ -2312,9 +2609,11 @@ class LightWorkClient:
     def leave_ticket(self, piece):
         """A Light Miner that stopped on a ticket another miner reserved first never takes it up again."""
         with self._door_lock:
-            tickets = self._door_stores.get(piece.worker)
+            tickets = next((kept for kept in self._door_stores.values() if kept.piece == piece),
+                           self._door_stores.get(piece.worker))
             if tickets is not None and tickets.owner == piece.owner:
                 tickets.leave(piece.range)
+        self._ticket_finished(piece.request)
 
     def _wire_round(self, round_index):
         """The round sent to the node. On an issuer-free chain a node keeps one live reservation per owner and
@@ -2388,7 +2687,12 @@ class LightWorkClient:
             authorization = {}
             gateway = None
             wire_round = self._wire_round(round_index)
-            if ticket_signer is not None and head.get("early_gold_audits") is True:
+            # A new ticket of this node's own card under the rule of the four GPUs: its place comes first.
+            on_a_place = (ticket_signer is not None and head.get("early_gold_audits") is True
+                          and head.get("work_epoch") is None and rules_for(self.genesis).self_reservation
+                          and "assigned_ticket" not in options and "previous_audit_lease" not in options
+                          and four_cards(self.genesis, int(time())))
+            if ticket_signer is not None and head.get("early_gold_audits") is True and not on_a_place:
                 epoch = head.get("work_epoch")
                 worker = self.ticket_worker(round_index) if epoch is None and wire_round == 0 else 0
                 if worker:
@@ -2426,8 +2730,9 @@ class LightWorkClient:
                         self.genesis, identity, wire_round, head["head_hash"], actor_script, issuer)
                 authorization["ticket_authorization"] = ticket_signer(challenge)
             try:
-                quote = self.planned_work(anchor, actor_script, wire_round, head["head_hash"],
-                                          gateway=gateway, **authorization, **options)
+                quote = (self._own_node_work(head, anchor, actor_script, ticket_signer, round_index, options)
+                         if on_a_place else self.planned_work(anchor, actor_script, wire_round, head["head_hash"],
+                                                              gateway=gateway, **authorization, **options))
             except WorkConnectionError as rejection:
                 # A 400 is deliberately still a WorkConnectionError. Only the signed
                 # mining loop retries it. Report its own route without the payload.
@@ -2463,8 +2768,8 @@ class LightWorkClient:
 
         try:
             return read(initial_status)
-        except WorkPlanChanged:
-            raise
+        except (WorkPlanChanged, WorkIdentityFull, WorkPlaceShared):
+            raise  # the same answer now: the ticket loop waits before it asks again
         except WorkServiceUnavailable:
             pass
         except WorkConnectionError as error:

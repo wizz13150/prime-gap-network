@@ -161,6 +161,11 @@ struct GoldChainRules {
     // Those placed below it stay valid. A Core update sets it: every node must run that Core before the height.
     uint32_t ticket_closed_first{0};
     int32_t ticket_closed_from{0};
+    // How many GPUs one identity mines with, all its computers together (Robert and Alex, 23 Dec 2026: four).
+    // 0: no rule. > 0: a self reservation issued at this unix time or later must carry a card number of one of the
+    //    four places (FourCardsAllow). The nodes keep one live ticket per number, so they count the GPUs; Core refuses
+    //    every other number. A Core update sets it: every node must run that Core before the time.
+    int64_t four_cards_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -278,10 +283,28 @@ inline constexpr int32_t TimedPriorAnchorFrom551f12d3{0};
 // Tickets signed from this time on last two hours (Alex, 23 Dec 2026). Core checks no reservation's length, it only shows
 // it (getpgnwork). 0: not delivered yet. The same time as TWO_HOURS_FROM in src/engine/gold/gold_chain_rules.py.
 inline constexpr int64_t TwoHoursFrom551f12d3{0};
+// Four GPUs for one identity (GoldChainRules::four_cards_from). 0: not delivered yet, the chain keeps its rules bit for
+// bit. The same time as FOUR_CARDS_FROM in src/engine/gold/self_reservations.py and in src/app/horizon_card_workers.h.
+inline constexpr int64_t FourCardsFrom551f12d3{0};
 constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
 {
     return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
            genesis == "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd" ? 7200 : 3600;
+}
+// When a self reservation was issued: it carries its end only (reserved_seconds_until in gold_chain_rules.py). One hour
+// signed before the change to two hours ends less than an hour after it.
+constexpr uint64_t ReservationIssued(uint64_t deadline, int64_t two_hours_from)
+{
+    const uint64_t length = two_hours_from > 0 && deadline >= uint64_t(two_hours_from) + 3600 ? 7200 : 3600;
+    return deadline > length ? deadline - length : 0;
+}
+// The low six bits of the first generation byte are the card number: a place, and 32 above it for the next ticket of the
+// same card. True when the rule does not hold yet for this reservation, or when it names one of the four places.
+constexpr bool FourCardsAllow(const GoldChainRules& rules, uint64_t deadline, unsigned char first_generation_byte,
+    int64_t two_hours_from = TwoHoursFrom551f12d3)
+{
+    return rules.four_cards_from <= 0 || ReservationIssued(deadline, two_hours_from) < uint64_t(rules.four_cards_from) ||
+           (first_generation_byte & 31) < 4;
 }
 // The move to 1.48e20 (Robert and Alex, 23 Dec 2026). Range 5000 starts at 1.48e20 and range 12999 ends at 1.50e20,
 // where the chain began; at block 941 no range above 4093 was ever used. Ranges 4000 to 4999 (1.51e20 and up) are
@@ -304,6 +327,7 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.ticket_move_back = TicketMoveBack551f12d3;
     rules.ticket_closed_first = TicketClosedFirst551f12d3;
     rules.ticket_closed_from = TicketClosedFrom551f12d3;
+    rules.four_cards_from = FourCardsFrom551f12d3;
     return rules;
 }()};
 

@@ -260,6 +260,49 @@ static void SelfReservation()
          "A reservation needs a nonzero generation");
 }
 
+static void FourCards()
+{
+    // Robert and Alex, 23 Dec 2026: four GPUs for one identity, all its computers together.
+    const auto live = GoldChainRulesFor(*uint256::FromHex("551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"));
+    Need(live.four_cards_from == FourCardsFrom551f12d3, "551f12d3 reads the delivered time");
+    Need(!AutonomousAuditGoldRules.four_cards_from && !ClaimAnchorGoldRules.four_cards_from &&
+         !SelfReservationGoldRules.four_cards_from, "No other chain has the rule");
+    const int64_t from{1800000000};
+    auto four = SelfReservationGoldRules;
+    four.four_cards_from = from;
+    const auto key = Key(1);
+    const auto owner = GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()));
+    const auto admits = [&](const GoldChainRules& rules, int64_t issued, unsigned char number) {
+        Fixture f;
+        f.deadline = issued + 3600;
+        f.generation[0] = number;
+        f.generation[1] = 1; // never null
+        const auto lease = SelfLease(f, key, owner, owner, GoldSelfReservationIdentity(f.chain), f.range);
+        return VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, lease, Budget);
+    };
+    for (int byte{0}; byte < 256; ++byte) {
+        const auto number = static_cast<unsigned char>(byte);
+        const bool place = number % 32 < 4; // the two high bits are random
+        Need(FourCardsAllow(four, from + 3600, number) == place, "One of four places, for the ticket and the next one");
+        Need(FourCardsAllow(four, from + 3599, number), "A ticket issued before keeps its number until its end");
+        Need(FourCardsAllow(SelfReservationGoldRules, from + 3600, number), "Without the rule every number stands");
+    }
+    for (const unsigned char number : {0, 3, 32, 35, 64, 195}) Need(admits(four, from, number), "The first four GPUs");
+    for (const unsigned char number : {4, 31, 36, 63, 68}) {
+        Need(!admits(four, from, number), "The fifth GPU is refused");
+        Need(admits(four, from - 1, number), "Its ticket issued before the rule is not");
+        Need(admits(SelfReservationGoldRules, from, number), "Nor any ticket while the rule is off");
+    }
+    // The end alone is signed: once tickets last two hours, the issue time is two hours before it.
+    const int64_t two = from - 100000;
+    Need(ReservationIssued(uint64_t(from) + 7200, two) == uint64_t(from) &&
+         ReservationIssued(uint64_t(two) + 3599, two) == uint64_t(two) - 1 &&
+         ReservationIssued(uint64_t(two) + 7200, two) == uint64_t(two) && ReservationIssued(10, 0) == 0,
+         "Same issue time as the engine");
+    Need(FourCardsAllow(four, uint64_t(from) + 7199, 4, two) && !FourCardsAllow(four, uint64_t(from) + 7200, 4, two) &&
+         !FourCardsAllow(four, std::numeric_limits<uint64_t>::max(), 4, two), "Two hours before the end");
+}
+
 static void Window()
 {
     const std::set<uint64_t> closed{10, 12, 20};
@@ -1195,6 +1238,7 @@ int main()
     try {
         RuleTable();
         SelfReservation();
+        FourCards();
         Window();
         CountedWindow();
         FrontierRule();

@@ -37,9 +37,10 @@ from time import time
 
 from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
-from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
+from light_gateway import SCRIPT, CoreObservationError, HeadChanged, IdentityPlaceHeld, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import (HELD, POOL, SKEW, WORKERS, LeaseEnd, PoolShort, SelfReservation, lane_request,
+from self_reservations import (AHEAD_WORKERS, CARD_PLACES, HELD, POOL, SKEW, WORKERS, LeaseEnd, PlaceHeld, PoolShort,
+                               SelfReservation, four_cards, lane_request,
                                workers_active)
 from work_relay import STALE
 
@@ -443,11 +444,16 @@ class SelfReservationService:
         own = store.own_range(owner, now, worker=worker)
         held = None if own is None else store.held(
             owner, now, open_ranges=self.open_ranges((head, anchor, ranges), own, others=False), worker=worker)
+        if four_cards(self.gateway.genesis, now):
+            # Whose ticket is on this place, under both its numbers: only the miner knows those of its own computer.
+            offer["place"] = [piece.wire() for piece in self._on_place(store, (head, anchor, ranges), owner, worker, now)]
         if held is not None:
             if store.rules.report_audits_from:
                 self._check_tip(head)
             # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
             return {**offer, "range": str(held.range), "request": held.request, "held": held.wire()}
+        if worker % AHEAD_WORKERS >= CARD_PLACES and four_cards(self.gateway.genesis, now):
+            raise CoreObservationError("identity_card_limit")  # a card numbered above by an older miner
         open_ranges = self.open_ranges((head, anchor, ranges))
         if (store.strangers(now, open_ranges=open_ranges, asking=(owner, worker)) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
@@ -461,6 +467,14 @@ class SelfReservationService:
         if store.rules.report_audits_from:
             self._check_tip(head)
         return {**offer, "range": str(number), "request": lane_request(self.gateway.genesis, anchor, number)}
+
+    def _on_place(self, store, observed, owner, worker, now):
+        """The live tickets of the place of this number (store.on_place), those in a block of this branch apart."""
+        found = store.on_place(owner, worker, now, placed=self.placed_ranges(observed[0]))
+        if found:
+            opened = self.open_ranges(observed, *(piece.range for piece in found), others=False)
+            found = [piece for piece in found if piece.range in opened]
+        return found
 
     def end(self, payload):
         """POST /v1/self-reservation-end: keep the end of a lease its owner signed once its report is staged
@@ -579,24 +593,38 @@ class SelfReservationService:
         observed = self.window(deferred=deferred)
         if observed is None:
             raise CoreObservationError("The local head is not ready")
-        _, anchor, ranges = observed
         genesis = self.gateway.genesis
         assignments, store = self.gateway.ticket_assignments, self.store
         signer = assignments.self_signer(genesis)
         own = None if store is None or signer is None else store.own_range(signer.script, now, worker=worker)
         observed_places = {}
-        open_ranges = self.open_ranges(observed, *(() if own is None else (own,)), others=False)
-        piece = self._from_full_pool(observed, lambda numbers, minimum: assignments.accept_self(
-            genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
-            # A range read past the list was admitted by Core at this same tip.
-            open_ranges=open_ranges | set(numbers), observed_places=observed_places, minimum=minimum, worker=worker,
-            before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None),
-            observed_places=observed_places, deferred=deferred)
+        asked = () if own is None else (own,)
+        at = 0 if store is None or signer is None else store._now(now)
+        if four_cards(genesis, at):
+            if worker % AHEAD_WORKERS >= CARD_PLACES:
+                raise CoreObservationError("identity_card_limit")
+            # Judged like its own ticket: those of the identity's other computers on this place.
+            asked = tuple(piece.range for piece in store.on_place(signer.script, worker, at))
+        open_ranges = self.open_ranges(observed, *asked, others=False)
+        try:
+            piece = self._reserve_from_pool(observed, open_ranges, now, worker, observed_places, deferred)
+        except PlaceHeld as held:
+            raise IdentityPlaceHeld(held.mine) from None
         if rules_for(genesis).report_audits_from:
             self._check_tip(observed[0])
         if piece is not None and piece.range != own:
             self._announce()
         return piece
+
+    def _reserve_from_pool(self, observed, open_ranges, now, worker, observed_places, deferred):
+        _, anchor, _ = observed
+        genesis, assignments = self.gateway.genesis, self.gateway.ticket_assignments
+        return self._from_full_pool(observed, lambda numbers, minimum: assignments.accept_self(
+            genesis, numbers, lambda number: lane_request(genesis, anchor, number), now,
+            # A range read past the list was admitted by Core at this same tip.
+            open_ranges=open_ranges | set(numbers), observed_places=observed_places, minimum=minimum, worker=worker,
+            before_write=(lambda: self._check_tip(observed[0])) if rules_for(genesis).report_audits_from else None),
+            observed_places=observed_places, deferred=deferred)
 
     def _announce(self):
         """Tell the neighbours now instead of at the next sweep: until they know, they can draw the same range."""

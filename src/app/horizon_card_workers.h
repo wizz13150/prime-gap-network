@@ -9,6 +9,7 @@
 // UUID in <state>/card-workers.json (never by index: indexes change at each reboot, Alex 14 Dec 2026).
 #include "app/horizon_light_worker.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QSet>
@@ -42,6 +43,21 @@ inline qint64 workerTicketsFrom(const QString& genesis)
     return 0;
 }
 
+// At most four GPUs mine for one identity (Robert and Alex, 23 Dec 2026), from the time the engine reads
+// (self_reservations.FOUR_CARDS_FROM, tests/test_quatre_cartes.py checks it). 0: not yet. The engine and the nodes count
+// the GPUs of the other computers; Horizon refuses the fifth one of this computer at once.
+inline constexpr WorkerTicketsActivation fourCardsActivations[] = {
+    {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd", 0},
+};
+inline constexpr int identityCards = 4;
+inline bool fourCards(const QString& genesis, qint64 now)
+{
+    for (const auto& entry : fourCardsActivations)
+        if (entry.issued > 0 && now >= entry.issued && genesis.compare(QLatin1String(entry.genesis), Qt::CaseInsensitive) == 0)
+            return true;
+    return false;
+}
+
 class HorizonCardWorkers final : public QObject
 {
 public:
@@ -52,6 +68,7 @@ public:
     std::function<void(const QString& device, const QJsonObject& packet)> onObservation;
     std::function<void(const QString& device)> onChanged;
     std::function<QString()> attachedDevice;  // the card the attached worker mines on (worker 0)
+    std::function<bool()> attachedMining;     // whether it mines
     std::function<bool()> canReconnect;     // same rule as the attached worker (no restart while closing or updating)
     std::function<void()> onAllStopped;     // the last running card worker ended
 
@@ -68,6 +85,17 @@ public:
             if (card.worker->running()) return true;
         return false;
     }
+
+    // Whether one more GPU of this computer would be the fifth of its identity.
+    bool full() const
+    {
+        if (!fourCards(m_genesis, QDateTime::currentSecsSinceEpoch())) return false;
+        int mining = attachedMining && attachedMining() ? 1 : 0;
+        for (const auto& [id, card] : m_workers)
+            if (card.worker->running() || card.worker->requested()) ++mining;
+        return mining >= identityCards;
+    }
+    static QString fullMessage() { return QStringLiteral("This mining identity already has 4 GPUs mining."); }
 
     bool contains(const QString& device) const { return m_workers.count(key(device)) != 0; }
     bool running(const QString& device) const
@@ -107,6 +135,7 @@ public:
         if (!environment) return QStringLiteral("No miner environment");
         // Never two miners on one card: the attached card is worker 0's (Fable audit of voie B, finding 6).
         if (attachedDevice && key(attachedDevice()) == key(device)) return QStringLiteral("Already mining on this card");
+        if (!running(device) && full()) return fullMessage();
         auto at = m_workers.find(key(device));
         if (at == m_workers.end()) {
             const int number = cardNumber(device);

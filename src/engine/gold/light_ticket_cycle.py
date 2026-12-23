@@ -25,7 +25,7 @@ from horizon_gold_candidates import combined_scientific_root, iter_gold_candidat
 from horizon_gold_proof import build, canonical_hex, scientific_commitment
 from horizon_report_outbox import ReportOutbox
 from lease_epoch import audit_reissue_challenge, epoch_lease_reference, signed_lease_issuer
-from light_work_client import (AHEAD_WORKERS, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
+from light_work_client import (AHEAD_WORKERS, WorkConnectionError, WorkHeadChanged, WorkIdentityFull, WorkNotAssigned,
                                WorkPlanChanged, WorkPlanInactive, WorkRoundAlreadyAudited, WorkServiceUnavailable,
                                work_service_reason)
 from merit_policy import minimum_gap_ratio
@@ -34,7 +34,7 @@ from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
 from gold_chain_rules import reserved_seconds, reserved_seconds_until, rules_for
-from self_reservations import HOUR, SKEW, SelfReservation, lane_request, self_reservation_identity
+from self_reservations import HOUR, SKEW, SelfReservation, four_cards, lane_request, self_reservation_identity
 from ticket_intent import planned_report_intent
 
 HANDOFF_HEAD_FRESH_SECONDS = 1.0
@@ -608,7 +608,9 @@ class LightTicketCycle:
                 # Absence from the current roster affects tickets only. A
                 # registered signer can still serve the live audit backlog.
                 audit = None
-                if head is not None and audit_handoff is not None and not self.draining():
+                # A fifth GPU of the identity does not mine at all: no audit either while it waits for a place.
+                if (head is not None and audit_handoff is not None and not self.draining()
+                        and not isinstance(error, WorkIdentityFull)):
                     audit = audit_handoff.try_one(stopping, head)
                 if audit is not None and not stopping():
                     audit_handoff.compute(audit, submit=submit_audit)
@@ -697,7 +699,9 @@ class LightTicketCycle:
                     self.on_publication_wait("Saved ticket unreadable. Checking with the node.")
                 return None
             if (piece.genesis != self.client.genesis or piece.owner != self.script
-                    or piece.worker % AHEAD_WORKERS != getattr(self.client, "worker", 0) % AHEAD_WORKERS
+                    # Under the rule of the four GPUs the number is a place, no longer this card's own.
+                    or (piece.worker % AHEAD_WORKERS != getattr(self.client, "worker", 0) % AHEAD_WORKERS
+                        and not four_cards(piece.genesis, piece.issued))
                     or piece.request != lane_request(piece.genesis, anchor, piece.range)
                     or time() >= piece.deadline
                     or not self._planned_report_path(piece.ticket_hex()).is_file()):
