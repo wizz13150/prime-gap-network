@@ -171,7 +171,7 @@ inline bool AppendRosetteAuditSources(const CCoinsView& view,const CBlockIndex& 
     const RangePoolDefinition& domain,NativeAuditLedger& ledger)
 {
     const auto* manager=history.BlockSource();
-    const bool tickets=TicketRosettesActive(GoldChainRulesFor(ledger.audit_chain),tip.nHeight+1);
+    const bool tickets=TicketRosettesActive(GoldChainRulesFor(ledger.audit_chain),claimed_on.nHeight+1);
     std::map<uint256,uint256> sources; // The root of a report and the block that carries its audit.
     std::erase_if(ledger,[&](const auto& item) { return item.second.report.height>claimed_on.nHeight; });
     const auto known=[&](std::optional<FactClaim> fact) -> std::optional<FactClaim> {

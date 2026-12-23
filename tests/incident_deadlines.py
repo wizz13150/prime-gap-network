@@ -47,16 +47,20 @@ NATIVE_DURATION_PROBE = r"""
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <string_view>
 
 struct uint256 {
     std::string_view text;
     static uint256 FromHex(std::string_view value) { return {value}; }
+    std::string GetHex() const { return std::string{text}; }
     bool operator==(const uint256&) const = default;
 };
 #include "d16_rules.inc"
 #include "d16_lease.inc"
 using namespace pgn::core;
+
+static int64_t GetTime() { return 1700000000; } // before the two hours
 
 struct Manager {
     uint256 hashGenesisBlock;
