@@ -205,7 +205,7 @@ class Node:
         self.queue = self.gateway.gold_settlement.rosettes
         self.router = ReplyRouter(self.core)
         self.relay = NeighbourRelay(self.core, self.router, lambda: None, relay_options=dict(clock=lambda: self.now))
-        self.kind, = register_report_kinds(self.relay, self.gateway)
+        self.kind = register_report_kinds(self.relay, self.gateway)[0]
         self.kind.clock = lambda: self.now
 
     def stage(self, *claims):
