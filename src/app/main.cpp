@@ -3622,9 +3622,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto closing=[&window]{
    return window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool();
   };
-  QObject::connect(retry,&QTimer::timeout,&window,[retry,closing,applicationDirectory,updateState,installedGenesis,testnetMode,
+  // Starting the cleaning helper can hold the window for 15 s on a busy disk (Alex, 23 Dec 2026, 02:36): never in front of someone.
+  const auto unattended=[&window]{
+   LASTINPUTINFO last{sizeof(LASTINPUTINFO),0};
+   return window.isMinimized()||!window.isVisible()||(GetLastInputInfo(&last)&&GetTickCount()-last.dwTime>=300000);
+  };
+  QObject::connect(retry,&QTimer::timeout,&window,[retry,closing,unattended,applicationDirectory,updateState,installedGenesis,testnetMode,
       mutableRoot=pgn::app::mutableDataRoot(root),budget]{
    if(closing()){retry->deleteLater();return;}
+   if(!unattended()){retry->start(60000);return;}
    const auto again=[retry,closing](int remaining){
     if(remaining>0&&!closing())retry->start(45000);
     else retry->deleteLater();
