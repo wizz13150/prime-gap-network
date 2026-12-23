@@ -59,7 +59,7 @@ int main(int argc, char** argv)
         view->resize(1000, 700);
         view->show();
         auto* table = view->findChild<QTableWidget*>("pgn-timeline-list");
-        auto* empty = view->findChild<QLabel*>("pgn-timeline-empty");
+        auto* empty = view->findChild<QLabel*>("pgn-empty-hint");
         auto* filter = view->findChild<QComboBox*>("pgn-timeline-filter");
         need(table && empty && filter, "parts exist");
         for (const char* name : {"pgn-timeline-track-core", "pgn-timeline-track-mining", "pgn-timeline-track-nodes"})
@@ -67,12 +67,12 @@ int main(int argc, char** argv)
 
         const auto now = QDateTime::currentMSecsSinceEpoch();
         pgn::ui::presentDiagnosticTimeline(view.get(), {}, timelineTracks({}, now), now);
-        need(empty->isVisible() && !table->isVisible(), "empty state");
+        need(empty->isVisible() && !table->rowCount(), "empty state");
 
         const QJsonArray history{at(now - 600000, "session_start"), at(now - 590000, "heartbeat"),
                                  at(now - 500000, "node", {{"host", "b.example"}, {"ok", false}, {"http_status", 503}}),
                                  at(now - 400000, "chain_height", {{"height", 18433}}),
-                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}}),
+                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}, {"asked_from", "tray_menu"}}),
                                  at(now - 200000, "peer_seen", {{"peer", "203.0.113.99"}}),
                                  at(now - 10000, "heartbeat")};
         pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now), now);
@@ -90,7 +90,7 @@ int main(int argc, char** argv)
         need(view->findChild<QLabel*>("pgn-timeline-count")->text() == "5 of 5 event(s)", "count");
 
         // The facts are words; the exact record is in the tooltip and in the copy.
-        need(table->item(1, 2)->text().contains("by: device card") && !table->item(1, 2)->text().contains('{'), "readable facts");
+        need(table->item(1, 2)->text().endsWith("\nasked from: tray menu") && !table->item(1, 2)->text().contains('{'), "readable facts, none said twice");
         auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
         need(search, "search");
         search->setText("refused address");
@@ -110,13 +110,17 @@ int main(int argc, char** argv)
             QApplication::sendEvent(mining, &event);
         };
         press(now - 400000);
-        need(moment->isVisible() && visibleRows(table) == 1 && !table->isRowHidden(2), "only that moment");
+        need(moment->isVisible() && visibleRows(table) == 2 && !table->isRowHidden(2) && !table->isRowHidden(3), "only that moment, and why the nodes are red then");
         pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now + 1000), now + 1000);
-        need(moment->isVisible() && visibleRows(table) == 1 && !table->isRowHidden(2), "a new reading keeps the moment");
+        need(moment->isVisible() && visibleRows(table) == 2 && !table->isRowHidden(2) && !table->isRowHidden(3), "a new reading keeps the moment, and why the nodes are red then");
         moment->click();
         need(!moment->isVisible() && visibleRows(table) == 5, "every moment again");
+        // No event of its own there, but the node was still red: the event that made it red is shown.
+        press(now - 5000);
+        need(visibleRows(table) == 1 && !table->isRowHidden(3), "a red slice shows why it is red");
+        moment->click();
         press(now - 100 * 60000);
-        need(visibleRows(table) == 0 && empty->text().contains("at that moment"), "a quiet moment says so");
+        need(visibleRows(table) == 0 && empty->text().contains("not observing at that moment"), "a quiet moment says so");
         press(now - 100 * 60000);
         need(visibleRows(table) == 5, "a second click lets go");
         table->selectRow(1);

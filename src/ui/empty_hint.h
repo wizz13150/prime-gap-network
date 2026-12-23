@@ -21,6 +21,8 @@ public:
         setWordWrap(true);
         setTextFormat(Qt::PlainText);
         setStyleSheet("QLabel#pgn-empty-hint{background:transparent;border:0;color:#8fb9bd;font:13px 'Segoe UI';padding:12px;}");
+        // Over blank rows the sentences need their own ground.
+        if (empty_) setStyleSheet(styleSheet() + "QLabel#pgn-empty-hint{background:#04161c;}");
         view->viewport()->installEventFilter(this);
         const auto* model = view->model();
         connect(model, &QAbstractItemModel::rowsInserted, this, [this] { refresh(); });
@@ -46,7 +48,7 @@ private:
     void place()
     {
         const auto box = view_->viewport()->rect();
-        const int width = std::min(box.width(), 520);
+        const int width = empty_ ? box.width() : std::min(box.width(), 520);
         setGeometry(box.x() + (box.width() - width) / 2, box.y(), width, box.height());
     }
     QAbstractItemView* view_;
