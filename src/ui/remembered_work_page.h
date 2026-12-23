@@ -98,7 +98,7 @@ public:
         QJsonArray leases,reports,audits;
         for(const auto& row:Source::rows({{"state",last_},{"reports",last_.value("reports")},{"audits",last_.value("audits")}})){
             const auto issued=row.lease.value("issued_time").toInteger();
-            if(Source::unsettled(row.lease)&&(issued<=0||issued>now+60||issued+3600<=now))continue;
+            if(Source::unsettled(row.lease)&&(issued<=0||issued>now+60||issued+pgn::wallet::reservedSeconds(issued)<=now))continue;
             leases.append(row.lease);
             if(!row.report.isEmpty())reports.append(row.report);
             if(!row.audit.isEmpty())audits.append(row.audit);
@@ -129,7 +129,7 @@ public:
         QList<Source::Row> all;
         for(const auto& row:known){
             const auto issued=row.lease.value("issued_time").toInteger();
-            if(!Source::unsettled(row.lease)||issued<=0||issued>now+60||issued+3600<=now||onChain.contains(ticketOf(row.lease)))continue;
+            if(!Source::unsettled(row.lease)||issued<=0||issued>now+60||issued+pgn::wallet::reservedSeconds(issued)<=now||onChain.contains(ticketOf(row.lease)))continue;
             all.append(row);
         }
         const auto waiting=all.size();

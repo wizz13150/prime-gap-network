@@ -341,6 +341,20 @@ class OpenAuditService:
         except Exception:
             return None
 
+    def _prior_anchor_allowed(self, claim_block, claim_height, anchor_block):
+        """Core PriorAnchorAllowed for a report's block and the block its audit was drawn on; falsy when Core cannot
+        tell."""
+        rules = rules_for(self.genesis)
+        if not rules.prior_anchor_timed(claim_height):
+            return rules.prior_anchor_allowed(claim_height, self._header_height(anchor_block))
+        try:
+            claim, anchor = (self.rpc.call("getblockheader", [block]) for block in (claim_block, anchor_block))
+            parent = self.rpc.call("getblockheader", [claim["previousblockhash"]])
+            return claim["height"] == claim_height and rules.prior_anchor_allowed(
+                claim_height, anchor["height"], parent.get("mediantime"), anchor.get("mediantime"))
+        except Exception:
+            return None
+
     def _verify(self, actor, signature, message):
         """True; False for a signature that does not hold; None when this node's Core cannot tell now. A relayed take
         is then judged again later: a Core slow or cut for a moment never refuses a neighbour's valid piece nor
@@ -1235,7 +1249,7 @@ class OpenAuditService:
             # audit's; Core judges the receipt on that anchor (PriorAnchorAllowed).
             if (not draw or draw["audited"] or draw.get("claim_block") != job.placed.block or
                     draw.get("report_id") != r.identity[::-1].hex() or
-                    not rules_for(self.genesis).prior_anchor_allowed(job.placed.height, self._header_height(job.draw.beacon))):
+                    not self._prior_anchor_allowed(job.placed.block, job.placed.height, job.draw.beacon)):
                 return None
             current = job
         else:
@@ -1856,7 +1870,7 @@ class OpenAuditService:
         except Exception:
             return False
         claim_height = self._header_height(draw.get("claim_block"))
-        return on_branch and rules_for(self.genesis).prior_anchor_allowed(claim_height, height)
+        return on_branch and bool(self._prior_anchor_allowed(draw.get("claim_block"), claim_height, anchor))
 
     def _anchor(self, subject, receipt):
         """The challenge anchor of a held receipt, read from Core once per receipt (None: unreadable now; "" when

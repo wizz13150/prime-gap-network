@@ -133,5 +133,4 @@ class CombinedClaims(unittest.TestCase):
         self.assertTrue(self.builder.called)
         self.assertFalse(self.sent)
         self.assertEqual(self.prepared.read_bytes(), b"")
-        self.assertIn("attempts", next(self.prepared.parent.glob("*.attempts")).name)
         self.assertIsNone(self.queue.for_block(self.c.f.g.tip, 100000))

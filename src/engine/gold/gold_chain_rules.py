@@ -79,6 +79,12 @@ class GoldChainRules:
     # before the report was in any block, at most prior_anchor_reach blocks below the report's block.
     prior_anchor_from: int = 0
     prior_anchor_reach: int = 0
+    # Core timed_prior_anchor_from (Alex, 23 Dec 2026: "on va parler en temps, on ne parle plus en bloc"). 0: never.
+    # > 0: a report placed at this height or above may be audited on any earlier block whose median time past is at
+    # most PRIOR_ANCHOR_SECONDS before that of its block's parent, however many blocks lie between them. The parent:
+    # its time is known before the block, a slow block never ages the audits taken on the tip before it, and the
+    # parent itself is always allowed.
+    timed_prior_anchor_from: int = 0
 
     # Core ticket_rosettes_from (Robert, 17 Dec 2026: "aucune ne doit se perdre"). 0: a Gold carries only the rosettes
     # of reports that won a Gold. > 0: from this carrier height it also carries those of the tickets audited without one.
@@ -133,10 +139,22 @@ class GoldChainRules:
         """A report finished now, placed at next_height at the earliest, may be audited before its block."""
         return type(next_height) is int and 0 < self.prior_anchor_from <= next_height
 
-    def prior_anchor_allowed(self, claim_height, anchor_height):
-        """Core PriorAnchorAllowed."""
-        return (type(claim_height) is int and type(anchor_height) is int and 0 < self.prior_anchor_from <= claim_height
-                and 1 <= anchor_height < claim_height and claim_height - anchor_height <= self.prior_anchor_reach)
+    def prior_anchor_timed(self, claim_height):
+        """Whether a report placed at claim_height is judged on the median times of the two blocks."""
+        return type(claim_height) is int and 0 < self.timed_prior_anchor_from <= claim_height
+
+    def prior_anchor_allowed(self, claim_height, anchor_height, parent_time=None, anchor_time=None):
+        """Core PriorAnchorAllowed. The median times past of the block before the report's and of the anchor are read
+        only when prior_anchor_timed; None when one of them is not known, which only the caller can settle."""
+        if type(claim_height) is not int or type(anchor_height) is not int:
+            return False
+        if not (0 < self.prior_anchor_from <= claim_height and 1 <= anchor_height < claim_height):
+            return False
+        if not self.prior_anchor_timed(claim_height):
+            return claim_height - anchor_height <= self.prior_anchor_reach
+        if type(parent_time) is not int or type(anchor_time) is not int:
+            return None
+        return parent_time - anchor_time <= PRIOR_ANCHOR_SECONDS
 
     def claim_anchor_active(self, anchor_height):
         """Core ClaimAnchorActive."""
@@ -195,6 +213,8 @@ AUTONOMOUS_AUDIT_RULES = replace(WEEKLY_AUDIT_RULES, ticket_unique_from=1, auton
 CLAIM_ANCHOR_FROM_1B003FB5 = 9  # Core ClaimAnchorFrom1b003fb5: the same height
 PRIOR_ANCHOR_FROM_1B003FB5 = 12  # Core PriorAnchorFrom1b003fb5
 PRIOR_ANCHOR_REACH = 6  # Core PriorAnchorReach
+# Core PriorAnchorSeconds: the two hours of a ticket. Six blocks took from 8 minutes to 5 h 30 on 551f12d3.
+PRIOR_ANCHOR_SECONDS = 7200
 CLAIM_ANCHOR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=CLAIM_ANCHOR_FROM_1B003FB5,
                              prior_anchor_from=PRIOR_ANCHOR_FROM_1B003FB5, prior_anchor_reach=PRIOR_ANCHOR_REACH)
 # Core TicketRosettesFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
@@ -203,6 +223,8 @@ TICKET_ROSETTES_FROM_551F12D3 = 668
 HOURLY_TENTHS_FROM_551F12D3 = 1797624000
 # Core SteadyTargetFrom551f12d3: the same time. 0: not decided yet, nothing changes. The delivery sets both.
 STEADY_TARGET_FROM_551F12D3 = 0
+# Core TimedPriorAnchorFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
+TIMED_PRIOR_ANCHOR_FROM_551F12D3 = 0
 # Core TicketMoveFrom551f12d3 and the three constants after it: the same values.
 TICKET_MOVE_FROM_551F12D3 = 5000
 TICKET_MOVE_BACK_551F12D3 = 8000
@@ -213,6 +235,7 @@ COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor
                        prior_anchor_reach=PRIOR_ANCHOR_REACH, ticket_rosettes_from=TICKET_ROSETTES_FROM_551F12D3,
                        hourly_tenths_from=HOURLY_TENTHS_FROM_551F12D3,
                        steady_target_from=STEADY_TARGET_FROM_551F12D3,
+                       timed_prior_anchor_from=TIMED_PRIOR_ANCHOR_FROM_551F12D3,
                        ticket_move_from=TICKET_MOVE_FROM_551F12D3, ticket_move_back=TICKET_MOVE_BACK_551F12D3,
                        ticket_closed_first=TICKET_CLOSED_FIRST_551F12D3,
                        ticket_closed_from=TICKET_CLOSED_FROM_551F12D3)
@@ -241,6 +264,26 @@ RULE_TABLE = (
     # Gold Testnet 2026-12-17 (Alex, restarted from Beta 116): the audits of a finished ticket at once, from block 1.
     ("551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd", COLOUR_RULES),
 )
+
+
+# How long a reserved ticket, and an audit whose search began, stays reserved. The end is fixed as it starts and nothing
+# moves it. Two hours (Alex, 23 Dec 2026) for what starts at this signed time or later, one hour for what started
+# before. 0: not delivered yet, one hour for all. Core TwoHoursFrom551f12d3 and ticket_lease.h (Horizon): the same time.
+ONE_HOUR, TWO_HOURS = 3600, 7200
+TWO_HOURS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
+
+
+def reserved_seconds(genesis, start):
+    """How long what starts at this second stays reserved."""
+    return TWO_HOURS if 0 < TWO_HOURS_FROM.get(genesis, 0) <= start else ONE_HOUR
+
+
+def reserved_seconds_until(genesis, end):
+    """The same for a signed reservation, which carries its end only. One hour signed before the change ends less than an
+    hour after it. A later end is read as two hours: one hour signed by an older Horizon after the change then looks
+    issued an hour ago, and every full node refuses it as backdated."""
+    change = TWO_HOURS_FROM.get(genesis, 0)
+    return TWO_HOURS if change and end >= change + ONE_HOUR else ONE_HOUR
 
 
 def rules_for(genesis):

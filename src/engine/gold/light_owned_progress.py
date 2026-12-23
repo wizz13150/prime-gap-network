@@ -28,11 +28,6 @@ def _display_ticket_number(range_index, genesis=""):
 
 
 _AUDIT_RAIL_LIMIT = 4096
-# The next audits are taken when the ticket has this long left. Taken as it began, they were closed to everybody for a
-# whole ticket, 24 min on a slow card: a report's second audit came so late that no block could carry the report within
-# its hour, and its ticket was computed again (bench zero-doublon76, ticket 412, 23 Dec 2026). Alex, 23 Dec: a slow
-# answer of the network up to 3 minutes must stay invisible to the card.
-AUDITS_AHEAD_SECONDS = 180
 
 
 def _private_rail_file(info):
@@ -188,8 +183,8 @@ class OwnedTicketProgress:
             pass
 
     @contextmanager
-    def prepare_before_search_finishes(self, prepare, check, take_audits=None):
-        self.pending_preparation = prepare, check, take_audits
+    def prepare_before_search_finishes(self, prepare, check):
+        self.pending_preparation = prepare, check
         try:
             yield
         finally:
@@ -526,10 +521,10 @@ class OwnedTicketProgress:
         width = decimal(self.frame["positions_total"])
         epoch = monotonic_ns()
         stop = Event()
-        prepare, check, take_audits = self.pending_preparation or (None, None, None)
+        prepare, check = self.pending_preparation or (None, None)
 
         def poll():
-            nonlocal prepare, check, take_audits
+            nonlocal prepare, check
             last_sample, last_positions = epoch, 0
             sample_interval = 0.25
             while not stop.wait(sample_interval):
@@ -550,12 +545,6 @@ class OwnedTicketProgress:
                 self.measurements = self.native_measurements(folder, packet)
                 rate = self.measurements.get("eta_rate") or self.measurements.get("average_rate")
                 remaining = (width - done) / rate if rate else float("inf")
-                if take_audits is not None and remaining <= AUDITS_AHEAD_SECONDS:
-                    early, take_audits = take_audits, None
-                    try:
-                        early()
-                    except Exception:
-                        pass  # a head start only, as below
                 if prepare is not None and remaining <= 20:
                     # Authorize the next ticket and take its first audit while CUDA is still searching: an Internet
                     # round trip, then the yes of the audit's owner (10 s at most) come before the ticket ends.

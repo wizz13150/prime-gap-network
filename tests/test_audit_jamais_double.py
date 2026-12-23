@@ -16,6 +16,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_incident_17dec_unsigned_offer as offered
 import autonomous_rounds as ar
+from self_reservations import HOUR
 
 m, shown = offered.m, offered.other.shown
 LISTEN_SECONDS = ar.LISTEN_SECONDS
@@ -173,7 +174,7 @@ class OneSearchPerAudit(shown.Bench):
         self.right.service.step()
         other = self.right.miner(m.B)
         self.assertNotIn(key(task), {key(t) for t in self.takes(other, self.right)})
-        self.now += ar.SEARCH_HOLD_SECONDS
+        self.now += HOUR
         self.right.service.step()
         self.assertIn(key(task), {(offer["draw"]["request_id"], slot) for offer in self.right.service.autonomous.offers(
             m.B, self.right.head()["head_hash"]) for slot in offer["slots"]})
@@ -543,7 +544,7 @@ class OneSearchPerAudit(shown.Bench):
                 if report[0] == request:
                     takes = slots.setdefault(slot, {})
                     for n in range(ar.MAX_TAKES - len(takes)):
-                        takes["over %d" % n] = m.OWNER, 0, int(ar.time.time()) - ar.SEARCH_HOLD_SECONDS
+                        takes["over %d" % n] = m.OWNER, 0, int(ar.time.time()) - HOUR
         self.assertTrue(first.autonomous.tell_taken(first, None, (mine,), int(ar.time.time())))
         self.talk(self.left, self.right)
         self.now += ar.TAKE_HOLD_SECONDS + 10
@@ -608,7 +609,7 @@ class OneSearchPerAudit(shown.Bench):
         self.now += ar.TAKE_HOLD_SECONDS + 1  # the takes of its ticket are over
         other = self.auditor(self.right, m.B, 18)
         self.assertTrue(other.compute(self.takes(other, self.right)[0]))
-        self.now += ar.SEARCH_HOLD_SECONDS
+        self.now += HOUR
         for _ in range(2):
             for node in (self.left, self.right):
                 node.service.step()

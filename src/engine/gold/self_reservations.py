@@ -3,7 +3,7 @@
 Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
 1. The owner signs the existing ticket assignment message, anchored at the genesis
    self-reservation identity. Core checks only that signature and the range window.
-2. The hour is E = issue + 3600 s, written in the signed piece. Nothing moves it:
+2. The end is E = issue + reserved_seconds, one hour then two (Alex, 23 Dec 2026), signed in the piece. Nothing moves it:
    not a Gold, not a block, not a fork. A second piece for the same range and owner
    before E is refused.
 3. Pool = the 500 lowest free ranges of the chain window, minus the live reservations
@@ -38,12 +38,12 @@ import sqlite3
 import struct
 from time import monotonic, time
 
-from gold_chain_rules import rules_for
+from gold_chain_rules import ONE_HOUR, reserved_seconds, reserved_seconds_until, rules_for
 from gold_ticket_plan import read_compact
 from horizon_gold_proof import compact
 from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge, scoped_audit_challenge
 
-HOUR = 3600
+HOUR = ONE_HOUR  # the shortest reservation; how long one lasts: reserved_seconds
 SKEW = 120
 POOL = 500  # Robert and Alex, 23 Dec 2026 (100 before)
 STALE = "stale"
@@ -55,7 +55,7 @@ FORGED, EXPIRED, BACKDATED, AHEAD, TAKEN, HELD, FULL = (
     "forged", "expired", "backdated", "ahead", "taken", "held", "full")
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
-# Voie B: the signed issue time (deadline - HOUR) from which a piece's worker number counts, per genesis.
+# Voie B: the signed issue time (SelfReservation.issued) from which a piece's worker number counts, per genesis.
 # Judged on the piece itself, identical at every node (not a tip height nor a median time: Fable design review).
 # Absent: never (every piece is worker 0). Set by the delivery that activates the rule, after a public update.
 WORKER_TICKETS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1797868800}  # 21 Dec 2026 16:00 UTC
@@ -155,7 +155,7 @@ class SelfReservation:
 
     @property
     def issued(self):
-        return self.deadline - HOUR
+        return self.deadline - reserved_seconds_until(self.genesis, self.deadline)
 
     @property
     def worker(self):
@@ -484,9 +484,10 @@ class SelfReservations:
         rivals = [other for other in known if other.range == piece.range]
         if rivals and piece.issued < now - SKEW:
             # Received within SKEW of its issue, or more than SKEW ago: an older piece no longer displaces it.
-            settled = set(db.execute("""SELECT owner,generation FROM self_reservations
-                WHERE genesis=? AND range=? AND received<=MAX(deadline-?,?)""",
-                                     (self.genesis, str(piece.range), HOUR - SKEW, now - SKEW)))
+            settled = {(owner, generation) for owner, generation, deadline, received in db.execute(
+                """SELECT owner,generation,deadline,received FROM self_reservations WHERE genesis=? AND range=?""",
+                (self.genesis, str(piece.range)))
+                if received <= max(deadline - reserved_seconds_until(self.genesis, deadline) + SKEW, now - SKEW)}
             if any(piece.rank() < other.rank() and (other.owner, other.generation) in settled for other in rivals):
                 return STALE
         return True
@@ -758,7 +759,8 @@ class SelfReservations:
             if owner not in spent:
                 spent[owner] = self._spent(db, owner)
             if int(number) not in spent[owner] and (open_ranges is None or int(number) in open_ranges):
-                cards.add((owner, worker_of(self.genesis, generation, deadline - HOUR) % AHEAD_WORKERS))
+                cards.add((owner, worker_of(self.genesis, generation, deadline - reserved_seconds_until(
+                    self.genesis, deadline)) % AHEAD_WORKERS))
         return len(cards - ({(asking[0], asking[1] % AHEAD_WORKERS)} if asking else set()))
 
     def strangers(self, now=None, *, open_ranges=None, asking=None):
@@ -948,7 +950,7 @@ class SelfReservations:
                 return None
             if piece is None:
                 generation = worker_generation(worker)
-                deadline = issued + HOUR
+                deadline = issued + reserved_seconds(self.genesis, issued)
                 challenge = reservation_challenge(self.genesis, request, number, owner, generation, deadline)
                 piece = SelfReservation(self.genesis, owner, number, request, deadline, generation,
                                         signer.sign(owner, challenge))

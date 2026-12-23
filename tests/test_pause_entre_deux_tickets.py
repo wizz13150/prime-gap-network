@@ -125,8 +125,7 @@ class Miner:
         return assignment, "root"
 
     @contextmanager
-    def prepare_before_end(self, prepare, check, take_audits):
-        take_audits()  # less than AUDITS_AHEAD_SECONDS left as this short ticket starts
+    def prepare_before_end(self, prepare, check):
         timer = Timer(SEARCH - LEAD, prepare)
         timer.start()
         try:

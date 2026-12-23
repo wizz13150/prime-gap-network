@@ -176,7 +176,7 @@ class TheCardNeverWaits(unittest.TestCase):
     """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
     ANSWER = 2.0
 
-    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, begun=(), refusals=0,
+    def run_miner(self, *, drain_at=None, audits=0, begun=(), refusals=0,
                   autonomous=None, given_from="search 0", taken=None):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
@@ -200,7 +200,6 @@ class TheCardNeverWaits(unittest.TestCase):
             miner.miner._planned_report_path = lambda ticket: mock.Mock(
                 is_file=lambda: ticket in miner.searched and any(name == f"end {int(ticket, 16)}"
                                                                  for name, _ in miner.events))
-            miner.miner._search_seconds = last_ticket
             head = miner.miner.client.status()
 
             def slow_status(*args, **options):
@@ -251,57 +250,40 @@ class TheCardNeverWaits(unittest.TestCase):
         self.assertLess(max(gaps.values()), 0.3, gaps)
         self.assertGreaterEqual(min(gaps.values()), 0, gaps)
 
-    def test_no_audit_is_taken_as_a_ticket_already_in_hand_begins(self):
-        """A card with its next ticket in hand left its request open: a report that came then was closed to every
-        other miner until the end of that ticket (Fable, 23 Dec 2026)."""
+    def test_the_audits_are_also_reserved_as_a_ticket_held_ahead_starts(self):
+        """Alex, 23 Dec 2026: at every ticket, not only the first one of a card."""
         with mock.patch.object(pause.Miner, "prepare_before_end", lambda *a: nullcontext()), \
                 mock.patch.object(pause.Miner, "last", 2):
             miner = self.run_miner(audits=1, autonomous=mock.Mock(), given_from="search 1")
         begin, end = miner.at("search 1"), miner.at("end 1")
         taken = [round(at - begin, 1) for name, at in miner.events if name == "audits taken" and begin <= at < end]
-        self.assertEqual(taken, [], "seconds after the ticket began")
+        self.assertEqual(len(taken), 1, taken)
+        self.assertLess(taken[0], self.ANSWER + 1.5, "one look at the relays, 1.5 s, and one answer of the node")
+        self.assertLess(miner.at("audit 0") - end, 0.3)
 
-    def test_no_audit_is_asked_for_before_the_time_left_says_so(self):
-        """Ticket 412 of bench 76: a card kept a report's second audit during its whole ticket of 24 minutes."""
+    def test_the_next_audits_are_asked_for_as_the_ticket_starts(self):
+        """Alex, 23 Dec 2026: the next ticket and its audits, as soon as a card begins a ticket."""
         asked = []
         ask = cycle_worker.CompactAuditHandoff.request_lookup
 
         def noted(handoff, **options):
             asked.append(pause.monotonic())
             return ask(handoff, **options)
-
-        @contextmanager
-        def late(miner, prepare, check, take_audits):
-            timers = [pause.Timer(4.0, take_audits), pause.Timer(pause.SEARCH - 1, prepare)]
-            for timer in timers:
-                timer.start()
-            try:
-                yield
-            finally:
-                for timer in timers:
-                    timer.cancel()
-        with mock.patch.object(cycle_worker.CompactAuditHandoff, "request_lookup", noted), \
-                mock.patch.object(pause.Miner, "prepare_before_end", late):
+        with mock.patch.object(cycle_worker.CompactAuditHandoff, "request_lookup", noted):
             miner = self.run_miner(audits=2, autonomous=mock.Mock())
         begin, end = miner.at("search 0"), miner.at("end 0")
-        during = [round(at - begin, 1) for at in asked if begin - 0.3 < at < end]
-        self.assertGreater(min(during), 3.5, during)
         self.assertLess(miner.at("audit 0") - end, 0.3)
+        during = [round(at - begin, 1) for at in asked if begin - 0.3 < at < end]
+        self.assertLess(min(during), 0.3, during)
 
-    def test_a_slow_card_asks_near_the_end_so_that_its_hour_does_not_run_out(self):
-        miner = self.run_miner(last_ticket=cycle.RESERVE_AT_START_SECONDS + 1)
-        second = miner.node.drawn[f"{1:064x}"]
-        self.assertGreater(second - miner.at("search 0"), pause.SEARCH - pause.LEAD)
-
-    def test_a_slow_card_does_not_wait_for_an_audit_either(self):
-        """Bench zero-doublon77: tickets of 15 minutes and a second, 8 s idle between the last audit and the ticket."""
-        with mock.patch.object(cycle, "RESERVE_AT_START_SECONDS", 1):
-            miner = self.run_miner(audits=1, begun=(0,), autonomous=mock.Mock())
+    def test_an_audit_begun_elsewhere_does_not_hold_the_card(self):
+        """Bench zero-doublon77: 8 s idle between the last audit and the ticket."""
+        miner = self.run_miner(audits=1, begun=(0,), autonomous=mock.Mock())
         self.assertLess(miner.at("search 1") - miner.at("audit end 0"), 0.3)
 
     def test_the_very_first_ticket_reserves_the_next_one_as_it_starts(self):
         """Alex, 23 Dec 2026: every miner, from its first ticket (bench zero-doublon77: cards idle up to 9 s)."""
-        miner = self.run_miner(last_ticket=None)
+        miner = self.run_miner()
         second = miner.node.drawn[f"{1:064x}"]
         self.assertLess(second - miner.at("search 0"), self.ANSWER + 0.5)
         self.assertLess(miner.at("search 1") - miner.at("end 0"), 0.3)
@@ -309,7 +291,7 @@ class TheCardNeverWaits(unittest.TestCase):
     def test_a_ticket_held_ahead_that_another_miner_reserved_first_is_never_begun(self):
         """Bench zero-doublon77, ticket 1318: begun nine minutes after it was reserved, once the other had done it."""
         @contextmanager
-        def late(miner, prepare, check, take_audits):
+        def late(miner, prepare, check):
             timer = pause.Timer(pause.SEARCH - 3, prepare)  # as light_owned_progress does, seconds before the end
             timer.start()
             yield

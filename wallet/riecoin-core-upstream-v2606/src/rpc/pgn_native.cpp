@@ -217,7 +217,7 @@ RPCMethod getpgnstate(){
   }
   result.pushKV("range_origin",TicketGridOrigin(range.policy->Definition()).convert_to<std::string>());result.pushKV("ticket_width",range.policy->Definition().width.convert_to<std::string>());result.pushKV("range_limit",range.policy->Definition().limit.value_or(range.policy->Definition().origin+range.policy->Definition().width*range.policy->Definition().slots).convert_to<std::string>());result.pushKV("selection_window",range.policy->Definition().selection_window);
   if(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock).SelfReservation())
-    result.pushKV("self_reservation_seconds",uint64_t{3600}); // self_reservations.py HOUR
+    result.pushKV("self_reservation_seconds",uint64_t(ReservedSeconds(manager.GetConsensus().hashGenesisBlock.GetHex(),GetTime()))); // gold_chain_rules.py reserved_seconds
   if(budget.schedule.scan.request.allow_time_leases)
     result.pushKV("ticket_lease_seconds",NativeTimedTicketLeaseSeconds);
    result.pushKV("active_lease_count",uint64_t(total_active));result.pushKV("lease_offset",offset);int64_t index=0,taken=0;UniValue leases{UniValue::VARR};for(const auto& lease:leases_to_show){if(selected&&lease.owner.Id()!=*selected)continue;if(index++<offset)continue;if(taken++>=limit)break;

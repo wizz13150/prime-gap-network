@@ -26,7 +26,7 @@ FLUID, BUSY, SATURATED, UNKNOWN = "fluid", "busy", "saturated", "unknown"
 BUSY_AT, SATURATED_AT, LEAVE_BY = 0.70, 0.90, 0.10
 MIN_PROVEN = 2
 FRESH_SECONDS = 300         # an announcement older than this is out of the index
-AUDIT_WAIT_BUSY = 1800      # seconds: half of the ticket's hour
+AUDIT_WAIT_BUSY = 1800      # seconds: what the screen says, whatever a ticket's end
 HOLD_SECONDS = 120
 MAX_LISTED = 32
 

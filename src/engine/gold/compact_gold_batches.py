@@ -10,9 +10,8 @@ from time import monotonic, time
 
 from genesis_audit_queue import exact_audit_states, settled_audit_requests
 from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, ReportBatch
-from gold_chain_rules import rules_for
+from gold_chain_rules import reserved_seconds, rules_for
 from horizon_gold_proof import canonical_hex
-from lease_epoch import TICKET_HOUR_SECONDS
 from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
 
 
@@ -654,12 +653,13 @@ class CompactGoldBatches:
                 excluded.update(members)
 
     def _hour_over(self, block):
-        """Only under the one-report rule. A place known without its signed hour keeps its ticket one hour
-        after its block at most: the ticket was issued before that block."""
+        """Only under the one-report rule. A place known without its signed hour keeps its ticket as long as a ticket
+        issued with its block at most: it was issued before."""
         header = self.gateway._call("getblockheader", [block])
         if type(header) is not dict or header.get("hash", block) != block or type(header.get("time")) is not int:
             raise CoreObservationError("Incomplete report placement time")
-        return header["time"] + TICKET_HOUR_SECONDS <= int(getattr(self.gateway.ticket_assignments, "clock", time)())
+        over = header["time"] + reserved_seconds(self.gateway.genesis, header["time"])
+        return over <= int(getattr(self.gateway.ticket_assignments, "clock", time)())
 
     def _expired_owners(self, requests):
         """(request, owner) of the archived reports: their signed hour is known and over."""
