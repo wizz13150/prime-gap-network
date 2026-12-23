@@ -177,6 +177,10 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::Updater, Tone::Normal, QStringLiteral("Versions: ") + versions.join(", ")};
     }
     if (kind == "update") {
+        if (const auto action = text(d, "action"), event = text(d, "event"); !action.isEmpty() && !event.isEmpty()) {
+            const auto s = with(QStringLiteral("Update %1: %2").arg(QString(action).replace('_', ' '), QString(event).replace('_', ' ')), text(d, "reason").replace('_', ' '));
+            return {G::Updater, bad(s) ? Tone::Watch : Tone::Normal, s};
+        }
         QStringList parts;
         for (auto item = d.begin(); item != d.end() && parts.size() < 3; ++item)
             if (!item.value().isObject() && !item.value().isArray() && item.key() != "previous_lasted_s" && item.key() != "observed_utc")

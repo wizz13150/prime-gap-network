@@ -33,8 +33,9 @@ public:
     void refresh()
     {
         const bool empty = empty_ ? empty_() : !view_->model()->rowCount();
+        shown_ = empty;
         if (empty) place();
-        setVisible(empty);
+        else hide();
     }
 
 protected:
@@ -50,8 +51,11 @@ private:
         const auto box = view_->viewport()->rect();
         const int width = empty_ ? box.width() : std::min(box.width(), 520);
         setGeometry(box.x() + (box.width() - width) / 2, box.y(), width, box.height());
+        // Too small a list keeps its silence rather than half a sentence.
+        setVisible(shown_ && heightForWidth(width) <= box.height());
     }
     QAbstractItemView* view_;
     std::function<bool()> empty_;
+    bool shown_{};
 };
 } // namespace pgn::ui

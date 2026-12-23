@@ -69,7 +69,7 @@ QString readableDetail(const QString& detail, const QString& sentence)
                       : QString::fromUtf8(QJsonDocument(i->isArray() ? QJsonDocument(i->toArray()) : QJsonDocument(i->toObject())).toJson(QJsonDocument::Compact));
         if (i->isString() && !value.contains(' ')) value.replace('_', ' ');
         // Nothing is said twice: what the sentence already tells is left out.
-        if (sentence.contains(value, Qt::CaseInsensitive) || (i->isDouble() && sentence.contains(QString::number(i->toDouble(), 'f', 1)))) continue;
+        if (QString(sentence).replace(QLatin1Char('_'), QLatin1Char(' ')).contains(value, Qt::CaseInsensitive) || (i->isDouble() && sentence.contains(QString::number(i->toDouble(), 'f', 1)))) continue;
         if (!value.trimmed().isEmpty()) parts << name + ": " + value;
     }
     return parts.join(QStringLiteral(" \u00b7 "));
@@ -208,7 +208,7 @@ public:
         table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
         box->addWidget(table, 1);
-        empty = new EmptyHint(table, "Nothing recorded yet. Events appear here as Horizon observes them.", [this] { return !shown; });
+        empty = new EmptyHint(table, "Reading the events of this computer\u2026", [this] { return !shown; });
 
         connect(filter, &QComboBox::currentIndexChanged, this, [this] { apply(); });
         connect(search, &QLineEdit::textChanged, this, [this] { apply(); });
@@ -275,7 +275,8 @@ public:
         empty->setText(entries.isEmpty() ? QStringLiteral("Nothing recorded yet. Events appear here as Horizon observes them.")
                        : chosenSlice >= 0 && words.isEmpty() && choice == -1 ? tracks[0]->value(chosenSlice) < 0 && tracks[1]->value(chosenSlice) < 0 && tracks[2]->value(chosenSlice) < 0
                              ? QStringLiteral("Horizon was not observing at that moment.") : QStringLiteral("Nothing changed at that moment, and nothing was wrong.")
-                                                                             : QStringLiteral("No event matches. Clear the search or choose All events."));
+                                                                             : chosenSlice >= 0 ? QStringLiteral("No event matches at that moment. Press the moment above to look at every other one.")
+                                                                                                      : QStringLiteral("No event matches. Clear the search or choose All events."));
         empty->refresh();
     }
     // A colour lasts until something changes: a slice without an event of its own still has a reason. For each track that
