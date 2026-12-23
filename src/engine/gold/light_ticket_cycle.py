@@ -608,10 +608,13 @@ class LightTicketCycle:
                 # Absence from the current roster affects tickets only. A
                 # registered signer can still serve the live audit backlog.
                 audit = None
-                # A fifth GPU of the identity does not mine at all: no audit either while it waits for a place.
-                if (head is not None and audit_handoff is not None and not self.draining()
-                        and not isinstance(error, WorkIdentityFull)):
-                    audit = audit_handoff.try_one(stopping, head)
+                if head is not None and audit_handoff is not None and not self.draining():
+                    if isinstance(error, WorkIdentityFull):
+                        # A fifth GPU of the identity does not mine at all: no audit either while it waits for a place.
+                        # The reports it computed before are still followed.
+                        audit_handoff.follow_own_reports(stopping, head)
+                    else:
+                        audit = audit_handoff.try_one(stopping, head)
                 if audit is not None and not stopping():
                     audit_handoff.compute(audit, submit=submit_audit)
                     waiting_on = None
