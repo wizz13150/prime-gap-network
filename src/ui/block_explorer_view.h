@@ -117,6 +117,24 @@ inline QString explorerRate(double value){
 // The age of a block in a column already named Age.
 inline QString explorerShortAge(qint64 seconds,qint64 now){auto text=explorerAge(seconds,now);if(text.endsWith(" ago"))text.chop(4);return text;}
 
+// "49 min", "1 h 12 min": a length of time, as a person says it.
+inline QString explorerDuration(qint64 seconds){
+ if(seconds<60)return QString("%1 s").arg(std::max<qint64>(0,seconds));if(seconds<3600)return QString("%1 min").arg(seconds/60);
+ if(seconds<86400)return seconds%3600/60?QString("%1 h %2 min").arg(seconds/3600).arg(seconds%3600/60):QString("%1 h").arg(seconds/3600);
+ return seconds%86400/3600?QString("%1 d %2 h").arg(seconds/86400).arg(seconds%86400/3600):QString("%1 d").arg(seconds/86400);
+}
+inline QString explorerOrdinal(qint64 n){const int last=int(n%10),teen=int(n%100);return QString::number(n)+(teen>=11&&teen<=13?"th":last==1?"st":last==2?"nd":last==3?"rd":"th");}
+// One or two sentences a person would say of this Gold, from the numbers of the store and nothing else.
+inline QString explorerStory(const rewards::RewardStore::Story& s,int height,const QString& who,bool you){
+ if(!s.read)return {};const auto their=you?QString("your"):QString("their");
+ auto text=who+" found this Gold "+(!s.timed?QString("at the start of the chain"):s.since<=0?QString("right after the previous one"):explorerDuration(s.since)+" after the previous one");
+ if(height>1&&!s.chainBetter)text+=". It had the best merit of the whole chain when it was found";
+ else if(s.weekGolds>=20&&s.weekBetter<10)text+=QString(". It had the %1 merit of the %2 Golds found in the 7 days up to it").arg(s.weekBetter?explorerOrdinal(s.weekBetter+1)+" best":QString("best")).arg(s.weekGolds);
+ QStringList more;if(s.nth==1)more<<their+" first Gold on this chain";else if(s.streak>=3)more<<their+" "+explorerOrdinal(s.streak)+" Gold in a row";else if(s.nth%50==0)more<<their+" "+explorerOrdinal(s.nth)+" Gold";
+ if(height%100==0)more<<QString("block %1 of the chain").arg(height);
+ return text+(more.isEmpty()?QString("."):". It is "+more.join(", and ")+".");
+}
+
 class BlockExplorerView final:public QWidget {
     BlockExplorerServices services_;QString unit_;quint64 detailGeneration_{},pageGeneration_{},rewardsGeneration_{},searchGeneration_{};bool detailBusy_{},splitInitialized_{},rewardsWanted_{},rowOpened_{};
     QSplitter* body_{};QStackedWidget* stack_{};QLabel *status_,*summary_,*chainHeight_,*goldHeight_,*minted_,*tipHeight_,*tipAge_,*rosettePot_,*auditPot_,*detailTitle_,*detailSubtitle_,*detailIcon_;
@@ -221,14 +239,14 @@ class BlockExplorerView final:public QWidget {
     }
     // ---- The selected block ----
     // Everything the store knows of one block, read in one go.
-    struct BlockFacts { std::optional<rewards::BlockRewards> rewards;QVector<rewards::Award> inscribed;QVector<rewards::RewardStore::Settled> settled;rewards::RewardStore::Summary line; };
+    struct BlockFacts { std::optional<rewards::BlockRewards> rewards;QVector<rewards::Award> inscribed;QVector<rewards::RewardStore::Settled> settled;rewards::RewardStore::Summary line;rewards::RewardStore::Story story; };
     quint64 factsAsked_{};QString factsShown_;
     void markTiles(){for(auto* tile:tiles_)tile->setChecked(tile->page()>=0&&tile->page()==details_->currentIndex());}
     void presentBlockFacts(const QJsonObject& block){
         const auto hash=block.value("hash").toString();const int height=block.value("height").toInt();const auto asked=++factsAsked_;
         if(factsShown_!=hash)showBlockFacts(block,{},false);
         beside<BlockFacts>([height,hash](const rewards::RewardStore& store){BlockFacts f;f.rewards=store.block(height,hash);
-                if(f.rewards){f.inscribed=store.inscribed(height);f.settled=store.settled(height);if(const auto line=store.summaries(height,height,true);!line.isEmpty())f.line=line.first();}return f;},
+                if(f.rewards){f.inscribed=store.inscribed(height);f.settled=store.settled(height);if(const auto line=store.summaries(height,height,true);!line.isEmpty())f.line=line.first();f.story=store.story(height);}return f;},
             [this,asked,block,hash](BlockFacts f){if(asked!=factsAsked_||selected_.value("hash").toString()!=hash)return;factsShown_=hash;
                 // The last Gold's rosettes wait in the ledger until the next one pays them.
                 if(f.rewards&&f.inscribed.isEmpty()&&rw_.ledger&&rw_.ledger->hash()==hash)f.inscribed=rw_.ledger->inscribed();showBlockFacts(block,f,true);});
@@ -237,6 +255,7 @@ class BlockExplorerView final:public QWidget {
         using rewards::Kind;using Awards=QVector<rewards::Award>;const int height=block.value("height").toInt();const bool gold=block.value("proof_type")=="prime_gap",known=f.rewards.has_value(),last=known&&rw_.ledger&&rw_.ledger->hash()==block.value("hash").toString();
         const bool waits=!known&&rewardsAvailable()&&(rw_.reading||rw_.restored||!read);const auto later=waits?QString("Reading…"):QString("—");
         goldPanel_->setVisible(gold);if(gold)showGold(block,known&&!f.rewards->awards.isEmpty()&&f.rewards->awards.first().gap?&f.rewards->awards.first():nullptr,f.line,known?QString("—"):later);
+        story_=f.story;tellStory(height);
         // The tiles: what the block pays, inscribes, settles and carries.
         qint64 total=0;int rosettes=0,audits=0;QVariantList inscribed{0,0,0};if(known)for(const auto& a:f.rewards->awards){total+=a.coin;audits+=a.kind==Kind::Audit;rosettes+=a.kind==Kind::Silver||a.kind==Kind::Bronze||a.kind==Kind::Rust;}
         for(const auto& a:f.inscribed)for(int c=0;c<3;++c)if(int(a.kind)==int(Kind::Silver)+c)inscribed[c]=inscribed[c].toInt()+1;
@@ -277,6 +296,13 @@ class BlockExplorerView final:public QWidget {
             +row("Ticket",!award?later:award->ticketNumber.isEmpty()?QString("known once audited"):link("t"+award->ticketNumber,award->ticketNumber))+row("Network power",line.searched>0?explorerRate(line.power()):later)+"</table>");
         goldFacts_->setToolTip("Network power, approximate (≈): the ranges settled in the three hours before this block, divided by those three hours.\nIt is worked out from the chain, not measured on the cards: a range settled late counts late.");if(award)resolveAddress(award->owner);
         const auto target=line.target>0?double(line.target):block.value("merit_target_q16").toDouble();scale_->present(target>0?target/65536.:std::nan(""),award?award->merit:std::nan(""),award?recordMerit(award->gap):std::nan(""));
+    }
+    // The block told in one or two sentences. The finder is a link, as everywhere.
+    rewards::RewardStore::Story story_;QLabel* detailStory_{};
+    QString storyText(int height)const{const bool you=!mineScript_.isEmpty()&&story_.owner==mineScript_;return explorerStory(story_,height,you?QString("You"):shortMiner(story_.owner),you);}
+    void tellStory(int height){
+        detailStory_->setVisible(goldPanel_->isVisibleTo(this));auto text=storyText(height).toHtmlEscaped();if(!text.isEmpty()){const bool you=!mineScript_.isEmpty()&&story_.owner==mineScript_;const auto who=(you?QString("You"):shortMiner(story_.owner)).toHtmlEscaped();text=link("m"+story_.owner,you?QString("You"):shortMiner(story_.owner))+text.mid(who.size());resolveAddress(story_.owner);}
+        detailStory_->setText(text.isEmpty()?QStringLiteral("&nbsp;"):text);
     }
     // ---- The life of a block ----
     // A block of the chain, from what the store read of it: nothing is added.
@@ -417,7 +443,7 @@ class BlockExplorerView final:public QWidget {
         {const QSignalBlocker selection(blocks_);blocks_->clearSelection();}
         absent_->hide();details_->show();detailTitle_->setText("Transaction");detailIcon_->hide();const auto hash=tx.value("blockhash").toString();const auto confirmations=tx.value("confirmations").toInteger();
         detailSubtitle_->setText(explorerShortHash(tx.value("txid").toString(),12)+(hash.isEmpty()?QString(" · unconfirmed"):" · "+explorerConfirmations(confirmations)));
-        goldPanel_->hide();previous_->hide();next_->hide();openBlock_->setVisible(!hash.isEmpty());openBlock_->setProperty("hash",hash);copy_->setEnabled(true);overview_->clear();overview_->setHeaderLabels({"Transaction field","Value"});
+        goldPanel_->hide();detailStory_->hide();previous_->hide();next_->hide();openBlock_->setVisible(!hash.isEmpty());openBlock_->setProperty("hash",hash);copy_->setEnabled(true);overview_->clear();overview_->setHeaderLabels({"Transaction field","Value"});
         const auto field=[this](const QString& name,const QString& value){return new QTreeWidgetItem(overview_,{name,value});};
         field("Transaction ID",tx.value("txid").toString());
         field("Status",hash.isEmpty()?"Unconfirmed / in mempool":tx.value("in_active_chain")==false||confirmations<0?"Outside the current chain":"Confirmed in a block");
@@ -542,7 +568,7 @@ class BlockExplorerView final:public QWidget {
     void refreshMinerCells(){
         for(auto* table:{blocks_,payees_,blockRewards_,inscribed_,settled_,rewards_,miners_,records_,heard_})for(int row=0;row<table->rowCount();++row)for(int column=0;column<table->columnCount();++column)
             if(auto* item=table->item(row,column);item&&item->data(ExplorerMinerRole).isValid())dressMiner(table,item);
-        if(!queryScript_.isEmpty())presentSubject();else presentFollowed();life_->update();live_->update();
+        if(!selected_.isEmpty()&&story_.read)tellStory(selected_.value("height").toInt());if(!queryScript_.isEmpty())presentSubject();else presentFollowed();life_->update();live_->update();
     }
     rewards::RewardStore::Filter rewardFilter()const{
         rewards::RewardStore::Filter f;f.owner=myMiner_->isChecked()?mineScript_:queryScript_;f.ticket=queryTicket_;
@@ -1026,6 +1052,7 @@ public:
         previous_=new QPushButton("‹");next_=new QPushButton("›");copy_=new QPushButton("Copy details");openBlock_=new QPushButton("Open its block");previous_->setObjectName("pgn-explorer-previous-block");next_->setObjectName("pgn-explorer-next-block");copy_->setObjectName("pgn-explorer-copy");openBlock_->setObjectName("pgn-explorer-open-block");openBlock_->hide();
         previous_->setToolTip("Previous block");previous_->setAccessibleName("Previous block");next_->setToolTip("Next block");next_->setAccessibleName("Next block");previous_->setEnabled(false);next_->setEnabled(false);copy_->setEnabled(false);previous_->hide();next_->hide();copy_->setToolTip("Copy every field of this block or transaction as JSON");
         detailBar->addWidget(detailIcon_);detailBar->addWidget(detailTitle_);detailBar->addWidget(previous_);detailBar->addWidget(next_);detailBar->addWidget(detailSubtitle_,1);detailBar->addWidget(openBlock_);detailBar->addWidget(copy_);detailBox->addLayout(detailBar);
+        detailStory_=new QLabel;detailStory_->setObjectName("pgn-explorer-story");detailStory_->setStyleSheet("font:14px 'Segoe UI';color:#e8fffb;");detailStory_->setWordWrap(true);linkLabel(detailStory_);detailStory_->hide();detailBox->addWidget(detailStory_);
         // Its Gold, then one tile per part of the block.
         goldPanel_=new QFrame;goldPanel_->setObjectName("pgn-explorer-gold");goldPanel_->hide();{auto* gold=new QHBoxLayout(goldPanel_);gold->setContentsMargins(14,8,14,8);gold->setSpacing(20);auto* merit=new QVBoxLayout;merit->setSpacing(0);auto* caption=new QLabel("GOLD MERIT");caption->setStyleSheet(WalletCaptionStyle());
             goldMerit_=new QLabel("—");goldMerit_->setObjectName("pgn-explorer-gold-merit");goldMerit_->setStyleSheet("font:600 28px 'Cascadia Mono','Consolas',monospace;color:#ffd700;");goldGap_=new QLabel;goldGap_->setObjectName("pgn-explorer-gold-gap");goldGap_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");

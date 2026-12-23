@@ -232,6 +232,19 @@ public:
             for(int i=0;i<3;++i)s.rosettes[i]=q.value(7+i).toInt();s.rosetteCoins=q.value(10).toLongLong();s.coins=q.value(11).toLongLong();s.hash=q.value(12).toString();out.append(s);}
         if(power&&!out.isEmpty())addPower(out);return out;
     }
+    // What a Gold was when it was found: every number counts the blocks up to this one only, so it never changes later.
+    struct Story { QString owner;double merit{std::nan("")};qint64 since{-1};bool timed{};qint64 weekGolds{},weekBetter{},chainBetter{},nth{};int streak{};bool read{}; };
+    static constexpr qint64 WeekSeconds=7*86400;
+    Story story(int height)const{
+        Story s;if(!open_||height<1)return s;SqlQuery q(base());q.prepare("SELECT time,owner,merit FROM award WHERE height=? AND grp=0 ORDER BY position LIMIT 1");q.addBindValue(height);if(!q.exec()||!q.next()||q.value(2).isNull())return s;
+        const auto time=q.value(0).toLongLong();s.owner=q.value(1).toString();s.merit=q.value(2).toDouble();q.finish();
+        if(height>1){q.prepare("SELECT time FROM block WHERE height=?");q.addBindValue(height-1);if(q.exec()&&q.next()){s.timed=true;s.since=time-q.value(0).toLongLong();}q.finish();}
+        const auto count=[&](const char* sql,std::initializer_list<QVariant> values){q.prepare(QString::fromLatin1(sql));for(const auto& v:values)q.addBindValue(v);const qint64 n=q.exec()&&q.next()?q.value(0).toLongLong():-1;q.finish();return n;};
+        s.weekGolds=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<=? AND time>?",{height,time-WeekSeconds});s.weekBetter=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<? AND time>? AND merit>?",{height,time-WeekSeconds,s.merit});
+        s.chainBetter=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<? AND merit>=?",{height,s.merit});s.nth=count("SELECT COUNT(DISTINCT height) FROM award WHERE grp=0 AND height<=? AND owner=?",{height,text(s.owner)});
+        q.setForwardOnly(true);q.prepare("SELECT owner FROM award WHERE grp=0 AND height<=? ORDER BY height DESC,position");q.addBindValue(height);if(q.exec())while(q.next()&&q.value(0).toString()==s.owner)++s.streak;
+        s.read=s.weekGolds>=0&&s.weekBetter>=0&&s.chainBetter>=0&&s.nth>=0;return s;
+    }
     // The Gold blocks these miners found, newest first, and how many there are.
     struct Found { QVector<Summary> blocks;int total{}; };
     Found foundBy(const QStringList& owners,int offset,int limit)const{
