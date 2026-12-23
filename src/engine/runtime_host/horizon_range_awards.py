@@ -219,11 +219,15 @@ def read_reports(rpc):
             validated = (row["state"] == "audits_passed" and row["scientific_accepted"] is True
                          and audit["audited"] is True
                          and [job["slot"] for job in jobs if job["state"] == "passed"] == [0, 1])
-            # A report audited before its block keeps the target it was audited under.
+            # A report audited before its block keeps the target it was audited under. From the height of Core's
+            # gold_ticket_target.h a ticket keeps the target of its start, which Core tells: no header carries it.
             early = validated and {job["passed_height"] for job in jobs} == {row["height"]}
+            kept = row.get("gold_target_q16")
+            if kept is not None and (type(kept) is not int or not 3 * 65536 < kept <= 64 * 65536):
+                raise ValueError("Invalid Gold ticket target")
             reports[request] = dict(
                 ticket=row["ticket"], owner=row["miner_script"], height=row["height"],
-                target_height=jobs[0]["issued"] if early else row["height"],
+                target_height=jobs[0]["issued"] if early else row["height"], target=kept,
                 start=int(lease["start"]), end=int(lease["end"]), validated=validated,
                 **{name: source[name] for source, name in ((row, "ticket_request"), (audit, "details_root"))
                    if name in source})
@@ -296,7 +300,7 @@ def read_awards(rpc, reports, height):
                 report = ticket
             if report is None:
                 raise ValueError(f"Block {at} pays a rosette of an unknown report")
-            colour = rosette(lower, gap, targets[report["target_height"]])
+            colour = rosette(lower, gap, report.get("target") or targets[report["target_height"]])
             pending.append((gap_identity(lower, gap), colour, report["owner"], gap, lower))
     return awards, times, len(pending)
 

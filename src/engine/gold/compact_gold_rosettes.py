@@ -656,7 +656,13 @@ class CompactGoldRosettes:
         return audited
 
     def _target_q16(self, block):
-        target = self.gateway._call("getblockheader", [block]).get("merit_target_q16")
+        """The Gold target a block carries, to leave out the near misses no block pays. None from the height of
+        gold_ticket_target.h: a ticket then keeps the target of its start, a block carries that of its own Gold only,
+        and Core alone judges what is too small. One block early: a report seen on this block enters a later one."""
+        header = self.gateway._call("getblockheader", [block])
+        target, height = header.get("merit_target_q16"), header.get("height")
+        if type(height) is not int or rules_for(self.gateway.genesis).ticket_target_active(height + 1):
+            return None
         return target if type(target) is int and target > 3 * 65536 else None
 
     def _see_target(self, head):

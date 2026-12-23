@@ -6,6 +6,7 @@
 #include <pgn/native_compact_gold_early_projection.h>
 #include <pgn/native_audit_settlement.h>
 #include <pgn/gold_chain_rules.h>
+#include <pgn/gold_ticket_target.h>
 #include <pgn/native_gold_self_reservation.h>
 #include <pgn/native_gold_open_audit.h>
 #include <pgn/native_early_gold_accepted_history.h>
@@ -172,6 +173,88 @@ static void RuleTable()
          !PriorAnchorAllowed(timed, p + 100, 0, t, t) && PriorAnchorSeconds == 7200 &&
          !autonomous.timed_prior_anchor_from,
          "Two hours from the anchor to the block before the ticket's from the height, six blocks below it, on no other chain");
+    // 23 Dec 2026 (Robert): the Gold target of a ticket is the one of its start. The start is the signed deadline
+    // less one ticket length; the block of the start is the highest one at the parent or below not dated after it.
+    {
+        using namespace compact_gold_audit;
+        const std::string_view colour{"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"};
+        std::array<CBlockIndex, 40> blocks; // Ten minutes apart.
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            blocks[i].nHeight = int(i);
+            blocks[i].nTime = t + 600 * int64_t(i);
+            blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        }
+        const int64_t length{ReservedSecondsUntil(colour, t)};
+        const auto start = [&](int parent, int64_t began) {
+            return GoldTicketStart(blocks[parent], colour, uint64_t(began + length)).nHeight;
+        };
+        const int64_t at30{t + 600 * 30};
+        Need(length == 3600 && ReservedSecondsUntil("other", t) == 3600 && !TwoHoursFrom551f12d3,
+             "A reservation signed before the two hours lasts one hour");
+        Need(start(30, at30 + 5) == 30 && start(30, at30) == 30 && start(30, at30 - 1) == 29 &&
+             start(33, at30 + 5) == 30 && start(35, at30 + 599) == 30 && start(35, at30 + 600) == 31,
+             "A ticket keeps the block it started on, whatever comes before its report enters the chain");
+        // An earlier deadline chooses an older block, one ticket length at most: past that the ticket was over when
+        // its report entered the chain and it is judged on the parent, as before the rule.
+        Need(start(30, at30 - length) == 24 && start(30, at30 - length - 1) == 30 && start(30, at30 - 2 * length) == 30,
+             "A signed deadline goes back one ticket length at most");
+        Need(start(30, at30 + 86400) == 30 && GoldTicketStart(blocks[30], colour, ~uint64_t{0}).nHeight == 30,
+             "A later deadline never starts above the parent");
+        blocks[29].nTime = blocks[28].nTime - 15; // Header times may go back by fifteen seconds.
+        Need(start(30, blocks[28].nTime - 5) == 29 && start(30, blocks[28].nTime - 20) == 27,
+             "The highest block not dated after the start, even when a time goes back");
+        // The rows a node gives its miners answer as the chain does, for any start and any header times: Core lets a
+        // time go back to fifteen seconds before the parent's.
+        uint64_t seed{20261223};
+        const auto draw = [&](uint64_t below) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            return (seed >> 33) % below;
+        };
+        for (int trial = 0; trial < 300; ++trial) {
+            std::array<CBlockIndex, 60> chain;
+            std::array<int, 60> asked;
+            for (size_t i = 0; i < chain.size(); ++i) {
+                chain[i].nHeight = int(i);
+                chain[i].pprev = i ? &chain[i - 1] : nullptr;
+                chain[i].nTime = i ? chain[i - 1].nTime - 15 + int64_t(draw(trial % 3 ? 900 : 40)) : t;
+                asked[i] = i && draw(4) ? asked[i - 1] : int(275 + draw(12));
+            }
+            const auto& tip = chain.back();
+            const auto rows = GoldTicketTargetRows(tip, 2 * 7200, 512, [&](const CBlockIndex& block) {
+                return std::optional{asked[block.nHeight]};
+            });
+            bool same{!rows.empty() && rows.back().first == tip.GetBlockTime()};
+            for (size_t i = 1; i < rows.size(); ++i) same = same && rows[i - 1].first < rows[i].first;
+            for (int probe = 0; same && probe < 200; ++probe) {
+                const int64_t deadline{rows.front().first + length + int64_t(draw(uint64_t(tip.GetBlockTime() - rows.front().first) + 900))};
+                // ticket_target in the engine.
+                int told{rows.back().second};
+                if (deadline >= rows.back().first) {
+                    for (const auto& [time, target] : rows) {
+                        if (time > deadline - length) break;
+                        told = target;
+                    }
+                }
+                same = told == asked[GoldTicketStart(tip, colour, uint64_t(deadline)).nHeight];
+            }
+            Need(same, "The rows given to the miners name the target of the block a ticket started on");
+        }
+        const GoldTicketTarget target{24, 31};
+        const auto fact = EncodeGoldTicketTarget(target);
+        auto other = fact;
+        other.data()[20] = 1;
+        Need(!fact.IsNull() && DecodeGoldTicketTarget(fact) == target && !DecodeGoldTicketTarget(other) &&
+             !DecodeGoldTicketTarget(uint256{}) && !DecodeGoldTicketTarget(EncodeGoldTicketTarget({31, 31})) &&
+             GoldTicketTargetKey(uint256::ONE, uint256::ZERO) != GoldTicketTargetKey(uint256::ZERO, uint256::ONE),
+             "The target of a ticket is kept as one exact fact: its start below the block that placed it");
+        auto fixed = ColourGoldRules;
+        Need(!fixed.ticket_target_from && !TicketTargetFrom551f12d3 && !TicketTargetActive(fixed, 1 << 30),
+             "Not delivered yet: no ticket fixes a target");
+        fixed.ticket_target_from = 2000;
+        Need(!TicketTargetActive(fixed, 1999) && TicketTargetActive(fixed, 2000) &&
+             !TicketTargetActive(WeeklyAuditGoldRules, 1 << 30),
+             "A report that enters the chain from the height fixes the target of its ticket, on no other chain");
+    }
     autonomous.claim_anchor_from = autonomous.prior_anchor_from = 0;
     autonomous.prior_anchor_reach = 0;
     autonomous.ticket_unique_from = autonomous.autonomous_audits_from = 0;

@@ -87,6 +87,10 @@ class GoldChainRules:
     # on 551f12d3 it refused 1012 audits surely younger than two hours, the header time none. Core lets a miner move
     # the time of its block by 15 seconds at most (MAX_FUTURE_BLOCK_TIME, and never 15 s before its parent's).
     timed_prior_anchor_from: int = 0
+    # Core ticket_target_from and gold_ticket_target.h (Robert, 23 Dec 2026: "ce que le mineur voit dans sa range est
+    # ce qui lui est payé"). 0: never. > 0: a ticket whose report enters the chain at this height or above keeps the
+    # Gold target of its start, for its Gold and for every colour of rosette, whatever the blocks ask since.
+    ticket_target_from: int = 0
 
     # Core ticket_rosettes_from (Robert, 17 Dec 2026: "aucune ne doit se perdre"). 0: a Gold carries only the rosettes
     # of reports that won a Gold. > 0: from this carrier height it also carries those of the tickets audited without one.
@@ -140,6 +144,10 @@ class GoldChainRules:
     def prior_anchor_open(self, next_height):
         """A report finished now, placed at next_height at the earliest, may be audited before its block."""
         return type(next_height) is int and 0 < self.prior_anchor_from <= next_height
+
+    def ticket_target_active(self, placed_height):
+        """Core TicketTargetActive: whether a report that enters the chain at this height fixes its ticket's target."""
+        return type(placed_height) is int and 0 < self.ticket_target_from <= placed_height
 
     def prior_anchor_timed(self, claim_height):
         """Whether a report placed at claim_height is judged on the header times of two blocks."""
@@ -227,6 +235,8 @@ HOURLY_TENTHS_FROM_551F12D3 = 1797624000
 STEADY_TARGET_FROM_551F12D3 = 0
 # Core TimedPriorAnchorFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
 TIMED_PRIOR_ANCHOR_FROM_551F12D3 = 0
+# Core TicketTargetFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
+TICKET_TARGET_FROM_551F12D3 = 0
 # Core TicketMoveFrom551f12d3 and the three constants after it: the same values.
 TICKET_MOVE_FROM_551F12D3 = 5000
 TICKET_MOVE_BACK_551F12D3 = 8000
@@ -238,6 +248,7 @@ COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor
                        hourly_tenths_from=HOURLY_TENTHS_FROM_551F12D3,
                        steady_target_from=STEADY_TARGET_FROM_551F12D3,
                        timed_prior_anchor_from=TIMED_PRIOR_ANCHOR_FROM_551F12D3,
+                       ticket_target_from=TICKET_TARGET_FROM_551F12D3,
                        ticket_move_from=TICKET_MOVE_FROM_551F12D3, ticket_move_back=TICKET_MOVE_BACK_551F12D3,
                        ticket_closed_first=TICKET_CLOSED_FIRST_551F12D3,
                        ticket_closed_from=TICKET_CLOSED_FROM_551F12D3)
@@ -286,6 +297,32 @@ def reserved_seconds_until(genesis, end):
     issued an hour ago, and every full node refuses it as backdated."""
     change = TWO_HOURS_FROM.get(genesis, 0)
     return TWO_HOURS if change and end >= change + ONE_HOUR else ONE_HOUR
+
+
+def ticket_target_rows(rows):
+    """Whether these are the rows of getpgnstate gold_ticket_targets: [header time, numerator, denominator], the oldest
+    first, each later than the one before."""
+    return (type(rows) is list and 0 < len(rows) <= 512
+            and all(type(row) is list and len(row) == 3 and type(row[0]) is int and row[0] > 0
+                    and all(type(part) is str and part.isascii() and part.isdigit() and len(part) <= 80
+                            and int(part) > 0 for part in row[1:]) for row in rows)
+            and all(before[0] < after[0] for before, after in zip(rows, rows[1:])))
+
+
+def ticket_target(genesis, deadline, rows):
+    """Core GoldTicketStart read on the rows of getpgnstate gold_ticket_targets ([header time, numerator, denominator],
+    oldest first, the tip last): the exact Gold target (numerator, denominator) of the ticket that ends at this signed
+    deadline. None when the rows do not reach its start: only the node can tell then."""
+    if not rows:
+        return None
+    if deadline < rows[-1][0]:  # Already over at the tip: judged on the tip, as before the rule.
+        return rows[-1][1], rows[-1][2]
+    start, kept = deadline - reserved_seconds_until(genesis, deadline), None
+    for time, numerator, denominator in rows:
+        if time > start:
+            break
+        kept = numerator, denominator
+    return kept
 
 
 def rules_for(genesis):

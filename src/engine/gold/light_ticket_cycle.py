@@ -33,7 +33,7 @@ from native_ticket_job import prepare_native_ticket
 from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
-from gold_chain_rules import reserved_seconds, reserved_seconds_until, rules_for
+from gold_chain_rules import reserved_seconds, reserved_seconds_until, rules_for, ticket_target
 from self_reservations import HOUR, SKEW, SelfReservation, lane_request, self_reservation_identity
 from ticket_intent import planned_report_intent
 
@@ -332,6 +332,17 @@ class LightTicketCycle:
         work, root = self.compute_planned(assignment, run_job)
         return self.publish_planned(anchor, round_index, work, root)
 
+    def _ticket_target(self, assignment):
+        """The exact target the nodes fix for this ticket, None before the rule or when the node did not tell."""
+        rows = getattr(self.client, "gold_ticket_targets", None)
+        if not rows or "assigned_ticket" not in assignment:
+            return None
+        try:
+            deadline = signed_ticket_hour(self.client.genesis, assignment["assigned_ticket"])
+        except Exception:
+            return None
+        return None if deadline is None else ticket_target(self.client.genesis, deadline, rows)
+
     def compute_planned(self, assignment, run_job, on_native_finished=None):
         """Seal and retain a verified planned ticket before any network publication."""
         job = prepare_native_ticket(dict(assignment, state="assigned"))
@@ -359,8 +370,13 @@ class LightTicketCycle:
             # A block pays with its own target. When it fell since this ticket began, a gap just under the ticket's is a
             # Gold: judged with the older one it was paid neither as a Gold nor as a rosette (bench zero-doublon78, 23 Dec
             # 2026: 29.618 found at 29.7, its report taken at 29.5). When it rose, publication reads it again already.
+            # From the height of gold_ticket_target.h the nodes fix the target of a ticket by its start, for its Gold
+            # and its rosettes: the report is sealed with that one, read as late as here, whatever the blocks ask now.
+            kept = self._ticket_target(assignment)
             told = getattr(self.client, "gold_target_q16", None)
-            if type(told) is int and Fraction(told, 65536) < Fraction(int(work["target_numerator"]), int(work["target_denominator"])):
+            if kept is not None:
+                work.update(target_numerator=kept[0], target_denominator=kept[1])
+            elif type(told) is int and Fraction(told, 65536) < Fraction(int(work["target_numerator"]), int(work["target_denominator"])):
                 now = Fraction(told, 65536)
                 work.update(target_numerator=str(now.numerator), target_denominator=str(now.denominator))
             sealed = seal_report(computed, work)

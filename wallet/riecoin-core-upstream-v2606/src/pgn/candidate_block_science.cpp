@@ -179,9 +179,21 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     return VerifyNativeCandidateBlockScience(view,parent,history,block,budget,nullptr);
 }
 
+std::optional<ChainSciencePolicy> NativeGoldTicketScience(const CCoinsView& view,const CBlockIndex& parent,
+    const NativeRequestHistoryArchive& history,const NativeBlockScienceBudget& budget,const ChainSciencePolicy& current,
+    const std::optional<compact_gold_audit::GoldTicketTarget>& ticket){
+    if(!ticket||ticket->start==parent.nHeight)return current;
+    const auto* start=parent.GetAncestor(ticket->start);
+    if(!start)return {};
+    const auto then=ReadChainSciencePolicy(view,*start,history,budget.schedule.archive,budget.policy,&budget.schedule,
+        &budget.signature,ReplayCacheStorage::MemoryOnly,&parent).policy;
+    if(!then)return {};
+    return current.WithTargetOf(*then);
+}
+
 NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view,const CBlockIndex& parent,
     const NativeRequestHistoryArchive& history,const CBlock& block,const NativeBlockScienceBudget& budget,
-    NativeGoldRosetteWork* rosette_work){
+    NativeGoldRosetteWork* rosette_work,uint32_t* header_target){
     AssertLockHeld(cs_main);
     if(!Valid(budget))return {NativeBlockScienceVerdict::BudgetExceeded,{},{}};
     if(!parent.phashBlock||block.hashPrevBlock!=parent.GetBlockHash()||block.vtx.empty()||!block.vtx[0]||!block.vtx[0]->IsCoinBase())
@@ -214,9 +226,12 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     const auto ranges=ReadChainRangePolicy(view,parent,history,budget.schedule.archive,budget.policy);
     const auto policy=ReadChainSciencePolicy(view,parent,history,budget.schedule.archive,budget.policy,&budget.schedule,&budget.signature);
     if(!ranges.policy||!policy.policy)return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
+    // Under the ticket target rule the header carries the Gold target of the block's own ticket, known further down.
+    const bool by_ticket=parent.nHeight<std::numeric_limits<int32_t>::max()&&
+        TicketTargetActive(GoldChainRulesFor(ranges.policy->Chain()),parent.nHeight+1);
     if(!policy.policy->EffectiveParent().IsNull()){
         const auto encoded=NativeScientificHeaderTarget(*policy.policy);
-        if(!encoded||block.nNonce!=0||block.nBits!=*encoded)
+        if(!encoded||block.nNonce!=0||(!by_ticket&&!header_target&&block.nBits!=*encoded))
             return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
     }
     // Requests are NEW proposed bytes, not yet a SCRIPT-valid native ancestor.
@@ -293,6 +308,25 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     }
     std::optional<NativeCandidateReservation> reservation;
     std::vector<std::pair<uint256,uint256>> ticket_deposits;
+    // gold_ticket_target.h. A report that enters the chain fixes the Gold target of its ticket, once: what an earlier
+    // block fixed under the same name stays.
+    std::vector<std::pair<uint256,uint256>> ticket_targets;
+    std::optional<GoldTicketTarget> gold_ticket;
+    const auto place_ticket = [&](const uint256& audited_request, const GoldClaim& report) -> std::optional<GoldTicketTarget> {
+        if (!by_ticket || !report.lease) return {};
+        if (const auto kept = ReadGoldTicketTarget(view, chain, audited_request, parent.nHeight)) return kept;
+        // The audits name a ticket in two ways, by its request when it is a block's Gold and by its request and owner
+        // in a batch: what was fixed under the other name stays.
+        const auto other = EarlyReportAuditKey(chain, TicketAuditSubject(report.request, report.owner));
+        const auto first = other == audited_request ? std::nullopt
+                                                    : ReadGoldTicketTarget(view, chain, other, parent.nHeight);
+        const auto target = first ? *first
+                                  : GoldTicketTargetAt(view, parent, chain, audited_request, report.lease->deadline);
+        const auto key = GoldTicketTargetKey(chain, audited_request);
+        if (std::ranges::none_of(ticket_targets, [&](const auto& placed) { return placed.first == key; }))
+            ticket_targets.emplace_back(key, EncodeGoldTicketTarget(target));
+        return target;
+    };
     const bool ordinary_claim = archive_free && HasGoldClaim(coinbase);
     const auto rules = GoldChainRulesFor(chain);
     const bool autonomous = archive_free && parent.nHeight < std::numeric_limits<int32_t>::max() &&
@@ -318,6 +352,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
                             return receipt.batch_member && receipt.leaf == subject;
                         })) return false;
                     ticket_deposits.emplace_back(key, AutonomousDepositBinding(report));
+                    place_ticket(EarlyReportAuditKey(chain, subject), report);
                 }
                 return true;
             };
@@ -342,6 +377,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         reservation=DeriveNativeCompactGoldReservation(view,parent,*ranges.policy,history,budget.schedule.archive,
             budget.signature,*claim,*batch).reservation;
+        gold_ticket=place_ticket(claim->request,*claim);
     } else {
         // A follow-up reuses the already included report. It opens no new batch.
         if (autonomous && (HasReportBatchRoot(coinbase) || std::ranges::any_of(coinbase.vout,
@@ -364,6 +400,24 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         }
     }
     if (!reservation) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
+    const auto science_at=[&](const CBlockIndex& earlier) {
+        return ReadChainSciencePolicy(view,earlier,history,budget.schedule.archive,budget.policy,&budget.schedule,
+            &budget.signature,ReplayCacheStorage::MemoryOnly,&parent).policy;
+    };
+    // The Gold of this block proves the target of its ticket and the header carries it. A later Gold of a range reads
+    // what the first report of that range fixed; a ticket older than the rule has nothing fixed and meets the target
+    // of this block, as before.
+    if (by_ticket && !ordinary_claim) gold_ticket=ReadGoldTicketTarget(view,chain,proof->request,parent.nHeight);
+    const auto ticket_science=NativeGoldTicketScience(view,parent,history,budget,*policy.policy,gold_ticket);
+    if (!ticket_science) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
+    const auto& gold_science=*ticket_science;
+    if (const auto carried=NativeScientificHeaderTarget(gold_science); !carried) {
+        return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
+    } else if (header_target) {
+        *header_target=*carried;
+    } else if (by_ticket && !policy.policy->EffectiveParent().IsNull() && block.nBits!=*carried) {
+        return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
+    }
     std::vector<VerifiedGoldRosetteClaim> rosette_claims;
     std::vector<GoldRosetteClaim> rosette_payout;
     const bool one_payment=OnePaymentPerGap(GoldChainRulesFor(chain),parent.GetMedianTimePast());
@@ -386,11 +440,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
                 if (!previous || !AppendRosetteAuditSources(view,parent,history,*previous,ranges.policy->Definition(),*parent_ledger))
                     return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             }
-            const auto science_at=[&](const CBlockIndex& earlier) {
-                return ReadChainSciencePolicy(view,earlier,history,budget.schedule.archive,budget.policy,&budget.schedule,
-                    &budget.signature,ReplayCacheStorage::MemoryOnly,&parent).policy;
-            };
-            auto own=VerifyNativeGoldRosetteClaims(coinbase,parent,*parent_ledger,rosette_budget,science_at,rosette_work);
+            auto own=VerifyNativeGoldRosetteClaims(view,coinbase,parent,*parent_ledger,rosette_budget,science_at,rosette_work);
             if (!own || std::ranges::any_of(*own,[&](const auto& item) {
                     return view.GetPgnFact(GoldRosetteFactKey(chain,item.claim.gap_id)).has_value() ||
                         (one_payment && view.GetPgnFact(item.claim.gap_id));
@@ -416,7 +466,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         if (!next_ticket_plan || (installs_handover && *next_ticket_plan==parent.nHeight+1))
             return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
     }
-    auto checked=VerifyNativeProfiledScience(view,parent,*ranges.policy,*policy.policy,*reservation,
+    auto checked=VerifyNativeProfiledScience(view,parent,*ranges.policy,gold_science,*reservation,
         proof->report_root,proof->signature,proof->evidence,budget.signature,
         proof->gold_membership?&*proof->gold_membership:nullptr);
     if(!checked.candidate)return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};
@@ -434,7 +484,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     source<<policy.policy->Id()<<checked.candidate->Science().Science().Key();
     return {NativeBlockScienceVerdict::VerifiedCandidate,VerifiedNativeBlockScience{block.GetHash(),parent.GetBlockHash(),source.GetHash(),
         block.vtx.size(),*ranges.policy,*policy.policy,*checked.candidate,next_ticket_plan,installs_first_handover,
-        gold_lease_carrier_height,gold_lease_identity,std::move(ticket_deposits),
+        gold_lease_carrier_height,gold_lease_identity,std::move(ticket_deposits),std::move(ticket_targets),
         std::move(rosette_claims),std::move(rosette_payout),
         std::move(verified_gap)},checked.verdict};
 }
@@ -454,6 +504,10 @@ FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CB
         for (const auto& [deposit, binding] : candidate.m_ticket_deposits) {
             if (view.GetPgnFact(deposit)) throw std::logic_error("Duplicate ticket deposit");
             forward.forward.changes.push_back({deposit, {}, FactClaim{binding, proposed.GetBlockHash()}});
+        }
+        for (const auto& [key, target] : candidate.m_ticket_targets) {
+            if (view.GetPgnFact(key)) throw std::logic_error("Ticket target fixed twice");
+            forward.forward.changes.push_back({key, {}, FactClaim{target, proposed.GetBlockHash()}});
         }
         const auto plan_key=compact_gold_audit::GoldPlanFactKey(chain,proposed.GetBlockHash());
         if (!candidate.m_next_ticket_plan || view.GetPgnFact(plan_key))

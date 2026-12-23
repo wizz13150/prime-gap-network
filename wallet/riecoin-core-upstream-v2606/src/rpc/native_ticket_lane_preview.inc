@@ -316,7 +316,11 @@ RPCMethod pgnpreviewticketlane()
                 !request.params[6].isNull()||!request.params[7].isNull()||!request.params[8].isNull()))
                 throw JSONRPCError(RPC_INVALID_PARAMETER,"Genesis audit quotes require one signed initial lane report");
             if(!request.params[9].isNull()&&request.params[9].get_bool()){
-                const auto science=ReadChainSciencePolicy(view,*assignment_parent,history.archive,budget.schedule.archive,budget.policy,
+                // The target a miner sees in its range is the one it is paid at: that of the start of its ticket
+                // from the height of gold_ticket_target.h, that of its anchor before.
+                const auto* seen=lease&&TicketTargetActive(rules,tip.nHeight+1)
+                    ? &compact_gold_audit::GoldTicketStart(tip,chain.GetHex(),lease->deadline) : assignment_parent;
+                const auto science=ReadChainSciencePolicy(view,*seen,history.archive,budget.schedule.archive,budget.policy,
                     &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
                 if(!science.policy)throw JSONRPCError(RPC_MISC_ERROR,"Native scientific target unavailable");
                 const auto& evidence=science.policy->Definition().evidence;
