@@ -10,15 +10,19 @@
 #include <QWidget>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 namespace pgn::ui {
 // A read in progress is never invisible (Alex, 20 Dec 2026): the button of the view writes the step under way inside the
 // amber outline of tab 01's startup, then takes back its own text. A button that only has an icon keeps it and gets the
 // outline alone. The view tells its real step through `step`; an empty answer means that nothing is being read.
+// An animation always ends: a step that has not moved for two minutes gives the button back, and its tooltip says so. The
+// tooltip also keeps how long the last reading took. A click is always answered, even by a reading too short to be seen.
 class LoadingOutline final : public QWidget {
 public:
     using Step = std::function<QString()>;
     static constexpr int PollMs = 100, FrameMs = 33, ShownAtLeastMs = 450;
+    static inline int StalledMs = 120000;  // a test shortens it
 
     LoadingOutline(QPushButton* button, Step step) : QWidget(button), button_(button), step_(std::move(step))
     {
@@ -33,6 +37,8 @@ public:
         connect(&poll_, &QTimer::timeout, this, [this] { observe(); });
         frame_.setInterval(FrameMs);
         connect(&frame_, &QTimer::timeout, this, [this] { update(); });
+        // After the view's own answer to the click, whatever the order of the connections.
+        connect(button, &QPushButton::clicked, this, [this] { clicked_ = true; stalled_.clear(); observe(); }, Qt::QueuedConnection);
         if (button->isVisible()) poll_.start();
     }
     // Empty when nothing is being read.
@@ -40,23 +46,41 @@ public:
 
     void observe()
     {
-        const auto step = step_ ? step_() : QString{};
-        if (step == shown_) return;
-        if (step.isEmpty()) {
-            // Long enough to be read, never a flash.
-            if (since_.isValid() && since_.elapsed() < ShownAtLeastMs) return;
-            finish();
+        auto step = step_ ? step_() : QString{};
+        const bool pressed = std::exchange(clicked_, false);
+        if (!stalled_.isEmpty()) {
+            if (step == stalled_) return;  // still the same silence
+            stalled_.clear();
+            if (step.isEmpty() && !pressed) { tell({}); return; }
+        }
+        // Read and answered before it could be seen: the outline alone, around the button's own words.
+        if (step.isEmpty() && pressed && shown_.isEmpty()) { answered_ = true; tookMs_ = 0; step = button_->text().isEmpty() ? QStringLiteral("Refreshed") : button_->text(); }
+        if (step == shown_) {
+            if (!step.isEmpty() && !answered_ && moved_.hasExpired(StalledMs)) { finish(); stalled_ = step; tell(QStringLiteral("No answer for %1 minutes. Press to try again.").arg(std::max(1, StalledMs / 60000))); }
             return;
         }
+        if (step.isEmpty()) {
+            if (tookMs_ < 0 && since_.isValid()) tookMs_ = since_.elapsed();
+            // Long enough to be read, never a flash.
+            if (since_.isValid() && since_.elapsed() < ShownAtLeastMs) return;
+            const auto took = answered_ ? -1 : tookMs_;
+            finish();
+            if (took >= 0) tell(QStringLiteral("Last reading: %1 s").arg(took / 1000., 0, 'f', took < 10000 ? 1 : 0));
+            button_->setProperty("pgn_loading_last_ms", took >= 0 ? QVariant(took) : QVariant{});
+            return;
+        }
+        if (!answered_) tookMs_ = -1;
         if (shown_.isEmpty()) {
             text_ = button_->text();
-            tip_ = button_->toolTip();
+            // The line added below by an earlier reading is not the button's own tooltip.
+            tip_ = button_->toolTip() == told_ && !told_.isEmpty() ? base_ : button_->toolTip();
             minimum_ = button_->minimumWidth();
             sheet_ = button_->styleSheet();
             since_.start();
             clearButton();
         }
         shown_ = step;
+        moved_.start();
         if (!text_.isEmpty()) {
             button_->setText(step);
             // The button grows with a longer step and never jumps back between two steps.
@@ -133,6 +157,8 @@ private:
         hide();
         shown_.clear();
         since_.invalidate();
+        answered_ = false;
+        tookMs_ = -1;
         button_->setProperty("pgn_loading_step", QVariant{});
         if (!text_.isEmpty()) {
             button_->setText(text_);
@@ -140,11 +166,22 @@ private:
         }
         button_->setToolTip(tip_);
     }
+    // One more line under the button's own tooltip.
+    void tell(const QString& line)
+    {
+        const auto own = button_->toolTip() == told_ && !told_.isEmpty() ? base_ : button_->toolTip();
+        base_ = own;
+        told_ = line.isEmpty() ? QString{} : own.isEmpty() ? line : own + "\n" + line;
+        button_->setToolTip(told_.isEmpty() ? own : told_);
+        button_->setProperty("pgn_loading_stalled", !stalled_.isEmpty());
+    }
     QPushButton* button_;
     Step step_;
     QTimer poll_, frame_;
-    QElapsedTimer since_;
-    QString shown_, text_, tip_, sheet_;
+    QElapsedTimer since_, moved_;
+    QString shown_, text_, tip_, sheet_, stalled_, base_, told_;
+    qint64 tookMs_{-1};
+    bool clicked_{}, answered_{};
     int minimum_{};
 };
 } // namespace pgn::ui

@@ -109,6 +109,7 @@
 #include "ui/component_status_strip.h"
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
+#include "ui/node_presence.h"
 #include "ui/remembered_work_page.h"
 #include "ui/audit_animation_view.h"
 #include "ui/audit_explorer_view.h"
@@ -1326,9 +1327,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(QMessageBox::question(&window,"Restart node","Restart the node of this computer?\nIt stops cleanly, then starts again. Mining pauses until it is back.",
        QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes||!*restartNode)return;
    (*restartNode)->setEnabled(false);(*restartNode)->setText("Restarting node…");
-   pgn::ui::restartWalletCore(inspectWallet,[alive=QPointer<QWidget>(&window),restartNode](QString error){
-    if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}
-    if(!error.isEmpty()&&alive)QMessageBox::warning(alive,"Restart node",error);
+   pgn::ui::restartWalletCore(inspectWallet,[alive=QPointer<QWidget>(&window),restartNode,inspectWallet](QString error){
+    const auto back=[restartNode]{if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}};
+    if(!error.isEmpty()||!*restartNode){back();if(!error.isEmpty()&&alive)QMessageBox::warning(alive,"Restart node",error);return;}
+    // Launched is not back yet: the button is given back when the node answers, or after three minutes of silence.
+    (*restartNode)->setText("Waiting for the node\u2026");
+    auto* watch=new QTimer(*restartNode);auto since=std::make_shared<QElapsedTimer>();since->start();watch->setInterval(500);
+    QObject::connect(watch,&QTimer::timeout,watch,[watch,since,back,node=QPointer<QWidget>(inspectWallet)]{
+     const auto link=node?pgn::wallet::coreLinkState(node->property("pgn_core_link_state").toString()):pgn::wallet::CoreLinkState::Stopped;
+     if(node&&link!=pgn::wallet::CoreLinkState::Ready&&since->elapsed()<180000)return;
+     watch->stop();watch->deleteLater();back();});
+    watch->start();
    });
   });
  }
@@ -1817,10 +1826,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);
   // Until the node answers, the chat says what it is doing: starting, or not running (Alex, 23 Dec 2026).
-  const auto tellNode=[socialWeak,inspectWallet]{if(!socialWeak)return;
-   const auto link=inspectWallet?pgn::wallet::coreLinkState(inspectWallet->property("pgn_core_link_state").toString()):pgn::wallet::CoreLinkState::Starting;
-   const bool absent=link==pgn::wallet::CoreLinkState::Stopped||link==pgn::wallet::CoreLinkState::Rejected;
-   socialWeak->setNodeState(absent?pgn::ui::SocialView::NodeState::Absent:link==pgn::wallet::CoreLinkState::RpcUnavailable?pgn::ui::SocialView::NodeState::Silent:link==pgn::wallet::CoreLinkState::Ready?pgn::ui::SocialView::NodeState::Unknown:pgn::ui::SocialView::NodeState::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
+  const auto tellNode=[socialWeak,inspectWallet,presence=std::make_shared<pgn::ui::NodePresence>()]{if(!socialWeak)return;
+   using Node=pgn::ui::SocialView::NodeState;using Is=pgn::ui::NodePresence::Is;
+   const auto is=presence->observe(inspectWallet);
+   const bool absent=is==Is::Absent;
+   socialWeak->setNodeState(absent?Node::Absent:is==Is::Silent?Node::Silent:is==Is::Answering?Node::Unknown:Node::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
   tellNode();
   QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial,tellNode]{(*syncSocial)();tellNode();});socialBindingTimer->start();}
  else if(goldOnlyTestnet)pgn::app::bindLightSocial(social,lightStatus,protectedWallet,root,lightState,
