@@ -1043,8 +1043,8 @@ private:
         // A node that is not there is said in plain words; nothing keeps turning for it.
         const auto trouble=nodeTrouble?nodeTrouble():QString{};
         summary_->setText(trouble.isEmpty()?QString("Waiting for the latest tickets"):
-            (snapshot_.isEmpty()?QString{}:QString::fromUtf8("Last tickets known \u00b7 "))+trouble);
-        summary_->setToolTip(trouble);
+            trouble.section(',',0,0)); // the place is short: the rest is in the tooltip
+        summary_->setToolTip((trouble.isEmpty()||snapshot_.isEmpty()?QString{}:QString("The last tickets known are shown.\n"))+trouble);
         tellEmpty(trouble.isEmpty()?QString("The tickets appear as soon as the node has the latest block."):trouble+".");
         return true;
     }

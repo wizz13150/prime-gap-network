@@ -59,6 +59,14 @@ int main(int argc,char** argv){
     const QJsonObject observedNetwork{{"schema","PGN_NETWORK_SUMMARY_V1"},{"available",true},{"genesis",QString(64,'a')},{"parent",QString(64,'b')},{"registered_operators",3},{"reporting_operators_in_window",2},{"pending_audits",39},{"merit_target_q16",29*65536},{"window_seconds",600},{"reported_positions","600000000000000"},{"rate_scope","reported_search_excludes_audits_not_hardware_capacity"}};
     QJsonObject networkPacket{{"bits",68},{"minimum_gap",954},{"start","150000000000000000000"},{"end","150000200000000000000"},{"network_admission",QJsonObject{{"schema","PGN_NORMAL_MINER_ADMISSION_OBSERVATION_V1"},{"state","ready"},{"available",true},{"age_seconds",0},{"status",QJsonObject{{"schema","PGN_NORMAL_MINER_JOIN_STATUS_V1"},{"genesis",QString(64,'a')},{"parent",QString(64,'b')},{"network_summary",observedNetwork}}}}}};
     auto qualified=pgn::ui::networkMiningSummary(networkPacket);require(qualified.value("available")==true&&qualified.value("rows").toArray().size()==5);require(!pgn::ui::networkMiningSummary(networkPacket,90001).value("available").toBool());
+    // The minutes are whole, and the title follows the window the gateway really gives.
+    for(const auto& [seconds,title]:QList<QPair<int,QString>>{{600,"Network \u00b7 last 10 min"},{629,"Network \u00b7 last 10 min"},{20,"Network \u00b7 last 1 min"},{3599,"Network \u00b7 last 60 min"},{3600,"Network \u00b7 last 1 h 0 min"},{7260,"Network \u00b7 last 2 h 1 min"}}){
+        auto packet=networkPacket;auto admission=packet.value("network_admission").toObject();auto joined=admission.value("status").toObject();auto summary=observedNetwork;summary.insert("window_seconds",seconds);
+        joined.insert("network_summary",summary);admission.insert("status",joined);packet.insert("network_admission",admission);
+        require(pgn::ui::networkMiningSummary(packet).value("available")==true);
+        view.resize(420,780);view.present(scope,scope,packet);render();bool told=false;for(const auto& item:view.property("pgn_summary_layout_regions").toJsonArray())told=told||item.toObject().value("text").toString()==title;
+        require(told);
+    }
     auto stale=networkPacket;stale.insert("source_stale",true);require(!pgn::ui::networkMiningSummary(stale).value("available").toBool());
     auto forged=networkPacket;auto observation=forged.value("network_admission").toObject();auto status=observation.value("status").toObject();status.insert("parent",QString(64,'c'));observation.insert("status",status);forged.insert("network_admission",observation);require(!pgn::ui::networkMiningSummary(forged).value("available").toBool());
     for(const auto& size:QList<QSize>{{147,260},{275,469},{275,470},{275,560},{420,780}}){

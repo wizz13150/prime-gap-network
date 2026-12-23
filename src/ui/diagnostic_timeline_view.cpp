@@ -58,15 +58,26 @@ QString readableDetail(const QString& detail, const QString& sentence)
     const auto facts = document.object();
     for (auto i = facts.begin(); i != facts.end(); ++i) {
         const auto key = i.key();
-        if (key == QLatin1String("observed_utc") || i->isNull()) continue;
+        if (key == QLatin1String("observed_utc") || key == QLatin1String("utc") || i->isNull()) continue;
         if (key == QLatin1String("previous_lasted_s") && i->isDouble()) {
             parts << QStringLiteral("before that: %1").arg(lasted(i->toDouble()));
             continue;
         }
         const auto name = QString(key).replace('_', ' ');
         if (i->isBool()) { parts << name + (i->toBool() ? QStringLiteral(": yes") : QStringLiteral(": no")); continue; }
-        QString value = i->isString() ? i->toString() : i->isDouble() ? QString::number(i->toDouble(), 'g', 12)
-                      : QString::fromUtf8(QJsonDocument(i->isArray() ? QJsonDocument(i->toArray()) : QJsonDocument(i->toObject())).toJson(QJsonDocument::Compact));
+        if (i->isArray()) {
+            QStringList items;
+            for (const auto& item : i->toArray()) if (const auto word = item.toVariant().toString(); !word.isEmpty()) items << word;
+            if (!items.isEmpty() && !sentence.contains(items.join(", "))) parts << name + ": " + items.join(", ");
+            continue;
+        }
+        // A record inside the record, kept as text or as it is: its own facts, in the same words.
+        const auto inner = i->isObject() ? i->toObject() : QJsonDocument::fromJson(i->toString().toUtf8()).object();
+        if (!inner.isEmpty()) {
+            if (const auto words = readableDetail(QString::fromUtf8(QJsonDocument(inner).toJson(QJsonDocument::Compact)), sentence); !words.isEmpty()) parts << name + " (" + words + ")";
+            continue;
+        }
+        QString value = i->isString() ? i->toString() : i->isDouble() ? QString::number(i->toDouble(), 'g', 12) : QString{};
         if (i->isString() && !value.contains(' ')) value.replace('_', ' ');
         // Nothing is said twice: what the sentence already tells is left out.
         if (QString(sentence).replace(QLatin1Char('_'), QLatin1Char(' ')).contains(value, Qt::CaseInsensitive) || (i->isDouble() && sentence.contains(QString::number(i->toDouble(), 'f', 1)))) continue;
