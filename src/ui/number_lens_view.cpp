@@ -71,6 +71,7 @@ protected:
         presentCorpus();
         refresh();
         refreshDisclosures();
+        if (std::exchange(extremesWanted_, false)) refreshExtremes(false);
     }
     void shownAgain() {
         if (ready_ && (!attempted_.isValid() || attempted_.hasExpired(20000))) refresh();
@@ -109,6 +110,9 @@ protected:
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
     void refreshExtremes(bool force) {
+        // The page asks while it loads, before its host is ready: dropped, that request was never made again and the
+        // published gaps stayed on "…" (23 Dec 2026).
+        if (!ready_) extremesWanted_ = true;
         if (!ready_ || (!force && extremesAsked_.isValid() && !extremesAsked_.hasExpired(60000))) return;
         extremesAsked_.start();
         // An automatic refresh of another chart must not reset a local page.
@@ -774,7 +778,7 @@ private:
     bool ownPaged_{};
     QElapsedTimer extremesAsked_;
     bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{}, gapsShown_{};
-    bool atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
+    bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
 };
 }
