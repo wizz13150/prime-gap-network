@@ -236,8 +236,8 @@ inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, 
         if (open) return open;
     }
     if (prior_claim && prior_claim->pprev &&
-        PriorAnchorAllowed(rules, prior_claim->nHeight, anchor.nHeight, prior_claim->pprev->GetMedianTimePast(),
-                           anchor.GetMedianTimePast()))
+        PriorAnchorAllowed(rules, prior_claim->nHeight, anchor.nHeight, prior_claim->pprev->GetBlockTime(),
+                           anchor.GetBlockTime()))
         return ReadOpenReportAuditAt(view, parent, anchor, *prior_claim, history, chain, archive, signatures, report,
                                      true);
     return std::nullopt;

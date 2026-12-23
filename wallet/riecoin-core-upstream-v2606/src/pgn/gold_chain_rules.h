@@ -119,11 +119,13 @@ struct GoldChainRules {
     int32_t prior_anchor_from{0};
     uint32_t prior_anchor_reach{0};
     // 0: never. > 0: a ticket placed at this height or above may be audited on any earlier block of its branch whose
-    // median time past is at most PriorAnchorSeconds before that of its block's parent, however many blocks lie
-    // between them (Alex, 23 Dec 2026: "on va parler en temps, on ne parle plus en bloc"). The parent: its time is
-    // known before the block, a slow block never ages the audits taken on the tip before it, and the parent itself
-    // is always allowed. A Core update sets it: every node must run that Core before the height, an older one refuses
-    // the block.
+    // header time is at most PriorAnchorSeconds before that of its block's parent, however many blocks lie between
+    // them (Alex, 23 Dec 2026: "on va parler en temps, on ne parle plus en bloc"). The parent: its time is known
+    // before the block, a slow block never ages the audits taken on the tip before it, and the parent itself is always
+    // allowed. The header time, not the median time past, which is the time of five blocks earlier: on 551f12d3 it
+    // refused 1012 audits surely younger than two hours, the header time none. ContextualCheckBlockHeader lets a miner
+    // move the time of its block by 15 seconds at most. A Core update sets it: every node must run that Core before
+    // the height, an older one refuses the block.
     int32_t timed_prior_anchor_from{0};
     // Whose rosettes a Gold may carry (Robert, 17 Dec 2026: "elles voyagent avec les plages auditees entre les
     // noeuds ; aucune ne doit se perdre").
@@ -342,8 +344,8 @@ constexpr bool ClaimAnchorActive(const GoldChainRules& rules, int32_t anchor_hei
 }
 
 // True when a ticket placed at `claim_height` may be audited on the earlier block at `anchor_height`. The two times are
-// the median times past (CBlockIndex::GetMedianTimePast) of the block before the ticket's and of the anchor, read only
-// from timed_prior_anchor_from on.
+// the header times (CBlockIndex::GetBlockTime) of the block before the ticket's and of the anchor, read only from
+// timed_prior_anchor_from on.
 constexpr bool PriorAnchorAllowed(const GoldChainRules& rules, int32_t claim_height, int32_t anchor_height,
                                   int64_t parent_time, int64_t anchor_time)
 {

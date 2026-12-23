@@ -80,10 +80,12 @@ class GoldChainRules:
     prior_anchor_from: int = 0
     prior_anchor_reach: int = 0
     # Core timed_prior_anchor_from (Alex, 23 Dec 2026: "on va parler en temps, on ne parle plus en bloc"). 0: never.
-    # > 0: a report placed at this height or above may be audited on any earlier block whose median time past is at
-    # most PRIOR_ANCHOR_SECONDS before that of its block's parent, however many blocks lie between them. The parent:
-    # its time is known before the block, a slow block never ages the audits taken on the tip before it, and the
-    # parent itself is always allowed.
+    # > 0: a report placed at this height or above may be audited on any earlier block whose header time is at most
+    # PRIOR_ANCHOR_SECONDS before that of its block's parent, however many blocks lie between them. The parent: its
+    # time is known before the block, a slow block never ages the audits taken on the tip before it, and the parent
+    # itself is always allowed. The header time, not the median time past, which is the time of five blocks earlier:
+    # on 551f12d3 it refused 1012 audits surely younger than two hours, the header time none. Core lets a miner move
+    # the time of its block by 15 seconds at most (MAX_FUTURE_BLOCK_TIME, and never 15 s before its parent's).
     timed_prior_anchor_from: int = 0
 
     # Core ticket_rosettes_from (Robert, 17 Dec 2026: "aucune ne doit se perdre"). 0: a Gold carries only the rosettes
@@ -140,12 +142,12 @@ class GoldChainRules:
         return type(next_height) is int and 0 < self.prior_anchor_from <= next_height
 
     def prior_anchor_timed(self, claim_height):
-        """Whether a report placed at claim_height is judged on the median times of the two blocks."""
+        """Whether a report placed at claim_height is judged on the header times of two blocks."""
         return type(claim_height) is int and 0 < self.timed_prior_anchor_from <= claim_height
 
     def prior_anchor_allowed(self, claim_height, anchor_height, parent_time=None, anchor_time=None):
-        """Core PriorAnchorAllowed. The median times past of the block before the report's and of the anchor are read
-        only when prior_anchor_timed; None when one of them is not known, which only the caller can settle."""
+        """Core PriorAnchorAllowed. The header times of the block before the report's and of the anchor are read only
+        when prior_anchor_timed; None when one of them is not known, which only the caller can settle."""
         if type(claim_height) is not int or type(anchor_height) is not int:
             return False
         if not (0 < self.prior_anchor_from <= claim_height and 1 <= anchor_height < claim_height):

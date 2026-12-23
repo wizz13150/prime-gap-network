@@ -46,8 +46,8 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
                                  : view.GetPgnFact(GoldPhysicalClaimKey(chain, report.range));
         const auto* placed = fact ? BranchIndex(parent, manager.m_blockman.LookupBlockIndex(fact->block)) : nullptr;
         if (placed && placed->pprev &&
-            PriorAnchorAllowed(rules, placed->nHeight, anchor->nHeight, placed->pprev->GetMedianTimePast(),
-                               anchor->GetMedianTimePast())) prior_claim = placed;
+            PriorAnchorAllowed(rules, placed->nHeight, anchor->nHeight, placed->pprev->GetBlockTime(),
+                               anchor->GetBlockTime())) prior_claim = placed;
     }
     const auto claim_height = prior_claim ? prior_claim->nHeight :
         ClaimAnchorActive(rules, anchor->nHeight) ? anchor->nHeight : anchor->nHeight - 1;
