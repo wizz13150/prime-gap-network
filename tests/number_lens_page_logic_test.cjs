@@ -48,6 +48,22 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) { n++; try { new Function(m[1]); } catch (error) { check(false, "script block " + n + " does not parse: " + error.message); } }
   check(n >= 20, "only " + n + " script blocks");
 }
+// The Workbench selection has no maximum, a message to Horizon has one (32,768 characters): the
+// selection leaves in several messages, whole, in order and counted.
+{
+  const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
+  const from = html.indexOf('pick.csv.addEventListener("click"'), to = html.indexOf("\n  });", from) + 6;
+  check(from > 0 && to > from, "the Workbench has no export");
+  const drive = new Function("rows", "send", "let click; const pick = {csv: {addEventListener: (name, run) => { click = run; }}};" + html.slice(from, to) + "click();");
+  for (const count of [1, 60000]) {
+    const picked = Array.from({length: count}, (_, i) => ({height: 1 + i, request: "ab".repeat(32), lower: 150000000000000000001n + BigInt(i), gap: 1500})), sent = [];
+    drive(picked, (event, extra) => sent.push(JSON.stringify({event, ...extra})));
+    const parts = sent.map(text => JSON.parse(text)), got = parts.flatMap(p => p.rows);
+    check(sent.every(text => text.length <= 32768), "a part of the selection is too large for Horizon");
+    check(parts.every((p, i) => p.event === "export-selection" && p.first === (i === 0) && p.last === (i === parts.length - 1) && p.count === count), "the parts of the selection are not marked");
+    check(got.length === count && got.every((r, i) => r[0] === 1 + i && r[2] === String(picked[i].lower)), "the selection of " + count + " gaps is not whole");
+  }
+}
 // Rows of published gaps: [height, kind, request, lower prime, gap]; three of them Gold.
 const rows = []; let seed = 7;
 const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;

@@ -136,7 +136,7 @@ footer{display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap;margin
 .truth[data-kind=live]{color:#b8fbe5;background:#0d2e2a;border:1px solid #3c7068}
 .truth[data-kind=missing]{color:#ffc6bf;background:#2b1513;border:1px solid #84453f}
 #extremes-tools{margin:0 0 10px}#extremes-body table td .meta{font-size:.72rem}
-#export-status{position:fixed;right:14px;bottom:12px;z-index:3;max-width:min(520px,90vw);margin:0}
+#export-status{position:fixed;right:14px;bottom:12px;z-index:3;max-width:min(520px,90vw);margin:0}#export-status button{margin-left:10px}
 
 /* Rail, family pages and view header from the mockup of 9 Dec 2026 (etudes-9dec/number-lens-maquette.html). */
 .shell.railed{display:grid;grid-template-columns:224px minmax(0,1fr);gap:14px;align-items:start}
@@ -443,18 +443,31 @@ const lessonKeys = ["range-atlas","folded-territory","ticket-microscope","fixtur
 }
 // Views refreshed by the script of the revealed reports.
 const liveKeys = new Set(["fingerprint-live","disclosure-span","two-orders","delays","matrix-live"]);
-function exportStatus(text, kind = "live") {
-  const status = byId("export-status");
+// A line with a button stays until it is answered; the others leave by themselves.
+function exportStatus(text, kind = "live", keys = []) {
+  const status = byId("export-status"), names = {cancel: "Cancel", folder: "Open folder", close: "Close"};
   status.dataset.kind = kind;
-  status.textContent = text;
+  if (!status.firstChild || status.dataset.keys !== keys.join()) {
+    status.replaceChildren(document.createElement("span"), ...keys.map(key => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = names[key];
+      button.addEventListener("click", () => { if (key === "close") status.hidden = true; else lensSend("export-" + key); });
+      return button;
+    }));
+    status.dataset.keys = keys.join();
+  }
+  status.firstChild.textContent = text;
   status.hidden = !text;
   clearTimeout(exportStatus.timer);
-  if (text && !text.endsWith("…")) exportStatus.timer = setTimeout(() => { status.hidden = true; }, 7000);
+  if (text && !keys.length && !text.endsWith("…")) exportStatus.timer = setTimeout(() => { status.hidden = true; }, 7000);
 }
 lensChannels.export = packet => {
-  const name = typeof packet.file === "string" ? packet.file : "the file";
-  const texts = {reading: "Reading the newest blocks before the file is written…", saved: "Saved " + name + (packet.stale ? ". Your node did not answer: the newest blocks may be missing, the name gives the last block." : "."), cancelled: "Export cancelled.", failed: "Export failed: " + (packet.error || "the file could not be written.")};
-  exportStatus(texts[packet.status] || "", packet.status === "failed" ? "missing" : "live");
+  const name = typeof packet.file === "string" ? packet.file : "the file", done = Number(packet.done) || 0, total = Number(packet.total) || 0;
+  const far = total ? " · " + window.pgnNumber.format(done) + " of " + window.pgnNumber.format(total) : done ? " · " + window.pgnNumber.format(done) + " reports" : "…";
+  const keys = {reading: ["cancel"], writing: ["cancel"], saved: ["folder", "close"], failed: ["close"]};
+  const texts = {reading: "Reading the newest blocks before the file is written" + far, writing: "Writing the file" + far, saved: "Saved " + name + "." + (packet.note ? " " + packet.note + "." : ""), cancelled: "Export cancelled: no file was written.", failed: "Export failed: " + String(packet.error || "the file could not be written").replace(/\.$/, "") + ". No file was written or replaced."};
+  exportStatus(texts[packet.status] || "", packet.status === "failed" ? "missing" : "live", keys[packet.status]);
   return true;
 };
 // The embedded browser opens no window: Horizon opens references in the system browser.
@@ -4600,6 +4613,8 @@ show(location.hash.slice(1));
   if (!pane || !banner || Object.values(pick).some(e => !e) || typeof window.pgnLensChannel !== "function") return;
   const send = (event, extra = {}) => window.chrome?.webview?.postMessage(JSON.stringify({event, ...extra}));
   const fmt = window.pgnNumber, tip = byId("workbench-tip");
+  // Math.min(...list) fails past some 100,000 values: the arguments of a call are counted.
+  const least = list => list.reduce((a, b) => Math.min(a, b), Infinity), most = list => list.reduce((a, b) => Math.max(a, b), -Infinity);
   const SMALL = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47];
   // Singular series of a pair at distance h; the second form drops the primes of q, whose factor is already
   // settled once the residue of the lower prime mod q is known.
@@ -4630,7 +4645,7 @@ show(location.hash.slice(1));
   // With the target of every block (Core block header, merit_target_q16) each Gold is measured from its own target;
   // without it, from the smallest Gold, which a moving difficulty biases.
   function overshoot(x, fromTarget) {
-    const n = x.length, cut = fromTarget ? 0 : Math.min(...x), mean = x.reduce((s, v) => s + v - cut, 0) / Math.max(1, fromTarget ? n : n - 1);
+    const n = x.length, cut = fromTarget ? 0 : least(x), mean = x.reduce((s, v) => s + v - cut, 0) / Math.max(1, fromTarget ? n : n - 1);
     return {n, cut, s: mean, se: mean / Math.sqrt(n), lr: 2 * n * (mean - 1 - Math.log(mean))};
   }
   const exceed = gs => { const g = gs.filter(x => x.gold); return g.length ? g : maxima(gs); };
@@ -4648,7 +4663,7 @@ show(location.hash.slice(1));
     if (byId("workbench-gumbel-mode").value === "qq") return drawQuantiles(gs, svg);
     const known = fromTarget(gs), W = svg.clientWidth || 560, H = 260, P = 38, X = exceed(gs).map(g => past(g, known)), head = byId("workbench-gumbel-head");
     if (X.length < 8) { head.textContent = "Too few Golds in this selection for a fit."; return; }
-    const f = overshoot(X, known), lo = Math.floor(f.cut * 4) / 4, hi = Math.ceil(Math.max(...X)), nb = Math.max(8, Math.round((hi - lo) * 4)), w = (hi - lo) / nb;
+    const f = overshoot(X, known), lo = Math.floor(f.cut * 4) / 4, hi = Math.ceil(most(X)), nb = Math.max(8, Math.round((hi - lo) * 4)), w = (hi - lo) / nb;
     const count = Array(nb).fill(0); X.forEach(x => count[Math.min(nb - 1, Math.floor((x - lo) / w))]++);
     // Expected count in a bin of width w for an exponential of scale s starting at the cut.
     const bin = (x0, s) => f.n * (Math.exp(-Math.max(0, x0 - f.cut) / s) - Math.exp(-Math.max(0, x0 + w - f.cut) / s));
@@ -4791,7 +4806,7 @@ show(location.hash.slice(1));
   function drawChain(all, lit) {
     const svg = byId("workbench-chain"); svg.innerHTML = "";
     const W = svg.clientWidth || 1100, H = 220, P = 38; if (!all.length) return;
-    const hs = all.map(g => g.height), ms = all.map(g => g.merit), h0 = Math.min(...hs), h1 = Math.max(...hs), m0 = Math.floor(Math.min(...ms)), m1 = Math.ceil(Math.max(...ms));
+    const hs = all.map(g => g.height), ms = all.map(g => g.merit), h0 = least(hs), h1 = most(hs), m0 = Math.floor(least(ms)), m1 = Math.ceil(most(ms));
     const sx = h => P + (W - P - 8) * (h - h0) / Math.max(1, h1 - h0), sy = m => H - 20 - (H - 28) * (m - m0) / Math.max(1, m1 - m0);
     for (let m = m0; m <= m1; m++) { el("line", {x1: P, x2: W - 8, y1: sy(m), y2: sy(m), stroke: "#123a43"}, svg); el("text", {x: P - 5, y: sy(m) + 4, "text-anchor": "end"}, svg).textContent = m; }
     const step = Math.max(1, Math.round((h1 - h0) / 10 / 10) * 10 || 1);
@@ -4834,15 +4849,21 @@ show(location.hash.slice(1));
     const source = pick.source.value, gs = store();
     const text = gs.length ? "" : status[source] === "unavailable" ? "These gaps are unavailable on this computer." : "Reading the gaps…";
     banner.textContent = text; banner.hidden = !text;
-    if (!gs.length) return;
-    const floor = Math.min(...gs.map(g => g.gap)), all = base();
+    if (!gs.length) {  // nothing of the source shown before may stay on screen, or leave in the file
+      rows = [];
+      pick.csv.disabled = true;
+      for (const drawn of pane.querySelectorAll('svg[id], tbody, [id$="-head"], #workbench-code')) drawn.textContent = "";
+      return;
+    }
+    const floor = least(gs.map(g => g.gap)), all = base();
     drawExtremes(all);
     const chosen = selected(all), m = drawClasses(chosen, floor), inClass = cls === null ? chosen : chosen.filter(g => g.gap % m === cls);
     drawConsecutive(inClass, floor);
     drawSweep(inClass, floor);
     drawChain(all, new Set(inClass));
     drawTable(single ? [single] : inClass, m);
-    byId("workbench-code").textContent = viewCode(Math.max(...gs.map(g => g.height)));
+    pick.csv.disabled = !rows.length;
+    byId("workbench-code").textContent = viewCode(most(gs.map(g => g.height)));
   }
   const previous = window.pgnLensChannel;
   window.pgnLensChannel = packet => {
@@ -4860,7 +4881,17 @@ show(location.hash.slice(1));
   pick.mode = byId("workbench-gumbel-mode");
   for (const id of ["source", "mod", "mlo", "mhi", "blo", "bhi", "q", "mode"]) pick[id].addEventListener("change", () => { if (id !== "q" && id !== "mode") { cls = null; single = null; } if (id === "source") brush = null; draw(); });
   pick.clear.addEventListener("click", () => { brush = null; cls = null; single = null; draw(); });
-  pick.csv.addEventListener("click", () => send("export-selection", {rows: rows.map(g => [g.height, String(g.request), String(g.lower), g.gap])}));
+  // Horizon takes messages of 32,768 characters at most: the selection leaves in as many as it needs.
+  pick.csv.addEventListener("click", () => {
+    let part = [], size = 0, first = true;
+    const leave = last => { send("export-selection", {first, last, count: rows.length, rows: part}); part = []; size = 0; first = false; };
+    for (const g of rows) {
+      const row = [g.height, String(g.request), String(g.lower), g.gap], length = JSON.stringify(row).length + 1;
+      if (size + length > 32000) leave(false);
+      part.push(row); size += length;
+    }
+    leave(true);
+  });
   pane.querySelectorAll("th[data-key]").forEach(th => th.addEventListener("click", () => { const k = th.dataset.key; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; draw(); }));
   window.addEventListener("resize", () => { if (!pane.hidden) draw(); });
 })();
