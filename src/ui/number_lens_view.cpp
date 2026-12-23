@@ -26,6 +26,8 @@
 #include "wallet/disclosed_reports.h"
 #include "wallet/revealed_corpus.h"
 
+#include <QColor>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
