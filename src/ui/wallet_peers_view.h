@@ -250,10 +250,10 @@ private:
   detailSentence_->setText(facts_.empty()?QString("No peer is connected: this node waits for the network."):QString("%1 inbound · %2 outbound").arg(inbound).arg(int(facts_.size())-inbound));
   QStringList byRole;for(const auto role:AllPeerRoles)if(roles.value(int(role)))byRole.append(peerRoleCount(role,roles.value(int(role))));
   QString rows=row("Roles",byRole.isEmpty()?QString("—"):byRole.join(" · "));
-  // The places are the protocol's own, as in the network index: 24 inbound Work places, 12 of them at most for
+  // The places are the protocol's own, as in the network index: 96 inbound Work places, 64 of them at most for
   // Light Miners.
-  rows+=row("Work places",QString("%1 of 24 inbound in use, Light Miners included").arg(std::min(inboundWork,24)));
-  rows+=row("Light Miners",QString("%1 connected · a full node has 12 places").arg(light));
+  rows+=row("Work places",QString("%1 of 96 inbound in use, Light Miners included").arg(std::min(inboundWork,96)));
+  rows+=row("Light Miners",QString("%1 connected · up to 64 on a fast node").arg(light));
   if(!pings.empty()){std::sort(pings.begin(),pings.end());const double median=pings.size()%2?pings[pings.size()/2]:(pings[pings.size()/2-1]+pings[pings.size()/2])/2;rows+=row("Latency",QString("median %1 · fastest %2").arg(peerLatencyText(median),peerLatencyText(pings.front())));}
   if(!facts_.empty()){
    const auto [newest,oldest]=std::minmax_element(facts_.begin(),facts_.end(),[](const auto& a,const auto& b){return a.connectedAt>b.connectedAt;});

@@ -144,6 +144,29 @@ class Counters(unittest.TestCase):
         finally:
             peers.stop()
 
+    def test_a_fast_node_offers_more_places_and_a_slow_one_keeps_those_it_has(self):
+        # Alex, 23 Dec 2026: each node measures its machine and announces the places it can really hold.
+        clock = Clock(1000.0)
+        peers = LightPeers(object(), clock=clock)
+        try:
+            self.assertEqual(peers.in_use(), (0, 12))
+            for peer in range(20):
+                self.assertEqual(peers._admit(peer), (True, []))
+            self.assertEqual(peers.in_use(), (20, 32))
+            peers._waited(clock.now - 1.5)
+            self.assertEqual(peers.in_use(), (20, 32))
+            peers._waited(clock.now - 2.5)  # a question waited too long: nobody leaves, nobody new comes
+            self.assertEqual(peers.in_use(), (20, 20))
+            self.assertEqual(peers._admit(99), (False, [99]))
+            self.assertEqual(peers._admit(7), (True, []))
+            clock.now += light_frames.SLOW_MEMORY + 1
+            for peer in range(64):
+                self.assertEqual(peers._admit(peer)[0], True)
+            self.assertEqual(peers.in_use(), (64, 64))
+            self.assertEqual(peers._admit(200), (False, [200]))
+        finally:
+            peers.stop()
+
     def test_light_places_full_is_counted_by_the_real_refusal_path(self):
         clock = Clock(100.0)
         load = ServiceLoad(clock=clock)
@@ -293,7 +316,7 @@ class Announcement(unittest.TestCase):
 
     def test_places_beyond_this_version_are_left_out_without_a_strike(self):
         # A later version may announce more places or another kind: never counted here, never a strike.
-        for places in ({"light": [13, 13]}, {"work": [1, 25]}, {"pool": [0, 1]}, {"disk": [1, 2]}):
+        for places in ({"light": [65, 65]}, {"work": [1, 97]}, {"pool": [0, 1]}, {"disk": [1, 2]}):
             self.assertEqual(self.mine.judge(signed(dict(self.fields, places=places))), STALE, places)
         for places in ({"light": [5, 4]}, {"light": [0, 0]}, {"light": [1]}, {"light": "12"}, []):
             self.assertIs(self.mine.judge(signed(dict(self.fields, places=places))), False, places)

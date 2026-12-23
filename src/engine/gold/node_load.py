@@ -54,8 +54,8 @@ FRESH = network_index.FRESH_SECONDS
 FUTURE = 120                 # seconds an announcement may be ahead of this node's clock
 MAX_BYTES = 1024
 # Protocol limits (light_frames.MAX_LIGHT_PEERS; Core work_transport.h MAX_INBOUND_PEERS; --workers 1..64 x 2).
-PLACE_LIMITS = {"light": 12, "work": 24, "pool": 128}
-WORK_INBOUND_PLACES = 24
+PLACE_LIMITS = {"light": 64, "work": 96, "pool": 128}
+WORK_INBOUND_PLACES = 96
 MAX_COUNT = 10_000_000
 MAX_NODES_PER_OWNER = 4      # one key can run a few nodes; it cannot flood the index with names
 MAX_HELD = 256

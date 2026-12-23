@@ -524,13 +524,13 @@ class FullNode(PeerCase):
         answer.assert_not_called()
         sent.assert_called_once_with(503, light_frames.error("work_queue_full"))
 
-    def test_light_miners_leave_half_of_the_core_to_the_neighbours(self):
+    def test_light_miners_leave_room_in_the_core_to_the_neighbours(self):
         import re
         text = (Path(light_frames.__file__).parents[3] / "wallet/riecoin-core-upstream-v2606/src/pgn"
                 / "work_transport.h").read_text(encoding="utf-8")
         inbound = int(re.search(r"MAX_INBOUND_PEERS\{(\d+)\}", text).group(1))
         each = int(re.search(r"MAX_PER_PEER\{(\d+)\}", text).group(1))
-        self.assertLessEqual(light_frames.MAX_LIGHT_PEERS, inbound // 2)
+        self.assertGreaterEqual(inbound - light_frames.MAX_LIGHT_PEERS, 32)
         # Every question Core takes from a Light Miner with a place has its slot: none is turned away at a new block.
         self.assertEqual(light_frames.CALLS_PER_PEER, each)
         self.assertEqual(light_frames.LIGHT_SLOTS, light_frames.MAX_LIGHT_PEERS * each)
