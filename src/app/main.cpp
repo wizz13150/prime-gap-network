@@ -1627,6 +1627,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    QHash<quint64,double> merits;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return merits;
    for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(const double start=it.value().toDouble();start>2)merits.insert(it.key(),it.key()/std::log(start));
    return merits;};
+  if(networkWork)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](auto done){if(work&&work->latestPageReader)work->latestPageReader(0,std::move(done));else done({},"the page of tickets is closed");};
   if(networkWork){
    // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).
    networkWork->readRewardsBatch=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QStringList& numbers,const QStringList& requests,std::function<void(pgn::ui::NetworkWorkView::RewardsBatch)> done){

@@ -16,6 +16,8 @@
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
+#include <QStyle>
 #include <cmath>
 #include <functional>
 
@@ -42,6 +44,13 @@ public:
     // Shown in the middle while there is no row: what is being read, or why there is nothing.
     void setEmptyText(const QString& text){if(text==empty_)return;empty_=text;viewport()->update();}
     QString emptyText()const{return empty_;}
+    // These rows just arrived at the top: a gold light crosses them once and fades. Nothing moves under the pointer.
+    void arrive(int rows){
+        if(QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0||rows<=0)return;
+        if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(0.);light_->setEndValue(1.);light_->setDuration(1800);connect(light_,&QVariantAnimation::valueChanged,this,[this]{viewport()->update();});}
+        lit_=rows;light_->stop();light_->start();
+    }
+    bool arriving()const{return light_&&light_->state()==QAbstractAnimation::Running;}
     // The cell of this row and column, made on first use, with its text.
     QTableWidgetItem* cell(int row,int column,const QString& text,bool right=false){
         auto* it=item(row,column);if(!it){it=new QTableWidgetItem;setItem(row,column,it);}
@@ -60,12 +69,14 @@ protected:
         QTableWidget::keyPressEvent(event);
     }
     void contextMenuEvent(QContextMenuEvent* event)override{
-        auto* it=itemAt(viewport()->mapFrom(this,event->pos()));if(!it||it->text().isEmpty())return;
+        auto* it=itemAt(viewport()->mapFromGlobal(event->globalPos()));if(!it||it->text().isEmpty())return;
         QMenu menu(this);const auto* chosen=menu.addAction("Copy");if(menu.exec(event->globalPos())==chosen)copy(it);
     }
     void paintEvent(QPaintEvent* event)override{
-        QTableWidget::paintEvent(event);if(rowCount()||empty_.isEmpty())return;
-        QPainter p(viewport());QFont f(font());f.setPixelSize(14);p.setFont(f);p.setPen(QColor("#9fc4c4"));p.drawText(viewport()->rect().adjusted(24,24,-24,-24),Qt::AlignCenter|Qt::TextWordWrap,empty_);
+        QTableWidget::paintEvent(event);
+        if(arriving()&&rowCount()){const double u=light_->currentValue().toDouble();const int last=std::min(lit_,rowCount())-1;const QRect band(0,rowViewportPosition(0),viewport()->width(),rowViewportPosition(last)+rowHeight(last)-rowViewportPosition(0));
+            QPainter p(viewport());const double front=band.width()*std::min(1.,u/.35);QColor gold(255,215,0,int(70*(1-std::max(0.,(u-.35)/.65))));p.fillRect(QRectF(band.left(),band.top(),front,band.height()),gold);gold.setAlpha(std::min(255,gold.alpha()*3));p.fillRect(QRectF(0,band.top(),3,band.height()),gold);}
+        if(rowCount()||empty_.isEmpty())return;QPainter p(viewport());QFont f(font());f.setPixelSize(14);p.setFont(f);p.setPen(QColor("#9fc4c4"));p.drawText(viewport()->rect().adjusted(24,24,-24,-24),Qt::AlignCenter|Qt::TextWordWrap,empty_);
     }
 private:
     bool follow(const QTableWidgetItem* it){const auto link=it?it->data(ExplorerLinkRole).toString():QString{};if(link.isEmpty()||!onLink)return false;
@@ -73,7 +84,7 @@ private:
         QMetaObject::invokeMethod(this,[this,link]{if(onLink)onLink(link);},Qt::QueuedConnection);return true;}
     // The whole address of a miner, even when the cell shows its name or cuts it.
     static void copy(const QTableWidgetItem* it){const auto whole=it->data(ExplorerMinerRole).isValid()?it->toolTip().section('\n',0,0):it->text();QApplication::clipboard()->setText(whole);}
-    QString empty_;
+    QString empty_;QVariantAnimation* light_{};int lit_{};
 };
 
 // Silver, Bronze and Rust: one small coloured rosette and a count each. Returns where the drawing ends.
@@ -130,6 +141,41 @@ private:
     bool figure_;
 };
 
+// A fact of the chain on a card of the wallet. A card that leads somewhere opens it with one click or Enter.
+class ExplorerFact final:public QFrame {
+public:
+    std::function<void()> onOpen;
+    explicit ExplorerFact(QWidget* parent=nullptr):QFrame(parent){setObjectName("pgn-explorer-fact");}
+    void lead(std::function<void()> open){onOpen=std::move(open);setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::TabFocus);setProperty("pgn_leads",true);}
+    // A new Gold: the border turns gold, then fades back.
+    void glow(){if(QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0)return;if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(1.);light_->setEndValue(0.);light_->setDuration(2400);connect(light_,&QVariantAnimation::valueChanged,this,[this]{update();});}light_->stop();light_->start();}
+protected:
+    void mouseReleaseEvent(QMouseEvent* e)override{if(e->button()==Qt::LeftButton&&rect().contains(e->position().toPoint())&&onOpen)onOpen();}
+    void keyPressEvent(QKeyEvent* e)override{if(onOpen&&(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter||e->key()==Qt::Key_Space))onOpen();else QFrame::keyPressEvent(e);}
+    void paintEvent(QPaintEvent* e)override{QFrame::paintEvent(e);if(!light_||light_->state()!=QAbstractAnimation::Running)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QColor gold("#ffd700");gold.setAlpha(int(255*light_->currentValue().toDouble()));p.setPen(QPen(gold,2));gold.setAlpha(gold.alpha()/8);p.setBrush(gold);p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),8,8);}
+private:
+    QVariantAnimation* light_{};
+};
+
+// The block being built, above the blocks already found: what the network is doing now, in one line.
+class ExplorerNextBlock final:public QPushButton {
+public:
+    explicit ExplorerNextBlock(QWidget* parent=nullptr):QPushButton(parent){
+        setObjectName("pgn-explorer-next");setCheckable(true);setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::TabFocus);setToolTip("The block the network is working on now: tickets, audits and rosettes, live from your node");
+        setStyleSheet("QPushButton#pgn-explorer-next{text-align:left;background:#061b22;border:1px dashed #2a737e;border-radius:8px;padding:0;min-height:42px;max-height:42px;}QPushButton#pgn-explorer-next:hover,QPushButton#pgn-explorer-next:focus{border-color:#69efc5;}QPushButton#pgn-explorer-next:checked{border:1px solid #69efc5;background:#0d4948;}");
+    }
+    void present(const QString& title,const QString& text){if(title==title_&&text==text_)return;title_=title;text_=text;setAccessibleName(title+", being built. "+text);update();}
+    QString text()const{return title_+" · "+text_;}
+protected:
+    void paintEvent(QPaintEvent* e)override{
+        QPushButton::paintEvent(e);QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const auto in=rect().adjusted(12,0,-12,0);p.setPen(QPen(QColor("#69efc5"),1.4,Qt::DashLine));p.setBrush(Qt::NoBrush);p.drawRoundedRect(QRectF(in.left(),in.center().y()-7,15,15),4,4);
+        QFont f("Segoe UI");f.setPixelSize(13);f.setWeight(QFont::DemiBold);p.setFont(f);p.setPen(QColor("#e8fffb"));const int x=in.left()+25;p.drawText(QRect(x,in.top(),in.width(),in.height()),Qt::AlignLeft|Qt::AlignVCenter,title_);const int used=25+p.fontMetrics().horizontalAdvance(title_)+14;
+        f.setWeight(QFont::Normal);f.setPixelSize(12);p.setFont(f);p.setPen(QColor(isChecked()?"#d9f3f4":"#9fc4c4"));const QRect rest(in.left()+used,in.top(),in.width()-used,in.height());p.drawText(rest,Qt::AlignRight|Qt::AlignVCenter,p.fontMetrics().elidedText(text_,Qt::ElideRight,rest.width()));
+    }
+private:
+    QString title_,text_;
+};
+
 // A part of a block: what it holds in one figure; a click opens it below. Without a page it only tells its figure.
 class ExplorerTile final:public QPushButton {
 public:
@@ -138,7 +184,7 @@ public:
         setStyleSheet("QPushButton#pgn-explorer-tile{text-align:left;background:#061b22;border:1px solid #17434d;border-radius:8px;padding:0;min-height:66px;max-height:66px;}"
             "QPushButton#pgn-explorer-tile:hover:enabled{border-color:#256573;background:#0a2830;}QPushButton#pgn-explorer-tile:checked{border-color:#69efc5;background:#0a2830;}"
             "QPushButton#pgn-explorer-tile:focus{border-color:#69efc5;}QPushButton#pgn-explorer-tile:disabled{border-color:#17434d;}");
-        auto* box=new QVBoxLayout(this);box->setContentsMargins(11,7,8,7);box->setSpacing(0);caption_=new ExplorerLine;value_=new ExplorerLine({},true);sub_=new ExplorerLine;
+        auto* box=new QVBoxLayout(this);box->setContentsMargins(10,7,5,7);box->setSpacing(0);caption_=new ExplorerLine;value_=new ExplorerLine({},true);sub_=new ExplorerLine;
         caption_->setStyleSheet(WalletCaptionStyle());value_->setStyleSheet("font:600 14px 'Cascadia Mono','Consolas',monospace;color:#e8fffb;");sub_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");
         for(auto* line:{caption_,value_,sub_}){line->setAttribute(Qt::WA_TransparentForMouseEvents);box->addWidget(line);}
     }
@@ -158,11 +204,11 @@ private:
 // Where the merit of a Gold stands between what its block asked and the best merit known in the world for the same gap.
 class MeritScale final:public QWidget {
 public:
-    explicit MeritScale(QWidget* parent=nullptr):QWidget(parent){setObjectName("pgn-explorer-merit-scale");setMinimumWidth(200);setFixedHeight(74);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);}
+    explicit MeritScale(QWidget* parent=nullptr):QWidget(parent){setObjectName("pgn-explorer-merit-scale");setStyleSheet("QWidget#pgn-explorer-merit-scale{background:transparent;}");setMinimumWidth(200);setFixedHeight(74);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);}
     void present(double target,double merit,double record){
         target_=target;merit_=merit;record_=record;QString text=QString("Difficulty %1, this Gold %2").arg(target,0,'f',2).arg(merit,0,'f',3);
-        if(std::isfinite(record))text+=QString(", world record for this gap %1").arg(record,0,'f',2);setAccessibleName(text);
-        setToolTip(std::isfinite(record)?"From the merit this block asked to the best merit known in the world for a gap of the same length":"The world record of this gap length appears once the public list has been read");update();
+        if(std::isfinite(record))text+=(merit>record?QString(", above the best merit of the public list for this gap, %1"):QString(", world record for this gap %1")).arg(record,0,'f',2);setAccessibleName(text);
+        setToolTip(std::isfinite(record)&&merit>record?"This Gold has a higher merit than the best one of the public list for a gap of the same length":std::isfinite(record)?"From the merit this block asked to the best merit known in the world for a gap of the same length":"The world record of this gap length appears once the public list has been read");update();
     }
 protected:
     void paintEvent(QPaintEvent*)override{
@@ -174,7 +220,7 @@ protected:
         p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(merit_),y));
         const auto mark=[&](double v,const QColor& ink){p.setPen(QPen(ink,2));p.drawLine(QPointF(at(v),y-9),QPointF(at(v),y+9));};
         mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',1),QColor("#9fc4c4"),left);
-        if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("World record %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
+        if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString(merit_>record_?"Best of the public list %1":"World record %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
         p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(merit_),y),7,7);
         label(at(merit_),y-31,QString("This Gold %1").arg(merit_,0,'f',2),QColor("#ffd700"),left);
     }
