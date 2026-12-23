@@ -59,8 +59,16 @@ set_target_properties(pgn-social-settings-test PROPERTIES AUTORCC ON)
 target_link_libraries(pgn-social-settings-test PRIVATE pgn-social-view)
 add_test(NAME social-settings COMMAND pgn-social-settings-test)
 set_tests_properties(social-settings PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# The emoji of the chat: the pictures inside the program (assets/emoji), PGN's collection, the picker.
+add_executable(pgn-social-emoji-test tests/social_emoji_test.cpp assets/pgn.qrc assets/emoji/emoji.qrc)
+set_target_properties(pgn-social-emoji-test PROPERTIES AUTORCC ON)
+target_include_directories(pgn-social-emoji-test PRIVATE src)
+target_compile_features(pgn-social-emoji-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-social-emoji-test PRIVATE Qt6::Widgets)
+add_test(NAME social-emoji COMMAND pgn-social-emoji-test)
+
 # Pictures of the real chat page with trial data: pgn-social-chat-capture <folder> (not a test).
-add_executable(pgn-social-chat-capture tests/social_chat_capture.cpp assets/pgn.qrc)
+add_executable(pgn-social-chat-capture tests/social_chat_capture.cpp assets/pgn.qrc assets/emoji/emoji.qrc)
 set_target_properties(pgn-social-chat-capture PROPERTIES AUTORCC ON)
 target_link_libraries(pgn-social-chat-capture PRIVATE pgn-social-view)
 add_executable(pgn-public-name-chain-reset-test tests/public_name_chain_reset_test.cpp)
@@ -908,7 +916,7 @@ add_executable(pgn-canvas-smoke tests/canvas_smoke.cpp)
 target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-add_executable(PGN-Horizon WIN32 src/app/main.cpp src/ui/horizon_tray_hover.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp assets/pgn.qrc)
+add_executable(PGN-Horizon WIN32 src/app/main.cpp src/ui/horizon_tray_hover.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp assets/pgn.qrc assets/emoji/emoji.qrc)
 # main.cpp is one very large file: GCC needs 2.7 GB for it by default, which a 16 GB PC with a
 # browser open does not always have. Collecting the compiler's memory more often keeps the peak
 # near 1.7 GB; only the compile time changes, never the object code.

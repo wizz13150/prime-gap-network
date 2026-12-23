@@ -3,6 +3,7 @@
 #include "social/social_timeline.h"
 #include "ui/gap_rosette.h"
 #include "ui/social_dark.h"
+#include "ui/social_emoji.h"
 #include "ui/social_miner_profile_panel.h"
 #include "ui/social_presentation.h"
 #include "ui/social_face_cache.h"
@@ -29,6 +30,9 @@ namespace SocialMessageMetrics {
 constexpr int AvatarLeft=16,Avatar=38,TextLeft=68,Right=28;
 constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=2,NoteLine=18;
 constexpr int BodyPixels=15;
+constexpr int EmojiInline=20;      // an emoji inside a sentence, the height of its line
+constexpr int EmojiAlone=44;       // the emoji of a message made only of emoji, as in Discord
+constexpr int EmojiAloneMost=30;   // beyond that many they are shown at the size of the text
 constexpr int CardGap=6;          // air above and below a chain card
 constexpr int CardHeight=62;
 constexpr int ReplyLine=20;       // "answering …" above the name of a reply
@@ -54,6 +58,8 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         social::bbcode::render(*made->body,row.body,social::bbcode::MaxSource,SocialDark::bbcode());
         decorate(*made->body);
         if(marked)mark(*made->body,highlight_);
+        // Emoji become the pictures that come with Horizon, last, so that the places found above stay as they are.
+        SocialEmojiInDocument(*made->body,SocialMessageMetrics::EmojiInline,SocialMessageMetrics::EmojiAlone,SocialMessageMetrics::EmojiAloneMost);
         for(auto block=made->body->begin();block.isValid();block=block.next())if(block.layout())block.layout()->setCacheEnabled(true);
         made->body->setTextWidth(key.second);made->height=int(std::ceil(made->body->size().height()));
         ++built_;cache_.insert(key,made);return *made;

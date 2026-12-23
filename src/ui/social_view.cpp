@@ -29,6 +29,7 @@
 #include "ui/social_workspace_refinement.h"
 #include "ui/social_compose_edit.h"
 #include "ui/social_compose_frame.h"
+#include "ui/social_emoji_picker.h"
 #include <QStyleOptionHeader>
 #include "ui/social_access_dialog.h"
 #include "social/social_access.h"
@@ -363,6 +364,16 @@ QWidget* SocialView::makeComposer(int i){
         for(const auto& tag:{"b","i","u","s"}){const QString name=tag;const QString label=name=="b"?"Bold":name=="i"?"Italic":name=="u"?"Underline":"Strikethrough";auto* button=new QPushButton(name.toUpper());button->setObjectName("pgn-social-format-"+name);button->setProperty("composeTool",true);button->setAccessibleName(label);button->setToolTip(label);button->setCheckable(true);button->setFixedSize(32,30);button->setText({});button->setIcon(SocialIcon(name=="b"?SocialGlyph::Bold:name=="i"?SocialGlyph::Italic:name=="u"?SocialGlyph::Underline:SocialGlyph::Strike,SocialDark::color(SocialDark::TextMuted)));button->setIconSize({18,18});auto font=button->font();font.setBold(name=="b");font.setItalic(name=="i");font.setUnderline(name=="u");font.setStrikeOut(name=="s");button->setFont(font);toolbar->addWidget(button);connect(button,&QPushButton::clicked,this,[this,name]{formatChat(name);});}
         const auto sync=[this]{const auto f=pages_[0].draft->currentCharFormat();for(const auto& tag:QStringList{"b","i","u","s"}){auto* button=findChild<QPushButton*>("pgn-social-format-"+tag);if(button)button->setChecked(tag=="b"?f.fontWeight()>=QFont::DemiBold:tag=="i"?f.fontItalic():tag=="u"?f.fontUnderline():f.fontStrikeOut());}};
         static_cast<SocialComposeEdit*>(p.draft)->formatChanged=sync;connect(p.draft,&QPlainTextEdit::cursorPositionChanged,this,sync);connect(p.draft,&QPlainTextEdit::selectionChanged,this,sync);connect(p.draft,&QPlainTextEdit::textChanged,this,sync);
+        // The emoji picker (Alex, 23 Dec 2026): the pictures of Discord and PGN's collection, arranged as Discord's.
+        {auto* button=new QPushButton;button->setObjectName("pgn-social-format-emoji");button->setProperty("composeTool",true);button->setAccessibleName("Emoji");button->setToolTip("Emoji");button->setFixedSize(32,30);
+            {const qreal ratio=devicePixelRatioF();QPixmap face=QPixmap::fromImage(SocialEmojiCell::of(QString::fromUtf8("\U0001F600")).image(qMax(1,qRound(18*ratio))));face.setDevicePixelRatio(ratio);
+                if(face.isNull())button->setText(":)");else{button->setIcon(QIcon(face));button->setIconSize({18,18});}}
+            toolbar->addSpacing(6);toolbar->addWidget(button);
+            connect(button,&QPushButton::clicked,this,[this,button]{
+                // Made at the first opening. It carries no Q_OBJECT, so it is found as the frame it is.
+                auto* picker=static_cast<SocialEmojiPicker*>(findChild<QFrame*>("pgn-social-emoji-picker"));
+                if(!picker){picker=new SocialEmojiPicker(this);picker->picked=[this](const QString& text){static_cast<SocialComposeEdit*>(pages_[0].draft)->insert(text);};}
+                picker->openAbove(button);});}
         toolbar->addStretch();
         chatEditor_=new SocialComposeFrame(p.draft);box->addWidget(chatEditor_);
     }else{

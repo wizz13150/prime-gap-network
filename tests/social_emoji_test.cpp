@@ -1,0 +1,293 @@
+// The emoji of the chat (Alex, 23 Dec 2026): the pictures inside the program, what is recognised in a text, PGN's own
+// collection, the pictures placed in a message, the picker arranged as Discord's, and the insertion in the message box.
+//
+//   pgn-social-emoji-test            runs the checks
+//   pgn-social-emoji-test <folder>   also saves pictures of the picker, of the collection and of messages in <folder>
+#include "ui/social_compose_edit.h"
+#include "ui/social_dark.h"
+#include "ui/social_emoji.h"
+#include "ui/social_emoji_picker.h"
+#include <QAbstractTextDocumentLayout>
+#include <QApplication>
+#include <QDir>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QScrollBar>
+#include <QSet>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <cstdio>
+#include <cstdlib>
+
+using namespace pgn::ui;
+namespace {
+int checks = 0;
+void expect(bool good, const char* why)
+{
+    ++checks;
+    if (!good) { std::fprintf(stderr, "FAILED after %d checks: %s\n", checks, why); std::fflush(stderr); std::exit(1); }
+}
+QString utf8(const char* text) { return QString::fromUtf8(text); }
+bool drawn(const QImage& image)
+{
+    if (image.isNull()) return false;
+    for (int y = 0; y < image.height(); ++y) for (int x = 0; x < image.width(); ++x) if (qAlpha(image.pixel(x, y)) > 40) return true;
+    return false;
+}
+// The widths of the pictures of a document, in the order of the text.
+QVector<int> pictures(const QTextDocument& document)
+{
+    QVector<int> out;
+    for (auto block = document.begin(); block.isValid(); block = block.next())
+        for (auto i = block.begin(); !i.atEnd(); ++i) {
+            const auto fragment = i.fragment();
+            if (!fragment.isValid() || !fragment.charFormat().isImageFormat()) continue;
+            for (int n = 0; n < fragment.length(); ++n) out.append(int(fragment.charFormat().toImageFormat().width()));
+        }
+    return out;
+}
+int placed(QTextDocument& document, const QString& text)
+{
+    document.setPlainText(text);
+    return SocialEmojiInDocument(document, 20, 44, 30);
+}
+void click(QWidget* widget, QPoint at)
+{
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(at), QPointF(widget->mapToGlobal(at)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(at), QPointF(widget->mapToGlobal(at)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &release);
+    QApplication::processEvents();
+}
+QImage sheet(const QTextDocument& document, int width)
+{
+    QImage out(width, int(document.size().height()) + 24, QImage::Format_ARGB32_Premultiplied);
+    out.fill(SocialDark::color(SocialDark::Base));
+    QPainter painter(&out);
+    painter.translate(12, 12);
+    QAbstractTextDocumentLayout::PaintContext context;
+    context.palette.setColor(QPalette::Text, SocialDark::color(SocialDark::Text));
+    document.documentLayout()->draw(&painter, context);
+    return out;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName("PGN-trial");
+    QCoreApplication::setApplicationName("social-emoji-test");
+    // What is remembered goes to a folder of this trial, not to this computer's own settings.
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+
+    // ---- The pictures inside the program ----
+    const auto& emoji = SocialEmoji::shared();
+    expect(!emoji.empty(), "the pictures are inside the program");
+    expect(emoji.all().size() >= 1900, "about 1,900 standard emoji, without the skin tones");
+    expect(emoji.groups().size() == 9, "the nine groups of Unicode");
+    expect(emoji.all().first().text == utf8("\U0001F600") && emoji.all().first().name == "grinning face", "the first is the grinning face");
+    int broken = 0;
+    for (int i = 0; i < emoji.all().size(); ++i) if (emoji.image(i, 20).size() != QSize(20, 20)) ++broken;
+    expect(broken == 0, "every picture of the pack is read");
+    expect(drawn(emoji.image(0, 44)), "a picture is drawn at the size asked for");
+    expect(emoji.image(-1, 20).isNull() && emoji.image(int(emoji.all().size()), 20).isNull() && emoji.image(0, 0).isNull(), "nothing for what does not exist");
+    expect(SocialEmoji::code("grinning face") == ":grinning_face:" && SocialEmoji::code("flag: France") == ":flag_france:", "the name as it is shown");
+    {   // A pack that is cut short or is something else leaves the chat without pictures, and nothing else.
+        SocialEmoji other;
+        other.load(QByteArray("PGNEMOJI1\n\x10\x00\x00\x00{", 15));
+        expect(other.empty() && other.find(utf8("\U0001F600")).isEmpty(), "a pack cut short is refused");
+        other.load(QByteArray("something else"));
+        expect(other.empty(), "something else than a pack is refused");
+    }
+
+    // ---- What is recognised in a text ----
+    {
+        const auto one = emoji.find(utf8("hello \U0001F600 world"));
+        expect(one.size() == 1 && one[0].start == 6 && one[0].length == 2 && emoji.all()[one[0].index].name == "grinning face", "an emoji inside a sentence");
+        const auto tone = emoji.find(utf8("\U0001F44D\U0001F3FD"));
+        expect(tone.size() == 1 && tone[0].start == 0 && tone[0].length == 4 && emoji.all()[tone[0].index].name == "thumbs up", "a skin tone is part of its emoji");
+        const auto joined = emoji.find(utf8("\U0001F469\U0001F3FD\u200D\U0001F4BB!"));
+        expect(joined.size() == 1 && joined[0].start == 0 && joined[0].length == 7 && emoji.all()[joined[0].index].name == "woman technologist", "an emoji made of several, with a skin tone");
+        const auto flag = emoji.find(utf8("\U0001F1EB\U0001F1F7"));
+        expect(flag.size() == 1 && flag[0].length == 4 && emoji.all()[flag[0].index].name == "flag: France", "a flag is one emoji");
+        const auto key = emoji.find(utf8("1\uFE0F\u20E3"));
+        expect(key.size() == 1 && key[0].length == 3, "a keycap is one emoji");
+        expect(emoji.find(utf8("1 + 2 = 3 # * \u00A9 \u2122 abc")).isEmpty(), "digits and signs of a sentence stay text");
+        const auto heart = emoji.find(utf8("\u2764"));
+        expect(heart.size() == 1 && emoji.all()[heart[0].index].name == "red heart", "a heart written without its picture mark");
+        const auto two = emoji.find(utf8("\U0001F600\U0001F525"));
+        expect(two.size() == 2 && two[1].start == 2 && emoji.all()[two[1].index].name == "fire", "two emoji side by side");
+        expect(emoji.find(QString()).isEmpty() && emoji.find("plain text").isEmpty(), "nothing in a text without emoji");
+        const auto grin = emoji.search("grinning");
+        expect(grin.contains(0) && grin.size() > 3 && emoji.search("zzzzqq").isEmpty(), "the search reads the names");
+        expect(emoji.search("face grinning") == emoji.search("grinning face") && emoji.search("  ").isEmpty(), "every word asked for, in any order");
+    }
+
+    // ---- PGN's own collection ----
+    {
+        const auto& own = SocialPgnEmoji::all();
+        expect(own.size() == 45, "the forty kept by Alex, the four other rosettes and the mark");
+        QSet<QString> codes;
+        int empty = 0;
+        for (int i = 0; i < own.size(); ++i) { codes.insert(own[i].code); if (!drawn(SocialPgnEmoji::image(i, 44)) || !drawn(SocialPgnEmoji::image(i, 20))) ++empty; }
+        expect(codes.size() == own.size(), "every code is used once");
+        expect(empty == 0, "every emoji of the collection is drawn, at both sizes");
+        for (const char* code : {"gold", "silver", "bronze", "rust", "quad", "pgn", "gap", "1132", "thebook"}) expect(SocialPgnEmoji::indexOf(code) >= 0, code);
+        expect(SocialPgnEmoji::image(SocialPgnEmoji::indexOf("gold"), 44) != SocialPgnEmoji::image(SocialPgnEmoji::indexOf("silver"), 44), "the rosettes differ");
+        const auto found = SocialPgnEmoji::find("a :gap: of :1132: and :nothing: or :: or :GAP:");
+        expect(SocialPgnEmoji::find("at 10:57:03, x:gap:y").isEmpty(), "a time or a word holds no emoji");
+        expect(found.size() == 2 && found[0].start == 2 && found[0].length == 5 && found[0].pgn && found[1].start == 11 && found[1].length == 6, "only the codes of the collection");
+        expect(SocialPgnEmoji::search("twin") == QVector<int>{SocialPgnEmoji::indexOf("twin")} && !SocialPgnEmoji::search("Erdos").isEmpty(), "the search reads codes and names");
+        const auto both = SocialEmojiSpans(utf8(":gap: \U0001F600 :twin:"));
+        expect(both.size() == 3 && both[0].pgn && !both[1].pgn && both[2].pgn && both[1].start == 6, "both collections, in the order of the text");
+    }
+
+    // ---- The pictures in a message ----
+    QTextDocument document;
+    document.setDefaultFont(QFont("Segoe UI", 11));
+    {
+        expect(placed(document, utf8("A :gap: of merit 31 \U0001F600 at last")) == 2, "two pictures in a sentence");
+        expect(pictures(document) == QVector<int>({20, 20}), "inside a sentence, the height of the line");
+        expect(!document.toPlainText().contains(":gap:") && document.toPlainText().startsWith("A ") && document.toPlainText().endsWith(" at last"), "the words around stay");
+        expect(placed(document, utf8("\U0001F600 :gold:\n\U0001F525")) == 3 && pictures(document) == QVector<int>({44, 44, 44}), "a message made only of emoji shows them large");
+        expect(placed(document, utf8("\U0001F600 !")) == 1 && pictures(document) == QVector<int>({20}), "one other sign and they are not alone");
+        expect(placed(document, QString(31, QChar(0x2764))) == 31 && pictures(document).first() == 20, "too many to be shown large");
+        expect(placed(document, "No emoji here: 1 + 2, a:b:c") == 0 && pictures(document).isEmpty(), "a text without emoji is untouched");
+        document.setPlainText("x");
+        QTextCursor cursor(&document);
+        cursor.select(QTextCursor::Document);
+        QTextCharFormat code; code.setFontFamilies({"Consolas", "monospace"});
+        cursor.insertText(utf8("print(':gap:') \U0001F600"), code);
+        expect(SocialEmojiInDocument(document, 20, 44, 30) == 0 && document.toPlainText().contains(":gap:"), "text shown as code keeps its characters");
+    }
+
+    // ---- The message box ----
+    {
+        SocialComposeEdit edit;
+        edit.insert(":gap:"); edit.insert(utf8(" \U0001F600"));
+        expect(edit.wireSource() == utf8(":gap: \U0001F600"), "what is picked is what is sent");
+        edit.setEnabled(false); edit.insert(":twin:");
+        expect(edit.wireSource() == utf8(":gap: \U0001F600"), "nothing is put in a box that is closed");
+    }
+
+    // ---- The picker ----
+    QString picked;
+    int times = 0;
+    SocialEmojiPicker picker;
+    picker.picked = [&](const QString& text) { picked = text; ++times; };
+    picker.openAbove(nullptr);
+    QApplication::processEvents();
+    auto* grid = picker.grid();
+    auto* bar = picker.findChild<QScrollArea*>("pgn-social-emoji-scroll")->verticalScrollBar();
+    const auto tab = [&](int n) { return picker.findChild<QPushButton*>(QStringLiteral("pgn-social-emoji-tab-%1").arg(n)); };
+    {
+        expect(picker.isVisible() && picker.search()->text().isEmpty(), "opens ready for a search");
+        const auto& sections = grid->sections();
+        expect(sections.size() == 5 + 9 && sections[0].title == "Prime gaps" && sections[0].tab == 1 && sections[5].title == "Smileys & Emotion" && sections[13].title == "Flags", "PGN's collection first, then the nine groups");
+        int cells = 0;
+        for (const auto& section : sections) cells += int(section.cells.size());
+        expect(cells == 45 + emoji.all().size(), "every emoji is in the grid, once");
+        expect(!tab(0) && tab(1) && tab(10) && !tab(11), "one small tab for PGN and one for each group; none for the recent ones before a first pick");
+        expect(tab(1)->isChecked() && !tab(2)->isChecked(), "the tab of the category being read is the one pressed");
+        expect(grid->height() > 4000 && bar->maximum() > 3000, "one grid for all the categories, to scroll through");
+        // Scrolling down passes from a category to the next, and the tabs follow.
+        bar->setValue(sections[5].top); QApplication::processEvents();
+        expect(tab(2)->isChecked() && !tab(1)->isChecked(), "scrolled to the smileys, their tab is pressed");
+        bar->setValue(sections[6].top + 200); QApplication::processEvents();
+        expect(tab(3)->isChecked() && !tab(2)->isChecked(), "scrolled further, the next tab is pressed");
+        // A click on a tab brings its category to the top.
+        tab(10)->click(); QApplication::processEvents();
+        expect(bar->value() == sections[13].top && tab(10)->isChecked() && !tab(3)->isChecked(), "a click on the tab of the flags shows the flags");
+        tab(1)->click(); QApplication::processEvents();
+        expect(bar->value() == 0 && tab(1)->isChecked(), "and a click on PGN's tab comes back to the top");
+    }
+    {   // The search, and Enter for the first emoji found.
+        picker.search()->setText("twin"); QApplication::processEvents();
+        expect(grid->sections().size() == 1 && grid->sections()[0].title == "Search results" && grid->sections()[0].cells.first().text() == ":twin:", "PGN's emoji come first in a search");
+        expect(!tab(1)->isChecked() && !tab(2)->isChecked(), "no tab is pressed during a search");
+        picker.search()->setText("zzzzqq"); QApplication::processEvents();
+        expect(grid->sections().isEmpty(), "nothing found is said, not shown as an empty category");
+        picker.search()->setText("twin"); QApplication::processEvents();
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(picker.search(), &enter); QApplication::processEvents();
+        expect(picked == ":twin:" && times == 1 && !picker.isVisible(), "Enter takes the first emoji found and closes the picker");
+        expect(SocialEmojiRecent::list() == QStringList{":twin:"} && QSettings().value("social/emojiRecent").toStringList() == QStringList{":twin:"}, "what was picked is remembered");
+    }
+    {   // Opened again: the recent ones first, and a click on an emoji.
+        picker.openAbove(nullptr); QApplication::processEvents();
+        const auto& sections = grid->sections();
+        expect(picker.search()->text().isEmpty() && sections.size() == 1 + 5 + 9 && sections[0].title == "Recently used" && sections[0].cells.size() == 1 && sections[0].cells[0].text() == ":twin:", "the recent ones come first");
+        expect(tab(0) && tab(0)->isChecked() && tab(1) && tab(10), "and have their tab");
+        const int smileys = 6;
+        bar->setValue(sections[smileys].top); QApplication::processEvents();
+        const QRect cell = grid->cellRect(smileys, 0);
+        expect(grid->cellAt(cell.center()).text() == utf8("\U0001F600") && !grid->cellAt(QPoint(cell.center().x(), sections[smileys].top + 5)).valid(), "a cell is its emoji; a title is none");
+        click(grid, cell.center());
+        expect(picked == utf8("\U0001F600") && times == 2 && !picker.isVisible(), "a click on an emoji picks it");
+        expect(SocialEmojiRecent::list() == QStringList({utf8("\U0001F600"), ":twin:"}), "the latest pick comes first");
+        for (int i = 0; i < 40; ++i) SocialEmojiRecent::add(emoji.all()[100 + i].text);
+        expect(SocialEmojiRecent::list().size() == SocialEmojiRecent::Most && SocialEmojiRecent::list().first() == emoji.all()[139].text, "three rows of recent ones, no more");
+    }
+
+    // ---- Pictures, when a folder is given ----
+    if (argc > 1) {
+        const QString out = QString::fromLocal8Bit(argv[1]);
+        QDir().mkpath(out);
+        const auto save = [&](const QImage& image, const char* name) {
+            const QString path = out + "/" + name;
+            expect(image.save(path), "a picture is saved");
+            std::printf("%s\n", qPrintable(path));
+        };
+        QSettings().remove("social/emojiRecent");
+        SocialEmojiRecent::list().clear();
+        for (const char* text : {":gap:", "\U0001F602", ":gold:", "\U0001F525", ":theorem:", "\U0001F44D", ":1132:", "\u2764\uFE0F"}) SocialEmojiRecent::list().append(utf8(text));
+        SocialEmojiPicker shown;
+        shown.openAbove(nullptr); QApplication::processEvents();
+        save(shown.grab().toImage(), "emoji-1-selecteur-ouvert.png");
+        auto* shownBar = shown.findChild<QScrollArea*>("pgn-social-emoji-scroll")->verticalScrollBar();
+        for (const auto& section : shown.grid()->sections()) if (section.title == "Smileys & Emotion") shownBar->setValue(section.top);
+        QApplication::processEvents();
+        save(shown.grab().toImage(), "emoji-2-selecteur-smileys.png");
+        for (const auto& section : shown.grid()->sections()) if (section.title == "Flags") shownBar->setValue(section.top);
+        QApplication::processEvents();
+        save(shown.grab().toImage(), "emoji-3-selecteur-drapeaux.png");
+        shown.search()->setText("prime"); QApplication::processEvents();
+        save(shown.grab().toImage(), "emoji-4-selecteur-recherche.png");
+        shown.hide();
+        {   // PGN's collection, large, with its codes.
+            const auto& own = SocialPgnEmoji::all();
+            const int columns = 9, side = 96;
+            QImage all(columns * side + 24, ((int(own.size()) + columns - 1) / columns) * side + 24, QImage::Format_ARGB32_Premultiplied);
+            all.fill(SocialDark::color(SocialDark::Base));
+            QPainter painter(&all);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            QFont font("Segoe UI"); font.setPixelSize(12); painter.setFont(font); painter.setPen(SocialDark::color(SocialDark::TextSoft));
+            for (int i = 0; i < own.size(); ++i) {
+                const QRect cell(12 + (i % columns) * side, 12 + (i / columns) * side, side, side);
+                painter.drawImage(QRect(cell.center().x() - 24, cell.top() + 12, 48, 48), SocialPgnEmoji::image(i, 48));
+                painter.drawText(QRect(cell.left(), cell.top() + 64, side, 20), Qt::AlignCenter, ":" + own[i].code + ":");
+            }
+            painter.end();
+            save(all, "emoji-5-collection-pgn.png");
+        }
+        {   // Messages as the chat lays them out.
+            QFont body("Segoe UI"); body.setPixelSize(15);
+            QTextDocument message; message.setDefaultFont(body); message.setDocumentMargin(0); message.setTextWidth(560);
+            message.setPlainText(utf8("Found a :gap: of merit 31.4 tonight \U0001F525 two audits done :audit: and a :gold: for the block \U0001F389\n"
+                                      "Is it a :maxgap: ? Not yet, :1132: still stands \U0001F605 but :twin: :cousin: :sexy: are everywhere \U0001F44D\U0001F3FD"));
+            SocialEmojiInDocument(message, 20, 44, 30);
+            save(sheet(message, 584), "emoji-6-dans-une-phrase.png");
+            message.setPlainText(utf8(":gold: :silver: :bronze: :rust: :quad: :pgn: \U0001F602 \U0001F680"));
+            SocialEmojiInDocument(message, 20, 44, 30);
+            save(sheet(message, 584), "emoji-7-message-d-emojis-seuls.png");
+        }
+    }
+    QSettings().remove("social/emojiRecent");
+    std::printf("social emoji: %d checks passed\n", checks);
+    return 0;
+}

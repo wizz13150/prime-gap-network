@@ -62,6 +62,8 @@ public:
         else if(tag=="i")format.setFontItalic(!old.fontItalic());else if(tag=="u")format.setFontUnderline(!old.fontUnderline());else if(tag=="s")format.setFontStrikeOut(!old.fontStrikeOut());else return;
         guarded([&]{mergeCurrentCharFormat(format);});setFocus();if(formatChanged)formatChanged();
     }
+    // Puts `text` where the caret is, under the same limits as typing: an emoji from the picker.
+    void insert(const QString& text){if(text.isEmpty()||!isEnabled()||isReadOnly())return;guarded([&]{textCursor().insertText(text);});setFocus();}
 protected:
     void inputMethodEvent(QInputMethodEvent* event)override{guarded([&]{QPlainTextEdit::inputMethodEvent(event);});}
     void keyPressEvent(QKeyEvent* event)override{if(event->matches(QKeySequence::Undo)||event->matches(QKeySequence::Redo)){QPlainTextEdit::keyPressEvent(event);return;}guarded([&]{QPlainTextEdit::keyPressEvent(event);});}
