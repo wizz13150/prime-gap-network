@@ -236,7 +236,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         auto* pager=new QHBoxLayout;p.count=text({});p.count->setObjectName(QString("pgn-social-loaded-%1").arg(i));pager->addWidget(p.count,1);
         if(i==0){auto* chat=static_cast<SocialChatList*>(p.list);
             // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
-            connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{chat->jumpToLatest();read(0);});
+            connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{if(pages_[0].away){rejoinLatest();return;}chat->jumpToLatest();read(0);});
             chat->linkActivated=[this](QString url){confirmLink(url);};
             // A message found by search, clicked or chosen with Enter, is shown in its conversation (Alex, 18 Dec 2026).
             chat->foundActivated=[this,chat](QString id){chat->showInContext(true);filter(0);chat->doItemsLayout();if(chat->showMessage(id))chat->flash(id);};
@@ -246,11 +246,15 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
         p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);rowsBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
+        // Far back in a long conversation: the page that comes after what is shown.
+        if(i==0){p.newer=new QPushButton("Newer messages");p.newer->setObjectName("pgn-social-newer-0");p.newer->hide();pager->addWidget(p.newer);connect(p.newer,&QPushButton::clicked,this,[this]{readNewer();});}
         // As in Discord: reaching the top of the conversation reads the page before it, without a click (Alex, 23 Dec
         // 2026). Only a movement of the reader counts (wheel, keys, the handle), never a position set by the program,
         // and the button stays for a conversation too short to scroll.
         if(i==0)if(auto* bar=p.list->verticalScrollBar())connect(bar,&QAbstractSlider::actionTriggered,this,[this,bar]{
-            if(bar->sliderPosition()<=bar->minimum()+120&&pages_[0].more->isEnabled())read(0,true);});
+            if(bar->sliderPosition()<=bar->minimum()+120&&pages_[0].more->isEnabled())read(0,true);
+            // And coming down again from far back reads the page after it.
+            else if(pages_[0].away&&bar->sliderPosition()>=bar->maximum()-120)readNewer();});
         if(i==0){
             layout->setContentsMargins(0,0,0,0);auto* columns=new QHBoxLayout;columns->setSpacing(0);
             auto* rail=new QFrame;rail->setObjectName("pgn-social-channels-pane");rail->setFixedWidth(220);auto* railBox=vertical(rail,14);railBox->setSpacing(12);
@@ -563,7 +567,7 @@ void SocialView::setIdentity(social::Identity identity){
     legacyDraftChannel_.clear();legacyAutoOnly_=false;channelTitle_->setProperty("channelId",QString{});
     static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();rules_.reset();people_.clear();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
-    for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
+    for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.away=p.forward=p.cameForward=p.rejoin=false;if(p.newer){static_cast<SocialChatList*>(p.list)->setAway(false);p.newer->hide();}p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
     leaderboardCache_={};chainCards_.clear();restoreChainCards();
     // Another identity, or none: the old count must not keep the SOCIAL dot lit until the next good read.
@@ -617,7 +621,7 @@ void SocialView::updateAccess(){
     account_->setText(identity_.valid()?SocialDisplayName(identity_.subject):"Identity not selected");account_->setToolTip(safeTip(identity_.subject));
     network_->setText(identity_.valid()?"Selected PGN network":"Network not selected");network_->setToolTip(safeTip(identity_.genesis));
     for(int i=0;i<4;++i){auto& p=pages_[i];p.refresh->setEnabled(connected&&(i==3||!p.busy));
-        const int count=i==3?p.miners.size():p.entries.size();p.more->setEnabled(connected&&!p.busy&&!p.nextCursor.isEmpty()&&count<LoadedLimit);
+        const int count=i==3?p.miners.size():p.entries.size();p.more->setEnabled(connected&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||count<LoadedLimit));
         if(i==3 && p.leaderboardSaved)continue;
         p.count->setText(p.loaded?QString("%1 %2 loaded").arg(count).arg(nouns[i]):QString{});
         if(i==0&&chatSaved_){pageState(0,"saved",savedChatStatus());continue;}
@@ -789,6 +793,10 @@ void SocialView::renderChat(){
     for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
     if(social::chainCardChannel(channel))input.cards=social::chainCardsOf(channel,chainGolds_?chainCardsFromChain_:chainCards_.cards());
     auto rows=social::timeline(input);
+    // An answer whose original is not on screen: said deleted when an owner, or a member trusted with the messages,
+    // removed it; otherwise it is only further back than what is loaded.
+    if(rules_)for(auto& row:rows)if(row.replyMissing){const auto asked=rules_->deletions.constFind(row.replyTo);if(asked==rules_->deletions.cend())continue;
+        for(const auto& writer:*asked)if(rules_->owner(writer)||rules_->level(writer,social::gov::perm::Messages)>0){row.replyExcerpt="Original message was deleted";break;}}
     if(!chatEditId_.isEmpty()){   // the message being corrected keeps room for its field; gone, the correction ends
         bool found=false;for(auto& row:rows)if(row.id==chatEditId_&&row.kind==social::TimelineRow::Kind::Message){row.editing=chatEditHeight_;found=true;}
         if(!found){chatEditId_.clear();chatEditOriginal_.clear();chatEditText_.clear();chatEditHeight_=0;}}
@@ -821,20 +829,20 @@ void SocialView::filter(int i){
         // A message found by search stands alone: it shows its avatar, name and time again (Alex, 18 Dec 2026).
         chat->showHeaders(!query.isEmpty()&&!context);
         if(context&&p.loaded){p.dataSlot->setCurrentIndex(0);p.count->setText(QString("%1 of %2 messages match · shown in the conversation").arg(found).arg(p.entries.size()));p.count->setToolTip("Press Enter in the search box to return to the results.");
-            p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&p.entries.size()<LoadedLimit);return;}
+            p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||p.entries.size()<LoadedLimit));return;}
     }
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     const int total=i==3?p.miners.size():p.entries.size();
     const bool emptyRanking=i==3&&p.loaded&&!total;
     p.dataSlot->setCurrentIndex(visible||emptyRanking?0:1);
     if(!visible&&total)p.empty->setText(i==2?"No topics match this category or filter.":"No matches in loaded "+QString(nouns[i])+". Change the filter.");
-    else if(!visible&&p.loaded)p.empty->setText("No "+QString(nouns[i])+" in this snapshot.");
+    else if(!visible&&p.loaded)p.empty->setText(i==0?QString("No messages here yet. Write the first one."):"No "+QString(nouns[i])+" in this snapshot.");
     if(i==0){ // the rows also hold cards and messages on their way: only the messages are counted
         int messages=0,matching=0;for(int row=0;row<p.list->count();++row)if(SocialMessageDelegate::row(p.list->model()->index(row,0)).kind==social::TimelineRow::Kind::Message){++messages;if(!p.list->item(row)->isHidden())++matching;}
-        p.count->setText(!p.loaded?QString{}:query.isEmpty()?QString("%1 message%2 loaded").arg(messages).arg(messages==1?"":"s"):QString("%1 of %2 messages match").arg(matching).arg(messages));}
+        p.count->setText(!p.loaded?QString{}:query.isEmpty()?QString("%1 message%2 loaded").arg(messages).arg(messages==1?"":"s")+(p.away?QString::fromUtf8(" · older part of the conversation"):QString{})+(messages>0&&p.nextCursor.isEmpty()&&!p.busy?QString::fromUtf8(" · start of the channel"):QString{}):QString("%1 of %2 messages match").arg(matching).arg(messages));}
     else p.count->setText(p.loaded?QString("%1 of %2 %3 loaded").arg(visible).arg(total).arg(nouns[i]):QString{});
     if(i==3&&p.loaded)p.count->setText(p.count->text()+" · Sorted by "+p.ranking->horizontalHeaderItem(sortColumn_)->text()+(sortDescending_?" (descending)":" (ascending)"));
-    p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&total<LoadedLimit);
+    p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));
 }
 namespace {
 constexpr qint64 LeaderboardFreshSeconds = 30;
@@ -1296,7 +1304,9 @@ void SocialView::refreshExpiredLeaderboardWindow(qint64 now){
 }
 void SocialView::read(int i,bool more){
     auto& p=pages_[i];const int total=i==3?p.miners.size():p.entries.size();
-    if(!identity_.valid()||!services_.read||p.busy||(more&&(p.nextCursor.isEmpty()||total>=LoadedLimit)))return;
+    // The conversation goes back past what the screen holds (it then lets its newest rows go), and comes forward again.
+    const bool forward=i==0&&more&&p.forward;
+    if(!identity_.valid()||!services_.read||p.busy||(more&&!forward&&(p.nextCursor.isEmpty()||(i!=0&&total>=LoadedLimit))))return;
     if(i==3&&!more&&leaderboardWaiters_.at(p.filter->currentIndex()).isEmpty())
         leaderboardRefreshPending_.at(p.filter->currentIndex())=false;
     p.busy=true;const auto generation=++p.generation;
@@ -1306,9 +1316,9 @@ void SocialView::read(int i,bool more){
     p.more->setEnabled(false);
     if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · updating…", "Last verified "+stamp(p.observedUtc));
     else pageState(i,"loading",more?"Loading more "+QString(nouns[i])+"…":i==3&&p.loaded?"Updating ranking…":"Loading "+QString(nouns[i])+"…");
-    const social::ReadRequest request{static_cast<social::Section>(i),identity_,i==3?static_cast<social::Window>(p.filter->currentIndex()):social::Window::AllTime,more?p.nextCursor:QString{},more?qMin(100,LoadedLimit-total):100,i==0?channel_:QString{},i==0?drafts_.readMarks:QMap<QString,qint64>{}};
+    const social::ReadRequest request{static_cast<social::Section>(i),identity_,i==3?static_cast<social::Window>(p.filter->currentIndex()):social::Window::AllTime,forward?p.entries.last().id:more?p.nextCursor:QString{},more?(i==0?100:qMin(100,LoadedLimit-total)):100,i==0?channel_:QString{},i==0?drafts_.readMarks:QMap<QString,qint64>{},forward};
     const QPointer<SocialView> weak(this);
-    const auto receive=[weak,i,generation,request,more](social::Snapshot data,QString error,bool namesVerified=false){
+    const auto receive=[weak,i,generation,request,more,forward](social::Snapshot data,QString error,bool namesVerified=false){
         if(!weak)return;auto& p=weak->pages_[i];if(p.generation!=generation||!p.busy||weak->identity_!=request.identity)return;
         p.busy=false;p.refresh->setEnabled(true);
         if(i==3&&weak->leaderboardRefreshPending_.at(static_cast<int>(request.window))){
@@ -1325,7 +1335,7 @@ void SocialView::read(int i,bool more){
         }
          if(error.isEmpty()&&more){QSet<QString> ids;if(i==3){if(p.leaderboardPeriod!=data.leaderboardPeriod)error="Leaderboard anchor or UTC interval changed; refresh the ranking.";for(const auto& item:p.miners)ids.insert(item.id);for(const auto& item:data.miners)if(ids.contains(item.id))error="Page overlaps loaded miner identities.";}
             else{for(const auto& item:p.entries)ids.insert(item.id);for(const auto& item:data.entries)if(ids.contains(item.id))error="Page overlaps loaded records.";}
-            if((i==3?p.miners.size()+data.miners.size():p.entries.size()+data.entries.size())>LoadedLimit)error="Loaded data limit reached. Refine the filter or refresh.";}
+            if(i!=0&&(i==3?p.miners.size()+data.miners.size():p.entries.size()+data.entries.size())>LoadedLimit)error="Loaded data limit reached. Refine the filter or refresh.";}
         if(!error.isEmpty()){
             if(i==0){p.canSend=false;p.sendWhy=error;weak->access_.reset();weak->updateChatSend();}
             // Alex, 22 Dec 2026: a node that answers late is no error to read. The ranking stays, and asks again by itself.
@@ -1352,7 +1362,7 @@ void SocialView::read(int i,bool more){
             weak->filter(i);return;}
         if(i==3&&!more)weak->leaderboardStartupRetries_=0;
         if(i==3&&more&&namesVerified)weak->updateCachedLeaderboardNames(data.miners,request.window);
-        p.leaderboardSaved=false;
+        p.leaderboardSaved=false;p.cameForward=forward;
         weak->present(i,data,more);
     };
     if(i==3&&!more)fetchLeaderboard(request,receive);
@@ -1376,8 +1386,10 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
     if(i==0){pages_[0].canSend=data.chatSend&&data.chatSend->allowed;pages_[0].sendWhy=data.chatSend?data.chatSend->reason:QString{};if(!append)chatDirectory(data);updateChatSend();}
     auto& p=pages_[i];const bool continuous=i==0&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration==data.chatHistoryGeneration;
     const auto previousCursor=p.nextCursor;const bool historyChanged=i==0&&p.loaded&&!data.chatHistoryGeneration.isEmpty()&&p.chatHistoryGeneration!=data.chatHistoryGeneration;
-    if(historyChanged){static_cast<SocialChatList*>(p.list)->resetConversation();firstNewId_.clear();p.entries.clear();}if(i==0)p.chatHistoryGeneration=data.chatHistoryGeneration;
-    p.loaded=true;p.observedUtc=data.observedUtc;p.nextCursor=data.nextCursor;
+    const bool cameForward=i==0&&append&&p.cameForward;p.cameForward=false;
+    // The history changed, or the reader comes back to the latest messages from far back: what was on screen is let go.
+    if(historyChanged||(i==0&&!append&&p.rejoin)){static_cast<SocialChatList*>(p.list)->resetConversation();firstNewId_.clear();p.entries.clear();p.away=p.rejoin=false;}if(i==0)p.chatHistoryGeneration=data.chatHistoryGeneration;
+    p.loaded=true;p.observedUtc=data.observedUtc;p.nextCursor=cameForward?previousCursor:data.nextCursor;
      if(i==3){p.leaderboardPeriod=data.leaderboardPeriod;
          const auto window=static_cast<social::Window>(p.filter->currentIndex());
          const auto supported=data.leaderboardWindows.isEmpty()?QVector<social::Window>{social::Window::AllTime,social::Window::Day}:data.leaderboardWindows;
@@ -1387,7 +1399,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
          else{p.windowInfo->clear();p.windowInfo->setToolTip({});}
          if(append)p.miners+=data.miners;else{p.miners=data.miners;p.leaderboardRankOffset=rankOffset;}
          renderMiners();refreshRankedRanges();}
-    else{if(i==0&&p.loaded&&!append&&!p.entries.isEmpty()){
+    else{if(i==0&&p.loaded&&!append&&!p.entries.isEmpty()&&!p.away){
             QSet<QString> old;for(const auto& entry:p.entries)old.insert(entry.id);const auto& tail=p.entries.last();bool fresh=false,own=false;
             QString firstFresh;QDateTime firstFreshTime;
             for(const auto& entry:data.entries)if(!old.contains(entry.id)){fresh=true;
@@ -1401,7 +1413,8 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
         }if(continuous&&!append){
             auto merged=p.entries;QSet<QString> ids;for(const auto& entry:merged)ids.insert(entry.id);for(const auto& entry:data.entries)if(!ids.contains(entry.id))merged.append(entry);
             auto* chat=static_cast<SocialChatList*>(p.list);
-            if(merged.size()<=LoadedLimit||chat->followingLatest()){const bool older=!p.entries.isEmpty()&&(data.entries.isEmpty()||p.entries.first().createdUtc<data.entries.first().createdUtc||(p.entries.first().createdUtc==data.entries.first().createdUtc&&p.entries.first().id<data.entries.first().id));p.entries=std::move(merged);if(older)p.nextCursor=previousCursor;}
+            // Far back, the rows on screen stay as they are: the latest page waits for the reader to come down.
+            if(!p.away&&(merged.size()<=LoadedLimit||chat->followingLatest())){const bool older=!p.entries.isEmpty()&&(data.entries.isEmpty()||p.entries.first().createdUtc<data.entries.first().createdUtc||(p.entries.first().createdUtc==data.entries.first().createdUtc&&p.entries.first().id<data.entries.first().id));p.entries=std::move(merged);if(older)p.nextCursor=previousCursor;}
             else p.nextCursor=previousCursor; // Keep the reader's bounded window; Jump latest requests the current page.
             QMap<QString,QString> labels;
             for(const auto& entry:data.entries)labels.insert(entry.authorId,entry.author);
@@ -1410,7 +1423,7 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
                 const auto name=labels.constFind(entry.authorId);
                 if(name!=labels.cend())entry.author=name.value();
             }
-        }else if(append)p.entries+=data.entries;else p.entries=data.entries;
+        }else if(append)p.entries+=data.entries;else if(i==0&&p.away)p.nextCursor=previousCursor;else p.entries=data.entries;
         // A message its author corrected takes its new text.
         if(i==0&&!append){QHash<QString,const social::Entry*> fresh;for(const auto& e:data.entries)if(e.edited)fresh.insert(e.id,&e);
             if(!fresh.isEmpty())for(auto& e:p.entries)if(const auto it=fresh.constFind(e.id);it!=fresh.cend()){e.body=(*it)->body;e.edited=true;}}
@@ -1420,7 +1433,15 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
             p.entries.erase(std::remove_if(p.entries.begin(),p.entries.end(),[&](const social::Entry& e){return !rules.shows(e.id,e.authorId,room,e.createdUtc.toMSecsSinceEpoch());}),p.entries.end());
             for(auto& e:p.entries){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned(room,e.id);}}
         std::stable_sort(p.entries.begin(),p.entries.end(),[i](const auto& a,const auto& b){const auto x=i==2&&a.lastActivity.isValid()?a.lastActivity:a.createdUtc,y=i==2&&b.lastActivity.isValid()?b.lastActivity:b.createdUtc;return x==y?a.id<b.id:i==0?x<y:x>y;});
-        if(i==0&&p.entries.size()>LoadedLimit){p.entries.remove(0,p.entries.size()-LoadedLimit);p.nextCursor=p.entries.first().id;}
+        if(i==0&&p.entries.size()>LoadedLimit){
+            // An older page came: the newest rows are let go, and the reader is now away from the latest messages.
+            if(append&&!cameForward){p.entries.remove(LoadedLimit,p.entries.size()-LoadedLimit);p.away=true;}
+            else{p.entries.remove(0,p.entries.size()-LoadedLimit);p.nextCursor=p.entries.first().id;}}
+        if(cameForward){
+            // Nothing came: this node no longer holds what follows these rows. The latest page takes their place.
+            if(data.entries.isEmpty()){p.rejoin=true;QTimer::singleShot(0,this,[this]{if(pages_[0].rejoin)read(0);});}
+            else{p.away=data.newerRemain;static_cast<SocialChatList*>(p.list)->holdPosition();}}
+        if(i==0)showAway();
         if(i==0){const QSet<QString> removed(data.removedContent.begin(),data.removedContent.end()),pinned(data.pinnedContent.begin(),data.pinnedContent.end());p.entries.erase(std::remove_if(p.entries.begin(),p.entries.end(),[&](const auto& e){return removed.contains(e.id);}),p.entries.end());for(auto& e:p.entries)e.pinned=pinned.contains(e.id);}
         if(i==0&&!append){
             // A message sent from here leaves the waiting rows once the node shows it.
@@ -1428,11 +1449,13 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
             pendingMessages_=social::unsettled(pendingMessages_,p.entries,identity_.subject,currentChannel());
             // What is on screen has been read.
             if(readingLatest()&&!p.entries.isEmpty()){qint64 latest=0;for(const auto& e:p.entries)latest=qMax(latest,e.createdUtc.toMSecsSinceEpoch());markRead(currentChannel(),latest);}
-            rememberChat();
+            if(!p.away)rememberChat();
         }
         renderList(i);if((p.detail||p.thread)&&!p.selectedId.isEmpty()){if(i==2&&!append){++p.threadGeneration;p.threadBusy=false;}showDetail(i,true);}}
     p.refresh->setEnabled(identity_.valid()&&bool(services_.read));
-    const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&total<LoadedLimit);
+    const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));
+    // The return to the latest messages was asked while another page was on its way.
+    if(i==0&&p.rejoin&&!p.busy)QTimer::singleShot(0,this,[this]{if(pages_[0].rejoin&&!pages_[0].busy)read(0);});
     if(i==0&&data.connection){const auto& state=*data.connection;network_->setText(state.networkLabel);network_->setToolTip(safeTip(identity_.genesis));pageState(i,state.connectedPeers?"loaded":"ready",state.connectedPeers?QString("Connected · %1 peer%2").arg(state.connectedPeers).arg(state.connectedPeers==1?"":"s"):"Waiting for a peer connection");}
     else if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · "+stamp(data.observedUtc));
     else pageState(i,total?"loaded":"empty",total||i==3?"Updated "+data.observedUtc.toUTC().toString("HH:mm")+" UTC":"Empty snapshot · "+data.observedUtc.toUTC().toString("HH:mm")+" UTC");
@@ -1566,6 +1589,11 @@ void SocialView::renderMembers(){
         if(row.id==selected&&!selected.isEmpty())members_->setCurrentItem(item);
     }
 }
+// ---- A long conversation, as in Discord (Alex, 23 Dec 2026). The screen holds five hundred messages; going back past
+// them lets the newest go, coming down again reads them back, and one button returns to the latest messages. ----
+void SocialView::readNewer(){auto& p=pages_[0];if(!p.away||p.busy||p.rejoin||p.entries.isEmpty())return;p.forward=true;read(0,true);p.forward=false;}
+void SocialView::rejoinLatest(){auto& p=pages_[0];if(!p.away)return;p.rejoin=true;if(!p.busy)read(0);}
+void SocialView::showAway(){auto& p=pages_[0];static_cast<SocialChatList*>(p.list)->setAway(p.away);if(p.newer)p.newer->setVisible(p.away);}
 bool SocialView::readingLatest()const{return isVisible()&&tabs_->currentIndex()==0&&static_cast<SocialChatList*>(pages_[0].list)->followingLatest();}
 int SocialView::unreadTotal()const{return unreadTotal_;}
 void SocialView::markRead(const QString& channel,qint64 ms){
@@ -1605,10 +1633,10 @@ void SocialView::replyToMessage(const QString& id){
 void SocialView::confirmLink(const QString& url){
     if(!social::bbcode::webUrl(url))return;
     for(auto* open:window()->findChildren<QMessageBox*>("pgn-social-link-confirm"))open->close();
-    auto* box=new QMessageBox(QMessageBox::NoIcon,"Open link",QString("This link leaves Horizon and opens in your browser.\n\nSite: %1\n\n%2").arg(QUrl(url).host(),url.left(400)),QMessageBox::NoButton,window());
+    auto* box=new QMessageBox(QMessageBox::NoIcon,"Open link",QString("Open this link in your browser?\n\nIt leaves Horizon.\n\nSite: %1\n\n%2").arg(QUrl(url).host(),url.left(400)),QMessageBox::NoButton,window());
     box->setObjectName("pgn-social-link-confirm");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);
     auto* open=box->addButton("Open in browser",QMessageBox::AcceptRole);auto* copy=box->addButton("Copy link",QMessageBox::ActionRole);
-    box->setDefaultButton(box->addButton(QMessageBox::Cancel));
+    box->setDefaultButton(box->addButton(QMessageBox::Cancel));open->setProperty("pgnRole","act");SocialDressQuestion(box);
     const QPointer<SocialView> weak(this);
     connect(open,&QPushButton::clicked,box,[weak,url]{if(weak&&weak->openLink)weak->openLink(QUrl(url));else QDesktopServices::openUrl(QUrl(url));});
     connect(copy,&QPushButton::clicked,box,[url]{QApplication::clipboard()->setText(url);});
@@ -1643,6 +1671,8 @@ void SocialView::updateChatSend(){
 }
 void SocialView::sendChat(){
     auto& p=pages_[0];if(!p.send->isEnabled()||!services_.sendChat)return;
+    // Writing from far back in the conversation comes back to its latest messages, where the message will show.
+    rejoinLatest();
     auto* editor=static_cast<SocialComposeEdit*>(p.draft);
     const QString source=editor->wireSource(),channel=currentChannel();
     const QString hash=QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex());
@@ -1706,7 +1736,7 @@ void SocialView::sendChat(){
 }
 void SocialView::selectChannel(){
     auto* item=channels_->currentItem();if(!item)return;const QString chosen=item->data(Qt::UserRole).toString();if(chosen.isEmpty()||chosen==channel_)return;
-    if(dirty_)saveDrafts();static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();replyToMessage({});channel_=chosen;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();members_->clear();memberRows_.clear();chatParticipants_.reset();memberCount_->setText("Participants loading…");
+    if(dirty_)saveDrafts();static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();replyToMessage({});channel_=chosen;auto& p=pages_[0];p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();p.away=p.forward=p.cameForward=p.rejoin=false;showAway();members_->clear();memberRows_.clear();chatParticipants_.reset();memberCount_->setText("Participants loading…");
     p.chatHistoryGeneration.clear();channelTitle_->setProperty("channelId",chosen);channelTitle_->setText(item->text());loadEditor(0);renderChat();showSavedChat();read(0);
 }
 void SocialView::openAccess(QString member,QString channel){
@@ -1728,8 +1758,9 @@ QString SocialView::refusedDecision(const QJsonObject& decision)const{
 }
 void SocialView::confirm(const QString& title,const QString& body,const QString& act,std::function<void()> yes){
     auto* box=new QMessageBox(QMessageBox::NoIcon,title,body,QMessageBox::NoButton,window());box->setObjectName("pgn-social-confirm");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);
-    box->setStyleSheet(SocialQuestionStyle());auto* go=box->addButton(act,QMessageBox::AcceptRole);go->setObjectName("pgn-social-confirm-yes");go->setProperty("pgnRole",act.startsWith("Delete")?"danger":"act");
-    box->setDefaultButton(box->addButton(QMessageBox::Cancel));connect(go,&QPushButton::clicked,box,[yes=std::move(yes)]{yes();});box->open();
+    // What takes something away is red; the colours are set once the buttons are there, so that each gets its own.
+    auto* go=box->addButton(act,QMessageBox::AcceptRole);go->setObjectName("pgn-social-confirm-yes");go->setProperty("pgnRole",act.startsWith("Delete")||act.startsWith("Remove")?"danger":"act");
+    box->setDefaultButton(box->addButton(QMessageBox::Cancel));SocialDressQuestion(box);connect(go,&QPushButton::clicked,box,[yes=std::move(yes)]{yes();});box->open();
 }
 void SocialView::askText(const QString& title,const QString& label,const QString& value,int limit,std::function<void(QString)> done){
     // What is asked is written in the window, over the field; the button says what it does.
@@ -1844,7 +1875,7 @@ void SocialView::placeEdit(){
 // reduces it away from the interface, then signs and sends it. Every computer of this identity then shows it.
 void SocialView::chooseFace(bool remove){
     if(!identity_.valid()||!services_.setFace){auto* box=new QMessageBox(QMessageBox::NoIcon,"Profile picture","The chat is not connected yet. Try again once the Social tab shows the conversation.",QMessageBox::Ok,window());
-        box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);box->setStyleSheet(SocialQuestionStyle());box->open();return;}
+        box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);SocialDressQuestion(box);box->open();return;}
     if(remove){confirm("Profile picture","Remove your profile picture?\n\nEvery computer that shares your chat identity, and every other member, goes back to your initials.","Remove picture",[this]{publishFace({},true);});return;}
     // The window stays alive while the file is chosen: nothing here waits for the disk.
     auto* dialog=new QFileDialog(window(),"Choose your profile picture",QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),"Pictures (*.png *.jpg *.jpeg *.gif)");
@@ -1862,7 +1893,7 @@ void SocialView::publishFace(const QString& file,bool remove){
         if(!weak||weak->identity_!=identity)return;
         if(!result.accepted){weak->pageState(0,"denied",QString::fromUtf8("Profile picture not changed \u00b7 ")+result.reason.left(160),result.reason);
             auto* box=new QMessageBox(QMessageBox::NoIcon,"Profile picture","Your profile picture was not changed.\n\n"+result.reason.left(300),QMessageBox::Ok,weak->window());
-            box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);box->setStyleSheet(SocialQuestionStyle());box->open();return;}
+            box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);SocialDressQuestion(box);box->open();return;}
         weak->pageState(0,"ready",remove?"Profile picture removed":"Profile picture published");weak->read(0);});
 }
 // What may be done about a member, in a menu: only what this identity may decide, as in Discord.
@@ -1962,8 +1993,8 @@ void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
         QString author=name;if(author.isEmpty())for(int row=0;row<p.list->count();++row)if(p.list->item(row)->data(Qt::UserRole).toString()==id){author=p.list->item(row)->data(AuthorRole).toString();break;}
         if(!author.isEmpty()&&member!=identity_.subject){auto* mention=menu->addAction("Mention "+author.left(40));connect(mention,&QAction::triggered,this,[this,author]{auto* editor=pages_[0].draft;if(!editor->isEnabled())return;editor->insertPlainText("@"+author+" ");editor->setFocus(Qt::OtherFocusReason);});}
         menu->addSeparator();}
-    auto* copy=menu->addAction(i==3?"Copy miner name":"Copy source text");connect(copy,&QAction::triggered,this,[content]{QApplication::clipboard()->setText(content);});
-    auto* copyId=menu->addAction(i==3?"Copy public miner ID":"Copy item ID");connect(copyId,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});
+    auto* copy=menu->addAction(i==3?"Copy miner name":"Copy text");connect(copy,&QAction::triggered,this,[content]{QApplication::clipboard()->setText(content);});
+    auto* copyId=menu->addAction(i==3?"Copy public miner ID":"Copy message ID");connect(copyId,&QAction::triggered,this,[id]{QApplication::clipboard()->setText(id);});
     if(i==3){QStringList keys;for(const auto& miner:p.miners)if(miner.id==id&&miner.publicIdentity){keys=miner.publicIdentity->signingScripts;break;}auto* link=menu->addAction("Link this Native identity to my Social key...");link->setEnabled(bool(services_.publicNameLink)&&!keys.isEmpty());connect(link,&QAction::triggered,this,[this,keys]{if(services_.publicNameLink)services_.publicNameLink(identity_,keys);});}
     if(i==0&&!reading&&rules_&&!id.startsWith("pending:")){
         namespace gov=social::gov;const auto rules=rules_;const auto me=identity_.subject;const auto room=currentChannel();

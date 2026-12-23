@@ -423,9 +423,9 @@ struct CoreSocialService::Impl {
  // read and written by the worker, never by the interface, and what comes back from it is checked by the wallet
  // like what comes from the relay. What a moderator removed is erased from the file as well. ----
  struct Stored{qint64 time{};QString id,author;qint64 offset{};int length{};};
- struct Shelf{QHash<QString,QVector<Stored>> rooms;qint64 size{};};
- static constexpr int ArchiveLines=30000,RecallLines=200,RecalledMost=4000,RecallRounds=6;
- QString archivePath;bool archiveRead{},recalling{};qint64 archiveSize{};
+ struct Shelf{QHash<QString,QVector<Stored>> rooms;qint64 size{};bool refused{};};   // refused: the file could not be written again
+ static constexpr int ArchiveLines=30000,RecallLines=200,RecalledMost=8000,RecallRounds=6,PurgeAgainMs=2000;
+ QString archivePath;bool archiveRead{},recalling{},purgeHeld{};qint64 archiveSize{};
  QHash<QString,QVector<Stored>> archive;            // by channel, oldest first: where each message is in the file
  QSet<QString> archived;                            // the messages the file holds
  QVector<Record> archiveWaiting;                    // verified before the file was read
@@ -437,15 +437,17 @@ struct CoreSocialService::Impl {
  // message twice, something to erase or too many lines is written again without them (its oldest quarter leaves).
  static Shelf shelve(const QString& file,const QString& genesis,const QSet<QString>& drop){
   Shelf out;QFile f(file);if(!f.open(QIODevice::ReadOnly))return out;
-  struct Line{Stored s;QString room;};QVector<Line> lines;QSet<QString> seen;bool again=false;qint64 at=0;
+  struct Line{Stored s;QString room;};QVector<Line> lines,erased;QSet<QString> seen;bool again=false;qint64 at=0;
   while(!f.atEnd()){
    const auto bytes=f.readLine();const qint64 offset=at;at+=bytes.size();
    if(!bytes.endsWith('\n')){again=true;break;}
    const auto row=QJsonDocument::fromJson(bytes).object();const auto message=row.value("m").toString().toUtf8();const auto body=fields(message);
    const auto id=body.value("event_id").toString(),room=body.value("channel").toString();
    if(!message.startsWith("PGN/SOCIAL/EVENT/1\n")||id.size()!=64||room.isEmpty()||room.size()>256||room.startsWith("sys/")||body.value("genesis").toString()!=genesis
-      ||row.value("s").toString().isEmpty()||seen.contains(id)||drop.contains(id)){again=true;continue;}
-   seen.insert(id);lines.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size())},room});
+      ||row.value("s").toString().isEmpty()||seen.contains(id)){again=true;continue;}
+   seen.insert(id);
+   if(drop.contains(id)){again=true;erased.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size())},room});continue;}
+   lines.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size())},room});
   }
   if(lines.size()>ArchiveLines){
    QVector<qint64> times;times.reserve(lines.size());for(const auto& line:lines)times<<line.s.time;
@@ -458,7 +460,9 @@ struct CoreSocialService::Impl {
    for(auto& line:moved){if(!written)break;written=f.seek(line.s.offset);const auto bytes=written?f.read(line.s.length):QByteArray{};written=written&&bytes.size()==line.s.length&&fresh.write(bytes)==bytes.size();line.s.offset=next;next+=bytes.size();}
    f.close();
    if(written&&fresh.commit()){lines=std::move(moved);out.size=next;}
-   else{fresh.cancelWriting();if(f.open(QIODevice::ReadOnly)){out.size=f.size();}}   // the file stays as it was; what was to be erased is asked again later
+   // Windows refuses while another program reads the file (an antivirus, a backup): the file stays as it was, what
+   // was to be erased stays known, and it is asked again a moment later.
+   else{fresh.cancelWriting();if(f.open(QIODevice::ReadOnly)){out.size=f.size();}out.refused=true;lines+=erased;}
   }
   for(const auto& line:lines)out.rooms[line.room].append(line.s);
   for(auto& room:out.rooms)std::sort(room.begin(),room.end(),before);
@@ -472,6 +476,8 @@ struct CoreSocialService::Impl {
    p.archive=std::move(shelf.rooms);p.archiveSize=shelf.size;p.archived.clear();
    for(const auto& room:std::as_const(p.archive))for(const auto& s:room)p.archived.insert(s.id);
    p.archiveRead=true;const auto waiting=std::move(p.archiveWaiting);p.archiveWaiting.clear();for(const auto& r:waiting)p.keep(r);
+   if(shelf.refused&&!p.purgeHeld){p.purgeHeld=true;const QPointer<CoreSocialService> weak(p.owner);const auto e=p.epoch;
+    QTimer::singleShot(PurgeAgainMs,p.owner,[weak,e]{if(!weak)return;auto& again=*weak->impl_;again.purgeHeld=false;if(again.running&&again.epoch==e)again.purgeArchive();});}
    p.nextRecall();p.purgeArchive();
   });
  }
@@ -506,6 +512,9 @@ struct CoreSocialService::Impl {
  bool archiveOlder(const QString& room)const{
   if(archivePath.isEmpty())return false;
   if(!archiveRead)return true;                       // not known yet: the answer waits for the file
+  // What was read back stays whole, from the oldest message read to the latest one: a correction is always with the
+  // message it corrects. A reader who went back eight thousand messages in one sitting has reached the end.
+  if(recalled.size()+RecallLines>RecalledMost){bool others=false;for(auto it=recalledDownTo.cbegin();it!=recalledDownTo.cend();++it)others|=it.key()!=room;if(!others)return false;}
   const auto shelf=archive.constFind(room);if(shelf==archive.cend()||shelf->isEmpty())return false;
   const auto down=recalledDownTo.constFind(room);if(down==recalledDownTo.cend())return true;
   return before(shelf->first(),Stored{down->first,down->second,{},0,0});
@@ -555,7 +564,7 @@ struct CoreSocialService::Impl {
  void nextRecall(){if(!recalling&&archiveRead&&!recallQueue.isEmpty()){auto next=recallQueue.takeFirst();next();}}
  // What a moderator removed, and what a member whose messages were wiped had written, is erased from the disk too.
  void purgeArchive(){
-  if(archivePath.isEmpty()||!archiveRead||recalling||!decisionsRead||pendingSaved())return;
+  if(archivePath.isEmpty()||!archiveRead||recalling||purgeHeld||!decisionsRead||pendingSaved())return;
   QSet<QString> drop;const auto& rules=*governance;
   for(const auto& room:std::as_const(archive))for(const auto& s:room)if(rules.removed(s.id,s.author)||rules.wiped(s.author,s.time))drop.insert(s.id);
   if(drop.isEmpty())return;
@@ -566,7 +575,7 @@ struct CoreSocialService::Impl {
  // comes a moment later, and the interface shows its loading animation meanwhile.
  void page(ReadRequest request,Services::Reply done,int rounds=0){
   auto out=snapshot(request);const auto room=channelOf(request.channel);
-  if(out.nextCursor.isEmpty()&&rounds<RecallRounds&&archiveOlder(room)){
+  if(out.nextCursor.isEmpty()&&!request.newer&&rounds<RecallRounds&&archiveOlder(room)){
    const QPointer<CoreSocialService> weak(owner);
    recall(room,[weak,request,done=std::move(done),rounds]{
     if(!weak||!weak->impl_->running){done({},"Social connection closed.");return;}
@@ -850,10 +859,16 @@ struct CoreSocialService::Impl {
    visible=std::move(kept);}
   std::sort(visible.begin(),visible.end(),[](const Record& a,const Record& b){const auto x=a.object.value("created_ms").toInteger(),y=b.object.value("created_ms").toInteger();return x==y?a.object.value("event_id").toString()<b.object.value("event_id").toString():x<y;});
   int end=visible.size();if(!request.cursor.isEmpty()){end=-1;for(int i=0;i<visible.size();++i)if(visible[i].object.value("event_id").toString()==request.cursor){end=i;break;}if(end<0)end=0;}
-   const int begin=qMax(0,end-qBound(1,request.limit,100));for(int i=begin;i<end;++i){const auto& v=visible[i].object;Entry entry;entry.id=v.value("event_id").toString();entry.authorId=v.value("sender_script").toString();entry.author=displayName(entry.authorId);entry.createdUtc=QDateTime::fromMSecsSinceEpoch(v.value("created_ms").toInteger(),Qt::UTC);entry.body=QString::fromUtf8(QByteArray::fromBase64(v.value("bbcode_b64").toString().toLatin1()));entry.bbcode=true;for(const auto parent:v.value("parents").toArray())entry.parents.append(parent.toString());entry.nameColor=rules.nameColor(entry.authorId);entry.pinned=rules.pinned(channel,entry.id);
+   int begin=qMax(0,end-qBound(1,request.limit,100));
+   // The page after the cursor: for a reader coming down again from far back. A cursor this node no longer holds
+   // gives an empty page, and the reader goes back to the latest messages.
+   const bool after=request.newer&&!request.cursor.isEmpty();
+   if(after){bool found=false;for(const auto& r:visible)if(r.object.value("event_id").toString()==request.cursor){found=true;break;}
+    begin=found?end+1:int(visible.size());end=int(qMin(qsizetype(begin)+qBound(1,request.limit,100),visible.size()));out.newerRemain=end<visible.size();}
+   for(int i=begin;i<end;++i){const auto& v=visible[i].object;Entry entry;entry.id=v.value("event_id").toString();entry.authorId=v.value("sender_script").toString();entry.author=displayName(entry.authorId);entry.createdUtc=QDateTime::fromMSecsSinceEpoch(v.value("created_ms").toInteger(),Qt::UTC);entry.body=QString::fromUtf8(QByteArray::fromBase64(v.value("bbcode_b64").toString().toLatin1()));entry.bbcode=true;for(const auto parent:v.value("parents").toArray())entry.parents.append(parent.toString());entry.nameColor=rules.nameColor(entry.authorId);entry.pinned=rules.pinned(channel,entry.id);
     if(const auto edit=edits.constFind(entry.id);edit!=edits.cend()){entry.body=edit->text;entry.edited=true;}
     else if(unfolded.contains(entry.id)){entry.body=entry.body.mid(chatEditMark().size()).trimmed();entry.edited=true;entry.parents.clear();}
-    out.entries.append(entry);}if(begin>0)out.nextCursor=visible[begin].object.value("event_id").toString();
+    out.entries.append(entry);}if(begin>0&&!after)out.nextCursor=visible[begin].object.value("event_id").toString();
    QVector<Participant> members{{context.identity.subject,displayName(context.identity.subject),"You",rolesOf(context.identity.subject)}};for(auto it=authors.begin();it!=authors.end()&&members.size()<200;++it)if(it.key()!=context.identity.subject)members.append({it.key(),displayName(it.key()),"Last message "+it.value().toLocalTime().toString("HH:mm"),rolesOf(it.key())});out.participants=members;
    // Everyone the settings window may name: the owners, whoever holds a role or a sanction, whoever wrote anywhere.
    // With, for each, when they last wrote in any channel this node still holds.

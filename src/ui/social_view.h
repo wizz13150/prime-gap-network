@@ -60,6 +60,7 @@ private:
     struct ChatCacheWriter;std::shared_ptr<ChatCacheWriter> chatCacheWriter_;
     // The drafts' file: one write at a time, and a save asked earlier never lands after a later one.
     struct DraftWriter;std::shared_ptr<DraftWriter> draftWriter_;void saveDraftsAside();QString writeDrafts();
+    void readNewer();void rejoinLatest();void showAway();
     void loadChatCache(const QString& subject);void showSavedChat();void rememberChat();void writeChatCache(bool closing=false);QString savedChatStatus()const;
     struct Page{
         QLabel *counter{},*saved{},*reason{},*empty{},*count{},*composeContext{},*windowInfo{};
@@ -74,6 +75,11 @@ private:
         QVector<social::Entry> entries;QVector<social::Miner> miners;
         QDateTime observedUtc;QString selectedId,nextCursor,state{"offline"},statusText,chatHistoryGeneration;
         bool loaded{},busy{},asked{},replyMode{},leaderboardSaved{};quint64 generation{};
+        // Chat, a long conversation (Alex, 23 Dec 2026: as in Discord). away: the rows on screen stop before the
+        // latest message, because the reader went back past what the screen holds and the newest rows were let go.
+        // forward: the page asked for is the one after the rows shown; cameForward: the page being shown is that one.
+        // rejoin: the next latest page takes the place of everything on screen.
+        bool away{},forward{},cameForward{},rejoin{};QPushButton* newer{};
         std::optional<social::LeaderboardPeriod> leaderboardPeriod;
         qint64 leaderboardRankOffset{};
         qint64 utcRefreshAttemptMs{};

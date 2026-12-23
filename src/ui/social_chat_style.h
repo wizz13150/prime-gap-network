@@ -30,9 +30,9 @@ QWidget#pgn-social-chat-surface QScrollBar::handle:vertical:hover {background:@B
 QWidget#pgn-social-chat-surface QScrollBar::add-line:vertical, QWidget#pgn-social-chat-surface QScrollBar::sub-line:vertical {height:0;}
 QWidget#pgn-social-chat-surface QPushButton#pgn-social-new-messages {background:@AccentDeep;color:@Text;border:1px solid @AccentDim;border-radius:13px;padding:3px 14px;min-height:20px;font:600 12px "Segoe UI";}
 QWidget#pgn-social-chat-surface QPushButton#pgn-social-new-messages:hover {background:@Selected;}
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-more-0 {background:transparent;color:@TextMuted;border:1px solid @Border;border-radius:8px;font:12px "Segoe UI";}
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-more-0:hover {background:@Surface;color:@TextSoft;}
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-more-0:disabled {color:@TextFaint;border-color:@Base;background:transparent;}
+QWidget#pgn-social-chat-surface QPushButton#pgn-social-more-0, QWidget#pgn-social-chat-surface QPushButton#pgn-social-newer-0 {background:transparent;color:@TextMuted;border:1px solid @Border;border-radius:8px;font:12px "Segoe UI";}
+QWidget#pgn-social-chat-surface QPushButton#pgn-social-more-0:hover, QWidget#pgn-social-chat-surface QPushButton#pgn-social-newer-0:hover {background:@Surface;color:@TextSoft;}
+QWidget#pgn-social-chat-surface QPushButton#pgn-social-more-0:disabled, QWidget#pgn-social-chat-surface QPushButton#pgn-social-newer-0:disabled {color:@TextFaint;border-color:@Base;background:transparent;}
 
 QWidget#pgn-social-chat-surface QWidget#pgn-social-composer-0 {background:@Surface;border:1px solid @Border;border-radius:12px;}
 QWidget#pgn-social-composer-0 QWidget {background:transparent;}

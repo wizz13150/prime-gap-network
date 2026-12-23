@@ -50,8 +50,8 @@ QByteArray eventBy(const Node& node,const QString& who,const QString& channel,co
 QString idOf(const QByteArray& message){return QJsonDocument::fromJson(message.mid(message.indexOf('\n')+1)).object().value("event_id").toString();}
 QByteArray decisionBy(const Node& node,const QString& who,const QJsonArray& ops,qint64 at=QDateTime::currentMSecsSinceEpoch()){return eventBy(node,who,gov::channelId(),gov::encode(ops,{},0,0,0),at);}
 // A page of a channel. The answer may come a moment later, when the service first reads its history from the disk.
-Snapshot chat(CoreSocialService& service,const Identity& identity,const QString& channel={},const QString& cursor={},int limit=100){
- auto out=std::make_shared<Snapshot>();auto answered=std::make_shared<bool>(false);ReadRequest request{Section::Chat,identity};request.channel=channel;request.cursor=cursor;request.limit=limit;
+Snapshot chat(CoreSocialService& service,const Identity& identity,const QString& channel={},const QString& cursor={},int limit=100,bool newer=false){
+ auto out=std::make_shared<Snapshot>();auto answered=std::make_shared<bool>(false);ReadRequest request{Section::Chat,identity};request.channel=channel;request.cursor=cursor;request.limit=limit;request.newer=newer;
  service.services().read(request,[out,answered](Snapshot s,QString){*out=std::move(s);*answered=true;});
  waitFor([answered]{return *answered;},4000);return *out;
 }
@@ -502,8 +502,34 @@ int main(int argc,char** argv){
    do{s=chat(service,keeper.identity,"global",cursor);for(int i=s.entries.size()-1;i>=0;--i)seen<<s.entries[i].body;cursor=s.nextCursor;++pages;}while(!cursor.isEmpty()&&pages<40);
    bool whole=seen.size()==1100;for(int i=0;whole&&i<seen.size();++i)whole=seen[i]==QString("busy %1").arg(1099-i);
    expect(whole&&pages==11,"Going back in a long channel skips, repeats or stops before its first message");
+   // Coming down again from far back: the page after a message, to the latest one.
+   {const auto first=chat(service,keeper.identity,"global",{},100);QString at;for(int back=0;back<3;++back){const auto page=chat(service,keeper.identity,"global",at.isEmpty()?first.nextCursor:at);at=page.nextCursor;}
+    // `at` is the oldest message of the third page back: "busy 700".
+    auto next=chat(service,keeper.identity,"global",at,100,true);
+    expect(next.entries.size()==100&&next.entries.first().body=="busy 701"&&next.entries.last().body=="busy 800"&&next.newerRemain&&next.nextCursor.isEmpty(),"The page after a message is not the hundred messages that follow it");
+    next=chat(service,keeper.identity,"global",next.entries.last().id,100,true);
+    expect(next.entries.size()==100&&next.entries.first().body=="busy 801"&&next.entries.last().body=="busy 900"&&next.newerRemain,"Coming down a second page skips or repeats");
+    const auto last=chat(service,keeper.identity,"global",first.entries[first.entries.size()-41].id,100,true);
+    expect(last.entries.size()==40&&last.entries.last().body=="busy 1099"&&!last.newerRemain,"The last page forward does not end on the latest message, or says more remains");
+    const auto none=chat(service,keeper.identity,"global",first.entries.last().id,100,true);
+    expect(none.entries.isEmpty()&&!none.newerRemain,"After the latest message there is something");
+    const auto lost=chat(service,keeper.identity,"global",QString(64,'f'),100,true);
+    expect(lost.entries.isEmpty()&&!lost.newerRemain,"A message this node does not hold has a page after it");}
    // Removing a message erases it from this computer too, and nothing else.
-   removedId=quiet5[2];expect(govern(service,keeper.identity,{gov::ops::removeMessage(removedId)}).accepted,"An owner cannot remove an archived message");
+   // Another program reads the file at that moment (an antivirus, a backup): Windows then refuses to write it again.
+   // The erasure is not forgotten: it is asked again and done once the file is free.
+   removedId=quiet5[2];
+   {QFile reader(file);expect(reader.open(QIODevice::ReadOnly),"The test cannot hold the archive open");
+    expect(govern(service,keeper.identity,{gov::ops::removeMessage(removedId)}).accepted,"An owner cannot remove an archived message");
+    waitFor([]{return false;},1500);
+    const bool still=reader.seek(0)&&reader.readAll().contains(removedId.toLatin1());
+    s=chat(service,keeper.identity,"mining");expect(!shown(s,removedId),"A removed message is shown while its erasure from the disk waits");
+#ifdef Q_OS_WIN
+    expect(still,"The test no longer holds the archive against being written again");
+#else
+    (void)still;
+#endif
+   }
    expect(waitFor([&]{return !onDisk(removedId);},20000),"A removed message stays written on this computer");
    expect(lines().size()==1104&&onDisk(quiet5[1])&&onDisk(quiet5[3]),"Erasing one message erased others");
    s=chat(service,keeper.identity,"mining");expect(s.entries.size()==4&&!shown(s,removedId),"A removed message comes back from the disk");

@@ -269,7 +269,7 @@ public:
                 const QRect area(r.left()+M::TextLeft,r.top()+f.reply,bodyWidth(r.width()),M::ReplyLine);
                 if(message.replyMissing){
                     QFont faint=face(12);faint.setItalic(true);painter->setFont(faint);painter->setPen(D::color(D::TextFaint));
-                    painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,"Original message not loaded");
+                    painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,message.replyExcerpt.isEmpty()?QString("Original message not loaded"):message.replyExcerpt);
                 }else{
                     painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(D::TextSoft));
                     const auto who=painter->fontMetrics().elidedText(message.replyAuthor,Qt::ElideRight,area.width()/3);const int used=painter->fontMetrics().horizontalAdvance(who)+8;

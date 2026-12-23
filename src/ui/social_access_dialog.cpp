@@ -1,4 +1,5 @@
 #include "ui/social_access_dialog.h"
+#include "ui/social_light_style.h"
 #include "social/social_governance.h"
 #include "ui/social_dark.h"
 #include "ui/loading_outline.h"
@@ -76,8 +77,9 @@ QTableWidget::item{padding:2px 8px;}
 QTableWidget::item:selected{background:#1c525b;color:#ffffff;border:0;}
 QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-bottom:1px solid #17434d;padding:6px 8px;}
 QScrollArea,QWidget#pgn-social-settings-scroll{background:transparent;border:0;}
-QScrollBar:vertical{background:transparent;width:11px;margin:2px;}
-QScrollBar::handle:vertical{background:#23606a;border-radius:4px;min-height:28px;}
+QScrollBar:vertical{background:transparent;width:10px;margin:0;}
+QScrollBar::handle:vertical{background:#1d4a54;border-radius:5px;min-height:28px;}
+QScrollBar::handle:vertical:hover{background:#245e69;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}
 QToolButton[pgnSwatch="true"]{border:2px solid #061b22;border-radius:13px;min-width:22px;min-height:22px;max-width:22px;max-height:22px;}
@@ -89,7 +91,7 @@ QListWidget::indicator{width:14px;height:14px;border:1px solid #3e6973;border-ra
 QListWidget::indicator:checked{background:#69efc5;border-color:#9ef5dc;}
 QListWidget::indicator:disabled{border-color:#1d4b52;}
 QListWidget::indicator:checked:disabled{background:#2c7269;border-color:#2c7269;}
-QMessageBox{background:#0b1d24;}
+QMessageBox{background:#0b1d24;border:1px solid #2f5560;}
 QMessageBox QLabel{color:#d8f1ee;}
 )QSS");
 }
@@ -108,7 +110,9 @@ QTableWidget* grid(const QStringList& headers,const char* name){
     out->horizontalHeader()->setFixedHeight(28);out->horizontalHeader()->setStretchLastSection(true);out->horizontalHeader()->setHighlightSections(false);out->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
     out->setShowGrid(false);out->setAlternatingRowColors(true);out->setEditTriggers(QAbstractItemView::NoEditTriggers);out->setSelectionBehavior(QAbstractItemView::SelectRows);out->setSelectionMode(QAbstractItemView::SingleSelection);out->setWordWrap(false);
     return out;}
-void put(QTableWidget* table,int row,int column,const QString& value,const QString& tip={}){auto* item=new QTableWidgetItem(value);item->setToolTip(tip.isEmpty()?value:tip);table->setItem(row,column,item);}
+// What people wrote is read as text in a tooltip too, never as markup.
+QString plainTip(const QString& value){return value.isEmpty()?QString{}:"<qt>"+value.toHtmlEscaped().replace("\n","<br/>")+"</qt>";}
+void put(QTableWidget* table,int row,int column,const QString& value,const QString& tip={}){auto* item=new QTableWidgetItem(value);item->setToolTip(plainTip(tip.isEmpty()?value:tip));table->setItem(row,column,item);}
 qint64 nowMs(){return QDateTime::currentMSecsSinceEpoch();}
 QString when(qint64 ms){return QDateTime::fromMSecsSinceEpoch(ms).toString("d MMM HH:mm");}
 QVBoxLayout* column(QWidget* parent,int margin=0,int spacing=8){auto* out=new QVBoxLayout(parent);out->setContentsMargins(margin,margin,margin,margin);out->setSpacing(spacing);return out;}
@@ -116,7 +120,7 @@ QVBoxLayout* column(QWidget* parent,int margin=0,int spacing=8){auto* out=new QV
 
 QMessageBox* SocialBanQuestion(QWidget* parent,const QString& who,std::function<void(bool purge)> yes){
     auto* box=new QMessageBox(QMessageBox::NoIcon,"Ban member","Ban "+who+"?\n\nThey can no longer write in the chat: every Horizon of this version hides what they send from now on, until the ban is lifted.",QMessageBox::NoButton,parent);
-    box->setObjectName("pgn-social-confirm");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setObjectName("pgn-social-confirm");SocialQuestionText(box);box->setAttribute(Qt::WA_DeleteOnClose);
     auto* purge=new PillSwitch;purge->setText("Also delete all the messages of "+who.left(40));purge->setObjectName("pgn-social-ban-purge");purge->setStyleSheet("font:13px 'Segoe UI';");box->setCheckBox(purge);
     auto* go=box->addButton("Ban",QMessageBox::AcceptRole);go->setObjectName("pgn-social-confirm-yes");go->setProperty("pgn_danger",true);go->setProperty("pgnRole","danger");
     box->setDefaultButton(box->addButton(QMessageBox::Cancel));
@@ -192,7 +196,7 @@ void SocialAccessDialog::say(const QString& text,bool problem){
     status_->setText(text.left(300));status_->setToolTip(text);status_->setProperty("pgnRole",problem?"problem":"note");status_->style()->unpolish(status_);status_->style()->polish(status_);
 }
 void SocialAccessDialog::ask(const QString& title,const QString& body,const QString& act,std::function<void()> yes,bool danger){
-    auto* box=new QMessageBox(QMessageBox::NoIcon,title,body,QMessageBox::NoButton,this);box->setObjectName("pgn-social-confirm");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);
+    auto* box=new QMessageBox(QMessageBox::NoIcon,title,body,QMessageBox::NoButton,this);box->setObjectName("pgn-social-confirm");SocialQuestionText(box);box->setAttribute(Qt::WA_DeleteOnClose);
     auto* go=box->addButton(act,QMessageBox::AcceptRole);go->setObjectName("pgn-social-confirm-yes");go->setProperty(danger?"pgn_danger":"pgn_primary",true);
     box->setDefaultButton(box->addButton(QMessageBox::Cancel));
     connect(go,&QPushButton::clicked,box,[yes=std::move(yes)]{yes();});box->open();
@@ -558,8 +562,8 @@ void SocialAccessDialog::loadMember(){
     if(!known)state.clear();
     else if(rules_->owner(member_))state="Owner: written in Horizon itself, every permission, cannot be sanctioned.";
     else if(const auto ban=rules_->bans.constFind(member_);ban!=rules_->bans.cend())state="Banned since "+when(ban->since)+" by "+name(ban->by)+(ban->reason.isEmpty()?QString{}:" ("+ban->reason+")");
-    if(known&&rules_->wipes.contains(member_))state+=QString(state.isEmpty()?"":" \u00b7 ")+"Messages written before "+when(rules_->wipes.value(member_).until)+" deleted by "+name(rules_->wipes.value(member_).by);
     else if(rules_->muted(member_,now))state="Timed out until "+when(rules_->mutes.value(member_).until)+" by "+name(rules_->mutes.value(member_).by);
+    if(known&&rules_->wipes.contains(member_))state+=QString(state.isEmpty()?"":" \u00b7 ")+"Messages written before "+when(rules_->wipes.value(member_).until)+" deleted by "+name(rules_->wipes.value(member_).by);
     memberState_->setText(state);memberState_->setVisible(!state.isEmpty());
     if(!memberRolesDirty_){
         QSignalBlocker guard(memberRoles_);memberRoles_->clear();
@@ -638,7 +642,7 @@ void SocialAccessDialog::fillRooms(){
     const bool known=room_.startsWith("@new")||(room_.startsWith("c:")&&rules_->rooms.contains(room_.mid(2)))||(room_.startsWith("g:")&&rules_->categories.contains(room_.mid(2)));
     if(!known){room_=plain.isEmpty()?QString{}:"c:"+plain.first().id;roomDirty_=false;}
     {QSignalBlocker guard(rooms_);rooms_->clear();
-     const auto add=[&](const gov::Room& room){auto* item=new QListWidgetItem("#  "+room.name,rooms_);item->setData(IdRole,"c:"+room.id);item->setToolTip(room.feed?QString("Written by the chain"):room.topic);};
+     const auto add=[&](const gov::Room& room){auto* item=new QListWidgetItem("#  "+room.name,rooms_);item->setData(IdRole,"c:"+room.id);item->setToolTip(room.feed?QString("Written by the chain"):plainTip(room.topic));};
      if(room_=="@newc"){auto* item=new QListWidgetItem("#  new channel",rooms_);item->setData(IdRole,"@newc");}
      for(const auto& room:plain)add(room);
      if(room_=="@newg"){auto* item=new QListWidgetItem("NEW CATEGORY",rooms_);item->setData(IdRole,"@newg");}

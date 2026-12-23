@@ -148,7 +148,10 @@ inline std::optional<RecordedGapMerit> decodeRecordedGapMerit(const QJsonValue& 
 struct Miner { QString id, name; Counter acceptedGold, validatedAudits; Activity lastActivity;QString socialMemberId;Counter ticketsReported,ticketsValidated,validatedSearchPositions,lastActivityHeight;std::optional<PublicIdentity> publicIdentity;std::array<Counter,5> rosettes;std::array<QString,5> rosetteReasons;Counter largestRecordedGap;QString largestGapReason;std::optional<RecordedGapMerit> largestGapMerit;QString profileScript; };
 struct ReadRequest { Section section; Identity identity; Window window{Window::AllTime}; QString cursor; int limit{100};QString channel;
     // Chat only: per channel, the time (ms) of the last message the reader saw.
-    QMap<QString,qint64> readMarks; };
+    QMap<QString,qint64> readMarks;
+    // Chat only: the page that comes after the cursor, in place of the one before it. For a reader who went far
+    // back in a long conversation and comes down again (Alex, 23 Dec 2026: as in Discord).
+    bool newer{}; };
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
 struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringList parents;};
@@ -198,6 +201,8 @@ struct Snapshot {
     std::shared_ptr<const gov::State> governance;
     std::shared_ptr<const QHash<QString,Face>> faces;   // chat: the profile pictures known, by member
     QVector<Participant> people;
+    // Chat, answer to a request for the page after a message: the conversation goes on after this page.
+    bool newerRemain{};
 };
 struct ThreadRequest {Identity identity;QString topic,cursor;int limit{50};};
 struct ThreadSnapshot {Identity identity;QString topic,source;bool authenticated{};QDateTime observedUtc;QVector<Reply> replies;QString nextCursor;};

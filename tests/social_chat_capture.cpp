@@ -20,6 +20,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QPointer>
+#include <QScrollBar>
 #include <QDialog>
 #include <QAction>
 #include "ui/social_compose_edit.h"
@@ -50,6 +51,18 @@ struct World {
         QVector<Participant> present;for(auto person:people){for(const auto& role:rules.rolesOf(person.id))person.roleIds<<role.id;present<<person;}
         out.participants=present;out.people=people;out.governance=state;out.chatSend=SendAvailability{true,{}};
         out.faces=faces;
+        // A long conversation, read a hundred messages at a time in both directions.
+        if(out.channel=="research"){
+            static const char* lines[]={"Has anyone checked the gap after 2^89 - 1 this week?","Merit 28.9 on the overnight run, audit pending.","The sieve depth made no difference above 40 bits for me.",
+                "Cramér's model says we should see a merit 35 before the end of the month.","Second audit passed, the Gold is in the block.","Which primorial are you starting from?",
+                "Twin primes again in the same window, twice in one hour.","I am reading Granville's paper on the maximal gaps tonight.","That one is a first occurrence, I checked the tables.","Thanks, restarting with the new range."};
+            const int all=800;int end=all,begin=0;
+            const auto number=[](const QString& id){return id.right(4).toInt();};
+            if(request.newer){begin=number(request.cursor)+1;end=qMin(all,begin+request.limit);out.newerRemain=end<all;}
+            else{if(!request.cursor.isEmpty())end=number(request.cursor);begin=qMax(0,end-request.limit);if(begin>0)out.nextCursor=QString("%1").arg(begin,64,10,QChar('0'));}
+            for(int n=begin;n<end;++n){Entry e;const auto& who=people[(n*7+n/3)%people.size()];e.id=QString("%1").arg(n,64,10,QChar('0'));e.author=who.name;e.authorId=who.id;e.body=QString::fromUtf8(lines[(n*3+n/5)%10]);e.bbcode=true;
+                e.createdUtc=QDateTime::currentDateTimeUtc().addSecs(-60*7*(all-n));e.nameColor=rules.nameColor(e.authorId);out.entries<<e;}
+            return out;}
         if(out.channel=="global")for(auto e:messages)if(rules.shows(e.id,e.authorId,"global",e.createdUtc.toMSecsSinceEpoch())){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned("global",e.id);if(edits.contains(e.id)){e.body=edits.value(e.id);e.edited=true;}out.entries<<e;}
         return out;
     }
@@ -202,6 +215,18 @@ int main(int argc,char** argv){
     {auto* open=view.findChild<QPushButton*>("pgn-social-format-emoji");need(open&&open->isEnabled(),"The message box has no emoji button that can be used");open->click();for(int i=0;i<10;++i)app.processEvents();
      auto* picker=view.findChild<QFrame*>("pgn-social-emoji-picker");need(picker&&picker->isVisible(),"The emoji picker did not open");
      save("chat-17-emojis-selecteur",{picker});picker->hide();for(int i=0;i<5;++i)app.processEvents();}
+    // Far back in a long conversation: the newest rows were let go, "Newer messages" and "Latest messages" lead back.
+    {QListWidgetItem* research=nullptr;for(int r=0;r<channels->count();++r)if(channels->item(r)->data(Qt::UserRole).toString()=="research")research=channels->item(r);need(research,"The research channel is not in the rail");
+     channels->setCurrentItem(research);emit channels->itemClicked(research);for(int i=0;i<20;++i)app.processEvents();
+     auto* older=view.findChild<QPushButton*>("pgn-social-more-0");need(older,"The conversation has no way to older messages");
+     for(int page=0;page<6;++page){need(older->isEnabled(),"Going back in a long conversation stopped");older->click();for(int i=0;i<20;++i)app.processEvents();}
+     auto* newer=view.findChild<QPushButton*>("pgn-social-newer-0");need(newer&&!newer->isHidden(),"Far back, nothing leads to the newer messages");
+     list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum()/2);for(int i=0;i<20;++i)app.processEvents();
+     save("chat-20-loin-dans-une-longue-conversation");
+     auto* pill=view.findChild<QPushButton*>("pgn-social-new-messages");need(pill&&!pill->isHidden(),"Far back, nothing leads to the latest messages");pill->click();for(int i=0;i<20;++i)app.processEvents();
+     need(newer->isHidden(),"The latest messages did not come back");
+     QListWidgetItem* general=nullptr;for(int r=0;r<channels->count();++r)if(channels->item(r)->data(Qt::UserRole).toString()=="global")general=channels->item(r);
+     if(general){channels->setCurrentItem(general);emit channels->itemClicked(general);for(int i=0;i<20;++i)app.processEvents();}}
     // The profile button at the top right of the window, with the picture of the identity in use.
     {QWidget bar;bar.setStyleSheet("background:#061b22;");auto* line=new QHBoxLayout(&bar);line->setContentsMargins(24,12,24,12);line->addStretch(1);
      auto* button=ui::createPublicProfileButton(&bar);line->addWidget(button);bar.resize(360,60);bar.show();for(int i=0;i<10;++i)app.processEvents();

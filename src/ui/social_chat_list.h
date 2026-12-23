@@ -40,6 +40,10 @@ class SocialChatList final:public QListWidget {
     }
     static constexpr int GroupedRole=Qt::UserRole+61;   // the row follows its author's previous message in the conversation
     Bookmark desired_;bool updating_{},applying_{},pending_{},followNext_{},unseen_{};quint64 revision_{};
+    // The rows shown stop before the latest message: the reader went far back and the newest rows were let go
+    // (Alex, 23 Dec 2026: long conversations, as in Discord). The bottom of the list is then not the latest message.
+    bool away_{},holdNext_{};
+    void showPill(){if(!pill_)return;pill_->setText(QString::fromUtf8(away_?"↓  Latest messages":"↓  New messages"));pill_->setVisible(unseen_||away_);placePill();}
     Bookmark capture()const{
         // An empty list is at its latest message, whatever its scroll bar still says of the channel left (Alex 20 Dec 2026, 22:55:
         // golds and every channel opened at the top).
@@ -49,7 +53,7 @@ class SocialChatList final:public QListWidget {
         for(int row=0;row<count();++row){auto* entry=item(row);if(entry->isHidden())continue;const auto rect=visualItemRect(entry);if(rect.bottom()<0)continue;if(result.id.isEmpty()||rect.top()>=0){result.id=entry->data(Qt::UserRole).toString();result.top=rect.top();}if(rect.top()>=0)break;}
         return result;
     }
-    void unseen(bool value){if(unseen_==value)return;unseen_=value;if(pill_){pill_->setVisible(value);placePill();}if(unseenChanged)unseenChanged(value);}
+    void unseen(bool value){if(unseen_==value)return;unseen_=value;showPill();if(unseenChanged)unseenChanged(value);}
     void remember(){if(updating_||applying_||pending_)return;desired_=capture();if(desired_.bottom)unseen(false);}
     void apply(){
         QScopedValueRollback<bool> guard(applying_,true);doItemsLayout();
@@ -129,18 +133,23 @@ public:
         connect(verticalScrollBar(),&QScrollBar::sliderPressed,this,[this]{++revision_;pending_=false;});
         connect(verticalScrollBar(),&QScrollBar::actionTriggered,this,[this]{if(!applying_){++revision_;pending_=false;}});
     }
-    void beginUpdate(){if(!pending_)desired_=capture();++revision_;updating_=true;pending_=true;}
-    void endUpdate(){updating_=false;if(followNext_){desired_.bottom=true;followNext_=false;unseen(false);}settle();}
+    void beginUpdate(){if(!pending_)desired_=capture();if(holdNext_)desired_.bottom=false;++revision_;updating_=true;pending_=true;}
+    void endUpdate(){updating_=false;holdNext_=false;if(followNext_&&!away_){desired_.bottom=true;followNext_=false;unseen(false);}settle();}
+    // The rows that come next are added under the ones being read: the message at the top of the view stays where it
+    // is, even when the reader is at the very bottom.
+    void holdPosition(){holdNext_=true;}
+    void setAway(bool away){if(away_==away)return;away_=away;if(away_)followNext_=false;showPill();}
+    bool away()const{return away_;}
     void newMessages(bool own){if(own)followNext_=true;else if(!desired_.bottom)unseen(true);}
     void followPublished(){followNext_=true;}
-    bool followingLatest()const{return desired_.bottom||followNext_;}
+    bool followingLatest()const{return !away_&&(desired_.bottom||followNext_);}
     void jumpToLatest(){desired_.bottom=true;followNext_=false;unseen(false);settle();}
-    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;desired_={};desired_.bottom=true;unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
+    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;holdNext_=false;desired_={};desired_.bottom=true;setAway(false);unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
         {QSignalBlocker block(this);clear();}keys_.clear();}
     // The floating "new messages" pill, over the bottom of the conversation.
     QPushButton* newMessagesPill(){
         if(!pill_){pill_=new QPushButton(QString::fromUtf8("↓  New messages"),this);pill_->setObjectName("pgn-social-new-messages");
-            pill_->setAccessibleName("New messages. Jump to latest message");pill_->setCursor(Qt::PointingHandCursor);pill_->setFocusPolicy(Qt::NoFocus);pill_->hide();}
+            pill_->setAccessibleName("Jump to latest message");pill_->setCursor(Qt::PointingHandCursor);pill_->setFocusPolicy(Qt::NoFocus);pill_->hide();}
         return pill_;
     }
     // Bring the widget to these rows by the smallest change: an arriving

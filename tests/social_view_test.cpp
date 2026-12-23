@@ -256,6 +256,71 @@ int main(int argc,char** argv){
         check(table->rowCount()==2,"Valid retry did not append one distinct operator");
         next.reply(first,{});check(table->rowCount()==2,"Duplicate page callback changed loaded rows");
     }
+    // A long conversation, as in Discord (Alex, 23 Dec 2026): the screen holds five hundred messages; going back past
+    // them lets the newest go, coming down reads them back, and one button returns to the latest messages. Nothing is
+    // repeated, nothing is skipped, and new messages never land in the middle of old ones.
+    {
+        ui::SocialView longChat(temp.path()+"/long/drafts.json",services);longChat.resize(1280,677);longChat.show();app.processEvents();longChat.setIdentity(A());longChat.refresh();
+        auto* list=find<QListWidget>(longChat,"pgn-social-list-0");auto* older=find<QPushButton>(longChat,"pgn-social-more-0");
+        auto* newer=find<QPushButton>(longChat,"pgn-social-newer-0");auto* pill=find<QPushButton>(longChat,"pgn-social-new-messages");auto* loaded=find<QLabel>(longChat,"pgn-social-loaded-0");
+        const auto base=QDateTime::currentDateTimeUtc().addSecs(-400000);const auto name=[](int n){return QString("m%1").arg(n,4,10,QChar('0'));};
+        int latest=1500;   // how many messages the conversation has: m0000 … m1499
+        // The node of the trial: the latest page, the page before a message, or the page after one.
+        const auto serve=[&]{const auto turn=chatRequest();const auto& r=turn.request;auto s=snapshot(r);s.chatHistoryGeneration=QString(64,'e');
+            int end=latest,begin=0;
+            if(r.newer){begin=r.cursor.mid(1).toInt()+1;end=qMin(latest,begin+r.limit);s.newerRemain=end<latest;}
+            else{if(!r.cursor.isEmpty())end=r.cursor.mid(1).toInt();begin=qMax(0,end-r.limit);if(begin>0)s.nextCursor=name(begin);}
+            for(int n=begin;n<end;++n){auto e=entry(name(n),{});e.createdUtc=base.addSecs(n*60);e.body=QString("Message %1").arg(n);s.entries.append(e);}
+            turn.reply(s,{});for(int n=0;n<4;++n)app.processEvents();};
+        // What is on screen: from which message to which, and whether every message between them is there once.
+        struct Span{int first{},last{},count{};bool whole()const{return count==last-first+1;}};
+        const auto shown=[&]{Span s;s.first=1<<30;s.last=-1;QSet<QString> ids;for(int row=0;row<list->count();++row){const auto id=list->item(row)->data(Qt::UserRole).toString();if(!id.startsWith('m')||ids.contains(id))continue;ids.insert(id);const int n=id.mid(1).toInt();s.first=qMin(s.first,n);s.last=qMax(s.last,n);}s.count=ids.size();return s;};
+        const auto back=[&](const char* why){const int before=pending.size();check(older->isEnabled(),why);older->click();check(pending.size()==before+1&&!chatRequest().request.newer&&chatRequest().request.limit==100,why);serve();};
+        serve();auto s=shown();check(s.first==1400&&s.last==1499&&s.whole()&&older->isEnabled()&&newer->isHidden()&&pill->isHidden(),"A long conversation does not open on its latest hundred messages");
+        for(int n=0;n<4;++n)back("Going back in a conversation stopped before the screen was full");
+        s=shown();check(s.first==1000&&s.last==1499&&s.whole()&&newer->isHidden(),"Five hundred messages are not on screen after going back four pages");
+        // Past what the screen holds: the hundred before come, the newest hundred go.
+        back("Going back stops at what the screen holds");check(chatRequest().request.cursor==name(1000),"Going back does not ask for the page before the oldest message shown");
+        s=shown();check(s.first==900&&s.last==1399&&s.whole(),"Going back past five hundred messages repeats, skips, or keeps more than the screen holds");
+        check(!newer->isHidden()&&!pill->isHidden()&&pill->text().contains("Latest messages")&&loaded->text().contains("older part"),"Nothing says the reader is far from the latest messages, or offers the way back");
+        // The latest messages keep arriving: they never land under old ones.
+        latest=1501;longChat.refresh();serve();s=shown();check(s.first==900&&s.last==1399&&s.whole(),"A new message landed in the middle of an old part of the conversation");
+        for(int n=0;n<3;++n)back("Going further back stopped");
+        s=shown();check(s.first==600&&s.last==1099&&s.whole(),"Going far back repeats or skips messages");
+        // Coming down again: the page after the last message shown, a hundred at a time, to the latest one.
+        const auto down=[&]{const int before=pending.size();newer->click();check(pending.size()==before+1&&chatRequest().request.newer&&chatRequest().request.cursor==name(shown().last),"Coming down does not ask for the page after the last message shown");serve();};
+        down();s=shown();check(s.first==700&&s.last==1199&&s.whole()&&!newer->isHidden(),"Coming down repeats or skips messages");
+        down();down();down();s=shown();check(s.first==1000&&s.last==1499&&s.whole()&&!newer->isHidden(),"Coming down stopped before the latest messages");
+        down();s=shown();check(s.first==1001&&s.last==1500&&s.whole()&&newer->isHidden()&&!loaded->text().contains("older part"),"Reaching the latest message does not end the reading from far back");
+        // From there the conversation lives as usual: the reader, who is not at its very end, is told of a new message.
+        latest=1502;longChat.refresh();serve();check(!pill->isHidden()&&pill->text().contains("New messages"),"A new message is not announced after coming back down");
+        // The way back in one click, from far.
+        pill->click();serve();s=shown();check(s.last==1501&&s.whole()&&pill->isHidden(),"The new-messages button does not bring the latest message");
+        for(int n=0;n<6;++n)back("Going back again stopped");
+        check(!pill->isHidden()&&pill->text().contains("Latest messages"),"Far back again, the way to the latest messages is not offered");
+        const int before=pending.size();pill->click();check(pending.size()==before+1&&chatRequest().request.cursor.isEmpty()&&!chatRequest().request.newer,"The way back does not ask for the latest page");serve();
+        s=shown();check(s.first==1402&&s.last==1501&&s.whole()&&newer->isHidden()&&pill->isHidden()&&older->isEnabled(),"Coming back in one click does not show the latest messages alone");
+        // A node that no longer holds what follows: the latest page takes the place of what is on screen.
+        for(int n=0;n<5;++n)back("Going back a third time stopped");
+        newer->click();{const auto turn=chatRequest();auto empty=snapshot(turn.request);empty.chatHistoryGeneration=QString(64,'e');turn.reply(empty,{});}
+        for(int n=0;n<6;++n){app.processEvents();QThread::msleep(2);}
+        check(chatRequest().request.cursor.isEmpty()&&!chatRequest().request.newer,"A page that cannot be read forward leaves the reader in a hole");serve();
+        s=shown();check(s.first==1402&&s.last==1501&&s.whole()&&newer->isHidden(),"After a page that could not be read forward, the latest messages are not shown");
+    }
+    // An answer to a message that is no longer there: said deleted when an owner removed it, said not loaded when it
+    // is only further back, or when someone without the right asked for its removal.
+    {
+        ui::SocialView answers(temp.path()+"/answers/drafts.json",services);answers.resize(1280,677);answers.show();app.processEvents();answers.setIdentity(A());answers.refresh();
+        auto* list=find<QListWidget>(answers,"pgn-social-list-0");const QString owner="0014"+QString(40,'9'),nobody="0014"+QString(40,'8');
+        const QString gone(64,'1'),distant(64,'2'),kept(64,'3');
+        QVector<social::gov::Event> decisions{{QString(64,'a'),owner,1000,QJsonArray{social::gov::ops::removeMessage(gone)}},{QString(64,'b'),nobody,2000,QJsonArray{social::gov::ops::removeMessage(kept)}}};
+        const auto turn=chatRequest();auto s=snapshot(turn.request);s.chatHistoryGeneration=QString(64,'d');s.governance=std::make_shared<const social::gov::State>(social::gov::resolve(decisions,{owner}));
+        auto one=entry("r1",{});one.parents={gone};one.body="Agreed";auto two=entry("r2",{},1);two.parents={distant};two.body="Same here";auto three=entry("r3",{},2);three.parents={kept};three.body="Me too";
+        s.entries={one,two,three};turn.reply(s,{});for(int n=0;n<4;++n)app.processEvents();
+        QHash<QString,QString> said;for(int row=0;row<list->count();++row){const auto shown=ui::SocialMessageDelegate::row(list->model()->index(row,0));if(shown.replyMissing)said.insert(shown.id,shown.replyExcerpt);}
+        check(said.size()==3&&said.value("r1")=="Original message was deleted","An answer to a message an owner deleted does not say so");
+        check(said.value("r2").isEmpty()&&said.value("r3").isEmpty(),"An answer to a message that is only further back, or that someone without the right wanted removed, is said to answer a deleted message");
+    }
     {
         ui::SocialView paged(temp.path()+"/paged/drafts.json",services);paged.setIdentity(A());paged.selectSection(social::Section::Miners);
         int count=0;
