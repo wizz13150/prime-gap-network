@@ -19,6 +19,12 @@ from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wir
 MAX_CACHED_SETTLED = 65_536
 
 
+def audited_reports(gateway):
+    """The requests whose two audits are done on this node: AutonomousRounds.audited_reports."""
+    rounds = getattr(getattr(gateway, "open_audits", None), "autonomous", None)
+    return frozenset() if rounds is None else rounds.audited_reports()
+
+
 class _TicketWithoutBatch(CoreObservationError):
     """Core has an ordinary ticket. An unbound lookup cannot confirm its owner."""
 
@@ -236,7 +242,8 @@ class CompactGoldBatches:
                         JOIN compact_gold_assignments a USING(genesis,request_id)
                         JOIN compact_gold_deposits d USING(genesis,request_id,proof)
                         WHERE m.genesis=? AND m.parent=? AND m.winner=? AND b.block IS NULL
-                        AND d.deadline<=? LIMIT 1""", (*scope, now)).fetchone()
+                        AND d.deadline<=? AND m.request_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1""",
+                        (*scope, now, json.dumps(list(audited_reports(g) or ())))).fetchone()
                     if expired:
                         db.execute("DELETE FROM compact_gold_batch_members WHERE genesis=? AND parent=? AND winner=?", scope)
                         db.execute("DELETE FROM compact_gold_batches WHERE genesis=? AND parent=? AND winner=?", scope)
@@ -980,12 +987,14 @@ class CompactGoldBatches:
             # First the tickets whose hour ends first: a report left out of more than prior_anchor_reach blocks loses
             # the draw of its finished audits, and both are computed again (ticket 414 of bench zero-doublon67,
             # 22 Dec 2026: 42 places a block, given by range number).
+            audited = json.dumps(list(audited_reports(self.gateway) or ()))
             staged = db.execute(f"""SELECT {columns},d.script
                     FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
                     JOIN compact_gold_deposits d USING(genesis,request_id,proof)
-                    WHERE r.genesis=? AND r.parent=? AND d.deadline>?
+                    WHERE r.genesis=? AND r.parent=?
+                    AND (d.deadline>? OR r.request_id IN (SELECT value FROM json_each(?)))
                     ORDER BY r.request_id<>?,d.deadline,r.request_id LIMIT ?""",
-                    (genesis,parent,now,winner,limit))
+                    (genesis,parent,now,audited,winner,limit))
             candidates, following = [], next(staged, None)
             if following is None or following[0] != winner:
                 raise InvalidScope("Missing or expired winning deposit")

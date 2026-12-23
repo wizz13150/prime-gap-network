@@ -550,6 +550,23 @@ class RestartKeepsTheAudits(Bench):
         self.work(node)
         self.assertEqual(len(self.calls), 8 * TICKETS, "no audit is computed twice")
 
+    def test_two_audits_done_outlive_the_hour(self):
+        """Alex, 7 Dec 2026: both audits passed, the ticket waits for its block. One audit is not enough."""
+        node = self.node(1)
+        node.service.step()
+        self.assertEqual(node.service.autonomous.audited_reports(), frozenset())
+        self.work(node)
+        with closing(sqlite3.connect(node.database)) as db, db:
+            db.execute("UPDATE compact_gold_deposits SET deadline=1")
+        requests = {self.placed[number].deposit.report.request for number in self.placed}
+        for _ in range(2):
+            node.service.step()
+            self.assertEqual(node.service.autonomous.audited_reports(), requests)
+            self.assertEqual(states(node.page()), BLUE)
+            node.restart()
+            self.assertIsNone(node.service.autonomous.audited_reports(), "not read back yet")
+        self.assertEqual(len(self.calls), 8 * TICKETS, "no audit is computed twice")
+
     def test_a_block_came_while_it_was_closed(self):
         node = self.node(1)
         self.work(node)

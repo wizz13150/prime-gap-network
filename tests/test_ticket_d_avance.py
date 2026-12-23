@@ -3,7 +3,7 @@ le ticket suivant, toute attente sera complètement invisible »).
 
 A node keeps one live ticket per worker number (voie B). A card has two numbers, its own and the one 32 above, and its
 rounds alternate between them. Nothing changes for the nodes: these tests ask the real door over HTTP."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import tempfile
 import time
 import unittest
@@ -185,7 +185,7 @@ class TheCardNeverWaits(unittest.TestCase):
     ANSWER = 2.0
 
     def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, newcomer=False, refusals=0,
-                  autonomous=None):
+                  autonomous=None, given_from="search 0"):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
                 pause.sleep(3.0)
@@ -215,8 +215,9 @@ class TheCardNeverWaits(unittest.TestCase):
             given = []
 
             def take(cancelled, limit, prepared, *, expected_head=None):
-                if given or not any(name == "search 0" for name, _ in miner.events):
+                if given or not any(name == given_from for name, _ in miner.events):
                     return ()
+                miner.note("audits taken")
                 given.extend(pause.SimpleNamespace(expires_at=None, number=number) for number in range(audits))
                 return tuple(given)
 
@@ -251,6 +252,16 @@ class TheCardNeverWaits(unittest.TestCase):
         print("\nGPU idle: " + ", ".join(f"{name} {1000 * gap:.0f} ms" for name, gap in gaps.items()))
         self.assertLess(max(gaps.values()), 0.3, gaps)
         self.assertGreaterEqual(min(gaps.values()), 0, gaps)
+
+    def test_no_audit_is_taken_as_a_ticket_already_in_hand_begins(self):
+        """A card with its next ticket in hand left its request open: a report that came then was closed to every
+        other miner until the end of that ticket (Fable, 23 Dec 2026)."""
+        with mock.patch.object(pause.Miner, "prepare_before_end", lambda *a: nullcontext()), \
+                mock.patch.object(pause.Miner, "last", 2):
+            miner = self.run_miner(audits=1, autonomous=mock.Mock(), given_from="search 1")
+        begin, end = miner.at("search 1"), miner.at("end 1")
+        taken = [round(at - begin, 1) for name, at in miner.events if name == "audits taken" and begin <= at < end]
+        self.assertEqual(taken, [], "seconds after the ticket began")
 
     def test_no_audit_is_asked_for_before_the_time_left_says_so(self):
         """Ticket 412 of bench 76: a card kept a report's second audit during its whole ticket of 24 minutes."""

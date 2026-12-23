@@ -49,14 +49,15 @@ class LiveDeposits(unittest.TestCase):
             gold_settlement=SimpleNamespace(database=self.path)))
         sqlite3.connect = traced
         try:
-            rows = AutonomousRounds._staged(SimpleNamespace(service=service))
+            rows = AutonomousRounds._staged(SimpleNamespace(service=service, audited_reports=lambda: {f"{1:064x}"}))
         finally:
             sqlite3.connect = connect
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(rows), 11, "the 10 inside their hour, and the late one whose two audits are done")
         query, = [q for q in seen if "compact_gold_deposits" in q]
         with closing(sqlite3.connect(self.path)) as db:
             plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + query))
         self.assertIn("deadline>?", plan)
+        self.assertNotIn("SCAN compact_gold_deposits", plan)
 
 
 if __name__ == "__main__":

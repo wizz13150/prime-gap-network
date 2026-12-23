@@ -43,6 +43,7 @@ import sqlite3
 from threading import Lock
 from time import monotonic, time
 
+from compact_gold_batches import audited_reports
 from compact_gold_rosettes import claim_position, claim_wire_key
 from gold_audit_proof import GoldReport
 from gold_chain_rules import rules_for
@@ -361,8 +362,9 @@ class ReportKind:
         if autonomous:
             from autonomous_deposit import _MAX_SCRIPT
             deposits = """ JOIN compact_gold_deposits d ON d.genesis=r.genesis AND d.request_id=r.request_id
-                            AND d.proof=a.proof AND d.deadline>? AND length(d.script) BETWEEN 1 AND ?"""
-            params = (int(self.clock()), _MAX_SCRIPT, *params)
+                            AND d.proof=a.proof AND length(d.script) BETWEEN 1 AND ?
+                            AND (d.deadline>? OR d.request_id IN (SELECT value FROM json_each(?)))"""
+            params = (_MAX_SCRIPT, int(self.clock()), json.dumps(list(audited_reports(g) or ())), *params)
         try:
             with closing(sqlite3.connect(g.gold_settlement.database, timeout=0.2)) as db:
                 rows = db.execute(f"""SELECT r.plan_anchor,r.round,r.actor_script,r.count_root,r.scientific_root,

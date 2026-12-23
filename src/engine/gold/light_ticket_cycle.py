@@ -1077,11 +1077,12 @@ class LightTicketCycle:
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
                 while not prepared_audit.done():
-                    if next_in_hand and getattr(audit_handoff, "autonomous", None) is not None:
-                        return None  # a yes on its way is kept while the card computes its next ticket (_keep_ahead)
-                    # A take already being signed must run first. Keeping its completed future
-                    # through the ticket also stops the scan that rebinds reports on new heads.
-                    if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping():
+                    # Nothing more is taken from here: an audit taken as a ticket begins would be closed to every
+                    # other miner until its end. A take already being signed must run first (keeping its completed
+                    # future through the ticket also stops the scan that rebinds reports on new heads), except when
+                    # the next ticket is in hand: the card never waits, that one yes is kept (_keep_ahead).
+                    if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping() or (
+                            next_in_hand and getattr(audit_handoff, "autonomous", None) is not None):
                         return None
                     wait_futures((prepared_audit,), timeout=0.05)
                 prepared = prepared_audit.result()

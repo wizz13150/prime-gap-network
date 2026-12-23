@@ -1535,6 +1535,16 @@ class AutonomousRounds:
                     self.adopted.add((request, job.draw.beacon))
         self._restored = True
 
+    def audited_reports(self):
+        """The reports whose two audits are done here, their block still to come: they wait for it without an hour
+        (Alex, 7 Dec 2026). None: this node just started and has not read its audits back yet."""
+        with self.lock:
+            if not self._restored:
+                return None
+            held = [*((prior_key(request), request) for request in self.prior),
+                    *((subject, job.draw.report.request) for subject, (job, _) in self.jobs.items())]
+            return frozenset(request for key, request in held if len(self.answers.get(key, ())) == 2)
+
     def _staged(self):
         """The signed deposits of the reports finished on this node and not in a block yet; None: unreadable now.
 
@@ -1547,9 +1557,12 @@ class AutonomousRounds:
         try:
             with closing(sqlite3.connect(str(store), timeout=2)) as db:
                 (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,report_id,hex(script)))
-                                         FROM compact_gold_deposits
-                                         WHERE genesis=? AND deadline>? AND typeof(script)='blob'""",
-                                      (self.service.genesis, int(time.time())))
+                                         FROM (SELECT * FROM compact_gold_deposits WHERE genesis=? AND deadline>?
+                                               UNION SELECT * FROM compact_gold_deposits WHERE genesis=?
+                                               AND request_id IN (SELECT value FROM json_each(?)))
+                                         WHERE typeof(script)='blob'""",
+                                      (self.service.genesis, int(time.time()), self.service.genesis,
+                                       json.dumps(list(self.audited_reports() or ()))))
             return [(request, report, bytes.fromhex(script)) for request, report, script in json.loads(rows)]
         except sqlite3.Error:
             return None

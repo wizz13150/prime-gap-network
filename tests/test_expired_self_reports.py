@@ -16,6 +16,7 @@ SOURCE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SOURCE / d) for d in ("src/engine/gold", "src/engine/runtime_host", "src/protocol")]
 
 from gold_audit_proof import GoldReport
+from gold_chain_rules import AUTONOMOUS_AUDIT_RULES
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope
 from light_ticket_cycle import LightTicketCycle
 from open_ticket_assignments import OpenTicketAssignments
@@ -212,6 +213,41 @@ class Expiry(unittest.TestCase):
 
     def test_range_38_different_owner(self):
         self.reassign(BOB)
+
+    def audits(self, requests):
+        """What this node knows of the audits: the requests whose two audits are done."""
+        self.g.open_audits = SimpleNamespace(autonomous=SimpleNamespace(
+            audited_reports=lambda: requests, placed_ranges=lambda tip: frozenset()))
+
+    def test_a_report_audited_twice_waits_for_its_block_past_its_hour(self):
+        """Alex, 7 Dec 2026: two audits passed, the ticket waits for its block and no longer expires. Tickets 201, 412 and
+        472 of bench zero-doublon76 were given to a second miner because no block came for 27 minutes."""
+        done, other = self.stage(reservation(26)), self.stage(reservation(59))
+        self.audits(frozenset({done.request}))
+        self.now += 3 * HOUR
+        self.assertEqual(self.candidates(), [59, 70, 91], "only the ticket without its audits is offered again")
+        self.assertEqual([proof for proof, _, _ in self.archive()], [other.lease_wire()])
+        self.g.roots[BLOCK], self.g.tip = self.batch(done), BLOCK
+        self.assertNotIn(26, self.candidates())
+        self.assertEqual(self.settlement.batches.report_place(done.request, ALICE, 22)["block"], BLOCK)
+
+    def test_audits_lost_with_their_branch_give_the_ticket_back(self):
+        done = self.stage(reservation(26))
+        self.audits(frozenset({done.request}))
+        self.now += HOUR
+        self.assertNotIn(26, self.candidates())
+        self.audits(frozenset())
+        self.assertIn(26, self.candidates())
+
+    def test_a_node_that_just_started_gives_nothing_back_before_it_read_its_audits(self):
+        self.stage(reservation(26))
+        self.audits(None)
+        self.now += HOUR
+        with patch("planned_gold_settlement.rules_for", return_value=AUTONOMOUS_AUDIT_RULES):
+            self.assertNotIn(26, self.candidates())
+            self.assertEqual(self.archive(), [])
+            self.audits(frozenset())
+            self.assertIn(26, self.candidates())
 
     def test_restart_after_e_before_release(self):
         self.now += HOUR - 1

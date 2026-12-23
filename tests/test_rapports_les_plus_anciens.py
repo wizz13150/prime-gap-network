@@ -114,7 +114,7 @@ class StagedAtOnce(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "publications.sqlite"
             rounds = SimpleNamespace(service=SimpleNamespace(genesis="ab" * 32, gateway=SimpleNamespace(
-                gold_settlement=SimpleNamespace(database=path))))
+                gold_settlement=SimpleNamespace(database=path))), audited_reports=frozenset)
             self.assertIsNone(AutonomousRounds._staged(rounds), "no table: unreadable now, nothing is forgotten")
             soon, now = 1 << 40, 1
             rows = [(f"{i:064x}", f"{i + 7:064x}", bytes([i]) * (3000 + i)) for i in range(5)]

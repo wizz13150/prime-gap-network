@@ -69,6 +69,7 @@ class Node:
 
 class Miner:
     """A real ticket loop and a real audit handoff; only the node, the relays and the GPU are fakes."""
+    last = 1  # the loop ends as this ticket begins
 
     def __init__(self, folder, *, stage=None, audit_from=None):
         self.node, self.events, self.looks, self.lock = Node(), [], [], Lock()
@@ -116,7 +117,7 @@ class Miner:
             return assignment, "root"
         self.searched.add(assignment["ticket"])
         self.note(f"search {number}")
-        if number == 1:
+        if number == self.last:
             self.done.set()
             return assignment, "root"
         sleep(SEARCH)

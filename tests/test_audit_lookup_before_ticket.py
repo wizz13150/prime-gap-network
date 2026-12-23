@@ -303,8 +303,9 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
             handoff.replay_pending_replies(lambda: False)
             self.assertEqual(scanned[3:], ["d" * 64])
 
-    def test_autonomous_audits_are_requested_as_the_search_starts(self):
-        # A slow owner can reply while the card works. Never delay the request until the progress hook.
+    def test_autonomous_audits_are_requested_while_the_card_still_searches(self):
+        # A slow owner can reply while the card works: the request leaves with minutes of the ticket left, never before
+        # (an audit taken as the ticket began was closed to every other miner until its end).
         with tempfile.TemporaryDirectory() as folder:
             miner = Miner(folder)
             miner.handoff.autonomous = mock.Mock()
@@ -327,13 +328,15 @@ class NoAuditTakenAsATicketBegins(unittest.TestCase):
                 return ()
 
             @contextmanager
-            def progress(prepare, check):
-                miner.prepare = prepare
+            def progress(prepare, check, take_audits):
+                miner.prepare, miner.take_audits = prepare, take_audits
                 yield
 
             def search(assignment, run_job, on_native_finished=None):
                 if assignment["number"] == 0:
-                    self.assertEqual(len(calls), 2, "the card started without asking for its next audits")
+                    self.assertEqual(len(calls), 1, "audits asked for as the ticket began")
+                    miner.take_audits()
+                    self.assertEqual(len(calls), 2, "the card works on without asking for its next audits")
                     self.assertTrue(held.wait(2))
                     miner.prepare()
                 else:
