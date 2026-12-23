@@ -1770,7 +1770,7 @@ class LightWorkClient:
         result, gateway = self._exchange_with_gateway(*args) if include_gateway else (self._exchange(*args), None)
         if not result["ready"] or result["head_hash"] != head_hash or result.get("request_id") != report.request:
             raise WorkConnectionError("Gold report inclusion is outside the requested head")
-        if any(key in result and type(result[key]) is not bool for key in ("staged_here","audit_anchor_recovery")):
+        if any(key in result and type(result[key]) is not bool for key in ("staged_here","audit_anchor_recovery","audited")):
             raise WorkConnectionError("Invalid Gold report gateway observation")
         early_receipt = result.get("early_receipt")
         if early_receipt is not None and (type(early_receipt) is not dict

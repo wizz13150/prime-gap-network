@@ -2,6 +2,7 @@
 from dataclasses import replace
 from hashlib import sha256
 import sqlite3
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -155,6 +156,45 @@ class ProductionDeposits(unittest.TestCase):
         self.assertIsNone(self.p.miner.publish_audited_gold_followup("offline"))
         self.p.client.stage_compact_report.assert_called_once()
         self.p.client.submit_planned_gold.assert_not_called()
+
+    def audits(self, *requests):
+        """The two audits of these reports are done on this node."""
+        rounds = SimpleNamespace(audited_reports=lambda: frozenset(requests), placed_ranges=lambda tip: frozenset())
+        self.enterContext(patch.object(self.fx.service, "autonomous", rounds, create=True))
+        self.f.g.open_audits = self.fx.service
+
+    def test_the_gold_of_an_audited_report_outlives_its_hour(self):
+        """Alex, 7 Dec 2026: both audits done, the ticket waits for its block. Its Gold does too, or it would be lost."""
+        state = self.interrupt_first_gold()
+        self.audits(state["request"])
+        self.f.now += 3 * exp.HOUR
+        result = self.p.miner.publish_audited_gold_followup("offline", audit_handoff=self.fx.fixture.handoff)
+        self.assertTrue(result and result["accepted"])
+        self.assertIn(state["deposit"], self.templates[-1][14])
+        self.p.client.submit_planned_gold.assert_called_once()
+
+    def test_an_audited_report_missed_by_a_block_joins_the_next_one(self):
+        """Fable, 23 Dec 2026: past its hour it was never signed again, so that only one block could carry it."""
+        ordinary = self.ordinary(1466)
+        request = exp.reservation(1466).request
+        self.f.settlement.stage_report(ordinary)
+        neighbour = relay.ReportKind(self.f.g, clock=lambda: self.f.now)
+        self.f.now += 2 * exp.HOUR
+        self.f.g.tip = exp.BLOCK
+        self.fx.core.blocks.append(exp.BLOCK)
+        again = dict(self.f.payload(exp.reservation(1466)), count_root=ordinary["count_root"], deposit=ordinary["deposit"])
+        claim = exp.GoldReport(exp.CHAIN, request, 1466, 0, exp.ALICE, again["count_root"], again["scientific_root"],
+                               again["assigned_ticket"])
+        again["signature"] = exp.sign(exp.ALICE, claim.challenge(exp.BLOCK))
+        piece = relay.encode_report(exp.CHAIN, again)
+        self.assertEqual(neighbour.verify(piece), relay.STALE, "one audit is missing: its hour ends it")
+        with self.assertRaises(exp.InvalidScope):
+            self.f.settlement.stage_report(again)
+        self.audits(request)
+        self.assertIs(neighbour.verify(piece), True)
+        self.assertTrue(self.f.settlement.stage_report(again)["report_staged"])
+        self.assertEqual(self.f.db.execute("SELECT parent FROM compact_gold_reports").fetchall(), [(exp.BLOCK,)])
+        self.assertEqual(neighbour.pieces(), [piece])
 
     def test_lost_deposit_ack_recovers_the_first_gold(self):
         def lose_ack(*args, **options):

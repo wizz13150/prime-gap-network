@@ -578,7 +578,8 @@ class PlannedGoldSettlement:
         """Only for ranges with neither Gold nor qualified report at this exact Core head.
         Resolve the branch evidence before locking, then recheck tip and local evidence under lock."""
         g, tip, now = self.gateway, head["head_hash"], int(store.clock())
-        # One hour, also for a report a block carries, once the chain settles one report per range.
+        # One hour, also for a report a block carries, once the chain settles one report per range; not for a report
+        # whose two audits are done (below).
         unique = rules_for(g.genesis).unique_tickets_active(head["head_height"] + 1)
         with closing(sqlite3.connect(self.database)) as db:
             window = json.dumps([f"{n:016x}" for n in ranges])

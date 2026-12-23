@@ -209,6 +209,7 @@ class CompactGoldBatches:
         parent, winner = payload["head_hash"], payload["request_id"]
         head = g._ready_head(parent, "Gold report batch")
         key = g.genesis,parent,winner
+        audited = audited_reports(g) or ()  # read before the write lock: its own lock can wait for Core
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 # An accepted place may have arrived after the ordinary staging
@@ -243,14 +244,14 @@ class CompactGoldBatches:
                         JOIN compact_gold_deposits d USING(genesis,request_id,proof)
                         WHERE m.genesis=? AND m.parent=? AND m.winner=? AND b.block IS NULL
                         AND d.deadline<=? AND m.request_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1""",
-                        (*scope, now, json.dumps(list(audited_reports(g) or ())))).fetchone()
+                        (*scope, now, json.dumps(list(audited)))).fetchone()
                     if expired:
                         db.execute("DELETE FROM compact_gold_batch_members WHERE genesis=? AND parent=? AND winner=?", scope)
                         db.execute("DELETE FROM compact_gold_batches WHERE genesis=? AND parent=? AND winner=?", scope)
                         batch = None
                 if batch is None:
                     batch_owner = winner
-                    root = self._create(db, key, head["head_height"] + 1, retry=retry)
+                    root = self._create(db, key, head["head_height"] + 1, retry=retry, audited=audited)
                 else:
                     batch_owner, root = batch
                 position,path = db.execute("""SELECT position,path FROM compact_gold_batch_members
@@ -955,7 +956,7 @@ class CompactGoldBatches:
                 remaining -= len(script)
                 yield request, identity, script, proof
 
-    def _create(self, db, key, height=None, *, retry=None):
+    def _create(self, db, key, height=None, *, retry=None, audited=()):
         genesis,parent,winner=key
         if height is None and rules_for(genesis).autonomous_audits_from:
             height = self.gateway._call("getblockheader", [parent])["height"] + 1
@@ -987,14 +988,13 @@ class CompactGoldBatches:
             # First the tickets whose hour ends first: a report left out of more than prior_anchor_reach blocks loses
             # the draw of its finished audits, and both are computed again (ticket 414 of bench zero-doublon67,
             # 22 Dec 2026: 42 places a block, given by range number).
-            audited = json.dumps(list(audited_reports(self.gateway) or ()))
             staged = db.execute(f"""SELECT {columns},d.script
                     FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
                     JOIN compact_gold_deposits d USING(genesis,request_id,proof)
                     WHERE r.genesis=? AND r.parent=?
                     AND (d.deadline>? OR r.request_id IN (SELECT value FROM json_each(?)))
                     ORDER BY r.request_id<>?,d.deadline,r.request_id LIMIT ?""",
-                    (genesis,parent,now,audited,winner,limit))
+                    (genesis,parent,now,json.dumps(list(audited)),winner,limit))
             candidates, following = [], next(staged, None)
             if following is None or following[0] != winner:
                 raise InvalidScope("Missing or expired winning deposit")
@@ -1476,7 +1476,7 @@ class CompactGoldBatches:
         g._ready_head(head["head_hash"], "Gold report inclusion")
         result = {"schema": "PGN_LIGHT_COMPACT_INCLUSION_V1", **head, "request_id": request,
                   "inclusion": inclusion, "staged_here": staged_here, "confirmed_report": canonical,
-                  "audit_anchor_recovery": recoverable}
+                  "audit_anchor_recovery": recoverable, "audited": request in (audited_reports(g) or ())}
         if unbound is not None and inclusion is None:
             result["unbound_ticket"] = unbound
             rules = rules_for(g.genesis)

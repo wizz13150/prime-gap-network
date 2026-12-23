@@ -511,7 +511,8 @@ class CompactAuditHandoff:
                         except ValueError as error:
                             self._attention("Retained reservation needs attention", error)
                             continue
-                        if lease.deadline <= time():
+                        # Both audits done, it waits for its block without an hour, signed again on each new head.
+                        if lease.deadline <= time() and observation.get("audited") is not True:
                             continue
                     if cancelled is not None and cancelled():
                         return

@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from fractions import Fraction
 from hashlib import sha256
 import json
-from math import log
+from math import inf, log
 import re
 from random import uniform
 from subprocess import SubprocessError
@@ -1871,7 +1871,9 @@ class LightTicketCycle:
         lease = SelfReservation.from_lease(chain, request, number, self.script, state["assigned_ticket"])
         planned = with_ticket_hour(dict(assigned_ticket=state["assigned_ticket"]), chain)
         now = time()
-        if not lease.issued <= now < lease.deadline:
+        # Both audits done, the report waits for its block past its hour: so does its Gold.
+        late = now >= lease.deadline
+        if now < lease.issued or (late and "deposit" not in state):
             return _FOLLOWUP_QUIET
         if (request != lane_request(chain, anchor, number)
                 or not self.verify(self.script, lease.challenge(), lease.signature)):
@@ -1883,6 +1885,8 @@ class LightTicketCycle:
             view = self.client.observe_compact_report(parent, report)
         except (WorkConfirmedReportMismatch, WorkOtherReportIncluded):
             return _FOLLOWUP_QUIET
+        if late and view.get("audited") is not True:
+            return _FOLLOWUP_QUIET
         placed = view.get("inclusion")
         if view.get("confirmed_report") is not None or view.get("unbound_ticket") is not None:
             return _FOLLOWUP_QUIET
@@ -1893,7 +1897,7 @@ class LightTicketCycle:
         # Reuse the assignment check cadence and the original signed deadline.
         def wait_for_evidence():
             now = monotonic()
-            remaining = min(planned[TICKET_HOUR_ENDS] - now, lease.deadline - time())
+            remaining = HOUR if late else min(planned[TICKET_HOUR_ENDS] - now, lease.deadline - time())
             self._member_rechecks[request] = now + min(ASSIGNMENT_CHECK_SECONDS, max(0, remaining) / 2)
             return None
 
@@ -1920,7 +1924,7 @@ class LightTicketCycle:
         # retry. A live autonomous deposit must be admitted again on this parent.
         pending = self.outbox.root / "gold-pending-publication.json"
         def stop():
-            return stopping() or ticket_hour_over(planned) or time() >= lease.deadline
+            return stopping() or (not late and (ticket_hour_over(planned) or time() >= lease.deadline))
 
         def changed():
             return (self._ready_head() != parent or stop() or not path.is_file()
@@ -1961,7 +1965,7 @@ class LightTicketCycle:
         if not frontier:
             return _FOLLOWUP_QUIET
         prepared, error = self._prepare_gold_certificates(
-            builder, work, body, frontier, stopping=stop, retry_until=planned[TICKET_HOUR_ENDS])
+            builder, work, body, frontier, stopping=stop, retry_until=inf if late else planned[TICKET_HOUR_ENDS])
         if not prepared:
             return _FOLLOWUP_QUIET
         with publication_lock if publication_lock is not None else nullcontext():

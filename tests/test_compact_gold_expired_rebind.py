@@ -205,6 +205,18 @@ class RetainedReport(unittest.TestCase):
         self.assertEqual([(r.request, inc) for _, _, r, inc in planned], [(self.old.request, inclusion)])
         self.pub.client.stage_compact_report.assert_not_called()
 
+    def test_past_its_hour_only_an_audited_report_is_signed_again(self):
+        self.f.now = self.old.deadline + 1
+        observe, send = self.pub.client.observe_compact_report, self.pub.client.stage_compact_report
+        observe.side_effect, send.side_effect = None, None
+        for answer in ({}, dict(audited=False)):  # a node of the version before says nothing
+            observe.return_value = dict(inclusion=None, staged_here=False, **answer)
+            self.assertEqual(list(self.handoff._inspect(exp.BLOCK, rebind=True)), [])
+        send.assert_not_called()
+        observe.return_value = dict(inclusion=None, staged_here=False, audited=True)
+        self.assertEqual(list(self.handoff._inspect(exp.BLOCK, rebind=True)), [])
+        self.assertEqual([(c.args[1], c.args[2].request) for c in send.call_args_list], [(exp.BLOCK, self.old.request)])
+
     def test_head_change_or_disconnection_still_propagates(self):
         for error in (WorkHeadChanged("tip moved"), WorkServiceUnavailable("disconnected")):
             with self.subTest(error=type(error)):

@@ -262,7 +262,7 @@ class ReportKind:
                                                    claim.owner, claim.assigned_ticket)
             except (TypeError, ValueError):
                 return False
-            if piece.deadline <= int(self.clock()):
+            if piece.deadline <= int(self.clock()) and claim.request not in (audited_reports(g) or ()):
                 return STALE
         if autonomous:
             try:
