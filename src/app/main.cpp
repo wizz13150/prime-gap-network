@@ -1312,6 +1312,20 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   pgn::ui::addProfileTool(toolsButton,title,[dialog]{dialog->show();dialog->raise();dialog->activateWindow();});};
  auto* engineConfiguration=pgn::ui::createEngineConfigurationView(root);addTool("Engine configuration",engineConfiguration);
  inspectEngineConfiguration=engineConfiguration;
+ // Alex, 23 Dec 2026: a node that no longer answers can be restarted from here, right under Engine configuration.
+ if(useLocalCore){
+  const auto restartNode=std::make_shared<QPointer<QPushButton>>();
+  *restartNode=pgn::ui::addProfileTool(toolsButton,"Restart node",[&window,&inspectWallet,restartNode]{
+   if(!inspectWallet||!*restartNode||window.property("pgn_closing").toBool())return;
+   if(QMessageBox::question(&window,"Restart node","Restart the node of this computer?\nIt stops cleanly, then starts again. Mining pauses until it is back.",
+       QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes||!*restartNode)return;
+   (*restartNode)->setEnabled(false);(*restartNode)->setText("Restarting node…");
+   pgn::ui::restartWalletCore(inspectWallet,[alive=QPointer<QWidget>(&window),restartNode](QString error){
+    if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}
+    if(!error.isEmpty()&&alive)QMessageBox::warning(alive,"Restart node",error);
+   });
+  });
+ }
  addTool("Scientific archive · exact source records",lensArchive);
  // CPU inventory is observational. A discovered host cannot start work through this probe.
  auto cpuEndpoints=std::make_shared<QList<pgn::mining::CpuInventoryEndpoint>>();

@@ -18,9 +18,10 @@ enum class CoreRpcChannel {Inspection, General};
 enum class CoreLinkState {Starting};
 struct Epoch {bool matches(Epoch)const{return true;}};
 struct CoreRuntime : QObject {
- bool connected_{}, live{}, launching{}, stopping_{}, suspended{};
+ bool connected_{}, live{}, launching{}, stopping_{}, suspended{}, stopWanted_{};
+ int busyAnswers{};
  bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
- int stopCalls{};
+ int stopCalls{}, busyStops{};
  std::function<void()> onStopped;
  std::unique_ptr<QLockFile> ownershipLock_;
  QElapsedTimer clock_, managedUpgradeRetry_;
@@ -28,12 +29,14 @@ struct CoreRuntime : QObject {
  bool startPending()const{return launching;}
  qint64 processId()const{return live?1:0;}
  bool processAlive()const{return live;}
+ void launch(){}
  Epoch epoch(){return {};}
  void suspendRecoveryForMaintenance(){suspended=true;}
  void report(QString){}
  void setLinkState(CoreLinkState,QString){}
  void rpc(QString method,QJsonArray,std::function<void(QJsonValue,QString)> reply,bool,int,QString,CoreRpcChannel){
   if(method!="stop" || !live || !suspended || !connected_)std::abort();
+  if(busyAnswers>0){--busyAnswers;++busyStops;reply({},"timeout");return;}  // every worker of the node is taken
   ++stopCalls;
   reply({},{});  // Request acknowledged. Exit is a separate observation.
  }
@@ -43,6 +46,8 @@ struct CoreRuntime : QObject {
  }
  void stop();
  void stopOwned();
+ void askStopAgain();
+ void withdrawStop(){stopWanted_=false;}
 };
 //@stop
 }
@@ -69,7 +74,7 @@ int main(int argc,char** argv){
  QApplication app(argc,argv);
  const auto mode=app.arguments().at(1);
  const bool useLocalCore=mode!="remote", goldOnlyTestnet=true;
- const bool owns=mode=="owned"||mode=="launch";
+ const bool owns=mode=="owned"||mode=="launch"||mode=="busy";
  QWidget window;
  pgn::ui::WalletCoreView view;
  QWidget* inspectWallet=&view;
@@ -85,6 +90,7 @@ int main(int argc,char** argv){
  core.launching=mode=="launch";
  core.live=owns;
  core.connected_=owns&&!core.launching;
+ if(mode=="busy")core.busyAnswers=2;
  if(owns){
   core.ownershipLock_=std::make_unique<QLockFile>(profile);
   if(!core.ownershipLock_->tryLock())return 11;
@@ -107,18 +113,18 @@ int main(int argc,char** argv){
   core.connected_=true;
  }
  QElapsedTimer deadline; deadline.start();
- while(!closed&&!core.stopCalls&&deadline.elapsed()<3000)
+ while(!closed&&!core.stopCalls&&deadline.elapsed()<6000)
    QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents,20);
  QCoreApplication::processEvents();
  if(core.stopCalls){
   early|=closed||next.tryLock();
   core.observeExit();
  }
- while(!closed&&deadline.elapsed()<3000)
+ while(!closed&&deadline.elapsed()<6000)
    QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents,20);
  const bool reopened=next.tryLock();
  const bool untouched=external.isLocked()&&!secondOwner.tryLock();
- QJsonObject result{{"closed",closed},{"early",early},{"stops",core.stopCalls},
+ QJsonObject result{{"closed",closed},{"early",early},{"stops",core.stopCalls},{"busy",core.busyStops},
                     {"reopened",reopened},{"external_preserved",untouched},
                     {"held_until_verified",held},{"callbacks",callbacks}};
  puts(QJsonDocument(result).toJson(QJsonDocument::Compact).constData());

@@ -601,9 +601,9 @@ QWidget#pgn-profile-panel QPushButton:disabled {background:#0c1f25;color:#56747a
 }
 
 // Adds a tool window to the bottom of the profile window, as a real button.
-inline void addProfileTool(QPushButton* profileButton, const QString& title, std::function<void()> open) {
+inline QPushButton* addProfileTool(QPushButton* profileButton, const QString& title, std::function<void()> open) {
     auto* tools = profileButton->findChild<QWidget*>("pgn-profile-tools");
-    if (!tools) return;
+    if (!tools) return nullptr;
     auto* button = new ProfileToolButton(title, tools);
     button->setObjectName("pgn-profile-tool");
     tools->layout()->addWidget(button);
@@ -612,6 +612,7 @@ inline void addProfileTool(QPushButton* profileButton, const QString& title, std
         if (menu) menu->hide();
         open();
     });
+    return button;
 }
 
 // Adds an on/off switch to the bottom of the profile window. The window stays open when it is used.

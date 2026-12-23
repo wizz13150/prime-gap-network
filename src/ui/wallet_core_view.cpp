@@ -708,12 +708,12 @@ QJsonObject walletCoreDiagnosticWallets(QWidget* widget){
  result.insert("folder_exists",QFileInfo(manager->walletDirectory()).isDir());
  return result;
 }
-static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QString)> done,const QString& timeoutMessage){
+static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QString)> done,const QString& timeoutMessage,bool silent=false){
  const QPointer<pgn::wallet::CoreRuntime> core(view->networkRuntime());
  core->suspendRecoveryForMaintenance();
  if(core->startPending()){done("Core startup or ownership recovery is still in progress");return;}
  if(!core->processId()){done({});return;}
- if(!core->connected()){done("Core is not verified and connected; no shutdown was attempted");return;}
+ if(!core->connected()&&!silent){done("Core is not verified and connected; no shutdown was attempted");return;}
  auto settled=std::make_shared<bool>(false);auto* timer=new QTimer(core);timer->setSingleShot(true);const auto previous=core->onStopped;
  core->onStopped=[core,timer,settled,previous,done]{
   if(*settled)return;*settled=true;timer->stop();timer->deleteLater();
@@ -721,9 +721,9 @@ static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QStri
   QTimer::singleShot(0,core.data(),[core,previous,done]{if(core)core->onStopped=previous;if(previous)previous();done({});});
  };
  QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage]{
-  if(*settled)return;*settled=true;timer->deleteLater();if(core)core->onStopped=previous;done(timeoutMessage);
+  if(*settled)return;*settled=true;timer->deleteLater();if(core){core->withdrawStop();core->onStopped=previous;}done(timeoutMessage);
  });
- timer->start(30000);core->stop();
+ timer->start(60000);core->stop(); // asked again every few seconds while Core is busy
 }
 void stopWalletCoreForUpdate(QWidget* widget,std::function<void(QString)> done){
  auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
@@ -757,6 +757,15 @@ void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done){
  QObject::connect(timer,&QTimer::timeout,view,check);
  timer->start();
  QTimer::singleShot(0,timer,check);
+}
+void restartWalletCore(QWidget* widget,std::function<void(QString)> done){
+ auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
+ const QPointer<pgn::wallet::CoreRuntime> core(view->networkRuntime());
+ // A node that no longer answers is the reason to restart it: it is asked to stop until it does.
+ stopVerifiedWalletCore(view,[core,done=std::move(done)](QString error){
+  if(core&&!core->startPending())core->launch(); // held stop: the same node stays, its watch resumes
+  done(error);
+ },QStringLiteral("The node is still busy and did not stop. It was left running; try again in a minute."),true);
 }
 void readWalletSigningIdentity(QWidget* widget,const QString& address,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->serviceWalletRequest("getaddressinfo",{address},std::move(consume));else consume({},"Wallet signing identity unavailable");}
 void requestWalletAudit(QWidget* widget,const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->auditRequest(method,params,std::move(consume));else consume({},"Wallet audit view unavailable");}

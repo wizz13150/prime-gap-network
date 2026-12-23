@@ -53,6 +53,11 @@ class CloseOwned(unittest.TestCase):
         self.assertTrue(data["held_until_verified"])
         self.assertEqual((data["stops"], data["callbacks"]), (1, 1))
 
+    def test_busy_node_is_asked_again(self):
+        # 23 Dec 2026: asked once only, a node with every worker taken left Horizon open for 30 seconds.
+        data = self.exercise("busy")
+        self.assertEqual((data["busy"], data["stops"], data["callbacks"]), (2, 1, 1))
+
     def test_external_only_no_stop(self):
         for mode in ("remote", "unattached"):
             with self.subTest(mode=mode):

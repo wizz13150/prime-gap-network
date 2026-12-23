@@ -35,6 +35,8 @@ public:
  void reattach();
  void applyChainBootstrap();
  void stop();
+ // The caller no longer waits for the stop: a busy Core is not asked again.
+ void withdrawStop(){stopWanted_=false;}
  // Suspend background recovery before update code takes any early-return path.
  // This never stops or kills a process; stop() still uses verified native RPC.
  void suspendRecoveryForMaintenance();
@@ -139,6 +141,7 @@ private:
  bool departedOwnerAbsent()const;
  void recoveryTick();
  void stopOwned();
+ void askStopAgain();
  CoreRecoveryPolicy recovery_;
  QElapsedTimer recoveryTime_;QTimer recoveryClock_;
  RecoveryStorage recoveryStorage_;RecoveryLog recoveryLog_,startupErrorLog_;
@@ -187,7 +190,7 @@ private:
  QPointer<QNetworkReply> snapshotReply_;
  CoreLinkState linkState_{CoreLinkState::Starting};
  QString linkDetail_;
- bool checking_{},connected_{},launching_{},stopping_{},allowNew_{},orphanedStart_{};
+ bool checking_{},connected_{},launching_{},stopping_{},stopWanted_{},allowNew_{},orphanedStart_{};
  bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
  // Gold 551f12d3 return to the network after Core 1.0.28 forks (19 Dec 2026).
  // One -reindex-chainstate start per Core executable after an exact startup

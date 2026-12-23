@@ -531,7 +531,7 @@ bool CoreRuntime::processAlive(){
   const auto databaseFailure=confirmedExit&&exitKindAllowed&&same?faultEvidence_.databaseFailure():CoreDatabaseFailure::None;
   const bool recheckRefused=confirmedExit&&exitKindAllowed&&same&&faultEvidence_.nativeRecheckRejected()&&
    strandedForkGenesis(profile_.genesisHash);
-  ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=false;checking_=false;stopping_=false;walletChecking_=walletReady_=false;
+  ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=false;checking_=false;stopping_=stopWanted_=false;walletChecking_=walletReady_=false;
   peerBootstraps_.clear();walletManager_->invalidate();
   const auto startupError=confirmedExit&&exitKindAllowed?readCapturedLog(startupErrorLog_,4096):std::nullopt;
   const bool dataDirectoryRefused=startupError&&coreRefusedDataDirectory(
@@ -1805,7 +1805,15 @@ void CoreRuntime::suspendRecoveryForMaintenance(){
  if(chainBootstrap_)chainBootstrap_->cancel("Bootstrap interrupted for Core maintenance. Reconnect to resume.");
 }
 void CoreRuntime::stop(){
- suspendRecoveryForMaintenance();stopOwned();
+ suspendRecoveryForMaintenance();stopWanted_=true;
+ if(connected_)stopOwned();else askStopAgain(); // an owned Core too busy to answer is asked as soon as it does
+}
+void CoreRuntime::askStopAgain(){
+ const auto ownerEpoch=epoch();
+ QTimer::singleShot(1000,this,[this,ownerEpoch]{
+  if(!stopWanted_||stopping_||!ownerEpoch.matches(epoch())||!processAlive())return;
+  if(connected_)stopOwned();else askStopAgain();
+ });
 }
 void CoreRuntime::stopOwned(){
  if(!connected_||!processAlive()||stopping_)return;stopping_=true;clock_.start();
@@ -1823,6 +1831,9 @@ void CoreRuntime::stopOwned(){
     report("CORE UPDATE WAITING · retrying the graceful shutdown of the previous Core");
     return;
    }
+   // A Core whose workers are all busy misses the few seconds of one question.
+   // Asked once only, Horizon then waited 30 seconds for nothing (23 Dec 2026).
+   if(stopWanted_){report("Core is busy; asking it to stop again");askStopAgain();return;}
    report("Graceful Core stop unavailable; client left intact");
   }
   else report("CORE SHUTDOWN REQUESTED · waiting for actual process exit");
