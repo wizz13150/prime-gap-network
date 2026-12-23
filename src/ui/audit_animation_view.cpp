@@ -53,9 +53,10 @@ struct AuditAnimationView::Impl{
  }
  QJsonArray records;
  // One line under the band (Alex, 20 Dec 2026): what the pointer reads on the graph at the left, its legend and buttons at
- // the right. The audit counts belong to the animation; tab 01 lists them too. An error always shows.
+ // the right. The audit counts belong to the animation; tab 01 lists them too. An error shows unless the graph has been read:
+ // a computer that cannot draw in 3D still has its graph (23 Dec 2026).
  void arrangeLine(const QWidget& view){
-  const bool graph=graphShown()&&graphInfo&&!graphInfo->text().isEmpty()&&view.property("pgn_audit_animation_error").toString().isEmpty();
+  const bool graph=graphShown()&&graphInfo&&!graphInfo->text().isEmpty()&&(graphRead||view.property("pgn_audit_animation_error").toString().isEmpty());
   title->setVisible(!graphShown());status->setVisible(!graph);if(graphInfo)graphInfo->setVisible(graph);
  }
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
@@ -117,7 +118,10 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
    if(impl_->graphShown())impl_->showGraph();
   }
   impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
- impl_->surface->onError=[this](const QString& error){impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);impl_->arrangeLine(*this);};
+ impl_->surface->onError=[this](const QString& said){
+  // What a script of the page threw is no sentence for a reader; the property of the surface keeps it for a report.
+  const QString error=said.startsWith("Uncaught")?QStringLiteral("The 3D animation cannot be shown on this computer"):said;
+  impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);impl_->arrangeLine(*this);};
 #else
  impl_->status->setText("The articulated audit renderer is currently available on Windows");previewButton->setEnabled(false);box->addStretch();
 #endif
