@@ -77,8 +77,6 @@ CARD_WAIT_SECONDS = 3.0
 # being searched. The loop waits this long at most for the report it has just handed over to be staged, then asks
 # again (18 Dec 2026, bench lot131i: replaying that ticket behind a relay look stopped the GPU up to 14 s).
 STAGED_WAIT_SECONDS = 5.0
-# A card whose tickets take longer than this asks for the next one near the end only: its hour runs from the ask.
-RESERVE_AT_START_SECONDS = 15 * 60
 RESERVE_AGAIN_SECONDS = 10.0  # refused as this ticket started: asked again meanwhile
 
 
@@ -213,7 +211,6 @@ class LightTicketCycle:
         # One deadline per computing thread: concurrent computations never overwrite each other's.
         self._hour_ends = local()
         self._taken_in_a_row = 0
-        self._search_seconds = None  # how long this card's last ticket took
         # ticket -> Event set once the node has staged its report (see stream_planned, STAGED_WAIT_SECONDS)
         self._staging, self._staging_lock = {}, Lock()
         # "Stop after the current ticket" (Off menu, 19 Dec 2026): set by the worker's control pipe. No new ticket
@@ -497,11 +494,6 @@ class LightTicketCycle:
         """Whether this card may reserve its next ticket while it computes this one (LightWorkClient.ticket_worker)."""
         number = getattr(self.client, "ticket_worker", None)
         return callable(number) and number(round_index) != number(round_index + 1)
-
-    def _reserves_at_start(self, round_index):
-        """The next ticket is reserved as this one starts, for every miner (Alex, 23 Dec 2026). Only a card known to be
-        slow asks near the end: the hour of a ticket reserved at the start would run out."""
-        return self._holds_two_tickets(round_index) and (self._search_seconds or 0) <= RESERVE_AT_START_SECONDS
 
     def _ahead_of_the_card(self, anchor, number):
         """The next ticket, reserved while this one is computed. It is owed once its own calculation begins: stop after
@@ -1101,10 +1093,10 @@ class LightTicketCycle:
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
                 while not prepared_audit.done():
-                    # Nothing more is taken from here: an audit taken as a ticket begins would be closed to every
-                    # other miner until its end. A take already being signed must run first (keeping its completed
-                    # future through the ticket also stops the scan that rebinds reports on new heads), except when
-                    # the next ticket is in hand: the card never waits, that one yes is kept (_keep_ahead).
+                    # This request ends here: the next audits are asked for as the coming ticket starts. A take already
+                    # being signed must run first (keeping its completed future through the ticket also stops the scan
+                    # that rebinds reports on new heads), except when the next ticket is in hand: the card never
+                    # waits, that one yes is kept (_keep_ahead).
                     if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping() or (
                             next_in_hand and getattr(audit_handoff, "autonomous", None) is not None):
                         return None
@@ -1260,11 +1252,6 @@ class LightTicketCycle:
                     if prepared_audit is None or not prepared_audit.done():
                         early_lookup = audit_handoff.request_lookup()
 
-                def take_audits():
-                    nonlocal early_lookup
-                    if prepared_audit is not None and not stopping() and not self.draining():
-                        early_lookup = audit_handoff.request_lookup()
-
                 def start_closing_check(*, early=False):
                     if not next_preparation or final_validation or stopping():
                         return
@@ -1281,7 +1268,7 @@ class LightTicketCycle:
 
                     final_validation.append(network.submit(validate))
 
-                prefetch = (prepare_during_search(schedule_next, lambda: start_closing_check(early=True), take_audits)
+                prefetch = (prepare_during_search(schedule_next, lambda: start_closing_check(early=True))
                             if (prepare_during_search is not None and follow_gold_plan and audit_handoff
                                 and following and len(pending) + 1 < MAX_PENDING_REPORTS)
                             else nullcontext())
@@ -1293,8 +1280,13 @@ class LightTicketCycle:
                         if local_rounds:
                             raise
                 saved = self._planned_report_path(assignment["ticket"])
-                if follow_gold_plan and following is not None and self._reserves_at_start(round_index):
+                # The next ticket and its audits are reserved as this one starts, for every miner and however long a
+                # ticket takes (Alex, 23 Dec 2026): any wait stays behind the search.
+                if follow_gold_plan and following is not None and self._holds_two_tickets(round_index):
                     reserve_next(staged, at_start=True)
+                if (follow_gold_plan and prepared_audit is not None and not self.draining()
+                        and getattr(audit_handoff, "autonomous", None) is not None):
+                    early_lookup = audit_handoff.request_lookup()
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)
@@ -1306,14 +1298,11 @@ class LightTicketCycle:
                         self._in_hand = key
                         if key not in self._done:
                             self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else monotonic() + 3600.0)
-                    replayed, began = saved.is_file(), monotonic()
                     try:
                         try:
                             work, root = self.compute_planned(assignment, run_job, start_closing_check)
                         finally:
                             searched.set()
-                        if not replayed:
-                            self._search_seconds = monotonic() - began
                     except (TicketTaken, TicketHourOver) as error:
                         with self._drain_gate:
                             self._owed.pop(key, None)  # taken by another miner or its hour over: owed no more
