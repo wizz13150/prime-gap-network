@@ -194,6 +194,9 @@ int main(int argc,char** argv){
     check(totalButton->isChecked()&&!todayButton->isChecked(),"Initial segmented Total state lost");
     check(table->item(0,0)->data(Qt::UserRole)!=table->item(1,0)->data(Qt::UserRole),"Homonymous display names collapsed canonical identities");
     const auto rowId=[&](int row){return table->item(row,0)->data(Qt::UserRole).toString();};
+    // Ranked by validated tickets first (Robert, 23 Dec 2026); the exact volume below stays one click away.
+    check(find<QLabel>(*view,"pgn-social-loaded-3")->text().contains("Sorted by Tickets validated (descending)"),"Default ticket ranking is not explicit");
+    emit table->horizontalHeader()->sectionClicked(1);
     check(rowId(0)=="large"&&rowId(1)=="adjacent"&&rowId(2)=="zero"&&rowId(3)=="missing","Exact volume sort failed above 2^53 or missing value sorted as zero");
     check(table->item(0,1)->text()==social::leaderboardNumber("9007199254740993")&&table->item(0,1)->text()==table->item(1,1)->text(),"Scientific display fixture does not exercise equal rounded text");
     check(table->item(2,1)->text()=="0"&&table->item(3,1)->text()==QString::fromUtf8("—"),"Absent/explicit zero distinction failed");

@@ -196,7 +196,11 @@ public:
                         gold.insert(prime+":"+QString::number(gap));
                 }
             }
-            if(gold.size()<=observed){
+            // The best list keeps 100 rows, largest gaps first: when its last row is still a Gold, smaller Golds are missing
+            // from it and the counter alone is right (Robert, 23 Dec 2026: 100 shown, 401 found).
+            const auto best=history.value("best").toArray();const auto last=best.isEmpty()?QJsonObject{}:best.last().toObject();
+            const bool complete=best.size()<100||last.value("merit").toString().toDouble()<last.value("target_merit").toDouble();
+            if(complete&&gold.size()<=observed){
                 history.insert("distinct_gold_discoveries",QString::number(gold.size()));
                 history.insert("distinct_gold_complete",gold.size()==observed);
             }

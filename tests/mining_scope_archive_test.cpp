@@ -69,5 +69,17 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir dir
    require(a.scope().value("statistics").toObject().value("rosette_counts").isNull());
   }
  }
+ // More Golds than the 100 rows of the lists (Robert, 23 Dec 2026): the counter is shown, not the length of the list.
+ for(const int golds:{40,150}){
+  MiningScopeArchive a({},false,true);
+  for(int i=1;i<=golds;++i){
+   auto f=frame(i,10,1);f.insert("ticket_id",QString::number(i).rightJustified(64,'0'));auto scopes=f.value("scopes").toObject();auto ticket=scopes.value("ticket").toObject();
+   auto stats=ticket.value("statistics").toObject();stats.insert("at_or_above_target",1);
+   auto row=ticket.value("best").toArray().first().toObject();row.insert("merit","32.5");row.insert("target_merit",32.0);
+   ticket.insert("statistics",stats);ticket.insert("best",QJsonArray{row});ticket.insert("recent",QJsonArray{row});scopes.insert("ticket",ticket);f.insert("scopes",scopes);require(a.observe(f));
+  }
+  const auto seen=a.scope();require(seen.value("statistics").toObject().value("at_or_above_target").toVariant().toInt()==golds);
+  require(seen.contains("distinct_gold_discoveries")==(golds<100));
+ }
  std::cout<<"PASS "<<checks<<" compact archive checks\n";
 }

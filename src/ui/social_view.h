@@ -105,7 +105,7 @@ private:
     qint64 leaderboardCacheRevision_{};
     std::array<Page,4> pages_;QTabWidget* tabs_{};QLabel *account_{},*network_{},*status_{};QTimer autosave_;
     bool dirty_{},loadFailed_{},loadingDraft_{},chatPreedit_{};QString loadError_,replyId_,replyPostId_;
-    int sortColumn_{1};bool sortDescending_{true};
+    int sortColumn_{3};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
     QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QPushButton* previewChat_{};
     QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
