@@ -4,6 +4,7 @@ le ticket suivant, toute attente sera complètement invisible »).
 A node keeps one live ticket per worker number (voie B). A card has two numbers, its own and the one 32 above, and its
 rounds alternate between them. Nothing changes for the nodes: these tests ask the real door over HTTP."""
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -13,7 +14,8 @@ import self_reservations  # noqa: E402
 import light_ticket_cycle as cycle  # noqa: E402
 import test_pause_entre_deux_tickets as pause  # noqa: E402
 import test_self_ticket_planned_work as own  # noqa: E402
-import test_worker_tickets as tickets  # noqa: E402
+import test_fin_de_bail as lease_end  # noqa: E402
+import test_relay_self_reservations as relay  # noqa: E402
 from light_work_client import AHEAD_WORKERS  # noqa: E402
 
 
@@ -108,49 +110,55 @@ class NextTicket(base.ClientCase):
 
 
 class OwnNodeMiner(unittest.TestCase):
-    """The miner of a full node asks its own node: the same two numbers, signed with each request."""
+    """The requests of a full node's miner: its real gateway, reservation service and store. Only Core's two answers
+    and the signatures are simulated; the miner's loop is tested below."""
+    setUp, node = relay.RelaySelfReservationTest.setUp, relay.RelaySelfReservationTest.node
 
     def test_two_tickets_from_its_own_node(self):
-        case = tickets.WorkerTickets("test_two_workers_hold_two_tickets_each_once")
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        store, window = case.store(), list(range(1000, 1100))
+        owner = lease_end.OWNER_ONE
+        self.enterContext(mock.patch.object(relay, "NOW", int(time.time())))
+        self.enterContext(mock.patch.object(relay, "fake_sign", lease_end.fake_sign))
+        self.enterContext(mock.patch.object(relay, "fake_verify", lease_end.fake_verify))
+        self.enterContext(mock.patch.dict(self_reservations.WORKER_TICKETS_FROM, {own.CHAIN: 1}))
+        for module in (own.planned_work_gateway, light_work_client):
+            self.enterContext(mock.patch.object(module, "rules_for", lambda genesis: own.SELF_RESERVATION_RULES))
+        core, service, _ = self.node("own", owner)
         node = own.gateway()
-        asked = []
+        node.ticket_assignments, node.self_reservations, given = core.ticket_assignments, service, []
 
-        class Pieces(own.Service):
-            def reserve(self, now=None, worker=0):
-                asked.append(worker)
-                kept = store.reserve(tickets.Signer(own.ME), window, tickets.request_for, tickets.NOW, worker=worker)
-                piece = own.Piece()
-                piece.lease_wire = lambda: f"{kept.range:080x}"  # the test's signature is not a native one
-                return piece
-        node.self_reservations = Pieces()
-        node.ticket_assignments.signer.verify = lambda actor, signature, challenge: signature == signed[-1][0] == \
-            own.SIGNED and challenge == signed[-1][1]
-        signed = []
-
-        def sign(challenge):
-            signed.append((own.SIGNED, challenge))
-            return own.SIGNED
+        def lane(method, args):
+            self.assertEqual(method, "pgnpreviewticketlane")
+            given.append(max(service.store.live().values(), key=lambda piece: piece.lease_wire() == args[13]))
+            self.assertEqual(given[-1].lease_wire(), args[13])
+            return dict(verified_head=own.HEAD, verified_height=9, genesis=own.CHAIN, anchor=own.CHAIN, ticket_id="f6" * 32,
+                        request_id=given[-1].request, range=str(given[-1].range), start="10", end="20")
+        node._call = lane
         client = light_work_client.LightWorkClient("https://127.0.0.1:1", own.CHAIN, base.PIN)
+        client._owned_work = "own node"
         status = dict(genesis=own.CHAIN, head_hash=own.HEAD, head_height=9, ready=True, early_gold_audits=True,
-                      gold_lease_epoch=True, ticket_plan=dict(anchor=own.ANCHOR, gold_plan_active=True))
+                      gold_lease_epoch=True, ticket_plan=dict(anchor=own.CHAIN, gold_plan_active=True))
         client._status_observation = lambda **options: (status, "own node")
+        client.planned_work = lambda anchor, script, number, head, *, gateway=None, **options: node.planned_work(
+            dict(anchor=anchor, actor_script=script, round=number, head_hash=head, **options))["work"]
 
-        def planned_work(anchor, script, number, head, *, gateway=None, **options):
-            return node.planned_work(dict(anchor=anchor, actor_script=script, round=number, head_hash=head, **options))["work"]
-        client.planned_work = planned_work
-        rules = mock.patch.object(own.planned_work_gateway, "rules_for", lambda genesis: own.SELF_RESERVATION_RULES)
-        with rules, mock.patch.object(light_work_client, "rules_for", lambda genesis: own.SELF_RESERVATION_RULES), \
-                mock.patch.object(type(client), "door_dialogue", False), \
-                mock.patch.dict(self_reservations.WORKER_TICKETS_FROM, {own.CHAIN: 1}):
-            self.assertFalse(client.is_newcomer(), "its own node keeps no places for newcomers")
-            leases = [client.observe_planned_work(own.ANCHOR, own.ME, number, engine_contract=True,
-                                                  ticket_signer=sign)["assigned_ticket"] for number in (0, 1, 0, 1)]
-        self.assertEqual(asked, [0, AHEAD_WORKERS, 0, AHEAD_WORKERS])
-        self.assertNotEqual(leases[0], leases[1])
-        self.assertEqual(leases[:2], leases[2:], "asked again, each round keeps its ticket and its hour")
+        def ask(number):
+            client.observe_planned_work(own.CHAIN, owner, number, engine_contract=True,
+                                        ticket_signer=lambda challenge: lease_end.fake_sign(owner, challenge))
+            return given[-1]
+        self.assertFalse(client.is_newcomer(), "its own node keeps no places for newcomers")
+        first, second = ask(0), ask(1)
+        self.assertEqual((first.worker, second.worker), (0, AHEAD_WORKERS))
+        self.assertNotEqual(first.range, second.range)
+        self.assertEqual([ask(0), ask(1)], [first, second], "asked again, each keeps its ticket and its hour")
+        done = [first.range, second.range]
+        for number, lease in ((2, first), (3, second)):  # each report frees its own number only
+            lease_end.stage_report(service.store, lease)
+            service.own_report_staged(lease.request, lease.range, owner, lease.lease_wire()).join(10)
+            following = ask(number)
+            self.assertEqual(following.worker, lease.worker)
+            self.assertNotIn(following.range, done)
+            done.append(following.range)
+        self.assertEqual(ask(2).range, done[2], "the end of number 32 left the ticket of number 0")
 
 
 class TwoNumbers(pause.Node):
