@@ -1,6 +1,7 @@
 """PGN-N15-2/3 LB. Synthetic ledger and transport. No node, network or wallet."""
 from hashlib import sha256
 import json
+from math import log
 import unittest
 from unittest.mock import patch
 
@@ -86,10 +87,13 @@ class LateReport(AuditFork):
         payload = r.pushed_payload(bytes.fromhex(sent[0]), r.ROSETTE_TAG)
         records = list(awards.rosette_claims(payload))
         target = int(json.loads(original)["body"]["target_numerator"])
-        self.assertEqual(len(records), 1)
+        # Every near miss a target may still pay, 24.5 and up: the node keeps those of the block that takes the report.
+        self.assertEqual(len(records), 8)
         for request, lower, gap in records:
             self.assertEqual(request, data.REQUEST)
-            self.assertEqual(awards.rosette(lower, gap, target), awards.RED)
+            self.assertIn(awards.rosette(lower, gap, 55 * 32768), (awards.SILVER, awards.BRONZE, awards.RED))
+        paid = [gap for _, lower, gap in records if gap * 65536 / log(lower) >= target - 3 * 65536]
+        self.assertEqual(len(paid), 1)
 
     def test_active(self):
         self.exercise("active")

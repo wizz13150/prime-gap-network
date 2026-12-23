@@ -7,6 +7,7 @@ a near miss already paid, so a claim held by many nodes is still paid once.
 """
 
 from contextlib import closing
+from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import chain
 import json
@@ -33,8 +34,8 @@ MAX_WAITING = 8192      # claims held before neighbours' ones wait at their send
 _ANNOUNCED_BYTES = 8 << 20
 # Claims handed over with their report, before a block carries its audit: Core cannot judge them yet. They wait here
 # like Bitcoin's orphan transactions for their parent (TxOrphanage), bounded, and are judged again at each new head.
-MAX_EARLY = 4096
-MAX_EARLY_BYTES = 16 << 20
+MAX_EARLY = 16384
+MAX_EARLY_BYTES = 64 << 20
 MAX_EARLY_REPORT_BYTES = 2 * MAX_GOLD_SCRIPT_BYTES  # what one rosette-claims call can carry
 _EARLY_LIFETIME = 2 * 3600  # the ticket hour, then as long again for its audit to reach a block
 _EARLY_STATES = 100         # keys per getpgnauditstate call (Core's batch bound)
@@ -111,6 +112,24 @@ def claim_position(entry):
         reader.take(64)
     reader.end()
     return request, lower
+
+
+def _below_window(entry, target_q16):
+    """Whether this near miss is more than three below the Gold target: no block pays it."""
+    try:
+        reader = Reader(entry)
+        reader.take(36)
+        reader.count()
+        reader.take(32 * reader.count())
+        reader.field(len(entry))
+        pair = Reader(reader.field(len(entry)))
+        pair.domain(b"PGN certified gap V" + (b"2" if pair.data[19:20] == b"2" else b"1") + b"\0")
+        lower, gap = pair.integer(), pair.integer()
+        with localcontext() as context:
+            context.prec = 60
+            return gap * 65536 < Decimal(lower).ln() * (target_q16 - 3 * 65536)
+    except ValueError:
+        return False  # Core judges it
 
 
 def gold_position(proof):
@@ -201,6 +220,7 @@ class CompactGoldRosettes:
         self.revision = 0       # moves with the waiting claims: the relay rebuilds its list only then
         self._swept = None, None
         self._ripened = None    # the head at which the early claims were last judged
+        self._seen = None, None  # a head and its Gold target: preview shows the early claims it would pay
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_rosette_claims (
                        genesis TEXT NOT NULL, gap TEXT NOT NULL, entry BLOB NOT NULL,
@@ -303,6 +323,8 @@ class CompactGoldRosettes:
                         continue
                     if not bindings.get(scope):
                         continue
+                    if source is early and self._seen[1] and _below_window(entry, self._seen[1]):
+                        continue
                     group = pairs.setdefault(scope, {})
                     if pair in group or len(group) >= 128:
                         continue
@@ -402,16 +424,18 @@ class CompactGoldRosettes:
         except ValueError:
             raise InvalidScope("Expected a canonical Gold rosette claim output") from None
         head = self.gateway._ready_head(payload["head_hash"], "Gold rosette claims")
-        tip, requests, processed = head["head_hash"], None, ()
+        tip, requests, processed, small = head["head_hash"], None, (), 0
         try:
             rows = self._checked(tip, payload["claims"])
         except InvalidScope:
             requests = self._too_early(tip, payload["claims"])
             # Its audit may already be in a block, one claim of it refused for another reason: judged now.
-            rows, processed = self._judge(tip, sorted(self._audited(tip, requests)))
+            rows, processed, small = self._judge(tip, self._audited(tip, requests))
+            self._see_target(tip)
         self.gateway._ready_head(tip, "Gold rosette claims")
         self._keep(tip, rows, processed)
-        early = 0 if requests is None else self._waiting_for(requests)
+        # A near miss no block pays is not refused: its owner would send the others again one by one.
+        early = 0 if requests is None else self._waiting_for(requests) + small
         if requests is not None and not rows and not early:
             raise InvalidScope("Rosette claim rejected at the selected Gold tip")
         return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": len(rows), "early": early,
@@ -505,11 +529,12 @@ class CompactGoldRosettes:
                               (self.gateway.genesis, *requests)).fetchone()[0]
 
     def _audited(self, head, requests):
-        """The requests whose audit a block of this branch carries: Core judges their near misses from then on. Core
+        """The requests whose audit a block of this branch carries, each with the height of the block that took its
+        report: Core judges their near misses from then on, with the Gold target of that block. Core
         lists the audit of a Gold under its request, and the one of a ticket without a Gold under a key of its own
         (planned_gold_settlement asks both too): fifty requests a call, Core's own batch bound being a hundred."""
         from ticket_intent import _id, _script, _tagged_hash
-        genesis, audited = self.gateway.genesis, set()
+        genesis, audited = self.gateway.genesis, {}
         with closing(sqlite3.connect(self.database)) as db:
             # In one row: a question a request keeps this thread waiting among busy ones (autonomous_rounds._staged).
             (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,actor_script)) FROM compact_gold_reports
@@ -526,16 +551,30 @@ class CompactGoldRosettes:
             rows = self.gateway._call("getpgnauditstate", [0, len(keys), None, list(keys), head])
             if type(rows) is not list:
                 raise CoreObservationError("Unreadable audit state")
-            audited.update(keys[row["request_id"]] for row in rows
-                           if type(row) is dict and row.get("audited") is True and row.get("request_id") in keys)
+            for row in rows:
+                if type(row) is dict and row.get("audited") is True and row.get("request_id") in keys:
+                    jobs = row.get("jobs") or [{}]
+                    audited[keys[row["request_id"]]] = jobs[0].get("issued")
         return audited
 
-    def _judge(self, head, requests):
-        """Core's verdict at this head on the early claims of these audited reports: (verified rows, judged wires).
-        Nothing is written here. A batch never exceeds the native limit nor holds two claims of one near miss; one
-        claim refused leaves the others through (_qualified)."""
-        genesis, rows, processed = self.gateway.genesis, [], []
-        for request in requests:
+    def _target_q16(self, block):
+        target = self.gateway._call("getblockheader", [block]).get("merit_target_q16")
+        return target if type(target) is int and target > 3 * 65536 else None
+
+    def _see_target(self, head):
+        if self._seen[0] != head:
+            self._seen = head, self._target_q16(head)
+
+    def _judge(self, head, audited):
+        """Core's verdict at this head on the early claims of these audited reports: (verified rows, judged wires, how
+        many are too small). A miner hands over every near miss a target may still pay (_offer_rosettes); those the
+        target of the block that took the report does not pay stop here. Nothing is written here. A batch never exceeds
+        the native limit nor holds two claims of one near miss; one claim refused leaves the others through (_qualified).
+        """
+        genesis, rows, processed, small, targets = self.gateway.genesis, [], [], 0, {None: None}
+        for request, height in audited.items():
+            if height not in targets:
+                targets[height] = self._target_q16(self.gateway._call("getblockhash", [height]))
             with closing(sqlite3.connect(self.database)) as db:
                 wires = [wire for wire, in db.execute("""SELECT entry FROM compact_gold_rosette_early
                                                          WHERE genesis=? AND request=? ORDER BY rowid""",
@@ -547,6 +586,9 @@ class CompactGoldRosettes:
                 if key is None or key in keys:
                     continue
                 keys.add(key)
+                if targets[height] and _below_window(wire, targets[height]):
+                    small += 1
+                    continue
                 try:
                     rosette_batch((k, w) for _, k, w in chunk + [(None, key, wire)])
                     chunk.append((None, key, wire))
@@ -562,7 +604,7 @@ class CompactGoldRosettes:
                     rows += self._qualified(head, part)
                 except ValueError:
                     continue  # a single claim over the native limit: it never rides
-        return rows, processed
+        return rows, processed, small
 
     def _ripen(self, head):
         """At each new head, once: drop the early claims past their lifetime, read the audit state of every waiting
@@ -582,9 +624,10 @@ class CompactGoldRosettes:
             self._ripened = head
             return
         try:
+            self._see_target(head)
             known = self._audited(head, requests)  # once: one call per fifty requests
             audited = [request for request in requests if request in known]
-            rows, processed = self._judge(head, audited[:_EARLY_JUDGED])
+            rows, processed, _ = self._judge(head, {request: known[request] for request in audited[:_EARLY_JUDGED]})
             self.gateway._ready_head(head, "early rosette claims")
         except (CoreObservationError, HeadChanged, InvalidScope):
             return  # nothing written: the claims stay for the next turn
