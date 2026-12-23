@@ -466,6 +466,30 @@ inline void runStartupCache(const QString& scratch)
         status->text().startsWith("Ranks among the 1 miner loaded") && status->text().contains("updated") && more->isEnabled(), "Verified refresh did not replace stale data");
     expect(QThreadPool::globalInstance()->waitForDone(5000), "Cache writer did not finish");
 
+    // "Me" opens the page that holds this miner: its place is told from the first place of that page, not from 1.
+    {
+        QVector<Pending> scans;
+        Services pages;
+        pages.read = [&scans](ReadRequest req, Services::Reply reply){scans.append({std::move(req),std::move(reply)});};
+        ui::SocialView mine(dir+"/mine.json", pages);
+        mine.setLeaderboardOwnerReader([](std::function<void(QString,QString)> found){found(QString(64,'3'),{});});
+        mine.selectSection(Section::Miners);
+        mine.show();
+        mine.setIdentity(liveIdentity);
+        apply(rankingRead(scans), page());
+        auto* place=control<QLabel>(mine,"pgn-social-status");
+        expect(place->text().startsWith("Ranks among the 1 miner loaded"), "A first page does not say among whom it ranks");
+        const auto asked=[&]{int n=0;for(const auto& scan:scans)n+=scan.request.section==Section::Miners;return n;};
+        const int before=asked();
+        control<QPushButton>(mine,"pgn-social-me")->click();
+        expect(asked()==before+1, "Me did not look for this miner");
+        apply(rankingRead(scans), page());
+        QCoreApplication::processEvents();
+        expect(asked()==before+2 && !rankingRead(scans).request.cursor.isEmpty(), "Me stopped before the page of this miner");
+        apply(rankingRead(scans), page(1,false));
+        expect(place->text().startsWith("Miners 2 to 2 by positions"), "The page of this miner is told as if it were the first");
+    }
+
     // Reopen in a separate widget with no identity and a disabled service.
     ui::SocialView reopened(dir+"/reopen.json");
     reopened.setLeaderboardCacheScope(dir,oldIdentity.genesis);
