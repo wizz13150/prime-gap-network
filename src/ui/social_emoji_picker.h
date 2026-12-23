@@ -182,6 +182,7 @@ QPushButton[emojiTab="true"]:hover {background:@Raised;border-color:@Border;}
 QPushButton[emojiTab="true"]:checked {background:@Selected;border-color:@BorderStrong;}
 QLabel#pgn-social-emoji-name {color:@Text;font:600 13px "Segoe UI";}
 QLabel#pgn-social-emoji-about {color:@TextMuted;font:12px "Segoe UI";}
+QLabel#pgn-social-emoji-credit {color:@TextFaint;font:11px "Segoe UI";}
 QScrollArea {background:@Surface;border:none;}
 )"));
         auto* all = new QVBoxLayout(this); all->setContentsMargins(1, 1, 1, 1); all->setSpacing(0);
@@ -205,7 +206,10 @@ QScrollArea {background:@Surface;border:none;}
         picture_ = new QLabel; picture_->setFixedSize(32, 32);
         name_ = new QLabel; name_->setObjectName("pgn-social-emoji-name");
         about_ = new QLabel; about_->setObjectName("pgn-social-emoji-about");
-        footBox->addWidget(picture_); footBox->addWidget(name_); footBox->addWidget(about_, 1); all->addWidget(foot);
+        // The licence of the pictures (CC-BY 4.0) asks that their authors be named where they are shown.
+        auto* credit = new QLabel("Twemoji \u00b7 CC-BY 4.0"); credit->setObjectName("pgn-social-emoji-credit");
+        credit->setToolTip("Emoji graphics: Twemoji, \u00a9 Twitter, Inc and other contributors, licensed under CC-BY 4.0 (github.com/jdecked/twemoji). PGN's emoji are drawn by Horizon.");
+        footBox->addWidget(picture_); footBox->addWidget(name_); footBox->addWidget(about_, 1); footBox->addWidget(credit); all->addWidget(foot);
         setFixedSize(Rail + scroll_->width() + 2, Height);
 
         grid_->hovered = [this](const SocialEmojiCell& cell) { describe(cell); };
