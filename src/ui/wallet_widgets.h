@@ -1,8 +1,10 @@
 #pragma once
 #include "ui/wallet_style.h"
 #include "wallet/exact_rpc_money.h"
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDialog>
 #include <QEvent>
 #include <QFrame>
@@ -10,9 +12,12 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
+#include <QSet>
+#include <QTableWidget>
 #include <QTimer>
 #include <QStyle>
 #include <QVBoxLayout>
@@ -62,6 +67,8 @@ inline QString WalletPanelStyle()
         "QLabel[walletRole=\"chip-attention\"]{color:#ffad4a;border-color:#6b4a1f;}"
         "QLabel[walletRole=\"note\"]{color:#ffd9a6;background:#1a1408;border:0;border-left:3px solid #ffad4a;padding:7px 12px;}"
         "QLabel[walletRole=\"note-good\"]{color:#bdf5e2;background:#062420;border:0;border-left:3px solid #69efc5;padding:7px 12px;}"
+        "QCheckBox{background:transparent;}"
+        "QTabBar::tab{min-width:120px;}" // the pages of a wallet all show in a window 960 pixels wide
         "QPushButton[walletRole=\"link\"]{border:0;min-height:20px;padding:0 2px;color:#69efc5;}"
         "QPushButton[walletRole=\"link\"]:hover{color:#e8fffb;background:transparent;}"
         "QWidget[walletPlain=\"true\"]{background:transparent;}"
@@ -92,6 +99,84 @@ inline QFrame* walletCard()
     card->setProperty("walletCard", true);
     return card;
 }
+inline QTableWidget* walletTable(const QStringList& labels, const QSet<int>& rightAligned)
+{
+    auto* table = new QTableWidget(0, labels.size());
+    table->setHorizontalHeaderLabels(labels);
+    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    for (const int column : rightAligned)
+        table->horizontalHeaderItem(column)->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    table->horizontalHeader()->setHighlightSections(false);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->verticalHeader()->hide();
+    table->verticalHeader()->setDefaultSectionSize(32);
+    table->setShowGrid(false);
+    table->setAlternatingRowColors(true);
+    table->setWordWrap(false);
+    table->setTextElideMode(Qt::ElideMiddle);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setTabKeyNavigation(false);
+    return table;
+}
+inline QString walletWhen(qint64 seconds)
+{
+    if (!seconds) return QStringLiteral("Time unavailable");
+    const auto when = QDateTime::fromSecsSinceEpoch(seconds).toLocalTime();
+    const auto days = when.date().daysTo(QDate::currentDate());
+    const auto time = when.toString(QStringLiteral("HH:mm"));
+    return days == 0 ? QStringLiteral("Today ") + time : days == 1 ? QStringLiteral("Yesterday ") + time
+                                                                  : when.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+}
+// A date shown as people say it and sorted as time.
+class WalletWhenItem final : public QTableWidgetItem {
+public:
+    bool operator<(const QTableWidgetItem& other) const override { return data(Qt::UserRole).toLongLong() < other.data(Qt::UserRole).toLongLong(); }
+};
+// One line that says what has just happened, with the gesture that goes further or back. It stays until the next one.
+class WalletNotice final : public QFrame {
+public:
+    WalletNotice()
+    {
+        setProperty("walletCard", true);
+        auto* row = new QHBoxLayout(this);
+        row->setContentsMargins(14, 5, 8, 5);
+        text_ = walletLabel({}, "value");
+        text_->setTextFormat(Qt::PlainText);
+        text_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        text_->setAccessibleName("What has just happened");
+        row->addWidget(text_, 1);
+        act_ = new QPushButton;
+        act_->setObjectName("pgn-wallet-notice-act");
+        act_->setProperty("walletRole", "link");
+        act_->setCursor(Qt::PointingHandCursor);
+        row->addWidget(act_);
+        auto* close = new QPushButton(QStringLiteral("\u2715"));
+        close->setProperty("walletRole", "link");
+        close->setAccessibleName("Close this message");
+        close->setCursor(Qt::PointingHandCursor);
+        row->addWidget(close);
+        connect(act_, &QPushButton::clicked, this, [this] { act(); });
+        connect(close, &QPushButton::clicked, this, [this] { then_ = {}; hide(); });
+        hide();
+    }
+    void say(const QString& text, const QString& action = {}, std::function<void()> then = {}, bool problem = false)
+    {
+        then_ = std::move(then);
+        setWalletRole(text_, problem ? "attention" : "value");
+        text_->setText(text);
+        act_->setText(action);
+        act_->setVisible(!action.isEmpty());
+        show();
+    }
+    QString text() const { return isHidden() ? QString{} : text_->text(); }
+    void act() { if (isHidden() || !then_) return; const auto then = std::exchange(then_, {}); then(); }
+private:
+    QLabel* text_{};
+    QPushButton* act_{};
+    std::function<void()> then_;
+};
 // Two columns: what it is, and its value, which can be selected.
 class WalletFacts final : public QWidget {
 public:
@@ -159,6 +244,10 @@ public:
         qint64 amount{};
         std::optional<qint64> fee; // empty: the wallet can't say it beforehand
         bool feeIsEstimate{};
+        QString name;    // of the contact this address belongs to; empty: not in the address book
+        QPixmap badge;
+        bool firstTime{}; // Horizon never paid this address
+        QString twin;     // "Robert", when the address could be taken for the one of Robert
     };
     WalletPaymentReview(const Payment& payment, QWidget* parent) : QDialog(parent)
     {
@@ -178,6 +267,19 @@ public:
         amount->setStyleSheet(walletMonoStyle(30));
         box->addWidget(amount);
         auto* facts = new WalletFacts;
+        // The name helps, the address decides: it is always whole, right under the name.
+        if (!payment.name.isEmpty()) {
+            auto* contact = new QHBoxLayout;
+            auto* badge = new QLabel;
+            badge->setPixmap(payment.badge);
+            contact->addWidget(badge);
+            auto* name = walletLabel(payment.name);
+            name->setObjectName("pgn-wallet-review-name");
+            name->setTextFormat(Qt::PlainText);
+            name->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
+            contact->addWidget(name, 1);
+            box->addLayout(contact);
+        }
         auto* recipient = facts->add("To", walletAddressHtml(payment.recipient));
         recipient->setObjectName("pgn-wallet-review-recipient");
         recipient->setStyleSheet(walletMonoStyle(16));
@@ -190,7 +292,19 @@ public:
             ->setObjectName("pgn-wallet-review-fee");
         if (payment.fee) facts->add("Total", about + money(payment.amount + *payment.fee))->setObjectName("pgn-wallet-review-total");
         box->addWidget(facts);
-        box->addWidget(walletLabel("A payment can't be taken back. Compare the address with the one you were given.", "note"));
+        auto* warning = walletLabel(!payment.twin.isEmpty()
+            ? "Careful: this is not the address of " + payment.twin + ", although it starts and ends like it. Swindlers make such addresses to be copied by mistake."
+            : payment.firstTime ? QString("First payment from Horizon to this address. A payment can't be taken back: compare every letter with the address you were given.")
+                                : QString("A payment can't be taken back. Compare the address with the one you were given."), "note");
+        warning->setObjectName("pgn-wallet-review-warning");
+        warning->setTextFormat(Qt::PlainText);
+        box->addWidget(warning);
+        if (!payment.twin.isEmpty()) {
+            compared_ = new QCheckBox("I compared the whole address, letter by letter");
+            compared_->setObjectName("pgn-wallet-review-compared");
+            connect(compared_, &QCheckBox::toggled, this, [this] { count(); });
+            box->addWidget(compared_);
+        }
         auto* row = new QHBoxLayout;
         row->addStretch();
         auto* cancel = new QPushButton("Cancel");
@@ -214,12 +328,13 @@ public:
 private:
     void count()
     {
-        send_->setEnabled(left_ <= 0);
+        send_->setEnabled(left_ <= 0 && (!compared_ || compared_->isChecked()));
         send_->setText(left_ > 0 ? QStringLiteral("Send (%1)").arg(left_) : QStringLiteral("Send"));
         if (left_ <= 0) clock_.stop();
     }
     QTimer clock_;
     int left_{DelaySeconds};
     QPushButton* send_{};
+    QCheckBox* compared_{};
 };
 }

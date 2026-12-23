@@ -27,11 +27,12 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <iostream>
+#include "wallet_human.h"
 #include <memory>
 namespace {
 constexpr qint64 Now=1798060000; // fixed clock: 23 Dec 2026
 QJsonObject money(const QJsonObject& fields){return {{"_pgn_atomic",fields}};}
-QString address(int i){static const QStringList all{"tpgn1qw508d6qejxtdg4y5r3zarvary0c5xw7kfpqj8d","tpgn1q5n2k0qzpdg7f3x0rch9m6yq0a8ws4tkl2vjeuz","tpgn1qxr4p7dnh6svz3c0m2ljy8twk5fa9egq7u0r6ts","tpgn1q0u3zj5kt9rwm8c6fqvh2ds7ylx4ena0gp8mr3k"};return all[i%all.size()];}
+QString address(int i){return human::address(i%4+1);}
 QJsonArray history(int count){
  QJsonArray rows;const QStringList kinds{"immature","receive","generate","send","generate","receive","send","generate"};
  for(int i=0;i<count;++i){
@@ -83,6 +84,8 @@ void shoot(QWidget* page,const QString& name){
 }
 int main(int argc,char** argv){
  qputenv("QT_QPA_PLATFORM","offscreen");QApplication app(argc,argv);if(argc<2)return 2;target=QString::fromLocal8Bit(argv[1]);QDir().mkpath(target);
+ QTemporaryDir home;qputenv("PGN_HORIZON_HOME",home.path().toUtf8()); // contacts and payments of this run only
+ {auto& book=pgn::wallet::AddressBook::shared(true);int i=0;for(const auto* name:{"Robert","Dejan","Exchange"}){pgn::wallet::Contact c;c.name=name;c.address=address(i++);c.color=i;c.added=QDateTime::fromSecsSinceEpoch(Now);if(const auto e=book.add({c});!e.isEmpty())std::cerr<<e.toStdString()<<"\n";}}
  app.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
  QObject owner;auto* hub=new pgn::ui::NetworkMetricsHub([](int,auto done){done(metrics(),{});},&owner);
  for(const bool core:{false,true}){
@@ -110,7 +113,7 @@ int main(int argc,char** argv){
  }
 #ifdef PGN_CORE_ACCOUNT
  const auto dialog=[](QWidget* window,const QString& name){window->show();settle(200);window->grab().save(QDir(target).filePath(name+".png"));window->hide();};
- {pgn::ui::WalletPaymentReview review({QString::fromUtf8("PGN Core wallet · PGN"),address(1),"tPGN",2505000000000LL,15300,true},nullptr);dialog(&review,"dialog-review-wait");settle(3300);dialog(&review,"dialog-review");}
+ {pgn::ui::WalletPaymentReview review({QString::fromUtf8("PGN Core wallet · PGN"),address(1),"tPGN",2505000000000LL,15300,true,"Dejan"},nullptr);dialog(&review,"dialog-review-wait");settle(3300);dialog(&review,"dialog-review");}
  for(const bool encrypted:{false,true}){
   pgn::ui::WalletBackupService service;service.chain="test";service.miningWallet=true;
   service.read=[encrypted](const QString& name,auto done){QJsonObject info{{"walletname",name},{"private_keys_enabled",true}};if(encrypted)info.insert("unlocked_until",0);done(info,QString());};
@@ -130,7 +133,7 @@ int main(int argc,char** argv){
   for(int i=0;i<tabs->count();++i){tabs->setCurrentIndex(i);settle();shoot(&broken,"core-error-"+tabs->tabText(i).toLower());}
  }
  {pgn::ui::WalletAccountPanel small(account(true,24),[]{return true;},hub,true,false,nullptr);small.onBackup=[](const QString&){};small.setMiningWalletPresent(true);auto* tabs=small.findChild<QTabWidget*>();small.show();
-  for(int i=0;i<tabs->count();++i){tabs->setCurrentIndex(i);small.resize(960,520);settle();if(small.width()>960||small.height()>520)std::cerr<<"CUT small "<<i<<" needs "<<small.width()<<"x"<<small.height()<<"\n";small.grab().save(QDir(target).filePath("core-small-"+tabs->tabText(i).toLower()+"-960.png"));}
+  for(int i=0;i<tabs->count();++i){tabs->setCurrentIndex(i);small.resize(960,555);settle();if(small.width()>960||small.height()>555)std::cerr<<"CUT small "<<i<<" needs "<<small.width()<<"x"<<small.height()<<"\n";small.grab().save(QDir(target).filePath("core-small-"+tabs->tabText(i).toLower()+"-960.png"));}
  }
 #endif
  {pgn::ui::WalletPeersView view([](auto done){done(peers(),{});},[](auto done){done(QJsonArray{3,5,6,8},{});});view.setClock([]{return Now;});view.show();settle();shoot(&view,"peers-map");view.showTable();settle();shoot(&view,"peers-table");}

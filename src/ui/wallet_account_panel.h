@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/wallet_core_view.h"
+#include "ui/wallet_payees.h"
 #include "ui/wallet_widgets.h"
 #include <QBoxLayout>
 #include <QJsonArray>
@@ -34,6 +35,8 @@ public:
     std::function<QString(const QString& wallet)> lastBackup; // empty = none recorded
     std::function<void(const QString& blockHash)> onShowBlock;
     void presentIdentity();
+    // Fills the Send form; the user reviews it as any payment.
+    void payTo(const QString& address, std::optional<qint64> amount = {});
     static constexpr int HistoryPage = 100; // entries asked at a time; the list itself has no limit
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -51,12 +54,18 @@ private:
     void presentEntry();
     void presentAddresses(const QJsonArray&);
     void showAddress(const QString& address, const QString& label, const QString& state);
-    void checkRecipient();
+    void presentRecipient();
+    void resolveRecipient();
+    void presentPeople();
+    QString walletKey() const;
+    QJsonObject withPayee(QJsonObject entry) const;
+    QStringList unnamedPayees() const;
     void checkPayment();
     void reviewPayment();
+    qint64 keepPayment(const QString& recipient, qint64 amount, std::optional<qint64> fee);
     void openReview(const QString& recipient, qint64 amount, std::optional<qint64> fee, bool estimate, std::function<void()> send);
-    void paymentFailed(const QString& error, bool mayHaveLeft);
-    void paymentSent(const QString& txid);
+    void paymentFailed(const QString& error, bool mayHaveLeft, qint64 kept = 0);
+    void paymentSent(const QString& txid, qint64 kept);
     void showSendMessage(const QString& text, const char* role);
     void openWithPassphrase();
     QString walletTitle() const;
@@ -66,6 +75,8 @@ private:
     std::function<bool()> ready_;
     const QString unit_;
     const bool testnet_;
+    wallet::AddressBook& book_;
+    wallet::PaymentJournal& journal_;
     bool light_{}, miningPresent_{};
     // Which wallet this is.
     QLabel *title_{}, *account_{}, *about_{}, *protection_{}, *count_{};
@@ -82,12 +93,13 @@ private:
     QLineEdit *recipient_{}, *amount_{};
     QLabel *recipientState_{}, *sendAvailable_{}, *sendMessage_{}, *toFact_{}, *fromFact_{}, *amountFact_{}, *leftFact_{};
     WalletFacts* paymentFacts_{};
-    QPushButton *send_{}, *retry_{}, *copySent_{}, *seeSent_{};
-    QTimer recipientClock_;
+    QPushButton *send_{}, *retry_{}, *copySent_{}, *seeSent_{}, *nameSent_{};
+    QAction* recipientBadge_{};
+    PayeeCompleter* payees_{};
+    PayeePanel* people_{};
+    QString sentTo_;
     QString sentTransaction_, walletName_;
-    enum class Recipient { Empty, Checking, Valid, Invalid, Unchecked } recipientKind_{Recipient::Empty};
-    bool sending_{}, locked_{};
-    quint64 recipientCheck_{};
+        bool sending_{}, locked_{};
     QPointer<WalletPaymentReview> review_;
     // Receive
     QWidget* receivePage_{};
@@ -97,15 +109,16 @@ private:
     QLineEdit* label_{};
     QTableWidget* addresses_{};
     QString shownAddress_;
+    WalletContactsPage* contactsPage_{};
     // History
     QWidget* historyPage_{};
     QLabel *historyStatus_{}, *historyEmpty_{};
     QButtonGroup* kinds_{};
     QLineEdit* search_{};
     QTableWidget* transactions_{};
-    QPushButton *older_{}, *showBlock_{}, *copyTransaction_{};
+    QPushButton *older_{}, *showBlock_{}, *copyTransaction_{}, *nameEntry_{};
     QFrame* entry_{};
-    QLabel *entryType_{}, *entryAmount_{};
+    QLabel *entryType_{}, *entryAmount_{}, *entryName_{};
     WalletFacts* entryFacts_{};
     QLabel *entryState_{}, *entryDate_{}, *entryUtc_{}, *entryLabel_{}, *entryAddress_{}, *entryFee_{}, *entryBlock_{}, *entryId_{};
     std::vector<QJsonObject> entries_;

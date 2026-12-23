@@ -2,6 +2,7 @@
 #include "ui/wallet_account_panel.h"
 #include "ui/wallet_backup_dialog.h"
 #include "ui/wallet_history_view.h"
+#include "wallet_human.h"
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QLineEdit>
@@ -49,7 +50,7 @@ struct FakeWallet {
                 return done(QJsonArray{QJsonObject{{"address", "tpgn1qinternaladdress"}, {"label", "Horizon Public Name"}, {"amount", 0}, {"txids", QJsonArray{}}},
                                        QJsonObject{{"address", "tpgn1qusedaddress"}, {"label", "Shop"}, {"amount", 0}, {"txids", QJsonArray{"a"}}},
                                        QJsonObject{{"address", "tpgn1qfreshaddress"}, {"label", "Robert"}, {"amount", 0}, {"txids", QJsonArray{}}}}, {});
-            if (method == "validateaddress") return done(QJsonObject{{"isvalid", params[0].toString().startsWith("tpgn1qgood")}}, {});
+            if (method == "validateaddress") return done(QJsonObject{{"isvalid", params[0] == human::address(1)}}, {});
             if (method == "walletcreatefundedpsbt")
                 return feeError.isEmpty() ? done(exact({{"fee", "1000000"}}), {}) : done({}, feeError);
             if (method == "sendtoaddress") { sent.append(params); return sendError.isEmpty() ? done(QString(64, 'd'), {}) : done({}, sendError); }
@@ -73,7 +74,10 @@ static void wait(const std::function<bool()>& done, int milliseconds, const char
 }
 int main(int argc, char** argv)
 {
+    QTemporaryDir home; // the address book and the payments of the test
+    qputenv("PGN_HORIZON_HOME", home.path().toUtf8());
     QApplication app(argc, argv);
+    const auto good = human::address(1);
     try {
         FakeWallet wallet;
         for (int i = 0; i < 250; ++i)
@@ -160,9 +164,9 @@ int main(int argc, char** argv)
         amount->setText("2.5");
         recipient->setText("tpgn1qwrong");
         need(!send->isEnabled(), "not before the check");
-        wait([&] { return get<QLabel>(panel, "pgn-wallet-recipient-state")->text().startsWith("Not a valid testnet"); }, 2000, "wrong address said");
+        wait([&] { return get<QLabel>(panel, "pgn-wallet-recipient-state")->text().startsWith("Not an address"); }, 2000, "wrong address said");
         need(!send->isEnabled(), "wrong address");
-        recipient->setText("tpgn1qgoodaddress");
+        recipient->setText(good);
         wait([&] { return send->isEnabled(); }, 2000, "good payment");
         for (const char* bad : {"2,5", "0", "-1", "1e3", "100.5000000001", "1.00000000001", "abc"}) {
             amount->setText(bad);
@@ -175,18 +179,18 @@ int main(int argc, char** argv)
         wait([&] { return review() != nullptr; }, 1000, "review opens");
         need(!send->isEnabled(), "one review at a time");
         need(get<QPushButton>(*review(), "pgn-wallet-review-cancel")->isDefault() && !get<QPushButton>(*review(), "pgn-wallet-review-send")->isEnabled(), "Cancel first");
-        need(plain(get<QLabel>(*review(), "pgn-wallet-review-recipient")) == "tpgn1qgoodaddress", "whole address");
+        need(plain(get<QLabel>(*review(), "pgn-wallet-review-recipient")) == good, "whole address");
         need(get<QLabel>(*review(), "pgn-wallet-review-fee")->text() == "About 0.0001000000 tPGN" && get<QLabel>(*review(), "pgn-wallet-review-total")->text() == "About 2.5001000000 tPGN", "fee and total");
         need(get<QLabel>(*review(), "pgn-wallet-review-wallet")->text() == QString::fromUtf8("PGN Core wallet · PGN"), "wallet that pays");
         get<QPushButton>(*review(), "pgn-wallet-review-cancel")->click();
         wait(closed, 1000, "review closes");
-        need(wallet.sent.isEmpty() && send->isEnabled() && recipient->text() == "tpgn1qgoodaddress", "cancelled: nothing left, the form is kept");
+        need(wallet.sent.isEmpty() && send->isEnabled() && recipient->text() == good, "cancelled: nothing left, the form is kept");
         send->click();
         wait([&] { return review() != nullptr; }, 1000, "review again");
         panel.resetDisplayedWallet();
         wait(closed, 1000, "another wallet closes the review");
         need(wallet.sent.isEmpty(), "nothing left from the other wallet");
-        recipient->setText("tpgn1qgoodaddress");
+        recipient->setText(good);
         amount->setText("2.5");
         wait([&] { return send->isEnabled(); }, 2000, "ready again");
         send->click();
@@ -194,7 +198,7 @@ int main(int argc, char** argv)
         wallet.sendError = "Connection to Core timed out";
         get<QPushButton>(*review(), "pgn-wallet-review-send")->click();
         wait([&] { return message->text().contains("may still have left"); }, 1000, "a lost answer is not called a failure");
-        need(wallet.sent.size() == 1 && wallet.sent[0] == QJsonArray({"tpgn1qgoodaddress", "2.5000000000"}), "exactly what was reviewed");
+        need(wallet.sent.size() == 1 && wallet.sent[0] == QJsonArray({good, "2.5000000000"}), "exactly what was reviewed");
         wait([&] { return closed() && send->isEnabled(); }, 1000, "form open again");
         wallet.sendError.clear();
         send->click();
@@ -204,7 +208,7 @@ int main(int argc, char** argv)
         need(recipient->text().isEmpty() && amount->text().isEmpty() && wallet.sent.size() == 2, "sent once, form cleared");
         wait(closed, 1000, "closed");
         wallet.feeError = "Core RPC error (-4): Insufficient funds";
-        recipient->setText("tpgn1qgoodaddress");
+        recipient->setText(good);
         amount->setText("100.5");
         wait([&] { return send->isEnabled(); }, 2000, "whole balance");
         send->click();
