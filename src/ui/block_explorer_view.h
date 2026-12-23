@@ -366,12 +366,16 @@ class BlockExplorerView final:public QWidget {
     bool blocksOnScreen()const{return isVisible()&&stack_->currentIndex()==BlocksPage;}
     // The node is asked while this page is on screen, less often when it answers slowly, and never twice at once.
     void askWork(){
-        if(workBusy_||!blocksOnScreen())return;const auto read=readWork?readWork:services_.tickets?std::function<void(BlockExplorerServices::Reply)>([tickets=services_.tickets](auto done){tickets(0,std::move(done));}):nullptr;if(!read){workProblem_="The work in progress needs a node of this chain.";presentWork();return;}
-        workBusy_=true;workAsked_.start();const QPointer<BlockExplorerView> guard(this);
-        read([guard](QJsonObject page,QString error){if(!guard)return;auto& v=*guard;v.workBusy_=false;const auto took=v.workAsked_.elapsed();v.workTimer_.setInterval(int(std::clamp<qint64>(took*10,WorkPollMs,30000)));
-            v.workProblem_=error.isEmpty()?QString():v.work_.isEmpty()?"The work in progress cannot be read: "+error:"The node has not answered since "+QDateTime::fromSecsSinceEpoch(v.workAt_).toLocalTime().toString("HH:mm:ss")+". What is shown is its last answer.";
+        if(!blocksOnScreen())return;
+        // No answer at all is said like an error, then the question is asked again: the scene never waits for ever in silence.
+        if(workBusy_){const auto waited=workAsked_.elapsed();if(waited>WorkSilentMs&&workProblem_.isEmpty()){workProblem_=nodeSilent();presentWork();}if(waited<WorkLostMs)return;}
+        const auto read=readWork?readWork:services_.tickets?std::function<void(BlockExplorerServices::Reply)>([tickets=services_.tickets](auto done){tickets(0,std::move(done));}):nullptr;if(!read){workProblem_="The work in progress needs a node of this chain.";presentWork();return;}
+        workBusy_=true;workAsked_.start();const QPointer<BlockExplorerView> guard(this);const auto asked=++workToken_;
+        read([guard,asked](QJsonObject page,QString error){if(!guard||guard->workToken_!=asked)return;auto& v=*guard;v.workBusy_=false;const auto took=v.workAsked_.elapsed();v.workTimer_.setInterval(int(std::clamp<qint64>(took*10,WorkPollMs,30000)));
+            v.workProblem_=error.isEmpty()?QString():v.work_.isEmpty()?"The work in progress cannot be read: "+error:v.nodeSilent();
             if(error.isEmpty()){v.work_=page;v.workBehind_=false;v.workAt_=QDateTime::currentSecsSinceEpoch();v.workFresh_=true;}v.presentWork();});
     }
+    QString nodeSilent()const{return workAt_>0?"The node has not answered since "+QDateTime::fromSecsSinceEpoch(workAt_).toLocalTime().toString("HH:mm:ss")+". What is shown is its last answer.":QString("The node has not answered yet. The scene starts with its first answer.");}
     void presentWork(){
         if(tip_<0||!live_)return;nextBlock_->show();
         // A new Gold settled part of what was known: nothing is said of the next block before the node is asked again.
@@ -428,9 +432,9 @@ class BlockExplorerView final:public QWidget {
         const bool fits=paidStack_->currentIndex()==0&&life_->life().height>0&&room-table>=BlockLifeView::LeastHeight+34;lifeBox_->setVisible(fits);paidStack_->setMinimumHeight(fits?std::max(76,table):0);paidStack_->setMaximumHeight(fits?std::max(76,table):QWIDGETSIZE_MAX);
     }
     QMap<int,BlockLife> photos_;BlockLife shownLife_;ChartChip* photo_{};
-    static constexpr int PhotosKept=200,WorkPollMs=5000,LiveHoldMs=6500,HeardRows=200,ExplorerTimeRole=Qt::UserRole+43;
+    static constexpr int PhotosKept=200,WorkPollMs=5000,WorkSilentMs=12000,WorkLostMs=60000,LiveHoldMs=6500,HeardRows=200,ExplorerTimeRole=Qt::UserRole+43;
     QStackedWidget* side_{};BlockLifeView *life_{},*live_{};ExplorerNextBlock* nextBlock_{};ExplorerTable* heard_{};QLabel *liveTitle_{},*liveAge_{},*liveStory_{},*tipCaption_{};QWidget *paidPage_{},*lifeBox_{};ExplorerFact *tipCard_{};
-    QJsonObject work_;QString workProblem_,lifeShown_,tipLine_;QTimer workTimer_,ageTimer_;QElapsedTimer workAsked_,liveHold_;bool workBusy_{},workFresh_{};int tip_{-1},seenTip_{-1},toldTip_{-1};qint64 workAt_{},tipTime_{};double pace_{};QHash<int,ChartChip*> metricChips_;
+    QJsonObject work_;QString workProblem_,lifeShown_,tipLine_;QTimer workTimer_,ageTimer_;QElapsedTimer workAsked_,liveHold_;quint64 workToken_{};bool workBusy_{},workFresh_{};int tip_{-1},seenTip_{-1},toldTip_{-1};qint64 workAt_{},tipTime_{};double pace_{};QHash<int,ChartChip*> metricChips_;
     // One line per miner: everything this block paid to it.
     void fillPayees(const QVector<rewards::Award>& awards){
         struct Sum{QString owner;int golds{},rosettes[3]{};qint64 audit{},coins{};};QVector<Sum> sums;QHash<QString,int> at;
