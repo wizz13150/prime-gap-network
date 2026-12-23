@@ -81,7 +81,9 @@ class GoldChainRules:
     prior_anchor_reach: int = 0
     # Core timed_prior_anchor_from (Alex, 23 Dec 2026: "on va parler en temps, on ne parle plus en bloc"). 0: never.
     # > 0: a report placed at this height or above may be audited on any earlier block whose median time past is at
-    # most PRIOR_ANCHOR_SECONDS before its own block's, however many blocks lie between them.
+    # most PRIOR_ANCHOR_SECONDS before that of its block's parent, however many blocks lie between them. The parent:
+    # its time is known before the block, a slow block never ages the audits taken on the tip before it, and the
+    # parent itself is always allowed.
     timed_prior_anchor_from: int = 0
 
     # Core ticket_rosettes_from (Robert, 17 Dec 2026: "aucune ne doit se perdre"). 0: a Gold carries only the rosettes
@@ -141,18 +143,18 @@ class GoldChainRules:
         """Whether a report placed at claim_height is judged on the median times of the two blocks."""
         return type(claim_height) is int and 0 < self.timed_prior_anchor_from <= claim_height
 
-    def prior_anchor_allowed(self, claim_height, anchor_height, claim_time=None, anchor_time=None):
-        """Core PriorAnchorAllowed. The two median times past are read only when prior_anchor_timed; None when one of
-        them is not known, which only the caller can settle."""
+    def prior_anchor_allowed(self, claim_height, anchor_height, parent_time=None, anchor_time=None):
+        """Core PriorAnchorAllowed. The median times past of the block before the report's and of the anchor are read
+        only when prior_anchor_timed; None when one of them is not known, which only the caller can settle."""
         if type(claim_height) is not int or type(anchor_height) is not int:
             return False
         if not (0 < self.prior_anchor_from <= claim_height and 1 <= anchor_height < claim_height):
             return False
         if not self.prior_anchor_timed(claim_height):
             return claim_height - anchor_height <= self.prior_anchor_reach
-        if type(claim_time) is not int or type(anchor_time) is not int:
+        if type(parent_time) is not int or type(anchor_time) is not int:
             return None
-        return claim_time - anchor_time <= PRIOR_ANCHOR_SECONDS
+        return parent_time - anchor_time <= PRIOR_ANCHOR_SECONDS
 
     def claim_anchor_active(self, anchor_height):
         """Core ClaimAnchorActive."""
@@ -269,13 +271,6 @@ RULE_TABLE = (
 # before. 0: not delivered yet, one hour for all. Core TwoHoursFrom551f12d3 and ticket_lease.h (Horizon): the same time.
 ONE_HOUR, TWO_HOURS = 3600, 7200
 TWO_HOURS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
-
-
-def latest_next_median_time(times):
-    """The latest median time past (Core GetMedianTimePast) the block after these can have, whatever its own time.
-    times: the header times of the last blocks of a branch, oldest first. None below two blocks."""
-    last = sorted(times[-10:])
-    return last[(len(last) + 1) // 2] if len(last) > 1 else None
 
 
 def reserved_seconds(genesis, start):

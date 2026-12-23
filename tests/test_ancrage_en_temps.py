@@ -1,15 +1,16 @@
 """An audit taken before its report's block is judged in time, no longer in blocks (Alex, 23 Dec 2026: "On va parler
 en temps, on ne parle plus en bloc. Parce que les blocs peuvent arriver beaucoup plus vite ou beaucoup plus lentement").
 
-From its height on, Core PriorAnchorAllowed reads the median times past of the two blocks: at most two hours between
-them, however many blocks. Before the height, six blocks as before, bit for bit."""
+From its height on, Core PriorAnchorAllowed reads two median times past: that of the block before the report's and that
+of the anchor, at most two hours apart, however many blocks. The block before, not the report's own: its time is known
+before the block comes, and a slow block never ages the audits taken on the tip before it. Before the height, six blocks
+as before, bit for bit."""
 from dataclasses import replace
 from pathlib import Path
 from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import patch
 import ast
-import random
 import re
 import sys
 import unittest
@@ -17,7 +18,7 @@ import unittest
 sys.dont_write_bytecode = True
 import autonomous_rounds as ar  # noqa: E402
 import relay_open_audits as relay  # noqa: E402
-from gold_chain_rules import COLOUR_RULES, PRIOR_ANCHOR_REACH, PRIOR_ANCHOR_SECONDS, TWO_HOURS, latest_next_median_time  # noqa: E402
+from gold_chain_rules import COLOUR_RULES, PRIOR_ANCHOR_REACH, PRIOR_ANCHOR_SECONDS, TWO_HOURS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "wallet" / "riecoin-core-upstream-v2606" / "src" / "pgn" / "gold_chain_rules.h"
@@ -45,7 +46,7 @@ def rounds_on(times, tip):
     rounds.service = SimpleNamespace(genesis="00" * 32)
     rounds._views = {rounds.head: ar._ChainView(
         rounds.head, tip, {h: f"{h:064x}" for h in range(tip + 1)},
-        {h: (times[h], median_time_past(times, h)) for h in range(tip + 1)})}
+        {h: median_time_past(times, h) for h in range(tip + 1)})}
     return rounds
 
 
@@ -59,26 +60,46 @@ class Core:
         if self.silent:
             raise OSError("Core does not answer")
         height = int(params[0], 16)
-        return {"height": height, "time": self.times[height], "mediantime": median_time_past(self.times, height)}
+        return {"height": height, "time": self.times[height], "mediantime": median_time_past(self.times, height),
+                "previousblockhash": f"{height - 1:064x}"}
+
+
+def allowed(rules, median, claim, anchor):
+    """As Core judges a report placed at claim and audited on anchor."""
+    return rules.prior_anchor_allowed(claim, anchor, median[claim - 1], median[anchor])
 
 
 class AnchorInTime(unittest.TestCase):
     def test_fast_blocks_no_longer_refuse_an_audit_two_hours_old(self):
         _, median = chain(60)  # a block a minute: twelve blocks are twelve minutes
         claim = FROM + 50
-        for below in (1, 6, 7, 12, 13, 60, 120):
-            self.assertIs(TIMED.prior_anchor_allowed(claim, claim - below, median[claim], median[claim - below]), True)
-        self.assertIs(TIMED.prior_anchor_allowed(claim, claim - 121, median[claim], median[claim - 121]), False)
+        for below in (1, 6, 7, 12, 13, 60, 121):
+            self.assertIs(allowed(TIMED, median, claim, claim - below), True)
+        self.assertIs(allowed(TIMED, median, claim, claim - 122), False)
 
     def test_slow_blocks_no_longer_keep_an_audit_older_than_two_hours(self):
         _, median = chain(3000)  # a block every fifty minutes: six blocks are five hours
         claim = FROM + 50
-        self.assertEqual([TIMED.prior_anchor_allowed(claim, claim - below, median[claim], median[claim - below])
-                          for below in (1, 2, 3, 6)], [True, True, False, False])
+        self.assertEqual([allowed(TIMED, median, claim, claim - below) for below in (1, 2, 3, 4, 6)],
+                         [True, True, True, False, False])
+
+    def test_a_slow_block_never_ages_the_audits_taken_on_the_tip_before_it(self):
+        """Blocks ten minutes apart, then one that takes 5 h 30 (the longest six blocks of 551f12d3 took as long).
+        The audits taken while it was awaited are judged on the tip they were taken on: none is done again."""
+        times = [T0 + 600 * height for height in range(FROM + 40)]
+        slow = len(times)
+        times += [times[-1] + 19800 + 600 * later for later in range(30)]
+        median = [median_time_past(times, height) for height in range(len(times))]
+        self.assertEqual([below for below in range(1, 30) if allowed(TIMED, median, slow, slow - below)],
+                         list(range(1, 14)))  # the tip and the two hours before it, as for any block
+        self.assertIs(allowed(TIMED, median, slow, slow - 1), True)
+        # Measured from the report's own block the slow block would have left it the tip alone or nothing at all.
+        for later in range(1, 30):  # and no block after it is left without an anchor: its parent, always
+            self.assertIs(allowed(TIMED, median, slow + later, slow + later - 1), True)
 
     def test_two_hours_to_the_second(self):
-        for apart, allowed in ((0, True), (TWO_HOURS - 1, True), (TWO_HOURS, True), (TWO_HOURS + 1, False)):
-            self.assertIs(TIMED.prior_anchor_allowed(FROM, FROM - 1, T0 + apart, T0), allowed)
+        for apart, verdict in ((0, True), (TWO_HOURS - 1, True), (TWO_HOURS, True), (TWO_HOURS + 1, False)):
+            self.assertIs(TIMED.prior_anchor_allowed(FROM, FROM - 2, T0 + apart, T0), verdict)
         self.assertEqual(PRIOR_ANCHOR_SECONDS, TWO_HOURS)
 
     def test_the_report_block_itself_and_blocks_above_it_are_never_an_earlier_anchor(self):
@@ -95,12 +116,11 @@ class AnchorInTime(unittest.TestCase):
             _, median = chain(spacing)
             for claim in (2, 7, 500, FROM - 1):
                 for anchor in range(max(claim - 20, 0), claim + 2):
-                    self.assertIs(TIMED.prior_anchor_allowed(claim, anchor, median[claim], median[anchor]),
-                                  before(claim, anchor))
+                    self.assertIs(allowed(TIMED, median, claim, anchor), before(claim, anchor))
                     self.assertIs(TIMED.prior_anchor_allowed(claim, anchor), before(claim, anchor))
         _, median = chain(60)
-        self.assertTrue(TIMED.prior_anchor_allowed(FROM, FROM - 7, median[FROM], median[FROM - 7])
-                        and not before(FROM, FROM - 7), "from the height on an older program refuses the block")
+        self.assertTrue(allowed(TIMED, median, FROM, FROM - 7) and not before(FROM, FROM - 7),
+                        "from the height on an older program refuses the block")
         self.assertFalse(COLOUR_RULES.timed_prior_anchor_from or COLOUR_RULES.prior_anchor_timed(1 << 30))
 
     def test_an_unknown_time_is_not_an_answer(self):
@@ -108,34 +128,26 @@ class AnchorInTime(unittest.TestCase):
         self.assertIsNone(TIMED.prior_anchor_allowed(FROM, FROM - 1, T0, None))
         self.assertIsNone(TIMED.prior_anchor_allowed(FROM, FROM - 1))
 
-    def test_the_next_block_cannot_have_a_later_median_time(self):
-        chance = random.Random(23)
-        for _ in range(2000):
-            times = [T0 + chance.randrange(100_000) for _ in range(chance.randrange(2, 30))]
-            bound = latest_next_median_time(times)
-            for own in (min(times) - 1, T0 + chance.randrange(100_000), max(times) + 1, max(times) + 10 ** 6):
-                self.assertLessEqual(median_time_past(times + [own], len(times)), bound)
-            self.assertEqual(median_time_past(times + [max(times) + 1], len(times)), bound)
-        self.assertIsNone(latest_next_median_time([T0]))
-
 
 class EngineReadsTheBranch(unittest.TestCase):
     def test_a_node_judges_as_core_on_the_blocks_it_has_read(self):
-        for spacing, kept in ((60, 120), (3000, 2)):
+        for spacing, kept in ((60, 121), (3000, 3)):
             times, median = chain(spacing)
             rounds, claim = rounds_on(times, FROM + 60), FROM + 40
             self.assertEqual([rounds._in_reach(TIMED, claim, claim - below) for below in (1, kept, kept + 1)],
                              [True, True, False])
-            self.assertEqual(rounds._median_time(claim), median[claim])
+            for below in range(1, 140):
+                self.assertIs(rounds._in_reach(TIMED, claim, claim - below), allowed(TIMED, median, claim, claim - below))
 
-    def test_a_report_placed_in_the_next_block_is_judged_on_the_latest_time_that_block_can_have(self):
-        times, _ = chain(600)
+    def test_a_report_not_yet_in_a_block_is_judged_on_the_tip_as_core_will(self):
+        times, median = chain(600)
         rounds, tip = rounds_on(times, FROM + 60), FROM + 60
-        late = median_time_past(times + [times[tip] + 10 ** 6], tip + 1)
-        self.assertEqual(rounds._median_time(tip + 1), late)
-        allowed = [below for below in range(1, 30) if rounds._in_reach(TIMED, tip + 1, tip + 1 - below)]
-        self.assertEqual(allowed, list(range(1, 13)))  # twelve blocks of 600 s are two hours
-        self.assertIsNone(rounds._median_time(tip + 2))
+        allowed_now = [below for below in range(1, 30) if rounds._in_reach(TIMED, tip + 1, tip + 1 - below)]
+        self.assertEqual(allowed_now, list(range(1, 14)))  # the tip, and the twelve blocks of its two hours
+        times.append(times[-1] + 19800)  # whenever the next block comes, Core says the same
+        after = [median_time_past(times, height) for height in range(len(times))]
+        self.assertEqual([below for below in range(1, 30) if allowed(TIMED, after, tip + 1, tip + 1 - below)], allowed_now)
+        self.assertIsNone(rounds._in_reach(TIMED, tip + 2, tip, None))  # two blocks ahead: nobody knows
 
     def test_what_a_node_cannot_read_yet_stays_held(self):
         times, _ = chain(60)
@@ -152,10 +164,10 @@ class EngineReadsTheBranch(unittest.TestCase):
                               placed=SimpleNamespace(block=None, height=None))
         rounds._heights = {f"{h:064x}": h for h in range(tip + 1)}
         with patch.object(ar, "rules_for", lambda genesis: TIMED):
-            self.assertEqual(rounds._anchor_verdict(job, f"{tip - 11:064x}"), tip - 11)  # twelve blocks below the next
-            self.assertEqual(rounds._anchor_verdict(job, f"{tip - 12:064x}"), ar.STALE)
-            rounds._views[rounds.head].times.pop(tip - 11)
-            self.assertIsNone(rounds._anchor_verdict(job, f"{tip - 11:064x}"))
+            self.assertEqual(rounds._anchor_verdict(job, f"{tip - 12:064x}"), tip - 12)  # two hours before the tip
+            self.assertEqual(rounds._anchor_verdict(job, f"{tip - 13:064x}"), ar.STALE)
+            rounds._views[rounds.head].times.pop(tip - 12)
+            self.assertIsNone(rounds._anchor_verdict(job, f"{tip - 12:064x}"))
 
     def test_the_relay_judges_as_core_and_holds_nothing_when_core_is_silent(self):
         times, _ = chain(600)
@@ -163,8 +175,8 @@ class EngineReadsTheBranch(unittest.TestCase):
         node.gateway, node.rpc = SimpleNamespace(genesis="00" * 32), Core(times)
         claim = FROM + 40
         with patch.object(relay, "rules_for", lambda genesis: TIMED):
-            self.assertIs(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 12:064x}"), True)
-            self.assertIs(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 13:064x}"), False)
+            self.assertIs(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 13:064x}"), True)
+            self.assertIs(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 14:064x}"), False)
             self.assertFalse(node._prior_anchor_allowed(f"{claim:064x}", claim - 1, f"{claim - 3:064x}"))
             node.rpc = Core(times, silent=True)
             self.assertFalse(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 1:064x}"))

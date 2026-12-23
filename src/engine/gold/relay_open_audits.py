@@ -349,8 +349,9 @@ class OpenAuditService:
             return rules.prior_anchor_allowed(claim_height, self._header_height(anchor_block))
         try:
             claim, anchor = (self.rpc.call("getblockheader", [block]) for block in (claim_block, anchor_block))
+            parent = self.rpc.call("getblockheader", [claim["previousblockhash"]])
             return claim["height"] == claim_height and rules.prior_anchor_allowed(
-                claim_height, anchor["height"], claim.get("mediantime"), anchor.get("mediantime"))
+                claim_height, anchor["height"], parent.get("mediantime"), anchor.get("mediantime"))
         except Exception:
             return None
 

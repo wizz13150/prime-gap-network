@@ -24,7 +24,7 @@ from autonomous_opening_proto import _require
 from autonomous_witness_proto import Answer, centile_point
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, audit_draw_key, dialogue_challenge
 from gold_audit_proof import MAX_SIGNATURE_BYTES
-from gold_chain_rules import latest_next_median_time, open_audit_seed, reserved_seconds, rules_for
+from gold_chain_rules import open_audit_seed, reserved_seconds, rules_for
 from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from light_gateway import CoreObservationError, InvalidScope
 from relay_gold import decode_piece, encode_piece
@@ -698,8 +698,7 @@ VIEW_DEPTH = 2048  # blocks of a tip's ancestry kept in memory; an older height 
 
 
 class _ChainView:
-    """The ancestors of one tip: {height: block hash} and {height: (time, median time past)}, never changed once
-    built."""
+    """The ancestors of one tip: {height: block hash} and {height: median time past}, never changed once built."""
     __slots__ = ("tip", "height", "hashes", "times")
 
     def __init__(self, tip, height, hashes, times=()):
@@ -1021,8 +1020,8 @@ class AutonomousRounds:
                 header = call("getblockheader", [at])
                 _require(header["hash"] == at and header["height"] == h, "Changed header")
                 hashes[h] = at
-                if type(header.get("time")) is int and type(header.get("mediantime")) is int:
-                    times[h] = header["time"], header["mediantime"]
+                if type(header.get("mediantime")) is int:
+                    times[h] = header["mediantime"]  # the clock of prior_anchor_allowed
                 at, h = header.get("previousblockhash"), h - 1
                 if at is None:
                     break
@@ -1053,25 +1052,17 @@ class AutonomousRounds:
         except (CoreRpcError, CoreRpcUnavailable, OSError, ValueError):
             return None
 
-    def _median_time(self, height):
-        """The median time past of the block at height on this node's branch, read from memory; for the block after
-        the tip, the latest it can have. None when this node cannot tell."""
+    def _in_reach(self, rules, claim, anchor, unknown=True):
+        """rules.prior_anchor_allowed on this node's branch, its times read from memory. A report not yet in a block
+        is judged as Core will: on the tip, the parent of the next block. `unknown` when the times are not read yet:
+        what is held stays, as for a branch Core does not answer about (_on_branch)."""
+        if not rules.prior_anchor_timed(claim):
+            return rules.prior_anchor_allowed(claim, anchor)
         target = getattr(getattr(self, "_target", None), "tip", None)
         with self.lock:
             view = self._views.get(target or self.head)
-        if view is None or type(height) is not int:
-            return None
-        if height == view.height + 1:
-            last = [view.times.get(h) for h in range(max(height - 10, 0), height)]
-            return None if None in last else latest_next_median_time([time for time, _ in last])
-        return view.times.get(height, (None, None))[1]
-
-    def _in_reach(self, rules, claim, anchor, unknown=True):
-        """rules.prior_anchor_allowed on this node's branch. `unknown` when the times are not read yet: what is held
-        stays, as for a branch Core does not answer about (_on_branch)."""
-        if not rules.prior_anchor_timed(claim):
-            return rules.prior_anchor_allowed(claim, anchor)
-        allowed = rules.prior_anchor_allowed(claim, anchor, self._median_time(claim), self._median_time(anchor))
+        times = view.times if view is not None else {}
+        allowed = rules.prior_anchor_allowed(claim, anchor, times.get(claim - 1), times.get(anchor))
         return unknown if allowed is None else allowed
 
     def _follow_places(self, rules, height, pending):

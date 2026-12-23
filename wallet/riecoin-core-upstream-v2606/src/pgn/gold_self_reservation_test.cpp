@@ -161,7 +161,7 @@ static void RuleTable()
          !PriorAnchorAllowed(WeeklyAuditGoldRules, 1 << 20, (1 << 20) - 1, 0, 0),
          "An earlier anchor: below the report's block, at most the reach, only on 1b003fb5 from its height");
     // 23 Dec 2026 (Alex: "on va parler en temps, on ne parle plus en bloc"): from its height, at most two hours between
-    // the median times of the two blocks, however many blocks.
+    // the median times of the block before the ticket's and of the anchor, however many blocks.
     auto timed = autonomous;
     timed.timed_prior_anchor_from = p + 100;
     const int64_t t{1800000000};
@@ -171,7 +171,7 @@ static void RuleTable()
          PriorAnchorAllowed(timed, p + 5000, p + 100, t, t) && !PriorAnchorAllowed(timed, p + 100, p + 100, t, t) &&
          !PriorAnchorAllowed(timed, p + 100, 0, t, t) && PriorAnchorSeconds == 7200 &&
          !autonomous.timed_prior_anchor_from,
-         "Two hours between the two blocks from the height, six blocks below it, on no other chain");
+         "Two hours from the anchor to the block before the ticket's from the height, six blocks below it, on no other chain");
     autonomous.claim_anchor_from = autonomous.prior_anchor_from = 0;
     autonomous.prior_anchor_reach = 0;
     autonomous.ticket_unique_from = autonomous.autonomous_audits_from = 0;
