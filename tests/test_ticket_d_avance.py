@@ -8,7 +8,9 @@ import unittest
 from unittest import mock
 
 import test_light_miner_door_client as base  # sets the engine path
+import light_work_client  # noqa: E402
 import self_reservations  # noqa: E402
+import light_ticket_cycle as cycle  # noqa: E402
 import test_pause_entre_deux_tickets as pause  # noqa: E402
 from light_work_client import AHEAD_WORKERS  # noqa: E402
 
@@ -75,6 +77,19 @@ class NextTicket(base.ClientCase):
         _, present = self.ticket(client, 0)
         self.assertEqual(self.ticket(client, 1)[1]["assigned_ticket"], present["assigned_ticket"])
 
+    def test_a_new_card_never_takes_the_ticket_that_another_one_reserved_ahead(self):
+        door = self.door()
+        first, second = self.client(door), self.client(door)
+        first.card_root = second.card_root = self.folder / "miner"
+        light = self.folder / "miner" / "light" / "work-request-rounds"
+        with mock.patch.object(self, "state", lambda: light):
+            _, ahead = self.ticket(first, 1)
+        second.worker = AHEAD_WORKERS
+        other = self.folder / "miner" / f"worker-{AHEAD_WORKERS}" / "light" / "work-request-rounds"
+        with mock.patch.object(self, "state", lambda: other), self.assertRaises(light_work_client.WorkServiceUnavailable):
+            self.ticket(second, 0)
+        self.assertEqual(door.self_reservations.store.live(base.NOW).popitem()[1].request, ahead["request_id"])
+
     def test_before_the_rule_of_the_tickets_per_card_one_ticket_at_a_time(self):
         self_reservations.WORKER_TICKETS_FROM.pop(base.CHAIN)
         door = self.door()
@@ -104,19 +119,28 @@ class TheCardNeverWaits(unittest.TestCase):
     """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
     ANSWER = 2.0
 
-    def run_miner(self, stage_seconds=3.0):
+    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
-                pause.sleep(stage_seconds)
+                pause.sleep(3.0)
                 miner.node.stage(ticket)
             miner = pause.Miner(folder, stage=stage)
-            miner.node = TwoNumbers()
+            miner.node, miner.asked = TwoNumbers(), []
 
-            def slow(*args, **options):
+            def slow(anchor, script, number, **options):
+                miner.asked.append((number, pause.monotonic()))
                 pause.sleep(self.ANSWER)
-                return miner.node.observe(*args, **options)
+                return miner.node.observe(anchor, script, number, **options)
             miner.miner.client.observe_planned_work = slow
             miner.miner.client.ticket_worker = lambda number: AHEAD_WORKERS * (number & 1)
+            miner.miner._planned_report_path = lambda ticket: mock.Mock(
+                is_file=lambda: ticket in miner.searched and any(name == f"end {int(ticket, 16)}"
+                                                                 for name, _ in miner.events))
+            miner.miner._search_seconds = last_ticket
+            draining = pause.Event()
+            miner.miner.draining = draining.is_set
+            if drain_at is not None:
+                pause.Timer(self.ANSWER + drain_at, draining.set).start()
             return miner.run()
 
     def test_a_slow_node_and_a_slow_report_never_stop_the_card(self):
@@ -125,15 +149,22 @@ class TheCardNeverWaits(unittest.TestCase):
         print(f"\nGPU idle between two tickets: {idle:.2f} s")
         self.assertLess(idle, 0.5)
         self.assertEqual([name for name, _ in miner.events if name.startswith("replay")], [])
-
-    def test_the_next_ticket_is_asked_as_the_present_one_starts(self):
-        miner = self.run_miner()
         second = miner.node.drawn[f"{1:064x}"]
-        self.assertLess(second - miner.at("search 0"), self.ANSWER + 1)
+        self.assertLess(second - miner.at("search 0"), self.ANSWER + 1, "asked as the present ticket starts")
+        # Alex, 16 Dec 2026: one ticket reserved before the end of the present one, not two.
+        self.assertLessEqual(len(miner.node.drawn), 3)  # the one done, the one begun and the next
 
-    def test_never_two_tickets_ahead(self):
-        """Alex, 16 Dec 2026: one ticket reserved before the end of the present one, not two."""
-        self.assertLessEqual(len(self.run_miner().node.drawn), 3)  # the one done, the one begun and the next
+    def test_a_slow_card_asks_near_the_end_so_that_its_hour_does_not_run_out(self):
+        miner = self.run_miner(last_ticket=cycle.RESERVE_AT_START_SECONDS + 1)
+        second = miner.node.drawn[f"{1:064x}"]
+        self.assertGreater(second - miner.at("search 0"), pause.SEARCH - pause.LEAD)
+
+    def test_stop_after_this_ticket_leaves_the_one_reserved_ahead(self):
+        miner = self.run_miner(drain_at=4.0)
+        self.assertEqual(len(miner.node.drawn), 2, "it was reserved before the request")
+        self.assertEqual([name for name, _ in miner.events if name.startswith(("search", "end"))],
+                         ["search 0", "end 0"])
+        self.assertIn(f"{0:064x}", miner.node.staged, "the report of the present ticket has left")
 
 
 if __name__ == "__main__":

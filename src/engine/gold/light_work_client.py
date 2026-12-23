@@ -537,6 +537,17 @@ class LightReservations:
                 break
         return found[:limit]
 
+    def held_by_a_sibling(self, piece):
+        """Whether another card keeps this very ticket: the number of card 32 is also the second one of card 0."""
+        for path in self._sibling_files():
+            try:
+                with path.open("rb") as source:
+                    if json.loads(source.read(16385)).get("piece") == piece.wire():
+                        return True
+            except (OSError, ValueError, AttributeError):
+                continue
+        return False
+
     def _sibling_done(self, now):
         """The ranges the other cards of this identity computed, still within their signed hour."""
         found = []
@@ -2100,6 +2111,8 @@ class LightWorkClient:
                     or piece.worker != tickets.worker
                     or piece.request != request or not now < piece.deadline <= now + HOUR + SKEW):
                 raise refuse("The full node returned a held reservation that is not this miner's ticket")
+            if tickets.held_by_a_sibling(piece):
+                raise WorkServiceUnavailable("Another card of this miner computes that ticket")
             # A node can still hold our previous ticket after we filed it elsewhere.
             # That receipt cannot change the hour or block a different signed request.
             if existing is not None and piece.request != existing.request:

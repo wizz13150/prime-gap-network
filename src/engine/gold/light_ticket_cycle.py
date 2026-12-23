@@ -77,6 +77,8 @@ CARD_WAIT_SECONDS = 3.0
 # being searched. The loop waits this long at most for the report it has just handed over to be staged, then asks
 # again (18 Dec 2026, bench lot131i: replaying that ticket behind a relay look stopped the GPU up to 14 s).
 STAGED_WAIT_SECONDS = 5.0
+# A card whose tickets take longer than this asks for the next one near the end only: its hour runs from the ask.
+RESERVE_AT_START_SECONDS = 15 * 60
 
 
 
@@ -210,6 +212,7 @@ class LightTicketCycle:
         # One deadline per computing thread: concurrent computations never overwrite each other's.
         self._hour_ends = local()
         self._taken_in_a_row = 0
+        self._search_seconds = None  # how long this card's last ticket took
         # ticket -> Event set once the node has staged its report (see stream_planned, STAGED_WAIT_SECONDS)
         self._staging, self._staging_lock = {}, Lock()
         # "Stop after the current ticket" (Off menu, 19 Dec 2026): set by the worker's control pipe. No new ticket
@@ -485,6 +488,12 @@ class LightTicketCycle:
         number = getattr(self.client, "ticket_worker", None)
         return callable(number) and number(round_index) != number(round_index + 1)
 
+    def _ahead_of_the_card(self, anchor, number):
+        """The next ticket, reserved while this one is computed. It is owed once its own calculation begins: stop after
+        this ticket leaves it, and its hour runs out or the card resumes it after a restart."""
+        return (self._cursor is not None and self._cursor[0] == anchor and number > self._cursor[1]
+                and self._holds_two_tickets(self._cursor[1]))
+
     def _already_computed(self, planned, in_hand):
         return planned["ticket"] == in_hand["ticket"] or self._planned_report_path(planned["ticket"]).is_file()
 
@@ -679,6 +688,9 @@ class LightTicketCycle:
         def observe(number, *, issued=None, **observation):
             retained = retained_piece(number)
             asked_under_drain = self.draining()  # read once (Fable audit 7, S1)
+            ahead = self._ahead_of_the_card(anchor, number)
+            if ahead and asked_under_drain:
+                raise DrainComplete("Stopping after the current ticket: no new ticket is asked")
             if asked_under_drain and retained is None:
                 with self._drain_gate:
                     held = self._unpublished.get((anchor, number))
@@ -708,7 +720,8 @@ class LightTicketCycle:
             ticket = planned.get("ticket")
             with self._drain_gate:
                 key = (anchor, ticket)
-                if ticket is not None and key not in self._done and key not in self._owed and key != self._in_hand:
+                if (ticket is not None and not ahead and key not in self._done and key not in self._owed
+                        and key != self._in_hand):
                     if asked_under_drain and retained is None:
                         # Drawn by an ask sent after the request: never computed (Fable audit 6, B1). The network
                         # cannot take a reservation back yet (lot 143); its hour simply runs out.
@@ -1029,6 +1042,9 @@ class LightTicketCycle:
             def run_audit_round(replace=None):
                 """One lookup and its audits: how many were refused, None when nothing was found."""
                 nonlocal prepared_audit
+                # Asked during a whole search already: a card that holds its next ticket starts it now, and computes
+                # after it the audits that come meanwhile.
+                next_in_hand = round_index > first_round and self._holds_two_tickets(round_index)
                 if follow_gold_plan and not stopping() and not self.draining():
                     # A ticket never starts on a guess: the background lookup backs off up to a
                     # minute, so the relays are asked again before each ticket, even just after a
@@ -1039,10 +1055,7 @@ class LightTicketCycle:
                             prepared_audit = prefetch_audits(asked=True, take=replace)
                         # A lookup that finds audits completes the future instead of `finished`.
                         prepared_audit.add_done_callback(lambda _: request.finished.set())
-                        # Asked during a whole search already: a card that holds its next ticket starts it now, and
-                        # computes after it the audits that come meanwhile.
-                        patience = 0 if round_index > first_round and self._holds_two_tickets(round_index) else CARD_WAIT_SECONDS
-                        deadline = min(monotonic() + patience,
+                        deadline = min(monotonic() + (0 if next_in_hand else CARD_WAIT_SECONDS),
                                        request.asked_at + (AUDIT_LOOKUP_WAIT_SECONDS if replace is None
                                                            else AUDIT_REPLACEMENT_WAIT_SECONDS))
                         while not request.finished.wait(0.05) and not stopping() and monotonic() < deadline:
@@ -1057,6 +1070,8 @@ class LightTicketCycle:
                     while not prepared_audit.done() and not stopping():
                         sleep(0.05)
                 while not prepared_audit.done():
+                    if next_in_hand and getattr(audit_handoff, "autonomous", None) is not None:
+                        return None  # a yes on its way is kept while the card computes its next ticket (_keep_ahead)
                     # A take already being signed must run first. Keeping its completed future
                     # through the ticket also stops the scan that rebinds reports on new heads.
                     if not follow_gold_plan or audit_handoff.withdraw_lookup() or stopping():
@@ -1209,21 +1224,28 @@ class LightTicketCycle:
                         and getattr(audit_handoff, "autonomous", None) is not None):
                     # Let the owner decide while the card computes this ticket.
                     early_lookup = audit_handoff.request_lookup()
-                if follow_gold_plan and following is not None and self._holds_two_tickets(round_index):
+                if (follow_gold_plan and following is not None and self._holds_two_tickets(round_index)
+                        and self._search_seconds is not None and self._search_seconds <= RESERVE_AT_START_SECONDS):
                     reserve_next(staged)
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)
                         atomic_bytes(proof_path(round_index), canonical_bytes(dict(
                             lane=identity, round=round_index, reservation=piece.wire())) + b"\n")
-                    with self._drain_gate:
-                        self._in_hand = (anchor, assignment.get("ticket"))
                     key = (anchor, assignment.get("ticket"))
+                    hour = assignment.get(TICKET_HOUR_ENDS)
+                    with self._drain_gate:
+                        self._in_hand = key
+                        if key not in self._done:
+                            self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else monotonic() + 3600.0)
+                    replayed, began = saved.is_file(), monotonic()
                     try:
                         try:
                             work, root = self.compute_planned(assignment, run_job, start_closing_check)
                         finally:
                             searched.set()
+                        if not replayed:
+                            self._search_seconds = monotonic() - began
                     except (TicketTaken, TicketHourOver) as error:
                         with self._drain_gate:
                             self._owed.pop(key, None)  # taken by another miner or its hour over: owed no more
