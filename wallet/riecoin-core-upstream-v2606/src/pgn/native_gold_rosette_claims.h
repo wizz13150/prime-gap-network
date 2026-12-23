@@ -9,7 +9,6 @@
 #include <chain.h>
 #include <coins.h>
 #include <pgn/chain_science_policy.h>
-#include <pgn/gold_ticket_target.h>
 #include <pgn/native_report_audit.h>
 #include <pgn/request_history_archive.h>
 
@@ -18,10 +17,9 @@
 namespace pgn::core {
 // The caller supplies the ledger already checked at the candidate parent and
 // resolves the native science policy at the parent of the report carrier.
-// `view` holds the facts of `parent`, or of its child when that child's own claims are read again to be paid.
 template <typename ReadSciencePolicy>
 std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClaims(
-    const CCoinsView& view, const CTransaction& coinbase, const CBlockIndex& parent, const NativeAuditLedger& audits,
+    const CTransaction& coinbase, const CBlockIndex& parent, const NativeAuditLedger& audits,
     GoldRosetteClaimBudget budget, ReadSciencePolicy&& read_science_policy, NativeGoldRosetteWork* work = nullptr)
 {
     auto encoded = ReadGoldRosetteOutputs(coinbase, budget);
@@ -60,13 +58,7 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
         const auto* anchored = early ? carrier->GetAncestor(audit.jobs.front()->issued - 1) : carrier->pprev;
         if (!anchored || !anchored->phashBlock ||
             (early && anchored->GetBlockHash() != audit.report.commitment.parent)) return {};
-        // A rosette is a gap under the Gold target of its ticket: the one fixed when the report entered the chain,
-        // or, for a ticket older than that rule, the one of the block its audit was taken on.
-        const auto ticket = compact_gold_audit::ReadGoldTicketTarget(view, audits.audit_chain, item.request,
-                                                                     audit.report.height);
-        const auto* judged = ticket ? parent.GetAncestor(ticket->start) : anchored;
-        if (!judged || !judged->phashBlock) return {};
-        const auto& report_parent = *judged;
+        const auto& report_parent = *anchored;
         auto policy = policies.find(report_parent.nHeight);
         if (policy == policies.end()) {
             auto resolved = read_science_policy(report_parent);
@@ -110,7 +102,7 @@ std::optional<std::vector<GoldRosetteClaim>> ReadNativeGoldRosetteSettlement(
     if (root->block != head->tip || !parent.pprev || !parent.IsValid(BLOCK_VALID_SCRIPTS)) return {};
     const auto stored = history.Load(view, parent, parent.nHeight, history_budget).block;
     if (!stored || !stored->Coinbase() || stored->Block() != head->tip || stored->Chain() != head->chain) return {};
-    const auto claims = VerifyNativeGoldRosetteClaims(view, *stored->Coinbase(), *parent.pprev, audits, budget,
+    const auto claims = VerifyNativeGoldRosetteClaims(*stored->Coinbase(), *parent.pprev, audits, budget,
                                                       std::forward<ReadSciencePolicy>(read_science_policy), work);
     if (!claims || !MatchesGoldRosetteCohort(*head, *claims, root)) return {};
     std::vector<GoldRosetteClaim> settlement;

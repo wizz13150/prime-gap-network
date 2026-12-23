@@ -517,11 +517,8 @@ endif()
 # The live Gold target: needs Boost.Multiprecision only.
 add_executable(pgn-fixed-modular-test EXCLUDE_FROM_ALL pgn/fixed_modular_test.cpp)
 target_link_libraries(pgn-fixed-modular-test PRIVATE core_interface)
-add_executable(pgn-gold-live-target-test EXCLUDE_FROM_ALL pgn/gold_live_target_test.cpp)
-target_link_libraries(pgn-gold-live-target-test PRIVATE core_interface)
 if(BUILD_TESTS)
   add_test(NAME fixed-modular COMMAND pgn-fixed-modular-test)
-  add_test(NAME gold-live-target COMMAND pgn-gold-live-target-test)
 endif()
 
 add_executable(pgn-native-autonomous-deposits-test EXCLUDE_FROM_ALL pgn/native_autonomous_deposits_test.cpp)

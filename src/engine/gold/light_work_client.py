@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
 from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES, _signature
-from gold_chain_rules import reserved_seconds, rules_for, ticket_target_rows
+from gold_chain_rules import reserved_seconds, rules_for
 from lease_epoch import PRIVATE_FRESH_GOLD_GENESIS, epoch_lease_reference
 from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload, validate_gold_candidate,
                               validate_gold_publication_quote)
@@ -877,7 +877,6 @@ class LightWorkClient:
         self.head_watchers = []
         self._seen_head = None
         self.gold_target_q16 = None  # the Gold target of the next block, last told by the node (compute_planned)
-        self.gold_ticket_targets = None  # the target a ticket keeps by its start, from the height of the rule only
 
     def _reload_trust(self, used):
         """A fresh trust context when the trust file changed since it was read, else None.
@@ -1427,9 +1426,6 @@ class LightWorkClient:
         head = status.get("head_hash") if status.get("ready") is True else None
         if head is not None and type(status.get("gold_target_q16")) is int and status["gold_target_q16"] > 0:
             self.gold_target_q16 = status["gold_target_q16"]
-        if head is not None:
-            rows = status.get("gold_ticket_targets")
-            self.gold_ticket_targets = rows if ticket_target_rows(rows) else None
         if head is None or head == self._seen_head:
             return
         self._seen_head = head

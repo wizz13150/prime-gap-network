@@ -127,11 +127,6 @@ struct GoldChainRules {
     // move the time of its block by 15 seconds at most. A Core update sets it: every node must run that Core before
     // the height, an older one refuses the block.
     int32_t timed_prior_anchor_from{0};
-    // 0: never. > 0: a ticket whose report enters the chain at this height or above keeps the Gold target of its
-    // start, for its Gold and its rosettes, and the header of a Gold block carries the target of its ticket: a block
-    // never counts more work than its ticket proves (gold_ticket_target.h; Robert, 23 Dec 2026). A Core update sets
-    // it: every node must run that Core before the height, an older one refuses the block.
-    int32_t ticket_target_from{0};
     // Whose rosettes a Gold may carry (Robert, 17 Dec 2026: "elles voyagent avec les plages auditees entre les
     // noeuds ; aucune ne doit se perdre").
     // 0: only those of a report that won a Gold. A claim names its report by its request, and the audit of a ticket
@@ -311,15 +306,6 @@ constexpr bool FourCardsAllow(const GoldChainRules& rules, uint64_t deadline, un
     return rules.four_cards_from <= 0 || ReservationIssued(deadline, two_hours_from) < uint64_t(rules.four_cards_from) ||
            (first_generation_byte & 31) < 4;
 }
-// The same for a signed reservation, which carries its end only (reserved_seconds_until in the engine).
-constexpr int64_t ReservedSecondsUntil(std::string_view genesis, int64_t end)
-{
-    return TwoHoursFrom551f12d3 > 0 && end >= TwoHoursFrom551f12d3 + 3600 &&
-           genesis == "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd" ? 7200 : 3600;
-}
-// The Gold target of a ticket is that of its start from this height on. 0: not delivered yet. The same height as
-// TICKET_TARGET_FROM_551F12D3 in src/engine/gold/gold_chain_rules.py.
-inline constexpr int32_t TicketTargetFrom551f12d3{0};
 // The move to 1.48e20 (Robert and Alex, 23 Dec 2026). Range 5000 starts at 1.48e20 and range 12999 ends at 1.50e20,
 // where the chain began; at block 941 no range above 4093 was ever used. Ranges 4000 to 4999 (1.51e20 and up) are
 // closed from the height below. Same values in src/engine/gold/gold_chain_rules.py (TICKET_..._551F12D3).
@@ -336,7 +322,6 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.hourly_tenths_from = HourlyTenthsFrom551f12d3;
     rules.steady_target_from = SteadyTargetFrom551f12d3;
     rules.timed_prior_anchor_from = TimedPriorAnchorFrom551f12d3;
-    rules.ticket_target_from = TicketTargetFrom551f12d3;
     rules.draw.free_from_height = FreeAuditorsFrom551f12d3;
     rules.ticket_move_from = TicketMoveFrom551f12d3;
     rules.ticket_move_back = TicketMoveBack551f12d3;
@@ -380,12 +365,6 @@ constexpr bool AutonomousAuditsActive(const GoldChainRules& rules, int32_t claim
 constexpr bool ClaimAnchorActive(const GoldChainRules& rules, int32_t anchor_height)
 {
     return rules.claim_anchor_from > 0 && anchor_height >= rules.claim_anchor_from;
-}
-
-// True when a report that enters the chain at `placed_height` fixes the Gold target of its ticket.
-constexpr bool TicketTargetActive(const GoldChainRules& rules, int32_t placed_height)
-{
-    return rules.ticket_target_from > 0 && placed_height >= rules.ticket_target_from;
 }
 
 // True when a ticket placed at `claim_height` may be audited on the earlier block at `anchor_height`. The two times are

@@ -136,9 +136,6 @@ RPCMethod getpgnstate(){
   {RPCResult::Type::STR,"cap_atomic","Exact lifetime cap"},{RPCResult::Type::STR,"minted_atomic","Exact cumulative issued amount"},
   {RPCResult::Type::STR,"promised_atomic","Exact unissued obligations"},{RPCResult::Type::STR,"near_miss_pool_atomic","Exact near miss pool"},
   {RPCResult::Type::STR,"audit_pool_atomic","Exact audit pool"},{RPCResult::Type::NUM,"merit_target_q16","Next scientific threshold /65536"},
-  {RPCResult::Type::ARR,"gold_ticket_targets",true,"Oldest first: the Gold target a ticket keeps by the time of its start",{
-   {RPCResult::Type::ARR,"","",{{RPCResult::Type::NUM,"time","Header time"},{RPCResult::Type::STR,"numerator","Exact merit numerator"},
-    {RPCResult::Type::STR,"denominator","Exact merit denominator"}}}}},
    {RPCResult::Type::STR,"merit_retarget_mode",true,"Active next-block controller; never a local difficulty override"},
    {RPCResult::Type::NUM,"merit_retarget_activation_height",true,"Existing testnet consensus transition height"},
    {RPCResult::Type::NUM,"merit_retarget_half_life_seconds",true,"Elapsed controller response scale"},
@@ -202,29 +199,6 @@ RPCMethod getpgnstate(){
    }
   if(money->epochs){result.pushKV("gold_blocks",money->epochs->golds);result.pushKV("last_gold_ledger_height",money->epochs->last_gold_height);}else if(phase==NativeBootstrapPhaseVerdict::Bootstrap){result.pushKV("gold_blocks",0);result.pushKV("last_gold_ledger_height",0);}else throw JSONRPCError(RPC_MISC_ERROR,"Authenticated Gold epoch counters unavailable");
   result.pushKV("merit_target_q16",uint64_t(*q));result.pushKV("segments",uint64_t(science.policy->Definition().segments));
-  // GoldTicketTargetRows: what a miner needs to seal a report with the target of its ticket. A ticket lasts two hours
-  // at most and the tip may be an hour old. The target the child of a block had to meet never changes: each block is
-  // read once, a new tip costs one reading (cs_main is held).
-  if(TicketTargetActive(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock),tip.nHeight+1)){
-    using Target=std::pair<std::string,std::string>;
-    static std::map<uint256,Target> read;
-    const auto rows=compact_gold_audit::GoldTicketTargetRows(tip,2*7200,512,[&](const CBlockIndex& block)->std::optional<Target>{
-      if(const auto known=read.find(block.GetBlockHash());known!=read.end())return known->second;
-      const auto then=&block==&tip?science:ReadChainSciencePolicy(active.CoinsTip(),block,history.archive,
-          budget.schedule.archive,budget.policy,&budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
-      if(!then.policy)return {};
-      const auto& evidence=then.policy->Definition().evidence;
-      if(read.size()>=4096)read.clear();
-      return read.emplace(block.GetBlockHash(),Target{evidence.target_numerator.convert_to<std::string>(),
-          evidence.target_denominator.convert_to<std::string>()}).first->second;
-    });
-    UniValue targets{UniValue::VARR};
-    for(const auto& [time,target]:rows){
-      UniValue row{UniValue::VARR};row.push_back(time);row.push_back(target.first);row.push_back(target.second);
-      targets.push_back(row);
-    }
-    result.pushKV("gold_ticket_targets",targets);
-  }
   result.pushKV("merit_target_numerator",science.policy->Definition().evidence.target_numerator.convert_to<std::string>());
   result.pushKV("merit_target_denominator",science.policy->Definition().evidence.target_denominator.convert_to<std::string>());
   const auto hourly=ConfiguredNativeHourlyMerit(manager.GetConsensus().hashGenesisBlock);
@@ -548,26 +522,12 @@ RPCMethod getpgnscientificwork(){
    throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a planned reservation for private audit commitment");
   }
   if(!reservation)throw JSONRPCError(RPC_VERIFY_ERROR,"Request is not eligible at current parent");
-  // The Gold meets the target of its ticket (gold_ticket_target.h): the one fixed when its report entered the chain,
-  // or the one the next block will fix for the claim it brings.
-  std::optional<compact_gold_audit::GoldTicketTarget> ticket;
-  if(TicketTargetActive(GoldChainRulesFor(range.policy->Chain()),tip.nHeight+1)){
-   ticket=compact_gold_audit::ReadGoldTicketTarget(active.CoinsTip(),range.policy->Chain(),*id,tip.nHeight);
-   if(const auto script=ticket?std::nullopt:ReadNativeGoldScript(request.params[3],budget.maximum_script_bytes)){
-    CMutableTransaction quote;
-    quote.vout.emplace_back(0,*script);
-    const auto claim=compact_gold_audit::ReadGoldClaim(CTransaction{quote},{budget.maximum_payload_bytes,1,budget.signature});
-    if(claim&&claim->lease)ticket=compact_gold_audit::GoldTicketTargetAt(active.CoinsTip(),tip,range.policy->Chain(),*id,claim->lease->deadline);
-   }
-  }
-  const auto ticket_science=NativeGoldTicketScience(active.CoinsTip(),tip,history.archive,budget,*science.policy,ticket);
-  if(!ticket_science)throw JSONRPCError(RPC_MISC_ERROR,"Own native policies held");
-  const auto context=NativeProfiledWorkContext(active.CoinsTip(),tip,*range.policy,*ticket_science,*reservation,root);
+  const auto context=NativeProfiledWorkContext(active.CoinsTip(),tip,*range.policy,*science.policy,*reservation,root);
   if(!context)throw JSONRPCError(RPC_MISC_ERROR,"Native science context held");
   const auto work=candidate.isNull()?ScientificWorkIdentity(*context):AuditedGoldWorkIdentity(*context,
       ReadGoldCandidateInteger(candidate["lower_prime"]),ReadGoldCandidateInteger(candidate["gap"]));
   const auto challenge=work?ScriptWorkChallenge({context->chain,*work,tip.GetBlockHash()},reservation->MinerScript(),budget.signature):std::nullopt;
-  const auto policy=BuildCandidateSciencePolicyEnvelope(ticket_science->Definition(),budget.policy);
+  const auto policy=BuildCandidateSciencePolicyEnvelope(science.policy->Definition(),budget.policy);
   if(!work||!challenge||!policy)throw JSONRPCError(RPC_MISC_ERROR,"Native scientific challenge unavailable");
   UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_NATIVE_SCIENTIFIC_WORK1");
   out.pushKV("genesis",context->chain.GetHex());out.pushKV("parent",tip.GetBlockHash().GetHex());out.pushKV("height",tip.nHeight+1);out.pushKV("request_id",idText);
@@ -782,14 +742,7 @@ RPCMethod getpgnscientifictemplate(){
   }
   block.vtx={MakeTransactionRef(std::move(science_coinbase))};block.hashMerkleRoot=BlockMerkleRoot(block);
   if(GetBlockWeight(block)>MAX_BLOCK_WEIGHT)throw JSONRPCError(RPC_INVALID_PARAMETER,"Proof exceeds block weight");
-  // The header carries the Gold target of the block's ticket (gold_ticket_target.h). This check tells it; when it is
-  // not the target of the next block, the block is checked again as it will be sent.
-  uint32_t carried{*target};
-  auto checked=VerifyNativeCandidateBlockScience(active.CoinsTip(),tip,history.archive,block,budget,nullptr,&carried);
-  if(checked.candidate&&carried!=block.nBits){
-    block.nBits=carried;
-    checked=VerifyNativeCandidateBlockScience(active.CoinsTip(),tip,history.archive,block,budget);
-  }
+  const auto checked=VerifyNativeCandidateBlockScience(active.CoinsTip(),tip,history.archive,block,budget);
   if(!checked.candidate)throw JSONRPCError(RPC_VERIFY_ERROR,"Scientific proof rejected at current parent");
   const NativeAuditSettlementContext audit_context{history.archive,budget.policy,budget.schedule,budget.signature,
       [&](const CBlockIndex& parent,int32_t first,int32_t last,NativeAuditLedger& ledger) {
@@ -1924,7 +1877,6 @@ RPCMethod getpgnworkview(){
    const auto policy=ReadChainRangePolicy(manager.ActiveChainstate().CoinsTip(),tip,history.archive,budget.schedule.archive,budget.policy);
    if(!policy.policy)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated range policy held");
    const auto& domain=policy.policy->Definition();
-   std::map<int32_t,uint32_t> ticket_targets; // gold_ticket_target.h: by the block a ticket started on
    std::vector<const NativeReportAudit*> rows;
    std::map<const NativeReportAudit*,uint256> tickets;  // a ticket without a Gold, audited: its ledger key
    for(const auto& [id,row]:*ledger){
@@ -1963,19 +1915,6 @@ RPCMethod getpgnworkview(){
     if(ticket_key!=tickets.end())report.pushKV("ticket_request",commitment.request.GetHex());
     report.pushKV("ticket",HexStr(commitment.ticket));report.pushKV("report_root",commitment.root.GetHex());
     report.pushKV("block",block->GetBlockHash().GetHex());report.pushKV("height",height);
-    // The Gold target this ticket keeps (gold_ticket_target.h), for those who colour its rosettes: no header tells it.
-    if(const auto kept=compact_gold_audit::ReadGoldTicketTarget(manager.ActiveChainstate().CoinsTip(),
-           manager.GetConsensus().hashGenesisBlock,row_id,row.report.height)){
-        auto told=ticket_targets.find(kept->start);
-        if(const auto* start=told==ticket_targets.end()?tip.GetAncestor(kept->start):nullptr){
-            const auto then=ReadChainSciencePolicy(manager.ActiveChainstate().CoinsTip(),*start,history.archive,
-                budget.schedule.archive,budget.policy,&budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip);
-            if(const auto q16=then.policy?NativeScientificHeaderTarget(*then.policy):std::nullopt)
-                told=ticket_targets.emplace(kept->start,*q16).first;
-        }
-        if(told==ticket_targets.end())throw JSONRPCError(RPC_MISC_ERROR,"Authenticated Gold ticket target held");
-        report.pushKV("gold_target_q16",uint64_t(told->second));
-    }
     if (row.compact_gold_proof) {
         const auto* commitment_block=tip.GetAncestor(row.report.height);
         const auto private_genesis=NativeArchiveFreeGold(manager.GetConsensus().hashGenesisBlock);

@@ -7,7 +7,6 @@ import re
 from threading import Thread, local
 from time import monotonic
 
-from gold_chain_rules import ticket_target_rows
 from horizon_core_rpc import CoreRpcError
 
 
@@ -304,9 +303,6 @@ class LightGateway:
             state = self._call("getpgnstate", [0, 1])
             if state["bestblockhash"] == tip and _uint(state["merit_target_q16"], 1 << 23):
                 self._gold_target = tip, state["merit_target_q16"]
-                # Core sends them from the height of gold_ticket_target.h only: the target a ticket keeps by its start.
-                rows = state.get("gold_ticket_targets")
-                self._gold_ticket_targets = tip, rows if ticket_target_rows(rows) else None
         except Exception:
             pass  # the miners keep the target of their ticket
 
@@ -360,9 +356,6 @@ class LightGateway:
         tip, target = self.__dict__.get("_gold_target", (None, 0))
         if tip == status["head_hash"]:
             status["gold_target_q16"] = target
-        tip, rows = self.__dict__.get("_gold_ticket_targets", (None, None))
-        if tip == status["head_hash"] and rows:
-            status["gold_ticket_targets"] = rows
         return status
 
     def _check_genesis(self):

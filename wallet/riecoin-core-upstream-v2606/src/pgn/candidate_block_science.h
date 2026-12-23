@@ -1,6 +1,5 @@
 // MIT. Native full-block proof ingress candidate; NOT activated consensus.
 #pragma once
-#include <pgn/gold_ticket_target.h>
 #include <pgn/candidate_reserved_science.h>
 #include <pgn/gold_rosette_fact.h>
 class CBlock;
@@ -40,7 +39,6 @@ class VerifiedNativeBlockScience {
     std::optional<uint256> m_gold_lease_identity;
     bool m_gold_lease_handover;
     std::vector<std::pair<uint256,uint256>> m_ticket_deposits;
-    std::vector<std::pair<uint256,uint256>> m_ticket_targets; // gold_ticket_target.h: fact key, encoded target
     std::vector<VerifiedGoldRosetteClaim> m_rosette_claims;
     std::vector<GoldRosetteClaim> m_rosette_payout;
     std::optional<std::pair<Integer,Integer>> m_verified_gap;
@@ -49,18 +47,16 @@ class VerifiedNativeBlockScience {
         ChainSciencePolicy policy,VerifiedNativeProfiledScience science,std::optional<int32_t> next_ticket_plan,
         bool gold_lease_handover,std::optional<int32_t> gold_lease_carrier_height,
         std::optional<uint256> gold_lease_identity, std::vector<std::pair<uint256,uint256>> ticket_deposits,
-        std::vector<std::pair<uint256,uint256>> ticket_targets,
         std::vector<VerifiedGoldRosetteClaim> rosette_claims, std::vector<GoldRosetteClaim> rosette_payout,
         std::optional<std::pair<Integer,Integer>> verified_gap)
         :m_block(block),m_parent(parent),m_source(source),m_transactions(transactions),
          m_next_ticket_plan(next_ticket_plan),m_gold_lease_carrier_height(gold_lease_carrier_height),
          m_gold_lease_identity(gold_lease_identity),m_gold_lease_handover(gold_lease_handover),
-         m_ticket_deposits(std::move(ticket_deposits)),m_ticket_targets(std::move(ticket_targets)),
+         m_ticket_deposits(std::move(ticket_deposits)),
          m_rosette_claims(std::move(rosette_claims)),
          m_rosette_payout(std::move(rosette_payout)),m_verified_gap(std::move(verified_gap)),m_ranges(ranges),m_policy(policy),m_science(science){}
     friend NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
-        const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*,
-        uint32_t*);
+        const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*);
     friend FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView&,const CBlockIndex&,
         const CBlockIndex&,const VerifiedNativeBlockScience&);
     friend TicketSeedCheck DeriveScientificTicketSeed(const CCoinsView&,const CBlockIndex&,
@@ -99,16 +95,8 @@ struct NativeBlockScienceCheck {
 // explicit; do not put this candidate in a production per-block hot path.
 NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
     const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&);
-// The science a Gold meets at `parent`: `current` with the Gold target of its ticket (gold_ticket_target.h). Without a
-// ticket target, `current`. Empty while the history of the start is held.
-std::optional<ChainSciencePolicy> NativeGoldTicketScience(const CCoinsView&,const CBlockIndex& parent,
-    const NativeRequestHistoryArchive&,const NativeBlockScienceBudget&,const ChainSciencePolicy& current,
-    const std::optional<compact_gold_audit::GoldTicketTarget>& ticket);
-// `header_target`: for the builder of a block, which cannot know the Gold target of its ticket before this check
-// (gold_ticket_target.h). The header target is then not compared but written there, for the builder to set.
 NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
-    const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*,
-    uint32_t* header_target=nullptr);
+    const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*);
 // Read-only cold reconstruction. No previous in-memory science seal or wallet
 // key is accepted as input. Source must be on the ACTUAL current native branch,
 // with its exact retained forward and still-published global claim. Recheck
