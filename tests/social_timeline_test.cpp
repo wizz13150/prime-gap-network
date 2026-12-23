@@ -322,7 +322,7 @@ static void view(const QString& path){
       check(sent.size()==before+3&&sent.last().bbcode==social::chatReactMark()+party&&sent.last().parents==QStringList{target}&&has(party,"1",true),"The emoji chosen in the picker is not the reaction sent and shown");
       // Words are no reaction.
       social.react(target,"hello",true);check(sent.size()==before+3,"Words were sent as a reaction");
-      records[10].reactions.reset();social.refresh();settle(80);}
+      records[10].reactions.reset();social.refresh();settle(80);sent.clear();}   // the trials that follow count what they send themselves
      // Arrow up in the empty box.
      auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");QString lastMine,lastText;for(const auto& e:records)if(e.authorId=="a"){lastMine=e.id;lastText=e.body;}
      box->setPlainText("Something being written");{QKeyEvent up(QEvent::KeyPress,Qt::Key_Up,Qt::NoModifier);QApplication::sendEvent(box,&up);}settle();

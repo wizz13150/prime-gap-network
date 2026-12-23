@@ -116,7 +116,7 @@ inline QString chatEditMark(){return QStringLiteral("[edit]");}
 // (Reaction: id = the emoji, count, selected = the reader chose it, label = who did); older ones show each as a reply.
 inline QString chatReactMark(){return QStringLiteral("[react]");}
 inline QString chatUnreactMark(){return QStringLiteral("[unreact]");}
-constexpr int ChatReactionKinds=20;   // different emoji under one message, as in Discord
+constexpr int ChatReactionKinds=20;   // different emoji under one message: a bound, so that reactions never bury it
 // What may follow the mark: one emoji as it is written (no letter of any alphabet, no space), or the code of a PGN
 // emoji (":gap:").
 inline bool chatReactionText(const QString& text){
@@ -126,7 +126,7 @@ inline bool chatReactionText(const QString& text){
         for(int i=1;i<text.size()-1;++i){const auto c=text.at(i).unicode();if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')))return false;}
         return true;}
     bool picture=false;
-    for(const auto ch:text){const auto c=ch.unicode();if(c<=0x20||c==0x7f||(ch.isLetter()&&c!=0x2139)||c=='['||c==']'||c==':')return false;   // 0x2139: the "information" emoji is a letter for Unicodeif(c>=0xa9)picture=true;}
+    for(const auto ch:text){const auto c=ch.unicode();if(c<=0x20||c==0x7f||(ch.isLetter()&&c!=0x2139)||c=='['||c==']'||c==':')return false;if(c>=0xa9)picture=true;}   // 0x2139: the "information" emoji is a letter for Unicode
     return picture;
 }
 struct Provenance { QString genesis, source; QDateTime observedUtc; bool authenticated{}; };
