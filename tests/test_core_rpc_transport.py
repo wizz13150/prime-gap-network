@@ -1,7 +1,7 @@
 from pathlib import Path
 import base64,http.server,json,socket,sys,tempfile,threading,unittest
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'src/engine/runtime_host'))
-from horizon_core_rpc import CoreRpc,CoreRpcError
+from horizon_core_rpc import CoreRpc,CoreRpcError,MAX_REPLY_BYTES
 class Handler(http.server.BaseHTTPRequestHandler):
  protocol_version='HTTP/1.1'
  def log_message(self,*args):pass
@@ -16,7 +16,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
   value=dict(id=body['id'],result=body['method'],error=None);status=200
   if body['method']=='semantic_error':value.update(result=None,error=dict(code=-8,message='Fixture refusal'));status=500
   if body['method']=='wrong_id':value['id']='another-request'
-  raw=b'x'*(4*1024*1024+1)if body['method']=='oversized'else json.dumps(value).encode();self.send_response(status);self.send_header('Content-Length',str(len(raw)))
+  if body['method']=='biggest_block':value['result']='0'*16000000
+  raw=b'x'*(MAX_REPLY_BYTES+1)if body['method']=='oversized'else json.dumps(value).encode();self.send_response(status);self.send_header('Content-Length',str(len(raw)))
   if body['method']=='server_close':self.send_header('Connection','close');self.close_connection=True
   self.end_headers()
   try:self.wfile.write(raw);self.wfile.flush()
@@ -34,6 +35,8 @@ class RpcTransportTests(unittest.TestCase):
  def test_sequential_calls_reuse_actual_http_connection(self):
   for _ in range(4):self.assertEqual(self.rpc.call('read'),'read')
   self.assertEqual(len({x[0]for x in self.server.observed}),1)
+ def test_the_biggest_block_of_the_chain_is_read(self):
+  self.assertEqual(len(self.rpc.call('biggest_block')),16000000)
  def test_cookie_is_reread_on_reused_connection(self):
   self.rpc.call('read');self.cookie.write_text('fixture:two');self.rpc.call('read')
   rows=self.server.observed;self.assertEqual(rows[0][0],rows[1][0]);self.assertNotEqual(rows[0][2],rows[1][2]);self.assertEqual(rows[1][2],'Basic '+base64.b64encode(b'fixture:two').decode())

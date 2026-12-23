@@ -16,21 +16,33 @@ import unittest
 import test_compact_gold_rosettes as r  # noqa: I100 (sets the engine path)
 import compact_gold_rosettes as module  # noqa: E402
 import test_rosette_early as early
+from ticket_intent import _id, _script, _tagged_hash  # noqa: E402
 
 
 class OwnerNeverComesBack(early.EarlyRosettes):
     def setUp(self):
         super().setUp()
         with closing(sqlite3.connect(self.queue.database)) as db, db:
-            db.execute("CREATE TABLE compact_gold_reports (genesis TEXT NOT NULL, request_id TEXT NOT NULL)")
-            db.execute("INSERT INTO compact_gold_reports VALUES (?,?)", (early.data.CHAIN, early.data.REQUEST))
-        header = self.queue.gateway._call
+            db.execute("CREATE TABLE compact_gold_reports (genesis TEXT, request_id TEXT, actor_script TEXT)")
+            db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?)",
+                       (early.data.CHAIN, early.data.REQUEST, early.data.OWNER))
+        header, self.target = self.queue.gateway._call, 1885571  # 28.77 in Q16, the one the ticket was computed with
 
         def call(method, params):
             if method == "getpgnauditstate":
-                return [dict(request_id=r, audited=7 in self.core.audited) for r in params[3]]
-            return header(method, params)
+                return [dict(request_id=r, audited=7 in self.core.audited, jobs=[dict(issued=self.core.height)] * 2)
+                        for r in params[3]]
+            if method == "getblockhash":
+                return self.core.branch[params[0]]
+            return dict(header(method, params), merit_target_q16=self.target)
         self.queue.gateway._call = call
+        judge = self.chain.call
+
+        def judged(method, params):
+            if any(module._below_window(entry, self.target) for _, entry in early.entries_of(params[1])):
+                raise r.CoreRpcError(-25, "Rosette merit is outside its Gold window")
+            return judge(method, params)
+        self.chain.call = judged
 
     def test_the_gold_after_the_audit_carries_them_without_a_new_look(self):
         miner = self.new_miner()
@@ -44,6 +56,40 @@ class OwnerNeverComesBack(early.EarlyRosettes):
         self.assertTrue(self.next_gold(), "the next Gold of any node carries them")
         self.assertTrue(self.chain.counted)
 
+    def carried(self):
+        script = self.next_gold()
+        return len(early.entries_of(script)) if script else 0
+
+    def test_a_target_that_fell_before_the_block_loses_no_rosette(self):
+        """Bench zero-doublon78 (23 Dec 2026), tickets 546, 761 and 974: 26.605 computed at 29.7, its report taken by a
+        block at 29.6. The miner claimed from 26.7 up, the chain pays from 26.6: nobody ever claimed it."""
+        self.idle(self.new_miner())  # its only look: it never comes back
+        self.target = int(28.3 * 65536)  # 25.312 is a rosette too
+        self.core.mine(audited=7)
+        self.queue.sweep(self.core.head)
+        self.assertEqual(self.carried(), 2, "26.259 and 25.312, in the very next Gold block")
+
+    def test_a_near_miss_too_small_stops_at_the_node_without_a_refusal(self):
+        miner = self.new_miner()
+        self.idle(miner)
+        self.assertEqual(len(early.entries_of(self.sent[-1])), 8, "all that a target of 27.5 would pay")
+        self.core.mine(audited=7)
+        self.queue.sweep(self.core.head)
+        self.sent.clear()
+        self.idle(miner)
+        self.assertEqual(len(self.sent), 1, "offered again at its audit, in one piece")
+        self.assertEqual(self.carried(), 1, "26.259 only, at 28.77")
+
+    def test_only_too_small_near_misses_are_an_answer_not_a_refusal(self):
+        self.target = 31 * 65536
+        miner = self.new_miner()
+        self.idle(miner)
+        self.core.mine(audited=7)
+        self.sent.clear()
+        self.idle(miner)
+        self.assertEqual((len(self.sent), self.carried()), (1, 0))
+        self.assertEqual(self.queue._waiting_for([early.data.REQUEST]), 0)
+
     def test_the_settlement_offers_the_same_proof_once_more_and_nothing_is_paid_twice(self):
         miner = self.new_miner()
         self.idle(miner)
@@ -55,7 +101,42 @@ class OwnerNeverComesBack(early.EarlyRosettes):
             self.idle(miner)
         self.assertIsNone(self.next_gold(), "never carried twice")
         self.assertEqual(self.chain.counted, paid)
-        self.assertEqual(self.builds.call_count, len(paid), "each proof is built once")
+        self.assertEqual((self.builds.call_count, len(paid)), (8, 1), "each proof is built once")
+
+    def test_arrival_after_queue_drain_starts_a_new_handover(self):
+        from threading import Event
+        from types import SimpleNamespace
+        miner, done = self.new_miner(), []
+        idle, exit_allowed = Event(), Event()
+        run = miner._hand_over
+
+        def draining():
+            run()
+            if not idle.is_set():
+                idle.set()
+                exit_allowed.wait(3)
+
+        def offer(path, state, report, head, detailed, *, handover=False):
+            done.append(report.request)
+
+        def send(request):
+            path = Path(self.root) / "elsewhere" / (request + ".json")
+            state = dict(ticket="aa" * 32, report_root="cc" * 32)
+            miner._handover_rosettes(path, state, SimpleNamespace(request=request), self.core.head)
+            return miner._handover
+
+        miner._hand_over, miner._offer_rosettes = draining, offer
+        first = send("aa" * 32)
+        try:
+            self.assertTrue(idle.wait(2))
+            second = send("bb" * 32)
+        finally:
+            exit_allowed.set()
+            first.join(3)
+        second.join(3)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(done, ["aa" * 32, "bb" * 32])
+        self.assertFalse(miner._handovers)
 
     def test_two_reports_at_once_and_a_transport_failure_are_all_handed_over(self):
         """Astra (20 Dec, 16:16): a thread per report quit when another held the lock; a failure left its mark set."""
@@ -127,18 +208,27 @@ for _name in [name for name in dir(early.EarlyRosettes) if name.startswith("test
     setattr(OwnerNeverComesBack, _name, None)  # those run in test_rosette_early; only the cases above run here
 
 
+OWNER = "0014" + "ab" * 20
+
+
 class AuditedCore(r.FakeCore):
-    """Core refuses every claim of a request whose audit no block carries yet."""
+    """Core refuses every claim of a request whose audit no block carries yet. It lists the audit of a Gold under its
+    request, and the one of a ticket without a Gold under a key of its own (native_early_gold_accepted_history.h)."""
 
     def __init__(self):
         super().__init__()
-        self.audited, self.states = set(), 0
+        self.audited, self.states, self.tickets = set(), 0, {}
 
     def call(self, method, params):
+        if method == "getblockheader":
+            return dict(hash=params[0])
         if method == "getpgnauditstate":
             self.states += 1
             assert len(params[3]) <= 100, "Core's batch bound"
-            return [dict(request_id=r, audited=r in self.audited) for r in params[3]]
+            rows = [dict(request_id=r, audited=r in self.audited) for r in params[3]
+                    if r not in self.tickets and r not in self.tickets.values()]
+            return rows + [dict(request_id=key, audited=request in self.audited, report_kind="ticket", ticket_request=request)
+                           for request, key in self.tickets.items() if key in params[3]]
         found = [c for e, c in self.claims.items() if e in r.pushed_payload(bytes.fromhex(params[1]), r.ROSETTE_TAG)]
         if any(c.request not in self.audited for c in found):
             self.calls.append(params)
@@ -165,9 +255,9 @@ class Node(r.Case):
 
     def hold(self, *numbers):
         with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS compact_gold_reports (genesis TEXT NOT NULL, request_id TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS compact_gold_reports (genesis TEXT, request_id TEXT, actor_script TEXT)")
             for n in numbers:
-                db.execute("INSERT INTO compact_gold_reports VALUES (?,?)", (r.GENESIS, r.request_hex(n)))
+                db.execute("INSERT INTO compact_gold_reports VALUES (?,?,?)", (r.GENESIS, r.request_hex(n), OWNER))
 
     def early(self):
         with closing(sqlite3.connect(self.database)) as db:
@@ -184,6 +274,19 @@ class Node(r.Case):
         self.assertEqual((self.queued(), self.early()), ([], 1), "never relayed before Core verified it")
         self.new_head("e1" * 32)
         self.assertEqual(self.queued(), [], "still no block carries its audit")
+        self.core.audited.add(a.request)
+        self.new_head("e2" * 32)
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
+
+    def test_a_ticket_without_a_gold_is_queued_after_its_audit_too(self):
+        """Bench zero-doublon67, 22 Dec 2026: 7 tickets, 47 near misses. Core never listed them under their request, so
+        their claims stayed here until their lifetime ended and nobody was paid."""
+        a, = self.claims(1)
+        subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(a.request) + _script(OWNER))
+        self.core.tickets[a.request] = _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(r.GENESIS) + _id(subject))
+        self.stage(a)
+        self.new_head("e1" * 32)
+        self.assertEqual((self.queued(), self.early()), ([], 1), "no block carries its audit")
         self.core.audited.add(a.request)
         self.new_head("e2" * 32)
         self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
@@ -214,21 +317,51 @@ class Node(r.Case):
         asked, call = [], self.core.call
         self.core.call = lambda method, params: asked.append(method) or call(method, params)
         self.new_head("e4" * 32)
-        self.assertEqual(asked.count("getpgnauditstate"), 2)
+        self.assertEqual(asked.count("getpgnauditstate"), 3)
 
-    def test_bounded_and_dropped_after_its_lifetime(self):
+    def test_a_near_miss_waits_for_its_block_however_late(self):
+        """Until 23 Dec 2026 the node dropped it after two hours: lost, when its miner was gone."""
+        a, = self.claims(1)
+        self.stage(a)
+        self.now += 40 * 86400
+        self.new_head("e1" * 32)
+        self.assertEqual(self.early(), 1, "no block carries its ticket yet")
+        self.core.audited.add(a.request)
+        self.new_head("e2" * 32)
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
+
+    def test_a_ticket_archived_by_a_node_cut_off_is_still_paid(self):
+        """Its report left the node at the end of its hour; the block that carries its audit is seen afterwards."""
+        a, = self.claims(1)
+        subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(a.request) + _script(OWNER))
+        self.core.tickets[a.request] = _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(r.GENESIS) + _id(subject))
+        self.stage(a)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DELETE FROM compact_gold_reports")
+            db.execute("CREATE TABLE expired_gold_reports (genesis TEXT, request_id TEXT, evidence TEXT)")
+            db.execute("INSERT INTO expired_gold_reports VALUES (?,?,json_object('owner',?))",
+                       (r.GENESIS, a.request, OWNER))
+        self.core.audited.add(a.request)
+        self.new_head("e2" * 32)
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
+
+    def test_only_a_full_table_forgets_and_only_the_very_old(self):
         a, b = self.claims(1, 2)
         old = module.MAX_EARLY
         module.MAX_EARLY = 1
         try:
             self.stage(a)
-            with self.assertRaises(r.InvalidScope):
-                self.stage(b)
+            for wait in (0, module._EARLY_FORGOTTEN):
+                self.now += wait
+                with self.assertRaises(r.InvalidScope):
+                    self.stage(b)
+            self.now += 1
+            self.stage(b)
         finally:
             module.MAX_EARLY = old
-        self.now += module._EARLY_LIFETIME + 1
+        self.core.audited.update({a.request, b.request})
         self.new_head("e3" * 32)
-        self.assertEqual(self.early(), 0)
+        self.assertEqual(self.queued(), [b.gap])
 
     def test_one_look_per_head_and_no_claim_check_before_the_audit(self):
         a, = self.claims(1)

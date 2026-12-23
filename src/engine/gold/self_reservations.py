@@ -3,10 +3,10 @@
 Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
 1. The owner signs the existing ticket assignment message, anchored at the genesis
    self-reservation identity. Core checks only that signature and the range window.
-2. The hour is E = issue + 3600 s, written in the signed piece. Nothing moves it:
+2. The end is E = issue + reserved_seconds, one hour then two (Alex, 23 Dec 2026), signed in the piece. Nothing moves it:
    not a Gold, not a block, not a fork. A second piece for the same range and owner
    before E is refused.
-3. Pool = the 100 lowest free ranges of the chain window, minus the live reservations
+3. Pool = the 500 lowest free ranges of the chain window, minus the live reservations
    of others. See draw() for the selection rule.
 4. Two live reservations on one range: the earlier deadline wins, then the smaller
    digest. Every node computes the same winner whatever the arrival order.
@@ -14,8 +14,12 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    bits of the first byte of the signed generation, counted only for pieces issued at or after the genesis'
    WORKER_TICKETS_FROM time (before it, every piece is worker 0: one per owner, as before). Still per owner:
    no second piece for the same range before E, the retained hours, and no two workers on one range.
-   A received piece issued more than SKEW seconds before its reception cannot displace a known
-   reservation (no backdating).
+   A received piece issued more than SKEW seconds before its reception cannot displace a reservation
+   this node knew in time, or for more than SKEW seconds (no backdating). Two that reach it late and
+   together, as at a node that just joined, are ranked by rule 4: their order of arrival proves nothing.
+   From FOUR_CARDS_FROM on (Robert and Alex, 23 Dec 2026) a piece names one of four places (its number, whose
+   ticket is computed, and the one AHEAD_WORKERS above, the next one): four GPUs for one identity, all its
+   computers together. A piece of another place is refused, without a fault of the relay that carried it.
 6. Every active staged report spends its range here for every owner (one request id per
    range). On report-audited chains, settlement retires an expired, unplaced report
    before a new draw. Its old signed hour never becomes a new reservation.
@@ -30,34 +34,47 @@ from binascii import Error as Base64Error
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 import re
 from secrets import SystemRandom, token_hex
 import sqlite3
 import struct
 from time import monotonic, time
 
-from gold_chain_rules import rules_for
+from gold_chain_rules import ONE_HOUR, reserved_seconds, reserved_seconds_until, rules_for
 from gold_ticket_plan import read_compact
 from horizon_gold_proof import compact
 from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge, scoped_audit_challenge
 
-HOUR = 3600
+HOUR = ONE_HOUR  # the shortest reservation; how long one lasts: reserved_seconds
 SKEW = 120
-POOL = 100
+POOL = 500  # Robert and Alex, 23 Dec 2026 (100 before)
 STALE = "stale"
 KEPT = "kept"  # internal verdict of _judge_end_known: the very end is already kept here
 # The "local" column: how a stored piece reached this node.
 RECEIVED, OWN, SERVED, SERVED_PROVEN = 0, 1, 2, 3
 # Door refusals (serve): each is a word the Light Miner can act on.
-FORGED, EXPIRED, BACKDATED, AHEAD, TAKEN, HELD, FULL = (
-    "forged", "expired", "backdated", "ahead", "taken", "held", "full")
+FORGED, EXPIRED, BACKDATED, AHEAD, TAKEN, HELD, FULL, FIFTH = (
+    "forged", "expired", "backdated", "ahead", "taken", "held", "full", "fifth-card")
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
-# Voie B: the signed issue time (deadline - HOUR) from which a piece's worker number counts, per genesis.
+# Voie B: the signed issue time (SelfReservation.issued) from which a piece's worker number counts, per genesis.
 # Judged on the piece itself, identical at every node (not a tip height nor a median time: Fable design review).
 # Absent: never (every piece is worker 0). Set by the delivery that activates the rule, after a public update.
 WORKER_TICKETS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1797868800}  # 21 Dec 2026 16:00 UTC
 WORKERS = 64  # worker numbers 0..63: the low six bits of the first generation byte (a total function)
+# A card holds its next ticket while it computes the present one, each under a worker number of its own: its number and
+# this many above.
+AHEAD_WORKERS = WORKERS // 2
+# The four GPUs of an identity: the signed issue time from which a piece must name a place below CARD_PLACES. Same time
+# as FourCardsFrom551f12d3 (Core gold_chain_rules.h) and fourCardsActivations (horizon_card_workers.h). 0: not yet.
+CARD_PLACES = 4
+FOUR_CARDS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
+
+
+def four_cards(genesis, issued):
+    """Whether what is signed at this second must name one of the identity's four places."""
+    return 0 < FOUR_CARDS_FROM.get(genesis, 0) <= issued
 
 
 def worker_of(genesis, generation, issued):
@@ -150,7 +167,7 @@ class SelfReservation:
 
     @property
     def issued(self):
-        return self.deadline - HOUR
+        return self.deadline - reserved_seconds_until(self.genesis, self.deadline)
 
     @property
     def worker(self):
@@ -160,6 +177,12 @@ class SelfReservation:
     def slot(self):
         """Who holds one live reservation: the owner and its worker (voie B)."""
         return self.owner, self.worker
+
+    @property
+    def fifth_card(self):
+        """Signed under the rule of the four GPUs, for none of the four places. Core refuses it too."""
+        return (int(self.generation[:2], 16) % AHEAD_WORKERS >= CARD_PLACES
+                and four_cards(self.genesis, self.issued))
 
     def challenge(self):
         return reservation_challenge(self.genesis, self.request, self.range, self.owner,
@@ -261,6 +284,26 @@ class PoolShort(Exception):
     """A new ticket would be drawn among fewer ranges than the caller asked for: read the chain further up."""
 
 
+class PlaceHeld(Exception):
+    """Another computer of this identity mines on the place asked for. mine: this node has a live ticket there too, so
+    its card finishes it before it takes another place."""
+
+    def __init__(self, mine):
+        super().__init__("Another computer of this identity mines on this place")
+        self.mine = mine
+
+
+_DRAW_TAKEN = object()
+
+
+def _at_once(db, columns, rest, args):
+    """The rows of `SELECT columns` + rest, read as one row. sqlite3 gives the interpreter away at each row and takes it
+    back only after the threads that compute: a node read the leases of its hour for seconds at each reservation, after
+    a block (bench zero-doublon71, 22 Dec 2026: 5.4 s to offer a ticket; same cause as autonomous_rounds._staged)."""
+    (rows,), = db.execute("SELECT json_group_array(json_array(" + columns + "))" + rest, args)
+    return json.loads(rows)
+
+
 class SelfReservations:
     """Own and received reservations of one issuer-free chain, kept across restarts."""
 
@@ -303,11 +346,18 @@ class SelfReservations:
     def _now(self, now):
         return int(self.clock()) if now is None else now
 
-    def _rows(self, db, now):
-        rows = db.execute("""SELECT owner,range,request,deadline,generation,signature FROM self_reservations
-            WHERE genesis=? AND deadline>?""", (self.genesis, now)).fetchall()
+    def _rows(self, db, now, *, proposal=None):
+        sql = " FROM self_reservations WHERE genesis=? AND deadline>?"
+        args = (self.genesis, now)
+        if proposal is not None:
+            # Rank all rivals on the proposed range and on each range held by its owner.
+            # The second pass chooses between those winners per worker, never across owners.
+            sql += """ AND (range=? OR range IN (
+                SELECT range FROM self_reservations WHERE genesis=? AND owner=? AND deadline>?))"""
+            args += (str(proposal.range), self.genesis, proposal.owner, now)
         return [SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
-                for owner, number, request, deadline, generation, signature in rows]
+                for owner, number, request, deadline, generation, signature
+                in _at_once(db, "owner,range,request,deadline,generation,signature", sql, args)]
 
     @staticmethod
     def _winners(pieces, ended=frozenset()):
@@ -318,7 +368,7 @@ class SelfReservations:
                 winners[piece.range] = piece
         # One live reservation per worker of an owner: each keeps only its best-ranked range. An ended lease (LeaseEnd)
         # no longer holds its worker, yet still holds its range until its hour E: nobody else computes a range already
-        # reported.
+        # reported. So does a second piece of one worker under the rule of the four GPUs (_judge_known, relayed).
         best = {}
         for piece in winners.values():
             if piece in ended:
@@ -328,7 +378,7 @@ class SelfReservations:
                 best[piece.slot] = piece
         result = {piece.range: piece for piece in best.values()}
         for piece in winners.values():
-            if piece in ended:
+            if piece in ended or four_cards(piece.genesis, piece.issued):
                 result.setdefault(piece.range, piece)
         return result
 
@@ -339,9 +389,11 @@ class SelfReservations:
             return {lease.range for lease in self._ended_set(db, now)}
 
     def _view(self, db, rows, now):
-        """_winners with the leases ended here, and that set."""
-        ended = self._ended_set(db, now)
-        return self._winners(rows, ended), ended
+        """_winners with the leases ended here, and that set. The row of an ended lease leaves the table as its owner
+        takes its next ticket, yet it still holds its range against a rival (bench zero-doublon77, ticket 1318: two
+        miners drew it in the same second, the second computed it again after the report of the first)."""
+        ended, ranges = self._ended_set(db, now), {piece.range for piece in rows}
+        return self._winners([*rows, *(piece for piece in ended if piece.range in ranges)], ended), ended
 
     def own_range(self, owner, now=None, *, worker=0):
         """The range of the live reservation this owner's worker holds here, or None (an ended lease holds none)."""
@@ -355,7 +407,15 @@ class SelfReservations:
         """Every range a live reservation kept here names, winner or not."""
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
-            return {piece.range for piece in self._rows(db, now)}
+            return {int(number) for number, in db.execute(
+                "SELECT range FROM self_reservations WHERE genesis=? AND deadline>?", (self.genesis, now))}
+
+    def is_live(self, piece, now=None):
+        """Is this exact piece the live winner? Other workers' unrelated ranges cannot affect it."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = self._rows(db, now, proposal=piece)
+            return piece in rows and self._view(db, rows, now)[0].get(piece.range) == piece
 
     def live(self, now=None):
         """The winning live reservation of each range."""
@@ -371,7 +431,9 @@ class SelfReservations:
         and all the others learn they lost it. A report already staged changes nothing here: the holder of
         the range is never told to stop."""
         winner = self.live(now).get(piece.range)
-        return winner is not None and winner.owner != piece.owner and winner.rank() < piece.rank()
+        # Under the rule of the four GPUs two computers of one identity can draw one range too: the same order.
+        return (winner is not None and (winner.owner != piece.owner or four_cards(piece.genesis, piece.issued))
+                and winner.rank() < piece.rank())
 
     def judge(self, piece, now=None, *, open_ranges=None, placed=frozenset()):
         """The verdict receive would give, without keeping anything.
@@ -388,8 +450,8 @@ class SelfReservations:
         if verdict is not True:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
-            return self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
-                                     self._spent(db, piece.owner) | placed)
+            return self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
+                                     self._spent(db, piece.owner) | placed, relayed=True)
 
     def authentic(self, piece, now=None):
         """True when the piece alone is valid (chain, hour, its owner's signature); else the verdict of judge."""
@@ -403,6 +465,8 @@ class SelfReservations:
             return STALE
         if piece.issued > now + SKEW:
             return False
+        if piece.fifth_card:
+            return STALE  # refused for good, without a strike: an older relay may carry it in good faith
         if not self.verify(piece.owner, piece.signature, piece.challenge()):
             return False
         return True
@@ -416,9 +480,13 @@ class SelfReservations:
                     WHERE genesis=? AND request_id=? AND proof=?""",
                                (piece.genesis, piece.request, piece.lease_wire())).fetchone() is not None)
 
-    def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset()):
+    def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset(), *, relayed=False):
         """The verdict against the stored live pieces (read in the caller's transaction).
-        spent: the ranges this node holds the piece owner's report for (rule 6)."""
+        spent: the ranges this node holds the piece owner's report for (rule 6).
+        relayed: another node already keeps this piece. Under the rule of the four GPUs two computers of one identity
+        can take one place at two nodes in the same seconds, and both compute. Each node then keeps both pieces, never
+        a third: the first one (rank) holds the place, both hold their ranges, so nobody else computes either."""
+        shared = relayed and four_cards(piece.genesis, piece.issued)
         if any(other == piece for other in known) or self._archived(db, piece):
             return STALE
         if piece.range in spent:
@@ -432,24 +500,36 @@ class SelfReservations:
         known = [other for other in known if other.owner != piece.owner or other.range not in spent]
         same_owner = [other for other in known if other.owner == piece.owner]
         # The hour cannot be moved: no second piece for the same range and owner before E.
-        if any(other.range == piece.range for other in same_owner):
-            if all(other.worker != piece.worker for other in same_owner if other.range == piece.range):
+        twins = [other for other in same_owner if other.range == piece.range]
+        if shared and twins and all(piece.rank() < other.rank() for other in twins):
+            pass  # two computers drew one range: the first one keeps it everywhere (lost); an hour never moves later
+        elif twins:
+            if shared or all(other.worker != piece.worker for other in same_owner if other.range == piece.range):
                 # Two cards of one owner drew one range at two doors at once: the first kept wins, the other
                 # is not kept and no relay takes a strike for it (Fable audit of voie B, finding 8).
                 return STALE
             return False
         saved = self._withdrawn(db, piece.owner, piece.range, piece.request, now)
-        if saved is not None and (saved.generation, saved.deadline) != (piece.generation, piece.deadline):
+        if (saved is not None and (saved.generation, saved.deadline) != (piece.generation, piece.deadline)
+                and not (shared and piece.rank() < saved.rank())):
             return STALE  # a retired hour cannot be renewed through a different relay
         # A worker of an owner holds one live range; a piece that lost its range, or whose lease ended, no longer
         # counts. Two workers of one owner never share a range (the line above, per owner).
-        winners, ended = self._view(db, known, now)
-        if any(winners.get(other.range) == other and other not in ended
-               for other in same_owner if other.worker == piece.worker):
-            return False
+        if same_owner:
+            winners, ended = self._view(db, known, now)
+            holders = sum(winners.get(other.range) == other and other not in ended
+                          for other in same_owner if other.worker == piece.worker and other not in twins)
+            if holders > shared:
+                return False
         rivals = [other for other in known if other.range == piece.range]
-        if rivals and piece.issued < now - SKEW and any(piece.rank() < other.rank() for other in rivals):
-            return STALE
+        if rivals and piece.issued < now - SKEW:
+            # Received within SKEW of its issue, or more than SKEW ago: an older piece no longer displaces it.
+            settled = {(owner, generation) for owner, generation, deadline, received in db.execute(
+                """SELECT owner,generation,deadline,received FROM self_reservations WHERE genesis=? AND range=?""",
+                (self.genesis, str(piece.range)))
+                if received <= max(deadline - reserved_seconds_until(self.genesis, deadline) + SKEW, now - SKEW)}
+            if any(piece.rank() < other.rank() and (other.owner, other.generation) in settled for other in rivals):
+                return STALE
         return True
 
     def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset(), wait=30):
@@ -469,8 +549,8 @@ class SelfReservations:
                 if piece.deadline <= now:
                     db.execute("ROLLBACK")
                     return STALE
-                verdict = self._judge_known(db, piece, self._rows(db, now), now, open_ranges,
-                                            self._spent(db, piece.owner) | placed)
+                verdict = self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
+                                            self._spent(db, piece.owner) | placed, relayed=True)
                 if verdict is True:
                     self._keep(db, piece, now, open_ranges, placed=placed)
                 db.execute("COMMIT")
@@ -531,11 +611,11 @@ class SelfReservations:
         if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='compact_gold_reports'").fetchone() is None:
             return set()
-        rows = db.execute("SELECT range_hex FROM compact_gold_reports WHERE genesis=?", (self.genesis,)).fetchall()
+        rows = _at_once(db, "range_hex", " FROM compact_gold_reports WHERE genesis=?", (self.genesis,))
         if self.rules.report_audits_from and db.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name='expired_self_reports'").fetchone():
-            rows.extend(db.execute("""SELECT range_hex FROM expired_self_reports
-                                      WHERE genesis=? AND included_in IS NOT NULL""", (self.genesis,)))
+            rows += _at_once(db, "range_hex",
+                             " FROM expired_self_reports WHERE genesis=? AND included_in IS NOT NULL", (self.genesis,))
         return {int(value, 16) for value, in rows}
 
     def _ended_set(self, db, now):
@@ -546,9 +626,9 @@ class SelfReservations:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ended_self_leases'").fetchone() is None:
             return frozenset()
         return frozenset(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, signature)
-                         for owner, number, request, deadline, generation, signature in db.execute(
-                             """SELECT owner,range,request,deadline,generation,lease_signature FROM ended_self_leases
-                                WHERE genesis=? AND deadline>?""", (self.genesis, now)))
+                         for owner, number, request, deadline, generation, signature in _at_once(
+                             db, "owner,range,request,deadline,generation,lease_signature",
+                             " FROM ended_self_leases WHERE genesis=? AND deadline>?", (self.genesis, now)))
 
     # ------------------------------------------------------------ lease ends (LeaseEnd)
     def judge_end(self, end, now=None):
@@ -649,9 +729,9 @@ class SelfReservations:
         """The lease ends kept here whose lease is not over yet: what this node announces."""
         now = self._now(now)
         with closing(sqlite3.connect(self.path)) as db:
-            rows = db.execute("""SELECT owner,range,request,deadline,generation,lease_signature,report,signature
-                FROM ended_self_leases WHERE genesis=? AND deadline>? ORDER BY deadline""",
-                              (self.genesis, now)).fetchall()
+            rows = _at_once(db, "owner,range,request,deadline,generation,lease_signature,report,signature",
+                            " FROM ended_self_leases WHERE genesis=? AND deadline>?", (self.genesis, now))
+        rows.sort(key=lambda row: row[3])
         return [LeaseEnd(SelfReservation(self.genesis, owner, int(number), request, deadline, generation, lease),
                          report, signature)
                 for owner, number, request, deadline, generation, lease, report, signature in rows]
@@ -709,22 +789,57 @@ class SelfReservations:
                      if piece.slot == (owner, worker) and piece.range not in spent and piece not in ended
                      and (open_ranges is None or piece.range in open_ranges)), None)
 
-    def _strangers(self, db, now, open_ranges):
-        """Live reservations deposited at this door by owners without proven work (the door's quota)."""
-        rows = db.execute("""SELECT owner,range FROM self_reservations
+    def on_place(self, owner, worker, now=None, *, open_ranges=None, placed=frozenset()):
+        """The live tickets of this owner on the place of this worker number, both numbers, the first one first."""
+        now = self._now(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            winners, ended = self._view(db, self._rows(db, now), now)
+            spent = self._spent(db, owner) | placed
+        return self._of_place(winners, ended, owner, worker, spent, open_ranges)
+
+    @staticmethod
+    def _of_place(winners, ended, owner, worker, spent, open_ranges):
+        return sorted((p for p in winners.values() if p.owner == owner and p not in ended
+                       and p.worker % AHEAD_WORKERS == worker % AHEAD_WORKERS and p.range not in spent
+                       and (open_ranges is None or p.range in open_ranges)), key=SelfReservation.rank)
+
+    def _signed_here(self, db, piece):
+        """Whether this node signed this very piece: the relay also brings those of the identity's other computers."""
+        key = (self.genesis, piece.owner, str(piece.range), piece.generation)
+        return (db.execute("""SELECT 1 FROM self_reservations WHERE genesis=? AND owner=? AND range=? AND generation=?
+                              AND local=?""", (*key, OWN)).fetchone() is not None
+                or db.execute("""SELECT 1 FROM own_reservation_hours WHERE genesis=? AND owner=? AND range=?
+                                 AND generation=?""", key).fetchone() is not None)
+
+    def _own_on_place(self, db, winners, ended, slot, spent, admitted):
+        """This node's live ticket under this number, or None. PlaceHeld when another computer has the place: always
+        with a ticket under this very number, else unless this node's ticket there came first."""
+        place = self._of_place(winners, ended, *slot, spent, admitted)
+        mine = [p for p in place if self._signed_here(db, p)]
+        own = next((p for p in mine if p.slot == slot), None)
+        others = [p for p in place if p not in mine]
+        if own is None and others and (not mine or place[0] in others or any(p.slot == slot for p in others)):
+            raise PlaceHeld(bool(mine))
+        return own
+
+    def _strangers(self, db, now, open_ranges, asking=None):
+        """The cards without proven work that hold a ticket of this door (its quota), the one asking apart. A card holds
+        its ticket and its next one, under two worker numbers (AHEAD_WORKERS), on one place."""
+        rows = db.execute("""SELECT owner,range,generation,deadline FROM self_reservations
             WHERE genesis=? AND deadline>? AND local=?""", (self.genesis, now, SERVED)).fetchall()
-        spent = {}
-        count = 0
-        for owner, number in rows:
+        spent, cards = {}, set()
+        for owner, number, generation, deadline in rows:
             if owner not in spent:
                 spent[owner] = self._spent(db, owner)
             if int(number) not in spent[owner] and (open_ranges is None or int(number) in open_ranges):
-                count += 1
-        return count
+                cards.add((owner, worker_of(self.genesis, generation, deadline - reserved_seconds_until(
+                    self.genesis, deadline)) % AHEAD_WORKERS))
+        return len(cards - ({(asking[0], asking[1] % AHEAD_WORKERS)} if asking else set()))
 
-    def strangers(self, now=None, *, open_ranges=None):
+    def strangers(self, now=None, *, open_ranges=None, asking=None):
+        """asking: the owner and the worker number of the card that wants a ticket, if any."""
         with closing(sqlite3.connect(self.path)) as db:
-            return self._strangers(db, self._now(now), open_ranges)
+            return self._strangers(db, self._now(now), open_ranges, asking)
 
     def serve(self, piece, now=None, *, open_ranges, strangers, proven=False, before_write=None):
         """Keep a reservation a Light Miner signed and deposited at this door (rule 7).
@@ -740,6 +855,8 @@ class SelfReservations:
             return FORGED
         if piece.deadline <= now:
             return EXPIRED
+        if piece.fifth_card:
+            return FIFTH
         with closing(sqlite3.connect(self.path)) as db:
             winners, ended = self._view(db, self._rows(db, now), now)
             winner = winners.get(piece.range)
@@ -784,7 +901,7 @@ class SelfReservations:
                     verdict = HELD
                 elif any(other.range == piece.range and other.owner != piece.owner for other in known):
                     verdict = TAKEN  # first kept: a served piece never competes for a range
-                elif not proven and self._strangers(db, now, open_ranges) >= strangers:
+                elif not proven and self._strangers(db, now, open_ranges, piece.slot) >= strangers:
                     verdict = FULL
                 else:
                     self._keep(db, piece, now, open_ranges, SERVED_PROVEN if proven else SERVED)
@@ -802,7 +919,8 @@ class SelfReservations:
         if not isinstance(window, (list, tuple)) or any(type(value) is not int for value in window):
             raise ValueError("Expected the chain window as range numbers")
         # Others' ranges and this owner's other workers' ranges: two workers never draw the same range.
-        gone = {number for number, piece in self.live(now).items() if piece.slot != (owner, worker)}
+        gone = {number for number, piece in self.live(now).items()
+                if piece.slot != (owner, worker) or four_cards(piece.genesis, piece.issued)}
         gone |= self.spent(owner)
         gone |= self.ended_ranges(now)  # reported: drawn by nobody, its own owner included, until the lease's E
         gone.update(exclude)
@@ -821,7 +939,7 @@ class SelfReservations:
         return sorted(set(window) - gone)
 
     def draw(self, window, now=None, *, owner=None, exclude=(), offer_request=None, minimum=0, worker=0):
-        """A range among the 100 lowest available ones.
+        """A range among the POOL lowest available ones.
 
         Alex, 16 Dec 2026: a ticket that is taken is replaced at once, 100 tickets are always available.
         The issuer did so (epoch_issuance, refill). From 8 Dec (be2b840) this draw cut the 100 lowest free
@@ -860,11 +978,25 @@ class SelfReservations:
         when the chain says more than the drawing list (relay_self_reservations.open_ranges); the
         drawing list itself otherwise. minimum: see draw; a live ticket is kept whatever the pool holds.
         """
+        # A rival may win between the draw and the signature. Re-read once, outside
+        # the writer transaction. All other failures must remain visible to the caller.
+        for _ in range(2):
+            result = self._reserve_once(signer, window, request_for, now, open_ranges, observed_places,
+                                        before_write, minimum, worker)
+            if result is not _DRAW_TAKEN:
+                return result
+        return None
+
+    def _reserve_once(self, signer, window, request_for, now, open_ranges, observed_places,
+                      before_write, minimum, worker):
         issued = self._now(now)
         if signer.chain != self.genesis:
             raise ValueError("The signing identity belongs to another chain")
         if worker and not workers_active(self.genesis, issued):
             raise ValueError("Tickets per card are not active on this chain yet")
+        four = four_cards(self.genesis, issued)
+        if four and worker % AHEAD_WORKERS >= CARD_PLACES:
+            raise ValueError("An identity has four places")
         owner = signer.script
         slot = (owner, worker)
         admitted = set(window) if open_ranges is None else open_ranges
@@ -874,7 +1006,10 @@ class SelfReservations:
             rows = self._rows(db, issued)
             previous = {p for p in rows if p.slot == slot}
             winners, ended = self._view(db, rows, issued)
-            own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
+            if four:
+                own = self._own_on_place(db, winners, ended, slot, self._spent(db, owner), admitted)
+            else:
+                own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
             adopting = own is not None and own.range in admitted and own.range not in self._spent(db, owner)
             if adopting:
                 # A relay may have restored this signer's own piece to an empty store.
@@ -891,13 +1026,14 @@ class SelfReservations:
             request = request_for(number)
             with closing(sqlite3.connect(self.path)) as db:
                 piece = self._withdrawn(db, owner, number, request, issued)
-            if piece is not None and piece.worker != worker:
+                elsewhere = four and piece is not None and not self._signed_here(db, piece)
+            if elsewhere or (piece is not None and piece.worker != worker):
                 # Another card withdrew this range: its hour is that card's, never handed to a sibling
                 # (Fable audit of voie B, finding 2). The caller asks again and draws another range.
                 return None
             if piece is None:
                 generation = worker_generation(worker)
-                deadline = issued + HOUR
+                deadline = issued + reserved_seconds(self.genesis, issued)
                 challenge = reservation_challenge(self.genesis, request, number, owner, generation, deadline)
                 piece = SelfReservation(self.genesis, owner, number, request, deadline, generation,
                                         signer.sign(owner, challenge))
@@ -912,7 +1048,10 @@ class SelfReservations:
             rows = self._rows(db, current)
             spent = self._spent(db, owner)
             winners, ended = self._view(db, rows, current)
-            own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
+            if four:
+                own = self._own_on_place(db, winners, ended, slot, spent, admitted)
+            else:
+                own = next((p for p in winners.values() if p.slot == slot and p not in ended), None)
             if own is not None and own.range in admitted and own.range not in spent:
                 # This also covers a piece delivered while our local signer was busy.
                 saved = self._withdrawn(db, owner, own.range, own.request, current)
@@ -939,6 +1078,9 @@ class SelfReservations:
                     return None
             if any(p.slot == slot and p not in previous for p in rows):
                 return None  # a different head or concurrent request: let the caller refresh
+            if (piece is not None and piece.deadline > current and number in admitted and number not in spent
+                    and number in winners and winners[number].owner != owner and winners[number] not in ended):
+                return _DRAW_TAKEN
             self._remember_own(db, owner, current)
             # Only this worker's pieces give way: its siblings' live tickets stay (Fable design review, B2).
             for old in (p for p in rows if p.slot == slot):

@@ -39,6 +39,8 @@ inline QJsonArray ticketStagePalette(){
     for(const auto* state:pgn::wallet::AtlasStates){const auto status=ticketStagePresentation(state);
         palette.append(QJsonObject{{"stage",state},{"color",status.color.name()},{"title",status.text}});}
     // The blue of committed audits, worn by their tickets inside the assigned lane.
+    const auto reserved=ticketStagePresentation("reserved");
+    palette.append(QJsonObject{{"stage","reserved"},{"color",reserved.color.name()},{"title",reserved.text}});
     palette.append(QJsonObject{{"stage","audits_committed"},{"color",auditStatusPresentation("committed").color.name()},{"title","Audits committed"}});
     return palette;
 }
@@ -66,6 +68,7 @@ private:
     std::optional<std::pair<Int,Int>> activityBounds_;
     // The tickets the table shows now: a ticket taken since the last block is here before the Core knows it.
     std::optional<std::pair<Int,Int>> tableBounds_;
+    static constexpr int ActiveTicketsShown=1000; // twice the draw of a new ticket (self_reservations.py POOL)
     std::optional<Int> settledFrom_; // a few tickets before the first missing one (Robert, 20 Dec 2026)
     int embeddedPanSequence_{};
     // Ticket by ticket around the pointer, 512 at a time: a bin does not say which of its tickets nobody took
@@ -101,8 +104,9 @@ private:
     }
     // The stage each ticket of the current table page shows, by request. The
     // rail draws these tickets with that stage, whatever its other sources say.
-    QJsonArray tableStages_;QString tableStagesGenesis_;QHash<QString,QString> tableStageOf_;QSet<QString> tableCommitted_;
-    QColor tint(const QString& request,size_t s)const{return tableStagesApply()&&tableCommitted_.contains(request)?auditStatusPresentation("committed").color:color(s);}
+    QJsonArray tableStages_;QString tableStagesGenesis_;QHash<QString,QString> tableStageOf_;QSet<QString> tableCommitted_,tableReserved_;
+    QColor tint(const QString& request,size_t s)const{if(!tableStagesApply())return color(s);
+        return tableCommitted_.contains(request)?auditStatusPresentation("committed").color:tableReserved_.contains(request)?ticketStagePresentation("reserved").color:color(s);}
     bool tableStagesApply()const{return !tableStages_.isEmpty()&&tableStagesGenesis_==snapshot_.value("genesis").toString();}
     static size_t stageIndex(const QString& stage){size_t s{};while(s<5&&stage!=pgn::wallet::AtlasStates[s])++s;return s;}
     QString stageOf(const QJsonObject& item)const{
@@ -165,7 +169,13 @@ private:
         }
         if(!bounds)return false;
         // Robert 20 Dec 2026: the settled history before the first missing ticket stays out of the first view.
-        if(!wholeHistory_&&settledFrom_&&*settledFrom_<bounds->second)bounds->first=std::max(bounds->first,*settledFrom_);
+        if(!wholeHistory_&&settledFrom_&&*settledFrom_<bounds->second){
+            bounds->first=std::max(bounds->first,*settledFrom_);
+            // 23 Dec 2026: the search went back to 1.48e20, below everything already done. New tickets are drawn among
+            // the 500 lowest free ones: the view holds twice that, and the old tickets above stay one click away.
+            const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width"));
+            if(width>0)bounds->second=std::min(bounds->second,Int(*settledFrom_+width*ActiveTicketsShown));
+        }
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin"));
         const Int limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
         const Int a=std::max(bounds->first,origin),b=std::min(bounds->second,limit);
@@ -432,9 +442,10 @@ public:
         // Counted for the replay of a new block: the bar is told only what changed (Alex, 22 Dec 2026).
         setProperty("pgn_ticket_atlas_table_stages_sent",property("pgn_ticket_atlas_table_stages_sent").toInt()+1);
         tableStages_=rows;tableStagesGenesis_=genesis;tableStageOf_.clear();
-        tableCommitted_.clear();tableBounds_.reset();
+        tableCommitted_.clear();tableReserved_.clear();tableBounds_.reset();
         for(const auto& entry:rows){const auto row=entry.toObject();tableStageOf_.insert(row.value("request").toString(),row.value("stage").toString());
             if(row.value("shade")=="audits_committed")tableCommitted_.insert(row.value("request").toString());
+            if(row.value("shade")=="reserved")tableReserved_.insert(row.value("request").toString());
             if(row.value("start").isString()&&row.value("end").isString()){const Int a=pgn::wallet::atlasInteger(row.value("start")),b=pgn::wallet::atlasInteger(row.value("end"));
                 if(a>0&&b>a)tableBounds_=tableBounds_?std::pair{std::min(a,tableBounds_->first),std::max(b,tableBounds_->second)}:std::pair{a,b};}}
         setProperty("pgn_ticket_atlas_table_stages",rows);update();

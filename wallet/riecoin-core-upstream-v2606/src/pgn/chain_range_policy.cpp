@@ -1,6 +1,7 @@
 #include <pgn/chain_range_policy.h>
 #include <pgn/profile_policy_codec_internal.h>
 #include <pgn/canonical_encoding.h>
+#include <pgn/gold_chain_rules.h>
 #include <chain.h>
 #include <coins.h>
 #include <hash.h>
@@ -52,6 +53,10 @@ ChainRangePolicyCheck ReadChainRangePolicy(const CCoinsView& view,const CBlockIn
     try{const auto limits=Limits(budget);definition=Decode(payload.payload,limits);}
     catch(const ResourceLimit&){return {ChainRangePolicyVerdict::BudgetExceeded,{}};}
     catch(const std::invalid_argument&){return {ChainRangePolicyVerdict::InvalidConfiguration,{}};}
+    if(const auto rules=GoldChainRulesFor(payload.genesis->Chain());rules.ticket_move_from){
+        if(definition->origin<definition->width*rules.ticket_move_back)return {ChainRangePolicyVerdict::InvalidConfiguration,{}};
+        definition->move_from=rules.ticket_move_from;definition->move_back=rules.ticket_move_back;
+    }
     HashWriter hash{TaggedHash("PGN/UNAPPROVED/CHAIN-RANGE-POLICY/1")};
     hash<<payload.genesis->Chain()<<payload.genesis->Block()<<payload.payload;
     return {ChainRangePolicyVerdict::Confirmed,ChainRangePolicy{payload.genesis->Chain(),payload.genesis->Block(),hash.GetHash(),std::move(*definition)}};

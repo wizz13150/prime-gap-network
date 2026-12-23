@@ -27,6 +27,8 @@ CAUSES = {
     "work_queue_full": SATURATION,        # light_frames: Light Miner slots or held answer bytes full
     "gateway_pool_full": SATURATION,      # the gateway's request pool (work_overloaded, or a TLS request closed)
     "light_door_full": QUOTA,             # relay_self_reservations: owners without proven work, per door
+    "identity_card_limit": QUOTA,         # relay_self_reservations: a fifth GPU of one identity
+    "identity_place_held": QUOTA,         # its place is mined by another computer of the identity
     "self_reservation_not_admitted": TEMPORARY,
     "issuer_work_window_unavailable": TEMPORARY,   # no free range in the window at this head: asked again later
     "core_observation_unavailable": TEMPORARY,
@@ -87,9 +89,11 @@ class ServiceLoad:
         self._readers[kind] = reader
 
     # ------------------------------------------------------------ reading
-    def places(self):
+    def places(self, only=None):
         out = {}
         for kind, reader in list(self._readers.items()):
+            if only is not None and kind != only:
+                continue
             try:
                 used, maximum = reader()
             except Exception:

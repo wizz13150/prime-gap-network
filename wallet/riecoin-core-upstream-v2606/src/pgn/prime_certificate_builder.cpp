@@ -1,4 +1,5 @@
 #include "prime_certificate_builder.h"
+#include "fixed_modular.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -14,9 +15,9 @@ PrimeBuildResult finish(const Integer& n,std::vector<PrimeFactorWitness> factors
         for(std::uint32_t index=0;index<budget.witness_candidates_per_factor;++index){
             if(stop())return fail(PrimeBuildVerdict::Cancelled);
             const Integer a=Integer(index)+2;if(a>=n)break;++candidates;
-            const Integer fermat=boost::multiprecision::powm(a,predecessor,n);
+            const Integer fermat=PowerModulo(a,predecessor,n);
             if(fermat!=1)return fail(PrimeBuildVerdict::Composite);
-            const Integer reduced=boost::multiprecision::powm(a,Integer(predecessor/factor.prime),n);
+            const Integer reduced=PowerModulo(a,Integer(predecessor/factor.prime),n);
             if(gcd(reduced-1,n)==1){factor.witness=a;found=true;break;}
         }
         if(!found)return fail(PrimeBuildVerdict::BudgetExceeded);

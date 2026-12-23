@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The PGN developers. MIT.
 #pragma once
 #include <pgn/native_network_target.h>
+#include <pgn/network_display_rates.h>
 #include <pgn/native_report_audit.h>
 #include <pgn/native_retarget_policy.h>
 #include <pgn/bit_range_coverage.h>
@@ -36,20 +37,9 @@ inline UniValue NativeNetworkMetrics(const NativeAuditLedger& ledger,const CBloc
     const auto* first_observation=tip.GetAncestor(tip.nHeight>0?1:0);
     if(!first_observation)throw std::runtime_error("Metrics first observation unavailable");
     const int64_t start=std::max(first_observation->GetMedianTimePast(),now-span_seconds);
-    // Both views use the same grid while their entire observed interval is
-    // identical. The genesis placeholder is not an observation of mining.
-    const int64_t step=std::max(int64_t(1),(now-start+maximum_points-2)/(maximum_points-1));
-    // Epoch-aligned historic samples stay stable as new ledger records arrive.
-    std::vector<int64_t> timestamps;
-    for(int64_t time=((start+step-1)/step)*step;time<now;time+=step)timestamps.push_back(time);
-    if(timestamps.size()>=maximum_points)timestamps.erase(timestamps.begin());
-    timestamps.push_back(now);
-    std::vector<int32_t> first,last;
-    for(const auto time:timestamps){
-        first.push_back(NativeHeightAfterTime(tip,std::max(origin-1,time-window_seconds)));
-        last.push_back(NativeHeightAfterTime(tip,time)-1);
-    }
-    std::vector<Integer> reported_delta(timestamps.size()+1),audited_delta(timestamps.size()+1);
+    const auto timestamps=network_display::Times(start,now,maximum_points,span_seconds,window_seconds);
+    network_display::Rates<Integer> rates(tip,origin,timestamps,window_seconds,span_seconds,maximum_points);
+    const auto first_recent=NativeHeightAfterTime(tip,std::max(origin-1,now-window_seconds));
     Integer reported_total{},audited_total{},audit_compute_positions{};
     uint64_t waiting{},assigned{},committed{},passed{},failed{},fully_audited{},not_seeded{},distinct_operator_reports{},self_rechecked_reports{};
     int64_t oldest_pending=now;
@@ -69,13 +59,8 @@ inline UniValue NativeNetworkMetrics(const NativeAuditLedger& ledger,const CBloc
         }
         reported_total+=report.range.length;
         if(audited){audited_total+=report.range.length;++fully_audited;}
-        const auto begin=std::lower_bound(last.begin(),last.end(),report.report.height)-last.begin();
-        const auto end=std::upper_bound(first.begin(),first.end(),report.report.height)-first.begin();
-        if(begin<end){
-            reported_delta[begin]+=report.range.length;reported_delta[end]-=report.range.length;
-            if(audited){audited_delta[begin]+=report.range.length;audited_delta[end]-=report.range.length;}
-            if(end==int64_t(timestamps.size()))recent_operators.insert(NativeAuditOperator(ledger,report.owner));
-        }
+        rates.Add(report.report.height,report.range.length,audited);
+        if(report.report.height>=first_recent)recent_operators.insert(NativeAuditOperator(ledger,report.owner));
         if(report.report.height>=tip.nHeight){not_seeded+=2;continue;}
         const auto auditPositions=[&](size_t slot)->Integer{
             if(report.range.length%100==0)return report.range.length/20;
@@ -118,12 +103,13 @@ inline UniValue NativeNetworkMetrics(const NativeAuditLedger& ledger,const CBloc
     result.pushKV("reporting_operators_in_window",uint64_t(recent_operators.size()));
     result.pushKV("audit_enabled_operators",uint64_t(enabled_operators.size()));
     if(range_domain){
+        const Integer grid_origin=TicketGridOrigin(*range_domain);
         const Integer limit=range_domain->limit.value_or(range_domain->origin+range_domain->width*range_domain->slots);
         UniValue coverage{UniValue::VOBJ},bands{UniValue::VARR};
         coverage.pushKV("schema","PGN_BIT_RANGE_COVERAGE_V1");
         coverage.pushKV("scope","unique_reported_ranges_audited_subset_excluded_prefix_separate");
-        coverage.pushKV("origin",range_domain->origin.convert_to<std::string>());coverage.pushKV("limit",limit.convert_to<std::string>());
-        for(const auto& band:ComputeBitRangeCoverage(range_domain->origin,limit,std::move(reported_ranges),std::move(audited_ranges))){
+        coverage.pushKV("origin",grid_origin.convert_to<std::string>());coverage.pushKV("limit",limit.convert_to<std::string>());
+        for(const auto& band:ComputeBitRangeCoverage(grid_origin,limit,std::move(reported_ranges),std::move(audited_ranges))){
             UniValue row{UniValue::VOBJ};row.pushKV("bits",band.bits);
             const auto integer=[&](const char* name,const Integer& number){row.pushKV(name,number.convert_to<std::string>());};
             integer("lower",band.lower);integer("upper",band.upper);integer("search_start",band.search_start);integer("search_end",band.search_end);
@@ -140,10 +126,10 @@ inline UniValue NativeNetworkMetrics(const NativeAuditLedger& ledger,const CBloc
     queue.pushKV("committed",committed);queue.pushKV("passed",passed);queue.pushKV("failed",failed);
     queue.pushKV("awaiting_seed",not_seeded);queue.pushKV("compute_positions_pending",audit_compute_positions.convert_to<std::string>());
     queue.pushKV("oldest_compute_pending_age_seconds",now-oldest_pending);result.pushKV("audit_queue",queue);
-    UniValue points{UniValue::VARR};Integer reported{},audited{};
+    UniValue points{UniValue::VARR};const auto samples=rates.Finish();
     for(size_t i=0;i<timestamps.size();++i){
-        reported+=reported_delta[i];audited+=audited_delta[i];
-        const auto* index=tip.GetAncestor(last[i]);
+        const auto& sample=samples[i];
+        const auto* index=tip.GetAncestor(NativeHeightAfterTime(tip,timestamps[i])-1);
         if(!index)throw std::runtime_error("Metrics sample ancestry unavailable");
         const auto quote=NativeNetworkTargetAt(*index,policy,hourly_history);
         if(!quote)throw std::runtime_error("Metrics target unavailable");
@@ -153,9 +139,9 @@ inline UniValue NativeNetworkMetrics(const NativeAuditLedger& ledger,const CBloc
         point.pushKV("merit_target_numerator",quote->numerator.convert_to<std::string>());
         point.pushKV("merit_target_denominator",quote->denominator.convert_to<std::string>());
         point.pushKV("merit_target_source",quote->hourly?"authenticated_hourly_returns":"historical_elapsed_controller");
-        point.pushKV("window_seconds",std::min(window_seconds,timestamps[i]-origin));
-        point.pushKV("reported_positions",reported.convert_to<std::string>());
-        point.pushKV("audited_positions",audited.convert_to<std::string>());points.push_back(point);
+        point.pushKV("window_seconds",sample.seconds);
+        point.pushKV("reported_positions",sample.reported.convert_to<std::string>());
+        point.pushKV("audited_positions",sample.audited.convert_to<std::string>());points.push_back(point);
     }
     result.pushKV("points",points);return result;
 }

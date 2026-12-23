@@ -98,10 +98,10 @@ class ReadyReceipt(unittest.TestCase):
             return original(method, args)
 
         def observe(proof, claim):
-            initial.append(budget(proof, claim))
+            initial.append(min(budget(proof, claim), 490_000))  # a block almost full of reports
             return initial[-1]
 
-        def queued(head, remaining):
+        def queued(head, remaining, proof=None):
             sizes.append(remaining)
             if broken:
                 raise settlement.CoreObservationError("relay not ready")
@@ -144,8 +144,7 @@ class ReadyReceipt(unittest.TestCase):
               'receipt', reserved, 'witness', witness is not None, 'carried', carried)
         self.assertEqual(witness, receipt)
         self.assertEqual(pending, receipt if fallback else None)
-        self.assertEqual(sizes, [initial[-1] - (reserved + 9 + 3)//4])
-        self.assertLessEqual(4 * sizes[0] + reserved + len(compact(reserved)), 4 * initial[-1])
+        self.assertEqual(sizes, [initial[-1] - (reserved + 9)])
         if script is not None:
             size = len(script)//2
             self.assertLessEqual(size + len(compact(size)) + 8, sizes[0])
@@ -203,7 +202,7 @@ class WireBoundaries(unittest.TestCase):
     def check(self, witness, *, early=False):
         self.args = None
         observations = []
-        def hold(head, budget):
+        def hold(head, budget, proof=None):
             self.assertEqual(head, self.tip)
             observations.append(budget)
         self.plan.rosettes = SimpleNamespace(for_block=hold)
@@ -216,22 +215,22 @@ class WireBoundaries(unittest.TestCase):
                 self.plan.submit(self.payload)
             if early:
                 issuer.assert_not_called()
-                self.assertEqual(broker.collect.call_args.args[-1], 4*self.base-9)
+                self.assertEqual(broker.collect.call_args.args[-1], self.base-9)
             else:
                 broker.collect.assert_not_called()
-                issuer.assert_called_once_with(self.payload['request_id'], 4*self.base-9, expected_head=self.tip)
+                issuer.assert_called_once_with(self.payload['request_id'], self.base-9, expected_head=self.tip)
         size = len(witness or '') // 2
-        expected = self.base - ((size+9+3)//4 if witness else 0)
+        expected = self.base - (size + 9 if witness else 0)  # every byte counts once in the 2 MB
         self.assertEqual(observations, [expected] if expected else [])
         self.assertEqual(self.args[9:11], [None, witness])
         if witness:
-            self.assertLessEqual(4*expected + size + len(compact(size)), 4*self.base)
-            self.assertGreater(4*(expected+1) + size + 9, 4*self.base)
+            self.assertLessEqual(expected + size + len(compact(size)), self.base)
+            self.assertGreater(expected + 1 + size + 9, self.base)
 
     def test_rounding_at_compactsize_transitions_and_zero_capacity(self):
         self.check(None)
         # Size boundaries only. Never submit the synthetic bytes to a node.
-        for size in (252, 253, 254, 255, 256, 65535, 65536, 4*self.base-9):
+        for size in (252, 253, 254, 255, 256, 65535, 65536, self.base-9):
             with self.subTest(size=size):
                 self.check("ab"*size)
         self.check('cd'*650, early=True)
@@ -240,7 +239,7 @@ class WireBoundaries(unittest.TestCase):
         receipts = OpenReceipts()
         for i in range(2501):
             receipts.add(f"{i+1:064x}", 'ab'*607)
-        batch = receipts.collect(max_bytes=4*self.base-9)
+        batch = receipts.collect(max_bytes=self.base-9)
         expected = BATCH_TAG + compact(2500) + (compact(607) + b'\xab'*607)*2500
         self.assertEqual(bytes.fromhex(batch), expected)
         self.check(batch)

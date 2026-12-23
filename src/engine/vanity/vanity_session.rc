@@ -1,0 +1,28 @@
+// Identity shown by Windows in the file properties and in Task Manager.
+#include <winver.h>
+1 VERSIONINFO
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "PGN Horizon"
+   VALUE "FileDescription", "PGN Horizon personalized address generator"
+   VALUE "FileVersion", "1.0.1"
+   VALUE "InternalName", "pgn-vanity-session"
+   VALUE "LegalCopyright", "The PGN developers. MIT License."
+   VALUE "OriginalFilename", "pgn-vanity-session.exe"
+   VALUE "ProductName", "PGN Horizon"
+   VALUE "ProductVersion", "1.0.1"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

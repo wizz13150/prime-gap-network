@@ -113,7 +113,7 @@ inline bool ApplyGenesisPlannedAuditWitness(NativeAuditLedger& ledger,const CCoi
             const auto seed=lanes->VerifyGenesisAuditNonces(parent,report,quotes,signature,signing_parent);
             if(!seed) return false;
             const auto ticket=lanes->TicketIdentity(report.range);
-            const Integer start=domain.origin+domain.width*report.range;
+            const Integer start=TicketRangeStart(domain,report.range);
             Integer end=start+domain.width;
             if(domain.limit&&end>*domain.limit) end=*domain.limit;
             if(end<=start) return false;

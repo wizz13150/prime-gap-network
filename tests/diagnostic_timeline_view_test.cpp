@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
+#include <QEventLoop>
+#include <QTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
@@ -21,6 +23,12 @@
 using namespace pgn::diagnostics;
 
 namespace {
+void wait(int ms)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
 int checks = 0;
 void need(bool ok, const std::string& why)
 {
@@ -85,6 +93,14 @@ int main(int argc, char** argv)
         pgn::ui::setDiagnosticTimelineRefresh(view.get(), [&] { ++refreshes; });
         view->findChild<QPushButton*>("pgn-timeline-refresh")->click();
         need(refreshes == 1, "refresh");
+        auto* button = view->findChild<QPushButton*>("pgn-timeline-refresh");
+        const auto name = button->text();
+        view->setProperty("pgn_reading", true);
+        wait(250);
+        need(button->text() == QStringLiteral("Reading events\u2026") && button->findChild<QWidget*>("pgn-loading-outline")->isVisible(), "the button tells the reading");
+        view->setProperty("pgn_reading", false);
+        wait(700);
+        need(button->text() == name && !button->findChild<QWidget*>("pgn-loading-outline")->isVisible(), "then takes back its text");
     } catch (const std::exception& error) {
         std::cerr << "FAIL diagnostic timeline view: " << error.what() << " (after " << checks << " checks)\n";
         return 1;

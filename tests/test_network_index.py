@@ -7,6 +7,7 @@ proven nodes. Temporary refusals never count as congestion (the "20 refused in 1
 import json
 from pathlib import Path
 import sys
+import tempfile
 from threading import BoundedSemaphore
 import unittest
 
@@ -143,6 +144,59 @@ class Counters(unittest.TestCase):
             self.assertEqual(peers._admit(3), (False, [3]), "a refused peer that asks again is released at its own message")
         finally:
             peers.stop()
+
+    def test_a_fast_node_offers_more_places_and_a_slow_one_keeps_those_it_has(self):
+        # Alex, 23 Dec 2026: each node measures its machine and announces the places it can really hold.
+        clock = Clock(1000.0)
+        peers = LightPeers(object(), clock=clock)
+        try:
+            self.assertEqual(peers.in_use(), (0, 12))
+            for peer in range(20):
+                self.assertEqual(peers._admit(peer), (True, []))
+            self.assertEqual(peers.in_use(), (20, 32))
+            peers._waited(clock.now - 1.5)
+            self.assertEqual(peers.in_use(), (20, 32))
+            peers._waited(clock.now - 2.5)  # a question waited too long: nobody leaves, nobody new comes
+            self.assertEqual(peers.in_use(), (20, 20))
+            self.assertEqual(peers._admit(99), (False, [99]))
+            self.assertEqual(peers._admit(7), (True, []))
+            clock.now += light_frames.SLOW_MEMORY + 1
+            for peer in range(64):
+                self.assertEqual(peers._admit(peer)[0], True)
+            self.assertEqual(peers.in_use(), (64, 64))
+            self.assertEqual(peers._admit(200), (False, [200]))
+        finally:
+            peers.stop()
+
+    def test_the_owner_may_accept_fewer_light_miners(self):
+        # Alex, 23 Dec 2026: the owner of a full node may limit them. The choice is read again while the node runs.
+        clock = Clock(1000.0)
+        with tempfile.TemporaryDirectory() as folder:
+            limit = light_frames.OwnerLimit(Path(folder), clock=clock)
+            peers = LightPeers(object(), clock=clock, owner_limit=limit)
+
+            def choose(text):
+                (Path(folder) / limit.NAME).write_text(text, encoding="utf-8")
+                clock.now += limit.READ_SECONDS
+
+            try:
+                self.assertEqual(peers.in_use(), (0, 12))
+                for peer in range(8):
+                    self.assertEqual(peers._admit(peer), (True, []))
+                choose('{"schema":"PGN_LIGHT_MINERS_V1","most":6}')
+                self.assertEqual(peers.in_use(), (8, 8))
+                self.assertEqual(peers._admit(3), (True, []), "those already here keep their place")
+                self.assertEqual(peers._admit(50), (False, [50]))
+                choose('{"schema":"PGN_LIGHT_MINERS_V1","most":48}')
+                self.assertEqual(peers.in_use(), (8, 20))
+                choose('{"schema":"PGN_LIGHT_MINERS_V1","most":0}')
+                self.assertEqual(peers._admit(51), (False, [51]))
+                self.assertEqual(peers.in_use(), (8, 8))
+                for broken in ('{"schema":"PGN_LIGHT_MINERS_V1","most":65}', '{"most":3}', "[]", "{"):
+                    choose(broken)
+                    self.assertEqual(peers.in_use(), (8, 20), broken)
+            finally:
+                peers.stop()
 
     def test_light_places_full_is_counted_by_the_real_refusal_path(self):
         clock = Clock(100.0)
@@ -293,7 +347,7 @@ class Announcement(unittest.TestCase):
 
     def test_places_beyond_this_version_are_left_out_without_a_strike(self):
         # A later version may announce more places or another kind: never counted here, never a strike.
-        for places in ({"light": [13, 13]}, {"work": [1, 25]}, {"pool": [0, 1]}, {"disk": [1, 2]}):
+        for places in ({"light": [65, 65]}, {"work": [1, 97]}, {"pool": [0, 1]}, {"disk": [1, 2]}):
             self.assertEqual(self.mine.judge(signed(dict(self.fields, places=places))), STALE, places)
         for places in ({"light": [5, 4]}, {"light": [0, 0]}, {"light": [1]}, {"light": "12"}, []):
             self.assertIs(self.mine.judge(signed(dict(self.fields, places=places))), False, places)
@@ -326,6 +380,61 @@ class Announcement(unittest.TestCase):
         clock.now += 10
         self.assertEqual(kind.pieces(), [])
         self.assertEqual(len(signs), 2)
+
+    def test_light_change_uses_the_first_permitted_piece_and_the_same_relay(self):
+        self.mine.receive(self.piece)
+        kind = NodeLoadKind(self.other)
+        work_reads = []
+        self.other.load.place("work", lambda: (work_reads.append(True) or 5, 24))
+        self.other.load.place("light", lambda: (4, 12))
+        self.other.clock.now = 29
+        self.mine.wall.now += 30
+        self.assertEqual(kind.pieces(), [self.piece])
+        self.other.clock.now = 30
+        self.mine.wall.now -= 1
+        self.assertEqual(kind.pieces(), [self.piece])
+        self.mine.wall.now += 1
+        updated, = kind.pieces()
+        self.assertEqual(decode(updated)["places"]["light"], [4, 12])
+        self.assertIs(self.mine.judge(updated), True)
+        self.mine.receive(updated)
+        self.assertEqual(self.mine.judge(self.piece), STALE)
+        self.other.clock.now += 30
+        self.mine.wall.now += 30
+        self.other.load.place("light", lambda: (3, 12))
+        self.other.load.place("light", lambda: (4, 12))
+        self.assertEqual(kind.pieces(), [updated])
+        self.other.clock.now += 29
+        self.mine.wall.now += 29
+        self.assertEqual(kind.pieces(), [updated])
+        self.assertEqual(len(work_reads), 1)
+        self.other.clock.now += 1
+        self.mine.wall.now += 1
+        self.assertNotEqual(kind.pieces(), [updated])
+
+    def test_early_failure_never_signs_on_every_sweep(self):
+        attempts = []
+        def fail(*args):
+            attempts.append(True)
+            raise ValueError("unavailable")
+        self.other.sign = fail
+        self.other.load.place("light", lambda: (0, 12))
+        self.other.clock.now = 30
+        self.mine.wall.now += 30
+        with self.assertRaises(ValueError):
+            self.other.announcement()
+        for delta in range(1, 60):
+            self.other.clock.now = 30 + delta
+            self.mine.wall.now += 1
+            self.assertEqual(self.other.announcement(), self.piece)
+        self.assertEqual(len(attempts), 1)
+
+    def test_a_delayed_clock_keeps_the_last_valid_piece(self):
+        self.other.clock.now = 60
+        self.mine.wall.now -= 10
+        self.assertEqual(self.other.announcement(), self.piece)
+        self.mine.wall.now += 40
+        self.assertNotEqual(self.other.announcement(), self.piece)
 
     def test_one_node_announces_once_a_minute_and_an_old_piece_expires(self):
         self.mine.receive(self.piece)

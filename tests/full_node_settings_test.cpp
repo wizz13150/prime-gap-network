@@ -46,6 +46,16 @@ static void gatewayRestartDelay() {
     check(pgn::app::GoldGatewayStableRunMs == 60000, "a minute of running counts as a healthy start");
 }
 
+// A busy node is not a lost node (ALEX, 23 Dec 2026): its gateway stays, and a silence that lasts still ends it.
+static void gatewayStaysWithABusyNode() {
+    pgn::app::GoldGatewayCoreSilence silence;
+    check(!silence.tooLong(true, 0) && !silence.tooLong(false, 2500) && !silence.tooLong(false, 60000)
+              && !silence.tooLong(false, 122499), "a node silent for less than two minutes keeps its gateway");
+    check(silence.tooLong(false, 122500) && silence.tooLong(false, 200000), "a node silent for two minutes loses it");
+    check(!silence.tooLong(true, 202500) && !silence.tooLong(false, 205000) && !silence.tooLong(false, 324999)
+              && silence.tooLong(false, 325000), "an answer starts the count again");
+}
+
 // A new install has no gateway folder; its gateway.log must still open (Sandbox test, Beta 71).
 static void gatewayDirectory() {
     using pgn::app::prepareGoldGatewayDirectory;
@@ -211,6 +221,7 @@ int main(int argc, char** argv) {
     QTemporaryDir folder;
     peers();
     gatewayRestartDelay();
+    gatewayStaysWithABusyNode();
     gatewayDirectory();
     workTransport();
     profile(QDir(folder.path()));

@@ -1,4 +1,5 @@
 #include "prime_certificate.h"
+#include "fixed_modular.h"
 
 namespace pgn::core {
 namespace {
@@ -79,10 +80,10 @@ verifyPrimeCertificate(const Integer &expected,
       return CertificateVerdict::Invalid;
     for (const auto &factor : node.factors) {
       const Integer fermat =
-          boost::multiprecision::powm(factor.witness, predecessor, n);
+          PowerModulo(factor.witness, predecessor, n);
       if (fermat != 1)
         return CertificateVerdict::Invalid;
-      const Integer reduced = boost::multiprecision::powm(
+      const Integer reduced = PowerModulo(
           factor.witness, Integer(predecessor / factor.prime), n);
       if (gcd(reduced - 1, n) != 1)
         return CertificateVerdict::Invalid;

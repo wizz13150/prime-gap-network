@@ -121,6 +121,9 @@ class ColdResume(unittest.TestCase):
                         "/v1/planned-gold-work": settlement.prepare,
                         "/v1/planned-gold-submit": settlement.submit}[route](payload)
 
+            def _exchange_with_gateway(self, *exchange):
+                return self._exchange(*exchange), None
+
         self.worker = cycle.LightTicketCycle(InProcess(), actor="offline", actor_script=exp.ALICE,
             sign=lambda msg: exp.sign(exp.ALICE, msg), state=self.folder, observe=self.observe,
             count_proof_helper="offline", verify=lambda who, msg, sig: exp.verify(who, sig, msg))

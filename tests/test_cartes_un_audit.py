@@ -78,7 +78,7 @@ class CardsClaimOneAudit(unittest.TestCase):
     def test_perform_moves_on_and_releases_its_claim(self):
         rounds = ar.AutonomousWorker.__new__(ar.AutonomousWorker)
         seen = []
-        rounds._perform = lambda worker, t, submit: seen.append(worker.client.worker) or True
+        rounds._perform = lambda worker, t, submit, _: seen.append(worker.client.worker) or True
         held = ar._card_claim(self.card1, task())
         self.assertFalse(rounds.perform(self.card0, task(), None))
         self.assertEqual(seen, [])
@@ -94,7 +94,7 @@ class CardsClaimOneAudit(unittest.TestCase):
         card took it, found the answer kept and unconfirmed, and sent it again. It lasts until the sending is over."""
         rounds = ar.AutonomousWorker.__new__(ar.AutonomousWorker)
         sent, queued = [], []
-        rounds._perform = lambda worker, t, submit: submit(lambda: sent.append(worker.client.worker) or True) or True
+        rounds._perform = lambda worker, t, submit, _: submit(lambda: sent.append(worker.client.worker) or True) or True
         self.assertTrue(rounds.perform(self.card0, task(), queued.append))
         self.assertEqual((len(queued), sent), (1, []), "queued, not sent yet")
         self.assertIs(ar._card_claim(self.card1, task()), False, "the sibling waits while the answer is queued")
@@ -110,7 +110,7 @@ class CardsClaimOneAudit(unittest.TestCase):
 
         def boom():
             raise OSError("door gone")
-        rounds._perform = lambda worker, t, submit: submit(boom) or True
+        rounds._perform = lambda worker, t, submit, _: submit(boom) or True
         rounds.perform(self.card0, task(), queued.append)
         self.assertIs(ar._card_claim(self.card1, task()), False)
         with self.assertRaises(OSError):

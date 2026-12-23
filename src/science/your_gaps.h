@@ -63,11 +63,11 @@ inline Result analyse(std::vector<Ticket> tickets, double lnX, double width)
     tickets.erase(std::remove_if(tickets.begin(), tickets.end(), [](const Ticket& t) { return !(t.gap > 0); }), tickets.end());
     r.tickets = int(tickets.size());
     if (tickets.empty()) {
-        r.error = QStringLiteral("No ticket with a known largest gap yet.");
+        r.error = QStringLiteral("No range with a known largest gap yet.");
         return r;
     }
     if (!(lnX > 1) || !(width > lnX)) {
-        r.error = QStringLiteral("The height or the size of the tickets is unknown: nothing to rank against.");
+        r.error = QStringLiteral("The height or the size of the ranges is unknown: nothing to rank against.");
         return r;
     }
     r.gapsPerTicket = width / lnX;

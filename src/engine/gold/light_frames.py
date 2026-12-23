@@ -37,17 +37,27 @@ SCHEMA = "PGN_LIGHT_PEER_V1"
 CHUNK = 45_000                       # deflated bytes per message: 60,000 characters of base64
 MAX_ANSWER_BYTES = 8 * 1024 * 1024   # JSON text of one answer
 MAX_PARTS = 64                       # of one question or one answer, deflated (2.9 MB)
-# Core shares its Work places and exchanges between all peers (work_transport.h: 24 inbound places, 32 exchanges
-# each way). Light Miners never hold more than half of either: the rest stays free for full nodes.
-MAX_LIGHT_PEERS = 12
+# Core shares its inbound Work places between all peers (work_transport.h: 96). Light Miners never hold them all: 32
+# stay free for full nodes. Each has its own exchanges in Core, and as many slots here: a question that Core took is
+# never turned away because other Light Miners ask at the same new block.
+MAX_LIGHT_PEERS = 64
+# How many of them this machine really takes is measured, never guessed (Alex, 23 Dec 2026): twelve always, then more
+# as long as no question of the last ten minutes waited two seconds for its turn. A slow node keeps the Light
+# Miners it has and sends the new ones to another node.
+SURE_PLACES = 12
+SLOW_SECONDS = 2.0
+SLOW_MEMORY = 600.0
 LIGHT_WORKERS = 4
-LIGHT_SLOTS = 16
-CALLS_PER_PEER = 4                   # unfinished questions or answers kept for one Light Miner
+CALLS_PER_PEER = 4                   # unfinished questions or answers kept for one Light Miner (Core MAX_PER_PEER)
+LIGHT_SLOTS = MAX_LIGHT_PEERS * CALLS_PER_PEER
 CALL_SECONDS = 30.0
+GIVEN_UP_SECONDS = 10.0              # a Light Miner asks its other node after 11 s: nothing is done for it any more
 HELD_BYTES = 16 * 1024 * 1024        # all unfinished questions and answers together
 QUIET_SECONDS = 60.0                 # a Light Miner that asks nothing for this long gives up its place
+SPARE_PLACE_SECONDS = 60.0           # a spare node's place is safe this long from a newcomer that only looks around
 _PREFIX = re.compile(r'\{"id":"[0-9a-f]{32}","route":"/v1/light","payload":')
 _CALL = re.compile(r"[0-9a-f]{32}\Z")
+_HOMELESS = '"route":"/v1/status-next"'  # first asked by a Light Miner that found no other place (light_peer_client.search)
 
 
 def error(name):
@@ -111,18 +121,43 @@ class _Held:
         self.answer, self.size = None, 0
 
 
+class OwnerLimit:
+    """The most Light Miners the owner of this computer accepts, chosen in Horizon (Network window) and read again while
+    the node runs. None without a choice, or when the file cannot be read: the measured places alone decide."""
+    NAME, SCHEMA, READ_SECONDS = "light-miners.json", "PGN_LIGHT_MINERS_V1", 5.0
+
+    def __init__(self, folder, *, clock=monotonic):
+        self.path, self.clock, self._value, self._until = folder / self.NAME, clock, None, float("-inf")
+
+    def __call__(self):
+        now = self.clock()
+        if now >= self._until:
+            self._until = now + self.READ_SECONDS
+            try:
+                with open(self.path, "rb") as source:
+                    kept = json.loads(source.read(1024))
+                most = kept["most"] if kept["schema"] == self.SCHEMA else None
+                self._value = most if type(most) is int and 0 <= most <= MAX_LIGHT_PEERS else None
+            except (OSError, ValueError, KeyError, TypeError):
+                self._value = None
+        return self._value
+
+
 class LightPeers:
     """The Light Miners connected to this full node, and the answers it gives them."""
 
-    def __init__(self, gateway, *, clock=monotonic, places=MAX_LIGHT_PEERS, load=None):
-        self.gateway, self.clock, self.places = gateway, clock, places
+    def __init__(self, gateway, *, clock=monotonic, places=MAX_LIGHT_PEERS, load=None, owner_limit=lambda: None):
+        self.gateway, self.clock, self.places, self.owner_limit = gateway, clock, places, owner_limit
         self.load = load   # service_load.ServiceLoad: refusals by cause and exchanges served (network index)
         self._peers = {}   # Core peer id -> last message
+        self._since = {}   # Core peer id -> its first message
+        self._working = set()  # the peers that asked for work: this node is their home, not their spare
         # Released once, not at every message: bench zero-doublon56 (WIZZ, 21 Dec 2026) saw node A call disconnectnode
         # 109 times a minute for the same quiet or refused Light Miners, one Core call on the path of each message.
         self._released = set()
         self._calls = {}   # (peer, call) -> _Held
         self._heads = set()  # the peers whose status-next question is open
+        self._slow_until = float("-inf")  # a question waited too long: no new Light Miner until then
         self._bytes = 0
         self._lock = Lock()
         self._slots = BoundedSemaphore(LIGHT_SLOTS)
@@ -139,6 +174,8 @@ class LightPeers:
 
     def _leave(self, peer):
         self._peers.pop(peer, None)
+        self._since.pop(peer, None)
+        self._working.discard(peer)
         self._released.discard(peer)
         for key in [key for key in self._calls if key[0] == peer]:
             self._drop(key)
@@ -147,7 +184,22 @@ class LightPeers:
         """(Light Miners holding a place now, places): what the network index announces."""
         now = self.clock()
         with self._lock:
-            return sum(1 for seen in self._peers.values() if now - seen < QUIET_SECONDS), self.places
+            used = sum(1 for seen in self._peers.values() if now - seen < QUIET_SECONDS)
+            return used, max(used, self._room(used, now))  # fewer than those here: full, never beyond its places
+
+    def _room(self, used, now):
+        """The places this node offers with `used` taken, with the lock held."""
+        more = 0 if now < self._slow_until else SURE_PLACES
+        most = self.owner_limit()
+        return min(self.places if most is None else most, max(SURE_PLACES, used + more))
+
+    def _waited(self, asked):
+        """Seconds a question waited for its turn: what shows that this machine has enough Light Miners."""
+        now = self.clock()
+        if now - asked > SLOW_SECONDS:
+            with self._lock:
+                self._slow_until = now + SLOW_MEMORY
+        return now - asked
 
     def _tally(self, cause):
         """A refusal for the network index (service_load); answers are counted in loopback_http only."""
@@ -160,21 +212,39 @@ class LightPeers:
         if held is not None:
             self._bytes -= held.size
 
-    def _admit(self, peer):
-        """(admitted, peers to release): the Light Miners that stay connected never exceed the places."""
+    def _admit(self, peer, looking=True):
+        """(admitted, peers to release): the Light Miners that stay connected never exceed the places.
+        looking: False for one without a home, that found every node full."""
         now = self.clock()
         with self._lock:
             for key in [key for key, held in self._calls.items() if held.until <= now]:
                 self._drop(key)
             active = sum(1 for other, seen in self._peers.items() if other != peer and now - seen < QUIET_SECONDS)
             known = peer in self._peers and now - self._peers[peer] < QUIET_SECONDS
-            if not known and active >= self.places:
-                self._peers.setdefault(peer, -QUIET_SECONDS + now)  # no place, yet still not a neighbour
-                self._released.add(peer)
-                return False, [peer]
+            places = self._room(active, now)
+            if not known and active >= places:
+                # Every miner also holds a place on a spare node. Bench zero-doublon65 (21 Dec 2026): one node of
+                # four cut, 36 places for 25 miners, and one found none for 2 min 30, the spares held them. A miner
+                # without a home takes a spare's place at once: with fewer places than homes and spares, every spare
+                # was a young one, and a card stopped 23 s (bench zero-doublon68, 22 Dec 2026).
+                spares = [other for other, seen in self._peers.items()
+                          if other not in self._working and now - seen < QUIET_SECONDS
+                          and (not looking or now - self._since.get(other, now) >= SPARE_PLACE_SECONDS)]
+                self._peers.setdefault(peer, now - QUIET_SECONDS)  # no place, yet still not a neighbour
+                if not spares:
+                    self._released.add(peer)
+                    return False, [peer]
+                oldest = min(spares, key=self._since.get)
+                self._peers[oldest] = now - QUIET_SECONDS
+                self._released.add(oldest)
+                self._peers[peer] = self._since[peer] = now
+                self._released.discard(peer)
+                return True, [oldest]
+            if not known:
+                self._since[peer] = now
             self._peers[peer] = now
             self._released.discard(peer)
-            if len(self._peers) <= self.places:
+            if len(self._peers) <= places:
                 return True, []
             leaving = [other for other, seen in self._peers.items()
                        if now - seen >= QUIET_SECONDS and other not in self._released]
@@ -186,7 +256,7 @@ class LightPeers:
         """Answer one message through send(status, value), from the Light Miners' own slots.
 
         release(peer) ends the connection of a Light Miner that has no place here."""
-        admitted, leaving = self._admit(peer)
+        admitted, leaving = self._admit(peer, _HOMELESS not in payload)
         if not admitted:
             self._tally("light_places_full")
             send(503, error("light_places_full"))
@@ -199,12 +269,16 @@ class LightPeers:
             send(503, error("work_queue_full"))
             return
         try:
-            self._pool.submit(self._serve, peer, identity, payload, send)
+            self._pool.submit(self._serve, peer, identity, payload, send, self.clock())
         except RuntimeError:
             self._slots.release()
 
-    def _serve(self, peer, identity, payload, send):
+    def _serve(self, peer, identity, payload, send, asked):
         try:
+            if self._waited(asked) > GIVEN_UP_SECONDS:
+                self._tally("work_queue_full")
+                send(503, error("work_queue_full"))
+                return
             try:
                 held = self.answer(peer, identity, payload, send)
                 if held is None:
@@ -240,6 +314,9 @@ class LightPeers:
             return 404, error("capability_unavailable")
         if route not in LIGHT_MINER_ROUTES:
             return 404, error("unknown_route")
+        if route != "/v1/status":
+            with self._lock:
+                self._working.add(peer)
         # Deflated text is never much longer than the text itself: no more parts than the route's own limit.
         limit = body_limit(self.gateway, route)
         if parts > 1 + (limit + limit // 100 + 1024) // CHUNK:

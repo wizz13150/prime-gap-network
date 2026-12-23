@@ -1,4 +1,5 @@
 #include "gap_verification.h"
+#include "fixed_modular.h"
 #include <array>
 
 namespace pgn::core {
@@ -7,7 +8,7 @@ constexpr std::array<unsigned, 12> bases{2,  3,  5,  7,  11, 13,
                                          17, 19, 23, 29, 31, 37};
 bool strongProbablePrime(const Integer &number, const Integer &base,
                          const Integer &odd, unsigned twos) {
-  Integer residue = boost::multiprecision::powm(base, odd, number);
+  Integer residue = PowerModulo(base, odd, number);
   if (residue == 1 || residue == number - 1)
     return true;
   for (unsigned i = 1; i < twos; ++i) {

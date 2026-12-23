@@ -35,7 +35,7 @@ from work_relay import CONTROL_KINDS, EXCHANGE_LIFETIME, STALE, WorkRelay
 
 TICKET = "ticket"
 RELAY_SLOTS_PER_PEER = 2   # of the Core's 4 exchanges per neighbour
-RELAY_SLOTS_TOTAL = 16     # of the Core's 32 exchanges per direction
+RELAY_SLOTS_TOTAL = 16     # own offers in flight to all neighbours together
 PUBLISH_EVERY = 2.0        # seconds between sweeps of the local active tickets
 _DRAIN = 64                # replies handled per turn before maintenance
 

@@ -447,6 +447,64 @@ class SelfReservationTest(unittest.TestCase):
         self.assertIs(store.receive(new, NOW + 30, open_ranges=opened, placed={1000}), True)
         self.assertEqual(store.live(NOW + 30), {1001: new}, "the new ticket is shown, the placed one gives way")
 
+    def test_judging_new_owner_does_not_decode_unrelated_tickets(self):
+        from unittest.mock import patch
+        store = self.store()
+        for i in range(24):
+            owner = "0014" + format(1000 + i, "040x")
+            self.assertIs(store.receive(piece(owner, i, NOW + HOUR)), True)
+        incoming = piece(OWNER_TWO, 101, NOW + HOUR)
+        decoded = []
+        validate = SelfReservation.__post_init__
+
+        def observe(row):
+            decoded.append(row.range)
+            validate(row)
+
+        with patch.object(SelfReservation, "__post_init__", observe):
+            self.assertEqual(store.live_ranges(), set(range(24)))
+            self.assertIs(store.judge(incoming), True)
+            self.assertIs(store.receive(incoming), True)
+        self.assertEqual(decoded, [])
+
+    def test_owner_view_includes_competition_on_the_previous_range(self):
+        store = self.store()
+        previous = piece(OWNER_TWO, 8, NOW + HOUR)
+        earlier = piece(OWNER_ONE, 8, NOW + HOUR - 1)
+        next_piece = piece(OWNER_TWO, 9, NOW + HOUR, "02" * 16)
+        self.assertIs(store.receive(previous), True)
+        self.assertIs(store.judge(next_piece), False)
+        self.assertIs(store.receive(earlier), True)
+        self.assertIs(store.judge(next_piece), True)
+        self.assertIs(store.receive(next_piece), True)
+        self.assertEqual(store.live(), {8: earlier, 9: next_piece})
+        for item in (earlier, previous, next_piece):
+            self.assertEqual(store.is_live(item), store.live().get(item.range) == item)
+
+    def test_simultaneous_local_winners_converge_only_after_exchange(self):
+        a, b = [self.store(rng=random.Random(44)) for _ in range(2)]
+        choices = list(range(POOL))
+        left = a.reserve(Signer(OWNER_ONE), choices, request_for, NOW)
+        right = b.reserve(Signer(OWNER_TWO), choices, request_for, NOW)
+        self.assertEqual(left.range, right.range)
+        self.assertEqual(a.held(OWNER_ONE, NOW), left)
+        self.assertEqual(b.held(OWNER_TWO, NOW), right)
+        self.assertIs(a.receive(right, NOW), True)
+        self.assertIs(b.receive(left, NOW), True)
+        self.assertEqual(a.live(NOW), b.live(NOW))
+        self.assertEqual(a.lost(left, NOW) + b.lost(right, NOW), 1)
+
+    def test_unrelated_lease_end_is_not_decoded_for_a_new_owner(self):
+        from unittest.mock import patch
+        store = self.store()
+        incoming = piece(OWNER_TWO, 101, NOW + HOUR)
+        with patch.object(store, "_ended_set", wraps=store._ended_set) as ends:
+            self.assertFalse(store.is_live(incoming))
+            self.assertIs(store.judge(incoming), True)
+            self.assertIs(store.receive(incoming), True)
+            ends.assert_not_called()
+        self.assertTrue(store.is_live(incoming))
+
     def test_same_winner_whatever_the_order(self):
         early = piece(OWNER_ONE, 1000, NOW + HOUR - 30)
         late = piece(OWNER_TWO, 1000, NOW + HOUR)
@@ -514,6 +572,26 @@ class SelfReservationTest(unittest.TestCase):
             SelfReservation.from_wire(dict(held.wire(), range="-1"))
         self.assertEqual(SelfReservation.from_wire(held.wire()), held)
 
+    def test_a_newcomer_ranks_two_rivals_it_learns_late(self):
+        """Trial of 22 Dec 2026, 15 miners switched on together: two of them drew one ticket in the same second. Nodes
+        that joined minutes later and heard the loser first refused the winner as backdated: for an hour they took the
+        loser's worker as busy and refused its next tickets."""
+        winner, loser = piece(OWNER_ONE, 1000, NOW + HOUR), piece(OWNER_TWO, 1000, NOW + HOUR + 1)
+        after = piece(OWNER_TWO, 1001, NOW + HOUR + 2 * SKEW, "07" * 16)
+        joined = NOW + 2 * SKEW
+        for order in ((winner, loser), (loser, winner)):
+            store = self.store()
+            for rival in order:
+                self.assertIs(store.receive(rival, joined), True)
+            self.assertEqual(store.live(joined), {1000: winner})
+            self.assertIs(store.receive(after, joined), True)
+        # A holder known in time, or for more than SKEW, is never displaced by an older piece.
+        for known, late in ((NOW + 1 + SKEW, joined), (joined, joined + SKEW)):
+            store = self.store()
+            self.assertIs(store.receive(loser, known), True)
+            self.assertEqual(store.receive(winner, late), STALE)
+            self.assertEqual(store.live(late), {1000: loser})
+
     def test_concurrent_receptions_judge_in_the_write_transaction(self):
         # Two pieces of one owner on two ranges, received at once (two relay threads, or two processes on the
         # same file): each is valid alone, only one may be kept. Both pass the signature check together, then
@@ -551,11 +629,12 @@ class SelfReservationTest(unittest.TestCase):
 
     def test_draw_keeps_the_older_of_two_and_skips_others(self):
         store = self.store(rng=random.Random(81))
-        window = list(range(2000, 2400))
+        window = list(range(2000, 3000))
         for number in (2000, 2001, 2002):
             self.assertIs(store.receive(piece("0014" + f"{number:040x}", number, NOW + HOUR), NOW), True)
         counts = Counter(store.draw(window, NOW) for _ in range(20_000))
-        self.assertEqual(set(counts), set(window[3:3 + POOL]))  # the three taken are replaced at once
+        self.assertLessEqual(set(counts), set(window[3:3 + POOL]))  # the three taken are replaced at once
+        self.assertGreater(len(counts), 0.97 * POOL)  # the last ones come out once in 250,000 draws
         # "pouce": the k-th of n free ranges (k from 0) comes out with chance (2(n-k)-1)/n^2.
         free = window[3:3 + POOL]
         n = len(free)
@@ -572,7 +651,7 @@ class SelfReservationTest(unittest.TestCase):
         """9 Dec 2026: WIZZ, its store empty after a reinstall, drew 28 tickets in a row among the lowest
         free ranges, all searched long ago by the others, and the chain had no block for three hours."""
         store = self.store(rng=random.Random(81))
-        window = list(range(2000, 2400))
+        window = list(range(2000, 3000))
         self.assertEqual(store.hinted(), set())
         # Told of the 150 lowest ranges, of one outside the window (ignored) and of nothing twice.
         self.assertEqual(store.learn(window[:150] + [9999], window), 150)
@@ -581,7 +660,7 @@ class SelfReservationTest(unittest.TestCase):
         drawn = {store.draw(window, NOW) for _ in range(2_000)}
         self.assertTrue(drawn <= set(window[150:150 + POOL]) and len(drawn) > POOL // 2, sorted(drawn)[:5])
         # Hearsay never empties the draw: when every free range is hinted, they are drawn as before.
-        self.assertEqual(store.learn(window[150:], window), 250)
+        self.assertEqual(store.learn(window[150:], window), 850)
         self.assertTrue({store.draw(window, NOW) for _ in range(500)} <= set(window[:POOL]))
         # A range that left the chain window (a Gold closed it) is forgotten: one window at most is kept.
         self.assertEqual(store.learn([], window[10:]), 0)

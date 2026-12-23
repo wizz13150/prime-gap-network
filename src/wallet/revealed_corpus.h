@@ -53,7 +53,6 @@ inline bool removeRevealedCorpus(const QString& folder)
 class RevealedCorpusBuild : public std::enable_shared_from_this<RevealedCorpusBuild>
 {
 public:
-    static constexpr qint64 MaxBytes = 512LL * 1024 * 1024;
     using Progress = std::function<void(qint64 read, qint64 total)>;
     using Done = std::function<void(QJsonObject manifest, QString error)>;
 
@@ -95,7 +94,7 @@ private:
         m_collector->record = [this](const QJsonObject& row) {
             if (m_failed) return;
             const auto line = QJsonDocument(row).toJson(QJsonDocument::Compact) + '\n';
-            if (m_bytes + line.size() > MaxBytes || m_file.write(line) != line.size()) m_failed = true;
+            if (m_file.write(line) != line.size()) m_failed = true;
             else { ++m_rows; m_bytes += line.size(); }
         };
         next();
@@ -112,7 +111,7 @@ private:
     {
         if (m_cancelled) { finish({}, QStringLiteral("cancelled")); return; }
         if (error.isEmpty()) error = m_collector->accept(view);
-        if (error.isEmpty() && m_failed) error = QStringLiteral("The corpus file could not be written (disk full or over 512 MB)");
+        if (error.isEmpty() && m_failed) error = QStringLiteral("The corpus file could not be written (disk full or folder not writable)");
         if (error == disclosed_detail::moved() && --m_attempts > 0) { restart(); return; }
         if (!error.isEmpty()) { finish({}, error); return; }
         if (m_progress) m_progress(m_collector->nextOffset(), m_collector->total());

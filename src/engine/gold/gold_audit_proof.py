@@ -8,6 +8,7 @@ import struct
 
 from gold_chain_rules import open_audit_seed, rules_for
 from horizon_gold_proof import canonical_hex, compact, push
+from horizon_gold_publications import Reader
 from report_commitment import audit_partitions, decimal
 from ticket_intent import _id, _script, _tagged_hash, scoped_audit_challenge
 
@@ -52,11 +53,17 @@ MAX_GOLD_CLAIM_HEX = 2 * (MAX_SIGNATURE_BYTES + MAX_SCRIPT_WORK_BYTES + 650)
 MAX_REPORT_BATCH = 1 << 16
 MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK = 2_500
 
-# Core charges four units for each base byte and allows 2,000,000 units.
+# Core allows 2 MB a block, audit witness included (MAX_BLOCK_SERIALIZED_SIZE; 500 KB of base bytes before Beta 144).
 # Reserve every possible audit payout output (128, with an amount and a
 # CompactSize-prefixed script) plus the remaining header and coinbase fields.
-GOLD_MAX_BASE_BYTES = 2_000_000 // 4
+GOLD_MAX_BASE_BYTES = 2_000_000
 GOLD_BLOCK_RESERVE_BYTES = 4096 + 128 * (8 + 3 + MAX_SCRIPT_WORK_BYTES)
+# What the reports of a new batch leave to the Gold proof (about 5 KB, never more than 6 on the bench of 22 Dec 2026),
+# to the answers of the reports before (0.6 KB each) and to the rosettes. The longest proof accepted anywhere, 262 KB,
+# left room for 42 reports, while 25 miners finish 70 tickets in ten minutes. Measured on the real chain (23 Dec 2026):
+# 80 rosettes a block (432 bytes each in their short form), 3.7 KB a report and 2.5 KB for the receipt of its two
+# audits. About 310 reports fit with them.
+GOLD_BATCH_REST_BYTES = 768 * 1024
 
 
 def publication_receipt_budget(proof, claim):
@@ -495,6 +502,52 @@ def receipt_batch_bytes(count, body_bytes):
     return 1 + len(push(RECEIPT_TAG)) + prefix_bytes + payload_bytes
 
 
+_GAP_PROOF = b"PGN certified gap V1\0", b"PGN certified gap V2\0"
+_SMALL_PRIMES = 37, 31, 29, 23, 19, 17, 13, 11, 7, 5, 3, 2  # the smallest one dividing a number is kept
+
+
+def compact_gap_proof(proof):
+    """The same gap certificate without what Core works out by itself (certified-gap-compact-codec.inc): each number
+    of the gap divided by a small prime, or composite by the strong test in base 2. About 3,600 bytes become 40.
+    Core has always read both forms. Anything unexpected is returned as it is: Core judges it."""
+    if not proof.startswith(_GAP_PROOF[0]):
+        return proof
+
+    def nodes(reader):
+        start = reader.at
+        for _ in range(reader.count()):
+            reader.integer()
+            for _ in range(reader.count()):
+                reader.integer(), reader.count(), reader.integer()
+                if reader.take(1)[0]:
+                    reader.count()
+        return reader.at - start
+
+    try:
+        reader = Reader(proof)
+        reader.take(len(_GAP_PROOF[0]))
+        lower, gap = reader.integer(), reader.integer()
+        nodes(reader), nodes(reader)
+        head, count = proof[len(_GAP_PROOF[0]):reader.at], reader.count()
+        if lower < 64 or count != gap - 1:
+            return proof
+        known = {}
+        for prime in _SMALL_PRIMES:
+            for index in range(-(lower + 1) % prime, count, prime):
+                known[index] = 0, prime
+        written, previous = [], 0
+        for index in range(count):
+            start = reader.at
+            witness = reader.take(1)[0], reader.integer()
+            if witness != known.get(index, (1, 2)):
+                written.append(compact(index + 1 - previous) + proof[start:reader.at])
+                previous = index + 1
+        reader.end()
+    except ValueError:
+        return proof
+    return min(_GAP_PROOF[1] + head + compact(count) + compact(len(written)) + b"".join(written), proof, key=len)
+
+
 def rosette_claim(report, evidence):
     """Encode an exact gap certificate anchored to the report's scientific root."""
     opened_roots = evidence.get("rosette_opened_roots")
@@ -516,7 +569,7 @@ def rosette_claim(report, evidence):
     record = _uint(evidence["record_index"], 64)
     siblings = tuple(canonical_hex(node, 32) for node in evidence["siblings"])
     segment_bytes = canonical_hex(evidence["segment_bytes"])
-    scientific = canonical_hex(evidence["scientific_bytes"])
+    scientific = compact_gap_proof(canonical_hex(evidence["scientific_bytes"]))
     if segment >= PARTITION_COUNT or len(siblings) > 32 or not segment_bytes or not scientific:
         raise ValueError("Invalid rosette proof shape")
     encoded_segment = segment | (1 << 31) if roots else segment

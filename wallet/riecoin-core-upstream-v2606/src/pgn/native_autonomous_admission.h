@@ -18,7 +18,7 @@ inline bool AutonomousReportAssigned(const CCoinsView& view, const CBlockIndex& 
     const auto& chain = ranges.Chain();
     const auto& pool = ranges.Definition();
     if (!rules.SelfReservation() || report.range >= pool.slots ||
-        (pool.limit && pool.origin + pool.width * report.range >= *pool.limit)) return false;
+        (pool.limit && TicketRangeStart(pool, report.range) >= *pool.limit)) return false;
     const auto* plan = ReadGoldPlanForRequest(view, parent, parent, history, budget.schedule.archive,
         ranges, budget.signature, report.range, report.request, plans);
     return plan && plan->Chain() == chain && parent.nHeight < plan->LastReportHeight() &&

@@ -202,7 +202,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");
             table->onProfileAction=[this](QString action,QString id){profileAction(action,id);};
             auto* header=new LeaderboardHeader(p.ranking);p.ranking->setHorizontalHeader(header);
-            p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Tickets reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
+            p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Ranges reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
             header->setSectionResizeMode(0,QHeaderView::Stretch);const int widths[]{0,158,116,116,112,152};for(int col=1;col<6;++col){header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,widths[col]);}
             p.ranking->setAccessibleName("Leaderboard of authenticated network activity. Rank among loaded rows for the selected sort.");
             p.ranking->setStyleSheet(SocialLeaderboardTableStyle());
@@ -213,7 +213,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             for(int n=0;n<5;++n)header->moveSection(header->visualIndex(6+n),1+n);
             header->moveSection(header->visualIndex(11),7);
             p.ranking->horizontalHeaderItem(11)->setToolTip("Largest unique gap first disclosed in the selected UTC period by this miner, among currently qualified reports. Canonical publication header time; not physical discovery time or coin payments.");
-            table->relayout();header->setSortIndicator(1,Qt::DescendingOrder);header->onSort=[this](int col){if(leaderboardAwardColumn(col))return;sortDescending_=sortColumn_==col?!sortDescending_:col!=0;sortColumn_=col;renderMiners();};
+            table->relayout();header->setSortIndicator(sortColumn_,Qt::DescendingOrder);header->onSort=[this](int col){if(leaderboardAwardColumn(col))return;sortDescending_=sortColumn_==col?!sortDescending_:col!=0;sortColumn_=col;renderMiners();};
             p.ranking->verticalHeader()->hide();p.ranking->setEditTriggers(QAbstractItemView::NoEditTriggers);p.ranking->setSelectionBehavior(QAbstractItemView::SelectRows);
             p.ranking->setSelectionMode(QAbstractItemView::SingleSelection);p.ranking->setWordWrap(false);
             p.dataSlot->addWidget(p.ranking);
@@ -1520,7 +1520,7 @@ void SocialView::renderMiners(){
     for(int row=0;row<values.size();++row){const auto& m=values[row];
         const bool own=ownLeaderboardRow(m);
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
-            const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);
+            const qint64 rank=row+1+((sortColumn_==1||sortColumn_==3)&&sortDescending_?p.leaderboardRankOffset:0);
             item->setData(LeaderboardRankRole,rank);
             if(!col)profiles.insert(m.id,social::minerProfile(m,rank,own,profileContext));
             QString info;if(!col)info=QString(own?"You\n":"")+"Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);

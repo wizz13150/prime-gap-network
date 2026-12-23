@@ -105,6 +105,35 @@ class CompactGoldRecovery(unittest.TestCase):
         self.assertFalse(self.pending.exists())
         self.assertEqual(self.current.read_bytes(), canonical_bytes(self.signed))
 
+    def test_a_gold_beaten_by_another_block_never_holds_the_next_reports(self):
+        """Bench zero-doublon76 (22 Dec 2026): two Golds for block 16, taken by a third miner. The node refused the
+        batch (400), then answered that the head had moved to the question asked before giving up: that second answer
+        skipped the release. Two Light Miners sent the same Gold again every second and no other report of theirs."""
+        self.current.write_bytes(canonical_bytes(self.signed))
+        self.pending.write_bytes(canonical_bytes(dict(self.intent, sealed_report=self.signed, claim="dd",
+                                                      audit_receipts=None)))
+        refused = WorkConnectionError("Work service returned HTTP 400")
+        refused.at(("127.0.0.1", 1, "00"), "/v1/planned-gold-submit", 400)
+        self.submit.side_effect = refused
+        client = self.cycle.client
+        client.planned_gold_batch = Mock(side_effect=WorkHeadChanged("The requested Gold head changed"))
+        self.cycle.verify = lambda *_: True
+        report = Mock(request=self.work["request_id"], owner="owner")
+        rules = Mock(report_audits_from=1)
+        head = Mock(return_value=self.intent["parent"])
+        with patch("autonomous_deposit.read_claim", return_value=(report, "s", None, None)), \
+                patch("light_ticket_cycle.SelfReservation.from_lease", return_value=Mock(deadline=2**40)), \
+                patch("light_ticket_cycle.rules_for", return_value=rules), \
+                patch.object(self.cycle, "_ready_head", head):
+            with self.assertRaises(WorkConnectionError):  # still the head: the Gold can win, it stays
+                self.cycle._recover_genesis_publication(self.pending)
+            self.assertTrue(self.pending.exists())
+            head.return_value = "ee" * 32
+            self.assertIsNone(self.cycle._recover_genesis_publication(self.pending))
+        client.planned_gold_batch.assert_called()
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.current.read_bytes(), canonical_bytes(self.signed))
+
     def test_concurrent_writers_return_the_same_committed_root(self):
         self.current.unlink()
         computed_body = self.computed["body"]

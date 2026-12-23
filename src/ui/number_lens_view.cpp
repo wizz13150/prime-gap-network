@@ -466,11 +466,13 @@ protected:
         ownPager_->setEnabled(false);
         ownStatus_->setText(tr("Reading local reports…"));
         presentExtremes("own", "loading");
+        presentReading("own", true);
         const QPointer<LensHost> owner(this);
         // No lookup: the report bodies are read here and never leave this machine.
         ownRead_ = science::OwnReportRead::start(sources_.minerState, sources_.genesis, policy, {}, {},
             [owner](science::OwnReportScan scan, QString error) {
                 if (!owner) return;
+                owner->presentReading("own", false);
                 owner->ownCursor_ = scan.next;
                 owner->ownPaged_ = scan.page > 1 || bool(owner->ownCursor_);
                 owner->ownPager_->setVisible(owner->ownPaged_ || !error.isEmpty());
@@ -492,6 +494,12 @@ protected:
                 owner->ownScan_ = std::move(scan);
                 owner->analyseExtremes("own", std::move(input));
             });
+    }
+
+    // What is being read, for the Refresh keys of the page: the figures on screen stay there meanwhile, so nothing else
+    // says that newer blocks are on their way (Alex, 23 Dec 2026: an export stopped 22 blocks short, unseen).
+    void presentReading(const QString& what, bool busy, int read = 0, int total = 0) {
+        present({{"channel", "reading"}, {"what", what}, {"busy", busy}, {"read", read}, {"total", total}});
     }
 
     void presentGaps(const science::PublishedGapSnapshot& snapshot) {
@@ -524,13 +532,18 @@ protected:
         }
         if (gapIndex_->running()) return;
         if (!std::exchange(gapsAgain_, false)) presentExtremes("chain", "loading");
+        presentReading("gaps", true);
         const QPointer<LensHost> owner(this);
         gapIndex_->refresh(
             [owner](int read, int total) {
-                if (owner) owner->presentExtremes("chain", "loading", {}, {{"read", read}, {"total", total}});
+                if (!owner) return;
+                owner->presentReading("gaps", true, read, total);
+                owner->presentExtremes("chain", "loading", {}, {{"read", read}, {"total", total}});
             },
             [owner](science::PublishedGapSnapshot snapshot, QString error) {
                 if (!owner) return;
+                owner->presentReading("gaps", false);
+                owner->releaseExports("published-", error.isEmpty());
                 if (!error.isEmpty()) {
                     owner->presentExtremes("chain", "unavailable", error);
                     owner->askAgain(owner->gapsAgain_, owner->gapsTimer_, &LensHost::readChainExtremes, 10000);
@@ -558,11 +571,13 @@ protected:
         attempted_.start();
         busy_ = true;
         if (!std::exchange(atlasAgain_, false)) present({{"status", "loading"}});
+        presentReading("registry", true);
         const QPointer<LensHost> owner(this);
         sources_.atlas({}, {}, 256, [owner](QJsonObject whole, QString error) {
             if (!owner) return;
             if (!error.isEmpty() || whole.value("schema") != "PGN_TICKET_ATLAS_V1") {
                 owner->busy_ = false;
+                owner->presentReading("registry", false);
                 if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
                 owner->present({{"status", "unavailable"}, {"error", error.left(300)}});
                 owner->askAgain(owner->atlasAgain_, owner->atlasTimer_, &LensHost::refresh);
@@ -580,6 +595,7 @@ protected:
     }
     void presentExplored(const QJsonObject& view) {
         busy_ = false;
+        presentReading("registry", false);
         explored_ = shown_ = view;
         presentAtlas(false);
     }
@@ -633,17 +649,21 @@ protected:
             return;
         }
         readingDisclosures_ = true;
+        presentReading("reports", true);
         if (!std::exchange(disclosuresAgain_, false)) present({{"channel", "disclosures"}, {"status", "loading"}});
         const QPointer<LensHost> owner(this);
         sources_.disclosures([owner](QJsonObject snapshot, QString error) {
             if (!owner) return;
             owner->readingDisclosures_ = false;
+            owner->presentReading("reports", false);
             if (!error.isEmpty() || snapshot.value("schema") != "PGN_NUMBER_LENS_DISCLOSURES_V1") {
                 if (error.isEmpty()) error = QStringLiteral("The revealed reports could not be verified");
                 owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", error.left(300)}});
                 if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
                     owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + error);
                 owner->disclosed_.invalidate();
+                owner->releaseExports("disclosures-", false);
+                if (owner->chainWaiting_) owner->releaseExports("published-", false);
                 owner->askAgain(owner->disclosuresAgain_, owner->disclosuresTimer_, &LensHost::refreshDisclosures);
                 return;
             }
@@ -651,6 +671,7 @@ protected:
             const int generation = ++owner->generation_;
             for (const auto& packet : wallet::disclosurePackets(snapshot, generation)) owner->present(packet);
             owner->analyseOrderNulls(snapshot, generation);
+            owner->releaseExports("disclosures-", true);
             if (std::exchange(owner->chainWaiting_, false)) owner->readChainExtremes();
         });
     }
@@ -701,7 +722,36 @@ private:
         return data_;
     }
 
+    // A file of the chain always holds its newest block: the blocks found since the last read are read first (Alex,
+    // 23 Dec 2026). A node that does not answer still gives the file on screen, whose name says its block.
     void saveExport(const QString& key) {
+        const bool reports = key.startsWith("disclosures-"), gaps = key.startsWith("published-");
+        if ((reports && sources_.disclosures) || (gaps && sources_.fullNode && sources_.blocks.tip)) {
+            if (exportsWaiting_.contains(key)) return;
+            exportsWaiting_.append(key);
+            present({{"channel", "export"}, {"key", key}, {"status", "reading"}});
+            if (gaps) readChainExtremes();
+            else {
+                disclosed_.invalidate();
+                refreshDisclosures();
+            }
+            return;
+        }
+        writeExport(key);
+    }
+
+    void releaseExports(const QString& family, bool fresh) {
+        const QPointer<LensHost> owner(this);
+        for (const auto& key : QStringList(exportsWaiting_)) {
+            if (!key.startsWith(family)) continue;
+            exportsWaiting_.removeAll(key);
+            // Out of the reader's own answer: choosing the file waits for the user.
+            QTimer::singleShot(0, this, [owner, key, fresh] { if (owner) owner->writeExport(key, fresh); });
+        }
+    }
+
+    void writeExport(const QString& key, bool fresh = true) {
+        exportFresh_ = fresh;
         if (key == "disclosures-csv" || key == "disclosures-json") {
             if (snapshot_.isEmpty()) {
                 present({{"channel", "export"}, {"key", key}, {"status", "failed"},
@@ -762,6 +812,7 @@ private:
     }
 
     void writeFile(const QString& key, const number_lens::ExportFile& file) {
+        const bool fresh = std::exchange(exportFresh_, true);
         const QDir folder(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
         const auto filter = file.fileName.endsWith(".csv") ? QStringLiteral("CSV (*.csv)") : QStringLiteral("JSON (*.json)");
         const auto path = QFileDialog::getSaveFileName(window(), QStringLiteral("Save %1").arg(file.fileName),
@@ -774,6 +825,7 @@ private:
         const bool saved = out.open(QIODevice::WriteOnly) && out.write(file.bytes) == file.bytes.size() && out.commit();
         QJsonObject reply{{"channel", "export"}, {"key", key}, {"status", saved ? "saved" : "failed"},
                           {"file", QFileInfo(path).fileName()}};
+        if (!fresh) reply.insert("stale", true);
         if (!saved) reply.insert("error", out.errorString().left(200));
         present(reply);
     }
@@ -803,7 +855,8 @@ private:
     int ownJobs_{};
     bool ownPaged_{};
     QElapsedTimer extremesAsked_;
-    bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{}, gapsShown_{};
+    bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{}, gapsShown_{}, exportFresh_{true};
+    QStringList exportsWaiting_;  // files asked while their blocks are being read
     bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
 };

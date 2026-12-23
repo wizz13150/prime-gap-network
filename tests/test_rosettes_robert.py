@@ -205,7 +205,7 @@ class Node:
         self.queue = self.gateway.gold_settlement.rosettes
         self.router = ReplyRouter(self.core)
         self.relay = NeighbourRelay(self.core, self.router, lambda: None, relay_options=dict(clock=lambda: self.now))
-        self.kind, = register_report_kinds(self.relay, self.gateway)
+        self.kind = register_report_kinds(self.relay, self.gateway)[0]
         self.kind.clock = lambda: self.now
 
     def stage(self, *claims):
@@ -470,6 +470,31 @@ class SeveralGoldsInOneRange(Net):
         # What follows the last Gold of the range waits for the next Gold, here another miner's.
         self.assertEqual(same(self.gold(b)), same(after))
 
+    def test_a_gap_that_is_the_gold_of_this_block_is_not_carried_as_a_rosette(self):
+        """The target rose, the gap waits as a rosette; it falls back, and the gap wins a block as a Gold."""
+        a, _ = self.line(2)
+        found = self.find("A", 1, 100, 400)
+        self.chain.block(audits=[request_of(1)])
+        self.sync()
+        a.stage(*found)
+        self.travel()
+        carried = self.gold(a, gold=(request_of(1), gold_proof(1, 400)))
+        self.assertEqual(Counter(c.entry for c in carried), Counter(same(found[:1])))
+
+    def test_the_rosette_of_another_miner_never_rides_with_the_gold_of_the_same_gap(self):
+        """Two reports of one range: Core would refuse the whole block of the second miner (Fable, 22 Dec 2026)."""
+        a, b = self.line(2)
+        found = self.find("A", 1, 100, 400)
+        self.chain.block(audits=[request_of(1)])
+        self.sync()
+        a.stage(*found)
+        self.travel()
+        mine, other = (bytes.fromhex(request_of(n))[::-1] for n in (1, 9))
+        proof = gold_proof(1, 400).replace(mine.hex(), other.hex())
+        self.assertEqual(gold_position(proof)[0], other)
+        carried = self.gold(b, gold=(request_of(9), proof))
+        self.assertEqual(Counter(c.entry for c in carried), Counter(same(found[:1])))
+
     def test_the_gold_of_another_range_is_not_held_back(self):
         a, b = self.line(2)
         found = self.find("A", 1, 900)
@@ -524,7 +549,8 @@ class ManyNearMisses(Net):
     FILLER = b"\x42" * 3_500
 
     def room(self):
-        return publication_receipt_budget(gold_proof(1, 500), "")
+        # A block already almost full of reports (Beta 144: 2 MB): the room every block had until then.
+        return min(460_000, publication_receipt_budget(gold_proof(1, 500), ""))
 
     def per_block(self, found):
         size = len(found[0].entry)
@@ -666,6 +692,26 @@ class InvalidRelay(Net):
         self.b.stage(many[7])  # this node's own near miss always enters
         self.assertEqual(self.b.held(), {many[5].entry, many[7].entry})
 
+    def test_a_new_near_miss_behind_a_long_line_reaches_the_neighbours(self):
+        """Testnet, 22 Dec 2026: 3,801 near misses waited at one node, which only told of its 1,024 oldest."""
+        many = self.find("A", 2, *range(12))
+        self.chain.block(audits=[request_of(2)])
+        self.sync()
+        self.enterContext(unittest.mock.patch.object(relay_reports, "HELD_ROSETTES", 4))
+        for claim in many:
+            self.a.stage(claim)
+        self.assertEqual(self.a.queue.waiting(4), [many[i].entry for i in (0, 1, 10, 11)], "the oldest and the newest")
+        self.assertEqual(self.a.queue.waiting(12), [claim.entry for claim in many], "all of them, once each")
+        self.assertEqual(self.a.queue.waiting(11), [claim.entry for claim in many[:10] + many[11:]])
+        size = sum(len(claim.entry) for claim in many)
+        with unittest.mock.patch.object(store, "_ANNOUNCED_BYTES", size // 3):
+            told = self.a.queue.waiting(12)
+            self.assertLessEqual(sum(map(len, told)), size // 3)
+            self.assertEqual((told[0], told[-1]), (many[0].entry, many[-1].entry))
+        self.travel()
+        self.assertIn(many[-1].entry, self.b.held())
+        self.assertIn(many[0].entry, self.c.held())
+
     def test_each_rosette_is_sent_once_to_each_neighbour(self):
         self.chain.block(audits=[request_of(1)])
         self.sync()
@@ -715,7 +761,7 @@ class Publication(unittest.TestCase):
         request, proof, tip, (template,) = self.submit(rosettes)
         ((head, room), options), = asked
         self.assertEqual((head, options), (tip, dict(gold=(request, proof))))
-        self.assertTrue(400_000 < room < 500_000)
+        self.assertTrue(1_900_000 < room < 2_000_000)  # for_block keeps to one proof, 1 MB
         self.assertEqual((template[0], template[1:9], template[9], template[12]), (proof, [None] * 8, "6a51", 1_800_000_000))
 
     def test_refused_rosettes_never_cost_the_gold(self):

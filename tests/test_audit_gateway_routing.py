@@ -68,6 +68,29 @@ class Relays:
 
 
 class ConcurrentTakes(unittest.TestCase):
+    def test_a_withdrawal_immediately_before_signing_prevents_the_take(self):
+        with tempfile.TemporaryDirectory() as folder:
+            relays = Relays(folder)
+            handoff = relays.handoff
+            handoff.request_lookup()
+            relays.hold = lambda where: handoff.withdraw_lookup() if where == "lease" else None
+            self.assertEqual(handoff.take_gold_batch(lambda: False, 2, None, expected_head=HEAD), ())
+            self.assertFalse(relays.takes)
+
+    def test_an_inflight_compact_take_is_not_lost_on_withdrawal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            relays = Relays(folder)
+            handoff = relays.handoff
+            handoff.request_lookup()
+            decisions = []
+            def hold(where):
+                if where == "exchange":
+                    decisions.append(handoff.withdraw_lookup())
+            relays.hold = hold
+            self.assertEqual(handoff.take_gold_batch(lambda: False, 2, None, expected_head=HEAD), ())
+            self.assertEqual(decisions, [False])
+            self.assertTrue(handoff.withdraw_lookup(), "an empty reply must free the card")
+
     def test_two_concurrent_takes_reach_their_own_relays(self):
         with tempfile.TemporaryDirectory() as folder:
             relays = Relays(folder)

@@ -275,6 +275,8 @@ public:
     int height()const{return height_;}
     QString hash()const{return hash_;}
     int pendingClaims()const{return int(pending_.size());}
+    // The tickets keep their place and take another number (RewardStore::renumber).
+    void shiftTickets(qint64 by){for(auto& p:pending_)if(!p.ticketNumber.isEmpty())p.ticketNumber=QString::number(p.ticketNumber.toLongLong()+by);}
     // What the next block needs: everything but the policy, which the genesis gives again.
     QByteArray save()const{QByteArray bytes;QDataStream s(&bytes,QIODevice::WriteOnly);s.setVersion(QDataStream::Qt_6_0);s<<qint32(height_)<<hash_<<golds_<<pots_[0]<<pots_[1]<<pots_[2]<<qint32(pending_.size());
         for(const auto& p:pending_)s<<p.identity<<qint32(p.colour)<<p.owner<<p.gap<<p.lower<<p.request<<p.ticketNumber<<qint32(p.claimedAt);return bytes;}

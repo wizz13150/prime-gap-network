@@ -302,7 +302,7 @@ inline FirstRunDecision beginFirstRun(QSettings& settings, const FirstRunLaunch&
 // Betas up to 130 forget at a normal close that they were mining. What they leave is the log of the GPU
 // engine of THIS computer: never the wallet or its identity, which a computer that only watches may share
 // with a miner. Mining was on if that log was still written in the last two hours of Horizon (a ticket
-// lasts one hour at most) and the last mining request in the flight log is not a Stop.
+// lasted one hour at most in those Betas) and the last mining request in the flight log is not a Stop.
 inline bool minedUntilLastClose(const QString& dataRoot)
 {
     const QFileInfo engine(QDir(dataRoot).filePath("light-worker/native-worker.log"));

@@ -7,6 +7,7 @@
 #include <merkleblock.h>
 #include <cstring>
 #include <crypto/sha256.h>
+#include <algorithm>
 #include <map>
 #include <set>
 #include <memory>
@@ -168,6 +169,10 @@ RequestArchiveRead NativeRequestHistoryArchive::Load(const CCoinsView& view,cons
        head->tip!=parent.GetBlockHash()||head->tip!=view.GetBestBlock()||height<0||height>parent.nHeight)return {RequestArchiveVerdict::InvalidParent,{}};
     const auto* ancestor=parent.GetAncestor(height);
     if(!ancestor||!ancestor->phashBlock||!ancestor->IsValid(BLOCK_VALID_SCRIPTS))return {RequestArchiveVerdict::InvalidParent,{}};
+    const auto wanted=ancestor->GetBlockHash();
+    const auto known=std::ranges::find_if(m_authenticated,[&](const auto& kept){return kept.block.Block()==wanted;});
+    if(known!=m_authenticated.end()&&known->block.Chain()==head->chain&&known->block.Height()==height&&known->bytes<=budget.coinbase_bytes)
+        return {RequestArchiveVerdict::Authenticated,known->block};
     Record record;
     if(!m_db.ReadStrict(Key(head->chain,ancestor->GetBlockHash()),record))return {RequestArchiveVerdict::Missing,{}};
     if(record.chain!=head->chain||record.block!=ancestor->GetBlockHash()||record.height!=height)throw dbwrapper_error("Request-history cache key/identity mismatch");
@@ -178,6 +183,12 @@ RequestArchiveRead NativeRequestHistoryArchive::Load(const CCoinsView& view,cons
     }catch(const std::ios_base::failure&){throw dbwrapper_error("Malformed cached native coinbase");}
     auto verified=VerifyNativeRequestCoinbaseProof(view,parent,height,coinbase,record.proof,budget.proof_bytes);
     if(!verified.block)return {RequestArchiveVerdict::InvalidProof,{}};
+    if(known==m_authenticated.end()){
+        m_authenticated.push_back({*verified.block,record.coinbase.size()});m_authenticated_bytes+=record.coinbase.size();
+        while(m_authenticated_bytes>AUTHENTICATED_BYTES||m_authenticated.size()>AUTHENTICATED_BLOCKS){
+            m_authenticated_bytes-=m_authenticated.front().bytes;m_authenticated.pop_front();
+        }
+    }
     return {RequestArchiveVerdict::Authenticated,std::move(verified.block)};
 }
 }

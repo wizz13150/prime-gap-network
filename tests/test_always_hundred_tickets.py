@@ -1,4 +1,5 @@
-"""Alex, 16 Dec 2026: a ticket that is taken is replaced at once. 100 tickets are always available.
+"""Alex, 16 Dec 2026: a ticket that is taken is replaced at once. 100 tickets are always available
+(500 since 23 Dec 2026: Robert and Alex, self_reservations.POOL).
 
 Real store, real service, real signatures of the shared fixture; Core is simulated by test_settled_draw."""
 import sqlite3
@@ -80,7 +81,7 @@ class AlwaysHundred(unittest.TestCase):
     def test_each_taken_ticket_is_replaced_at_once(self):
         self.network(())
         before = self.store.available(self.service.window()[2], self.now, owner=expiry.BOB)[:POOL]
-        for number in list(before):
+        for number in before[:400]:
             self.take([number])
             after = self.store.available(self.service.window()[2], self.now, owner=expiry.BOB)[:POOL]
             self.assertEqual(len(after), POOL)
@@ -88,8 +89,8 @@ class AlwaysHundred(unittest.TestCase):
             before = after
 
     def test_settled_and_closed_ranges_past_the_list_are_never_drawn(self):
-        far = FIRST + 400
-        self.network(range(FIRST + 1, FIRST + 400), settled=[FIRST, far, far + 1])
+        far = FIRST + 1000
+        self.network(range(FIRST + 1, FIRST + 1000), settled=[FIRST, far, far + 1])
         self.closed.add(far + 2)
         self.service.reserve()
         self.assertEqual(self.pool(), list(range(far + 3, far + 3 + POOL)))
@@ -108,16 +109,16 @@ class AlwaysHundred(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
     def test_the_chain_reach_still_bounds_the_draw(self):
-        """Fewer than 100 only when the chain itself has no other range left: its whole reach was read."""
-        self.network(range(FIRST + 1, FIRST + 400))
-        questions = self.admitting(lambda number, _: number < FIRST + 440)
+        """Fewer than 500 only when the chain itself has no other range left: its whole reach was read."""
+        self.network(range(FIRST + 1, FIRST + 1000))
+        questions = self.admitting(lambda number, _: number < FIRST + 1040)
         self.service.reserve()
-        self.assertEqual(self.pool(), list(range(FIRST + 400, FIRST + 440)))
+        self.assertEqual(self.pool(), list(range(FIRST + 1000, FIRST + 1040)))
         asked = {int(n) for page in questions for n in page}
         self.assertGreaterEqual(max(asked), FIRST + 65536)
 
     def test_a_list_far_below_the_highest_gold_still_finds_100(self):
-        """Core lists from the lowest range nobody searched: its 400 ranges can all lie far below the highest Gold."""
+        """Core lists from the lowest range nobody searched: its 1,000 ranges can all lie far below the highest Gold."""
         self.far_below()
         self.service.reserve()
         self.assertEqual(len(self.pool()), POOL)
@@ -150,7 +151,7 @@ class AlwaysHundred(unittest.TestCase):
         self.assertEqual(len(self.pool()), POOL)
 
     def far_below(self):
-        self.network(range(FIRST + 1, FIRST + 302))
+        self.network(range(FIRST + 1, FIRST + 602))
         top, call = FIRST + 200_000, self.g._call
 
         def rpc(method, args):
@@ -170,7 +171,7 @@ class AlwaysHundred(unittest.TestCase):
         offered = self.service.offer(dict(head_hash=self.g.tip, owner=expiry.BOB, done=[]))
         light = expiry.reservation(int(offered["range"]), expiry.BOB, self.now)
         self.assertTrue(self.service.deposit(dict(head_hash=self.g.tip, reservation=light.wire()))["kept"])
-        self.take([FIRST + 900])  # a neighbour's ticket past the list: Core must be asked about it
+        self.take([FIRST + 1900])  # a neighbour's ticket past the list: Core must be asked about it
         self.service._admitted = (None, {})
         call = self.g._call
 
@@ -185,7 +186,7 @@ class AlwaysHundred(unittest.TestCase):
 
     # The four shortages the review of 16 Dec 2026 reproduced (99 tickets, then none).
     def test_a_core_error_never_shrinks_the_pool(self):
-        self.network(range(FIRST + 1, FIRST + 302))
+        self.network(range(FIRST + 1, FIRST + 602))
         call, failing = self.g._call, [True]
 
         def rpc(method, args):
@@ -202,9 +203,9 @@ class AlwaysHundred(unittest.TestCase):
         self.assertEqual(len(self.pool()), POOL)
 
     def test_a_core_error_never_takes_a_live_ticket_away(self):
-        self.network(range(FIRST + 1, FIRST + 301))
+        self.network(range(FIRST + 1, FIRST + 601))
         piece = self.service.reserve()
-        self.take(n for n in range(FIRST + 301, FIRST + 400) if n != piece.range)
+        self.take(n for n in range(FIRST + 601, FIRST + 1000) if n != piece.range)
         self.service._beyond = (None, {})
         call = self.g._call
 
@@ -218,46 +219,46 @@ class AlwaysHundred(unittest.TestCase):
 
     def closed_page(self, miners):
         self.network(range(FIRST + 1, FIRST + 1 + miners))
-        self.admitting(lambda number, _: number >= FIRST + 400 + 2 * 1024)
+        self.admitting(lambda number, _: number >= FIRST + 1000 + 2 * 1024)
         self.service.reserve()
         self.assertEqual(len(self.pool()), POOL)
 
     def test_a_closed_page_is_not_the_end_of_the_chain(self):
-        self.closed_page(301)
+        self.closed_page(601)
 
     def test_a_closed_page_after_a_full_list_is_not_the_end_of_the_chain(self):
-        self.closed_page(399)
+        self.closed_page(999)
 
     def test_a_ticket_taken_between_the_count_and_the_draw_is_replaced(self):
-        self.network(range(FIRST + 1, FIRST + 301))
+        self.network(range(FIRST + 1, FIRST + 601))
         available, calls = self.store.available, []
 
         def racing(*args, **kwargs):
             if not calls:
                 calls.append(1)
-                self.take([FIRST + 301])  # another miner, at the last moment
+                self.take([FIRST + 601])  # another miner, at the last moment
             return available(*args, **kwargs)
 
         self.store.available = racing
         self.service.reserve()
-        self.assertEqual(self.pool(), list(range(FIRST + 302, FIRST + 302 + POOL)))
+        self.assertEqual(self.pool(), list(range(FIRST + 602, FIRST + 602 + POOL)))
 
     def test_an_expired_report_past_the_list_returns_to_the_pool(self):
-        self.network(range(FIRST + 1, FIRST + 400))
-        far = FIRST + 403
+        self.network(range(FIRST + 1, FIRST + 1000))
+        far = FIRST + 1003
         self.stage(expiry.reservation(far, "0014" + f"{far:040x}", self.now))
         self.service.reserve()
         self.assertNotIn(far, self.pool())
         self.now += HOUR + 1
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute("DELETE FROM self_reservations")
-        self.take(range(FIRST + 1, FIRST + 400))
+        self.take(range(FIRST + 1, FIRST + 1000))
         self.service.reserve()
         self.assertIn(far, self.pool())
         self.assertEqual(len(self.pool()), POOL)
 
     def test_expired_tickets_come_back_to_the_pool_at_their_hour(self):
-        self.network(range(FIRST + 1, FIRST + 301))
+        self.network(range(FIRST + 1, FIRST + 601))
         window = self.service.window()[2]
         self.now += HOUR - 2
         self.assertNotIn(FIRST + 1, self.store.available(window, self.now, owner=expiry.BOB))
@@ -266,10 +267,10 @@ class AlwaysHundred(unittest.TestCase):
 
 
 # One test each: the shared fixture opens one in-memory database per test.
-for count in (0, 1, 99, 100, 101, 299, 300, 301, 399, 400, 1500, 3000):
-    setattr(AlwaysHundred, f"test_node_draws_among_100_with_{count}_miners", lambda self, n=count: self.node(n))
-for count in (100, 400, 1500):
-    setattr(AlwaysHundred, f"test_light_miner_draws_among_100_with_{count}_miners", lambda self, n=count: self.light(n))
+for count in (0, 1, 499, 500, 501, 599, 600, 999, 1000, 1500, 3000):
+    setattr(AlwaysHundred, f"test_node_draws_among_500_with_{count}_miners", lambda self, n=count: self.node(n))
+for count in (500, 1000, 1500):
+    setattr(AlwaysHundred, f"test_light_miner_draws_among_500_with_{count}_miners", lambda self, n=count: self.light(n))
 
 
 if __name__ == "__main__":

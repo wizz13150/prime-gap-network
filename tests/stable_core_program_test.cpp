@@ -58,6 +58,31 @@ int main(int argc,char** argv){
     put(second+"/Core/libhelper.dll","BROKEN");
     need(stableCoreProgramRoot(second,runtime,"test")==second&&get(stable+"/Core/pgn-core")=="SECOND INERT CORE","broken bundle leaves the copy alone");
     need(stableCoreProgramRoot(second,QString(),"test")==second,"no profile folder keeps the cohort");
+    // A package extracted over the old folder: the saved path now holds the new program (WIZZ, 21 Dec 2026).
+    const auto portable=temp.filePath("portable"),overwritten=temp.filePath("overwritten");QDir().mkpath(overwritten);
+    auto before=profile;const auto oldPortable=bundle(portable,"FIRST INERT CORE",genesis);
+    before.insert("executable",oldPortable.value("executable"));before.insert("executable_sha256",hash("FIRST INERT CORE"));
+    put(overwritten+"/wallet-core.json",QJsonDocument(before).toJson(QJsonDocument::Compact));
+    bundle(portable,"SECOND INERT CORE",genesis);
+    result=prepareManagedCoreProfile(portable,overwritten,"test",true,absent,stableCoreProgramRoot(portable,overwritten,"test"));
+    need(result.error.isEmpty()&&result.digest==hash("SECOND INERT CORE")&&
+        result.profile.executable==QFileInfo(overwritten+"/program/Core/pgn-core").canonicalFilePath(),"a folder replaced in place moves to the fixed copy");
+    // A program elsewhere with other bytes is still refused.
+    const auto foreign=temp.filePath("foreign");QDir().mkpath(foreign);put(temp.filePath("other/Core/pgn-core"),"OTHER BYTES");
+    before.insert("executable",temp.filePath("other/Core/pgn-core"));
+    put(foreign+"/wallet-core.json",QJsonDocument(before).toJson(QJsonDocument::Compact));
+    result=prepareManagedCoreProfile(portable,foreign,"test",true,absent,stableCoreProgramRoot(portable,foreign,"test"));
+    // CoreRuntime launches only when the digest equals the pinned fingerprint.
+    need(result.profile.executable==before.value("executable").toString()&&result.digest!=result.profile.executableSha256&&
+        get(foreign+"/wallet-core.json")==QJsonDocument(before).toJson(QJsonDocument::Compact),"an unknown program is neither adopted nor launchable");
+    // A chain reset names a new profile folder: the program keeps the path Windows Firewall already knows.
+    const auto chainA=temp.filePath("node/testnet/"+QString(64,'b')),chainB=temp.filePath("node/testnet/"+QString(64,'a')),mainnet=temp.filePath("node/main/"+QString(64,'c'));
+    for(const auto& folder:{chainA,chainB,mainnet})QDir().mkpath(folder);
+    need(stableCoreProgramRoot(portable,chainA,"test")==chainA+"/program","first chain makes the copy");
+    const auto reset=temp.filePath("reset");bundle(reset,"RESET INERT CORE",QString(64,'a'));
+    need(stableCoreProgramRoot(reset,chainB,"test")==chainA+"/program"&&get(chainA+"/program/Core/pgn-core")=="RESET INERT CORE","a chain reset keeps the same program path");
+    need(!QFileInfo::exists(chainB+"/program"),"no second program folder");
+    need(stableCoreProgramPlace(mainnet)==mainnet,"another network keeps its own folder");
     std::cout<<"PASS stable core program: one fixed verified copy, rebuilt only when the bundle changes\n";return 0;
 #endif
 }

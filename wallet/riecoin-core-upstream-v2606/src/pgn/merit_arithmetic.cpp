@@ -30,6 +30,12 @@ std::pair<Integer, Integer> logRatio(const Integer &numerator,
           "Insufficient fixed-point precision for log tail");
   Integer powerLow = zLow, powerHigh = zHigh, low = 0, high = 0;
   for (std::uint64_t i = 0; i < terms; ++i) {
+    // From here every term is 0 below and, rounded up, 1 above, and the next
+    // power is 1 again: the rest of the sum is its number of terms.
+    if (i && powerLow == 0 && powerHigh == 1) {
+      high += terms - i;
+      break;
+    }
     const Integer odd = 2 * i + 1;
     low += 2 * powerLow / odd;
     high += ceilDiv(2 * powerHigh, odd);
@@ -39,6 +45,24 @@ std::pair<Integer, Integer> logRatio(const Integer &numerator,
   const Integer tail = ceilDiv(2 * powerHigh * scale,
                                (Integer(2) * terms + 1) * (scale - squareHigh));
   return {low, high + tail};
+}
+// ln 2 at the last accuracy asked for: a node asks for the same one thousands
+// of times per block.
+const std::pair<Integer, Integer> &logTwo(const LogAccuracy &accuracy,
+                                          const Integer &scale) {
+  struct Kept {
+    std::uint32_t bits{0}, terms{0};
+    std::pair<Integer, Integer> value;
+  };
+  static thread_local Kept kept;
+  if (kept.bits != accuracy.fractional_bits ||
+      kept.terms != accuracy.series_terms) {
+    kept.bits = 0; // Nothing is kept if the calculation throws.
+    kept.value = logRatio(1, 3, scale, accuracy.series_terms);
+    kept.terms = accuracy.series_terms;
+    kept.bits = accuracy.fractional_bits;
+  }
+  return kept.value;
 }
 } // namespace
 LogBounds naturalLogBounds(const Integer &number, LogAccuracy accuracy,
@@ -56,7 +80,7 @@ LogBounds naturalLogBounds(const Integer &number, LogAccuracy accuracy,
   const auto exponent = boost::multiprecision::msb(number);
   const Integer powerOfTwo = Integer(1) << exponent;
   const Integer scale = Integer(1) << accuracy.fractional_bits;
-  const auto [twoLow, twoHigh] = logRatio(1, 3, scale, accuracy.series_terms);
+  const auto &[twoLow, twoHigh] = logTwo(accuracy, scale);
   const auto [remainderLow, remainderHigh] = logRatio(
       number - powerOfTwo, number + powerOfTwo, scale, accuracy.series_terms);
   return {twoLow * exponent + remainderLow, twoHigh * exponent + remainderHigh,

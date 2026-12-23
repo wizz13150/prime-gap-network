@@ -47,7 +47,7 @@ from gold_audit_proof import GoldReport
 from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from http.client import HTTPException
-from light_gateway import SCRIPT, CoreObservationError, InvalidScope, _validate_signature
+from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _validate_signature
 from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenReceipts, member_subject, open_audit,
                               place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
                               ticket_subject)
@@ -130,7 +130,17 @@ def open_audit_route(gateway, action, payload):
     actor = payload["actor"]
     if type(actor) is not str or SCRIPT.fullmatch(actor) is None:
         raise InvalidScope("Expected a canonical actor script")
-    head = gateway._ready_head(payload["head_hash"], "open audit " + action)
+    # A computed answer names its own draw: it stays valid when a block comes while it travels. Refused then and sent
+    # again (bench zero-doublon64, 21 Dec 2026: 5 of 487), it is now read at the head of this node, and told so
+    # under the head its miner signed.
+    computed = (action == "answer" and getattr(service, "autonomous", None) is not None
+                and type(payload["answers"]) is dict and payload["answers"].keys() == {"autonomous"})
+    try:
+        head = gateway._ready_head(payload["head_hash"], "open audit " + action)
+    except HeadChanged:
+        if not computed or not service.autonomous.recent_head(payload["head_hash"]):
+            raise
+        head = dict(gateway._ready_head(None, "open audit " + action), head_hash=payload["head_hash"])
     _validate_signature(payload["signature"])
     body = {key: value for key, value in payload.items() if key not in ("head_hash", "signature")}
     if not service._verify(actor, payload["signature"],
@@ -144,7 +154,7 @@ def open_audit_route(gateway, action, payload):
             # wire response when there are no autonomous reports to process.
             capacity = AUDIT_SLOTS_PER_TICKET - (2 if result["answer"] else 0)
             reading = service.autonomous.reading(head["head_hash"])  # before the offers: read meanwhile, asked once more
-            offers = service.autonomous.offers(actor, head["head_hash"], capacity)
+            offers = service.autonomous.offers(actor, head["head_hash"], capacity, card)
             if reading and not offers:
                 result["reading"] = True  # an older miner does not look at it
             if offers:
@@ -152,11 +162,9 @@ def open_audit_route(gateway, action, payload):
                 result["autonomous"] = offers
     elif action == "open":
         result = service.miner_open(actor, payload["opening"])
-    elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
-          and payload["answers"].keys() == {"autonomous"}):
+    elif computed:
         service._require_served(actor)
-        result = service.autonomous.receive(actor, head["head_hash"], payload["request"],
-                                            payload["answers"]["autonomous"])
+        result = service.autonomous.receive_now(actor, payload["request"], payload["answers"]["autonomous"])
     elif (getattr(service, "autonomous", None) is not None and type(payload["answers"]) is dict
           and payload["answers"].keys() in ({"taken"}, {"taken", "since"})):
         service._require_served(actor)
@@ -330,6 +338,20 @@ class OpenAuditService:
     def _header_height(self, block):
         try:
             return self.rpc.call("getblockheader", [block])["height"]
+        except Exception:
+            return None
+
+    def _prior_anchor_allowed(self, claim_block, claim_height, anchor_block):
+        """Core PriorAnchorAllowed for a report's block and the block its audit was drawn on; falsy when Core cannot
+        tell."""
+        rules = rules_for(self.genesis)
+        if not rules.prior_anchor_timed(claim_height):
+            return rules.prior_anchor_allowed(claim_height, self._header_height(anchor_block))
+        try:
+            claim, anchor = (self.rpc.call("getblockheader", [block]) for block in (claim_block, anchor_block))
+            parent = self.rpc.call("getblockheader", [claim["previousblockhash"]])
+            return claim["height"] == claim_height and rules.prior_anchor_allowed(
+                claim_height, anchor["height"], parent.get("time"), anchor.get("time"))
         except Exception:
             return None
 
@@ -1227,7 +1249,7 @@ class OpenAuditService:
             # audit's; Core judges the receipt on that anchor (PriorAnchorAllowed).
             if (not draw or draw["audited"] or draw.get("claim_block") != job.placed.block or
                     draw.get("report_id") != r.identity[::-1].hex() or
-                    not rules_for(self.genesis).prior_anchor_allowed(job.placed.height, self._header_height(job.draw.beacon))):
+                    not self._prior_anchor_allowed(job.placed.block, job.placed.height, job.draw.beacon)):
                 return None
             current = job
         else:
@@ -1423,8 +1445,13 @@ class OpenAuditService:
                 with self._lock:
                     if self.openings.get(request, (None,))[0] is not opening:
                         continue
+                    # A sibling can claim the same draw while Core checks our eligibility.
+                    now = time.monotonic()
+                    card, until = self._card_handout.get((request, actor), (worker, 0.0))
+                    if card != worker and now < until:
+                        continue
                     self._idle_replay.discard(request)
-                    self._card_handout[request, actor] = worker, time.monotonic() + CARD_HANDOUT_SECONDS
+                    self._card_handout[request, actor] = worker, now + CARD_HANDOUT_SECONDS
                     while len(self._card_handout) > 4 * MAX_OPEN_AUDITS:
                         self._card_handout.pop(next(iter(self._card_handout)))
                 if not answer:
@@ -1843,7 +1870,7 @@ class OpenAuditService:
         except Exception:
             return False
         claim_height = self._header_height(draw.get("claim_block"))
-        return on_branch and rules_for(self.genesis).prior_anchor_allowed(claim_height, height)
+        return on_branch and bool(self._prior_anchor_allowed(draw.get("claim_block"), claim_height, anchor))
 
     def _anchor(self, subject, receipt):
         """The challenge anchor of a held receipt, read from Core once per receipt (None: unreadable now; "" when

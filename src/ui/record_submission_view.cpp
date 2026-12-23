@@ -1,5 +1,6 @@
 #include "app/horizon_user_paths.h"
 #include "ui/record_submission_view.h"
+#include "ui/loading_outline.h"
 #include "science/record_submissions.h"
 #include "science/record_reference_refresh.h"
 #include <QApplication>
@@ -106,6 +107,7 @@ public:
         auto* reference=new science::RecordReferenceRefresh(referenceFile_,this);
         reference->onChanged=[this](bool ok,const QString& message){referenceNotice_=ok?QString{}:message;setProperty("pgn_record_reference_update_error",referenceNotice_);if(ok)setProperty("pgn_record_reference_checked_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));refresh();};
         refresh_->setToolTip("Check the official prime-gap list now. Automatic reference updates run hourly; a failed download retains the last valid reference.");
+        new LoadingOutline(refresh_,[this]{return manualBusy_?QStringLiteral("Checking records\u2026"):QString{};});
         connect(refresh_,&QPushButton::clicked,this,[this,reference]{refresh(true);reference->refresh(true);});
         connect(copy_,&QPushButton::clicked,this,[this]{if(!text_->toPlainText().isEmpty())QApplication::clipboard()->setText(text_->toPlainText());});
         connect(&work_,&QFutureWatcher<science::RecordSubmissions>::finished,this,[this]{

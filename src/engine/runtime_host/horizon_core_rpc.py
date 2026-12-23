@@ -10,6 +10,12 @@ import threading
 import socket
 import time
 
+# A block holds at most 2,000,000 bytes, but getblock 2 answers with text: each byte takes two characters and comes four
+# times (asm, desc and hex of the output, hex of the transaction). Measured on 400 real blocks (23 Dec 2026): 7.75
+# characters a byte, 15.8 MB for a full block. At 4 MiB, a block of 77 tickets stopped the audits of every node for good
+# (bench zero-doublon76, 23 Dec 2026): twice the need.
+MAX_REPLY_BYTES = 32 * 1024 * 1024
+
 class CoreRpcError(RuntimeError):
     def __init__(self, code, message):
         self.code = code
@@ -88,9 +94,9 @@ class CoreRpc:
                     raise RuntimeError("Local Core request was cancelled before dispatch")
             connection.request("POST", endpoint, body, {"Authorization": "Basic " + base64.b64encode(cookie.strip()).decode(), "Content-Type": "application/json"})
             response = connection.getresponse()
-            raw = response.read(4 * 1024 * 1024 + 1)
+            raw = response.read(MAX_REPLY_BYTES + 1)
             status = response.status
-            if len(raw) > 4 * 1024 * 1024:
+            if len(raw) > MAX_REPLY_BYTES:
                 raise ValueError("Core reply exceeds worker budget")
             if status in (401, 403):
                 raise RuntimeError("Local Core authentication refused")

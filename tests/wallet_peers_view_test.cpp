@@ -64,7 +64,7 @@ static void map(){
  require(p1.x()>centre.x()&&p2.x()>centre.x()&&p3.x()<centre.x()&&p4.x()<centre.x(),"Outbound peers must be on the right, inbound on the left");
  require(distance(p1,centre)<distance(p2,centre)&&distance(p3,centre)<distance(p4,centre),"A faster peer is not closer, or an unmeasured one not outermost");
  require(table->item(tableRow(table,1),8)->text()=="Full node"&&table->item(tableRow(table,2),8)->text()=="Full node (blocks only)"&&table->item(tableRow(table,3),8)->text()=="Light Miner","The table's Role column disagrees with the map");
- require(title->text()=="AROUND THIS NODE"&&plain(rows).contains("1 of 24 inbound")&&plain(rows).contains("1 connected · a full node has 12 places")&&plain(rows).contains("longest 1 h 0 min")&&plain(rows).contains("0 of 4 connections encrypted"),"The summary misses the Work places of the network index");
+ require(title->text()=="AROUND THIS NODE"&&plain(rows).contains("1 of 96 inbound")&&plain(rows).contains("1 connected · up to 64 on a fast node")&&plain(rows).contains("longest 1 h 0 min")&&plain(rows).contains("0 of 4 connections encrypted"),"The summary misses the Work places of the network index");
 
  move(map,p2);
  require(view->property("pgn_peers_detail").toLongLong()==2&&title->text()=="PEER #2 · OUTBOUND","Hovering a peer did not describe it");

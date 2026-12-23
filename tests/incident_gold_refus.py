@@ -31,7 +31,7 @@ def engine(job):
 
 def empty_audits():
     return SimpleNamespace(replay_pending_replies=lambda stopping: None, try_one=lambda *a: None,
-                           request_lookup=lambda **kw: None, prepare_audits=lambda *a: ())
+                           request_lookup=lambda **kw: None, withdraw_lookup=lambda: True, prepare_audits=lambda *a: ())
 
 
 class Session:
@@ -79,7 +79,7 @@ class Session:
     def run(self, answer, stop, *, handoff=None):
         self.answer = answer
         end = perf_counter() + 5
-        with patch.object(plan.cycle, "_wait_to_retry", lambda seconds, stopping: self.waits.append(seconds)):
+        with patch.object(plan.cycle, "_wait_to_retry", lambda seconds, stopping, woken=None: self.waits.append(seconds)):
             self.miner.stream_gold_plans(self.client.genesis, self.number, engine,
                                          lambda: stop() or len(self.waits) > 10 or perf_counter() >= end,
                                          audit_handoff=handoff or empty_audits(), publish_report=self.publish)

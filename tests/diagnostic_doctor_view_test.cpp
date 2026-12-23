@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QPixmap>
 #include <QDateTime>
+#include <QEventLoop>
+#include <QTimer>
 #include <QMap>
 #include <QLabel>
 #include <QPushButton>
@@ -20,6 +22,12 @@
 using namespace pgn::diagnostics;
 
 namespace {
+void wait(int ms)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
 int checks = 0;
 void need(bool ok, const std::string& why)
 {
@@ -178,6 +186,15 @@ int main(int argc, char** argv)
         need(run->isVisibleTo(d) && !d->findChild<QPushButton*>("pgn-doctor-copy")->isVisibleTo(d), "run shown, copy hidden");
         run->click();
         need(runs == 1, "run again calls once");
+        const auto name = run->text();
+        d->show();
+        d->setProperty("pgn_reading", true);
+        wait(250);
+        need(run->text() == QStringLiteral("Running checks\u2026") && run->findChild<QWidget*>("pgn-loading-outline")->isVisibleTo(run), "the button tells the checks");
+        d->setProperty("pgn_reading", false);
+        wait(700);
+        need(run->text() == name && !run->findChild<QWidget*>("pgn-loading-outline")->isVisibleTo(run), "then takes back its text");
+        d->hide();
         need(!d->findChild<QLabel*>("pgn-doctor-notice")->isVisibleTo(d), "no notice at first");
         pgn::ui::setDiagnosticDoctorNotice(d, "Copied: 812 characters");
         need(d->findChild<QLabel*>("pgn-doctor-notice")->isVisibleTo(d) && text(d, "pgn-doctor-notice") == "Copied: 812 characters", "notice");

@@ -11,6 +11,7 @@ whose hash changed. An audited Gold leaves this list on its branch (Core's work 
 """
 from threading import Lock
 
+from gold_chain_rules import ONE_HOUR
 from horizon_core_rpc import CoreRpcError
 
 CLAIM_TAGS = (b"PGN-GOLD-CLAIM-2", b"PGN-GOLD-CLAIM-1")
@@ -87,7 +88,7 @@ def _compact(data, i):
 def claimed_deadline(block):
     """The ticket hour E signed in a Gold claim's lease (Core BuildGoldClaimScript, PGN-GOLD-CLAIM-2), or None.
 
-    Alex, 10 Dec 2026: every ticket has one deadline, its issue + 1 h, shown by every node. The lease of an
+    Alex, 10 Dec 2026: every ticket has one deadline, fixed at its issue, shown by every node. The lease of an
     issuer-free claim is the owner's self reservation, whose deadline is that hour. Read exactly as Core writes
     it: scope (request, range, round, owner), report proof (count root, scientific root, index, path,
     signature), then lease (deadline, issuer, generation, signature, epoch reference). Anything else gives None."""
@@ -150,7 +151,7 @@ def receipt_hours(block):
                 continue
             claim = _claim(data[i:i + size])
             hour = _claim_hour(claim[1]) if claim and claim[0] == CLAIM_TAGS[0] else None
-            if hour and hour[2] > 3600:
+            if hour and hour[2] > ONE_HOUR:
                 hours[hour[:2]] = hour[2]
             continue
         if data[:17] not in (b"PGN-EARLY-COUNT-1", b"PGN-EARLY-COUNT-2"):
@@ -181,7 +182,7 @@ def receipt_hours(block):
             i += size + 16                                   # generation
             size, i = _compact(data, i); i += size
             if (i + 40 == len(data) and lease_owner == owner and int.from_bytes(data[i + 32:], "little") == number
-                    and 3600 < deadline < 1 << 63):
+                    and ONE_HOUR < deadline < 1 << 63):
                 hours[number, owner.hex()] = deadline
         except IndexError:
             continue
@@ -189,8 +190,9 @@ def receipt_hours(block):
 
 
 class ChainGoldClaims:
-    def __init__(self, call):
+    def __init__(self, call, shown=lambda number: str(number + 1)):
         self.call = call
+        self._shown = shown  # range of the chain -> the ticket number of Core's work view
         self._lock = Lock()
         self._scopes = {}  # height -> (claim block, request, report, owner) from the native draw
         self._blocks = []        # [(height, hash, claimed range or None)], heights 1.. in order
@@ -276,7 +278,7 @@ class ChainGoldClaims:
                 if (number is None or not scope or scope[0] != block
                         or not all(isinstance(value, str) and value for value in scope[1:])):
                     continue
-                key = (str(number + 1), *scope[1:])
+                key = (self._shown(number), *scope[1:])
                 # A draw ambiguous even within this branch must not override the native commitment.
                 result[key] = None if key in result else (h, block)
             return result
@@ -288,7 +290,7 @@ class ChainGoldClaims:
             hours = {}
             for height, block, number in self._blocks:
                 scope, deadline = self._scopes.get(height), self._deadlines.get(block)
-                if number is None or not scope or scope[0] != block or type(deadline) is not int or deadline <= 3600:
+                if number is None or not scope or scope[0] != block or type(deadline) is not int or deadline <= ONE_HOUR:
                     continue
                 hours[(scope[1], scope[3])] = deadline
             return hours
@@ -297,5 +299,5 @@ class ChainGoldClaims:
         """{ticket number: (height, block hash)} of the block where each ticket's Gold was claimed, as followed by
         the last pending() call. Read from the blocks already followed: no Core call."""
         with self._lock:
-            return {str(number + 1): (height, block_hash)
+            return {self._shown(number): (height, block_hash)
                     for height, block_hash, number in self._blocks if number is not None}

@@ -4,7 +4,7 @@ from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from contextlib import contextmanager
 import re
-from threading import local
+from threading import Thread, local
 from time import monotonic
 
 from horizon_core_rpc import CoreRpcError
@@ -69,6 +69,14 @@ class TicketAssignmentRejected(CoreObservationError):
 class SelfReservationNotAdmitted(CoreObservationError):
     """Core's verdict on a self-signed reservation at its tip (for instance the range was closed by the miner's
     own Gold). Still answered "try later" (503) as before; only its name says it is a verdict, not a failure."""
+
+
+class IdentityPlaceHeld(CoreObservationError):
+    """The place this node's own card asked for is mined by another computer of the identity (self_reservations.PlaceHeld).
+    shared: the card has a ticket there too and finishes it first; else it tries the next place at once."""
+
+    def __init__(self, shared):
+        super().__init__("identity_place_shared" if shared else "identity_place_held")
 
 
 def _validate_signature(signature):
@@ -282,11 +290,21 @@ class LightGateway:
                             wake()
                         except Exception:
                             pass
+                    Thread(target=self._read_gold_target, args=(head["head_hash"],), name="gold-target", daemon=True).start()
                 self._call("waitfornewblock", [HEAD_WAIT_MS, head["head_hash"]])
             except Exception:
                 self._memory = None
                 stop.wait(0.2)
         self._memory = None
+
+    def _read_gold_target(self, tip):
+        """The Gold target of the block after this tip, read once a block and beside the questions, for status()."""
+        try:
+            state = self._call("getpgnstate", [0, 1])
+            if state["bestblockhash"] == tip and _uint(state["merit_target_q16"], 1 << 23):
+                self._gold_target = tip, state["merit_target_q16"]
+        except Exception:
+            pass  # the miners keep the target of their ticket
 
     def _remembered(self):
         """The head the watching thread read less than HEAD_MEMORY_SECONDS ago, or None."""
@@ -335,6 +353,9 @@ class LightGateway:
         status = {"schema": "PGN_LIGHT_STATUS_V1", **self._head()}
         if self.__dict__.get("head_pushed") is True and self._remembered() is not None:
             status["status_next"] = True  # this node pushes its next block (loopback_http._status_next)
+        tip, target = self.__dict__.get("_gold_target", (None, 0))
+        if tip == status["head_hash"]:
+            status["gold_target_q16"] = target
         return status
 
     def _check_genesis(self):

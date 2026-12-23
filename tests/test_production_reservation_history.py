@@ -113,14 +113,14 @@ class ProductionHistory(unittest.TestCase):
         self.check_full_window(None)
 
     def check_full_window(self, mode):
-        # Only the certified self_draw_from flag differs. All 400 entries are
+        # Only the certified self_draw_from flag differs. All listed entries are
         # still eligible according to Core. Nothing was ever in a block.
         self.g.mode = mode
         for number in self.g.window:
             self.stage(exp.reservation(number, issued=self.now))
             self.now += exp.HOUR
         window = self.service.window()[2]
-        self.assertEqual(len(window), 400)
+        self.assertEqual(len(window), 400 if mode is None else len(self.g.window))
         self.assertFalse(self.store.live())
         self.assertIsNotNone(self.store.draw(window, self.now))
 

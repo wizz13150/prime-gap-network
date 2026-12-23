@@ -206,7 +206,7 @@ class RelaySelfReservationTest(unittest.TestCase):
         _, _, b_kind = self.node("b", "0014" + "22" * 20)
         _, _, c_kind = self.node("c", "0014" + "33" * 20)
         own = a.reserve(NOW)
-        self.assertIn(own.range, range(100, 200))
+        self.assertIn(own.range, range(100, 600))
         self.assertEqual(own.request, lane_request(CHAIN, CHAIN, own.range))
         self.assertEqual(a.reserve(NOW + 600), own)
         self.assertEqual(a_gate.calls, 1)  # the window is read once per head
@@ -233,17 +233,17 @@ class RelaySelfReservationTest(unittest.TestCase):
         with ExitStack() as stack:
             for module in (open_ticket_assignments, relay_self_reservations, self_reservations):
                 stack.enter_context(mock.patch.object(module, "rules_for", frontier))
-            gates = [FrontierGateway(self.folder, name, "0014" + digit * 20, window=range(900, 1300))
+            gates = [FrontierGateway(self.folder, name, "0014" + digit * 20, window=range(900, 1900))
                      for name, digit in (("fa", "11"), ("fb", "22"))]
             (a, a_kind), (b, b_kind) = [(add_self_reservation_kind(relay, gate), relay.kinds[RESERVATION])
                                         for gate, relay in ((gate, Relay()) for gate in gates)]
             own = a.reserve(NOW)
-            self.assertIn(own.range, range(900, 1000))
+            self.assertIn(own.range, range(900, 1400))
             piece = a_kind.pieces()[0]
             self.assertEqual(gates[0].questions, [])  # every known range is in the list: Core is not asked
-            # A Gold on range 1300 by someone else: the list now starts at 1101, range own.range stays free.
+            # A Gold on range 1700 by someone else: the list now starts at 1501, range own.range stays free.
             for gate in gates:
-                gate.gold("d4" * 32, range(1101, 1501), {own.range})
+                gate.gold("d4" * 32, range(1501, 2501), {own.range})
             self.assertEqual(a.reserve(NOW + 600), own, "the miner keeps its ticket and its hour")
             self.assertEqual(a.reserve(NOW + 700), own)
             self.assertEqual(gates[0].questions, [[str(own.range)]])  # asked once per head
@@ -251,7 +251,7 @@ class RelaySelfReservationTest(unittest.TestCase):
             self.assertIs(b_kind.verify(piece), True)  # and still kept by a neighbour that never saw it
             b_kind.deliver(piece)
             self.assertEqual(b.store.live(NOW)[own.range], own)
-            self.assertEqual(b.reserve(NOW).range // 100, 11)  # a new ticket is drawn in the list (1101..1200)
+            self.assertIn(b.reserve(NOW).range, range(1501, 2001))  # a new ticket is drawn in the list
             # A forged piece outside the list is refused before Core is asked anything.
             forged = dict(json.loads(piece_bytes("0014" + "88" * 20, 950)), signature="sig:" + "0" * 64)
             asked = len(gates[1].questions)
@@ -259,16 +259,16 @@ class RelaySelfReservationTest(unittest.TestCase):
             self.assertEqual(len(gates[1].questions), asked)
             # Then a Gold closes that very range: now the ticket is spent, everywhere.
             for gate in gates:
-                gate.gold("e5" * 32, range(1101, 1501), set())
+                gate.gold("e5" * 32, range(1501, 2501), set())
             self.assertIs(b_kind.verify(piece), STALE)
             after = a.reserve(NOW + 800)
             self.assertNotEqual(after.range, own.range)
-            self.assertIn(after.range, range(1101, 1501))
+            self.assertIn(after.range, range(1501, 2501))
             # Core that cannot answer for this head: nothing is judged, nothing is dropped.
-            gates[1].gold("f6" * 32, range(1101, 1501), set())
+            gates[1].gold("f6" * 32, range(1501, 2501), set())
             gates[1]._call = mock.Mock(side_effect=[
                 {"head_hash": "f6" * 32, "anchor": CHAIN, "ticket_rule": "self_reservation",
-                 "self_reservation_window": [str(value) for value in range(1101, 1501)]},
+                 "self_reservation_window": [str(value) for value in range(1501, 2501)]},
                 {"head_hash": "00" * 32, "self_admitted": []}])
             self.assertIsNone(b_kind.verify(piece_bytes("0014" + "77" * 20, 950)))
 
@@ -281,26 +281,26 @@ class RelaySelfReservationTest(unittest.TestCase):
             for module in (open_ticket_assignments, relay_self_reservations, self_reservations):
                 stack.enter_context(mock.patch.object(module, "rules_for", frontier))
             stack.enter_context(mock.patch.object(relay_self_reservations, "MAX_ADMITTED_ANSWERS", 3))
-            gate = FrontierGateway(self.folder, "fc", "0014" + "11" * 20, window=range(900, 1300))
+            gate = FrontierGateway(self.folder, "fc", "0014" + "11" * 20, window=range(900, 1900))
             relay = Relay()
             service, kind = add_self_reservation_kind(relay, gate), relay.kinds[RESERVATION]
             own = service.reserve(NOW)
-            others = {number: "0014" + f"{number - 900:02x}" * 20 for number in range(1000, 1008)}
+            others = {number: "0014" + f"{number - 1300:02x}" * 20 for number in range(1400, 1408)}
             for number, owner in others.items():
                 kind.deliver(piece_bytes(owner, number))
             self.assertEqual(len(service.store.live(NOW)), 9)
             # Someone's higher Gold moves the list above all nine; every one of them stays claimable.
-            gate.gold("d4" * 32, range(1301, 1701), {own.range, *others})
+            gate.gold("d4" * 32, range(2001, 3001), {own.range, *others})
             self.assertEqual(service.reserve(NOW + 60), own, "the miner keeps its ticket and its hour")
             self.assertEqual(gate.questions[0], [str(own.range)])   # its own range alone: no neighbour holds it back
             service.open_ranges(service.window())
-            self.assertEqual(gate.questions[1], ["1000", "1001"])   # then the others while the answers fit
+            self.assertEqual(gate.questions[1], ["1400", "1401"])   # then the others while the answers fit
             # A neighbour's piece is still judged on its own range, past the answers kept.
-            self.assertIs(kind.verify(piece_bytes(others[1007], 1007)), True)
-            self.assertIs(kind.verify(piece_bytes(others[1006], 1006)), True)
+            self.assertIs(kind.verify(piece_bytes(others[1407], 1407)), True)
+            self.assertIs(kind.verify(piece_bytes(others[1406], 1406)), True)
             self.assertLessEqual(len(service._admitted[1]), 3)
             self.assertEqual(service.reserve(NOW + 120), own)
-            self.assertEqual(service.open_ranges(service.window()) - set(range(1301, 1701)), {own.range, 1000, 1001})
+            self.assertEqual(service.open_ranges(service.window()) - set(range(2001, 3001)), {own.range, 1400, 1401})
 
     def test_checked_as_the_chain_checks_it(self):
         gateway, _, kind = self.node("judge", "0014" + "44" * 20)

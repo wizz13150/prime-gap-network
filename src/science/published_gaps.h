@@ -440,7 +440,6 @@ private:
     // The kept file: magic, SHA-256 of the body, compressed body. To be raised when the decoding of a block changes.
     inline static const QByteArray KeptMagic = QByteArrayLiteral("PGN-PUBLISHED-GAPS-1");
     static constexpr int KeepEveryMs = 5000;
-    static constexpr qint64 MaxKeptBytes = 128LL * 1024 * 1024;
 
     static QByteArray packKept(const QString& genesis, const QVector<CachedBlock>& blocks)
     {
@@ -462,7 +461,7 @@ private:
     static QVector<CachedBlock> unpackKept(const QString& path, const QString& genesis, const Limits& limits)
     {
         QFile file(path);
-        if (!file.open(QIODevice::ReadOnly) || file.size() > MaxKeptBytes) return {};
+        if (!file.open(QIODevice::ReadOnly)) return {};
         const auto whole = file.readAll();
         const auto body = whole.mid(KeptMagic.size() + 32);
         if (!whole.startsWith(KeptMagic) || body.size() < 5 ||
@@ -540,7 +539,7 @@ private:
             QDir().mkpath(QFileInfo(path).absolutePath());
             const auto bytes = packKept(genesis, blocks);
             QSaveFile file(path);
-            if (bytes.size() <= MaxKeptBytes && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) file.commit();
+            if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) file.commit();
             writing->store(false);
         });
     }

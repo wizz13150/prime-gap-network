@@ -185,6 +185,8 @@ class ProductionCycle(unittest.TestCase):
         reader = object.__new__(exp.LightWorkClient)
         reader.genesis = exp.CHAIN
         reader._exchange = self.request
+        reader._gateways, reader._preferred = (p.client.preferred_gateway,), p.client.preferred_gateway
+        reader._exchange_at = lambda endpoint, *args: self.request(*args)
         reader._assigned_work_gateway = lambda head, report: None
         reader._door_tickets = None
         self.reader = reader
@@ -519,6 +521,11 @@ class ProductionCycle(unittest.TestCase):
         worker.open_audit_round(paid)
         self.assertEqual(first in worker._rosettes_due, rosettes)
         self.assertTrue(detail.is_file())
+        # A concurrent handover of the second report deliberately skips an ordinary offer.
+        handover = worker._handover
+        if handover is not None:
+            handover.join(3)
+            self.assertFalse(handover.is_alive())
         worker._offer_due_rosettes(lambda: False)
         self.assertNotIn(first, worker._rosettes_due)
         self.core.blocks.pop()

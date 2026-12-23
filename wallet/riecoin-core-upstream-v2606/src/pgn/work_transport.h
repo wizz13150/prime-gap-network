@@ -30,11 +30,14 @@ inline constexpr unsigned char VERSION{1};
 inline constexpr unsigned char HELLO{0}, OFFER{1}, REPLY{2}, ACK{3};
 inline constexpr size_t MAX_PAYLOAD{64 * 1024};
 inline constexpr size_t FRAME_HEADER{2 + RequestId{}.size()};
-inline constexpr size_t MAX_EXCHANGES{64}, MAX_PER_PEER{4}, MAX_PEERS{32}, MAX_COMPLETED{128};
+// Every peer has its own exchanges and no other bound: with 32 for all, a node at a new block dropped the questions
+// of peers that had asked almost nothing, silently (bench zero-doublon66, 22 Dec 2026). At most MAX_PEERS *
+// MAX_PER_PEER each way, 32 MiB of payloads each.
+inline constexpr size_t MAX_PER_PEER{4}, MAX_PEERS{128}, MAX_COMPLETED{512};
 // Inbound peers may hold at most this many Work peer places: the rest stay free for
 // the peers this node chose itself (outbound and manual), so inbound connections
 // alone cannot take every place (hostile-peer audit, I1).
-inline constexpr size_t MAX_INBOUND_PEERS{24};
+inline constexpr size_t MAX_INBOUND_PEERS{96};
 inline constexpr auto EXCHANGE_LIFETIME{std::chrono::seconds{15}};
 inline constexpr auto MAX_WAIT{std::chrono::milliseconds{250}};
 
@@ -171,13 +174,11 @@ public:
     {
         std::lock_guard lock{m_mutex};
         Expire(now);
-        auto queued = [this, peer](State state) {
-            return std::find_if(m_exchanges.begin(), m_exchanges.end(), [peer, state](const Exchange& entry) {
-                return entry.message.peer == peer && entry.state == state;
-            });
-        };
-        auto exchange = queued(State::REPLY_QUEUED);
-        if (exchange == m_exchanges.end()) exchange = queued(State::OFFER_QUEUED);
+        // One frame per peer per turn. New replies must not starve an older offer.
+        auto exchange = std::find_if(m_exchanges.begin(), m_exchanges.end(), [peer](const Exchange& entry) {
+            return entry.message.peer == peer &&
+                   (entry.state == State::REPLY_QUEUED || entry.state == State::OFFER_QUEUED);
+        });
         if (exchange == m_exchanges.end()) return std::nullopt;
         const bool reply = exchange->state == State::REPLY_QUEUED;
         Wire bytes = Encode(reply, exchange->message.id, exchange->message.payload);
@@ -270,13 +271,10 @@ private:
 
     bool HasCapacity(const Key& key) const
     {
-        size_t direction{0}, peer{0};
-        for (const Exchange& entry : m_exchanges) {
-            if (entry.initiated_here != key.initiated_here) continue;
-            ++direction;
-            if (entry.message.peer == key.peer) ++peer;
-        }
-        return direction < MAX_EXCHANGES / 2 && peer < MAX_PER_PEER;
+        const auto open = std::count_if(m_exchanges.begin(), m_exchanges.end(), [&](const Exchange& entry) {
+            return entry.initiated_here == key.initiated_here && entry.message.peer == key.peer;
+        });
+        return static_cast<size_t>(open) < MAX_PER_PEER;
     }
 
     bool Completed(const Key& key) const

@@ -381,7 +381,8 @@ class AutonomousAuditTests(unittest.TestCase):
         # miner, from block 1; the audit may anchor on the tip read before the report's block.
         self.assertEqual(dict(RULE_TABLE)["551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"], COLOUR_RULES)
         self.assertEqual(replace(COLOUR_RULES, claim_anchor_from=0, prior_anchor_from=0, prior_anchor_reach=0, ticket_rosettes_from=0,
-                                 hourly_tenths_from=0),
+                                 hourly_tenths_from=0, ticket_move_from=0, ticket_move_back=0,
+                                 ticket_closed_first=0, ticket_closed_from=0),
                          AUTONOMOUS_AUDIT_RULES)
         self.assertEqual([COLOUR_RULES.audit_anchor_height(h) for h in (1, 2, 9)], [1, 2, 9])
         self.assertTrue(COLOUR_RULES.prior_anchor_allowed(2, 1) and COLOUR_RULES.prior_anchor_allowed(7, 1))

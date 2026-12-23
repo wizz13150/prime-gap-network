@@ -12,6 +12,25 @@
 #include <string_view>
 
 namespace pgn::core {
+struct LeaderboardGapMerit {
+    uint64_t hundredths{}; // 0 = not decided at this precision
+    bool above_40{};
+};
+inline LeaderboardGapMerit MeritOfLeaderboardGap(const LogBounds& bounds,uint64_t gap){
+    const Integer scaled_gap=Integer{gap}<<bounds.fractional_bits;
+    const auto rounded=[&](const Integer& log)->Integer{return (scaled_gap*200+log)/(log*2);};
+    const auto lower=rounded(bounds.upper),upper=rounded(bounds.lower);
+    const bool above=scaled_gap>40*bounds.upper;
+    if(lower!=upper||(!above&&scaled_gap>40*bounds.lower))return {};
+    return {lower.convert_to<uint64_t>(),above};
+}
+// compareMerit() with the logarithm already worked out: one per record is enough for all its thresholds.
+inline MeritDecision CompareLeaderboardGap(const LogBounds& bounds,const Integer& gap,const Integer& numerator,const Integer& denominator){
+    const Integer scaled_gap=(gap*denominator)<<bounds.fractional_bits;
+    if(scaled_gap>=numerator*bounds.upper)return MeritDecision::Meets;
+    if(scaled_gap<numerator*bounds.lower)return MeritDecision::Below;
+    return MeritDecision::Indeterminate;
+}
 struct LeaderboardRosetteTotals {
     std::array<uint64_t,5> counts{}; // Q independently of exclusive G/S/B/R.
     uint64_t largest_gap{};
@@ -20,20 +39,15 @@ struct LeaderboardRosetteTotals {
     bool largest_gap_complete{true};
     bool largest_gap_merit_above_40{};
 
-    void ObserveLargestGap(const Integer& lower_prime,uint64_t gap){
+    void ObserveLargestGap(uint64_t gap,const LeaderboardGapMerit& merit){
         // The first largest record in canonical order also supplies its merit.
         if(gap<=largest_gap)return;
         largest_gap=gap;
-        largest_gap_merit_hundredths=0;
-        largest_gap_merit_above_40=false;
-        const auto bounds=naturalLogBounds(lower_prime,{192,128},{1024,256,256});
-        const Integer scaled_gap=Integer{gap}<<bounds.fractional_bits;
-        const auto rounded=[&](const Integer& log)->Integer{return (scaled_gap*200+log)/(log*2);};
-        const auto lower=rounded(bounds.upper),upper=rounded(bounds.lower);
-        const bool above=scaled_gap>40*bounds.upper;
-        if(lower!=upper||(!above&&scaled_gap>40*bounds.lower))return;
-        largest_gap_merit_hundredths=lower.convert_to<uint64_t>();
-        largest_gap_merit_above_40=above;
+        largest_gap_merit_hundredths=merit.hundredths;
+        largest_gap_merit_above_40=merit.above_40;
+    }
+    void ObserveLargestGap(const Integer& lower_prime,uint64_t gap){
+        if(gap>largest_gap)ObserveLargestGap(gap,MeritOfLeaderboardGap(naturalLogBounds(lower_prime,{192,128},{1024,256,256}),gap));
     }
 
     UniValue LargestGapJson()const{

@@ -49,7 +49,8 @@ class NetworkIndexOverPeerLinks(peers.PeerCase):
         index = value["index"]
         # The second node is not proven (no chain read here): only this node counts, so the word is unknown.
         self.assertEqual((index["state"], index["coverage"]), ("unknown", {"proven": 1, "declared": 1, "known": 2}))
-        self.assertEqual(index["nodes"][0]["places"]["light"], [1, 12], "the Light Miner holds one place here")
+        self.assertEqual(index["nodes"][0]["places"]["light"], [1, 13],
+                         "the Light Miner holds one place here, and twelve more are always offered")
         self.assertEqual((first.server.slots._value, len(first.core.call("getpgnworkpeers"))), workers,
                          "no slot of the node's miner and no new connection")
 

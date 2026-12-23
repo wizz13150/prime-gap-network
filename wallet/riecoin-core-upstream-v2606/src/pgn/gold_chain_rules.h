@@ -118,6 +118,15 @@ struct GoldChainRules {
     //    enters a block after the report's. A Core update sets it: every node must run that Core before the height.
     int32_t prior_anchor_from{0};
     uint32_t prior_anchor_reach{0};
+    // 0: never. > 0: a ticket placed at this height or above may be audited on any earlier block of its branch whose
+    // header time is at most PriorAnchorSeconds before that of its block's parent, however many blocks lie between
+    // them (Alex, 23 Dec 2026: "on va parler en temps, on ne parle plus en bloc"). The parent: its time is known
+    // before the block, a slow block never ages the audits taken on the tip before it, and the parent itself is always
+    // allowed. The header time, not the median time past, which is the time of five blocks earlier: on 551f12d3 it
+    // refused 1012 audits surely younger than two hours, the header time none. ContextualCheckBlockHeader lets a miner
+    // move the time of its block by 15 seconds at most. A Core update sets it: every node must run that Core before
+    // the height, an older one refuses the block.
+    int32_t timed_prior_anchor_from{0};
     // Whose rosettes a Gold may carry (Robert, 17 Dec 2026: "elles voyagent avec les plages auditees entre les
     // noeuds ; aucune ne doit se perdre").
     // 0: only those of a report that won a Gold. A claim names its report by its request, and the audit of a ticket
@@ -135,6 +144,28 @@ struct GoldChainRules {
     //    24 + ln(30 x H) / ln 3), H the audited search rate in T positions/s (gold_hourly_target.h). A Core update
     //    sets it: every node must run that Core before the time, an older one refuses a target that is no half merit.
     int64_t hourly_tenths_from{0};
+    // Which rule sets the target of the hourly chains. 0: the hour alone (gold_hourly_target.h).
+    // > 0: from this median time past of the parent on, the steady target (gold_steady_target.h, 21 Dec 2026): the
+    //    audited tickets of the last hours, checked by the Golds, at every block, by 0.1. A Core update sets it: every
+    //    node must run that Core before the time, an older one refuses the blocks.
+    int64_t steady_target_from{0};
+    // Where the search goes on (Robert and Alex, 23 Dec 2026: back to 1.48e20 without a new chain, and never into the
+    // numbers from 1.51e20 up, searched by somebody else).
+    // 0: ranges follow each other from the genesis origin.
+    // > 0: the ranges from ticket_move_from up lie ticket_move_back widths below the genesis origin and there are
+    //    ticket_move_back of them, so they end where the first tickets of the chain begin (TicketRangeStart). The
+    //    number must be above every range the chain ever used: no past range moves, at any height.
+    uint32_t ticket_move_from{0};
+    uint32_t ticket_move_back{0};
+    // From this carrier height on, no ticket is accepted on the ranges ticket_closed_first .. ticket_move_from - 1.
+    // Those placed below it stay valid. A Core update sets it: every node must run that Core before the height.
+    uint32_t ticket_closed_first{0};
+    int32_t ticket_closed_from{0};
+    // How many GPUs one identity mines with, all its computers together (Robert and Alex, 23 Dec 2026: four).
+    // 0: no rule. > 0: a self reservation issued at this unix time or later must carry a card number of one of the
+    //    four places (FourCardsAllow). The nodes keep one live ticket per number, so they count the GPUs; Core refuses
+    //    every other number. A Core update sets it: every node must run that Core before the time.
+    int64_t four_cards_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -145,6 +176,10 @@ struct GoldChainRules {
 
 inline constexpr GoldChainRules GenesisIssuerGoldRules{};
 inline constexpr uint32_t GoldSelfReservationWindow{400};
+// How many free ranges a node lists for the draw when its audit ledger answers (node-local, not a validity rule).
+// The draw is made among the 500 lowest ones nobody holds (self_reservations.py POOL): with 400 the engine had to ask
+// a second question at every tip.
+inline constexpr uint32_t GoldSelfDrawList{1000};
 inline constexpr GoldChainRules SelfReservationGoldRules{
     GoldTicketRule::SelfReservation, GoldSelfReservationWindow, GoldAuditRule::DrawnRecentWork, OpenGoldAuditDraw};
 // The reach of a self reservation above the highest Gold. A chain stops only if this many ranges in a row
@@ -180,6 +215,21 @@ constexpr bool HourlyGoldTargetActive(const GoldChainRules& rules, int64_t paren
     return rules.hourly_target_from > 0 && parent_median_time >= rules.hourly_target_from;
 }
 
+// True when a block on top of `parent_median_time` takes the steady target instead of the hourly one.
+constexpr bool SteadyTargetActive(const GoldChainRules& rules, int64_t parent_median_time)
+{
+    return HourlyGoldTargetActive(rules, parent_median_time) && rules.steady_target_from > 0 &&
+           parent_median_time >= rules.steady_target_from;
+}
+
+// True when a block on top of `parent_median_time` pays a gap once only, as a Gold or as a rosette. The steady target
+// moves by hundredths, during a ticket too: a gap above the target of its ticket can lie below the one of its audit,
+// where it is a rosette, and meet the target again later. Both payments have their fact, and each refuses the other.
+constexpr bool OnePaymentPerGap(const GoldChainRules& rules, int64_t parent_median_time)
+{
+    return SteadyTargetActive(rules, parent_median_time);
+}
+
 // True when the hourly target of a block on top of `parent_median_time` is rounded to the nearest tenth.
 constexpr bool HourlyTenthsActive(const GoldChainRules& rules, int64_t parent_median_time)
 {
@@ -199,6 +249,8 @@ inline constexpr int32_t ClaimAnchorFrom1b003fb5{9};
 // 2026): the anchor is the tip the auditor read, at most PriorAnchorReach blocks below the ticket's block.
 inline constexpr int32_t PriorAnchorFrom1b003fb5{12};
 inline constexpr uint32_t PriorAnchorReach{6};
+// The two hours of a ticket. Six blocks took from 8 minutes to 5 h 30 on 551f12d3.
+inline constexpr int64_t PriorAnchorSeconds{7200};
 inline constexpr GoldChainRules ClaimAnchorGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = ClaimAnchorFrom1b003fb5;
@@ -218,9 +270,49 @@ inline constexpr int32_t TicketRosettesFrom551f12d3{668};
 // 18 Dec 2026 20:00 UTC (21:00 in Paris): the testers have an hour to update Beta 134. Also in
 // src/engine/gold/gold_chain_rules.py (HOURLY_TENTHS_FROM_551F12D3).
 inline constexpr int64_t HourlyTenthsFrom551f12d3{1797624000};
+// The steady target (gold_steady_target.h). 0: not decided yet, Robert chooses the rule; the chain keeps its rules bit
+// for bit. The delivery sets the time here and in src/engine/gold/gold_chain_rules.py (STEADY_TARGET_FROM_551F12D3).
+inline constexpr int64_t SteadyTargetFrom551f12d3{0};
 // Every miner audits every miner (Alex, 20 Dec 2026), from this claim height on 551f12d3. 0: not delivered yet, the
 // chain keeps its rules bit for bit. The delivery sets the height here, ahead of the tip.
 inline constexpr int32_t FreeAuditorsFrom551f12d3{668};
+// Audits judged on the median times of the two blocks, no longer on their distance (Alex, 23 Dec 2026). 0: not
+// delivered yet, the chain keeps its rules bit for bit. The delivery sets the height here and in
+// src/engine/gold/gold_chain_rules.py (TIMED_PRIOR_ANCHOR_FROM_551F12D3), far enough ahead for every node to update.
+inline constexpr int32_t TimedPriorAnchorFrom551f12d3{0};
+// Tickets signed from this time on last two hours (Alex, 23 Dec 2026). Core checks no reservation's length, it only shows
+// it (getpgnwork). 0: not delivered yet. The same time as TWO_HOURS_FROM in src/engine/gold/gold_chain_rules.py.
+inline constexpr int64_t TwoHoursFrom551f12d3{0};
+// Four GPUs for one identity (GoldChainRules::four_cards_from). 0: not delivered yet, the chain keeps its rules bit for
+// bit. The same time as FOUR_CARDS_FROM in src/engine/gold/self_reservations.py and in src/app/horizon_card_workers.h.
+inline constexpr int64_t FourCardsFrom551f12d3{0};
+constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
+{
+    return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
+           genesis == "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd" ? 7200 : 3600;
+}
+// When a self reservation was issued: it carries its end only (reserved_seconds_until in gold_chain_rules.py). One hour
+// signed before the change to two hours ends less than an hour after it.
+constexpr uint64_t ReservationIssued(uint64_t deadline, int64_t two_hours_from)
+{
+    const uint64_t length = two_hours_from > 0 && deadline >= uint64_t(two_hours_from) + 3600 ? 7200 : 3600;
+    return deadline > length ? deadline - length : 0;
+}
+// The low six bits of the first generation byte are the card number: a place, and 32 above it for the next ticket of the
+// same card. True when the rule does not hold yet for this reservation, or when it names one of the four places.
+constexpr bool FourCardsAllow(const GoldChainRules& rules, uint64_t deadline, unsigned char first_generation_byte,
+    int64_t two_hours_from = TwoHoursFrom551f12d3)
+{
+    return rules.four_cards_from <= 0 || ReservationIssued(deadline, two_hours_from) < uint64_t(rules.four_cards_from) ||
+           (first_generation_byte & 31) < 4;
+}
+// The move to 1.48e20 (Robert and Alex, 23 Dec 2026). Range 5000 starts at 1.48e20 and range 12999 ends at 1.50e20,
+// where the chain began; at block 941 no range above 4093 was ever used. Ranges 4000 to 4999 (1.51e20 and up) are
+// closed from the height below. Same values in src/engine/gold/gold_chain_rules.py (TICKET_..._551F12D3).
+inline constexpr uint32_t TicketMoveFrom551f12d3{5000};
+inline constexpr uint32_t TicketMoveBack551f12d3{8000};
+inline constexpr uint32_t TicketClosedFirst551f12d3{4000};
+inline constexpr int32_t TicketClosedFrom551f12d3{943};
 inline constexpr GoldChainRules ColourGoldRules{[] {
     auto rules = AutonomousAuditGoldRules;
     rules.claim_anchor_from = 1;
@@ -228,9 +320,25 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.prior_anchor_reach = PriorAnchorReach;
     rules.ticket_rosettes_from = TicketRosettesFrom551f12d3;
     rules.hourly_tenths_from = HourlyTenthsFrom551f12d3;
+    rules.steady_target_from = SteadyTargetFrom551f12d3;
+    rules.timed_prior_anchor_from = TimedPriorAnchorFrom551f12d3;
     rules.draw.free_from_height = FreeAuditorsFrom551f12d3;
+    rules.ticket_move_from = TicketMoveFrom551f12d3;
+    rules.ticket_move_back = TicketMoveBack551f12d3;
+    rules.ticket_closed_first = TicketClosedFirst551f12d3;
+    rules.ticket_closed_from = TicketClosedFrom551f12d3;
+    rules.four_cards_from = FourCardsFrom551f12d3;
     return rules;
 }()};
+
+// True when a block at `carrier_height` may place a ticket on `range`: always on a chain whose search never moved,
+// else outside the closed ranges and never past the end of the moved search.
+constexpr bool TicketRangeOpen(const GoldChainRules& rules, uint64_t range, int32_t carrier_height)
+{
+    if (!rules.ticket_move_from) return true;
+    if (range >= rules.ticket_move_from) return range - rules.ticket_move_from < rules.ticket_move_back;
+    return range < rules.ticket_closed_first || rules.ticket_closed_from <= 0 || carrier_height < rules.ticket_closed_from;
+}
 
 // True when a block at carrier_height settles at most one ticket report per range.
 constexpr bool UniqueTicketsActive(const GoldChainRules& rules, int32_t carrier_height)
@@ -259,11 +367,17 @@ constexpr bool ClaimAnchorActive(const GoldChainRules& rules, int32_t anchor_hei
     return rules.claim_anchor_from > 0 && anchor_height >= rules.claim_anchor_from;
 }
 
-// True when a ticket placed at `claim_height` may be audited on the earlier block at `anchor_height`.
-constexpr bool PriorAnchorAllowed(const GoldChainRules& rules, int32_t claim_height, int32_t anchor_height)
+// True when a ticket placed at `claim_height` may be audited on the earlier block at `anchor_height`. The two times are
+// the header times (CBlockIndex::GetBlockTime) of the block before the ticket's and of the anchor, read only from
+// timed_prior_anchor_from on.
+constexpr bool PriorAnchorAllowed(const GoldChainRules& rules, int32_t claim_height, int32_t anchor_height,
+                                  int64_t parent_time, int64_t anchor_time)
 {
-    return rules.prior_anchor_from > 0 && claim_height >= rules.prior_anchor_from && anchor_height >= 1 &&
-           anchor_height < claim_height && uint32_t(claim_height - anchor_height) <= rules.prior_anchor_reach;
+    if (rules.prior_anchor_from <= 0 || claim_height < rules.prior_anchor_from || anchor_height < 1 ||
+        anchor_height >= claim_height) return false;
+    if (rules.timed_prior_anchor_from > 0 && claim_height >= rules.timed_prior_anchor_from)
+        return parent_time - anchor_time <= PriorAnchorSeconds;
+    return uint32_t(claim_height - anchor_height) <= rules.prior_anchor_reach;
 }
 
 // True when a block at `block_height` may carry an autonomous audit receipt. Its earliest claim is the block before it

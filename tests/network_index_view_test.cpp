@@ -6,6 +6,7 @@
 #include "ui/network_index_view.h"
 #include "ui/render/horizon_primary_navigation.h"
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFrame>
@@ -13,6 +14,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QTemporaryDir>
 #include <iostream>
 
 static int failures = 0;
@@ -85,6 +87,24 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     check(view && view->picture().live && view->moving(), "a live reading with requests moves");
     check(dialog.accessibleDescription().contains("53 of 72 connections are free"), "the picture is also said in words");
     if (!view) return;
+    // A full node's owner chooses how many Light Miners it accepts; the engine reads the same file (light_frames.py).
+    check(!dialog.findChild<QWidget*>("pgn-light-miner-limit"), "a Light Miner has no such choice");
+    QTemporaryDir node;
+    dialog.setLightMinerLimit(node.path());
+    auto* choice = dialog.findChild<QComboBox*>("pgn-light-miner-limit-choice");
+    check(choice && choice->currentText() == "Automatic, up to 64", "without a choice the node measures its own places");
+    if (!choice) return;
+    const auto choose = [&](int most) {
+        choice->setCurrentIndex(choice->findData(most));
+        emit choice->activated(choice->currentIndex());
+        return readLightMinerLimit(node.path());
+    };
+    check(choose(24) == 24 && choose(0) == 0, "the choice is kept for the engine");
+    check(!choose(-1) && !QFile::exists(lightMinerLimitPath(node.path())), "automatic leaves no file");
+    choose(12);
+    NetworkIndexDialog again(nullptr);
+    again.setLightMinerLimit(node.path());
+    check(again.findChild<QComboBox*>("pgn-light-miner-limit-choice")->currentData().toInt() == 12, "the choice comes back");
     dialog.setNodeName([](const QString& end) { return end == "abababab" ? QStringLiteral("Rob44444uk") : QString{}; });
     auto present = [&](const QJsonObject& index, qint64 age, const QString& name) {
         dialog.present(index, age);

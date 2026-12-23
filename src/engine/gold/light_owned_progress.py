@@ -15,15 +15,16 @@ from threading import Event, Thread
 from time import monotonic_ns, time_ns
 
 from horizon_audit_progress import retained_scope
+from gold_chain_rules import rules_for
 from pgn_paths import state_path
 from report_commitment import decimal, hash_text
 
 
-def _display_ticket_number(range_index):
+def _display_ticket_number(range_index, genesis=""):
     """Use the same one-based ticket number as Network Work."""
     if not isinstance(range_index, str) or not range_index.isascii() or not range_index.isdecimal():
         return ""
-    return str(decimal(range_index) + 1)
+    return str(rules_for(genesis).ticket_number(decimal(range_index)))
 
 
 _AUDIT_RAIL_LIMIT = 4096
@@ -100,8 +101,9 @@ def _by_slot(steps):
 
 
 class OwnedTicketProgress:
-    def __init__(self, state, read_object, emit):
+    def __init__(self, state, read_object, emit, genesis=""):
         self.state = state
+        self.genesis = genesis
         self.read_object = read_object
         self.emit = emit
         self.frame = {}
@@ -217,7 +219,7 @@ class OwnedTicketProgress:
             "request_id": hash_text(work["request_id"]),
             "start": str(start), "end": str(start + width), "positions_total": str(width),
         }
-        number = _display_ticket_number(work.get("range"))
+        number = _display_ticket_number(work.get("range"), self.genesis)
         if number:
             frame["ticket_number"] = number
         numerator, denominator = work.get("target_numerator"), work.get("target_denominator")
@@ -391,10 +393,10 @@ class OwnedTicketProgress:
         step = dict(state="computing", positions=str(sum(widths)), audit_ref=ref)
         self.audit_steps = _by_slot([step, *self.audit_steps])
         scope = dict(work_role="audit", request_id=request, ticket_id=audit_id, audited_ticket_id=ticket,
-                     ticket_number=_display_ticket_number(assignment.get("range")), audit_slot=slot,
+                     ticket_number=_display_ticket_number(assignment.get("range"), self.genesis), audit_slot=slot,
                      start=jobs[0]["start"], end=jobs[-1]["end"],
                      positions_total=str(sum(widths)), audit_service=self.audit_service(
-                         active=display_slot, number=_display_ticket_number(assignment.get("range"))))
+                         active=display_slot, number=_display_ticket_number(assignment.get("range"), self.genesis)))
         epoch = monotonic_ns()
         stop = Event()
         results = {}
@@ -543,9 +545,9 @@ class OwnedTicketProgress:
                 self.measurements = self.native_measurements(folder, packet)
                 rate = self.measurements.get("eta_rate") or self.measurements.get("average_rate")
                 remaining = (width - done) / rate if rate else float("inf")
-                if prepare is not None and remaining <= 12:
-                    # Authorize the next ticket and its audits while CUDA is
-                    # still searching, with room for an Internet round trip.
+                if prepare is not None and remaining <= 20:
+                    # Authorize the next ticket and take its first audit while CUDA is still searching: an Internet
+                    # round trip, then the yes of the audit's owner (10 s at most) come before the ticket ends.
                     early, prepare = prepare, None
                     try:
                         early()

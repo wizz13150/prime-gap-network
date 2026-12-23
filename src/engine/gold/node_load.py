@@ -54,8 +54,8 @@ FRESH = network_index.FRESH_SECONDS
 FUTURE = 120                 # seconds an announcement may be ahead of this node's clock
 MAX_BYTES = 1024
 # Protocol limits (light_frames.MAX_LIGHT_PEERS; Core work_transport.h MAX_INBOUND_PEERS; --workers 1..64 x 2).
-PLACE_LIMITS = {"light": 12, "work": 24, "pool": 128}
-WORK_INBOUND_PLACES = 24
+PLACE_LIMITS = {"light": 64, "work": 96, "pool": 128}
+WORK_INBOUND_PLACES = 96
 MAX_COUNT = 10_000_000
 MAX_NODES_PER_OWNER = 4      # one key can run a few nodes; it cannot flood the index with names
 MAX_HELD = 256
@@ -219,6 +219,7 @@ class NodeLoadService:
         self._lock, self._sign_lock, self._index_lock = Lock(), Lock(), Lock()
         self._held = {}           # (owner, node) -> fields of the newest piece
         self._own, self._next_sign = None, 0.0
+        self._light_after, self._signed_at, self._light = 0.0, None, None
         self._index, self._index_at = None, -EVERY
         self._hold = network_index.StateHold()
         self._hashes = {}         # (owner, node) -> relay id of the piece held for it
@@ -241,15 +242,28 @@ class NodeLoadService:
                 "saturated_since": None if snapshot["saturated_for"] is None else now - min(snapshot["saturated_for"], 600)}
 
     def announcement(self):
-        """This node's latest signed piece, made again once a minute."""
+        """Refresh once a minute, or sooner for a change of Light occupancy."""
         with self._sign_lock:
             return self._announcement()
 
     def _announcement(self):
-        if self.clock() >= self._next_sign:
-            # Once a minute, also after a failure (wallet locked, Core busy): never at each sweep of the relay.
-            self._next_sign = self.clock() + EVERY
+        now = self.clock()
+        if self._signed_at is not None and int(self.wall()) < self._signed_at + LEAST:
+            return self._own
+        due = now >= self._next_sign
+        if not due and self._light_after <= now and self._own is not None:
+            # Only the local Light counter. A Work count may need Core.
+            light = self.load.places(only="light").get("light")
+            due = light is not None and light != self._light
+        if due:
             fields = self.own_fields()
+            # Every receiver applies LEAST to signed time, even if our clock moved back.
+            if self._signed_at is not None and fields["time"] < self._signed_at + LEAST:
+                return self._own
+            if now < self._next_sign and fields["places"].get("light") in (None, self._light):
+                return self._own
+            # A failed signature never triggers a retry on every sweep.
+            self._light_after = self._next_sign = now + EVERY
             fields["signature"] = self.sign(self.owner, challenge(fields))
             if self.verify_signature(self.owner, fields["signature"], challenge(fields)) is not True:
                 # Every neighbour would strike a piece its own Core cannot verify: it is never published.
@@ -258,6 +272,8 @@ class NodeLoadService:
             with self._lock:
                 self._keep((self.owner, self.node), fields, data)
             self._own = data
+            self._signed_at, self._light = fields["time"], fields["places"].get("light")
+            self._light_after = now + LEAST
         if self._own is None:
             raise ValueError("No node_load announcement yet")
         return self._own

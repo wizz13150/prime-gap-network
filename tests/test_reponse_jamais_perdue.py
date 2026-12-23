@@ -25,6 +25,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_audit_jamais_double  # noqa: F401  (sets the engine's import path)
 import autonomous_rounds as ar
+from self_reservations import HOUR
 from relay_gold import decode_piece
 
 GENESIS = "7f" * 32
@@ -56,6 +57,7 @@ def door(beacon, answers=None, prior=False):
     r.lock = RLock()
     r.answers, r.offered, r.held, r.touched, r.prior, r.disputes = {}, {}, {}, set(), {}, {}
     r.rivals, r.adopted, r.refused, r.drawn_takes, r.takes, r.searches = {}, set(), set(), {}, {}, {}
+    r.grants = {}
     r.given = set()
     r.curve, r.qualified = None, []
     r.service = SimpleNamespace(genesis=GENESIS, stats={"errors": 0, "audit_twice": 0}, receipt_pieces={},
@@ -72,7 +74,7 @@ def door(beacon, answers=None, prior=False):
 def hold(r, actor, slot, signature, beacon, since=None):
     """A take (since None, 120 s) or a search (an hour) of this miner, signed on that draw, as _hold keeps it."""
     report = ar._report_key(job(B10))
-    end = time.monotonic() + (ar.TAKE_HOLD_SECONDS if since is None else ar.SEARCH_HOLD_SECONDS)
+    end = time.monotonic() + (ar.TAKE_HOLD_SECONDS if since is None else HOUR)
     r.held.setdefault(report, {}).setdefault(slot, {})[signature] = actor, end, since
     r.drawn_takes[(report, slot, signature)] = beacon
 

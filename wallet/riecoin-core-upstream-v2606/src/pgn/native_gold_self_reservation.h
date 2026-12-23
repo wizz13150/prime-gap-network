@@ -30,6 +30,7 @@ inline bool VerifyGoldSelfReservation(const uint256& chain, const GoldChainRules
     if (!rules.SelfReservation() || chain.IsNull() || !lease.epoch || lease.issuer != owner) return false;
     const auto identity = GoldSelfReservationIdentity(chain);
     if (lease.epoch->identity != identity || lease.epoch->ordinal != range) return false;
+    if (!FourCardsAllow(rules, lease.deadline, lease.generation[0])) return false;
     const GoldTicketAssignment assignment{request, range, lease.deadline, owner, lease.issuer, lease.generation};
     return VerifyGoldTicketAssignment(chain, identity, std::numeric_limits<uint64_t>::max(),
         std::span<const CScript>{&owner, 1}, assignment, lease.signature, budget);

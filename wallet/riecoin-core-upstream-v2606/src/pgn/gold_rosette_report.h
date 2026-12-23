@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <string_view>
 
@@ -48,11 +49,14 @@ inline bool RosetteClaimInReport(const GoldRosetteClaimProof& claim, const Nativ
     }
 }
 
-// When two reports share the request, the claim's own proof says which one holds it.
-inline const NativeReportAudit* RosetteReport(const RosetteReports& reports, const GoldRosetteClaimProof& claim)
+// When two reports share the request, the claim's own proof says which one holds it. `before`: the block that carries the
+// claim; an audit it carries itself, or a later one, was unknown to it.
+inline const NativeReportAudit* RosetteReport(const RosetteReports& reports, const GoldRosetteClaimProof& claim,
+                                              int32_t before = std::numeric_limits<int32_t>::max())
 {
     const auto [first, last] = reports.equal_range(claim.request);
     for (auto it = first; it != last; ++it) {
+        if (it->second->report.height >= before) continue;
         if (std::next(first) == last || RosetteClaimInReport(claim, *it->second)) return it->second;
     }
     return nullptr;

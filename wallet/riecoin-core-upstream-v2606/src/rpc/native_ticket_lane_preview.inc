@@ -262,7 +262,7 @@ RPCMethod pgnpreviewticketlane()
                 }
             }
             if (!range) throw JSONRPCError(RPC_VERIFY_ERROR,"The epoch ticket range is unavailable");
-            const Integer start=definition.origin+Integer{*range}*definition.width;
+            const Integer start=TicketRangeStart(definition,*range);
             Integer end=start+definition.width;
             if(definition.limit&&end>*definition.limit)end=*definition.limit;
             UniValue result{UniValue::VOBJ};

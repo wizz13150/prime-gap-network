@@ -74,6 +74,7 @@ class FreeRanges(unittest.TestCase):
 class WorkPage(unittest.TestCase):
     def gateway(self, active):
         gateway = object.__new__(PlannedWorkGateway)
+        gateway.genesis = GENESIS
         gateway._unissued_refresh = planned_work_gateway.Lock()
         gateway._unissued_cache = None
         gateway.gold_lease_epoch_at = lambda head: "epoch"

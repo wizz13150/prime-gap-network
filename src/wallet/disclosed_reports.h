@@ -66,7 +66,6 @@ class DisclosedReportCollector
 {
 public:
     static constexpr int PageRows = 100;
-    static constexpr qint64 MaxListed = 40000;  // 400 pages at most.
 
     explicit DisclosedReportCollector(QString genesis) : m_genesis(std::move(genesis)) {}
 
@@ -136,7 +135,6 @@ public:
             if (registered < 0 || registered > m_height || settled > m_height || (settled >= 0 && settled < registered))
                 return QStringLiteral("A disclosed report has impossible block heights");
             if (record) record(QJsonObject{{"lease", lease}, {"report", report}, {"audit", audit}});
-            if (m_rows.size() >= MaxRows) { m_truncated = true; continue; }
             QJsonObject row{{"request", id}, {"start", lease.value("start")}, {"end", lease.value("end")},
                             {"registered", registered}, {"settled", settled >= 0 ? QJsonValue(settled) : QJsonValue()},
                             {"audits", QJsonArray::fromStringList(stages)}};
@@ -149,8 +147,6 @@ public:
         m_next += leases.size();
         if (leases.isEmpty() || m_next >= m_total) {
             m_done = true;
-        } else if (m_next >= MaxListed) {
-            m_done = m_truncated = true;
         } else if (leases.size() < PageRows) {
             return QStringLiteral("The work view ended before its stated row count");
         }
@@ -178,17 +174,15 @@ public:
         QJsonObject result{{"schema", "PGN_NUMBER_LENS_DISCLOSURES_V1"}, {"source", source},
                            {"genesis", m_genesis}, {"bestblockhash", m_tip}, {"height", m_height},
                            {"listed", m_listed}, {"waiting", m_waiting}, {"disclosed", qint64(m_rows.size())},
-                           {"truncated", m_truncated}, {"rows", array}};
+                           {"rows", array}};
         for (auto it = m_domain.begin(); it != m_domain.end(); ++it) result.insert(it.key(), it.value());
         return result;
     }
 
-    static constexpr qsizetype MaxRows = 20000;
-
 private:
     QString m_genesis, m_tip;
     qint64 m_height = -1, m_total = -1, m_next = 0, m_listed = 0, m_waiting = 0;
-    bool m_done = false, m_truncated = false;
+    bool m_done = false;
     QSet<QString> m_seen;
     QList<QJsonObject> m_rows;
     QJsonObject m_domain;

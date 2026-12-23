@@ -1,9 +1,11 @@
 #pragma once
 
+#include "ui/light_miner_limit.h"
+
 // The network index (Beta 136): the word for the whole network beside the mode switch, and the window it opens.
 // Horizon computes nothing here: every number and the word come from the full node's /v1/network-index
 // (src/engine/gold/network_index.py), so the full node and every Horizon reading it say the same thing.
-// The places are the protocol's own (12 Light Miner places, 24 inbound Work places per full node), never a guessed
+// The places are the protocol's own (up to 64 Light Miner places, 96 inbound Work places per full node), never a guessed
 // request rate; only full nodes proven in the chain over 24 hours are added up.
 
 #include <QDateTime>
@@ -253,7 +255,7 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 
 // One picture instead of four cards of labels (Alex, 23 Dec 2026): the nodes and their connections on the left, three
 // large figures on the right, three lamps below. Teal is a node's connection, amber a Light Miner's.
-// A Light Miner holds one of the 24 connections of its node (light_frames.py, MAX_LIGHT_PEERS): it is drawn among them.
+// A Light Miner holds one of the connections of its node (light_frames.py, MAX_LIGHT_PEERS): it is drawn among them.
 class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
@@ -442,7 +444,7 @@ private:
         p.setPen(Qt::NoPen);
         p.setBrush(QColor("#061a20"));
         p.drawEllipse(at, radius + 5, radius + 5);
-        const int places = qBound(1, node.places, 64);
+        const int places = qBound(1, node.places, 128);
         const double step = 360.0 / places, gap = places > 1 ? qMin(4.0, step * .3) : 0;
         const QRectF ring(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius);
         for (int i = 0; i < places; ++i) {
@@ -529,8 +531,15 @@ public:
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(0, 0, 0, 0);
         view_ = new NetworkIndexView(this);
-        box->addWidget(view_);
+        box->addWidget(view_, 1);
         resize(960, 620);
+    }
+    // On a full node only: the folder its engine reads the owner's choice from.
+    void setLightMinerLimit(const QString& directory)
+    {
+        if (directory.isEmpty() || findChild<QWidget*>("pgn-light-miner-limit")) return;
+        layout()->addWidget(new LightMinerLimitRow(directory, this));
+        resize(width(), height() + 48);
     }
     void setNodeName(std::function<QString(const QString&)> name) { view_->nodeName = std::move(name); }
     void present(const QJsonObject& index, qint64 receivedAgeMs)

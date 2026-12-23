@@ -235,7 +235,9 @@ inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, 
                                           report);
         if (open) return open;
     }
-    if (prior_claim && PriorAnchorAllowed(rules, prior_claim->nHeight, anchor.nHeight))
+    if (prior_claim && prior_claim->pprev &&
+        PriorAnchorAllowed(rules, prior_claim->nHeight, anchor.nHeight, prior_claim->pprev->GetBlockTime(),
+                           anchor.GetBlockTime()))
         return ReadOpenReportAuditAt(view, parent, anchor, *prior_claim, history, chain, archive, signatures, report,
                                      true);
     return std::nullopt;
@@ -265,7 +267,8 @@ inline bool TicketAuditAdmitted(const CCoinsView& view, const CBlockIndex& claim
     const GoldClaim& report)
 {
     const auto* source = history.BlockSource();
-    if (!claimed_at.pprev || !rules.self_reach || !source) return false;
+    if (!claimed_at.pprev || !rules.self_reach || !source ||
+        !TicketRangeOpen(rules, report.range, claimed_at.nHeight)) return false;
     const auto before = [&](const std::optional<FactClaim>& fact) {
         if (!fact) return false;
         const auto* index = source->m_blockman.LookupBlockIndex(fact->block);

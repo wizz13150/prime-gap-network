@@ -226,10 +226,22 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   QPushButton* reload=nullptr;for(auto* button:switches.findChildren<QPushButton*>())if(button->text()=="Refresh")reload=button;
   need(rows&&keys&&find&&reload&&rows->rowCount()==7,"legend fixture shows its seven statuses");
   const auto shown=[&]{QSet<QString> out;for(int row=0;row<rows->rowCount();++row)out.insert(rows->item(row,0)->text());return out;};
-  // One grey only (Alex, 16 Dec 2026): ticket 2, finished with no audit drawn yet, is orange like ticket 3.
+  // Alex, 16 Dec 2026: ticket 2, finished with no audit drawn yet, is orange like ticket 3.
   const QStringList stages{"assigned","pending_audits","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"};
   const QStringList names{"Searching","Awaiting audits","Awaiting audits","Audits assigned","Audits 1/2 committed","Passed","Audit failed"};
-  need(keys->findChildren<QPushButton*>().size()==6&&key("assigned")->text().endsWith("Searching"),"the legend has one grey, Searching");
+  need(keys->findChildren<QPushButton*>().size()==7&&key("reserved")->text().endsWith("Reserved")&&key("assigned")->text().endsWith("Searching"),"the legend has Reserved and Searching");
+  {// Alex, 23 Dec 2026: grey while the ticket is only reserved, turquoise once its range is being computed. A node that
+   // does not know says nothing: Searching, as before.
+   const auto stageOf=[&](const QJsonValue& started){auto page=all;auto leases=tickets;auto lease=leases[0].toObject();
+    if(!started.isUndefined())lease.insert("started",started);leases[0]=lease;page.insert("leases",leases);
+    NetworkWorkView view([page](int,NetworkWorkView::Result done){done(page,{});},[](const QString&,NetworkWorkView::Result done){done({},"Unavailable");});
+    view.resize(1280,800);view.show();app.processEvents();auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
+    const auto reservedKey=view.findChild<QPushButton*>("pgn-work-stage-reserved");QString text,colour;
+    for(int row=0;row<table->rowCount();++row)if(table->item(row,0)->text()=="Ticket 1"){text=table->item(row,4)->text();colour=table->item(row,4)->foreground().color().name();}
+    reservedKey->click();app.processEvents();return text+" "+colour+" "+QString::number(table->rowCount());};
+   need(stageOf(false)=="Reserved #9aacb4 6","a ticket not begun is grey, and its own switch hides it");
+   need(stageOf(150)=="Searching #2fd6d0 7"&&stageOf(QJsonValue::Undefined)=="Searching #2fd6d0 7","a range being computed is turquoise");
+  }
   for(int n=0;n<7;++n){
    bool found=false;for(int row=0;row<7;++row)found|=rows->item(row,0)->text()==QString("Ticket %1").arg(n+1)&&rows->item(row,4)->text()==names[n];
    need(found,qPrintable("fixture row shows its own status: "+names[n]));
@@ -247,7 +259,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    for(int row=0;row<rows->rowCount();++row){
     const auto wanted=dots.value(rows->item(row,0)->text());
     for(int slot=0;slot<2;++slot){const auto* dot=rows->item(row,2+slot);
-     if(wanted.isEmpty())need(dot->data(Qt::UserRole+2)=="unavailable"&&dot->data(Qt::UserRole+3).value<QColor>()==rows->item(row,4)->foreground().color(),"no audit yet: a grey dash");
+     if(wanted.isEmpty())need(dot->data(Qt::UserRole+2)=="unavailable"&&dot->data(Qt::UserRole+3).value<QColor>()==pgn::ui::ticketStagePresentation("reserved").color,"no audit yet: a grey dash");
      else need(dot->data(Qt::UserRole+2)==wanted[slot]&&dot->data(Qt::UserRole+3).value<QColor>()==pgn::ui::auditStatusPresentation(wanted[slot]).color,"an audit dot has the colour of its state");
     }
    }
@@ -361,7 +373,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    need(broadTable->item(0,9)->text()=="2","a waiting rosette is never counted as paid");
    // Rosettes come after their report, while the page stays the same: the next read of the page asks for them again.
    QElapsedTimer late;late.start();while(late.elapsed()<15100)app.processEvents(QEventLoop::AllEvents,50);const int before=asked;broad.hide();broad.show();for(int n=0;n<6;++n)app.processEvents();need(asked==before+1,"an unchanged page asks again for the rosettes found meanwhile");}
-  {QPixmap shot(broadTable->viewport()->size());broadTable->viewport()->render(&shot);need(!shot.isNull(),"the Ticket cell with its rosettes paints");}}
+  {QPixmap shot(broadTable->viewport()->size());broadTable->viewport()->render(&shot);need(!shot.isNull(),"the Ticket cell with its rosettes paints");}broad.readWaitingRosettes=nullptr;}
  // The blocks a Gold found come from the coinbases (Rewards), never from the report's settling "block"/"height".
  {QJsonArray goldReports;goldReports.append(QJsonObject{{"request_id","r290"},{"gold",true},{"height",120}});goldReports.append(QJsonObject{{"request_id","r301"},{"gold",false}});
   goldReports.append(QJsonObject{{"request_id","r9"},{"gold",true},{"gold_blocks",QJsonArray{9}}});QJsonObject goldPage;goldPage.insert("reports",goldReports);

@@ -79,7 +79,7 @@ class TicketsWithoutGold(EarlyRosettes):
         self.assertEqual((len(self.sent), self.proofs()), (1, []), "offered once, refused by the chain, then dropped")
 
     def proofs(self):
-        return sorted(p.name for p in self.path.parent.glob("*.rosettes*") if "done" not in p.name)
+        return sorted(p.name for p in self.path.parent.glob("*.rosettes*") if "kept" not in p.name)
 
 
 def load_tests(loader, _, __):
@@ -99,7 +99,7 @@ class NotDelivered(TicketsWithoutGold):
         self.settle(miner)
         reply = self.service.miner_work(data.OWNER, [relay.report_wire(self.report)])
         self.assertEqual(reply["audited"], [])
-        self.assertFalse(list(self.path.parent.glob("*rosettes-done*")))
+        self.assertFalse(list(self.path.parent.glob("*rosettes-kept*")))
         self.core.height = START + 50
         self.core.mine()
         self.idle(self.new_miner())
@@ -141,6 +141,17 @@ class FromTheHeight(TicketsWithoutGold):
         miner = self.new_miner()
         for _ in range(3):
             self.idle(miner)
+        self.assertTrue(self.next_gold())
+
+    def test_those_marked_done_by_the_version_before_are_offered_once_more(self):
+        """Real chain, 23 Dec 2026: its node had answered yes, then dropped them after two hours."""
+        self.settle(self.new_miner())
+        self.reach()
+        archive = self.path.with_name(self.path.name + ".settled")
+        state = worker.canonical_bytes(worker.read_state(archive))
+        archive.with_suffix(".rosettes-done-" + worker.sha256(state).hexdigest()).write_bytes(b"")
+        for _ in range(3):
+            self.idle(self.new_miner())
         self.assertTrue(self.next_gold())
 
     def test_given_back_once_not_at_every_restart(self):

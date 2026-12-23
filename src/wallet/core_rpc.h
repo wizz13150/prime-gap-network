@@ -15,18 +15,18 @@ struct CoreEpoch {
 };
 struct CoreRpcResult {QJsonValue value;QString error;bool applicationError{};std::optional<int> applicationCode;};
 // One block is the unit of the raw chain reads (the published-gap reader asks for one block
-// at a time, 16 per batch), and Core refuses any block above MAX_BLOCK_WEIGHT weight units
+// at a time, 16 per batch), and Core refuses any block above MAX_BLOCK_SERIALIZED_SIZE bytes
 // (consensus/consensus.h of the Core this node is built from). A transaction cannot be
 // split across calls, so the bound for reading one is that of a block, not a larger guess:
 // it does not grow with the chain. The coinbase of a Gold block carries the winning proof
 // and the near-miss claims; the largest on the real chain (block 34) is 434,000 bytes.
-inline constexpr qsizetype CoreMaxBlockWeight=2000000;
+inline constexpr qsizetype CoreMaxBlockBytes=2000000;  // MAX_BLOCK_SERIALIZED_SIZE, witness included
 // getrawtransaction of one transaction as hex: a serialised transaction is at most
-// MAX_BLOCK_WEIGHT bytes (one weight unit per witness byte, four per other byte).
-inline constexpr qsizetype CoreBlockTransactionResponseBytes=2*CoreMaxBlockWeight+1024;
+// as long as its block.
+inline constexpr qsizetype CoreBlockTransactionResponseBytes=2*CoreMaxBlockBytes+1024;
 // getblock with verbosity 1: the header fields plus one 64-digit id per transaction, and a
-// valid transaction weighs at least 240 units (MIN_TRANSACTION_WEIGHT).
-inline constexpr qsizetype CoreBlockIdListResponseBytes=(CoreMaxBlockWeight/240)*70+4096;
+// valid transaction has at least 60 bytes (MIN_TRANSACTION_WEIGHT is 240 units, four a byte).
+inline constexpr qsizetype CoreBlockIdListResponseBytes=(CoreMaxBlockBytes/60)*70+4096;
 // A read passes `explicitLimit` only when its response is one block's worth of data.
 inline qsizetype coreRpcResponseLimit(const QString& method,qsizetype explicitLimit=0){
  if(explicitLimit>0)return explicitLimit;

@@ -151,10 +151,27 @@ static void RuleTable()
     const auto p = PriorAnchorFrom1b003fb5;
     Need(p > k && autonomous.prior_anchor_from == p && autonomous.prior_anchor_reach == PriorAnchorReach,
          "16 Dec 2026: the audits of 1b003fb5 are available before the report's block from a later height");
-    Need(PriorAnchorAllowed(autonomous, p, p - 1) && PriorAnchorAllowed(autonomous, p + 6, p) &&
-         !PriorAnchorAllowed(autonomous, p - 1, p - 2) && !PriorAnchorAllowed(autonomous, p + 7, p) &&
-         !PriorAnchorAllowed(autonomous, p, p) && !PriorAnchorAllowed(WeeklyAuditGoldRules, 1 << 20, (1 << 20) - 1),
+    // Below its height no time is read: six blocks, whatever the two times.
+    const auto six = [&](int32_t claim, int32_t anchor) {
+        return PriorAnchorAllowed(autonomous, claim, anchor, 0, 0) &&
+               PriorAnchorAllowed(autonomous, claim, anchor, int64_t{1} << 40, 0);
+    };
+    Need(six(p, p - 1) && six(p + 6, p) && !PriorAnchorAllowed(autonomous, p - 1, p - 2, 0, 0) &&
+         !PriorAnchorAllowed(autonomous, p + 7, p, 0, 0) && !PriorAnchorAllowed(autonomous, p, p, 0, 0) &&
+         !PriorAnchorAllowed(WeeklyAuditGoldRules, 1 << 20, (1 << 20) - 1, 0, 0),
          "An earlier anchor: below the report's block, at most the reach, only on 1b003fb5 from its height");
+    // 23 Dec 2026 (Alex: "on va parler en temps, on ne parle plus en bloc"): from its height, at most two hours between
+    // the header times of the block before the ticket's and of the anchor, however many blocks.
+    auto timed = autonomous;
+    timed.timed_prior_anchor_from = p + 100;
+    const int64_t t{1800000000};
+    Need(PriorAnchorAllowed(timed, p + 99, p + 93, t + 99999, t) && !PriorAnchorAllowed(timed, p + 99, p + 92, t, t) &&
+         PriorAnchorAllowed(timed, p + 100, p + 1, t + PriorAnchorSeconds, t) &&
+         !PriorAnchorAllowed(timed, p + 100, p + 99, t + PriorAnchorSeconds + 1, t) &&
+         PriorAnchorAllowed(timed, p + 5000, p + 100, t, t) && !PriorAnchorAllowed(timed, p + 100, p + 100, t, t) &&
+         !PriorAnchorAllowed(timed, p + 100, 0, t, t) && PriorAnchorSeconds == 7200 &&
+         !autonomous.timed_prior_anchor_from,
+         "Two hours from the anchor to the block before the ticket's from the height, six blocks below it, on no other chain");
     autonomous.claim_anchor_from = autonomous.prior_anchor_from = 0;
     autonomous.prior_anchor_reach = 0;
     autonomous.ticket_unique_from = autonomous.autonomous_audits_from = 0;
@@ -241,6 +258,49 @@ static void SelfReservation()
     const auto unsalted = SelfLease(zero_generation, owner_key, owner, owner, identity, f.range);
     Need(!VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, unsalted, Budget),
          "A reservation needs a nonzero generation");
+}
+
+static void FourCards()
+{
+    // Robert and Alex, 23 Dec 2026: four GPUs for one identity, all its computers together.
+    const auto live = GoldChainRulesFor(*uint256::FromHex("551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"));
+    Need(live.four_cards_from == FourCardsFrom551f12d3, "551f12d3 reads the delivered time");
+    Need(!AutonomousAuditGoldRules.four_cards_from && !ClaimAnchorGoldRules.four_cards_from &&
+         !SelfReservationGoldRules.four_cards_from, "No other chain has the rule");
+    const int64_t from{1800000000};
+    auto four = SelfReservationGoldRules;
+    four.four_cards_from = from;
+    const auto key = Key(1);
+    const auto owner = GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()));
+    const auto admits = [&](const GoldChainRules& rules, int64_t issued, unsigned char number) {
+        Fixture f;
+        f.deadline = issued + 3600;
+        f.generation[0] = number;
+        f.generation[1] = 1; // never null
+        const auto lease = SelfLease(f, key, owner, owner, GoldSelfReservationIdentity(f.chain), f.range);
+        return VerifyGoldSelfReservation(f.chain, rules, f.request, f.range, owner, lease, Budget);
+    };
+    for (int byte{0}; byte < 256; ++byte) {
+        const auto number = static_cast<unsigned char>(byte);
+        const bool place = number % 32 < 4; // the two high bits are random
+        Need(FourCardsAllow(four, from + 3600, number) == place, "One of four places, for the ticket and the next one");
+        Need(FourCardsAllow(four, from + 3599, number), "A ticket issued before keeps its number until its end");
+        Need(FourCardsAllow(SelfReservationGoldRules, from + 3600, number), "Without the rule every number stands");
+    }
+    for (const unsigned char number : {0, 3, 32, 35, 64, 195}) Need(admits(four, from, number), "The first four GPUs");
+    for (const unsigned char number : {4, 31, 36, 63, 68}) {
+        Need(!admits(four, from, number), "The fifth GPU is refused");
+        Need(admits(four, from - 1, number), "Its ticket issued before the rule is not");
+        Need(admits(SelfReservationGoldRules, from, number), "Nor any ticket while the rule is off");
+    }
+    // The end alone is signed: once tickets last two hours, the issue time is two hours before it.
+    const int64_t two = from - 100000;
+    Need(ReservationIssued(uint64_t(from) + 7200, two) == uint64_t(from) &&
+         ReservationIssued(uint64_t(two) + 3599, two) == uint64_t(two) - 1 &&
+         ReservationIssued(uint64_t(two) + 7200, two) == uint64_t(two) && ReservationIssued(10, 0) == 0,
+         "Same issue time as the engine");
+    Need(FourCardsAllow(four, uint64_t(from) + 7199, 4, two) && !FourCardsAllow(four, uint64_t(from) + 7200, 4, two) &&
+         !FourCardsAllow(four, std::numeric_limits<uint64_t>::max(), 4, two), "Two hours before the end");
 }
 
 static void Window()
@@ -655,6 +715,43 @@ static void CountedWindow()
     other.begin()[1] = 2;
     Need(GoldSelfClosedCountKey(chain, chain) != GoldSelfClosedCountKey(chain, other) &&
          GoldSelfClosedCountKey(chain, other) != GoldSelfClosedCountKey(other, other), "One count per chain and block");
+}
+
+// Back to 1.48e20 on the same chain (Robert and Alex, 23 Dec 2026): places, inverse, closed ranges.
+static void MovedSearch()
+{
+    const auto& rules = ColourGoldRules;
+    Need(rules.ticket_move_from == 5000 && rules.ticket_move_back == 8000 && rules.ticket_closed_first == 4000 &&
+         rules.ticket_closed_from == TicketClosedFrom551f12d3, "551f12d3: the move as delivered");
+    RangePoolDefinition domain;
+    domain.width = Integer{"250000000000000"};
+    domain.slots = Integer{"1000000000"};
+    domain.origin = Integer{"150000000000000000000"};
+    const Integer first{"148000000000000000000"};
+    // Without a move nothing changes, and a place below the origin is no range.
+    Need(TicketGridOrigin(domain) == domain.origin && TicketRangeStart(domain, 7) == domain.origin + domain.width * 7 &&
+         !GoldPhysicalRange(domain, first) && *GoldPhysicalRange(domain, domain.origin + domain.width * 7) == 7,
+         "A chain that never moved keeps its places");
+    domain.move_from = rules.ticket_move_from;
+    domain.move_back = rules.ticket_move_back;
+    Need(TicketGridOrigin(domain) == first && TicketRangeStart(domain, 5000) == first &&
+         TicketRangeStart(domain, 12999) + domain.width == domain.origin, "8,000 tickets from 1.48e20 to 1.50e20");
+    for (const uint64_t range : {0ULL, 3293ULL, 4093ULL, 4999ULL})
+        Need(TicketRangeStart(domain, range) == domain.origin + domain.width * range, "A past range never moves");
+    std::set<std::string> places;
+    for (uint64_t range = 0; range < 13000; ++range) {
+        const auto start = TicketRangeStart(domain, range);
+        const auto back = GoldPhysicalRange(domain, start);
+        Need(back && *back == range && places.insert(start.str()).second, "One range, one place, both ways");
+    }
+    Need(!GoldPhysicalRange(domain, first - domain.width) && !GoldPhysicalRange(domain, first + 1) &&
+         !GoldPhysicalRange(domain, domain.origin + domain.width * 5000), "No range elsewhere");
+    const int32_t from = rules.ticket_closed_from;
+    Need(TicketRangeOpen(rules, 3999, from) && TicketRangeOpen(rules, 4000, from - 1) && !TicketRangeOpen(rules, 4000, from) &&
+         !TicketRangeOpen(rules, 4999, from + 5) && TicketRangeOpen(rules, 5000, 1) && TicketRangeOpen(rules, 12999, from) &&
+         !TicketRangeOpen(rules, 13000, 1), "Which ranges take a ticket, block by block");
+    Need(TicketRangeOpen(FrontierGoldRules, 4000, from) && TicketRangeOpen(ReportAuditGoldRules, 99999, from),
+         "The other chains are untouched");
 }
 
 // Every ticket audited (Alex, 10 Dec 2026): a chain with report_audits_from audits every report of a
@@ -1133,6 +1230,44 @@ static void TicketRosettes()
     ledger.emplace(uint256::ONE, gold);
     Need(RosetteReport(RosetteReportsAt(ledger, 1), gold_claim) == &ledger.at(uint256::ONE),
          "A Gold's rosettes keep their report, whatever the height");
+
+    // A ticket audited at 5 becomes a Gold whose audit enters block 7, with a rosette of that ticket. Block 8 reads the
+    // rosettes of block 7 again to pay them: on the audit block 7 knew, or no block could follow it.
+    auto early = ticket, late = ticket;
+    early.report.height = 5;
+    late.report.height = 7;
+    early.report.commitment.root = late.report.commitment.root = Work(60, 1);
+    auto rosette = ticket_claim;
+    pgn::core::detail::Writer gap{{}, EncodingLimits{0, 4096, 32, 0}};
+    gap.domain("PGN certified gap V2");
+    gap.integer(Integer{8255});
+    gap.integer(Integer{40});
+    rosette.evidence.scientific_bytes = gap.data;
+    FactView settled{CoinsViewEmpty::Get()};
+    settled.facts.emplace(EarlyTicketRangeKey(chain, 7), FactClaim{Work(60, 1), Work(61, 1)});
+    settled.facts.emplace(EarlyGoldAuditRequestKey(chain, uint256::ONE), FactClaim{Work(60, 1), Work(61, 2)});
+    CBlockIndex sixth, seventh;
+    sixth.nHeight = 6;
+    seventh.nHeight = 7;
+    seventh.pprev = &sixth;
+    Need(RosetteAuditKnownAt(sixth, sixth) && !RosetteAuditKnownAt(seventh, sixth) && RosetteAuditKnownAt(seventh, seventh),
+         "An audit is known from the block after the one that carries it");
+    const fs::path folder{fs::temp_directory_path() / "pgn-rosette-audit-test"};
+    const NativeRequestHistoryArchive no_blocks{folder, 1 << 20};
+    const auto rows = [&](const CBlockIndex& claimed_on) {
+        NativeAuditLedger read;
+        read.audit_chain = chain;
+        read.emplace(uint256{2}, early);
+        read.emplace(uint256::ONE, late);
+        Need(AppendRosetteAuditSources(settled, seventh, claimed_on, no_blocks, {rosette}, domain, read), "Both audits are held");
+        return read;
+    };
+    const auto then = rows(sixth), now = rows(seventh);
+    Need(then.size() == 1 && then.begin()->second.report.height == 5, "Block 7 is read again on the audit of block 5");
+    Need(now.size() == 2, "Block 8 may use both");
+    const RosetteReports twice{{uint256::ONE, &late}, {uint256::ONE, &early}};
+    Need(RosetteReport(twice, rosette, 7) == &early && RosetteReport(twice, rosette, 8) == &late &&
+         !RosetteReport(twice, rosette, 5), "The leaderboard reads a rosette on an audit its block knew");
 }
 
 int main()
@@ -1141,6 +1276,7 @@ int main()
     try {
         RuleTable();
         SelfReservation();
+        FourCards();
         Window();
         CountedWindow();
         FrontierRule();
@@ -1149,6 +1285,7 @@ int main()
         LeaseWire();
         OwnerCache();
         ReportAudits();
+        MovedSearch();
         UniqueTickets();
         TicketRosettes();
         ReceiptGate();

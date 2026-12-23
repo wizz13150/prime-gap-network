@@ -10,13 +10,18 @@ from time import monotonic, time
 
 from genesis_audit_queue import exact_audit_states, settled_audit_requests
 from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, ReportBatch
-from gold_chain_rules import rules_for
+from gold_chain_rules import reserved_seconds, rules_for
 from horizon_gold_proof import canonical_hex
-from lease_epoch import TICKET_HOUR_SECONDS
 from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
 
 
 MAX_CACHED_SETTLED = 65_536
+
+
+def audited_reports(gateway):
+    """The requests whose two audits are done on this node: AutonomousRounds.audited_reports."""
+    rounds = getattr(getattr(gateway, "open_audits", None), "autonomous", None)
+    return frozenset() if rounds is None else rounds.audited_reports()
 
 
 class _TicketWithoutBatch(CoreObservationError):
@@ -203,6 +208,7 @@ class CompactGoldBatches:
         parent, winner = payload["head_hash"], payload["request_id"]
         head = g._ready_head(parent, "Gold report batch")
         key = g.genesis,parent,winner
+        audited = audited_reports(g) or ()  # read before the write lock: its own lock can wait for Core
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 # An accepted place may have arrived after the ordinary staging
@@ -236,14 +242,15 @@ class CompactGoldBatches:
                         JOIN compact_gold_assignments a USING(genesis,request_id)
                         JOIN compact_gold_deposits d USING(genesis,request_id,proof)
                         WHERE m.genesis=? AND m.parent=? AND m.winner=? AND b.block IS NULL
-                        AND d.deadline<=? LIMIT 1""", (*scope, now)).fetchone()
+                        AND d.deadline<=? AND m.request_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1""",
+                        (*scope, now, json.dumps(list(audited)))).fetchone()
                     if expired:
                         db.execute("DELETE FROM compact_gold_batch_members WHERE genesis=? AND parent=? AND winner=?", scope)
                         db.execute("DELETE FROM compact_gold_batches WHERE genesis=? AND parent=? AND winner=?", scope)
                         batch = None
                 if batch is None:
                     batch_owner = winner
-                    root = self._create(db, key, head["head_height"] + 1, retry=retry)
+                    root = self._create(db, key, head["head_height"] + 1, retry=retry, audited=audited)
                 else:
                     batch_owner, root = batch
                 position,path = db.execute("""SELECT position,path FROM compact_gold_batch_members
@@ -646,12 +653,13 @@ class CompactGoldBatches:
                 excluded.update(members)
 
     def _hour_over(self, block):
-        """Only under the one-report rule. A place known without its signed hour keeps its ticket one hour
-        after its block at most: the ticket was issued before that block."""
+        """Only under the one-report rule. A place known without its signed hour keeps its ticket as long as a ticket
+        issued with its block at most: it was issued before."""
         header = self.gateway._call("getblockheader", [block])
         if type(header) is not dict or header.get("hash", block) != block or type(header.get("time")) is not int:
             raise CoreObservationError("Incomplete report placement time")
-        return header["time"] + TICKET_HOUR_SECONDS <= int(getattr(self.gateway.ticket_assignments, "clock", time)())
+        over = header["time"] + reserved_seconds(self.gateway.genesis, header["time"])
+        return over <= int(getattr(self.gateway.ticket_assignments, "clock", time)())
 
     def _expired_owners(self, requests):
         """(request, owner) of the archived reports: their signed hour is known and over."""
@@ -948,7 +956,7 @@ class CompactGoldBatches:
                 remaining -= len(script)
                 yield request, identity, script, proof
 
-    def _create(self, db, key, height=None, *, retry=None):
+    def _create(self, db, key, height=None, *, retry=None, audited=()):
         genesis,parent,winner=key
         if height is None and rules_for(genesis).autonomous_audits_from:
             height = self.gateway._call("getblockheader", [parent])["height"] + 1
@@ -968,34 +976,50 @@ class CompactGoldBatches:
                             (genesis,parent)).fetchone()
         early = _early_pledges(self.gateway)
         if rules_for(genesis).autonomous_audits_active(height):
-            # Freeze only a batch that fits with a maximal proof, claim and payment reserve.
-            from gold_audit_proof import GOLD_BLOCK_RESERVE_BYTES, GOLD_MAX_BASE_BYTES
-            from gold_publication import MAX_PROOF_HEX
-            budget = GOLD_MAX_BASE_BYTES - GOLD_BLOCK_RESERVE_BYTES - (MAX_PROOF_HEX + MAX_GOLD_CLAIM_HEX) // 2
+            # Freeze only a batch that fits with the proof, a maximal claim and the payment reserve.
+            from gold_audit_proof import GOLD_BATCH_REST_BYTES, GOLD_BLOCK_RESERVE_BYTES, GOLD_MAX_BASE_BYTES
+            budget = GOLD_MAX_BASE_BYTES - GOLD_BLOCK_RESERVE_BYTES - GOLD_BATCH_REST_BYTES - MAX_GOLD_CLAIM_HEX // 2
             now = int(getattr(self.gateway.ticket_assignments, "clock", time)())
             limit = 1 if frozen or early else MAX_REPORT_BATCH
-            candidates, scripts = [], []
+            settlement = getattr(self.gateway, "gold_settlement", None)
+            admits = (settlement.admitted_deposits if settlement is not None and settlement.autonomous_admits is None
+                      else None)
             columns = ",".join("r." + field for field in fields.split(","))
-            for *row, script in db.execute(f"""SELECT {columns},d.script
+            # First the tickets whose hour ends first: a report left out of more than prior_anchor_reach blocks loses
+            # the draw of its finished audits, and both are computed again (ticket 414 of bench zero-doublon67,
+            # 22 Dec 2026: 42 places a block, given by range number).
+            staged = db.execute(f"""SELECT {columns},d.script
                     FROM compact_gold_reports r JOIN compact_gold_assignments a USING(genesis,request_id)
                     JOIN compact_gold_deposits d USING(genesis,request_id,proof)
-                    WHERE r.genesis=? AND r.parent=? AND d.deadline>?
-                    ORDER BY r.request_id<>?,r.range_hex,r.request_id LIMIT ?""",
-                    (genesis,parent,now,winner,limit)):
-                budget -= len(script) + 11  # zero amount and CompactSize script length
-                if budget < 0:
-                    break
-                candidates.append(row)
-                scripts.append(script)
-            if not candidates or candidates[0][0] != winner:
+                    WHERE r.genesis=? AND r.parent=?
+                    AND (d.deadline>? OR r.request_id IN (SELECT value FROM json_each(?)))
+                    ORDER BY r.request_id<>?,d.deadline,r.request_id LIMIT ?""",
+                    (genesis,parent,now,json.dumps(list(audited)),winner,limit))
+            candidates, following = [], next(staged, None)
+            if following is None or following[0] != winner:
                 raise InvalidScope("Missing or expired winning deposit")
-            settlement = getattr(self.gateway, "gold_settlement", None)
-            if settlement is not None and settlement.autonomous_admits is None:
-                # The block carries only what Core accepts on this parent. The others keep their report.
-                verdicts = settlement.admitted_deposits(parent, height, scripts, winner=0)
-                if not verdicts[0]:
+            # A place costs its script, a zero amount and the CompactSize script length.
+            while following is not None and len(following[-1]) + 11 <= budget:
+                # The block carries only what Core accepts on this parent. The others keep their report, and their
+                # room goes to the next ones: a block after a full one carried 14 to 19 reports instead of 42, the
+                # reports of the block before took the other places (same bench). Twice the room is asked at once.
+                rows, scripts, asked = [], [], 2 * budget
+                while following is not None and len(following[-1]) + 11 <= asked:
+                    *row, script = following
+                    asked -= len(script) + 11
+                    rows.append(row)
+                    scripts.append(script)
+                    following = next(staged, None)
+                verdicts = (admits(parent, height, scripts, winner=None if candidates else 0) if admits
+                            else [True] * len(rows))
+                if not candidates and not verdicts[0]:
                     raise InvalidScope("The winning ticket is no longer open to its owner on this branch")
-                candidates = [row for row, admitted in zip(candidates, verdicts, strict=True) if admitted]
+                for row, script, admitted in zip(rows, scripts, verdicts, strict=True):
+                    if admitted and len(script) + 11 <= budget:
+                        candidates.append(row)
+                        budget -= len(script) + 11
+            if not candidates:
+                raise InvalidScope("Missing or expired winning deposit")
             batch = self.report_batch(genesis, candidates, owned=True)
             self._store(db, key, batch, candidates, owned=True)
             return batch.root
@@ -1452,9 +1476,13 @@ class CompactGoldBatches:
         g._ready_head(head["head_hash"], "Gold report inclusion")
         result = {"schema": "PGN_LIGHT_COMPACT_INCLUSION_V1", **head, "request_id": request,
                   "inclusion": inclusion, "staged_here": staged_here, "confirmed_report": canonical,
-                  "audit_anchor_recovery": recoverable}
+                  "audit_anchor_recovery": recoverable, "audited": request in (audited_reports(g) or ())}
         if unbound is not None and inclusion is None:
             result["unbound_ticket"] = unbound
+            rules = rules_for(g.genesis)
+            if rules.steady_target_from:
+                header = g._call("getblockheader", [head["head_hash"]])
+                result["one_payment_per_gap"] = rules.one_payment_per_gap(header.get("mediantime"))
         if early:
             result["early_receipt"] = early_receipt
         return result

@@ -2822,7 +2822,8 @@ bool Chainstate::FlushStateToDisk(
         // Local cache policy, not a block validity or history-length limit.
         // PGN journal composition checks the complete buffered trail. Keep that
         // pending batch bounded, using the same atomic UTXO/head/history write.
-        constexpr size_t native_journal_batch_steps{128};
+        // Each new block checks the whole batch again: 128 blocks of today cost a new node more than their science.
+        constexpr size_t native_journal_batch_steps{16};
         const auto& fact_trail=CoinsTip().GetStagedPgnFactHistory();
         const auto& issuance_trail=CoinsTip().GetStagedPgnIssuanceHistory();
         const bool bounded_native_batch=(mode==FlushStateMode::IF_NEEDED||mode==FlushStateMode::PERIODIC)&&
@@ -4555,6 +4556,10 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
         maxBlockWeight = 7663464; // Heaviest Block, 2082092
     if (GetBlockWeight(block) > maxBlockWeight) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-weight", strprintf("%s : weight limit failed", __func__));
+    }
+    // The weight counts a witness byte once and a base byte four times: this keeps the whole block within 2 MB.
+    if (block.nTime > 1706630867 && ::GetSerializeSize(TX_WITH_WITNESS(block)) > MAX_BLOCK_SERIALIZED_SIZE) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-size", strprintf("%s : size limit failed", __func__));
     }
 
     return true;

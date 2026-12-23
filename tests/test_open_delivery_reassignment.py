@@ -67,7 +67,7 @@ class Reassignment(unittest.TestCase):
         return worker.OpenAuditJob(OpenGoldAuditOpening.from_wire(item["opening"]), item["work"])
 
     def compute(self, service, job, *, offline=False):
-        cycle = SimpleNamespace(client=None, script=f.AUDITOR, outbox=SimpleNamespace(root=self.root),
+        cycle = SimpleNamespace(client=SimpleNamespace(genesis=CHAIN), script=f.AUDITOR, outbox=SimpleNamespace(root=self.root),
                                 _report_state_lock=None, note_completed_computation=lambda: None,
                                 _ready_head=lambda: self.core.head, sign=lambda msg: f.sign(f.AUDITOR, msg))
         miner = worker.CompactAuditHandoff(cycle, self.native, lambda a, m, s: f.verify(a, s, m), lambda _: None)

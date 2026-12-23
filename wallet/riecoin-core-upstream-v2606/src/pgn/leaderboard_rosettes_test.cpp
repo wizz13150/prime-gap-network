@@ -48,6 +48,16 @@ int main(int argc,char** argv){try{
     need(replay.Json().write()==initial,"replayed report not counted twice");
     LeaderboardRosettes today;today.Observe(example,root,false,hash);today.Observe(example,root,true,hash);
     for(const auto& count:today.counts)need(count==0,"earlier record not recounted today");
+    // One logarithm per record gives the same verdicts and the same merit as one per question.
+    for(const uint64_t gap:{1100u,1280u,1286u,1300u,1392u,1862u,1864u,1866u,1900u})for(const Integer lower:{Integer{"150000000000000000001"},Integer{"150900000000000000007"}}){
+        const auto bounds=naturalLogBounds(lower,{192,128},{1024,256,256});
+        for(int target=20;target<=42;++target)for(const int denominator:{1,3,10})
+            need(CompareLeaderboardGap(bounds,Integer{gap},Integer{target*denominator+denominator/2},Integer{denominator})==
+                 compareMerit(lower,Integer{gap},Integer{target*denominator+denominator/2},Integer{denominator},{192,128},{1024,256,256}),"shared logarithm changes no verdict");
+        LeaderboardRosetteTotals direct,shared;direct.ObserveLargestGap(lower,gap);shared.ObserveLargestGap(gap,MeritOfLeaderboardGap(bounds,gap));
+        need(direct.largest_gap==gap&&shared.largest_gap==gap&&direct.largest_gap_merit_hundredths==shared.largest_gap_merit_hundredths&&
+             direct.largest_gap_merit_above_40==shared.largest_gap_merit_above_40&&shared.largest_gap_merit_hundredths,"shared logarithm changes no merit");
+    }
     LeaderboardRosettes missing;missing.Observe(body("150000000000000000001",1900,""),root,true,hash);
     need(missing.complete[0]&&missing.counts[0]==1,"Q does not require moving target");
     need(!missing.complete[1]&&!missing.Json()["g"].exists("count"),"missing target never fake zero");
@@ -66,7 +76,7 @@ int main(int argc,char** argv){try{
     need(!unrelated.complete[0]&&unrelated.largest_gap_complete,"unavailable disclosure outside gap interval does not poison that interval");
     LeaderboardRosettes empty;for(size_t i=0;i<5;++i)need(empty.complete[i]&&empty.counts[i]==0,"known empty remains zero");
     need(empty.Json()["g"]["count"].get_str()=="0","RPC decimal string");
-    need(sizeof(LeaderboardRosetteTotals)==56,"fifty thousand retained row summaries occupy 2.8MB including largest-gap metadata");
+    need(sizeof(LeaderboardRosetteTotals)==64,"fifty thousand retained row summaries occupy 3.2MB including the largest gap and its merit");
     LeaderboardRosettes overflow;overflow.counts[1]=std::numeric_limits<uint64_t>::max();overflow.Add(1);
     need(!overflow.complete[1]&&!overflow.Json()["g"].exists("count"),"overflow cannot wrap to zero");
     std::cout<<"PASS "<<checks<<" checks; "<<rows<<" independent Decimal boundary cases\n";return 0;

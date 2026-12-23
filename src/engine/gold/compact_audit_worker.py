@@ -3,6 +3,7 @@
 from collections import OrderedDict, deque
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from hashlib import sha256
 from heapq import nsmallest
 from itertools import chain
@@ -25,7 +26,7 @@ from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAudi
                                WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport, WorkConfirmedReportMismatch,
                                WorkConnectionError, WorkOtherReportIncluded,
                                WorkAuditOfferRejected, WorkPlanInactive, WorkReceiptRejected,
-                               WorkServiceUnavailable)
+                               WorkRoundAlreadyAudited, WorkServiceUnavailable)
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
 from open_gold_audits import OpenGoldAuditOpening, place_from_wire
@@ -70,6 +71,8 @@ OPEN_REPORTS_PER_REQUEST = 8
 OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
+ROSETTES_AGAIN_SECONDS = 3600  # a proof its node refused that many times is offered again after an hour
+GOLD_FLOOR = 55, 2  # 27.5: Core never goes below (TestnetGoldFloorQ16, native_elapsed_retarget.h)
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
 CONFIRMATION_PATIENT_ATTEMPTS = 10
 SETTLED_ELSEWHERE = "Gold ticket settled for its next holder. Local report set aside."
@@ -252,9 +255,11 @@ class CompactAuditHandoff:
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
         self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
         self._handover = None                  # the worker that empties the handover queue
+        self._handover_idle = True
         self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
         self._rosette_scan = self._pending_rosettes()
+        self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
         self._tickets_scanned, self._catch_up_at = False, 0.0  # _catch_up_tickets; None once nothing is left
         self._ticket_scan = self._tickets_without_gold()
@@ -265,16 +270,18 @@ class CompactAuditHandoff:
         self._lookup_lock = Lock()
         self._lookup_wake = Event()
         self._head_new = False  # set by _head_moved: the next back-off starts again from 1 s
-        watchers = getattr(self.client, "head_watchers", None)
-        if isinstance(watchers, list):
-            watchers.append(self._head_moved)
         self._lookup_waiting = []
         self._lookup_asked_at = None
-        # An audit is taken when its calculation is next (request_lookup), not a whole ticket before: meanwhile
-        # another miner computes it too, and the slower one works for nothing (17 Dec 2026).
+        # A pushed head can refresh a report without authorizing another take.
         self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
         self._node_reading = False  # the node of the last round had not read the new block yet
         self._lookup_withdrawn = self._taking = False
+        self._held_rebind = None
+        self.rebind_wake = Event()
+        self._rebinding = Lock()
+        watchers = getattr(self.client, "head_watchers", None)
+        if isinstance(watchers, list):
+            watchers.append(self._head_moved)
 
     def request_lookup(self, *, min_interval=0.0):
         """Ask the background relay lookup (prepare_audits) to look again now, out of its back-off.
@@ -308,13 +315,19 @@ class CompactAuditHandoff:
     def _begin_take(self):
         """One decision with withdraw_lookup: either this take comes back to the loop, or it is never signed."""
         with self._lookup_lock:
-            self._taking = self._may_take()
-            return self._taking
+            if not self._may_take():
+                return False
+            self._taking = True
+            return True
 
     def _head_moved(self, head):
         """A new head may carry this miner's audits: the lookup looks now, without asking for an audit to take
         (Astra, 20 Dec 2026: request_lookup would allow a take ahead of the ticket loop)."""
         self._head_new = True  # the back-off starts again from 1 s: the block's openings follow within seconds
+        with self._lookup_lock:
+            if self.autonomous is not None:
+                self._held_rebind = (head,)  # a fresh turn even if a reorg returns to the same head
+                self.rebind_wake.set()
         self._lookup_wake.set()
 
     def _lookup_found_nothing(self, asked):
@@ -389,6 +402,8 @@ class CompactAuditHandoff:
             except WorkServiceUnavailable:
                 raise
             except WorkConnectionError as observation_error:
+                if cancelled is not None and cancelled():
+                    return
                 if isinstance(observation_error, WorkConfirmedOtherReport):
                     # The chain kept another report of this miner for this request: look again at
                     # the next block only (a reorg), then set the copy aside once deep enough.
@@ -398,14 +413,20 @@ class CompactAuditHandoff:
                 try:
                     confirmed = self.client.settled_compact_report(head, report.request, report.owner)
                 except WorkConfirmedForAnotherMiner as elsewhere:
+                    if cancelled is not None and cancelled():
+                        return
                     # The hour of this ticket passed and its next holder finished the same
                     # request. Look again at the next block only, then set the copy aside.
                     settled_conflicts.add(report.request)
                     self._set_aside(path, state, report, elsewhere)
                     continue
                 except WorkConfirmedReportMismatch:
+                    if cancelled is not None and cancelled():
+                        return
                     self._defer_confirmation(report.request, head)
                     continue
+                if cancelled is not None and cancelled():
+                    return
                 if confirmed is None:
                     if not isinstance(observation_error, WorkConfirmedReportMismatch):
                         raise
@@ -414,6 +435,9 @@ class CompactAuditHandoff:
                     # Preserve a superseded local report and recheck after a reorg.
                     settled_conflicts.add(report.request)
                 continue
+            # The reply can outlive its head, even across a return to the same hash.
+            if cancelled is not None and cancelled():
+                return
             if retry is not None:
                 with self._files:
                     self._confirmation_retries.pop(report.request, None)
@@ -445,6 +469,8 @@ class CompactAuditHandoff:
                 ready = self._ready(path,None,report)
                 if ready is not None:
                     try:
+                        if cancelled is not None and cancelled():
+                            return
                         # The backup Core verifies the receipt against its own chain.
                         self._share(head,report.request,ready)
                     except WorkReceiptRejected:
@@ -465,6 +491,8 @@ class CompactAuditHandoff:
                             except WorkOtherReportIncluded:
                                 continue
                             inclusion = observation.get("inclusion")
+            if cancelled is not None and cancelled():
+                return
             settled = observation.get("confirmed_report") is not None or (
                 inclusion is not None and "settlement" in inclusion)
             if settled and self._settled_too_recently(report, state, observation, inclusion):
@@ -487,28 +515,42 @@ class CompactAuditHandoff:
                         except ValueError as error:
                             self._attention("Retained reservation needs attention", error)
                             continue
-                        if lease.deadline <= time():
+                        # Both audits done, it waits for its block without an hour, signed again on each new head.
+                        if lease.deadline <= time() and observation.get("audited") is not True:
                             continue
+                    if cancelled is not None and cancelled():
+                        return
                     signature = self.cycle.sign(report.challenge(head))
+                    if cancelled is not None and cancelled():
+                        return
                     try:
                         extras = {"deposit": state["deposit"]} if state.get("deposit") else {}
                         self.client.stage_compact_report(state["anchor"], head, report, signature, **extras)
-                    except WorkPlanInactive:
-                        # Keep the report for a possible reorg, while this plan
-                        # is ineligible at the exact requested head.
+                    except (WorkPlanInactive, WorkRoundAlreadyAudited):
+                        # A spare can see a closed range before its settlement.
+                        # Keep it for a reorg without vetoing another winner.
                         continue
                     except WorkConnectionError as error:
+                        if cancelled is not None and cancelled():
+                            return
                         # E can pass in flight. A refusal to re-stage this retained
                         # report must not veto an unrelated winner. Retry next scan.
                         response = error.observation or {}
                         if (not reserved or response.get("route") != "/v1/planned-report"
                                 or response.get("http_status") not in (400, 503)):
                             raise
+                        if response["http_status"] == 503:
+                            # Leave this turn pending without displacing a newer block.
+                            with self._lookup_lock:
+                                if self._taking and self._held_rebind == (head,):
+                                    self._held_rebind = (head,)
                         self._attention("Retained report not re-staged. Will recheck inclusion.", error)
                         continue
                     # The request path can be reused by a new lease while the
                     # acknowledgement is in flight. Never restore an old snapshot.
                     with self._files:
+                        if cancelled is not None and cancelled():
+                            return
                         if path.is_file() and read_state(path) == state and state["staged_parent"] != head:
                             state["staged_parent"] = head
                             atomic_bytes(path, canonical_bytes(state) + b"\n")
@@ -527,6 +569,8 @@ class CompactAuditHandoff:
                         self.status("Gold accepted · rosette publication will retry")
                         continue
                 with self._files:
+                    if cancelled is not None and cancelled():
+                        return
                     detailed.unlink(missing_ok=True)
                     self._retire_files(path, report.request)
                 continue
@@ -581,8 +625,9 @@ class CompactAuditHandoff:
         """Where an archive that stays notes its offer done. None: its proof file alone tells what is left to offer."""
         if not path.suffix.startswith(_LATE_ARCHIVES + ((".settled",) if self._tickets_taken else ())):
             return None
-        # Two archives can share a request, but have different blinding factors.
-        return path.with_suffix(".rosettes-done-" + sha256(canonical_bytes(state)).hexdigest())
+        # Two archives can share a request, but have different blinding factors. Until 23 Dec 2026 the mark was named
+        # "done", and a node could still drop what it had answered for: those are offered once more.
+        return path.with_suffix(".rosettes-kept-" + sha256(canonical_bytes(state)).hexdigest())
 
     def _early_rosettes(self, path, state, report):
         """Queue the rosettes of a Gold as soon as a block carries its audit: Core takes them from then on.
@@ -618,11 +663,12 @@ class CompactAuditHandoff:
             while len(self._rosettes_handed) > 4096:
                 self._rosettes_handed.popitem(last=False)
             self._handovers.append((key, path, state, report, 0))
-            if self._handover is not None and self._handover.is_alive():
+            if not self._handover_idle and self._handover.is_alive():
                 return  # the worker takes it in turn
             try:
                 self._handover = Thread(target=self._hand_over, daemon=True, name="rosette-handover")
                 self._handover.start()
+                self._handover_idle = False
             except RuntimeError:
                 self._handovers.clear()
                 self._rosettes_handed.pop(key, None)
@@ -631,7 +677,9 @@ class CompactAuditHandoff:
         while True:
             with self._files:
                 if not self._handovers:
-                    return  # under the same lock as the queueing: an item added now starts a new worker
+                    # The thread is still alive as it returns, but it can no longer take another report.
+                    self._handover_idle = True
+                    return
                 key, path, state, report, failures = self._handovers.popleft()
             with self._rosette_lock:  # an ordinary offer finishes first; it skips its turn while this one runs
                 try:
@@ -842,6 +890,9 @@ class CompactAuditHandoff:
             computed = body["computed"]
             start, end = int(computed["start"]), int(computed["end"])
             numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
+            # The chain judges them with the target of the block that takes the report, not known yet: every gap that
+            # any target may still pay is handed over, and the node keeps those of that block (_below_window).
+            lowest = min((numerator, denominator), GOLD_FLOOR, key=lambda target: Fraction(*target))
             work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
             claims = []
             opened_roots = ((state["rosette_root"], state["gold_membership_root"])
@@ -849,7 +900,7 @@ class CompactAuditHandoff:
             for gap in computed["best"]:
                 lower = gap["lower_prime"]
                 prime, length = int(lower), int(gap["gap"])
-                minimum = minimum_gap_ratio(prime,numerator-3*denominator,denominator)
+                minimum = minimum_gap_ratio(prime,lowest[0]-3*lowest[1],lowest[1])
                 gold = minimum_gap_ratio(prime,numerator,denominator)
                 if minimum <= length < gold:
                     evidence = build(self.rosette_builder, work, computed,lower)
@@ -873,7 +924,7 @@ class CompactAuditHandoff:
         prepared.unlink(missing_ok=True)
 
     def _pending_rosettes(self):
-        """One pass on restart, paged independently of the open audit draw."""
+        """One pass on restart, then one an hour, paged independently of the open audit draw."""
         folder = self.cycle.outbox.root / "compact-audits"
         try:
             row = read_state(folder / "rosettes.cursor")
@@ -904,6 +955,9 @@ class CompactAuditHandoff:
     def _resume_rosette(self):
         prepared = next(self._rosette_scan, None)
         if prepared is None:
+            if monotonic() >= self._rosettes_again:
+                self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
+                self._rosette_scan = self._pending_rosettes()
             return
         suffix = prepared.suffix.removeprefix(".rosettes")
         late = "." + suffix.removeprefix("-")
@@ -972,48 +1026,20 @@ class CompactAuditHandoff:
                 self._rosettes_due.pop(request, None)  # set aside meanwhile: its settlement queued the same proof
                 return
         prepared = self._rosette_path(path)
-        attempts = prepared.with_name(prepared.name + ".attempts")
         try:
-            if attempts.is_symlink():
-                raise ValueError("Unexpected rosette retry link")
-            if attempts.is_file():
-                count = read_state(attempts)
-                if type(count) is not int or not 0 <= count <= ROSETTE_ATTEMPTS:
-                    raise ValueError("Invalid rosette retry count")
-                failures = max(failures, count)
-        except (OSError, ValueError, RecursionError) as error:
-            self._attention("Rosette retry count needs attention", error)
-            self._save_rosette_turn(prepared)
-            with self._files:
-                self._rosettes_due.pop(request, None)
-            return  # Preserve the proof and unreadable counter for a later restart.
-        try:
-            if failures < ROSETTE_ATTEMPTS:
-                detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
-                self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
+            detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
+            self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
         except (WorkConnectionError, WorkServiceUnavailable):
             self._save_rosette_turn(prepared)
             self.status("Gold accepted · rosette publication will retry")
             return  # the node or its gateway is unreachable: not an attempt, the Gold is already set aside
         except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
             due[3] = failures + 1
-            try:
-                atomic_bytes(attempts, canonical_bytes(due[3]))
-            except OSError as error:
-                self._attention("Rosette retry count kept in memory", error)
             self._save_rosette_turn(prepared)
+            self.status("Gold accepted · rosette publication will retry")
             if due[3] < ROSETTE_ATTEMPTS:
-                self.status("Gold accepted · rosette publication will retry")
                 return
-            self.status("Gold accepted · its rosettes could not be published")
-        else:
-            if failures == ROSETTE_ATTEMPTS:
-                self._save_rosette_turn(prepared)
-            elif failures:
-                try:
-                    attempts.unlink(missing_ok=True)
-                except OSError as error:
-                    self._attention("Rosette retry count needs attention", error)
+            # Never given up: the proof file stays, and the next pass over them offers it again (_pending_rosettes).
         with self._files:
             self._rosettes_due.pop(request, None)
 
@@ -1291,7 +1317,13 @@ class CompactAuditHandoff:
                     available[key] = replace(local[key], lease_scope=scope)
                     offered.append(slot)
                 # A retry on the same relay returns the same worker's leases.
-                batch = self._take_many(head, limit - len(grants), available, slots=offered, gateway=gateway)
+                batch = ()
+                try:
+                    batch = self._take_many(head, limit - len(grants), available, slots=offered, gateway=gateway)
+                finally:
+                    if not batch and not grants and self._lookup_asked_at is not None:
+                        with self._lookup_lock:
+                            self._taking = False
             except WorkServiceUnavailable:
                 continue
             except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
@@ -1307,7 +1339,7 @@ class CompactAuditHandoff:
 
     def prepare_audits(self, cancelled, limit, take=None):
         """Prefetch distinct local audits while a native ticket is running. `take`: at most that many of them."""
-        idle, reading_since = 1.0, None
+        idle, reading_since, refused = 1.0, None, set()
         take = limit if take is None else min(limit, take)
         warned = False
         while not cancelled():
@@ -1318,11 +1350,21 @@ class CompactAuditHandoff:
                 self._take_audits = take if self._lookup_asked_at is None or asked else 0
                 self._left_audits = self._taking = False
             try:
-                prepared.extend(self.open_audit_round(self.cycle._ready_head())[:limit])
+                found = self.open_audit_round(self.cycle._ready_head())[:limit]
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
+                prepared.extend(self.taken_ahead(found))
+                passed = {(audit.job.draw.report.identity, audit.job.draw.beacon, audit.slot)
+                          for audit in (() if prepared else found)}
+                if passed - refused and self._lookup_waiting:
+                    refused |= passed
+                    sleep(0.25)
+                    continue  # another miner had them: the next ones, while the ticket still computes
+                refused = set()  # the same ones again: the node has nothing else, the ticket starts at once
                 if prepared:
                     with self._lookup_lock:
-                        self._lookup_waiting = []  # answered by this very return: the next lookup waits to be asked
+                        # Open jobs already belong to this card when the gateway replies.
+                        self._lookup_waiting, self._taking = [], True
+                        self.rebind_wake.set()
                     if reached:
                         self._offer_rosettes_aside(cancelled)
                     return tuple(prepared)
@@ -1359,7 +1401,8 @@ class CompactAuditHandoff:
                     warned = True
             if prepared:
                 with self._lookup_lock:
-                    self._lookup_waiting = []
+                    self._lookup_waiting, self._taking = [], True
+                    self.rebind_wake.set()
                 return tuple(prepared)
             # The ticket loop waiting for this pass hears "nothing" first: it starts its ticket at once. Bench
             # zero-doublon56 (WIZZ, 21 Dec 2026): offering every due rosette here first held cards 19 to 23 s.
@@ -1376,6 +1419,23 @@ class CompactAuditHandoff:
             idle = min(60.0,idle*2)
             self._sleep_until_requested(remaining, cancelled)
         return ()
+
+    def taken_ahead(self, audits):
+        """These audits, the ones this miner holds first: it computes them with nothing left to ask. The others are
+        asked again when their turn comes, and replaced if another miner has them. () when it holds none."""
+        from autonomous_rounds import Slot
+        held, others = [], []
+        for audit in audits:
+            kept = self.autonomous is None or not isinstance(audit, Slot) or self.autonomous.take_ahead(self, audit)
+            (held if kept else others).append(audit)
+        return tuple(held + others) if held else ()
+
+    def take_following(self, audit):
+        """A refusal goes back to the ticket loop for replacement."""
+        try:
+            return bool(self.taken_ahead((audit,)))
+        except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError):
+            return None  # no decision, ask again before computing
 
     def compute(self, planned, *, submit=None):
         try:
@@ -1855,7 +1915,21 @@ class CompactAuditHandoff:
         card = getattr(self.client, "worker", 0)
         if card:
             body["worker"] = card  # voie B: this card asks for its own audits; the number is signed with the request
-        return self._open_audit_exchange(head, "work", body)
+        # The reply to an opened Gold can assign a job to this card before anything is signed: a withdrawn lookup must
+        # not ask. An autonomous audit is only offered. The node is still told of this miner's reports while its card
+        # computes: that hands their rosettes over (bench zero-doublon41) and retires the settled ones.
+        guarded = self._lookup_asked_at is not None
+        held_before = self._taking
+        if guarded and not self._begin_take():
+            return None if self.autonomous is None else self._open_audit_exchange(head, "work", body)
+        work = None
+        try:
+            work = self._open_audit_exchange(head, "work", body)
+            return work
+        finally:
+            if guarded and not held_before and not (work and work.get("answer")):
+                with self._lookup_lock:
+                    self._taking = False
 
     def _apply_open_audit_work(self, head, held, work, archive=None, *, retried="", hint=""):
         challenger = work.get("challenger")
@@ -1918,6 +1992,8 @@ class CompactAuditHandoff:
             remaining = []
             held = self._open_audit_reports(archive, remaining=remaining)
             work = self._open_audit_work(head, held)
+            if work is None:
+                return ()
             self._round_reached = True
             self._node_reading = work.get("reading") is True
             retried = self._restart_hint.removeprefix("cold:")
@@ -1948,6 +2024,9 @@ class CompactAuditHandoff:
                 page = dict(remaining[start:start + OPEN_REPORTS_PER_REQUEST])
                 try:
                     more = self._open_audit_work(head, page)
+                    if more is None:
+                        self._round_reached = False
+                        break
                     hint = self._apply_open_audit_work(head, page, more, retried=retried, hint=hint)
                 except WorkServiceUnavailable:
                     self._round_reached = False
@@ -2031,7 +2110,7 @@ class CompactAuditHandoff:
         def send():
             # Only a positive reply for this exact subject confirms delivery to
             # this relay. Neither that reply nor the calculation is a receipt.
-            label = f"Ticket {job.opening.audit.report.range_number + 1}"
+            label = f"Ticket {rules_for(self.client.genesis).ticket_number(job.opening.audit.report.range_number)}"
             try:
                 try:
                     reply = self._open_audit_exchange(self.cycle._ready_head(), "answer", body)
@@ -2393,6 +2472,9 @@ class CompactAuditHandoff:
         head = self.client.compact_audit_retry_head(head, gateway)
         if paired:
             lookup["paired"] = True
+        # Direct audit-only calls have no competing ticket lookup to withdraw.
+        if self._lookup_asked_at is not None and not self._begin_take():
+            return ()
         signature = self.cycle.sign(dialogue_challenge(chain,head,actor,"take",lookup))
         response, gateway = self.client.exchange_compact_audit(
             head, "take", dict(lookup, signature=signature), gateway=gateway, include_gateway=True)
@@ -2502,6 +2584,41 @@ class CompactAuditHandoff:
             for path in [path for path in self._answer_retries if not path.exists()]:
                 del self._answer_retries[path]
         self._catch_up_tickets(stopping)
+        self.rebind_held_reports(stopping)
+
+    def rebind_held_reports(self, stopping):
+        if not self._rebinding.acquire(blocking=False):
+            return
+        try:
+            self._rebind_held_reports(stopping)
+        finally:
+            self._rebinding.release()
+
+    def _rebind_held_reports(self, stopping):
+        # A reserved audit ends the lookup until the card is free. Its owner's
+        # previous report must still follow new blocks in the meantime.
+        turn = self._held_rebind
+        if turn is not None and self._taking and not stopping():
+            interrupted = False
+
+            def cancelled():
+                nonlocal interrupted
+                interrupted = interrupted or stopping() or self._held_rebind is not turn or not self._taking
+                return interrupted
+
+            try:
+                for _ in self._inspect(turn[0], rebind=True, cancelled=cancelled):
+                    pass
+            except WorkServiceUnavailable:
+                return  # retry on the next replay unless another block superseded it
+            except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, SubprocessError) as error:
+                if not cancelled():
+                    self._attention("Retained report needs attention", error)
+                return
+            with self._lookup_lock:
+                # A card may be offered work again before an interrupted scan returns.
+                if not interrupted and self._held_rebind is turn:
+                    self._held_rebind = None
 
     def _retry_remote(self, path, retained=None):
         """Deliver one retained answer; after a failure, wait longer before the next try.
