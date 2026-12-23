@@ -44,6 +44,11 @@ public:
  // Account operations stay on the verified owned Core; the view never owns keys.
  void walletRequest(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)>);
  WalletManager* walletManager()const{return walletManager_;}
+ // A wallet file already open in Core, by name: its state (getwalletinfo), then a copy written by Core itself, checked
+ // by Horizon and only then given its name. An existing file is never replaced. The answer: file, size, same_drive.
+ void readOpenWallet(const QString& name,WalletReply);
+ void backupWallet(const QString& name,const QString& destination,WalletReply);
+ QString walletBackupJournal()const{return runtimeDirectory_+"/wallet-backups.json";}
  void serviceWalletRequest(const QString&,const QJsonArray&,WalletReply);
  void importPrivateDescriptors(const QJsonArray&,bool scanHistory,std::function<void(QJsonValue,QString)>);
  QString networkGenesis()const{return profile_.genesisHash;}
