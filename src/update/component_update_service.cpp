@@ -558,7 +558,9 @@ ComponentUpdateService::ComponentUpdateService(ComponentUpdateDeployment deploym
     :QObject(parent),deployment_(std::move(deployment)),process_(new QProcess(this)),timer_(new QTimer(this)){
     timer_->setSingleShot(true);
 #ifdef Q_OS_WIN
-    process_->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args){args->flags|=CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS;});
+    // Nobody waits for the cleaning of old installations: it takes only what the computer leaves.
+    process_->setCreateProcessArgumentsModifier([this](QProcess::CreateProcessArguments* args){
+        args->flags|=CREATE_NO_WINDOW|(action_=="retire_installations"?IDLE_PRIORITY_CLASS:BELOW_NORMAL_PRIORITY_CLASS);});
 #endif
     connect(process_,&QProcess::readyReadStandardOutput,this,[this]{
         output_+=process_->readAllStandardOutput();

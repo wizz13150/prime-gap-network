@@ -3692,7 +3692,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }catch(const std::exception&){return {};}
    }));
   });
-  retry->start(25000);
+  // Well after the opening (Alex, 23 Dec 2026): 25 s after it, this cleaning read the disk for seven minutes while the node,
+  // its service and every tab were loading, on each computer that had just updated.
+  retry->start(600000);
  }
 #endif
  // Fit after Qt has resolved every page's minimum and the native title frame.
