@@ -1241,13 +1241,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  // Revealed reports of the current chain: Full Node reads its own Core, Light Miner the gateway.
  lensSources.fullNode=useLocalCore;
- lensSources.disclosures=[lightStatus,&inspectWallet,useLocalCore,installedGenesis](pgn::ui::NumberLensReply consume){
+ lensSources.disclosures=[lightStatus,&inspectWallet,useLocalCore,installedGenesis](pgn::ui::NumberLensReply consume,std::function<void(int,int)> progress){
   if(!useLocalCore&&!lightStatus){consume({},QStringLiteral("Revealed reports need a full node or the network gateway."));return;}
   pgn::wallet::readDisclosedReports(installedGenesis,useLocalCore?QStringLiteral("full_node"):QStringLiteral("light_gateway"),
    [lightStatus,&inspectWallet,useLocalCore](int offset,pgn::wallet::DisclosedPageReply reply){
     if(useLocalCore)pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));
     else lightStatus->readWorkView(QStringLiteral("tickets"),offset,100,{},std::move(reply));
-   },std::move(consume));
+   },std::move(consume),std::move(progress));
  };
  // Extremes per ticket: this machine's own reports in both modes; the gaps published in blocks on a full node.
  lensSources.genesis=installedGenesis;
