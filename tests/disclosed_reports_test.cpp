@@ -196,6 +196,10 @@ int main(int argc, char** argv)
             for (const auto& row : packet.value("rows").toArray()) joined.append(row);
         }
         require(joined == snapshot.value("rows").toArray(), "Packets lost or reordered rows");
+        // 45,000 tickets: past the 20,000 rows and 40,000 reports where the list and the export used to stop.
+        const auto months = collect(Chain{.rows = 45000}, &error);
+        require(error.isEmpty() && months.value("disclosed").toInt() == 45000 && !months.value("truncated").toBool(),
+                "A chain of 45,000 tickets was cut");
         const auto none = disclosurePackets(collect(Chain{.rows = 0}), 1);
         require(none.size() == 1 && none[0].value("rows").toArray().isEmpty(), "An empty chain gave no packet");
 

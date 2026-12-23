@@ -66,7 +66,7 @@ class DisclosedReportCollector
 {
 public:
     static constexpr int PageRows = 100;
-    static constexpr qint64 MaxListed = 40000;  // 400 pages at most.
+    static constexpr qint64 MaxListed = 1000000;  // the file export carries every one of them
 
     explicit DisclosedReportCollector(QString genesis) : m_genesis(std::move(genesis)) {}
 
@@ -183,7 +183,7 @@ public:
         return result;
     }
 
-    static constexpr qsizetype MaxRows = 20000;
+    static constexpr qsizetype MaxRows = 100000;  // rows drawn or listed: about five months at 680 tickets a day (23 Dec 2026)
 
 private:
     QString m_genesis, m_tip;
