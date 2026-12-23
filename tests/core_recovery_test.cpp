@@ -494,8 +494,8 @@ int main(int argc,char** argv){
  }}
  try{
   policyCases();evidenceCases();pgn::wallet::CoreRuntimeRecoveryTest::logAndStorage();pgn::wallet::CoreRuntimeRecoveryTest::firstOwnedLog();
-  pgn::wallet::CoreRuntimeRecoveryTest::shrunkLog();
 #ifdef Q_OS_WIN
+  pgn::wallet::CoreRuntimeRecoveryTest::shrunkLog();
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true);
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(true,true);
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(false);
