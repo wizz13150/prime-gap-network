@@ -275,10 +275,31 @@ public:
     }
     // The best Golds of the chain by merit, best first, with the best merit before each of them.
     struct Best { Award gold;double before{std::nan("")}; };
-    QVector<Best> bestGolds(qint64 offset,int limit)const{
+    // since: only the Golds found after this time; 0 for the whole chain.
+    QVector<Best> bestGolds(qint64 offset,int limit,qint64 since=0)const{
         QVector<Best> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
-        q.prepare("SELECT "+columns()+",best FROM award INDEXED BY award_merit WHERE grp=0 AND merit IS NOT NULL ORDER BY merit DESC,height LIMIT ? OFFSET ?");q.addBindValue(limit);q.addBindValue(offset);
+        q.prepare("SELECT "+columns()+",best FROM award INDEXED BY award_merit WHERE grp=0 AND merit IS NOT NULL"+QString(since>0?" AND time>?":"")+" ORDER BY merit DESC,height LIMIT ? OFFSET ?");if(since>0)q.addBindValue(since);q.addBindValue(limit);q.addBindValue(offset);
         if(q.exec())while(q.next()){Best b;b.gold=award(q);if(!q.value(14).isNull())b.before=q.value(14).toDouble();out.append(b);}return out;
+    }
+    // The feats of a period, from its Golds read once in chain order.
+    struct Feats { qint64 golds{};int bestHeight{};double best{std::nan("")};QString streakOwner;int streak{},streakEnd{};qint64 fastest{-1},slowest{-1};int fastestHeight{},slowestHeight{};QString day;int dayGolds{},dayHeight{}; };
+    Feats feats(qint64 since,qint64 dayOffset=0)const{
+        Feats f;if(!open_)return f;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,owner,merit FROM award WHERE grp=0 AND time>? GROUP BY height ORDER BY height");q.addBindValue(since);if(!q.exec())return f;
+        QString last;int run=0,before=0;qint64 at=0;QMap<qint64,QPair<int,int>> days;
+        while(q.next()){const int h=q.value(0).toInt();const auto time=q.value(1).toLongLong();const auto who=q.value(2).toString();++f.golds;if(!q.value(3).isNull()&&!(q.value(3).toDouble()<=f.best)){f.best=q.value(3).toDouble();f.bestHeight=h;}
+            run=who==last&&h==before+1?run+1:1;last=who;if(run>f.streak){f.streak=run;f.streakOwner=who;f.streakEnd=h;}
+            // A block may be dated before the one it follows: such a pair says nothing of a speed.
+            if(before==h-1&&at>0&&time>at){const auto took=time-at;if(f.fastest<0||took<f.fastest){f.fastest=took;f.fastestHeight=h;}if(took>f.slowest){f.slowest=took;f.slowestHeight=h;}}before=h;at=time;
+            auto& day=days[(time+dayOffset)/86400];if(!day.first++)day.second=h;}
+        for(auto it=days.cbegin();it!=days.cend();++it)if(it->first>f.dayGolds){f.dayGolds=it->first;f.dayHeight=it->second;f.day=QDateTime::fromSecsSinceEpoch(it.key()*86400).toUTC().toString("yyyy-MM-dd");}
+        return f;
+    }
+    // What two miners are compared on.
+    struct Figures { Miner miner;double best{std::nan("")};int streak{};QVector<qint64> golds; };
+    Figures figures(const QString& owner,int tip)const{
+        Figures f;if(!open_||owner.isEmpty())return f;for(const auto& m:miners(tip))if(m.owner==owner)f.miner=m;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,merit FROM award WHERE grp=0 AND owner=? GROUP BY height ORDER BY height");q.addBindValue(text(owner));
+        int run=0,before=-1;if(q.exec())while(q.next()){const int h=q.value(0).toInt();run=h==before+1?run+1:1;before=h;f.streak=std::max(f.streak,run);f.golds.append(q.value(1).toLongLong());if(!q.value(2).isNull()&&!(q.value(2).toDouble()<=f.best))f.best=q.value(2).toDouble();}
+        std::sort(f.golds.begin(),f.golds.end());return f;
     }
     // A block whose hash starts with these characters, for the search field.
     int blockLike(const QString& start)const{if(!open_||start.size()<4)return -1;SqlQuery q(base());q.prepare("SELECT height FROM block INDEXED BY block_hash WHERE hash>=? AND hash<? LIMIT 1");q.addBindValue(start);q.addBindValue(start+"g");return q.exec()&&q.next()?q.value(0).toInt():-1;}
