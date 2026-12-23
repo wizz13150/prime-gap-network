@@ -167,6 +167,7 @@ class SettledSignedHours(unittest.TestCase):
             return "aa" * 32 if method == "getblockhash" else block(ONE)
 
         page = PlannedWorkGateway.__new__(PlannedWorkGateway)
+        page.genesis = "00" * 32
         page._call = core
         page.genesis = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"  # shown numbers start 8000 higher
         rows = [dict(settlement_height=600, ticket_number="9903", miner_script=WIZZ),

@@ -40,6 +40,9 @@ int main(int argc,char** argv){
     const QJsonObject issuedOnly{{"issued_time",1793520000-3600},{"report_root","retained"},{"audit_deadline_time",1793520000+540}};
     require(ticketExpiryText(issuedOnly,QTimeZone(3600))=="2026-11-01 09:00");
     require(ticketExpiryText({{"report_root","retained"},{"audit_deadline_time",1793520000}},QTimeZone(3600))=="—");
+    // Two hours for a ticket issued at the change or later, one hour before it (Alex, 23 Dec 2026).
+    using pgn::wallet::reservedSeconds;
+    require(reservedSeconds(1793520000,1793520000)==7200&&reservedSeconds(1793519999,1793520000)==3600&&reservedSeconds(1793520000,0)==3600);
     for(const auto& invalid:QJsonArray{QJsonValue{},QJsonValue(true),QJsonValue("432"),QJsonValue(-1),QJsonValue(0),QJsonValue(1.5)})require(computeLeaseDeadlineText({{"deadline",invalid}})=="Unavailable");
     // The Issued cell (Robert, 8 December 2026): the issuer's time, else a real ledger record, never invented.
     const QJsonObject issuedAt{{"issued_time",1793520000},{"settlement_height",90}};

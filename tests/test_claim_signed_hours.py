@@ -17,7 +17,7 @@ class Claims:
 class ClaimSignedHours(unittest.TestCase):
     def test_unsettled_rows_take_the_claim_hour(self):
         gateway = PlannedWorkGateway.__new__(PlannedWorkGateway)
-        gateway._chain_claims = Claims()
+        gateway._chain_claims, gateway.genesis = Claims(), "00" * 32
         leases = [dict(request="a" * 64, miner_script="0014" + "11" * 20, state="audits_assigned"),
                   dict(request="b" * 64, ticket_request="c" * 64, miner_script="0014" + "33" * 20),
                   dict(request="a" * 64, miner_script="0014" + "11" * 20, settlement_height=318),

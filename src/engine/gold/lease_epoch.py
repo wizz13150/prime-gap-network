@@ -7,6 +7,7 @@ from hashlib import sha256
 from struct import iter_unpack, pack, unpack_from
 
 from gold_audit_dialogue import serialize
+from gold_chain_rules import ONE_HOUR
 from gold_ticket_plan import read_compact
 from horizon_gold_proof import canonical_hex
 from ticket_intent import _id, _script, early_ticket_challenge, scoped_audit_challenge
@@ -22,9 +23,10 @@ PRIVATE_FRESH_GOLD_GENESIS = "7fb1c946a860bba3202a2ff1624bc13eb957d6221a73b168dd
 GOLD_TESTNET_WINDOW = 10000
 GOLD_COMPLETE_68_BIT_RANGES = ((1 << 68) - 150_000_000_000_000_000_000) // 200_000_000_000_000
 GOLD_SHUFFLE_TAG = sha256(b"PGN/TRIAL/TICKET-WINDOW/1").digest()
-# A ticket without a report goes back to the pool one hour after its issue, on the issuer's clock.
+# Chains with an issuer only: a ticket without a report goes back to the pool one hour after its issue, on the issuer's
+# clock. The issuer-free chains read reserved_seconds (gold_chain_rules.py).
 # The signed 24-hour lease stays as it is: Core does not check it and the chain must not change.
-TICKET_HOUR_SECONDS = 60 * 60
+TICKET_HOUR_SECONDS = ONE_HOUR
 # A ticket already in a block waits for its miner's final receipt: only that miner holds the opening of its counts.
 # A miner that has not filed it a day after the hour E is treated as gone: the ticket shows Closed and its
 # auditors are no longer relaunched. A late receipt is still accepted; nothing is deleted (7 December 2026).

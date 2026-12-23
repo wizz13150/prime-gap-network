@@ -187,7 +187,7 @@ class Display(unittest.TestCase):
         self.head["head_hash"] = OTHER
         self.assertIsNone(self.preview())
 
-    def test_early_requires_exact_local_generation_and_expiry(self):
+    def test_early_requires_exact_local_generation_however_late(self):
         self.insert(evidence()[0], early=True)
         self.view["audits"] = []
         row = self.view["reports"][0]
@@ -204,7 +204,7 @@ class Display(unittest.TestCase):
         self.assertIsNone(self.preview())
         self.view = self.page()
         self.queue.clock = lambda: 100000
-        self.assertIsNone(self.preview())
+        self.assertEqual(self.preview()["pairs"], [[str(START + 11), "1250"]], "it still waits for its block")
 
     def test_a_report_of_the_moved_search_keeps_its_rosettes(self):
         # 23 Dec 2026: ticket number 1 is range 5000 of the chain. The report signs 5000, the page shows 1.

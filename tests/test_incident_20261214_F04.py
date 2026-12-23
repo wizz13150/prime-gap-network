@@ -5,7 +5,7 @@ from planned_work_gateway import PlannedWorkGateway
 
 class Hours(unittest.TestCase):
     def test_three_unsettled_claims_and_a_competing_owner_at_h318(self):
-        g=object.__new__(PlannedWorkGateway)
+        g=object.__new__(PlannedWorkGateway); g.genesis='00'*32
         owner='0014'+'37'*20
         signed={(f'{n:064x}',owner):1797275994-n for n in (1009,1005,920)}
         g._chain_claims=SimpleNamespace(signed_hours=lambda:signed)

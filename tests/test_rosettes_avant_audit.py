@@ -319,19 +319,49 @@ class Node(r.Case):
         self.new_head("e4" * 32)
         self.assertEqual(asked.count("getpgnauditstate"), 3)
 
-    def test_bounded_and_dropped_after_its_lifetime(self):
+    def test_a_near_miss_waits_for_its_block_however_late(self):
+        """Until 23 Dec 2026 the node dropped it after two hours: lost, when its miner was gone."""
+        a, = self.claims(1)
+        self.stage(a)
+        self.now += 40 * 86400
+        self.new_head("e1" * 32)
+        self.assertEqual(self.early(), 1, "no block carries its ticket yet")
+        self.core.audited.add(a.request)
+        self.new_head("e2" * 32)
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
+
+    def test_a_ticket_archived_by_a_node_cut_off_is_still_paid(self):
+        """Its report left the node at the end of its hour; the block that carries its audit is seen afterwards."""
+        a, = self.claims(1)
+        subject = _tagged_hash("PGN/GOLD/TICKET-AUDIT/1", _id(a.request) + _script(OWNER))
+        self.core.tickets[a.request] = _tagged_hash("PGN/GOLD/CERTIFIED-BATCH-REPORT/1", _id(r.GENESIS) + _id(subject))
+        self.stage(a)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DELETE FROM compact_gold_reports")
+            db.execute("CREATE TABLE expired_gold_reports (genesis TEXT, request_id TEXT, evidence TEXT)")
+            db.execute("INSERT INTO expired_gold_reports VALUES (?,?,json_object('owner',?))",
+                       (r.GENESIS, a.request, OWNER))
+        self.core.audited.add(a.request)
+        self.new_head("e2" * 32)
+        self.assertEqual((self.queued(), self.early()), ([a.gap], 0))
+
+    def test_only_a_full_table_forgets_and_only_the_very_old(self):
         a, b = self.claims(1, 2)
         old = module.MAX_EARLY
         module.MAX_EARLY = 1
         try:
             self.stage(a)
-            with self.assertRaises(r.InvalidScope):
-                self.stage(b)
+            for wait in (0, module._EARLY_FORGOTTEN):
+                self.now += wait
+                with self.assertRaises(r.InvalidScope):
+                    self.stage(b)
+            self.now += 1
+            self.stage(b)
         finally:
             module.MAX_EARLY = old
-        self.now += module._EARLY_LIFETIME + 1
+        self.core.audited.update({a.request, b.request})
         self.new_head("e3" * 32)
-        self.assertEqual(self.early(), 0)
+        self.assertEqual(self.queued(), [b.gap])
 
     def test_one_look_per_head_and_no_claim_check_before_the_audit(self):
         a, = self.claims(1)
