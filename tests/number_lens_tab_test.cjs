@@ -144,9 +144,9 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     }
     // Published models at 10^30 (Cramér; Kourbatov and Wolf; Visser's formulas for the three conjectures).
     await shows("gap-scale", "4771.7", "4127.1", "3875.8", "4701.6", "4698.3", "4697.3");
-    // The ticket registry is cut on the explored range, one bin per ticket, not on the whole 68 to 95-bit domain.
+    // The ticket registry is cut on the explored span, one bin per ticket, not on the whole 68 to 95-bit domain.
     await open("barcode"); await run(`document.getElementById("barcode-registry")?.click()`);
-    check((await run(`document.getElementById("registry-lane")?.innerText || ""`)).includes("1.50059e20"), "barcode: the registry does not show the explored range");
+    check((await run(`document.getElementById("registry-lane")?.innerText || ""`)).includes("1.50059e20"), "barcode: the registry does not show the explored span");
     check(await until(`/Ticket registry[^\\n]*\\tRead\\t/.test(document.getElementById("native-data-access")?.innerText || "") || (location.hash = "#data-access", false)`, 8000), "data-access: the registry is shown as not read");
     // A verdict names its own source: a sieve result is never said to come from the chain.
     await open("surprise-board");
@@ -167,13 +167,13 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     const view = () => run(`window.pgnLensChart.window("range-atlas")`);
     const first = await view();
     check(first && !first.zoomed, "range-atlas: the window is not the whole range at the start");
-    check(await run(`!!document.querySelector('#native-range-atlas [data-range="range-atlas"] input[name="x0"]')`), "range-atlas: no range bar");
-    // The range bar: exact numbers in, exact window out, and the count of points says what is left.
+    check(await run(`!!document.querySelector('#native-range-atlas [data-range="range-atlas"] input[name="x0"]')`), "range-atlas: no window bar");
+    // The window bar: exact numbers in, exact window out, and the count of points says what is left.
     const wide = first.x[1] - first.x[0], from = first.x[0] + wide * 0.25, to = first.x[0] + wide * 0.5;
     await run(`(() => { const bar = document.querySelector('#native-range-atlas [data-range]'); bar.querySelector('[name=x0]').value = ${from}; bar.querySelector('[name=x1]').value = ${to}; bar.querySelector('[data-range-apply]').click(); })()`);
     const chosen = await view();
-    check(chosen.zoomed && Math.abs(chosen.x[0] - from) < wide * 1e-3 && Math.abs(chosen.x[1] - to) < wide * 1e-3, `range-atlas: the range bar gave ${chosen.x} for ${from} to ${to}`);
-    check(/ of [\d,]+ points in this window · zoomed/.test(await run(`document.querySelector('#native-range-atlas .range .count').textContent`)), "range-atlas: the range bar does not count the points in view");
+    check(chosen.zoomed && Math.abs(chosen.x[0] - from) < wide * 1e-3 && Math.abs(chosen.x[1] - to) < wide * 1e-3, `range-atlas: the window bar gave ${chosen.x} for ${from} to ${to}`);
+    check(/ of [\d,]+ points in this window · zoomed/.test(await run(`document.querySelector('#native-range-atlas .range .count').textContent`)), "range-atlas: the window bar does not count the points in view");
     check(await until(`!!localStorage.getItem(${JSON.stringify(key("zoom:range-atlas"))})`, 3000), "range-atlas: the window is not kept for the next opening");
     // The exact place under the pointer.
     const at = await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); return {x: r.left + r.width * 0.5, y: r.top + r.height * 0.5}; })()`);
@@ -260,14 +260,14 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(await run(`(() => { const b = document.querySelector("#native-${key} > .vb"); return b.querySelector(".vb-head").getBoundingClientRect().width >= 300 && b.getBoundingClientRect().height < 330 && !!b.querySelector(".vb-mark"); })()`), key + ": the verdict is squeezed by its figures (the sentence is under 300 px wide)");
     }
     // Range atlas: the listed tickets are selected (each holds a Gold gap) and only some revealed tickets do, so the chance band must
-    // be the one of a listed ticket. Against the band of a whole random ticket, 25 of the 48 tickets fell "below chance": a model error.
+    // be the one of a listed ticket. Against the band of a whole random range, 25 of the 48 tickets fell "below chance": a model error.
     await open("range-atlas"); await sleep(800);
     const atlas = await run(`(() => { const b = document.querySelector("#native-range-atlas > .vb"); return {tone: b.dataset.tone, head: b.querySelector(".vb-head").innerText, sub: b.querySelector(".vb-sub").innerText, note: [...document.querySelectorAll("#native-range-atlas .plate p, #native-range-atlas .meta")].map(e => e.innerText).join(" ")}; })()`);
-    check(atlas.tone === "chance" && !/less than chance|Most tickets/.test(atlas.head), "range-atlas: the verdict says " + JSON.stringify(atlas.head) + " against the band of a whole random ticket (selection error)");
+    check(atlas.tone === "chance" && !/less than chance|Most tickets/.test(atlas.head), "range-atlas: the verdict says " + JSON.stringify(atlas.head) + " against the band of a whole random range (selection error)");
     check(/listed because it holds a Gold gap/.test(atlas.sub) && /only 48 of the 165 revealed tickets/.test(atlas.sub) && /searched/.test(atlas.sub), "range-atlas: the model of a listed ticket is not explained: " + atlas.sub);
     check(/2 of 48 listed tickets rise above the 90 % chance band and 5 fall below it/.test(atlas.sub), "range-atlas: the counts of tickets outside the band changed: " + atlas.sub);
     await open("ticket-microscope"); await sleep(800);
-    check(/listed because it holds a Gold gap/.test(await run(`document.querySelector("#native-ticket-microscope > .vb .vb-sub").innerText`)), "ticket-microscope: the band of a whole random ticket is used for a listed ticket");
+    check(/listed because it holds a Gold gap/.test(await run(`document.querySelector("#native-ticket-microscope > .vb .vb-sub").innerText`)), "ticket-microscope: the band of a whole random range is used for a listed ticket");
     // Gap lengths: one single distance, the one corrected for the looks, explained in a tooltip; the uncorrected one is not shown.
     await open("gap-lengths"); await sleep(900);
     const lens = await run(`(() => { const b = document.querySelector("#native-gap-lengths > .vb"), all = document.querySelector("#native-gap-lengths").innerText; return {head: b.querySelector(".vb-head").innerText, tip: b.querySelector(".vb-head").title, sig: (all.match(/[+−-]\\d+\\.\\d\\s*σ/g) || []), tipped: [...document.querySelectorAll("#native-gap-lengths .tokens strong")].filter(e => /σ/.test(e.textContent)).every(e => e.title.length > 50)}; })()`);
