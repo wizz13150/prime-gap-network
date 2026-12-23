@@ -12,6 +12,8 @@ import light_work_client  # noqa: E402
 import self_reservations  # noqa: E402
 import light_ticket_cycle as cycle  # noqa: E402
 import test_pause_entre_deux_tickets as pause  # noqa: E402
+import test_self_ticket_planned_work as own  # noqa: E402
+import test_worker_tickets as tickets  # noqa: E402
 from light_work_client import AHEAD_WORKERS  # noqa: E402
 
 
@@ -103,6 +105,52 @@ class NextTicket(base.ClientCase):
         client = self.client(door)
         _, present = self.ticket(client, 0)
         self.assertEqual(self.ticket(client, 1)[1]["assigned_ticket"], present["assigned_ticket"])
+
+
+class OwnNodeMiner(unittest.TestCase):
+    """The miner of a full node asks its own node: the same two numbers, signed with each request."""
+
+    def test_two_tickets_from_its_own_node(self):
+        case = tickets.WorkerTickets("test_two_workers_hold_two_tickets_each_once")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        store, window = case.store(), list(range(1000, 1100))
+        node = own.gateway()
+        asked = []
+
+        class Pieces(own.Service):
+            def reserve(self, now=None, worker=0):
+                asked.append(worker)
+                kept = store.reserve(tickets.Signer(own.ME), window, tickets.request_for, tickets.NOW, worker=worker)
+                piece = own.Piece()
+                piece.lease_wire = lambda: f"{kept.range:080x}"  # the test's signature is not a native one
+                return piece
+        node.self_reservations = Pieces()
+        node.ticket_assignments.signer.verify = lambda actor, signature, challenge: signature == signed[-1][0] == \
+            own.SIGNED and challenge == signed[-1][1]
+        signed = []
+
+        def sign(challenge):
+            signed.append((own.SIGNED, challenge))
+            return own.SIGNED
+        client = light_work_client.LightWorkClient("https://127.0.0.1:1", own.CHAIN, base.PIN)
+        status = dict(genesis=own.CHAIN, head_hash=own.HEAD, head_height=9, ready=True, early_gold_audits=True,
+                      gold_lease_epoch=True, ticket_plan=dict(anchor=own.ANCHOR, gold_plan_active=True))
+        client._status_observation = lambda **options: (status, "own node")
+
+        def planned_work(anchor, script, number, head, *, gateway=None, **options):
+            return node.planned_work(dict(anchor=anchor, actor_script=script, round=number, head_hash=head, **options))["work"]
+        client.planned_work = planned_work
+        rules = mock.patch.object(own.planned_work_gateway, "rules_for", lambda genesis: own.SELF_RESERVATION_RULES)
+        with rules, mock.patch.object(light_work_client, "rules_for", lambda genesis: own.SELF_RESERVATION_RULES), \
+                mock.patch.object(type(client), "door_dialogue", False), \
+                mock.patch.dict(self_reservations.WORKER_TICKETS_FROM, {own.CHAIN: 1}):
+            self.assertFalse(client.is_newcomer(), "its own node keeps no places for newcomers")
+            leases = [client.observe_planned_work(own.ANCHOR, own.ME, number, engine_contract=True,
+                                                  ticket_signer=sign)["assigned_ticket"] for number in (0, 1, 0, 1)]
+        self.assertEqual(asked, [0, AHEAD_WORKERS, 0, AHEAD_WORKERS])
+        self.assertNotEqual(leases[0], leases[1])
+        self.assertEqual(leases[:2], leases[2:], "asked again, each round keeps its ticket and its hour")
 
 
 class TwoNumbers(pause.Node):
