@@ -2822,7 +2822,8 @@ bool Chainstate::FlushStateToDisk(
         // Local cache policy, not a block validity or history-length limit.
         // PGN journal composition checks the complete buffered trail. Keep that
         // pending batch bounded, using the same atomic UTXO/head/history write.
-        constexpr size_t native_journal_batch_steps{128};
+        // Each new block checks the whole batch again: 128 blocks of today cost a new node more than their science.
+        constexpr size_t native_journal_batch_steps{16};
         const auto& fact_trail=CoinsTip().GetStagedPgnFactHistory();
         const auto& issuance_trail=CoinsTip().GetStagedPgnIssuanceHistory();
         const bool bounded_native_batch=(mode==FlushStateMode::IF_NEEDED||mode==FlushStateMode::PERIODIC)&&

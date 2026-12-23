@@ -10,6 +10,7 @@
 #include <future>
 #include <optional>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 namespace pgn::core {
@@ -17,12 +18,16 @@ namespace pgn::core {
 // The chainstate manager owns the workers and starts and joins them outside
 // cs_main. The bounded proof barrier never needs the script or HTTP pools.
 class NativeGoldRosetteWork {
+public:
+    static constexpr std::size_t WINDOW = 16;
+
+private:
     inline static thread_local bool s_executing = false;
     std::optional<ThreadPool> m_pool;
+    // One proof per processor of this computer, the caller's included.
+    const std::size_t m_width{std::clamp<std::size_t>(std::thread::hardware_concurrency(), 4, WINDOW)};
 
 public:
-    static constexpr std::size_t WINDOW = 4;
-
     class Scope {
         bool m_outer = !std::exchange(s_executing, true);
 
@@ -37,7 +42,7 @@ public:
     {
         m_pool.emplace("goldrosette");
         try {
-            m_pool->Start(WINDOW - 1);
+            m_pool->Start(m_width - 1);
         } catch (const std::system_error&) {
             // ThreadPool is already constructed and joins even a partial start.
             m_pool.reset();
@@ -45,6 +50,8 @@ public:
     }
 
     bool CanDispatch() const { return m_pool.has_value() && !s_executing; }
+
+    std::size_t Width() const { return m_width; }
 
     void Stop() { m_pool.reset(); }
 
@@ -101,7 +108,7 @@ bool VerifyNativeGoldRosetteInOrder(std::size_t count, NativeGoldRosetteWork* wo
         std::array<Prepared, window> prepared{};
         std::array<Outcome, window> outcomes{};
         std::exception_ptr preparation_error;
-        const auto size = std::min(window, count - first);
+        const auto size = std::min(work->Width(), count - first);
         std::size_t ready = 0;
         try {
             for (; ready < size; ++ready) {

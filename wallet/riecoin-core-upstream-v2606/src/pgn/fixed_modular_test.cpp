@@ -27,6 +27,8 @@ int main()
             const Integer modulus = number(bits) | 1 | (Integer{1} << (bits - 1));
             same(number(i % 2 ? bits : 128), number(1 + i % 128) + 1, modulus);
             same(modulus - 1, modulus - 1, modulus);
+            same(2, number(128) + 1, modulus);
+            same(i % 41, number(bits) + 1, modulus);
         }
     const Integer top = (Integer{1} << 128) - 1;
     for (int k = 0; k < 400; k += 2) {  // the largest moduli, where a carry leaves the two words
@@ -37,5 +39,6 @@ int main()
     same(5, 7, 12);                    // even, tiny and larger moduli keep the former path
     same(5, 7, 1);
     same(3, (Integer{1} << 200) + 5, (Integer{1} << 130) + 3);
+    same(3, (Integer{1} << 200) + 5, 1000003);
     std::printf("fixed-modular: %zu equal powers\n", checked);
 }

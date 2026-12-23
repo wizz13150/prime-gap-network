@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The PGN developers. MIT.
 #pragma once
 
+#include <bit>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cstdint>
 #include <optional>
@@ -17,6 +18,11 @@ __extension__ typedef unsigned __int128 Wide;
 struct Pair { Word low, high; };
 inline Wide Join(Pair a) { return (Wide(a.high) << 64) | a.low; }
 inline Pair Split(Wide a) { return {Word(a), Word(a >> 64)}; }
+
+inline int Bits(Wide a)
+{
+    return Word(a >> 64) ? 128 - std::countl_zero(Word(a >> 64)) : 64 - std::countl_zero(Word(a));
+}
 
 class Montgomery {
     Pair m_n;
@@ -58,10 +64,15 @@ public:
         const Wide n = Modulus();
         return a >= n - a ? a - (n - a) : a + a;
     }
+    // a * 2^128 mod n, by doublings from the top bit of a: the bases of the tests are small.
     Wide Enter(Wide a) const
     {
-        Wide value = a % Modulus();
-        for (int i = 0; i < 128; ++i) value = Twice(value);
+        const Wide n = Modulus(), one = (Wide(0) - n) % n;
+        Wide value = 0;
+        for (int bit = Bits(a); bit-- > 0;) {
+            value = Twice(value);
+            if ((a >> bit) & 1) value = value >= n - one ? value - (n - one) : value + one;
+        }
         return value;
     }
     Wide Leave(Wide a) const { return Product(a, 1); }
@@ -77,14 +88,15 @@ inline boost::multiprecision::cpp_int PowerModulo(const boost::multiprecision::c
     const boost::multiprecision::cpp_int& exponent, const boost::multiprecision::cpp_int& modulus)
 {
     using namespace fixed_modular;
-    if (modulus < 3 || (modulus & 1) == 0 || !Fits(modulus) || !Fits(base) || exponent < 1)
+    if (modulus < 3 || (modulus & 1) == 0 || !Fits(modulus) || !Fits(base) || !Fits(exponent) || exponent < 1)
         return boost::multiprecision::powm(base, exponent, modulus);
     const Montgomery ring{modulus.convert_to<Wide>()};
-    const Wide start = ring.Enter(base.convert_to<Wide>());
+    const Wide start = ring.Enter(base.convert_to<Wide>()), power = exponent.convert_to<Wide>();
+    const bool two = base == 2;
     Wide value = start;
-    for (auto bit = boost::multiprecision::msb(exponent); bit-- > 0;) {
+    for (int bit = Bits(power) - 1; bit-- > 0;) {
         value = ring.Product(value, value);
-        if (boost::multiprecision::bit_test(exponent, bit)) value = ring.Product(value, start);
+        if ((power >> bit) & 1) value = two ? ring.Twice(value) : ring.Product(value, start);
     }
     return boost::multiprecision::cpp_int{ring.Leave(value)};
 }

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "gold_rosette_payout.h"
+#include "gold_rosette_proof_cache.h"
 #include <pgn/scientific_fact.h>
 
 namespace pgn::core {
@@ -11,6 +12,11 @@ inline std::optional<GoldRosetteClaim> VerifyGoldRosetteEvidence(
     ScientificFactContext context, const EncodedCommittedGapEvidence& encoded, const CScript& recipient)
 {
     if (recipient.empty() || recipient.IsUnspendable()) return {};
+    const auto known = GoldRosetteProofCache::Key(context, encoded);
+    if (known) {
+        if (const auto verified = GoldRosetteProofCache::Instance().Find(*known))
+            return GoldRosetteClaim{verified->gap_id, verified->tier, recipient};
+    }
     try {
         const auto gap = decodeCertifiedGap(encoded.scientific_bytes,
             {context.proof_encoding, context.policy.scientific});
@@ -30,6 +36,7 @@ inline std::optional<GoldRosetteClaim> VerifyGoldRosetteEvidence(
                 context.policy.target_numerator = target;
                 const auto checked = VerifyScientificEvidence(context, encoded);
                 if (!checked.evidence) return {};
+                if (known) GoldRosetteProofCache::Instance().Keep(*known, {checked.evidence->Key(), tier});
                 return GoldRosetteClaim{checked.evidence->Key(), tier, recipient};
             }
         }
