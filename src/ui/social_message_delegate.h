@@ -7,6 +7,7 @@
 #include "ui/social_miner_profile_panel.h"
 #include "ui/social_presentation.h"
 #include "ui/social_face_cache.h"
+#include "ui/social_icons.h"
 #include <QAbstractTextDocumentLayout>
 #include <QAbstractItemView>
 #include <QHelpEvent>
@@ -44,6 +45,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     mutable int built_{};
     mutable bool probed_{};
     QString highlight_;   // the searched words, marked in every body that contains them
+    QPoint pointer_{-1,-1};bool canEdit_{};   // where the pointer is in the list; whether one's own messages can be corrected now
     static QFont face(int pixels,QFont::Weight weight=QFont::Normal){QFont f("Segoe UI");f.setPixelSize(pixels);f.setWeight(weight);return f;}
     int listWidth(const QStyleOptionViewItem& option)const{
         const auto* list=qobject_cast<const QListWidget*>(parent());return list?list->viewport()->width():option.rect.width();
@@ -137,6 +139,7 @@ public:
     bool helpEvent(QHelpEvent* event,QAbstractItemView* view,const QStyleOptionViewItem& option,const QModelIndex& index)override{
         if(event&&view&&event->type()==QEvent::ToolTip&&index.isValid()){
             const auto message=row(index);
+            if(const auto tool=toolAt(option,index,event->pos());tool!=NoTool){QToolTip::showText(event->globalPos(),toolName(tool),view->viewport());return true;}
             if(message.kind!=social::TimelineRow::Kind::Card&&stampRect(option,index).contains(event->pos())){QToolTip::showText(event->globalPos(),fullStamp(message.time),view->viewport());return true;}
         }
         return QStyledItemDelegate::helpEvent(event,view,option,index);
@@ -215,6 +218,26 @@ public:
         painter->setPen(D::color(D::TextMuted));
         if(right-at>30)painter->drawText(QRect(at,line,right-at,18),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(rest,Qt::ElideRight,right-at));
     }
+    // The actions offered on the message under the pointer, at its top right as in Discord: answer it, correct it
+    // when it is one's own, and the rest of what its menu holds.
+    enum Tool{NoTool,ToolReply,ToolEdit,ToolMore};
+    static constexpr int ToolSide=28,ToolHigh=24;
+    void setPointer(QPoint point){pointer_=point;}
+    void setCanEdit(bool can){canEdit_=can;}
+    bool canEdit()const{return canEdit_;}
+    QVector<Tool> tools(const social::TimelineRow& message)const{
+        if(message.kind!=social::TimelineRow::Kind::Message||message.delivery!=social::Delivery::Published||message.editing>0||message.id.startsWith("pending:"))return {};
+        QVector<Tool> out{ToolReply};if(message.own&&canEdit_)out<<ToolEdit;out<<ToolMore;return out;}
+    static const char* toolName(Tool tool){return tool==ToolReply?"Reply":tool==ToolEdit?"Edit":tool==ToolMore?"More":"";}
+    QRect toolsRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
+        const auto message=row(index);const int count=tools(message).size();if(!count)return {};
+        const auto f=frame(message,option.rect.width());const auto& r=option.rect;const int top=r.top()+f.head+(message.groupStart?SocialMessageMetrics::GroupTop-4:0)+1;
+        return {r.right()-SocialMessageMetrics::Right-count*ToolSide-4,top,count*ToolSide+4,qMin(ToolHigh,r.bottom()-top)};}
+    QRect toolRect(const QRect& strip,int n)const{return {strip.left()+2+n*ToolSide,strip.top()+1,ToolSide,strip.height()-2};}
+    Tool toolAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point)const{
+        const QRect strip=toolsRect(option,index);if(!strip.contains(point))return NoTool;
+        const auto offered=tools(row(index));for(int n=0;n<offered.size();++n)if(toolRect(strip,n).contains(point))return offered[n];
+        return NoTool;}
     // The "answering …" line of a reply; clicking it shows the original.
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
         const auto message=row(index);if(message.replyTo.isEmpty()||!message.groupStart)return {};
@@ -313,6 +336,15 @@ public:
             painter->drawText(QRect(r.left()+M::TextLeft,r.top()+f.note,bodyWidth(r.width()),M::NoteLine),Qt::AlignLeft|Qt::AlignVCenter,
                               painter->fontMetrics().elidedText(message.deliveryNote.isEmpty()?QString("Not sent. Press Enter in the message box to try again."):message.deliveryNote,Qt::ElideRight,bodyWidth(r.width())));
         }
+        // Under the pointer: what can be done with this message, one click away.
+        if(hover){const auto offered=tools(message);if(!offered.isEmpty()){
+            const QRect strip=toolsRect(option,index);
+            painter->setPen(QPen(D::color(D::BorderStrong),1));painter->setBrush(D::color(D::Surface));painter->drawRoundedRect(QRectF(strip).adjusted(.5,.5,-.5,-.5),6,6);
+            for(int n=0;n<offered.size();++n){const QRect cell=toolRect(strip,n);const bool on=cell.contains(pointer_);
+                if(on){painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Selected));painter->drawRoundedRect(QRectF(cell).adjusted(1,1,-1,-1),4,4);}
+                const int side=qMin(16,cell.height()-4);
+                SocialIcon(offered[n]==ToolReply?SocialGlyph::Reply:offered[n]==ToolEdit?SocialGlyph::Pencil:SocialGlyph::More,D::color(on?D::Text:D::TextMuted))
+                    .paint(painter,QRect(cell.center().x()-side/2,cell.center().y()-side/2,side,side));}}}
         painter->restore();
     }
 };

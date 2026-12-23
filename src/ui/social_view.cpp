@@ -238,6 +238,12 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             // The "new messages" pill floats over the conversation; reaching the latest message clears the NEW line.
             connect(chat->newMessagesPill(),&QPushButton::clicked,chat,[this,chat]{if(pages_[0].away){rejoinLatest();return;}chat->jumpToLatest();read(0);});
             chat->linkActivated=[this](QString url){confirmLink(url);};
+            // The actions on the message under the pointer: answer, correct one's own where it is, or its whole menu.
+            chat->toolActivated=[this,chat](QString id,SocialMessageDelegate::Tool tool,QPoint at){
+                if(id.isEmpty())return;
+                if(tool==SocialMessageDelegate::ToolReply)replyToMessage(id);
+                else if(tool==SocialMessageDelegate::ToolEdit){for(const auto& entry:std::as_const(pages_[0].entries))if(entry.id==id&&entry.authorId==identity_.subject){editMessage(id,entry.body,currentChannel());break;}}
+                else if(tool==SocialMessageDelegate::ToolMore){if(auto* item=chat->itemAt(at))chat->setCurrentItem(item);contextMenu(0,at);}};
             // A message found by search, clicked or chosen with Enter, is shown in its conversation (Alex, 18 Dec 2026).
             chat->foundActivated=[this,chat](QString id){chat->showInContext(true);filter(0);chat->doItemsLayout();if(chat->showMessage(id))chat->flash(id);};
             connect(chat,&QListWidget::itemActivated,this,[chat](QListWidgetItem* item){if(chat->searching()&&item&&chat->foundActivated)chat->foundActivated(item->data(Qt::UserRole).toString());});
@@ -344,7 +350,9 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(tabs_->currentIndex()!=0)return;QVector<QWidget*> zones{channels_,pages_[0].list};if(membersPane_->isVisible())zones<<members_;zones<<pages_[0].draft;
         int current=-1;for(int i=0;i<zones.size();++i)if(zones[i]->hasFocus()||zones[i]->isAncestorOf(QApplication::focusWidget()))current=i;
         zones[(current+(backwards?zones.size()-1:1)+zones.size())%zones.size()]->setFocus();});}
-    auto* escape=new QShortcut(QKeySequence(Qt::Key_Escape),this);escape->setContext(Qt::WidgetWithChildrenShortcut);connect(escape,&QShortcut::activated,this,[this]{if(tabs_->currentIndex()==0&&!chatEditId_.isEmpty()){endEdit();return;}back(tabs_->currentIndex());});
+    auto* escape=new QShortcut(QKeySequence(Qt::Key_Escape),this);escape->setContext(Qt::WidgetWithChildrenShortcut);connect(escape,&QShortcut::activated,this,[this]{if(tabs_->currentIndex()==0&&!chatEditId_.isEmpty()){endEdit();return;}
+        if(tabs_->currentIndex()==0&&!chatReplyId_.isEmpty()){replyToMessage({});return;}   // Escape leaves the answer being written, as in Discord
+        back(tabs_->currentIndex());});
     autosave_.setSingleShot(true);autosave_.setInterval(500);connect(&autosave_,&QTimer::timeout,this,[this]{saveDraftsAside();});
     updateAccess();for(int i=0;i<3;++i)loadEditor(i);
 }
@@ -1650,7 +1658,7 @@ QString SocialView::chatDraftKey()const{
     return room;
 }
 void SocialView::updateChatSend(){
-    auto& p=pages_[0];if(!p.send)return;auto* editor=static_cast<SocialComposeEdit*>(p.draft);const auto source=editor->wireSource();const QString channel=currentChannel();
+    auto& p=pages_[0];if(!p.send)return;static_cast<SocialChatList*>(p.list)->setCanEdit(bool(services_.sendChat)&&p.canSend);auto* editor=static_cast<SocialComposeEdit*>(p.draft);const auto source=editor->wireSource();const QString channel=currentChannel();
     if(editor->isReadOnly()){
         const QString note=drafts_.chats.contains(channel)
             ?"Older draft · copy it or select this channel to open its own draft."
@@ -2033,7 +2041,10 @@ void SocialView::manageContext(social::AccessRequest r){
 
 bool SocialView::eventFilter(QObject* object,QEvent* event){
     if(object==pages_[0].draft&&event->type()==QEvent::InputMethod)chatPreedit_=!static_cast<QInputMethodEvent*>(event)->preeditString().isEmpty();
-    if(object==pages_[0].draft&&event->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(event);if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&!chatPreedit_&&!(key->modifiers()&(Qt::ShiftModifier|Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))){if(pages_[0].send->isEnabled())sendChat();return true;}}
+    if(object==pages_[0].draft&&event->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(event);if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&!chatPreedit_&&!(key->modifiers()&(Qt::ShiftModifier|Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))){if(pages_[0].send->isEnabled())sendChat();return true;}
+        // Arrow up in an empty box: correct one's last message, as in Discord.
+        if(key->key()==Qt::Key_Up&&key->modifiers()==Qt::NoModifier&&chatEditId_.isEmpty()&&services_.sendChat&&pages_[0].canSend&&static_cast<SocialComposeEdit*>(pages_[0].draft)->wireSource().isEmpty()){
+            const auto& entries=pages_[0].entries;for(int n=entries.size()-1;n>=0;--n)if(entries[n].authorId==identity_.subject){editMessage(entries[n].id,entries[n].body,currentChannel());static_cast<SocialChatList*>(pages_[0].list)->showMessage(entries[n].id);return true;}}}
     if(pages_[2].list&&object==pages_[2].list->viewport()&&event->type()==QEvent::MouseButtonRelease){auto* mouse=static_cast<QMouseEvent*>(event);if(mouse->button()==Qt::LeftButton&&mouse->position().x()>=pages_[2].list->viewport()->width()-34){const auto pos=mouse->position().toPoint();if(auto* item=pages_[2].list->itemAt(pos)){pages_[2].list->setCurrentItem(item);contextMenu(2,pos);return true;}}}
     return QWidget::eventFilter(object,event);
 }

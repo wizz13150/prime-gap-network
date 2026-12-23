@@ -4,6 +4,7 @@
 // removed. Nothing is signed and nothing leaves this program.  Usage: social_chat_capture <folder>
 #include "social/social_governance.h"
 #include "ui/social_view.h"
+#include "ui/social_chat_list.h"
 #include "ui/public_profile_button.h"
 #include "social/social_faces.h"
 #include <QBuffer>
@@ -19,6 +20,8 @@
 #include <QCheckBox>
 #include <QListWidget>
 #include <QMenu>
+#include <QHoverEvent>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QScrollBar>
 #include <QDialog>
@@ -227,6 +230,15 @@ int main(int argc,char** argv){
      need(newer->isHidden(),"The latest messages did not come back");
      QListWidgetItem* general=nullptr;for(int r=0;r<channels->count();++r)if(channels->item(r)->data(Qt::UserRole).toString()=="global")general=channels->item(r);
      if(general){channels->setCurrentItem(general);emit channels->itemClicked(general);for(int i=0;i<20;++i)app.processEvents();}}
+    // The actions on the message under the pointer: answer, correct one's own, the rest of its menu.
+    {auto* chat=static_cast<ui::SocialChatList*>(list);QString mine;for(int r=0;r<list->count();++r)if(list->item(r)->data(ui::AuthorIdRole).toString()==wizz&&!list->item(r)->data(Qt::UserRole).toString().startsWith("pending:"))mine=list->item(r)->data(Qt::UserRole).toString();
+     need(!mine.isEmpty(),"The conversation of the pictures holds no message of the reader");list->clearSelection();list->setCurrentItem(nullptr);
+     const QRect at=chat->toolRectOf(mine,ui::SocialMessageDelegate::ToolEdit);need(!at.isEmpty()&&list->viewport()->rect().contains(at),"One's own message offers no correction under the pointer");
+     const QPointF p=at.center(),global=list->viewport()->mapToGlobal(p);
+     QHoverEvent over(QEvent::HoverMove,p,global,QPointF(-1,-1));QApplication::sendEvent(list->viewport(),&over);
+     QMouseEvent move(QEvent::MouseMove,p,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&move);for(int i=0;i<10;++i)app.processEvents();
+     save("chat-21-actions-au-survol");
+     QEvent leave(QEvent::Leave);QApplication::sendEvent(list,&leave);QHoverEvent out(QEvent::HoverLeave,QPointF(-1,-1),QPointF(-1,-1),p);QApplication::sendEvent(list->viewport(),&out);for(int i=0;i<10;++i)app.processEvents();}
     // The profile button at the top right of the window, with the picture of the identity in use.
     {QWidget bar;bar.setStyleSheet("background:#061b22;");auto* line=new QHBoxLayout(&bar);line->setContentsMargins(24,12,24,12);line->addStretch(1);
      auto* button=ui::createPublicProfileButton(&bar);line->addWidget(button);bar.resize(360,60);bar.show();for(int i=0;i<10;++i)app.processEvents();

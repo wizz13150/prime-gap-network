@@ -4,6 +4,9 @@
 #include "ui/ranked_ranges_table.h"
 #include "ui/social_chat_list.h"
 #include "ui/social_channel_delegate.h"
+#include <QMenu>
+#include <QMouseEvent>
+#include <QShortcut>
 #include <QFileInfo>
 #include <QPlainTextEdit>
 #include <QLineEdit>
@@ -265,6 +268,36 @@ static void view(const QString& path){
     // Replying: a bar above the box says whom; the message sent names the original.
     auto* replyBar=social.findChild<QWidget*>("pgn-social-reply-bar");auto* target=social.findChild<QLabel*>("pgn-social-reply-target");
     check(replyBar&&target&&!replyBar->isVisible(),"The reply replyBar must exist and stay hidden until a reply starts");
+    // The actions on the message under the pointer, as in Discord: answer it, correct it when it is one's own, the
+    // rest of its menu. Escape leaves an answer or a correction; arrow up in an empty box corrects one's last message.
+    {using T=ui::SocialMessageDelegate;auto* delegate=static_cast<T*>(list->itemDelegate());
+     const auto rowOf=[&](const QString& id){for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==id)return r;return -1;};
+     const auto offered=[&](const QString& id){return delegate->tools(T::row(list->model()->index(rowOf(id),0)));};
+     check(rowOf(records[10].id)>=0&&rowOf(records[11].id)>=0,"The messages of the trial are not in the list");
+     check(offered(records[10].id)==QVector<T::Tool>{T::ToolReply,T::ToolMore},"Someone else's message does not offer to answer it and its menu, or offers to correct it");
+     check(offered(records[11].id)==QVector<T::Tool>{T::ToolReply,T::ToolEdit,T::ToolMore},"One's own message does not offer to answer, correct and its menu");
+     const auto click=[&](const QString& id,T::Tool tool){list->scrollToItem(list->item(rowOf(id)),QAbstractItemView::PositionAtCenter);settle();const QRect at=list->toolRectOf(id,tool);if(at.isEmpty()||!list->viewport()->rect().contains(at))return false;
+         const QPointF p=at.center();const QPointF global=list->viewport()->mapToGlobal(p);
+         QMouseEvent move(QEvent::MouseMove,p,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&move);
+         QMouseEvent press(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&press);
+         QMouseEvent release(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&release);settle();return true;};
+     QShortcut* escape=nullptr;for(auto* each:social.findChildren<QShortcut*>())if(each->key()==QKeySequence(Qt::Key_Escape))escape=each;check(escape,"The Social tab has no Escape");
+     const auto editing=[&]{return social.findChild<QPlainTextEdit*>("pgn-social-inline-edit");};
+     check(click(records[10].id,T::ToolReply)&&replyBar->isVisible()&&target->text().contains("Synthetic message 10"),"The answer action of a message does not start an answer to it");
+     emit escape->activated();settle();check(!replyBar->isVisible(),"Escape does not leave the answer being written");
+     check(click(records[11].id,T::ToolEdit)&&editing()&&editing()->toPlainText()==records[11].body,"The correct action of one's own message does not open its field with its text");
+     check(offered(records[11].id).isEmpty(),"A message being corrected still offers its actions over the field");
+     emit escape->activated();settle();check(!editing(),"Escape does not leave the correction");
+     check(click(records[10].id,T::ToolMore),"The menu action of a message is not on screen");
+     {QMenu* menu=nullptr;for(auto* each:social.findChildren<QMenu*>("pgn-social-context-0"))if(each->isVisible())menu=each;
+      bool reply=false;if(menu)for(auto* action:menu->actions())reply|=action->text()=="Reply";check(menu&&reply,"The menu action of a message does not open its menu");if(menu)menu->close();settle();}
+     // Arrow up in the empty box.
+     auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");QString lastMine,lastText;for(const auto& e:records)if(e.authorId=="a"){lastMine=e.id;lastText=e.body;}
+     box->setPlainText("Something being written");{QKeyEvent up(QEvent::KeyPress,Qt::Key_Up,Qt::NoModifier);QApplication::sendEvent(box,&up);}settle();
+     check(!editing(),"Arrow up in a box that holds text started a correction");
+     box->clear();settle();{QKeyEvent up(QEvent::KeyPress,Qt::Key_Up,Qt::NoModifier);QApplication::sendEvent(box,&up);}settle();
+     check(editing()&&editing()->toPlainText()==lastText&&!lastMine.isEmpty(),"Arrow up in the empty box does not open one's last message for correction");
+     emit escape->activated();settle();check(!editing(),"The correction started from the keyboard cannot be left");}
     social.replyToMessage(records[10].id);
     check(replyBar->isVisible()&&target->text().startsWith("Replying to ")&&target->text().contains("Synthetic message 10"),"Starting a reply did not show whom and what is answered");
     social.findChild<QPushButton*>("pgn-social-reply-cancel")->click();check(!replyBar->isVisible(),"The reply could not be cancelled");

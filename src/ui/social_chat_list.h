@@ -77,17 +77,23 @@ class SocialChatList final:public QListWidget {
     QString search_;bool context_{};   // the words searched for; a found message shown in its conversation
     QStyleOptionViewItem optionAt(const QModelIndex& index)const{QStyleOptionViewItem option;option.rect=visualRect(index);return option;}
     QString linkAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->linkAt(optionAt(index),index,point):QString{};}
+    SocialMessageDelegate::Tool toolAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()?messages_->toolAt(optionAt(index),index,point):SocialMessageDelegate::NoTool;}
+    QPersistentModelIndex pointed_;   // the row whose actions follow the pointer
+    void point(const QPoint& at){if(!messages_)return;messages_->setPointer(at);const QPersistentModelIndex now=indexAt(at);
+        if(pointed_.isValid())viewport()->update(visualRect(pointed_));if(now.isValid())viewport()->update(visualRect(now));pointed_=now;}
     QString replyAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()&&messages_->replyRect(optionAt(index),index).contains(point)?SocialMessageDelegate::row(index).replyTo:QString{};}
 protected:
-    void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);
-        const bool hand=!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
+    void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);point(event->pos());
+        const bool hand=toolAt(event->pos())!=SocialMessageDelegate::NoTool||!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
         if(hand!=(viewport()->cursor().shape()==Qt::PointingHandCursor))viewport()->setCursor(hand?Qt::PointingHandCursor:Qt::ArrowCursor);}
     void mousePressEvent(QMouseEvent* event)override{pressed_=event->pos();QListWidget::mousePressEvent(event);}
     void mouseReleaseEvent(QMouseEvent* event)override{QListWidget::mouseReleaseEvent(event);
         if(event->button()!=Qt::LeftButton||(event->pos()-pressed_).manhattanLength()>4)return;
+        if(const auto tool=toolAt(event->pos());tool!=SocialMessageDelegate::NoTool){if(toolActivated)toolActivated(indexAt(event->pos()).data(Qt::UserRole).toString(),tool,event->pos());return;}
         if(const auto url=linkAt(event->pos());!url.isEmpty()){if(linkActivated)linkActivated(url);return;}
         if(const auto id=replyAt(event->pos());!id.isEmpty()){showMessage(id);return;}
         if(searching()&&foundActivated)if(const auto index=indexAt(event->pos());index.isValid())foundActivated(index.data(Qt::UserRole).toString());}
+    void leaveEvent(QEvent* event)override{QListWidget::leaveEvent(event);point({-1,-1});}
     void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);placePill();settle();}
     void showEvent(QShowEvent* event)override{QListWidget::showEvent(event);settle();}
     void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
@@ -115,6 +121,14 @@ public:
     }
     std::function<void(bool)> unseenChanged;
     std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
+    // One of the actions shown on the message under the pointer was clicked: which message, which action, where.
+    std::function<void(QString,SocialMessageDelegate::Tool,QPoint)> toolActivated;
+    void setCanEdit(bool can){if(messages_&&messages_->canEdit()!=can){messages_->setCanEdit(can);viewport()->update();}}
+    QRect toolRectOf(const QString& id,SocialMessageDelegate::Tool tool)const{   // where an action of a message is drawn, for whoever clicks for the user
+        if(!messages_)return {};
+        for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id){const auto index=model()->index(r,0);const auto option=optionAt(index);
+            const auto offered=messages_->tools(SocialMessageDelegate::row(index));const int n=offered.indexOf(tool);return n<0?QRect{}:messages_->toolRect(messages_->toolsRect(option,index),n);}
+        return {};}
     // The delegate that draws messages also answers "what is under this point".
     void setMessageDelegate(SocialMessageDelegate* delegate){messages_=delegate;setItemDelegate(delegate);}
     // Bring a loaded message into view and select it. False when it is not loaded.
