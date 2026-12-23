@@ -165,6 +165,15 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
  // while holding cs_main. Other native RPC/mining paths do not acquire it.
  const auto single_builder=cache.Builder(std::chrono::seconds{3});
  if(!single_builder)throw JSONRPCError(RPC_MISC_ERROR,"Leaderboard is being prepared; ask again in a moment");
+ // What an earlier start of this node worked out: read once, the builder's own.
+ static bool kept_read{};
+ static std::shared_ptr<const NativeLeaderboardSnapshot> kept_total;
+ static std::optional<std::chrono::steady_clock::time_point> kept_written;
+ const auto kept_path=manager.m_options.datadir/"pgn_leaderboard.dat";
+ if(!kept_read){
+  kept_read=true;
+  if(auto kept=ReadKeptLeaderboard(kept_path,manager.GetConsensus().hashGenesisBlock,nullptr)){kept_total=std::move(kept->total);gold_records=std::move(kept->records);}
+ }
  std::shared_ptr<const NativeAuditLedger> ledger;
  std::shared_ptr<const NativeLeaderboardSnapshot> previous;
  const CBlockIndex* anchor{};const void* state{};uint256 genesis;
@@ -184,6 +193,8 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
   archive_budget=science_budget->schedule.archive;
   history_view=LeaderboardHistoryAnchorView::Capture(manager.ActiveChainstate().CoinsTip(),*anchor);
   previous=cache.BeginBuild(state,genesis,manager.ActiveChain(),window);
+  if(kept_total&&kept_total->height<=anchor->nHeight&&LeaderboardAnchorCanonical(*kept_total,manager.ActiveChain())&&
+     (!previous||(!window.utc_start&&previous->window!=window)))previous=kept_total;
  }
  LeaderboardBindings bindings=previous?previous->bindings:LeaderboardBindings{};
  LeaderboardBindAuthority(bindings,*ledger);
@@ -262,6 +273,16 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
   LOCK(cs_main);
   if(state!=&manager.ActiveChainstate()||!LeaderboardAnchorCanonical(*snapshot,manager.ActiveChain()))throw JSONRPCError(RPC_INVALID_PARAMETER,"Leaderboard snapshot reset: anchor was reorganized before publication");
   cache.Publish(snapshot,manager.ActiveChain());
+ }
+ if(gold&&!window.utc_start){
+  // At most one write in twenty minutes: a start then reads the few blocks since. A failure only costs that reading.
+  kept_total.reset();
+  const auto now=std::chrono::steady_clock::now();
+  if(!kept_written||now-*kept_written>=std::chrono::minutes{20}){
+   kept_written=now;
+   try{if(!WriteKeptLeaderboard(kept_path,PackKeptLeaderboard(*snapshot,gold_records)))LogWarning("The leaderboard could not be kept for the next start");}
+   catch(const std::exception& error){LogWarning("The leaderboard could not be kept for the next start: %s",error.what());}
+  }
  }
  return snapshot;
 }

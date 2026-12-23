@@ -2,6 +2,7 @@
 #include <pgn/native_leaderboard.h>
 #include <pgn/leaderboard_snapshot_cache.h>
 #include <pgn/leaderboard_gold_records.h>
+#include <pgn/leaderboard_kept.h>
 #include <pgn/chain_science_policy.h>
 #include <pgn/chain_monetary_policy.h>
 #include <pgn/candidate_reserved_science.h>
@@ -204,6 +205,35 @@ int main(int argc,char** argv){try{
   check(kept.Find(7,one)==records&&!kept.Find(7,two)&&!kept.Find(8,one),"the records of a block answer for its hash only");
   for(int height=8;height<8+int(LeaderboardGoldRecordCache::MaximumBlocks);++height)kept.Keep(height,one,records);
   check(!kept.Find(7,one)&&kept.Size()==LeaderboardGoldRecordCache::MaximumBlocks,"the oldest records leave first");
+ }
+ { // Between two starts of the node (Alex, 23 Dec 2026).
+  NativeLeaderboardSnapshot total;total.genesis=f.chain;total.tip=uint256::ONE;total.height=900;total.gold_public_records=true;
+  uint256 operator_id;operator_id.begin()[3]=9;const auto owner=script(6);const Bytes raw{owner.begin(),owner.end()};
+  LeaderboardBind(total.bindings,raw,operator_id,12);
+  NativeLeaderboardRow row;row.operator_id=operator_id;row.last_activity_height=899;row.signing_scripts={raw};
+  row.rosettes.counts={1,2,3,4,5};row.rosettes.complete={false,true,true,true,true};row.rosettes.largest_gap=1832;
+  row.rosettes.largest_gap_merit_hundredths=3911;total.rows={row,NativeLeaderboardRow{}};
+  LeaderboardGoldRecordCache blocks;LeaderboardGoldRecord record;record.owner=owner;record.identity_height=890;record.gap=1500;
+  record.merit={3205,false};record.tier=3;record.q=MeritDecision::Indeterminate;
+  blocks.Keep(899,uint256::ONE,std::make_shared<const std::vector<LeaderboardGoldRecord>>(2,record));
+  blocks.Keep(900,uint256::ONE,std::make_shared<const std::vector<LeaderboardGoldRecord>>());
+  const auto bytes=PackKeptLeaderboard(total,blocks);const auto back=UnpackKeptLeaderboard(bytes,f.chain,&f);
+  check(back&&back->total->tip==total.tip&&back->total->height==900&&back->total->chainstate==&f&&back->total->gold_public_records&&
+        back->total->bindings.size()==1&&back->total->bindings.at(raw).operator_id==operator_id&&back->total->bindings.at(raw).height==12,"a kept leaderboard names its block and its operators again");
+  const auto& r=back->total->rows.at(0);
+  check(back->total->rows.size()==1&&r.operator_id==operator_id&&r.last_activity_height==899&&r.signing_scripts==row.signing_scripts&&
+        r.rosettes.counts==row.rosettes.counts&&r.rosettes.complete==row.rosettes.complete&&r.rosettes.largest_gap==1832&&
+        r.rosettes.largest_gap_merit_hundredths==3911&&r.rosettes.largest_gap_complete&&!r.rosettes.largest_gap_merit_above_40,"its all-time records come back exactly");
+  const auto two=back->records.Find(899,uint256::ONE);
+  check(two&&two->size()==2&&two->at(1).owner==owner&&two->at(1).identity_height==890&&two->at(1).gap==1500&&two->at(1).merit.hundredths==3205&&
+        two->at(1).tier==3&&two->at(1).q==MeritDecision::Indeterminate&&back->records.Find(900,uint256::ONE)&&!back->records.Find(899,uint256{}),"the records of each block come back exactly, for its hash only");
+  uint256 other;other.begin()[0]=88;bool refused=!UnpackKeptLeaderboard(bytes,other,&f);
+  for(size_t at=0;at<bytes.size();at+=7){auto damaged=bytes;damaged[at]^=std::byte{1};refused=refused&&!UnpackKeptLeaderboard(damaged,f.chain,&f);}
+  for(size_t size=0;size<bytes.size();size+=11)refused=refused&&!UnpackKeptLeaderboard({bytes.begin(),bytes.begin()+size},f.chain,&f);
+  check(refused,"a damaged, cut or foreign kept leaderboard is ignored");
+  const fs::path path=fs::PathFromString("pgn_leaderboard_test.dat");
+  check(!ReadKeptLeaderboard(path,f.chain,&f)&&WriteKeptLeaderboard(path,bytes)&&WriteKeptLeaderboard(path,bytes)&&ReadKeptLeaderboard(path,f.chain,&f),"the file is replaced whole and read back");
+  fs::remove(path);
  }
  uint256 foreign_chain;foreign_chain.begin()[0]=88;check(!cache.Get(&f,snapshot.tip,foreign_chain,canonical)&&!cache.Get(&ledger,snapshot.tip,f.chain,canonical),"snapshot cache never crosses chain or chainstate identity");
  // A real signed enrollment AFTER the receipts must not remap those historic

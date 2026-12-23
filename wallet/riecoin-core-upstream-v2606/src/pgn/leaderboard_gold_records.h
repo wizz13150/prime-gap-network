@@ -39,5 +39,6 @@ public:
         while(blocks_.size()>MaximumBlocks)blocks_.erase(blocks_.begin());
     }
     size_t Size()const{return blocks_.size();}
+    template<class Visit> void ForEach(Visit&& visit)const{for(const auto& [height,block]:blocks_)visit(height,block.first,*block.second);}
 };
 } // namespace pgn::core
