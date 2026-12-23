@@ -65,7 +65,11 @@ private:
     qint64 keepPayment(const QString& recipient, qint64 amount, std::optional<qint64> fee);
     void openReview(const QString& recipient, qint64 amount, std::optional<qint64> fee, bool estimate, std::function<void()> send);
     void paymentFailed(const QString& error, bool mayHaveLeft, qint64 kept = 0);
-    void paymentSent(const QString& txid, qint64 kept);
+    void paymentSent(const QString& txid, qint64 kept, const QString& recipient);
+    void answerOfFormer(const QString& txid, const QString& error, qint64 kept);
+    static bool neverLeft(const QString& error);
+    QString waitingPayment(const QString& recipient) const;
+    void matchLostPayments();
     void showSendMessage(const QString& text, const char* role);
     void openWithPassphrase();
     QString walletTitle() const;

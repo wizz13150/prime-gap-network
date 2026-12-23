@@ -202,6 +202,9 @@ int main(int argc, char** argv)
         wait([&] { return closed() && send->isEnabled(); }, 1000, "form open again");
         wallet.sendError.clear();
         send->click();
+        // The first one may have left: a second one needs a word from the user.
+        wait([&] { return review() != nullptr; }, 1000, "second review");
+        get<QCheckBox>(*review(), "pgn-wallet-review-again")->click();
         wait([&] { return review() && get<QPushButton>(*review(), "pgn-wallet-review-send")->isEnabled(); }, 5000, "second delay");
         get<QPushButton>(*review(), "pgn-wallet-review-send")->click();
         wait([&] { return message->text() == "Payment sent. Transaction " + QString(64, 'd'); }, 1000, "sent");

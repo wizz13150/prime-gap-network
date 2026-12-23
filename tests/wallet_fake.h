@@ -9,7 +9,8 @@
 struct FakeCore {
     using Done = std::function<void(QJsonValue, QString)>;
     QString name = "PGN", tip = "tip1", sendError, feeError, silence; // silence: this method never answers
-    bool reachable = true, locked{};
+    bool reachable = true, locked{}, waits{}; // waits: the answer to a payment comes when the test calls `held`
+    Done held;
     qint64 trusted = 128463517420194LL, pending = 0, immature = 1714285714286LL, fee = 15300;
     QJsonArray entries;
     QJsonArray addresses;
@@ -45,6 +46,7 @@ struct FakeCore {
         if (method == "walletcreatefundedpsbt") return feeError.isEmpty() ? done(exact({{"fee", QString::number(fee)}}), {}) : done({}, feeError);
         if (method == "sendtoaddress") {
             sent.append(args);
+            if (waits) { held = done; return; }
             if (!sendError.isEmpty()) return done({}, sendError);
             const auto txid = QString::number(0xabc000 + sent.size(), 16).rightJustified(64, '7');
             entries.prepend(entry("send", -pgn::wallet::parsePgnTransfer(args[1].toString()).value_or(0), args[0].toString(), QDateTime::currentSecsSinceEpoch(), 0, txid));

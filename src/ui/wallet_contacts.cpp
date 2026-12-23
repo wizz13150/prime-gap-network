@@ -6,6 +6,7 @@
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QPlainTextEdit>
 #include <QPainter>
 #include <QSaveFile>
 #include <QShortcut>
@@ -164,6 +165,13 @@ ContactDialog::ContactDialog(AddressBook& book, const QString& edited, const Con
     connect(paste_, &QPushButton::clicked, this, [this] { address_->setText(QGuiApplication::clipboard()->text().trimmed()); (name_->text().isEmpty() ? name_ : note_)->setFocus(); });
     connect(cancel_, &QPushButton::clicked, this, [this] { leaving_ = true; reject(); });
     connect(save_, &QPushButton::clicked, this, [this] { store(); });
+    copied_ = QGuiApplication::clipboard()->text().trimmed();
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
+        copied_ = QGuiApplication::clipboard()->text().trimmed();
+        const bool leaving = leaving_;
+        check();
+        leaving_ = leaving;
+    });
     check();
     // The first thing still to be typed; everything else can be left as it is.
     (name_->text().isEmpty() ? name_ : address_->text().isEmpty() ? address_ : name_)->setFocus();
@@ -186,6 +194,7 @@ void ContactDialog::check()
     const auto show = [](QLabel* label, const QString& text, const char* role) { setWalletRole(label, role); label->setText(text); };
     if (sameName && sameName != edited) show(nameState_, QString("You already have a contact named %1. Add a word to tell them apart.").arg(sameName->name), "attention");
     else if (touchedName_ && contact.name.trimmed().isEmpty()) show(nameState_, "Give this contact a name.", "attention");
+    else if (const auto warning = book_.nameWarning(contact.name, edited_); !warning.isEmpty()) show(nameState_, warning, "attention");
     else show(nameState_, {}, "quiet");
     if (sameAddress && sameAddress != edited) show(addressState_, QString("You already have this address: it belongs to %1.").arg(sameAddress->name), "attention");
     else if (address.valid()) show(addressState_, QString("\u2713 Valid %1 address").arg(book_.testnet() ? "testnet" : "mainnet"), "good");
@@ -193,12 +202,12 @@ void ContactDialog::check()
     // Someone who types letter after letter is not told that every letter is wrong: only a full text, or a field left.
     else if (address.state == wallet::AddressState::NotAnAddress && !touchedAddress_ && contact.address.size() < 20) show(addressState_, {}, "quiet");
     else show(addressState_, book_.fault({"\u2013", contact.address}, edited_), "attention");
-    const auto* twin = address.valid() && !sameAddress ? book_.lookAlike(contact.address) : nullptr;
-    if (twin == edited) twin = nullptr;
-    warning_->setVisible(twin);
-    if (twin) warning_->setText(QString("Careful: this address starts and ends like the one of %1, but it is another one. Swindlers make such addresses. Compare every letter.\n%2")
-                                    .arg(twin->name, twin->address));
-    const auto copied = QGuiApplication::clipboard()->text().trimmed();
+    // The contact being edited counts too: its new address may only look like the former one.
+    const auto twin = book_.likeness(contact.address);
+    warning_->setVisible(bool(twin));
+    if (twin) warning_->setText(QString("Careful: this address starts and ends like %1, but it is another one. Swindlers make such addresses. Compare every letter.\n%2")
+                                    .arg(edited && twin.address == edited->address ? QString("the one this contact has now") : twin.of, twin.address));
+    const auto& copied = copied_;
     const bool offer = contact.address.isEmpty() && copied.size() < 128 && wallet::checkAddress(copied, book_.testnet()).valid() && !book_.find(copied);
     paste_->setVisible(offer);
     if (offer) paste_->setText(QString("Use the address you copied: %1…%2").arg(copied.left(12), copied.right(6)));
@@ -656,7 +665,10 @@ void WalletContactsPage::importFile()
     if (path.isEmpty()) return;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { notice_->say("This file could not be opened. " + file.errorString(), {}, {}, true); return; }
-    const auto found = book_.readImport(file.size() <= 32 * 1024 * 1024 ? file.readAll() : QByteArray{});
+    // Twice the longest line of a contact for each one the book can keep: no list of contacts is larger.
+    constexpr qint64 largest = qint64(AddressBook::MostContacts) * (AddressBook::NameLength + AddressBook::NoteLength + 128 + 32) * 8;
+    if (file.size() > largest) { notice_->say(QString("This file is too large to be a list of contacts: the address book keeps %1 at most.").arg(AddressBook::MostContacts), {}, {}, true); return; }
+    const auto found = book_.readImport(file.readAll());
     if (!found.error.isEmpty()) { notice_->say(found.error, {}, {}, true); return; }
     // What will change is said before it changes.
     auto* ask = new QDialog(this);
@@ -672,9 +684,27 @@ void WalletContactsPage::importFile()
     auto* title = walletLabel(!fresh ? QString("No new contact in this file") : fresh == 1 ? QString("1 new contact") : QString("%1 new contacts").arg(fresh));
     title->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
     box->addWidget(title);
-    QStringList names;
-    for (int i = 0; i < std::min(fresh, 6); ++i) names.append(found.fresh[i].name);
-    if (fresh) { auto* who = walletLabel(names.join(", ") + (fresh > 6 ? QString(" and %1 more").arg(fresh - 6) : QString{}), "value"); who->setTextFormat(Qt::PlainText); box->addWidget(who); }
+    if (fresh) {
+        // All of them, each with its whole address: a file can come from anybody.
+        QStringList lines;
+        for (const auto& contact : found.fresh) lines.append(contact.name + "\n    " + contact.address);
+        auto* who = new QPlainTextEdit(lines.join('\n'));
+        who->setObjectName("pgn-contacts-import-list");
+        who->setAccessibleName("Contacts to add");
+        who->setReadOnly(true);
+        who->setLineWrapMode(QPlainTextEdit::NoWrap);
+        who->setTabChangesFocus(true);
+        who->setStyleSheet("QPlainTextEdit{background:#061b22;color:#e8fffb;border:1px solid #17434d;border-radius:7px;padding:6px;font:12px 'Cascadia Mono';}");
+        who->setFixedHeight(std::min(fresh, 5) * 2 * 17 + 30);
+        box->addWidget(who);
+    }
+    if (!found.careful.isEmpty()) {
+        auto* careful = walletLabel(found.careful.mid(0, 4).join('\n') + (found.careful.size() > 4 ? QString("\n…and %1 more").arg(found.careful.size() - 4) : QString{}) +
+                                    "\nAdd them only if you trust who gave you this file.", "note");
+        careful->setTextFormat(Qt::PlainText);
+        careful->setObjectName("pgn-contacts-import-careful");
+        box->addWidget(careful);
+    }
     if (found.known) box->addWidget(walletLabel(found.known == 1 ? QString("1 is already in your contacts and stays as it is.") : QString("%1 are already in your contacts and stay as they are.").arg(found.known)));
     if (!found.refused.isEmpty()) {
         auto* refused = walletLabel(QString("%1 left out:\n").arg(found.refused.size() == 1 ? QString("1 line is") : QString("%1 lines are").arg(found.refused.size())) +
@@ -716,7 +746,7 @@ void WalletContactsPage::exportFile()
     QSaveFile file(path);
     const auto bytes = book_.exported();
     const bool good = file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush() && file.commit();
-    notice_->say(good ? QString("%1 contacts saved in %2").arg(book_.contacts().size()).arg(QDir::toNativeSeparators(path)) : "The contacts could not be saved there. " + file.errorString(), {}, {}, !good);
+    notice_->say(good ? QString("%1 contacts saved in %2").arg(book_.contacts().size()).arg(QDir::toNativeSeparators(path)) + ". Anyone who opens this file can read them." : "The contacts could not be saved there. " + file.errorString(), {}, {}, !good);
 }
 void WalletContactsPage::menu(const QPoint& at)
 {

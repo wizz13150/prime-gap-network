@@ -94,10 +94,18 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     contactsPage_->onSee = [this](const QString& address) {
         kinds_->button(0)->click();
         search_->setText(address);
+        search_->setCursorPosition(0); // the start of an address is what one recognises
         tabs_->setCurrentWidget(historyPage_);
     };
     contactsPage_->paid = [this](const QString& address) { return journal_.paid(wallet::checkAddress(address, testnet_).script); };
     contactsPage_->unnamed = [this] { return unnamedPayees(); };
+    // A swindler imitates an address already paid as well as a contact, or the user's own.
+    book_.alsoCompare(this, [this] {
+        QList<wallet::AddressBook::Likeness> known;
+        for (const auto& address : journal_.addresses()) known.append({"one you have paid", address});
+        for (int i = 0; addresses_ && i < addresses_->rowCount(); ++i) if (const auto* item = addresses_->item(i, 1)) known.append({"your own", item->text()});
+        return known;
+    });
     contactsPage_->onReceive = [this] { tabs_->setCurrentWidget(receivePage_); };
     tabs_->addTab(contactsPage_, "Contacts");
     tabs_->addTab(historyPage(), "History");
@@ -360,7 +368,7 @@ QWidget* WalletAccountPanel::sendPage()
             else if (value.isString() && !value.toString().isEmpty()) {
                 // The saved payment is the one that had no answer.
                 const auto waiting = weak->journal_.unanswered(weak->walletKey());
-                weak->paymentSent(value.toString(), waiting.isEmpty() ? 0 : waiting.first().id);
+                weak->paymentSent(value.toString(), waiting.isEmpty() ? 0 : waiting.first().id, waiting.isEmpty() ? QString{} : waiting.first().outputs.first().address);
             }
             weak->refreshWallet();
         });
@@ -409,9 +417,11 @@ void WalletAccountPanel::presentRecipient()
         return say(!meant.isEmpty() ? "Press Enter to choose " + book_.nameOf(meant) + "."
                                     : "Not an address, and not the name of a contact. Choose one in the list, or paste an address.", meant.isEmpty() ? "attention" : "quiet");
     }
+    if (const auto waiting = waitingPayment(text); !waiting.isEmpty())
+        return say("A payment to this address had no answer (" + waiting + "). It may have left: look in History before you pay again.", "attention");
     if (contact) return say("\u2713 " + contact->name + " · in your contacts", "good");
-    if (const auto* twin = book_.lookAlike(text))
-        return say("Careful: this address starts and ends like the one of " + twin->name + ", but it is another one.", "attention");
+    if (const auto twin = book_.likeness(text))
+        return say("Careful: this address starts and ends like " + twin.of + ", but it is another one.", "attention");
     const auto before = journal_.paid(check.script);
     say(QString("\u2713 Valid %1 address · ").arg(testnet_ ? "testnet" : "mainnet") +
         (before.times ? "last paid " + walletWhen(before.last.toSecsSinceEpoch()) : QString("never paid from Horizon")), "good");
@@ -456,20 +466,59 @@ void WalletAccountPanel::paymentFailed(const QString& error, bool mayHaveLeft, q
     sending_ = false;
     sentTransaction_.clear();
     if (!mayHaveLeft) journal_.drop(kept);
-    showSendMessage(error + (mayHaveLeft ? " The payment may still have left: look in History before you try again." : ""), "note");
+    else historyRead_.clear(); // the history is read again at once: it knows
+    // The history may have answered before the wallet did.
+    const bool left = mayHaveLeft && kept && std::ranges::none_of(journal_.unanswered(walletKey()), [kept](const auto& one) { return one.id == kept; });
+    if (left) showSendMessage("The wallet's answer was lost, but the payment did leave: it is in History. Don't send it again.", "note-good");
+    else showSendMessage(error + (mayHaveLeft ? " The payment may still have left: look in History before you try again." : ""), "note");
     presentPeople();
     checkPayment();
     refreshWallet();
 }
-void WalletAccountPanel::paymentSent(const QString& txid, qint64 kept)
+// An answer for a wallet that is no longer on screen: only the journal learns it.
+void WalletAccountPanel::answerOfFormer(const QString& txid, const QString& error, qint64 kept)
+{
+    if (error.isEmpty()) journal_.settle(kept, txid);
+    else if (neverLeft(error)) journal_.drop(kept);
+}
+// The refusals after which nothing can have left. Every other failure is an answer that did not arrive.
+bool WalletAccountPanel::neverLeft(const QString& error)
+{
+    return error.startsWith("Core RPC error") // Core's own words
+        || error == "Core RPC cookie is not ready" || error == "Verified loaded display wallet required" || error.startsWith("Wait for the "); // Horizon did not ask
+}
+// "12.5 tPGN, today 14:20": the latest payment to this address that had no answer, from any wallet.
+QString WalletAccountPanel::waitingPayment(const QString& recipient) const
+{
+    const auto script = wallet::checkAddress(recipient, testnet_).script;
+    const auto waiting = journal_.unansweredTo(script);
+    if (waiting.isEmpty()) return {};
+    qint64 amount = 0;
+    for (const auto& output : waiting.first().outputs) if (wallet::checkAddress(output.address, testnet_).script == script) amount += output.amount;
+    return wallet::formatAtomicPgn(amount, true) + " " + unit_ + ", " + walletWhen(waiting.first().at.toSecsSinceEpoch()).toLower();
+}
+// The wallet's history tells whether a payment without an answer left.
+void WalletAccountPanel::matchLostPayments()
+{
+    QList<wallet::PaymentJournal::Seen> seen;
+    for (const auto& entry : entries_) if (entry.value("category") == "send")
+        seen.append({entry.value("txid").toString(), entry.value("address").toString(), pgn::wallet::exactAtomicField(entry, "amount").value_or(0), walletHistoryTime(entry)});
+    if (!journal_.reconcile(walletKey(), seen)) return;
+    if (sentTransaction_.isEmpty() && !sending_) showSendMessage("The payment that had no answer did leave: it is in History.", "note-good");
+    presentPeople();
+    checkPayment();
+}
+void WalletAccountPanel::paymentSent(const QString& txid, qint64 kept, const QString& recipient)
 {
     sending_ = false;
     journal_.settle(kept, txid);
     sentTransaction_ = txid;
-    sentTo_ = recipient_->text().trimmed();
+    sentTo_ = recipient; // the address that was paid, whatever the field holds by now
     const auto name = book_.nameOf(sentTo_);
-    recipient_->clear();
-    amount_->clear();
+    if (recipient_->text().trimmed() == recipient) {
+        recipient_->clear();
+        amount_->clear();
+    }
     showSendMessage("Payment sent" + (name.isEmpty() ? QString{} : " to " + name) + ". Transaction " + txid, "note-good");
     presentPeople();
     checkPayment();
@@ -515,7 +564,8 @@ void WalletAccountPanel::openReview(const QString& recipient, qint64 amount, std
     if (const auto* contact = book_.find(recipient)) {
         payment.name = contact->name;
         payment.badge = contactBadge(contact->name, contact->color, 26);
-    } else if (const auto* twin = book_.lookAlike(recipient)) payment.twin = twin->name;
+    } else payment.twin = book_.likeness(recipient).of;
+    payment.waiting = waitingPayment(recipient);
     payment.firstTime = !journal_.paid(wallet::checkAddress(recipient, testnet_).script).times;
     auto* review = new WalletPaymentReview(payment, this);
     review->setAttribute(Qt::WA_DeleteOnClose);
@@ -530,6 +580,7 @@ void WalletAccountPanel::openReview(const QString& recipient, qint64 amount, std
 }
 void WalletAccountPanel::reviewPayment()
 {
+    book_.refresh(); // the names of the review are those of now
     resolveRecipient();
     const auto recipient = recipient_->text().trimmed();
     const auto number = pgn::wallet::parsePgnTransfer(amount_->text().trimmed());
@@ -557,13 +608,20 @@ void WalletAccountPanel::reviewPayment()
                 return weak->paymentFailed("The wallet returned an invalid fee quote.", false);
             weak->openReview(recipient, amount, fee, false, [weak, provider, quote, recipient, amount, fee] {
                 const auto kept = weak->keepPayment(recipient, amount, fee);
-                weak->request_("commitPayment", {quote}, [weak, provider, kept](QJsonValue result, QString failure) {
+                weak->request_("commitPayment", {quote}, [weak, provider, kept, recipient](QJsonValue result, QString failure) {
                     if (!weak) return;
+                    // A payment the wallet has signed and saved says so itself: "Payment saved. Retry…". A wallet program
+                    // that stopped, or lost its node, may have signed and sent before: only its other answers are refusals.
+                    const bool saved = failure.startsWith("Payment saved");
+                    const bool unsure = failure == "The wallet operation was interrupted." || failure == "The protected wallet or configured Full Node is unavailable.";
                     // The answer is kept even when another wallet is on screen by now.
-                    if (weak->providerGeneration_ != provider) { if (failure.isEmpty()) weak->journal_.settle(kept, result.toString()); return; }
-                    // A payment the wallet has signed and saved says so itself: "Payment saved. Retry…".
-                    if (!failure.isEmpty()) return weak->paymentFailed(failure, false, failure.startsWith("Payment saved") ? 0 : kept);
-                    weak->paymentSent(result.toString(), kept);
+                    if (weak->providerGeneration_ != provider) {
+                        if (failure.isEmpty()) weak->journal_.settle(kept, result.toString());
+                        else if (!saved && !unsure) weak->journal_.drop(kept);
+                        return;
+                    }
+                    if (!failure.isEmpty()) return weak->paymentFailed(failure, unsure, saved ? 0 : kept);
+                    weak->paymentSent(result.toString(), kept, recipient);
                 });
             });
         });
@@ -586,12 +644,11 @@ void WalletAccountPanel::reviewPayment()
                     ? QString("The available balance doesn't cover this amount and its network fee. Send a little less.") : refusal, false);
             weak->openReview(recipient, amount, fee && *fee >= 0 ? fee : std::nullopt, true, [weak, provider, recipient, amount, exact, fee] {
                 const auto kept = weak->keepPayment(recipient, amount, fee);
-                weak->request_("sendtoaddress", {recipient, exact}, [weak, provider, kept](QJsonValue result, QString failure) {
+                weak->request_("sendtoaddress", {recipient, exact}, [weak, provider, kept, recipient](QJsonValue result, QString failure) {
                     if (!weak) return;
-                    if (weak->providerGeneration_ != provider) { if (failure.isEmpty()) weak->journal_.settle(kept, result.toString()); return; }
-                    // "Core RPC error" is Core's own refusal: nothing left. Any other failure is an answer that did not arrive.
-                    if (!failure.isEmpty()) return weak->paymentFailed(failure, !failure.startsWith("Core RPC error"), kept);
-                    weak->paymentSent(result.toString(), kept);
+                    if (weak->providerGeneration_ != provider) return weak->answerOfFormer(result.toString(), failure, kept);
+                    if (!failure.isEmpty()) return weak->paymentFailed(failure, !neverLeft(failure), kept);
+                    weak->paymentSent(result.toString(), kept, recipient);
                 });
             });
         });
@@ -914,9 +971,11 @@ void WalletAccountPanel::readHistory(quint64 generation, int skip, std::vector<Q
         --weak->pending_;
         weak->older_->setEnabled(true);
         weak->historyRead_ = weak->historyKey_;
+        // A payment that lost its answer may be among them, new or not.
+        const auto former = std::exchange(weak->entries_, std::move(entries));
+        weak->matchLostPayments();
         // The same entries again (the Mining wallet is read every five seconds): a long table is not filled anew.
-        if (weak->historyShown_ && weak->historyMore_ == full && weak->entries_ == entries) return;
-        weak->entries_ = std::move(entries);
+        if (weak->historyShown_ && weak->historyMore_ == full && weak->entries_ == former) return;
         weak->historyMore_ = full;
         weak->historyShown_ = true;
         weak->presentHistory();

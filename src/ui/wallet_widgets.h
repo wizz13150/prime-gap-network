@@ -247,7 +247,8 @@ public:
         QString name;    // of the contact this address belongs to; empty: not in the address book
         QPixmap badge;
         bool firstTime{}; // Horizon never paid this address
-        QString twin;     // "Robert", when the address could be taken for the one of Robert
+        QString twin;     // "the one of Robert", when the address could be taken for it
+        QString waiting;  // "12.5 tPGN, today 14:20", when a payment to this address had no answer and may have left
     };
     WalletPaymentReview(const Payment& payment, QWidget* parent) : QDialog(parent)
     {
@@ -293,7 +294,8 @@ public:
         if (payment.fee) facts->add("Total", about + money(payment.amount + *payment.fee))->setObjectName("pgn-wallet-review-total");
         box->addWidget(facts);
         auto* warning = walletLabel(!payment.twin.isEmpty()
-            ? "Careful: this is not the address of " + payment.twin + ", although it starts and ends like it. Swindlers make such addresses to be copied by mistake."
+            ? "Careful: this address starts and ends like " + payment.twin + ", but it is another one. Swindlers make such addresses to be copied by mistake."
+            : !payment.waiting.isEmpty() ? QString("A payment can't be taken back. Compare the address with the one you were given.")
             : payment.firstTime ? QString("First payment from Horizon to this address. A payment can't be taken back: compare every letter with the address you were given.")
                                 : QString("A payment can't be taken back. Compare the address with the one you were given."), "note");
         warning->setObjectName("pgn-wallet-review-warning");
@@ -304,6 +306,16 @@ public:
             compared_->setObjectName("pgn-wallet-review-compared");
             connect(compared_, &QCheckBox::toggled, this, [this] { count(); });
             box->addWidget(compared_);
+        }
+        if (!payment.waiting.isEmpty()) {
+            auto* twice = walletLabel("You could pay twice: a payment to this address had no answer (" + payment.waiting + ") and may have left. Look for it in History first.", "note");
+            twice->setObjectName("pgn-wallet-review-waiting");
+            twice->setTextFormat(Qt::PlainText);
+            box->addWidget(twice);
+            again_ = new QCheckBox("I looked in History, and I want to send another payment");
+            again_->setObjectName("pgn-wallet-review-again");
+            connect(again_, &QCheckBox::toggled, this, [this] { count(); });
+            box->addWidget(again_);
         }
         auto* row = new QHBoxLayout;
         row->addStretch();
@@ -328,13 +340,13 @@ public:
 private:
     void count()
     {
-        send_->setEnabled(left_ <= 0 && (!compared_ || compared_->isChecked()));
+        send_->setEnabled(left_ <= 0 && (!compared_ || compared_->isChecked()) && (!again_ || again_->isChecked()));
         send_->setText(left_ > 0 ? QStringLiteral("Send (%1)").arg(left_) : QStringLiteral("Send"));
         if (left_ <= 0) clock_.stop();
     }
     QTimer clock_;
     int left_{DelaySeconds};
     QPushButton* send_{};
-    QCheckBox* compared_{};
+    QCheckBox *compared_{}, *again_{};
 };
 }

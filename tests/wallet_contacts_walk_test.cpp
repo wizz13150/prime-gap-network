@@ -33,6 +33,7 @@ int main(int argc, char** argv)
                     FakeCore::entry("receive", 870000000000LL, address(50), now - 200000, 40, QString(64, '3')),
                     FakeCore::entry("send", -25000000000LL, alex, now - 300000, 60, QString(64, '4'))};
     core.addresses = {QJsonObject{{"address", address(60)}, {"label", "Savings"}, {"amount", 0}, {"txids", QJsonArray{}}}};
+    bool complete = true;
     const auto report = [](const char* walk) { std::cout << "WALK " << walk << ": " << std::exchange(clicks, 0) << " clicks, " << std::exchange(keys, 0) << " keys\n"; };
     QMainWindow window;
     try {
@@ -209,7 +210,7 @@ int main(int argc, char** argv)
             const auto error = full.save({"Second", alex, QString(300, 'n'), 0, {}});
             std::cout << "FULL DISK says: " << error.toStdString() << "\n";
             need(!error.isEmpty() && full.contacts().size() == 1 && AddressBook(small + "/book.json", true).nameOf(robert) == "First", "a full disk loses nothing");
-        } else std::cout << "FULL DISK not tried\n";
+        } else { std::cout << "FULL DISK not tried: this walk is not complete\n"; complete = false; }
         {
             AddressBook other(book.file(), true); // a second Horizon window
             need(other.save({"Dejan", dejan, "tester", 4, {}}).isEmpty(), "saved by the other window");
@@ -367,5 +368,6 @@ int main(int argc, char** argv)
         std::cerr.flush();
         std::_Exit(1);
     }
+    if (!complete) { std::cout << "SKIPPED " << checks << " checks passed, and the full disk was not tried: set PGN_SMALL_DISK to a folder on a very small disk" << std::endl; std::_Exit(77); }
     std::cout << "PASS " << checks << " checks: the address book walked by hand" << std::endl;
 }

@@ -143,7 +143,7 @@ void PayeePanel::presentContacts()
         name->setTextFormat(Qt::PlainText);
         name->setStyleSheet("font:600 13px 'Segoe UI';color:#e8fffb;");
         name->setText(QFontMetrics(QFont("Segoe UI", 10, QFont::DemiBold)).elidedText(contact.name, Qt::ElideRight, TileWidth - 66));
-        auto* when = new QLabel(last.contains(contact.address) ? "Paid " + walletWhen(last.value(contact.address)) : shortAddress(contact.address));
+        auto* when = new QLabel(last.contains(contact.address) ? "Paid " + walletWhen(last.value(contact.address)).toLower() : shortAddress(contact.address));
         when->setProperty("walletRole", "quiet");
         for (auto* label : {badge, name, when}) label->setAttribute(Qt::WA_TransparentForMouseEvents);
         text->addStretch();

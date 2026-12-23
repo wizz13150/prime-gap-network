@@ -69,10 +69,10 @@ inline QString addressBody(const QString& address, bool testnet)
 // Two different addresses a hurried eye takes for one: the same first three and last three letters. Address poisoning
 // copies at least 3 and 4 hexadecimal digits, that is 28 bits (arXiv 2501.16681); these six letters are 30 bits, which
 // two honest addresses share once in a billion.
-inline bool addressesLookAlike(const QString& left, const QString& right, bool testnet)
+// Two addresses with the same key look alike; empty for a text too short to be one.
+inline QString addressLookKey(const QString& address, bool testnet)
 {
-    const auto a = addressBody(left, testnet), b = addressBody(right, testnet);
-    return a != b && a.size() > 6 && b.size() > 6 && a.first(3).compare(b.first(3), Qt::CaseInsensitive) == 0 &&
-           a.last(3).compare(b.last(3), Qt::CaseInsensitive) == 0;
+    const auto body = addressBody(address.trimmed(), testnet);
+    return body.size() > 6 ? (body.first(3) + body.last(3)).toLower() : QString{};
 }
 }

@@ -48,6 +48,12 @@ public:
     void settle(qint64 id, const QString& txid); // it left
     void drop(qint64 id);                        // the wallet refused it: nothing left
     QList<JournalPayment> unanswered(const QString& wallet) const;
+    QList<JournalPayment> unansweredTo(const QString& script) const; // from any wallet: they may have left
+    // What the wallet's own history says of its payments. A payment that had no answer and is found there left: it takes
+    // its transaction. Answers how many were found.
+    struct Seen { QString txid, address; qint64 amount{}, time{}; }; // address: empty when the wallet does not tell it
+    int reconcile(const QString& wallet, const QList<Seen>& history);
+    QStringList addresses() const; // every address paid, or that a payment was meant for
 
     QList<JournalPayment> payments(const QString& wallet, int limit) const; // the latest first
     std::optional<JournalPayment> payment(const QString& txid) const;

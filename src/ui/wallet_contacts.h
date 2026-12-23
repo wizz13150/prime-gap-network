@@ -39,6 +39,7 @@ private:
     QButtonGroup* colors_{};
     QLabel *badge_{}, *nameState_{}, *addressState_{}, *warning_{}, *error_{};
     QPushButton *save_{}, *paste_{}, *cancel_{};
+    QString copied_; // what the clipboard holds: read when it changes, not at every key
     bool leaving_{}, touchedName_{}, touchedAddress_{};
 };
 

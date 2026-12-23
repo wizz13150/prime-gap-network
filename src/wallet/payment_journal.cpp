@@ -3,6 +3,7 @@
 #include "ui/reward_sqlite.h"
 #include "wallet/address_book.h"
 #include <QFile>
+#include <algorithm>
 #include <memory>
 
 namespace pgn::wallet {
@@ -11,12 +12,14 @@ using ui::rewards::SqlQuery;
 
 PaymentJournal& PaymentJournal::shared(bool testnet)
 {
-    static const auto journal = [testnet] {
+    static const auto open = [](bool testnet) {
         // The folder of the open chain; a test or a study without one falls back on Horizon's own.
         const std::scoped_lock lock(app::mutablePathsMutex);
         const auto root = app::mutablePaths ? app::mutablePaths->dataRoot : app::horizonStateRoot();
         return std::make_unique<PaymentJournal>(QDir(root).filePath(testnet ? "wallet/payments-testnet.sqlite" : "wallet/payments.sqlite"));
-    }();
+    };
+    if (testnet) { static const auto journal = open(true); return *journal; }
+    static const auto journal = open(false);
     return *journal;
 }
 PaymentJournal::PaymentJournal(const QString& file)
@@ -116,6 +119,47 @@ QList<JournalPayment> PaymentJournal::read(const QString& where, const QVariantL
     return found;
 }
 QList<JournalPayment> PaymentJournal::unanswered(const QString& wallet) const { return read("wallet=? AND txid=''", {wallet}, 100); }
+QList<JournalPayment> PaymentJournal::unansweredTo(const QString& script) const
+{
+    return script.isEmpty() ? QList<JournalPayment>{} : read("txid='' AND id IN (SELECT payment FROM output WHERE script=?)", {script}, 100);
+}
+int PaymentJournal::reconcile(const QString& wallet, const QList<Seen>& history)
+{
+    auto waiting = unanswered(wallet);
+    if (waiting.isEmpty()) return 0;
+    QHash<QString, QList<Seen>> transactions;
+    for (const auto& one : history) if (!one.txid.isEmpty()) transactions[one.txid].append(one);
+    const auto script = [](const QString& address) { return addressScript(address, core::PgnTestnetAddressPolicy()) + addressScript(address, core::BasePgnAddressPolicy()); };
+    int found = 0;
+    // The oldest payment takes the oldest transaction that is the same: same addresses, same amounts, not before it.
+    std::ranges::reverse(waiting);
+    for (const auto& lost : waiting) {
+        QString best;
+        qint64 at = 0;
+        for (auto it = transactions.cbegin(); it != transactions.cend(); ++it) {
+            const auto time = it->first().time;
+            if (time < lost.at.toSecsSinceEpoch() || (!best.isEmpty() && time >= at) || payment(it.key())) continue;
+            const bool same = it->first().address.isEmpty()
+                ? it->size() == 1 && (std::abs(it->first().amount) == lost.total() || (lost.fee && std::abs(it->first().amount) == lost.total() + *lost.fee))
+                : std::ranges::all_of(lost.outputs, [&](const PaymentOutput& output) {
+                      return std::ranges::any_of(*it, [&](const Seen& seen) { return std::abs(seen.amount) == output.amount && script(seen.address) == script(output.address); });
+                  });
+            if (same) { best = it.key(); at = time; }
+        }
+        if (best.isEmpty()) continue;
+        settle(lost.id, best);
+        ++found;
+    }
+    return found;
+}
+QStringList PaymentJournal::addresses() const
+{
+    QStringList all;
+    if (!database_) return all;
+    SqlQuery q{SqlBase(database_)};
+    if (q.exec("SELECT DISTINCT address FROM output")) while (q.next()) all.append(q.value(0).toString());
+    return all;
+}
 QList<JournalPayment> PaymentJournal::payments(const QString& wallet, int limit) const { return read("wallet=?", {wallet}, limit); }
 std::optional<JournalPayment> PaymentJournal::payment(const QString& txid) const
 {
