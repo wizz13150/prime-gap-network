@@ -13,6 +13,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
+#include <QTemporaryDir>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <iostream>
@@ -221,7 +223,7 @@ struct TestChain {
     QVector<ChainBlock> blocks;
     int blockReads = 0;
     std::function<void(int height)> beforeBlock;
-    std::function<void()> held;
+    QList<std::function<void()>> held;
     bool hold = false;
 
     void extend(const QByteArray& coinbase, const QString& salt)
@@ -251,7 +253,7 @@ struct TestChain {
             if (beforeBlock) beforeBlock(height);
             if (height < 1 || height > blocks.size()) return reply({}, QStringLiteral("no such block"));
             const auto block = blocks[height - 1];
-            if (hold) held = [reply, block] { reply(block, {}); };
+            if (hold) held.append([reply, block] { reply(block, {}); });
             else reply(block, {});
         };
         return source;
@@ -355,10 +357,12 @@ void checkIndex(const QVector<Fixture>& real)
     QString cancelError;
     require(index->refresh({}, [&](PublishedGapSnapshot, QString error) { cancelled = true; cancelError = error; }), "refresh refused");
     QCoreApplication::processEvents();
-    require(static_cast<bool>(chain.held), "the read did not wait for its block");
+    require(!chain.held.isEmpty(), "the read did not wait for its blocks");
     index->cancel();
     chain.hold = false;
-    std::exchange(chain.held, nullptr)();
+    auto late = std::exchange(chain.held, {});
+    require(late.size() > 1, "the blocks of a batch are asked one by one");
+    while (!late.isEmpty()) late.takeLast()();  // the node may answer in any order
     require(cancelled && cancelError == "cancelled" && !index->running(), "cancel did not stop the read");
     outcome = run(*index);
     require(outcome.error.isEmpty() && outcome.snapshot.height == int(chain.blocks.size()), "the read after a cancel failed");
@@ -476,6 +480,63 @@ void checkCoreAdapter()
 }
 }  // namespace
 
+// The blocks read by one start serve the next one (Alex, 23 Dec 2026: every start read the whole chain again).
+void checkKept(const QVector<Fixture>& real)
+{
+    QTemporaryDir folder;
+    const auto path = folder.filePath("runtime/published-gaps.bin");
+    const auto settle = [] { QThreadPool::globalInstance()->waitForDone(); };
+    TestChain chain;
+    for (int i = 0; i < 40; ++i) chain.extend(real[i % real.size()].coinbase, "kept" + QString::number(i));
+    const auto whole = run(*PublishedGapIndex::create(chain.genesis, chain.source(), {}, path)).snapshot;
+    settle();
+    require(chain.blockReads == 40 && QFile::exists(path), "the first start did not keep its blocks");
+    const auto same = [](const PublishedGapSnapshot& a, const PublishedGapSnapshot& b) {
+        if (a.tip != b.tip || a.height != b.height || a.targetsQ16 != b.targetsQ16 || a.unreadableHeights != b.unreadableHeights ||
+            a.goldBlocks != b.goldBlocks || a.blocksWithoutScience != b.blocksWithoutScience || a.gaps.size() != b.gaps.size()) return false;
+        for (int i = 0; i < a.gaps.size(); ++i) {
+            const auto &x = a.gaps[i], &y = b.gaps[i];
+            if (x.kind != y.kind || x.height != y.height || x.block != y.block || x.request != y.request || x.lower != y.lower ||
+                x.upper != y.upper || x.gap != y.gap) return false;
+        }
+        return true;
+    };
+
+    // A second start shows them before the node is asked anything, then reads the two new blocks only.
+    chain.extend(real[1].coinbase, "new1");
+    chain.extend(real[0].coinbase, "new2");
+    chain.blockReads = 0;
+    auto second = PublishedGapIndex::create(chain.genesis, chain.source(), {}, path);
+    bool shown = false;
+    second->onKept = [&](PublishedGapSnapshot kept) { shown = same(kept, whole) && chain.blockReads == 0; };
+    second->open();
+    const auto grown = run(*second);  // asked while the disk is still being read
+    settle();
+    require(shown, "the kept gaps were not shown first, or differ");
+    require(grown.error.isEmpty() && grown.snapshot.height == 42 && chain.blockReads == 2, "kept blocks were read again");
+    require(same(grown.snapshot, run(*PublishedGapIndex::create(chain.genesis, chain.source())).snapshot), "kept and read gaps differ");
+
+    // Kept blocks that left the chain are dropped.
+    chain.replaceTop(3, real[2].coinbase, "fork");
+    chain.blockReads = 0;
+    auto third = run(*PublishedGapIndex::create(chain.genesis, chain.source(), {}, path));
+    settle();
+    require(third.error.isEmpty() && third.snapshot.tip == chain.blocks.last().hash && chain.blockReads == 3, "a kept block survived a reorganisation");
+
+    // A damaged file, or the file of another chain, is ignored.
+    chain.blockReads = 0;
+    QFile file(path);
+    require(file.open(QIODevice::ReadWrite) && file.seek(file.size() / 2) && file.write("damaged") == 7, "the file could not be damaged");
+    file.close();
+    require(run(*PublishedGapIndex::create(chain.genesis, chain.source(), {}, path)).error.isEmpty() && chain.blockReads == 42, "a damaged file was used");
+    settle();
+    TestChain other;
+    other.genesis = hashOf("another genesis");
+    other.extend(real[0].coinbase, "other");
+    const auto foreign = run(*PublishedGapIndex::create(other.genesis, other.source(), {}, path));
+    require(foreign.error.isEmpty() && foreign.snapshot.height == 1 && other.blockReads == 1, "the blocks of another chain were used");
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -488,6 +549,7 @@ int main(int argc, char** argv)
         });
         checkMalformed(*withNearMisses);
         checkIndex(real);
+        checkKept(real);
         checkCoreAdapter();
         checkPackets(real);
         if (argc > 2) checkRecordedChain(QString::fromLocal8Bit(argv[2]));
@@ -496,6 +558,6 @@ int main(int argc, char** argv)
         return 1;
     }
     std::cout << "PASS published gaps: real Gold blocks decoded like the Python reader, malformed envelopes counted as "
-                 "unreadable, incremental index follows reorganisations, cancel and bounds\n";
+                 "unreadable, incremental index follows reorganisations, cancel and bounds, kept between two starts\n";
     return 0;
 }

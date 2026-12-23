@@ -323,6 +323,28 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView broad([&](int,NetworkWorkView::Result consume){consume(broadPage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"wide95bit page needs no detail read");});broad.resize(640,800);broad.show();for(int n=0;n<6;++n)app.processEvents();broad.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);app.processEvents();
  auto* broadTable=broad.findChild<QTableWidget*>("pgn-network-ticket-table");const auto broadCount=pgn::ui::positionFormats(last);QString broadText;
  for(QTreeWidgetItemIterator item(broad.findChild<QTreeWidget*>());*item;++item)if((*item)->text(0)=="Positions")broadText=(*item)->text(1);
+ {
+  // Rosettes and their badges stay inside their row: the row above, drawn again under the pointer, wiped what stood on it (Alex, 23 Dec 2026).
+  auto* column=broad.findChild<QTableWidget*>("pgn-network-ticket-table");auto* painterOf=column->itemDelegateForColumn(7);
+  QTableWidgetItem sample;sample.setData(pgn::ui::gapRosetteCountsRole,QVariantList{2,12,3,5});sample.setData(pgn::ui::gapRosetteWaitingRole,QVariantList{0,1,0,0});
+  const int row=column->rowCount();column->setRowCount(row+1);column->setItem(row,7,new QTableWidgetItem(sample));
+  const int height=column->verticalHeader()->defaultSectionSize();QImage sheet(220,3*height,QImage::Format_ARGB32_Premultiplied);sheet.fill(Qt::transparent);
+  {QPainter paint(&sheet);QStyleOptionViewItem option;option.widget=column;option.font=column->font();option.rect=QRect(0,height,220,height);option.decorationSize=column->iconSize();
+   painterOf->paint(&paint,option,column->model()->index(row,7));}
+  bool inside=true,drawn=false;for(int y=0;y<sheet.height();++y)for(int x=0;x<sheet.width();++x)if(qAlpha(sheet.pixel(x,y))){if(y<height||y>=2*height)inside=false;else drawn=true;}
+  need(drawn&&inside,"rosettes and badges stay inside their row");column->setRowCount(row);
+ }
+ {
+  // A node that has not answered yet: the last tickets known stand in the table, and its answer replaces them (Alex, 23 Dec 2026).
+  NetworkWorkView::Result answer;int asked=0;
+  NetworkWorkView slow([&](int,NetworkWorkView::Result consume){++asked;answer=std::move(consume);},[](const QString&,NetworkWorkView::Result){});slow.resize(900,600);slow.show();for(int n=0;n<6;++n)app.processEvents();
+  auto* rows=slow.findChild<QTableWidget*>("pgn-network-ticket-table");need(asked>0&&rows->rowCount()==0,"the node is asked and has not answered");
+  auto kept=broadPage;for(const auto* key:{"bestblockhash","height","active_lease_count","ticket_count_minimum"})kept.remove(QLatin1String(key));
+  slow.showKept(kept);need(rows->rowCount()==broadTable->rowCount()&&rows->item(0,0)->text()==broadTable->item(0,0)->text(),"the last tickets known show without the node");
+  auto next=broadPage;next.insert("leases",QJsonArray{});next.insert("reports",QJsonArray{});next.insert("audits",QJsonArray{});next.insert("active_lease_count",0);
+  need(bool(answer),"the node is still being asked");answer(next,{});app.processEvents();need(rows->rowCount()==0,"the answer of the node replaces them");
+  slow.showKept(kept);need(rows->rowCount()==0,"never shown again after an answer");
+ }
  need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
  need(broadTable->item(0,1)->text()=="0"&&broadTable->item(0,1)->toolTip().contains("[0, "+last+")"),"the range start is shown and the exact95bit interval stays in the tooltip");
  // Robert (13 Dec 2026): range starts in scientific notation, and the best Gold merit of each range.

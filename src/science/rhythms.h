@@ -539,7 +539,7 @@ inline Result analyse(std::vector<Series> input, int worlds = 199, int spectrumW
         }
         return best;
     };
-    for (int w = 0; w < worlds; ++w) {
+    for (int w = 0; w < worlds && !extremes::stopping; ++w) {
         std::array<double, Lags> a{};
         for (int k = 0; k < Lags; ++k) a[std::size_t(k)] = perLag[std::size_t(k)][std::size_t(w)];
         acfLargest.push_back(largestZ(a, nullptr));

@@ -78,7 +78,10 @@ public:
         if(amounts.isEmpty())amounts.append(0);
         if(amounts[0]==0&&!goldIcon.isNull())amounts[0]=1;  // a Gold known before its coins are read
         QList<int> waiting;for(const auto& count:index.data(gapRosetteWaitingRole).toList())waiting.append(count.toInt());
-        paintGapRosetteCounts(p,slotLeft(0),option.rect.center().y(),icon,amounts,option.font,waiting);
+        // The badge stands 3 px above its rosette, its edge included. Kept inside the row: the row above, drawn again under
+        // the pointer, would wipe what stands on it (Alex, 23 Dec 2026).
+        const int middle=std::max(option.rect.center().y(),option.rect.top()+3+icon.height()/2);
+        paintGapRosetteCounts(p,slotLeft(0),middle,icon,amounts,option.font,waiting);
         p->restore();
     }
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{

@@ -26,6 +26,8 @@
 #include "wallet/disclosed_reports.h"
 #include "wallet/revealed_corpus.h"
 
+#include <QColor>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -58,6 +60,7 @@ class LensHost : public QWidget {
 public:
     LensHost(NumberLensSources sources, QWidget* parent) : QWidget(parent), sources_(std::move(sources)) {
         setObjectName("pgn-number-lens-views");
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [] { science::extremes::stopping = true; });
     }
 
 protected:
@@ -71,6 +74,7 @@ protected:
         presentCorpus();
         refresh();
         refreshDisclosures();
+        if (std::exchange(extremesWanted_, false)) refreshExtremes(false);
     }
     void shownAgain() {
         if (ready_ && (!attempted_.isValid() || attempted_.hasExpired(20000))) refresh();
@@ -109,6 +113,9 @@ protected:
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
     void refreshExtremes(bool force) {
+        // The page asks while it loads, before its host is ready: dropped, that request was never made again and the
+        // published gaps stayed on "…" (23 Dec 2026).
+        if (!ready_) extremesWanted_ = true;
         if (!ready_ || (!force && extremesAsked_.isValid() && !extremesAsked_.hasExpired(60000))) return;
         extremesAsked_.start();
         // An automatic refresh of another chart must not reset a local page.
@@ -142,6 +149,8 @@ protected:
         extra.insert("status", status);
         if (!error.isEmpty()) extra.insert("error", error.left(300));
         present(extra);
+        // Gaps already on screen stay there while the newest blocks are read (Alex, 23 Dec 2026).
+        if (source == QStringLiteral("chain") && gapsShown_) return;
         // The gaps themselves come from the same read: their views wait and fail with it.
         extra.insert("channel", "published");
         present(extra);
@@ -352,7 +361,31 @@ protected:
     // Extremes per ticket and, from the same gaps, the Gap length histogram, the Residue maps, Merit over your
     // tickets and Your gaps at a glance (study of 9 Dec 2026, step 9), and Spacing of large gaps (step 11); from the
     // reports' 100 counts, Rhythms along a ticket (step 10); the Map of tickets and the Persistence diagram (step 12).
+    // The comparisons of the chain change only with its blocks and its revealed tickets. The same ones are shown again as
+    // they were; they used to be computed anew at every reading.
+    void analyseChain(const science::PublishedGapSnapshot& snapshot) {
+        QStringList starts;
+        for (const auto& row : snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
+        const auto key = snapshot.tip + QLatin1Char('|') + QString::number(starts.size());
+        if (key == chainKey_) {
+            for (const auto& packet : chainPackets_) present(packet);
+            return;  // those still being computed arrive by themselves
+        }
+        chainKey_ = key;
+        chainPackets_.clear();
+        analyseExtremes("chain", science::chainExtremeInput(snapshot, snapshot_.value("range_origin").toString(),
+                                                            snapshot_.value("ticket_width").toString(), starts));
+    }
+    void presentAnalysis(const QString& source, const QString& key, const QJsonObject& packet) {
+        if (source == QStringLiteral("chain")) {
+            if (key != chainKey_) return;  // a newer block is being compared
+            chainPackets_.append(packet);
+        }
+        present(packet);
+    }
+
     void analyseExtremes(const QString& source, science::ExtremeInput input) {
+        const auto key = chainKey_;
         // Keep only one local page in flight until all three groups of
         // charts have been replaced. Published-chain jobs are independent.
         const auto finished = [this, local = source == QStringLiteral("own")] {
@@ -361,8 +394,8 @@ protected:
         if (source == QStringLiteral("own")) ownJobs_ = 3;
         // The shapes take a few seconds (a map, and a diagram per world): their own job too.
         auto* shapes = new QFutureWatcher<QJsonObject>(this);
-        connect(shapes, &QFutureWatcherBase::finished, this, [this, shapes, finished] {
-            present(shapes->result());
+        connect(shapes, &QFutureWatcherBase::finished, this, [this, shapes, finished, source, key] {
+            presentAnalysis(source, key, shapes->result());
             shapes->deleteLater();
             finished();
         });
@@ -378,8 +411,8 @@ protected:
         }));
         // The rhythms take a few seconds (a thousand shuffled worlds): their own job, so the others do not wait.
         auto* rhythms = new QFutureWatcher<QJsonObject>(this);
-        connect(rhythms, &QFutureWatcherBase::finished, this, [this, rhythms, finished] {
-            present(rhythms->result());
+        connect(rhythms, &QFutureWatcherBase::finished, this, [this, rhythms, finished, source, key] {
+            presentAnalysis(source, key, rhythms->result());
             rhythms->deleteLater();
             finished();
         });
@@ -394,8 +427,8 @@ protected:
         }));
         using Packets = std::array<QJsonObject, 6>;
         auto* watcher = new QFutureWatcher<Packets>(this);
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, finished] {
-            for (const auto& packet : watcher->result()) present(packet);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, finished, source, key] {
+            for (const auto& packet : watcher->result()) presentAnalysis(source, key, packet);
             watcher->deleteLater();
             finished();
         });
@@ -461,20 +494,36 @@ protected:
             });
     }
 
+    void presentGaps(const science::PublishedGapSnapshot& snapshot) {
+        gapsShown_ = true;
+        for (const auto& packet : science::publishedGapPackets(snapshot, ++gapGeneration_)) present(packet);
+    }
+
+    // The gaps read by an earlier start show at once; only the blocks found since are asked of the node.
+    void openGapIndex() {
+        if (gapIndex_) return;
+        gapIndex_ = science::PublishedGapIndex::create(sources_.genesis, sources_.blocks, {}, sources_.gapFile);
+        const QPointer<LensHost> owner(this);
+        gapIndex_->onKept = [owner](science::PublishedGapSnapshot kept) {
+            if (owner) owner->presentGaps(kept);
+        };
+        gapIndex_->open();
+    }
+
     void readChainExtremes() {
         if (!sources_.fullNode || !sources_.blocks.tip) {
             presentExtremes("chain", "unavailable", "Published gaps are read from the blocks of your own full node.");
             return;
         }
+        openGapIndex();
         if (snapshot_.isEmpty()) {  // the ticket grid comes with the revealed reports
             chainWaiting_ = true;
             presentExtremes("chain", "loading");
             refreshDisclosures();
             return;
         }
-        if (!gapIndex_) gapIndex_ = science::PublishedGapIndex::create(sources_.genesis, sources_.blocks);
         if (gapIndex_->running()) return;
-        presentExtremes("chain", "loading");
+        if (!std::exchange(gapsAgain_, false)) presentExtremes("chain", "loading");
         const QPointer<LensHost> owner(this);
         gapIndex_->refresh(
             [owner](int read, int total) {
@@ -484,14 +533,22 @@ protected:
                 if (!owner) return;
                 if (!error.isEmpty()) {
                     owner->presentExtremes("chain", "unavailable", error);
+                    owner->askAgain(owner->gapsAgain_, owner->gapsTimer_, &LensHost::readChainExtremes, 10000);
                     return;
                 }
-                for (const auto& packet : science::publishedGapPackets(snapshot, ++owner->gapGeneration_)) owner->present(packet);
-                QStringList starts;
-                for (const auto& row : owner->snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
-                owner->analyseExtremes("chain", science::chainExtremeInput(snapshot, owner->snapshot_.value("range_origin").toString(),
-                                                                           owner->snapshot_.value("ticket_width").toString(), starts));
+                owner->presentGaps(snapshot);
+                owner->analyseChain(snapshot);
             });
+    }
+
+    // A page prepared while the node still starts gets no answer (23 Dec 2026: "Not connected" for minutes). It asks
+    // again until it is answered, and keeps what it shows meanwhile.
+    void askAgain(bool& again, QTimer& timer, void (LensHost::*read)(), int after = 3000) {
+        again = true;  // the next read shows no "loading"
+        if (timer.isActive()) return;
+        timer.setSingleShot(true);
+        timer.callOnTimeout(this, [this, read] { (this->*read)(); }, Qt::SingleShotConnection);
+        timer.start(sources_.fullNode ? after : 15000);
     }
 
     // The ticket registry over the range the network has explored. The whole domain names that range, then a second read
@@ -500,7 +557,7 @@ protected:
         if (!ready_ || busy_ || (attempted_.isValid() && !attempted_.hasExpired(1500))) return;
         attempted_.start();
         busy_ = true;
-        present({{"status", "loading"}});
+        if (!std::exchange(atlasAgain_, false)) present({{"status", "loading"}});
         const QPointer<LensHost> owner(this);
         sources_.atlas({}, {}, 256, [owner](QJsonObject whole, QString error) {
             if (!owner) return;
@@ -508,6 +565,7 @@ protected:
                 owner->busy_ = false;
                 if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
                 owner->present({{"status", "unavailable"}, {"error", error.left(300)}});
+                owner->askAgain(owner->atlasAgain_, owner->atlasTimer_, &LensHost::refresh);
                 return;
             }
             const auto start = whole.value("observed_start").toString(), end = whole.value("observed_end").toString();
@@ -575,7 +633,7 @@ protected:
             return;
         }
         readingDisclosures_ = true;
-        present({{"channel", "disclosures"}, {"status", "loading"}});
+        if (!std::exchange(disclosuresAgain_, false)) present({{"channel", "disclosures"}, {"status", "loading"}});
         const QPointer<LensHost> owner(this);
         sources_.disclosures([owner](QJsonObject snapshot, QString error) {
             if (!owner) return;
@@ -583,8 +641,10 @@ protected:
             if (!error.isEmpty() || snapshot.value("schema") != "PGN_NUMBER_LENS_DISCLOSURES_V1") {
                 if (error.isEmpty()) error = QStringLiteral("The revealed reports could not be verified");
                 owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", error.left(300)}});
-                if (std::exchange(owner->chainWaiting_, false))
+                if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
                     owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + error);
+                owner->disclosed_.invalidate();
+                owner->askAgain(owner->disclosuresAgain_, owner->disclosuresTimer_, &LensHost::refreshDisclosures);
                 return;
             }
             owner->snapshot_ = snapshot;
@@ -729,6 +789,8 @@ private:
     int generation_{};
     std::map<QString, NullSlot> nullJobs_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
+    QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
+    QList<QJsonObject> chainPackets_;
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;
     std::shared_ptr<science::OwnReportCursor> ownCursor_;
@@ -741,7 +803,9 @@ private:
     int ownJobs_{};
     bool ownPaged_{};
     QElapsedTimer extremesAsked_;
-    bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{};
+    bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{}, gapsShown_{};
+    bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
+    QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
 };
 }
 }
@@ -859,6 +923,7 @@ public:
         auto* profile = new QWebEngineProfile(this);
         profile->setUrlRequestInterceptor(new LensRequests(profile));
         page_ = new LensPage(profile, this);
+        page_->setBackgroundColor(QColor(3, 20, 27));  // white until the page is drawn otherwise
         page_->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
         page_->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
         page_->settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);

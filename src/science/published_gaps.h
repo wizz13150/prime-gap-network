@@ -18,10 +18,17 @@
 
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QCryptographicHash>
+#include <QDataStream>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QFutureWatcher>
 #include <QJsonObject>
 #include <QObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QString>
 #include <QVector>
 #include <QtConcurrent/QtConcurrentRun>
@@ -29,6 +36,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -367,9 +375,22 @@ public:
     using Progress = std::function<void(int read, int total)>;
     using Done = std::function<void(PublishedGapSnapshot snapshot, QString error)>;
 
-    static std::shared_ptr<PublishedGapIndex> create(QString genesis, ChainBlockSource source, Limits limits = {})
+    // keptFile: where the decoded blocks stay between two starts (Alex, 23 Dec 2026: every start read the whole chain
+    // again). A block kept there is used only while its hash is the one of the best chain. Empty: memory only.
+    static std::shared_ptr<PublishedGapIndex> create(QString genesis, ChainBlockSource source, Limits limits = {},
+                                                     QString keptFile = {})
     {
-        return std::shared_ptr<PublishedGapIndex>(new PublishedGapIndex(std::move(genesis), std::move(source), limits));
+        auto index = std::shared_ptr<PublishedGapIndex>(new PublishedGapIndex(std::move(genesis), std::move(source), limits));
+        index->m_keptFile = std::move(keptFile);
+        return index;
+    }
+
+    // Called once with what the disk kept, before anything is asked of the node.
+    std::function<void(PublishedGapSnapshot kept)> onKept;
+    // Reads the disk alone, so that the kept gaps show while the node is still starting. A refresh does it otherwise.
+    void open()
+    {
+        if (!m_keptFile.isEmpty() && !m_keptRead) readKept();
     }
 
     // Reads from the last cached block to the current tip. Cached blocks that
@@ -381,8 +402,10 @@ public:
         m_done = std::move(done);
         m_cancelled = false;
         m_attempts = 3;
+        m_keptAt.start();
         ++m_generation;  // replies still due from an earlier read are ignored
-        start();
+        open();
+        if (!m_keptReading) start();  // otherwise once the disk is read
         return true;
     }
     // Takes effect at the next block delivered; the blocks already read stay cached.
@@ -413,6 +436,114 @@ private:
         int targetQ16 = -1;
     };
     using Decoded = QVector<std::pair<ChainBlock, BlockScience>>;
+
+    // The kept file: magic, SHA-256 of the body, compressed body. To be raised when the decoding of a block changes.
+    inline static const QByteArray KeptMagic = QByteArrayLiteral("PGN-PUBLISHED-GAPS-1");
+    static constexpr int KeepEveryMs = 5000;
+    static constexpr qint64 MaxKeptBytes = 128LL * 1024 * 1024;
+
+    static QByteArray packKept(const QString& genesis, const QVector<CachedBlock>& blocks)
+    {
+        QByteArray body;
+        QDataStream out(&body, QIODevice::WriteOnly);
+        out.setVersion(QDataStream::Qt_6_0);
+        out << genesis.toLatin1() << qint32(blocks.size());
+        for (const auto& block : blocks) {
+            out << block.hash.toLatin1() << qint32(block.targetQ16) << quint8(block.science.status)
+                << block.science.problem.toUtf8() << qint32(block.science.gaps.size());
+            for (const auto& gap : block.science.gaps)
+                out << quint8(gap.kind) << gap.request.toLatin1() << gap.lower.toLatin1() << gap.upper.toLatin1() << gap.gap;
+        }
+        body = qCompress(body, 1);
+        return KeptMagic + QCryptographicHash::hash(body, QCryptographicHash::Sha256) + body;
+    }
+
+    // Anything unexpected gives no block at all: the chain is then read again.
+    static QVector<CachedBlock> unpackKept(const QString& path, const QString& genesis, const Limits& limits)
+    {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > MaxKeptBytes) return {};
+        const auto whole = file.readAll();
+        const auto body = whole.mid(KeptMagic.size() + 32);
+        if (!whole.startsWith(KeptMagic) || body.size() < 5 ||
+            whole.mid(KeptMagic.size(), 32) != QCryptographicHash::hash(body, QCryptographicHash::Sha256)) return {};
+        const auto plain = qUncompress(body);
+        QDataStream in(plain);
+        in.setVersion(QDataStream::Qt_6_0);
+        QByteArray chain, hash, problem, request, lower, upper;
+        qint32 count = 0, target = 0, gaps = 0;
+        quint8 status = 0, kind = 0;
+        in >> chain >> count;
+        if (in.status() != QDataStream::Ok || QString::fromLatin1(chain) != genesis || count < 0 || count > limits.maxBlocks) return {};
+        QVector<CachedBlock> blocks;
+        blocks.reserve(count);
+        qint64 total = 0;
+        for (int i = 0; i < count; ++i) {
+            in >> hash >> target >> status >> problem >> gaps;
+            if (in.status() != QDataStream::Ok || hash.size() != 64 || status > quint8(BlockScience::Status::Unreadable) ||
+                gaps < 0 || (total += gaps) > limits.maxGaps) return {};
+            CachedBlock block;
+            block.hash = QString::fromLatin1(hash);
+            block.targetQ16 = target;
+            block.science.status = BlockScience::Status(status);
+            block.science.problem = QString::fromUtf8(problem);
+            block.science.gaps.reserve(gaps);
+            for (int k = 0; k < gaps; ++k) {
+                PublishedGap gap;
+                in >> kind >> request >> lower >> upper >> gap.gap;
+                if (in.status() != QDataStream::Ok || kind > quint8(PublishedGap::Kind::NearMiss)) return {};
+                gap.kind = PublishedGap::Kind(kind);
+                gap.height = i + 1;
+                gap.block = block.hash;
+                gap.request = QString::fromLatin1(request);
+                gap.lower = QString::fromLatin1(lower);
+                gap.upper = QString::fromLatin1(upper);
+                block.science.gaps.append(std::move(gap));
+            }
+            blocks.append(std::move(block));
+        }
+        return in.atEnd() ? blocks : QVector<CachedBlock>{};
+    }
+
+    // The disk is read on a worker thread; the window never waits for it.
+    void readKept()
+    {
+        m_keptRead = m_keptReading = true;
+        auto* watcher = new QFutureWatcher<QVector<CachedBlock>>();
+        QObject::connect(watcher, &QFutureWatcherBase::finished, watcher, [watcher, weak = weak_from_this()] {
+            auto blocks = watcher->result();
+            watcher->deleteLater();
+            const auto self = weak.lock();
+            if (!self) return;
+            self->m_keptReading = false;
+            if (self->m_blocks.isEmpty() && !blocks.isEmpty()) {
+                self->m_blocks = std::move(blocks);
+                self->m_gapCount = 0;
+                for (const auto& block : self->m_blocks) self->m_gapCount += int(block.science.gaps.size());
+                self->m_keptTip = self->m_blocks.last().hash;
+                if (self->onKept) self->onKept(self->snapshot());
+            }
+            if (self->m_done) self->start();
+        });
+        watcher->setFuture(QtConcurrent::run([path = m_keptFile, genesis = m_genesis, limits = m_limits] {
+            return unpackKept(path, genesis, limits);
+        }));
+    }
+
+    // Written after each read that brought blocks, also after one cut short: the next start resumes there.
+    void keep()
+    {
+        if (m_keptFile.isEmpty() || m_blocks.isEmpty() || m_blocks.last().hash == m_keptTip || m_writing->exchange(true)) return;
+        m_keptTip = m_blocks.last().hash;
+        m_keptAt.start();
+        (void)QtConcurrent::run([path = m_keptFile, genesis = m_genesis, blocks = m_blocks, writing = m_writing] {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            const auto bytes = packKept(genesis, blocks);
+            QSaveFile file(path);
+            if (bytes.size() <= MaxKeptBytes && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) file.commit();
+            writing->store(false);
+        });
+    }
 
     PublishedGapIndex(QString genesis, ChainBlockSource source, Limits limits)
         : m_genesis(std::move(genesis)), m_source(std::move(source)), m_limits(limits) {}
@@ -464,19 +595,22 @@ private:
         }
         if (next > m_limits.maxBlocks) return finish(QStringLiteral("The published gap index is full"));
         const int last = std::min({m_tipHeight, next + m_limits.batchBlocks - 1, m_limits.maxBlocks});
-        m_batch.clear();
+        m_batch = QVector<ChainBlock>(last - next + 1);
         fetch(next, last);
     }
 
-    void fetch(int height, int last)
+    // The blocks of a batch are asked together: one by one, the first reading of the chain took minutes (23 Dec 2026).
+    void fetch(int first, int last)
     {
-        m_source.blockAt(height, guarded([height, last](PublishedGapIndex& self, ChainBlock block, QString error) {
-            if (self.stopped(error)) return;
-            if (block.height != height) return self.finish(QStringLiteral("The node returned another block"));
-            self.m_batch.append(std::move(block));
-            if (height < last) return self.fetch(height + 1, last);
-            self.decode();
-        }));
+        m_due = last - first + 1;
+        const auto generation = m_generation;
+        for (int height = first; height <= last && m_done && m_generation == generation; ++height)
+            m_source.blockAt(height, guarded([height, first](PublishedGapIndex& self, ChainBlock block, QString error) {
+                if (self.stopped(error)) return;
+                if (block.height != height) return self.finish(QStringLiteral("The node returned another block"));
+                self.m_batch[height - first] = std::move(block);
+                if (--self.m_due == 0) self.decode();
+            }));
     }
 
     // Hex conversion and envelope decoding run on a worker thread.
@@ -528,6 +662,7 @@ private:
             m_blocks.append({block.hash, science, block.targetQ16});
         }
         if (m_progress) m_progress(int(m_blocks.size()), m_tipHeight);
+        if (m_keptAt.hasExpired(KeepEveryMs)) keep();  // closing Horizon loses seconds, not all of it
         readNext();
     }
 
@@ -565,6 +700,7 @@ private:
         m_done = nullptr;
         m_progress = nullptr;
         m_batch.clear();
+        keep();
         if (done) done(snapshot(), std::move(error));
     }
 
@@ -576,8 +712,12 @@ private:
     Progress m_progress;
     Done m_done;
     QString m_tipHash;
-    int m_tipHeight = 0, m_walked = 0, m_attempts = 3, m_gapCount = 0, m_generation = 0;
+    int m_tipHeight = 0, m_walked = 0, m_attempts = 3, m_gapCount = 0, m_generation = 0, m_due = 0;
     bool m_cancelled = false;
+    QString m_keptFile, m_keptTip;
+    QElapsedTimer m_keptAt;
+    bool m_keptRead = false, m_keptReading = false;
+    std::shared_ptr<std::atomic_bool> m_writing = std::make_shared<std::atomic_bool>(false);
 };
 
 // Merit of a gap, gap / ln(lower), for display. The decimal endpoints stay exact.

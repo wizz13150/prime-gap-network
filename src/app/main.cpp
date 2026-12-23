@@ -1116,6 +1116,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(lightStatus)lightStatus->readTicketAtlas(start,end,bins,std::move(consume));
    else pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(consume));
   });
+  // The last page known shows at once; the node's own answer then replaces it (Alex, 23 Dec 2026).
+  if(goldOnlyTestnet)lastWorkPage->whenRead([lastWorkPage,installedGenesis,view=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{
+   if(view)view->showKept(lastWorkPage->alone(installedGenesis,QDateTime::currentSecsSinceEpoch()));});
   networkWork->latestPageReader=[workReader](int offset,auto done){workReader(offset,{},std::move(done),true);};
   if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
   else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){
@@ -1241,6 +1244,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   lensSources.corpusFolder=pgn::app::mutableDataRoot(root)+"/runtime/number-lens-corpus";
   lensSources.ownPage=[&inspectWallet](int offset,pgn::ui::NumberLensReply reply){pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));};
   lensSources.blocks=pgn::wallet::lazyCoreBlockSource([&inspectWallet]{return pgn::ui::walletNetworkRuntime(inspectWallet);});
+  lensSources.gapFile=pgn::app::mutableDataRoot(root)+"/runtime/published-gaps.bin";
  }
  auto* lensViews=pgn::ui::createNumberLensViews(std::move(lensSources));
  if(lensViews){lensBox->addWidget(lensViews);lensGraph->setParent(lens);lensGraph->hide();}
@@ -3625,9 +3629,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto closing=[&window]{
    return window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool();
   };
-  QObject::connect(retry,&QTimer::timeout,&window,[retry,closing,applicationDirectory,updateState,installedGenesis,testnetMode,
+  // Starting the cleaning helper can hold the window for 15 s on a busy disk (Alex, 23 Dec 2026, 02:36): never in front of someone.
+  const auto unattended=[&window]{
+   LASTINPUTINFO last{sizeof(LASTINPUTINFO),0};
+   return window.isMinimized()||!window.isVisible()||(GetLastInputInfo(&last)&&GetTickCount()-last.dwTime>=300000);
+  };
+  QObject::connect(retry,&QTimer::timeout,&window,[retry,closing,unattended,applicationDirectory,updateState,installedGenesis,testnetMode,
       mutableRoot=pgn::app::mutableDataRoot(root),budget]{
    if(closing()){retry->deleteLater();return;}
+   if(!unattended()){retry->start(60000);return;}
    const auto again=[retry,closing](int remaining){
     if(remaining>0&&!closing())retry->start(45000);
     else retry->deleteLater();
@@ -3681,7 +3691,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }catch(const std::exception&){return {};}
    }));
   });
-  retry->start(25000);
+  // Well after the opening (Alex, 23 Dec 2026): 25 s after it, this cleaning read the disk for seven minutes while the node,
+  // its service and every tab were loading, on each computer that had just updated.
+  retry->start(600000);
  }
 #endif
  // Fit after Qt has resolved every page's minimum and the native title frame.

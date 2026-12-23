@@ -133,6 +133,7 @@ public:
         profile->installUrlSchemeHandler(AuditAssetScheme, new AuditAssetHandler(prefix_, profile));
         profile->setUrlRequestInterceptor(new AuditAssetRequests(profile));
         page_ = new AuditPage(profile, entryUrl, this);
+        page_->setBackgroundColor(QColor(3, 20, 27));  // as on Windows: white until the page is drawn otherwise
         page_->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
         page_->settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);
         page_->settings()->setAttribute(QWebEngineSettings::WebGLEnabled, true);

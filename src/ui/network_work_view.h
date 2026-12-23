@@ -276,6 +276,7 @@ private:
         clearInspection();detailCache_.clear();exactTicketCache_.clear();
         offset_=0;renderedOffset_=-1;returnOffset_=-1;
         snapshot_=scopeSnapshots_[mine_];selectionDismissed_=false;
+        if(snapshot_.isEmpty()&&!mine_)snapshot_=keptPage_;
         if(!snapshot_.isEmpty()){ownConflicts_=scopeConflicts_[mine_];renderedOffset_=0;}
         if(atlas_)atlas_->setSelected({});
         if(search_->text().isEmpty())searchChanged();else search_->clear();
@@ -1012,10 +1013,13 @@ private:
             consume(value,error);
         });
     }
+    // The last page known stands in the table until the node answers; every reading goes on as if the table were empty.
+    QJsonObject keptPage_;
+    bool blank()const{return snapshot_.isEmpty()||snapshot_==keptPage_;}
     bool waitingHead_{};
     bool waitingForHead(const QJsonObject& page={}){
         waitingHead_=false;
-        if(!snapshot_.isEmpty()||!initialPageReady||initialPageReady(page))return false;
+        if(!blank()||!initialPageReady||initialPageReady(page))return false;
         waitingHead_=true;
         summary_->setText("Synchronizing · waiting for latest tickets");
         return true;
@@ -1025,7 +1029,7 @@ private:
     static constexpr int OpeningLimitMs=120000; // an hour no node knows must not keep the button busy for ever
     bool opening_{true},asked_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_,evidenceAsked_;
     QString loadingStep(){
-        if(snapshot_.isEmpty())return mine_&&ownScript_.isEmpty()?QString{}:waitingHead_?QString("Waiting for the node\u2026"):QString("Reading tickets\u2026");
+        if(blank())return mine_&&ownScript_.isEmpty()?QString{}:waitingHead_?QString("Waiting for the node\u2026"):QString("Reading tickets\u2026");
         if(!openedFor_.isValid())openedFor_.start();
         if(asked_&&busy_)return "Reading tickets\u2026";
         if(!evidenceAsked_.isEmpty()&&evidenceAsked_==selectedId_)return "Reading evidence\u2026";
@@ -1077,7 +1081,7 @@ private:
             previous.value("leases")==state.value("leases")&&previous.value("reports")==state.value("reports")&&previous.value("audits")==state.value("audits");
         // Gateway work can arrive, finish or expire while the Gold tip stays fixed.
         if(changed)guard->exactTicketCache_.clear();
-        guard->snapshot_=state;guard->renderedOffset_=page;
+        guard->snapshot_=state;guard->keptPage_={};guard->renderedOffset_=page;
         if(page==0){
             guard->scopeSnapshots_[guard->mine_]=state;guard->scopeConflicts_[guard->mine_]=guard->ownConflicts_;
             QJsonObject own;QSet<QString> conflicts;
@@ -1129,6 +1133,13 @@ protected:
     void showEvent(QShowEvent* event)override{QWidget::showEvent(event);queueRefresh();if(onShown)onShown();}
 void presentStatus(const QString& text,bool error=false){status_->setText(status_->fontMetrics().elidedText(text,Qt::ElideRight,statusSlot_->width()));status_->setToolTip(text);statusSlot_->setCurrentWidget(summary_);if(table_)table_->setToolTip(text);}
 public:
+    // Before the first answer of the node only: what it says replaces this page at once.
+    void showKept(const QJsonObject& page){
+        if(!snapshot_.isEmpty()||mine_||offset_!=0||page.value("leases").toArray().isEmpty())return;
+        keptPage_=snapshot_=page;renderedOffset_=0;
+        render();
+        summary_->setText("Last tickets known \u00b7 updating");
+    }
     void observeAuditRows(const QJsonArray& rows){
         if(rows==observedAuditRows_)return;
         observedAuditRows_=rows;
@@ -1291,7 +1302,7 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
             if(numberReader_&&!activeExactNumber_.isEmpty()&&exactSnapshotNumber_!=activeExactNumber_)return;
             const auto rows=table_->selectionModel()->selectedRows();if(!rows.isEmpty())if(auto* item=table_->item(rows.first().row(),0))inspect(item->data(Qt::UserRole).toString());});connect(openBlock_,&QPushButton::clicked,this,[this]{if(onOpenBlock)onOpenBlock(block_);});connect(audits,&QPushButton::clicked,this,[this]{if(onOpenAudits)onOpenAudits();});connect(copy_,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(selected_).toJson(QJsonDocument::Indented)));});timer_.setInterval(1000);connect(&timer_,&QTimer::timeout,this,[this]{
                 const bool visible=isVisible();
-                if(snapshot_.isEmpty()||(visible&&auditRefreshPending_&&lastPageRequest_.hasExpired(1000))||
+                if(blank()||(visible&&auditRefreshPending_&&lastPageRequest_.hasExpired(1000))||
                    (visible&&lastPageRequest_.hasExpired(ordinaryRefreshMilliseconds_))||
                    (visible&&opening_&&provisionalPage&&provisionalPage()&&lastPageRequest_.hasExpired(2500))||
                    (onNetworkTicketCounts&&lastPageRequest_.hasExpired(20000)))refresh();

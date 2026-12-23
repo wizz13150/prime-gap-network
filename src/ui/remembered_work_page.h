@@ -45,12 +45,19 @@ public:
         return true;
     }
     static bool write(const QString& path,const QJsonObject& page){
-        const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_LAST_TICKET_PAGE_V1"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
-            {"reports",page.value("reports")},{"audits",page.value("audits")}}).toJson(QJsonDocument::Compact);
+        QJsonObject kept{{"schema","PGN_LAST_TICKET_PAGE_V1"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
+            {"reports",page.value("reports")},{"audits",page.value("audits")}};
+        addCoverage(kept,page);
+        const auto bytes=QJsonDocument(kept).toJson(QJsonDocument::Compact);
         if(bytes.size()>MostBytes)return false;
         QDir().mkpath(QFileInfo(path).path());
         QSaveFile file(path);
         return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
+    }
+    // The band above the tickets, with the block it was read at: all of it, or none.
+    static void addCoverage(QJsonObject& to,const QJsonObject& from){
+        for(const auto* key:{"bestblockhash","height","scientific_coverage"})if(!from.contains(QLatin1String(key)))return;
+        for(const auto* key:{"bestblockhash","height","scientific_coverage"})to.insert(QLatin1String(key),from.value(QLatin1String(key)));
     }
     static QJsonObject readKept(const QString& path){
         QFile file(path);
@@ -69,6 +76,25 @@ public:
                 const auto pending=self->pending_;self->pending_.clear();
                 for(const auto& then:pending)then();
             },Qt::QueuedConnection);});
+    }
+    // The kept page alone, before the node answered anything (Alex, 23 Dec 2026: an empty table for three minutes). A ticket
+    // whose hour ended since is left out: nobody here knows yet what became of it. Empty when nothing usable is kept.
+    QJsonObject alone(const QString& genesis,qint64 now){
+        if(!read_){read_=true;last_=readKept(file_);}
+        if(last_.value("schema")!="PGN_LAST_TICKET_PAGE_V1"||genesis.isEmpty()||last_.value("genesis")!=genesis)return {};
+        using Source=pgn::wallet::PublicWorkSource;
+        QJsonArray leases,reports,audits;
+        for(const auto& row:Source::rows({{"state",last_},{"reports",last_.value("reports")},{"audits",last_.value("audits")}})){
+            const auto issued=row.lease.value("issued_time").toInteger();
+            if(Source::unsettled(row.lease)&&(issued<=0||issued>now+60||issued+3600<=now))continue;
+            leases.append(row.lease);
+            if(!row.report.isEmpty())reports.append(row.report);
+            if(!row.audit.isEmpty())audits.append(row.audit);
+        }
+        if(leases.isEmpty())return {};
+        shown_=QJsonObject{{"genesis",genesis},{"leases",leases},{"reports",reports},{"audits",audits}};
+        addCoverage(shown_,last_);
+        return shown_;
     }
     // The page of the Core, completed. The page itself when nothing usable is kept.
     QJsonObject complete(QJsonObject page,qint64 now){
