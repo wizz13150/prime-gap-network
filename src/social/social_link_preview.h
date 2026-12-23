@@ -2,6 +2,7 @@
 #include "social/social_data.h"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStringList>
 #include <QUrl>
 #include <optional>
 
@@ -59,21 +60,18 @@ inline std::optional<LinkPreview> decode(const QString& text){
     if(cut>=0){p.jpeg=bytes.mid(cut+1);if(p.jpeg.isEmpty()||p.jpeg.size()>MaxJpeg||!p.jpeg.startsWith("\xff\xd8\xff"))return std::nullopt;}
     return p;
 }
-// Whether a message's text holds this link, whole: a preview never speaks for a link its message does not show.
-inline bool holds(const QString& body,const QString& url){
-    if(url.isEmpty())return false;
-    for(qsizetype at=body.indexOf(url);at>=0;at=body.indexOf(url,at+1)){const auto end=at+url.size();
-        const bool before=at==0||body.at(at-1).isSpace()||body.at(at-1)==QChar(']')||body.at(at-1)==QChar('=');
-        const bool after=end==body.size()||body.at(end).isSpace()||body.at(end)==QChar('[')||body.at(end)==QChar(']');
-        if(before&&after)return true;}
-    return false;
+// The links of a text, cut as the conversation shows them (SocialMessageDelegate::decorate): to the next space,
+// bracket or quote, without the punctuation that ends a sentence.
+inline QStringList links(const QString& body){
+    QStringList out;
+    for(qsizetype at=body.indexOf(QLatin1String("https://"));at>=0&&out.size()<20;at=body.indexOf(QLatin1String("https://"),at+1)){
+        qsizetype end=at;while(end<body.size()&&!body.at(end).isSpace()&&!QStringLiteral("<>[]()\"").contains(body.at(end)))++end;
+        QString url=body.mid(at,end-at);while(!url.isEmpty()&&QStringLiteral(".,;:!?'").contains(url.back()))url.chop(1);
+        if(!url.isEmpty())out<<url;at=end-1;}
+    return out;
 }
+// Whether a message's text shows this link: a preview never speaks for a link its message does not show.
+inline bool holds(const QString& body,const QString& url){return !url.isEmpty()&&links(body).contains(url);}
 // The first link of a text a preview may be made for; empty when there is none.
-inline QString firstLink(const QString& body){
-    for(qsizetype at=body.indexOf(QLatin1String("https://"));at>=0;at=body.indexOf(QLatin1String("https://"),at+1)){
-        if(at>0&&!body.at(at-1).isSpace()&&body.at(at-1)!=QChar(']')&&body.at(at-1)!=QChar('='))continue;
-        qsizetype end=at;while(end<body.size()&&!body.at(end).isSpace()&&body.at(end)!=QChar('[')&&body.at(end)!=QChar(']'))++end;
-        const QString url=body.mid(at,end-at);if(linkAllowed(url))return url;}
-    return {};
-}
+inline QString firstLink(const QString& body){for(const auto& url:links(body))if(linkAllowed(url))return url;return {};}
 }

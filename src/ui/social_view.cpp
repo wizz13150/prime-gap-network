@@ -30,6 +30,7 @@
 #include "ui/social_compose_edit.h"
 #include "ui/social_compose_frame.h"
 #include "ui/social_emoji_picker.h"
+#include "ui/social_link_page.h"
 #include <QStyleOptionHeader>
 #include "ui/social_access_dialog.h"
 #include "social/social_access.h"
@@ -364,7 +365,16 @@ QWidget* SocialView::makeComposer(int i){
         replyBar_=new QWidget;replyBar_->setObjectName("pgn-social-reply-bar");replyBar_->setAttribute(Qt::WA_StyledBackground);auto* row=new QHBoxLayout(replyBar_);row->setContentsMargins(9,3,4,3);row->setSpacing(6);
         replyLabel_=new QLabel;replyLabel_->setObjectName("pgn-social-reply-target");replyLabel_->setTextFormat(Qt::PlainText);replyLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);row->addWidget(replyLabel_,1);
         auto* cancel=new QPushButton(QString::fromUtf8("\u2715"));cancel->setObjectName("pgn-social-reply-cancel");cancel->setAccessibleName("Cancel reply");cancel->setToolTip("Cancel reply");cancel->setFixedSize(22,22);cancel->setCursor(Qt::PointingHandCursor);row->addWidget(cancel);
-        connect(cancel,&QPushButton::clicked,this,[this]{replyToMessage({});});replyBar_->hide();box->addWidget(replyBar_);}
+        connect(cancel,&QPushButton::clicked,this,[this]{replyToMessage({});});replyBar_->hide();box->addWidget(replyBar_);
+        // The preview of the link being written, as it will be sent; the cross sends the link without it.
+        linkBar_=new QWidget;linkBar_->setObjectName("pgn-social-link-bar");linkBar_->setAttribute(Qt::WA_StyledBackground);linkBar_->setFixedHeight(46);auto* line=new QHBoxLayout(linkBar_);line->setContentsMargins(6,4,4,4);line->setSpacing(8);
+        linkPicture_=new QLabel;linkPicture_->setObjectName("pgn-social-link-picture");linkPicture_->setFixedSize(64,36);linkPicture_->setAlignment(Qt::AlignCenter);line->addWidget(linkPicture_);
+        linkWait_=new QPushButton("Reading the page");linkWait_->setObjectName("pgn-social-link-wait");linkWait_->setFocusPolicy(Qt::NoFocus);line->addWidget(linkWait_);
+        new LoadingOutline(linkWait_,[this]{return link_&&link_->busy?QString::fromUtf8("Reading the page\u2026"):QString{};});
+        linkLabel_=new QLabel;linkLabel_->setObjectName("pgn-social-link-text");linkLabel_->setTextFormat(Qt::PlainText);linkLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);line->addWidget(linkLabel_,1);
+        auto* drop=new QPushButton(QString::fromUtf8("\u2715"));drop->setObjectName("pgn-social-link-drop");drop->setAccessibleName("Send without preview");drop->setToolTip("Send this link without its preview\nRight-click the message box to turn link previews off");drop->setFixedSize(22,22);drop->setCursor(Qt::PointingHandCursor);line->addWidget(drop);
+        connect(drop,&QPushButton::clicked,this,[this]{if(link_)linkDropped_=link_->url;link_.reset();showLink();});linkBar_->hide();box->addWidget(linkBar_);
+        linkPreviews_=QSettings().value("social/linkPreviews",true).toBool();linkTimer_.setSingleShot(true);linkTimer_.setInterval(900);connect(&linkTimer_,&QTimer::timeout,this,[this]{linkChanged();});}
     if(i>0){auto* bar=new QHBoxLayout;auto* button=new QPushButton(i==1?"← Publications":"← Topic");button->setObjectName(QString("pgn-social-back-compose-%1").arg(i));bar->addWidget(button);
         p.composeContext=text(i==1?"New publication":"New topic");p.composeContext->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);bar->addWidget(p.composeContext,1);box->addLayout(bar);connect(button,&QPushButton::clicked,this,[this,i]{back(i);});
         if(i==2){p.categoryRow=new QWidget;auto* row=new QHBoxLayout(p.categoryRow);row->setContentsMargins(0,0,0,0);row->addWidget(text("Category"));p.category=new SocialComboBox;p.category->addItems(social::categories());p.category->setObjectName("pgn-social-topic-category");row->addWidget(p.category,1);box->addWidget(p.categoryRow);}
@@ -410,6 +420,15 @@ QWidget* SocialView::makeComposer(int i){
         pages_[i].draft->clear();if(!pages_[i].replyMode){if(pages_[i].title)pages_[i].title->clear();if(pages_[i].reference)pages_[i].reference->clear();}saveDrafts();
     });
     connect(p.draft,&QPlainTextEdit::textChanged,this,[this,i]{draftChanged(i);});
+    // Words put back by Horizon itself (a saved draft at start-up) ask nothing: only what the member writes does.
+    if(i==0){connect(p.draft,&QPlainTextEdit::textChanged,this,[this]{if(!loadingDraft_)linkTimer_.start();});
+        // The box's own menu, with the choice to read or not the pages of the links one writes.
+        p.draft->setContextMenuPolicy(Qt::CustomContextMenu);connect(p.draft,&QPlainTextEdit::customContextMenuRequested,this,[this](QPoint pos){
+            auto* box=pages_[0].draft;auto* menu=box->createStandardContextMenu();menu->setObjectName("pgn-social-draft-menu");menu->addSeparator();
+            auto* previews=menu->addAction("Preview the links I send");previews->setObjectName("pgn-social-link-previews");previews->setCheckable(true);previews->setChecked(linkPreviews_);
+            previews->setToolTip("Horizon reads the page of a link you write, for a few known sites only, and sends its title and picture with your message. Readers never contact the site.");menu->setToolTipsVisible(true);
+            connect(previews,&QAction::toggled,this,[this](bool on){setLinkPreviews(on);});
+            connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(box->viewport()->mapToGlobal(pos));});}
     if(p.title)connect(p.title,&QLineEdit::textChanged,this,[this,i]{draftChanged(i);});
     if(p.reference)connect(p.reference,&QLineEdit::textChanged,this,[this,i]{draftChanged(i);});
     if(p.category)connect(p.category,&QComboBox::currentTextChanged,this,[this,i]{draftChanged(i);});
@@ -1647,6 +1666,45 @@ void SocialView::replyToMessage(const QString& id){
     chatReplyId_=id;const auto text="Replying to "+SocialDisplayName(original->authorId,original->author)+QString::fromUtf8("  \u00b7  ")+social::timelineExcerpt(original->body,120);
     replyLabel_->setText(text);replyLabel_->setToolTip(safeTip(text));replyBar_->show();if(pages_[0].draft->isEnabled())pages_[0].draft->setFocus(Qt::OtherFocusReason);
 }
+// The link being written: when it is one of a listed site, its page is asked once and its preview shown above the
+// box. Nothing is asked for any other link, for a link whose preview was refused, or when previews are turned off.
+void SocialView::linkChanged(){
+    if(!linkBar_)return;auto& p=pages_[0];const QString source=static_cast<SocialComposeEdit*>(p.draft)->wireSource();
+    const QString first=social::preview::firstLink(source);if(first.isEmpty()||first!=linkDropped_)linkDropped_.clear();
+    const bool wanted=linkPreviews_&&services_.linkPreview&&identity_.valid()&&!first.isEmpty()&&first!=linkDropped_&&link_page::trusted(first);
+    if(!wanted){link_.reset();showLink();return;}
+    if(link_&&link_->url==first)return;
+    const auto job=std::make_shared<LinkJob>();job->url=first;job->busy=true;link_=job;showLink();
+    const QPointer<SocialView> weak(this);
+    services_.linkPreview(first,[weak,job](std::optional<social::LinkPreview> found){
+        if(!job->busy)return;job->busy=false;
+        if(found&&found->url==job->url&&!social::preview::encode(*found).isEmpty())job->found=std::move(found);
+        if(job->then){const auto then=std::move(job->then);job->then=nullptr;then();}
+        if(weak&&weak->link_==job)weak->showLink();});
+}
+void SocialView::showLink(){
+    if(!linkBar_)return;
+    if(!link_||(!link_->busy&&!link_->found)){linkBar_->hide();return;}
+    const QString site=social::preview::host(link_->url);
+    if(link_->busy){linkPicture_->hide();linkWait_->show();linkLabel_->setText(site);linkLabel_->setToolTip(safeTip(link_->url));linkBar_->show();return;}
+    const auto& told=*link_->found;linkWait_->hide();
+    const QImage image=told.jpeg.isEmpty()?QImage{}:QImage::fromData(told.jpeg,"JPEG");linkPicture_->setVisible(!image.isNull());
+    if(!image.isNull())linkPicture_->setPixmap(QPixmap::fromImage(image.scaled(linkPicture_->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+    linkLabel_->setText((told.site.isEmpty()?site:told.site)+QString::fromUtf8("  \u00b7  ")+told.title);
+    linkLabel_->setToolTip(safeTip(told.title+(told.description.isEmpty()?QString{}:QChar('\n')+told.description)+QChar('\n')+told.url));linkBar_->show();
+}
+void SocialView::setLinkPreviews(bool on){
+    linkPreviews_=on;QSettings().setValue("social/linkPreviews",on);
+    if(on)linkChanged();else{link_.reset();linkJobs_.clear();showLink();}
+}
+// The preview follows its message: a signed message of the same member that answers it (social_link_preview.h).
+void SocialView::sendLinkPreview(const QString& channel,const QString& messageId,const social::LinkPreview& found){
+    if(!services_.sendChat||messageId.isEmpty()||!identity_.valid())return;const QString text=social::preview::encode(found);if(text.isEmpty())return;
+    const QPointer<SocialView> weak(this);const auto identity=identity_;
+    services_.sendChat({identity_,channel,QUuid::createUuid().toString(QUuid::WithoutBraces),text,{messageId}},[weak,identity](social::SendResult result){
+        if(!weak||weak->identity_!=identity)return;
+        if(result.outcome==social::SendOutcome::Accepted||result.outcome==social::SendOutcome::Posted)weak->read(0);});
+}
 // A link never opens on a single click: the reader sees the whole address and the site first.
 void SocialView::confirmLink(const QString& url){
     if(!social::bbcode::webUrl(url))return;
@@ -1718,6 +1776,10 @@ void SocialView::sendChat(){
     if(row==pendingMessages_.end()){pendingMessages_.append(social::PendingMessage{});row=pendingMessages_.end()-1;}
     row->requestId=requestId;row->channel=channel;row->bbcode=source;row->createdUtc=QDateTime::currentDateTimeUtc();
     row->delivery=social::Delivery::Sending;row->note.clear();row->publishedId.clear();row->seenReads=0;row->parents=parents;replyToMessage({});
+    // The preview of this message's link goes with it: kept until the message is posted, then sent after it.
+    linkTimer_.stop();linkChanged();
+    if(link_&&social::preview::holds(source,link_->url)){if(linkJobs_.size()>=16)linkJobs_.clear();linkJobs_.insert(requestId,link_);}
+    link_.reset();linkDropped_.clear();showLink();
     p.draft->clear();p.draft->setCurrentCharFormat(QTextCharFormat());p.sendNotice.clear();
     static_cast<SocialChatList*>(p.list)->followPublished();renderChat();updateChatSend();
     const QPointer<SocialView> weak(this);const auto completed=std::make_shared<bool>(false);
@@ -1742,6 +1804,9 @@ void SocialView::sendChat(){
         if((result.outcome==social::SendOutcome::Accepted||result.outcome==social::SendOutcome::Posted)&&!result.messageId.isEmpty()&&result.messageId.size()<=256){
             if(weak->drafts_.chatOperations.value(request.channel).requestId==request.requestId)weak->drafts_.chatOperations.remove(request.channel);
             if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->delivery=social::Delivery::Published;row->publishedId=result.messageId;row->note.clear();row->seenReads=0;}
+            if(const auto job=weak->linkJobs_.take(request.requestId)){
+                const auto follow=[weak,job,channel=request.channel,identity=request.identity,id=result.messageId]{if(weak&&job->found&&weak->identity_==identity)weak->sendLinkPreview(channel,id,*job->found);};
+                if(job->busy)job->then=follow;else follow();}
             weak->dirty_=true;weak->saveDrafts();if(weak->currentChannel()==request.channel)page.sendNotice.clear();
             if(page.send->hasFocus()||page.draft->hasFocus())page.draft->setFocus();
             weak->renderChat();++page.generation;page.busy=false;weak->read(0);

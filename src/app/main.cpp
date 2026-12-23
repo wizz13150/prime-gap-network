@@ -55,6 +55,7 @@
 #include <QElapsedTimer>
 #include "ui/vanity_view.h"
 #include "ui/social_view.h"
+#include "ui/social_link_network.h"
 #include "ui/social_leaderboard_table.h"
 #include <cmath>
 #include "ui/social_access_session.h"
@@ -1590,6 +1591,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
  socialServices.setFace=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat is not connected yet."});};
+ // A link's preview: the page of a link the member writes is read once, on this computer, for the listed sites only
+ // (ui/social_link_page.h); the readers of the message never contact the site.
+ {const QPointer<pgn::ui::SocialLinkFetcher> linkFetcher(new pgn::ui::SocialLinkFetcher(pgn::ui::linkNetwork(new QNetworkAccessManager(qApp)),pgn::ui::SocialLinkFetcher::DeadlineMs,qApp));
+  socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
  // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
  // conversation and in the members column, on every computer that shares this chat identity.

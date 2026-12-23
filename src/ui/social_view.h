@@ -131,6 +131,8 @@ private:
 public:
     // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
     void replyToMessage(const QString& id);
+    // Whether Horizon reads the page of a link the member writes, to send its preview with the message.
+    void setLinkPreviews(bool on);bool linkPreviews()const{return linkPreviews_;}
     // Reactions under a chat message: add or take back one's own, choose one in the emoji picker.
     void react(const QString& id,const QString& emoji,bool on);void toggleReaction(const QString& id,const QString& emoji);void pickReaction(const QString& id,const QRect& spot);
     // Opens a web address once the reader agreed. Tests replace it; the default is the system browser.
@@ -151,6 +153,12 @@ private:
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
+    // The preview of the link being written: asked once the words stand still, shown above the box, and sent after
+    // the message as a message that answers it. `then` runs when a page still being read has answered.
+    struct LinkJob { QString url;bool busy{};std::optional<social::LinkPreview> found;std::function<void()> then; };
+    QWidget* linkBar_{};QLabel *linkPicture_{},*linkLabel_{};QPushButton* linkWait_{};QTimer linkTimer_;
+    std::shared_ptr<LinkJob> link_;QString linkDropped_;QHash<QString,std::shared_ptr<LinkJob>> linkJobs_;bool linkPreviews_{true};
+    void linkChanged();void showLink();void sendLinkPreview(const QString& channel,const QString& messageId,const social::LinkPreview& found);
     QHash<QString,QPair<bool,qint64>> reactionsWanted_;   // message + emoji -> what the reader just asked, shown until the node says the same (or a few seconds pass)
     void showWanted(social::Entry& entry)const;
     QString chatEditId_,chatEditOriginal_,chatEditText_;int chatEditHeight_{};   // one's own message being corrected where it is: its text before, its text now, the room kept

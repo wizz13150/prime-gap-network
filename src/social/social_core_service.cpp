@@ -838,8 +838,9 @@ struct CoreSocialService::Impl {
    const auto text=textOf(r);const bool on=text.startsWith(chatReactMark()),off=!on&&text.startsWith(chatUnreactMark());if(!on&&!off)return {0,{}};
    const auto emoji=text.mid((on?chatReactMark():chatUnreactMark()).size()).trimmed();
    return chatReactionText(emoji)?QPair<int,QString>{on?1:-1,emoji}:QPair<int,QString>{0,{}};};
-  // A link's preview: a message that answers another and starts with the mark. Never listed among the messages.
-  const auto previewing=[&textOf](const Record& r){return !r.object.value("parents").toArray().isEmpty()&&textOf(r).startsWith(chatPreviewMark());};
+  // A link's preview: a message that answers another and is written as a preview is. Never listed among the
+  // messages. One that starts with the mark but is not a preview stays an ordinary message, in everyone's sight.
+  const auto previewing=[&textOf](const Record& r){if(r.object.value("parents").toArray().isEmpty())return false;const QString text=textOf(r);return text.startsWith(chatPreviewMark())&&preview::decode(text).has_value();};
   QVector<Channel> directory;for(const auto& room:rules.directory())directory.append({room.id,room.name,room.topic,0,room.category.isEmpty()?QString{}:rules.categories.value(room.category).name});
   if(!rules.rooms.contains(context.channel))directory.prepend({context.channel,context.channel,{}});
   for(const auto& r:records){if(!r.message.startsWith("PGN/SOCIAL/EVENT/1\n")||r.object.value("sender_script").toString()==context.identity.subject)continue;

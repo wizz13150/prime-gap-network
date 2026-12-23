@@ -251,6 +251,9 @@ struct Services {
     std::function<void(ThreadRequest,std::function<void(ThreadSnapshot,QString)>)> readThread;
     // The member's own profile picture: chosen from a file, or removed. Signed and sent like a message.
     std::function<void(FaceRequest,std::function<void(FaceResult)>)> setFace;
+    // The preview of a link the member is writing: its page is read once, on this computer, only for the sites
+    // Horizon lists. Answers once, always: the preview, or nothing when there is none to show.
+    std::function<void(QString,std::function<void(std::optional<LinkPreview>)>)> linkPreview;
     // requestId is stable across retries of this operation, including lost replies.
     // The adapter/service must enforce idempotence. No optimistic message insertion.
     std::function<void(SendRequest,std::function<void(SendResult)>)> sendChat;

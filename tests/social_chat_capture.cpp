@@ -11,6 +11,7 @@
 #include <QBuffer>
 #include <QHBoxLayout>
 #include <QSettings>
+#include <QElapsedTimer>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QDir>
@@ -40,7 +41,7 @@ namespace {
 void need(bool good,const char* why){if(!good){std::fprintf(stderr,"FAILED: %s\n",why);std::fflush(stderr);std::exit(1);}}
 QString member(char c){return "0014"+QString(40,c);}
 struct World {
-    QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;QHash<QString,QVector<Reaction>> under;QHash<QString,LinkPreview> cards;
+    QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;QHash<QString,QVector<Reaction>> under;QHash<QString,LinkPreview> cards;std::function<void(std::optional<LinkPreview>)> linkTold;
     std::shared_ptr<const QHash<QString,Face>> faces=std::make_shared<const QHash<QString,Face>>();
     void decide(const QString& who,const QJsonArray& ops){const auto at=qMax(QDateTime::currentMSecsSinceEpoch(),state->latest+1);
         events.append(gov::Event{QString("%1").arg(events.size()+1,64,16,QChar('0')),who,at,ops});state=std::make_shared<const gov::State>(gov::resolve(events,owners));}
@@ -134,6 +135,7 @@ int main(int argc,char** argv){
         if(!request.preview){world.decide(request.identity.subject,request.decisions);for(const auto op:request.decisions)asked<<op.toObject().value("t").toString();}
         done({request.identity,request.requestId,true,{},{}});};
     // An edit: the new text answers the message and starts with the mark, as the service folds it.
+    services.linkPreview=[&](QString,std::function<void(std::optional<LinkPreview>)> done){world.linkTold=std::move(done);};   // the page answers when the capture says so
     services.sendChat=[&](SendRequest request,std::function<void(SendResult)> done){
         if(request.bbcode.startsWith(chatEditMark())&&!request.parents.isEmpty())world.edits.insert(request.parents.first(),request.bbcode.mid(chatEditMark().size()).trimmed());
         else if((request.bbcode.startsWith(chatReactMark())||request.bbcode.startsWith(chatUnreactMark()))&&!request.parents.isEmpty()){   // the reader's own reaction, counted as the node would
@@ -265,7 +267,13 @@ int main(int argc,char** argv){
      auto* chat=static_cast<ui::SocialChatList*>(list);for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==linked)list->scrollToItem(list->item(r),QAbstractItemView::PositionAtCenter);
      for(int i=0;i<10;++i)app.processEvents();need(!chat->previewRectOf(linked).isEmpty()&&list->viewport()->rect().intersects(chat->previewRectOf(linked)),"The card of a link is not on screen");
      QEvent away(QEvent::Leave);QApplication::sendEvent(list->viewport(),&away);for(int i=0;i<10;++i)app.processEvents();   // the pointer is on no message
-     save("chat-23-apercu-de-lien");list->scrollToBottom();for(int i=0;i<10;++i)app.processEvents();}
+     save("chat-23-apercu-de-lien");list->scrollToBottom();for(int i=0;i<10;++i)app.processEvents();
+     // The same card being prepared, then ready above the box, before the message is sent.
+     auto* draft=view.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");auto* bar=view.findChild<QWidget*>("pgn-social-link-bar");need(draft&&bar,"The box has no place for a link's preview");
+     draft->setPlainText("Worth watching before tonight: https://www.youtube.com/watch?v=PGNgap41");QElapsedTimer clock;clock.start();while(clock.elapsed()<1500&&!bar->isVisible())app.processEvents();
+     need(bar->isVisible()&&world.linkTold,"The page of the link is not being read");clock.restart();while(clock.elapsed()<700)app.processEvents();save("chat-24-apercu-lecture-de-la-page");
+     world.linkTold(world.cards.value(linked));world.linkTold=nullptr;clock.restart();while(clock.elapsed()<700)app.processEvents();save("chat-25-apercu-avant-envoi");
+     draft->clear();clock.restart();while(clock.elapsed()<1100)app.processEvents();need(!bar->isVisible(),"The preview stays above an empty box");}
     // The actions on the message under the pointer: answer, correct one's own, the rest of its menu.
     {auto* chat=static_cast<ui::SocialChatList*>(list);QString mine;for(int r=0;r<list->count();++r)if(list->item(r)->data(ui::AuthorIdRole).toString()==wizz&&!list->item(r)->data(Qt::UserRole).toString().startsWith("pending:"))mine=list->item(r)->data(Qt::UserRole).toString();
      need(!mine.isEmpty(),"The conversation of the pictures holds no message of the reader");list->clearSelection();list->setCurrentItem(nullptr);
