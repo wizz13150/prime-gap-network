@@ -1,3 +1,6 @@
+#include <QElapsedTimer>
+#include <QThread>
+#include <functional>
 #include "ui/social_view.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -151,6 +154,26 @@ int main(int argc,char** argv){
     social::DraftStore brokenStore(temp.path()+"/broken/drafts.json");QDir().mkpath(QFileInfo(brokenStore.path(A())).absolutePath());QFile bad(brokenStore.path(A()));
     check(bad.open(QIODevice::WriteOnly),"No corrupt fixture");bad.write("{broken");bad.close();
     {ui::SocialView local(temp.path()+"/broken/drafts.json");local.setIdentity(A());check(!local.saveDrafts(),"Corrupt draft file silently overwritten");}
+    // What follows the keys is written by a worker, never by the interface; a save asked for expressly is still written
+    // before going on, and an earlier one never lands over it.
+    {
+        const QString base=temp.path()+"/aside/drafts.json";social::DraftStore asideStore(base);social::Drafts read;
+        const auto settle=[&](const std::function<bool()>& done){QElapsedTimer clock;clock.start();while(!done()&&clock.elapsed()<5000){app.processEvents();QThread::msleep(5);}return done();};
+        ui::SocialView local(base);local.resize(1280,677);local.show();app.processEvents();local.setIdentity(A());
+        auto* body=find<QPlainTextEdit>(local,"pgn-social-draft-body-0");auto* saved=find<QLabel>(local,"pgn-social-save-status-0");
+        body->setPlainText("Typed, then left alone");
+        check(saved->text().startsWith("Saving locally"),"Typing does not say the draft is being saved");
+        check(!QFile::exists(asideStore.path(A())),"Typing wrote the drafts' file at once");
+        check(settle([&]{return saved->text().startsWith("Saved locally");}),"A draft typed is never said saved");
+        check(asideStore.load(A(),read).isEmpty()&&read.sections[0].body=="Typed, then left alone","A draft typed did not reach the disk by itself");
+        // The save of the keys is on its way when the member saves by hand something newer: the newer one stays.
+        body->setPlainText("Older");QThread::msleep(520);app.processEvents();
+        body->setPlainText("Newer, saved by hand");check(local.saveDrafts(),"Saving by hand failed");
+        check(asideStore.load(A(),read).isEmpty()&&read.sections[0].body=="Newer, saved by hand","Saving by hand does not write before going on");
+        for(int i=0;i<60;++i){app.processEvents();QThread::msleep(5);}
+        check(asideStore.load(A(),read).isEmpty()&&read.sections[0].body=="Newer, saved by hand","An earlier save landed over a later one");
+        check(saved->text().startsWith("Saved locally"),"The last save is not the one shown");
+    }
     check(bad.open(QIODevice::ReadOnly)&&bad.readAll()=="{broken","Corrupt file not retained");bad.close();
 
     struct Pending{social::ReadRequest request;social::Services::Reply reply;};QVector<Pending> pending;

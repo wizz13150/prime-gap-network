@@ -341,7 +341,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         int current=-1;for(int i=0;i<zones.size();++i)if(zones[i]->hasFocus()||zones[i]->isAncestorOf(QApplication::focusWidget()))current=i;
         zones[(current+(backwards?zones.size()-1:1)+zones.size())%zones.size()]->setFocus();});}
     auto* escape=new QShortcut(QKeySequence(Qt::Key_Escape),this);escape->setContext(Qt::WidgetWithChildrenShortcut);connect(escape,&QShortcut::activated,this,[this]{if(tabs_->currentIndex()==0&&!chatEditId_.isEmpty()){endEdit();return;}back(tabs_->currentIndex());});
-    autosave_.setSingleShot(true);autosave_.setInterval(500);connect(&autosave_,&QTimer::timeout,this,[this]{saveDrafts();});
+    autosave_.setSingleShot(true);autosave_.setInterval(500);connect(&autosave_,&QTimer::timeout,this,[this]{saveDraftsAside();});
     updateAccess();for(int i=0;i<3;++i)loadEditor(i);
 }
 QWidget* SocialView::makeComposer(int i){
@@ -400,7 +400,7 @@ QWidget* SocialView::makeComposer(int i){
     if(p.category)connect(p.category,&QComboBox::currentTextChanged,this,[this,i]{draftChanged(i);});
     return compose;
 }
-SocialView::~SocialView(){if(dirty_&&!loadFailed_&&identity_.valid())store_.save(identity_,drafts_);if(chatCacheTimer_.isActive())writeChatCache(true);}
+SocialView::~SocialView(){if(dirty_&&!loadFailed_&&identity_.valid())writeDrafts();if(chatCacheTimer_.isActive())writeChatCache(true);}
 void SocialView::selectSection(social::Section section){const int i=static_cast<int>(section);if(i==0||i==3)tabs_->setCurrentIndex(i);}
 void SocialView::loadEditor(int i){
     QScopedValueRollback<bool> guard(loadingDraft_,true);auto& p=pages_[i];const auto& d=drafts_.sections[i];
@@ -448,8 +448,34 @@ void SocialView::draftChanged(int i){
     dirty_=true;p.counter->setText(QString("%1 / %2").arg(i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource().size():p.draft->toPlainText().size()).arg(limit));p.saved->setText("Saving locally…");autosave_.start();
     if(i==0){p.sendNotice.clear();updateChatSend();}
 }
+// ---- The drafts' file. What follows the keys (half a second after the last one) and each message read is written by
+// a worker: typing never waits for the disk (Alex's point 9). A save somebody asks for (the button, Ctrl+S, before a
+// message leaves, when the identity or the channel changes) is still written before going on, as before. ----
+struct SocialView::DraftWriter{QMutex guard;std::atomic<quint64> asked{0};};
+QString SocialView::writeDrafts(){
+    if(!draftWriter_)draftWriter_=std::make_shared<DraftWriter>();
+    const QMutexLocker lock(&draftWriter_->guard);++draftWriter_->asked;return store_.save(identity_,drafts_);
+}
+void SocialView::saveDraftsAside(){
+    if(!identity_.valid()||loadFailed_){saveDrafts();return;}   // nothing is written then: only the words shown change
+    autosave_.stop();if(!draftWriter_)draftWriter_=std::make_shared<DraftWriter>();
+    const auto turn=++draftWriter_->asked;const QPointer<SocialView> weak(this);
+    QThreadPool::globalInstance()->start([weak,writer=draftWriter_,turn,store=store_,identity=identity_,drafts=drafts_]{
+        QString error;
+        {const QMutexLocker lock(&writer->guard);if(writer->asked.load()!=turn)return;error=store.save(identity,drafts);}   // a later save took its place
+        auto* app=QCoreApplication::instance();if(!app)return;
+        QMetaObject::invokeMethod(app,[weak,writer,turn,identity,drafts,error]{
+            if(!weak||weak->identity_!=identity)return;auto& view=*weak;
+            if(writer->asked.load()!=turn)return;              // a later save says what is on the disk
+            const bool typedSince=view.autosave_.isActive();   // its own save follows
+            const auto key=view.store_.path(identity);
+            if(error.isEmpty()){view.pending_.remove(key);if(typedSince)return;view.dirty_=false;}
+            else if(view.pending_.contains(key)||view.pending_.size()<64)view.pending_.insert(key,typedSince?view.drafts_:drafts);
+            for(int i=0;i<3;++i){view.pages_[i].saved->setText(error.isEmpty()?"Saved locally · "+QDateTime::currentDateTime().toString("HH:mm"):"Draft not saved");view.pages_[i].saved->setToolTip(safeTip(error));}
+        },Qt::QueuedConnection);});
+}
 bool SocialView::saveDrafts(){
-    autosave_.stop();QString error=!identity_.valid()?"Select identity and network before saving.":loadFailed_?loadError_:store_.save(identity_,drafts_);
+    autosave_.stop();QString error=!identity_.valid()?"Select identity and network before saving.":loadFailed_?loadError_:writeDrafts();
     // The hour of the local save reads on the same clock as the messages above it (it showed UTC without saying so).
     for(int i=0;i<3;++i){pages_[i].saved->setText(error.isEmpty()?"Saved locally · "+QDateTime::currentDateTime().toString("HH:mm"):"Draft not saved");pages_[i].saved->setToolTip(safeTip(error));}
     if(error.isEmpty()){dirty_=false;pending_.remove(store_.path(identity_));}

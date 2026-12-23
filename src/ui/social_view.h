@@ -58,6 +58,8 @@ private:
     social::ChatCache chatCache_;bool chatSaved_{};QString savedChannel_;NodeState nodeState_{NodeState::Unknown};QString nodeWhy_;
     QTimer chatCacheTimer_;qint64 chatCacheWrittenMs_{};quint64 chatCacheLoad_{};
     struct ChatCacheWriter;std::shared_ptr<ChatCacheWriter> chatCacheWriter_;
+    // The drafts' file: one write at a time, and a save asked earlier never lands after a later one.
+    struct DraftWriter;std::shared_ptr<DraftWriter> draftWriter_;void saveDraftsAside();QString writeDrafts();
     void loadChatCache(const QString& subject);void showSavedChat();void rememberChat();void writeChatCache(bool closing=false);QString savedChatStatus()const;
     struct Page{
         QLabel *counter{},*saved{},*reason{},*empty{},*count{},*composeContext{},*windowInfo{};
