@@ -6,6 +6,7 @@
 #include "science/own_reports.h"
 #include "science/published_gaps.h"
 
+#include <QHash>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -104,8 +105,8 @@ inline QString csvLine(const QStringList& cells)
 }
 }  // namespace published_gaps_detail
 
-// The files are written one gap at a time: none waits in memory and there is no maximum. step hears of every gap (of every
-// report for this computer's own) and stops the file by answering false.
+// The files are written one gap at a time: none waits in memory and there is no maximum. step hears of every gap
+// and stops the file by answering false.
 // Spreadsheet export of the published gaps. Primes stay quoted text: a spreadsheet would round them.
 inline void writePublishedGapsCsv(const PublishedGapSnapshot& snapshot, const QString& origin, const QString& width, QIODevice& out,
                                   const std::function<bool(qsizetype done, qsizetype total)>& step = {})
@@ -136,6 +137,57 @@ inline QJsonObject publishedGapJson(const PublishedGap& gap, const QString& orig
             {"ticket", published_gaps_detail::ticketNumber(gap.lower, origin, width)}, {"request", gap.request}};
 }
 
+// The gaps a list of the page holds, in its order: rows of [block, request, lower prime, gap, 1 for Gold]. The values written are
+// those read from the chain, never those of the page. False when one of them is no longer on the chain.
+inline bool keepListedGaps(PublishedGapSnapshot& snapshot, const QJsonArray& rows)
+{
+    const auto name = [](int height, const QString& request, const QString& lower, qint64 gap, bool gold) {
+        return QStringLiteral("%1 %2 %3 %4 %5").arg(height).arg(request, lower).arg(gap).arg(gold);
+    };
+    QHash<QString, qsizetype> places;
+    places.reserve(snapshot.gaps.size());
+    for (qsizetype i = 0; i < snapshot.gaps.size(); ++i) {
+        const auto& gap = snapshot.gaps.at(i);
+        places.insert(name(gap.height, gap.request, gap.lower, gap.gap, gap.kind == PublishedGap::Kind::Gold), i);
+    }
+    decltype(snapshot.gaps) kept;
+    kept.reserve(rows.size());
+    for (const auto& value : rows) {
+        const auto row = value.toArray();
+        const auto at = places.constFind(name(row.at(0).toInt(), row.at(1).toString(), row.at(2).toString(), row.at(3).toInteger(), row.at(4).toInt() == 1));
+        if (at == places.cend()) return false;
+        kept.append(snapshot.gaps.at(*at));
+    }
+    snapshot.gaps = std::move(kept);
+    return true;
+}
+
+// The same for the page of this computer's reports on screen: each line is found again in its report.
+inline QString writeListedOwnGapsCsv(const OwnReportScan& scan, const QJsonArray& rows, const QString& origin, const QString& width,
+                                     QIODevice& out, const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+{
+    using namespace published_gaps_detail;
+    QHash<QString, QStringList> lines;
+    for (const auto& report : scan.reports)
+        for (const auto& kept : report.best) {
+            PublishedGap gap;
+            gap.lower = kept.lower;
+            gap.gap = kept.gap;
+            lines.insert(report.request + ' ' + kept.lower, {kept.lower, kept.upper, QString::number(kept.gap), QString::number(gapMerit(gap), 'f', 4),
+                                                             ticketNumber(kept.lower, origin, width), report.request});
+        }
+    const auto line = [&out](const QStringList& cells) { out.write((csvLine(cells) + QStringLiteral("\r\n")).toUtf8()); };
+    line({"Lower prime", "Next prime", "Gap", "Merit", "Ticket number", "Request"});
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        if (step && !step(i, rows.size())) return QStringLiteral("cancelled");
+        const auto row = rows.at(i).toArray();
+        const auto found = lines.constFind(row.at(1).toString() + ' ' + row.at(2).toString());
+        if (found == lines.cend()) return QStringLiteral("the reports on screen changed: export the list again");
+        line(*found);
+    }
+    return {};
+}
+
 // Every report of this computer, page after page; the screen shows one page. Returns why the file is not whole, or nothing.
 // skipped: damaged report files, whose gaps nobody can read.
 inline QString writeOwnGapsCsv(const QString& stateFolder, const QString& genesis, const QString& origin, const QString& width,
@@ -151,8 +203,8 @@ inline QString writeOwnGapsCsv(const QString& stateFolder, const QString& genesi
         if (scan.cancelled) return QStringLiteral("the reports were not all read");
         if (skipped) *skipped += scan.skipped.size();
         for (const auto& report : scan.reports) {
-            if (step && !step(++done, 0)) return QStringLiteral("the reports were not all read");
             for (const auto& kept : report.best) {
+                if (step && !step(++done, 0)) return QStringLiteral("the reports were not all read");
                 PublishedGap gap;
                 gap.lower = kept.lower;
                 gap.gap = kept.gap;

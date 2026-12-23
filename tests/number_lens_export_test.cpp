@@ -42,6 +42,13 @@ QByteArray written(const ui::number_lens::ExportWrite& write)
     require(out.open(QIODevice::WriteOnly) && write(out, run).isEmpty(), "A file was refused");
     return out.data();
 }
+// A list of one row (braces would copy the row instead).
+QJsonArray one(const QJsonArray& row)
+{
+    QJsonArray list;
+    list.append(row);
+    return list;
+}
 QByteArray content(const QString& path)
 {
     QFile file(path);
@@ -143,15 +150,32 @@ void checkGaps()
         });
     };
     require(file(snapshot) == QJsonDocument(whole).toJson(QJsonDocument::Indented), "The JSON of the gaps changed");
+    const auto chain = snapshot;
     snapshot.gaps.clear();
     whole.insert("gaps", QJsonArray{});
     require(file(snapshot) == QJsonDocument(whole).toJson(QJsonDocument::Indented), "The JSON without a gap changed");
 
     QJsonArray selection;
     for (int i = 0; i < 60000; ++i) selection.append(QJsonArray{i / 5, hex(i + 1), QString::number(1000003 + i), 100});
-    QString why;
-    const auto csv = ui::number_lens::selectionCsv(selection, &why);
-    require(csv && csv->count('\n') == 60001, "The Workbench selection has a maximum");
+    const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun& run) { return ui::number_lens::writeSelectionCsv(selection, out, run.step()); });
+    require(csv.count('\n') == 60001, "The Workbench selection has a maximum");
+    const auto json = QJsonDocument::fromJson(written([&](QIODevice& out, ui::number_lens::ExportRun& run) {
+        return ui::number_lens::writeSelectionJson(selection, {{"view", "workbench"}}, out, run.step());
+    })).object();
+    require(json.value("view") == "workbench" && json.value("gaps").toArray().size() == 60000 &&
+                json.value("gaps").toArray().last().toObject().value("lower_prime") == "1060002",
+            "The Workbench selection is not whole in JSON");
+
+    // A filtered table: its lines, in its order, with the values of the chain; nothing at all once one of them has left it.
+    const auto row = [](const science::PublishedGap& gap) { return QJsonArray{gap.height, gap.request, gap.lower, qint64(gap.gap), int(gap.kind == science::PublishedGap::Kind::Gold)}; };
+    auto listed = chain;
+    require(science::keepListedGaps(listed, {row(chain.gaps[250]), row(chain.gaps[7])}) && listed.gaps.size() == 2 &&
+                listed.gaps[0].lower == chain.gaps[250].lower && listed.gaps[1].upper == chain.gaps[7].upper,
+            "A filtered list is not written as it is shown");
+    auto moved = chain.gaps[7];
+    moved.height = 99;
+    listed = chain;
+    require(!science::keepListedGaps(listed, one(row(moved))), "A gap that left the chain was written");
 }
 
 // The screen shows this computer's reports 512 at a time; the file holds them all.
@@ -180,6 +204,15 @@ void checkOwnGaps(const QString& fixtures)
     const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun&) { return science::writeOwnGapsCsv(state.path(), chain, {}, {}, out); });
     require(kept > 0 && csv.count("\r\n") == 1 + reports * kept, "Only a page of this computer's reports was written");
     for (int i = 1; i <= reports; ++i) require(csv.count("\"" + hex(i).toLatin1() + "\"") == kept, "A report is missing or written twice");
+    // The page on screen, filtered: only its chosen lines.
+    const auto scan = science::readOwnReports(state.path(), chain);
+    const auto& shown = scan.reports.first();
+    QBuffer listed;
+    listed.open(QIODevice::WriteOnly);
+    require(science::writeListedOwnGapsCsv(scan, one(QJsonArray{0, shown.request, shown.best.first().lower, 2, 0}), {}, {}, listed).isEmpty() &&
+                listed.data().count("\r\n") == 2 && listed.data().contains(shown.best.first().upper.toLatin1()),
+            "A filtered list of this computer's gaps is not written as it is shown");
+    require(!science::writeListedOwnGapsCsv(scan, one(QJsonArray{0, shown.request, "4", 2, 0}), {}, {}, listed).isEmpty(), "A gap of no report was written");
     const std::atomic_bool stop{true};
     QBuffer cut;
     cut.open(QIODevice::WriteOnly);
