@@ -6,9 +6,11 @@
 #include "ui/social_view.h"
 #include "ui/social_presentation.h"
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QListWidget>
 #include <QTemporaryDir>
+#include <QThread>
 #include <stdexcept>
 
 namespace pgn::test::names {
@@ -86,7 +88,10 @@ inline void run(QApplication& app,const QString& path){
         else done(QJsonObject{{"genesis",identity().genesis},{"accepted_local",true}},{});
     };
     CoreSocialContext context{identity(),"SYNTHETIC-OWNED-ADDRESS",QString(32,'a'),"global","SYNTHETIC UNIT NETWORK"};
-    CoreSocialService service(context,crypto,rpc,path);service.leaderboard=[&](ReadRequest request,Services::Reply done){requests.append({request,done});};service.start();app.processEvents();
+    CoreSocialService service(context,crypto,rpc,path);service.leaderboard=[&](ReadRequest request,Services::Reply done){requests.append({request,done});};
+    // The service reads its pending messages away from this thread: a start has begun once it asks for the names.
+    const auto begin=[&]{const auto before=requests.size();service.start();QElapsedTimer wait;wait.start();while(requests.size()==before&&wait.elapsed()<4000){app.processEvents();QThread::msleep(2);}};
+    begin();
     expect(requests.size()==1,"Native Social service did not request authenticated public names");
     auto snapshot=[&]{Snapshot s;QString error;service.services().read({Section::Chat,identity()},[&](Snapshot v,QString e){s=v;error=e;});expect(error.isEmpty(),"Chat became unavailable while resolving names");return s;};
     auto chat=snapshot();expect(chat.entries.size()==1&&chat.entries[0].author==scriptB&&chat.entries[0].authorId==scriptB,"Unresolved author key was changed or guessed");
@@ -104,7 +109,7 @@ inline void run(QApplication& app,const QString& path){
     expect(ui::SocialAvatarInitials(scriptA,publicIdentityDisplayName(QString(64,'2'),"Wizz"))=="W","Operator suffix contaminated avatar initials");
     expect(ui::SocialAvatarInitials(scriptA,"Miner Bob")=="MB","Legitimate Miner-prefixed public name was treated as missing identity");
     lookup.second({},"duplicate callback must be ignored");expect(snapshot().entries[0].author==chat.entries[0].author,"Duplicate name completion replaced established registry");
-    service.stop();service.start();app.processEvents();const auto late=requests.last();service.stop();late.second(decode(late.first,wire({a,b})),{});
-    service.start();app.processEvents();expect(snapshot().entries[0].author==scriptB,"Stopped service late callback restored old public names");service.stop();
+    service.stop();begin();const auto late=requests.last();service.stop();late.second(decode(late.first,wire({a,b})),{});
+    begin();expect(snapshot().entries[0].author==scriptB,"Stopped service late callback restored old public names");service.stop();
 }
 }

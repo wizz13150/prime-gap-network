@@ -19,7 +19,10 @@
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QTimer>
+#include <QSet>
 #include <algorithm>
+#include <functional>
+#include <vector>
 #include <cstring>
 
 namespace pgn::social {
@@ -33,7 +36,7 @@ bool requestId(const QString& s){return QRegularExpression("^[0-9a-f]{8}-[0-9a-f
 }
 struct CoreSocialService::Impl {
  CoreSocialService* owner;CoreSocialContext context;CoreSocialCrypto crypto;CoreSocialRpc rpc;QString path;
- QTimer clock;bool running{},reading{},submitting{},ready{},outboxBad{};quint64 epoch{};
+ QTimer clock;bool running{},reading{},submitting{},ready{},outboxBad{},outboxRead{};quint64 epoch{};
  QString generation,error,historyNotice; qint64 cursor{};int peers{};
   PublicNames names;QElapsedTimer nameClock;bool nameReading{};quint64 nameLookup{};qint64 nextNames{};QString nameError;
  struct Record{QByteArray message;QString signature;QJsonObject object;};
@@ -443,25 +446,54 @@ struct CoreSocialService::Impl {
  QString channelOf(const QString& asked)const{return !asked.isEmpty()&&knownChannel(asked)?asked:context.channel;}
  QJsonObject common(const QString& channel,qint64 atLeast=0)const{return {{"v",1},{"genesis",context.identity.genesis},{"origin","pgn-social://"+context.identity.genesis},{"sender_script",context.identity.subject},{"signing_address",context.address},{"device",context.device},{"channel",channel},{"created_ms",qMax(QDateTime::currentMSecsSinceEpoch(),atLeast)},{"nonce",nonce()}};}
  bool validContext()const{return context.identity.valid()&&hexField(context.identity.subject,44)&&context.identity.subject.startsWith("0014")&&hexField(context.device,32)&&!context.address.isEmpty()&&bool(crypto.sign)&&bool(crypto.verify)&&bool(rpc);}
- QString save(){
-  if(outboxBad)return "Pending messages could not be read; the existing file is preserved.";
-  while(operations.size()>RetainedOperations){auto victim=operations.end();for(auto it=operations.begin();it!=operations.end();++it)if(it->confirmed||it->posted){victim=it;break;}if(victim==operations.end())break;operations.erase(victim);}
-  QJsonObject ops;for(auto it=operations.begin();it!=operations.end();++it)ops.insert(it.key(),QJsonObject{{"digest",it->digest},{"message",QString::fromUtf8(it->message)},{"signature",it->signature},{"local",it->local},{"confirmed",it->confirmed},{"receipt",QString::fromUtf8(it->receipt)},{"receipt_signature",it->receiptSignature}});
-  const auto bytes=canonical({{"schema",1},{"genesis",context.identity.genesis},{"subject",context.identity.subject},{"operations",ops}});
-  if(bytes.size()>OutboxBytes)return "Too many pending messages; earlier messages and drafts are preserved.";
+ // The pending messages are written away from the interface: the disk can be slow, and a write waits for it
+ // (Alex: the window never freezes). What is to be written is put together here, in memory; the worker writes,
+ // one file at a time and in order; `next` runs back here once this state is on the disk, or with the reason it
+ // is not. Until then the message concerned is neither signed nor sent (`unsaved`), as before.
+ QSet<QString> unsaved;
+ struct Held{SendRequest request;std::function<void(SendResult)> done;bool decision{};qint64 atLeast{};};
+ std::vector<Held> starting;
+ void saveThen(std::function<void(Impl&,QString)> next){
+  QString failed;const auto bytes=outbox(&failed);
+  if(!failed.isEmpty()){next(*this,failed);return;}
+  aside([file=path,bytes]{return writeOutbox(file,bytes);},[next=std::move(next)](Impl& p,QString error,bool current){if(current)next(p,error);});
+ }
+ static QString writeOutbox(const QString& path,const QByteArray& bytes){
   if(!QDir(QFileInfo(path).absolutePath()).mkpath("."))return "Pending-message folder is unavailable.";
   QSaveFile f(path);if(!f.open(QIODevice::WriteOnly))return "Pending messages could not be saved.";
   f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
   if(f.write(bytes)!=bytes.size()||!f.commit())return "Pending-message write did not commit.";return {};
  }
- void load(){
-  QFile f(path);if(!f.exists())return;
-  if(!f.open(QIODevice::ReadOnly)||f.size()>OutboxBytes){outboxBad=true;report("Pending-message file is unreadable; it was preserved.");return;}
+ QByteArray outbox(QString* failed){
+  if(outboxBad){*failed="Pending messages could not be read; the existing file is preserved.";return {};}
+  while(operations.size()>RetainedOperations){auto victim=operations.end();for(auto it=operations.begin();it!=operations.end();++it)if(it->confirmed||it->posted){victim=it;break;}if(victim==operations.end())break;operations.erase(victim);}
+  QJsonObject ops;for(auto it=operations.begin();it!=operations.end();++it)ops.insert(it.key(),QJsonObject{{"digest",it->digest},{"message",QString::fromUtf8(it->message)},{"signature",it->signature},{"local",it->local},{"confirmed",it->confirmed},{"receipt",QString::fromUtf8(it->receipt)},{"receipt_signature",it->receiptSignature}});
+  const auto bytes=canonical({{"schema",1},{"genesis",context.identity.genesis},{"subject",context.identity.subject},{"operations",ops}});
+  if(bytes.size()>OutboxBytes){*failed="Too many pending messages; earlier messages and drafts are preserved.";return {};}
+  return bytes;
+ }
+ // Read and checked by the worker when the chat starts; `next` runs here once the pending messages are known.
+ struct Loaded{QMap<QString,Operation> operations;bool bad{};QString report;};
+ static Loaded readOutbox(const QString& path,const CoreSocialContext& context){
+  Loaded out;const auto refuse=[&](const char* why){out.bad=true;out.operations.clear();out.report=QString::fromLatin1(why);return out;};
+  QFile f(path);if(!f.exists())return out;
+  if(!f.open(QIODevice::ReadOnly)||f.size()>OutboxBytes)return refuse("Pending-message file is unreadable; it was preserved.");
   QJsonParseError parse;const auto doc=QJsonDocument::fromJson(f.readAll(),&parse);const auto root=doc.object();
-  if(parse.error!=QJsonParseError::NoError||root.value("schema").toInt()!=1||root.value("genesis").toString()!=context.identity.genesis||root.value("subject").toString()!=context.identity.subject||!root.value("operations").isObject()||root.value("operations").toObject().size()>RetainedOperations){outboxBad=true;report("Pending-message identity or format mismatch; file preserved.");return;}
+  if(parse.error!=QJsonParseError::NoError||root.value("schema").toInt()!=1||root.value("genesis").toString()!=context.identity.genesis||root.value("subject").toString()!=context.identity.subject||!root.value("operations").isObject()||root.value("operations").toObject().size()>RetainedOperations)return refuse("Pending-message identity or format mismatch; file preserved.");
   const auto ops=root.value("operations").toObject();for(auto it=ops.begin();it!=ops.end();++it){const auto v=it.value().toObject();Operation op{v.value("digest").toString(),v.value("message").toString().toUtf8(),v.value("signature").toString(),false,false,v.value("receipt").toString().toUtf8(),v.value("receipt_signature").toString()};const auto body=fields(op.message);
-   if(!requestId(it.key())||!hexField(op.digest,64)||body.value("sender_script").toString()!=context.identity.subject||!signingRequestError({context.identity.genesis,context.identity.subject,context.address},op.message,QDateTime::currentMSecsSinceEpoch(),EnvelopeUse::StoredVerification).isEmpty()||hash(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1()))!=op.digest||op.signature.size()>512){outboxBad=true;operations.clear();report("Pending-message record is invalid; file preserved.");return;}operations.insert(it.key(),std::move(op));
+   if(!requestId(it.key())||!hexField(op.digest,64)||body.value("sender_script").toString()!=context.identity.subject||!signingRequestError({context.identity.genesis,context.identity.subject,context.address},op.message,QDateTime::currentMSecsSinceEpoch(),EnvelopeUse::StoredVerification).isEmpty()||hash(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1()))!=op.digest||op.signature.size()>512)return refuse("Pending-message record is invalid; file preserved.");
+   out.operations.insert(it.key(),std::move(op));
   }
+  return out;
+ }
+ void loadThen(std::function<void(Impl&)> next){
+  aside([file=path,context=context]{return readOutbox(file,context);},[next=std::move(next)](Impl& p,Loaded loaded,bool current){
+   if(!current)return;
+   // What was asked while the file was being read stays; what the file holds joins it.
+   for(auto it=loaded.operations.begin();it!=loaded.operations.end();++it)if(!p.operations.contains(it.key()))p.operations.insert(it.key(),*it);
+   if(loaded.bad){p.outboxBad=true;p.report(loaded.report);}
+   p.outboxRead=true;next(p);
+   auto held=std::move(p.starting);p.starting.clear();for(auto& one:held)p.send(std::move(one.request),std::move(one.done),one.decision,one.atLeast);});
  }
  void checkSaved(QStringList ids,int index,std::function<void()> done){
   if(index>=ids.size()){done();return;}const auto id=ids[index];auto& op=operations[id];const auto receipt=op.receipt;const auto signature=op.receiptSignature;
@@ -476,19 +508,20 @@ struct CoreSocialService::Impl {
   for(const auto& w:list){if(w.timer){w.timer->stop();w.timer->deleteLater();}w.done({w.request.identity,w.request.channel,w.request.requestId,outcome,event,reason});}
  }
  void submitted(const QString& id){
-  if(!operations.contains(id)||operations[id].confirmed||submitting||!running)return;
+  if(!operations.contains(id)||operations[id].confirmed||submitting||!running||unsaved.contains(id))return;
   auto& op=operations[id];if(op.signature.isEmpty()){
    submitting=true;const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
    crypto.sign(op.message,[weak,e,id](QString signature,QString failure){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.submitting=false;if(!p.operations.contains(id))return;
     if(!failure.isEmpty()||signature.isEmpty()||signature.size()>512){p.finish(id,SendOutcome::Rejected,failure.isEmpty()?QString("Wallet signature unavailable."):failure);return;}
-    p.operations[id].signature=signature;const auto error=p.save();if(!error.isEmpty()){p.finish(id,SendOutcome::Uncertain,error);return;}p.submitted(id);
+    p.operations[id].signature=signature;p.unsaved.insert(id);
+    p.saveThen([id](Impl& p,QString error){p.unsaved.remove(id);if(!p.operations.contains(id))return;if(!error.isEmpty()){p.finish(id,SendOutcome::Uncertain,error);return;}p.submitted(id);});
    });return;
   }
   submitting=true;const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
   rpc(CoreSocialCall::SubmitEvent,{QString::fromUtf8(op.message),op.signature},[weak,e,id](QJsonValue value,QString failure){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.submitting=false;const auto v=value.toObject();
    if(!p.operations.contains(id))return;
    if(!failure.isEmpty()||v.value("genesis").toString()!=p.context.identity.genesis){p.report(failure.isEmpty()?QString("Social submission network mismatch."):failure);return;}
-   const auto state=v.value("state").toString();if(state=="accepted_local"){p.operations[id].local=true;const auto saved=p.save();if(!saved.isEmpty())p.report(saved);p.poll();}
+   const auto state=v.value("state").toString();if(state=="accepted_local"){p.operations[id].local=true;p.saveThen([](Impl& p,QString saved){if(!saved.isEmpty())p.report(saved);});p.poll();}
    else if(state=="rejected"){p.operations[id].rejected=true;p.finish(id,SendOutcome::Rejected,v.value("reason").toString());}
    else if(state!="queued"&&state!="uncertain")p.finish(id,SendOutcome::Uncertain,"Unrecognized Social submission state; draft retained.");
   });
@@ -497,6 +530,8 @@ struct CoreSocialService::Impl {
  // decision: a message of the decisions' channel, written by govern() or maybePicture() and by nothing else.
  void send(SendRequest request,std::function<void(SendResult)> done,bool decision=false,qint64 atLeast=0){
   const auto reject=[&](QString reason){done({request.identity,request.channel,request.requestId,SendOutcome::Rejected,{},reason});};
+  // Asked while the pending messages are still being read from the disk: sent as soon as they are known.
+  if(running&&!outboxRead){starting.push_back({std::move(request),std::move(done),decision,atLeast});return;}
   if(!running||!validContext()||outboxBad||request.identity!=context.identity||!(decision?request.channel==gov::channelId()||request.channel==faces::channelId():knownChannel(request.channel))||!requestId(request.requestId)||request.bbcode.trimmed().isEmpty()||request.bbcode.size()>4000||QString::fromUtf8(request.bbcode.toUtf8())!=request.bbcode){reject("Verified Social identity, channel and message required.");return;}
   // Every Horizon hides what a silenced member writes: say so here rather than let the message leave for nothing.
   if(!decision&&governance->rooms.contains(request.channel)){const auto silent=governance->sendRefusal(context.identity.subject,request.channel,QDateTime::currentMSecsSinceEpoch());if(!silent.isEmpty()){reject(silent);return;}}
@@ -504,11 +539,12 @@ struct CoreSocialService::Impl {
   if(existing!=operations.end()&&existing->digest!=digest){reject("Retry content differs from the saved message.");return;}
   if(existing!=operations.end()&&existing->confirmed){done({request.identity,request.channel,request.requestId,SendOutcome::Accepted,fields(existing->message).value("event_id").toString(),"Delivered · signed peer receipt verified"});return;}
   if(existing!=operations.end()&&existing->posted){done({request.identity,request.channel,request.requestId,SendOutcome::Posted,fields(existing->message).value("event_id").toString(),"Posted on this node · recipient delivery not confirmed"});return;}
+  bool fresh=false;
   if(existing==operations.end()){
    if(operations.size()>=RetainedOperations){auto victim=operations.end();for(auto it=operations.begin();it!=operations.end();++it)if(it->confirmed||it->posted||it->rejected){victim=it;break;}if(victim==operations.end()){reject("Unpublished messages must settle before adding more messages.");return;}operations.erase(victim);}
    auto body=common(request.channel,atLeast);body.insert("kind","chat");body.insert("bbcode_b64",QString::fromLatin1(request.bbcode.toUtf8().toBase64()));body.insert("parents",QJsonArray::fromStringList(request.parents));body.insert("event_id",hash("PGN/SOCIAL/EVENT-ID/1\n"+canonical(body)));
    const auto message=envelope("PGN/SOCIAL/EVENT/1",body);const auto invalid=signingRequestError({context.identity.genesis,context.identity.subject,context.address},message);
-   if(!invalid.isEmpty()){reject(invalid);return;}operations.insert(request.requestId,{digest,message,{},{},false});const auto saved=save();if(!saved.isEmpty()){operations.remove(request.requestId);reject(saved);return;}
+   if(!invalid.isEmpty()){reject(invalid);return;}operations.insert(request.requestId,{digest,message,{},{},false});fresh=true;
   }
   // A definitive native rejection ends automatic retries. An explicit user
   // retry may recheck it. This flag is deliberately not trusted/persisted in
@@ -518,7 +554,14 @@ struct CoreSocialService::Impl {
   QObject::connect(timer,&QTimer::timeout,owner,[this,id=request.requestId,timer]{
    // A node that answers late cancels nothing: retry() keeps sending the same signed message, and finish() answers again
    // once it is read back (Alex, 22 Dec 2026).
-   for(const auto& w:waiting.value(id))if(w.timer==timer){const auto done=w.done;const auto r=w.request;done({r.identity,r.channel,r.requestId,SendOutcome::Waiting,{},"Your node is busy: Horizon keeps sending it."});break;}});timer->start(12000);submitted(request.requestId);
+   for(const auto& w:waiting.value(id))if(w.timer==timer){const auto done=w.done;const auto r=w.request;done({r.identity,r.channel,r.requestId,SendOutcome::Waiting,{},"Your node is busy: Horizon keeps sending it."});break;}});timer->start(12000);
+  if(!fresh){submitted(request.requestId);return;}
+  // A new message is on the disk before it is signed and sent: a restart then sends this one again, never a twin.
+  unsaved.insert(request.requestId);
+  saveThen([id=request.requestId](Impl& p,QString error){
+   p.unsaved.remove(id);if(!p.operations.contains(id))return;
+   if(!error.isEmpty()){p.finish(id,SendOutcome::Rejected,error);p.operations.remove(id);return;}
+   p.submitted(id);});
  }
  void receiptFor(const Record& record){
   const auto& v=record.object;if(v.value("kind").toString()!="chat"||v.value("sender_script").toString()==context.identity.subject)return;
@@ -571,7 +614,8 @@ struct CoreSocialService::Impl {
    const bool kept=!body.value("channel").toString().startsWith("sys/");
    if(kept){p.records.insert(key,{message,signature,body});p.observePosted(p.records[key]);}
    if(message.startsWith("PGN/SOCIAL/RECEIPT/1\n")&&body.value("recipient_script").toString()==p.context.identity.subject&&body.value("sender_script").toString()!=p.context.identity.subject){
-    for(auto it=p.operations.begin();it!=p.operations.end();++it)if(fields(it->message).value("event_id")==body.value("event_id")&&fields(it->message).value("channel")==body.value("channel")){it->confirmed=true;it->receipt=message;it->receiptSignature=signature;const auto id=it.key();const auto saved=p.save();if(saved.isEmpty())p.finish(id,SendOutcome::Accepted,"Delivered · signed peer receipt verified");else p.report(saved);break;}
+    for(auto it=p.operations.begin();it!=p.operations.end();++it)if(fields(it->message).value("event_id")==body.value("event_id")&&fields(it->message).value("channel")==body.value("channel")){it->confirmed=true;it->receipt=message;it->receiptSignature=signature;const auto id=it.key();
+     p.saveThen([id](Impl& p,QString saved){if(saved.isEmpty())p.finish(id,SendOutcome::Accepted,"Delivered · signed peer receipt verified");else p.report(saved);});break;}
    }
    while(p.records.size()>VisibleRecords){auto oldest=p.records.begin();for(auto it=p.records.begin();it!=p.records.end();++it)if(it->object.value("created_ms").toInteger()<oldest->object.value("created_ms").toInteger())oldest=it;p.records.erase(oldest);}p.receive(rows,index+1,std::move(done));
   });
@@ -663,8 +707,11 @@ struct CoreSocialService::Impl {
 CoreSocialService::CoreSocialService(CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString path,QObject* parent):QObject(parent),impl_(std::make_unique<Impl>(this,std::move(c),std::move(k),std::move(r),std::move(path))){}
 CoreSocialService::~CoreSocialService(){stop();}
 const Identity& CoreSocialService::identity()const{return impl_->context.identity;}
-void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.load();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;p.checkSaved(p.operations.keys(),0,[weak,e]{if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.clock.start();p.poll();p.retry();p.pollNames();});}
-void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=false;++p.epoch;p.clock.stop();p.nameReading=false;++p.nameLookup;p.names.clear();const auto ids=p.waiting.keys();for(const auto& id:ids)p.finish(id,SendOutcome::Uncertain,"Social connection changed; pending message preserved.");}
+void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.outboxRead=false;p.unsaved.clear();p.starting.clear();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;
+ // The pending messages are read by the worker; the chat starts reading the node once they are known.
+ p.loadThen([weak,e](Impl& p){p.checkSaved(p.operations.keys(),0,[weak,e]{if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.clock.start();p.poll();p.retry();p.pollNames();});});}
+void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=false;++p.epoch;p.clock.stop();p.nameReading=false;++p.nameLookup;p.names.clear();const auto ids=p.waiting.keys();for(const auto& id:ids)p.finish(id,SendOutcome::Uncertain,"Social connection changed; pending message preserved.");
+ auto held=std::move(p.starting);p.starting.clear();for(auto& one:held)if(one.done)one.done({one.request.identity,one.request.channel,one.request.requestId,SendOutcome::Uncertain,{},"Social connection changed; draft retained."});}
 Services CoreSocialService::services(){Services out;const QPointer<CoreSocialService> weak(this);
  out.read=[weak](ReadRequest request,Services::Reply done){if(!weak){done({},"Social connection closed.");return;}auto& p=*weak->impl_;if(request.identity!=p.context.identity||request.limit<1||request.limit>100){done({},"Social identity or page mismatch.");return;}if(request.section==Section::Miners){if(weak->leaderboard)weak->leaderboard(request,std::move(done));else done({},"Authenticated per-miner counters are not available yet.");return;}if(request.section!=Section::Chat){done({},"This section is deferred.");return;}if(!p.ready){done({},p.error.isEmpty()?QString("Connecting to the native Social relay…"):p.error);return;}done(p.snapshot(request),{});};
  out.setFace=[weak](FaceRequest request,std::function<void(FaceResult)> done){if(weak)weak->impl_->setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed."});};
