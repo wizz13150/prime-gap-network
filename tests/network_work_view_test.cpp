@@ -356,6 +356,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(partition&&partition->text(1)==pgn::ui::positionFormats("40").inlineText()+" positions","audit partition uses common three-notation quantity");need(partition->childCount()==3&&partition->child(0)->text(1)=="["+first+", "+last+")","audit exact bounds remain selectable below compact quantity");
  // Audit slots remain compact and selected evidence retains the exact quantity.
  const auto selectedBefore=view.property("pgn_selected_ticket_evidence");
+ // The tab reads its page again by itself every five seconds: on a busy computer that reading fell inside the resizes below
+ // and was counted as theirs (24 Dec 2026). It waits here, so only a reading asked by a resize is counted.
+ view.setRefreshInterval(600000);
  auto* detailBefore=tree->topLevelItem(0);const int readsBefore=pageReads,detailsBefore=detailReads;
  need(table->columnCount()==12&&table->horizontalHeader()->visualIndex(7)==2&&table->horizontalHeader()->visualIndex(8)==3&&table->horizontalHeader()->visualIndex(11)==6&&table->horizontalHeaderItem(1)->text()=="Range start"&&table->horizontalHeaderItem(7)->text()=="Rosettes"&&table->horizontalHeaderItem(2)->text()=="Audit 1"&&table->horizontalHeaderItem(3)->text()=="Audit 2","distinct adjacent audit columns");
  for(int width:{640,900,1400,1920,640,1920}){
