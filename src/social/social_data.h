@@ -93,6 +93,9 @@ struct AccessResult {
     QString reason,revision;
 };
 struct Reaction { QString id,label;std::optional<QString> count;bool selected{}; };
+// A link's preview, prepared by the member who sent the link (social_link_preview.h): what their Horizon read on the
+// page, signed in a message of theirs that answers the one holding the link. `id` is that message.
+struct LinkPreview { QString id,url,title,description,site;QByteArray jpeg; };
 struct Contributor { QString id,name; };
 struct Reply { QString id, author, body; QDateTime createdUtc;QString authorId;std::optional<QVector<Reaction>> reactions;bool bbcode{}; };
 struct Entry {
@@ -107,6 +110,7 @@ struct Entry {
     QStringList parents; // chat: the messages this one answers (first = the one replied to)
     QString nameColor;   // chat: the colour of the author's highest coloured role, "#rrggbb"; empty without one
     bool edited{};       // chat: the author corrected this message; body is the latest text
+    std::optional<LinkPreview> preview;   // chat: the preview its author sent for a link of this message
 };
 // A member corrects their own message with an ordinary signed message that answers it and starts with this mark.
 // Horizons of this version show the new text in place of the old one; older ones show it as a reply.
@@ -115,6 +119,9 @@ inline QString chatEditMark(){return QStringLiteral("[edit]");}
 // emoji; the other mark takes the reaction back. Horizons of this version count the reactions under the message
 // (Reaction: id = the emoji, count, selected = the reader chose it, label = who did); older ones show each as a reply.
 inline QString chatReactMark(){return QStringLiteral("[react]");}
+// A link's preview is carried by an ordinary signed message of the link's sender that answers theirs and starts with
+// this mark. Horizons of this version show a card under the message; older ones show it as a reply of letters.
+inline QString chatPreviewMark(){return QStringLiteral("[preview]");}
 inline QString chatUnreactMark(){return QStringLiteral("[unreact]");}
 constexpr int ChatReactionKinds=20;   // different emoji under one message: a bound, so that reactions never bury it
 // What may follow the mark: one emoji as it is written (no letter of any alphabet, no space), or the code of a PGN

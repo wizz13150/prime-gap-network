@@ -96,6 +96,8 @@ protected:
         if(const auto id=replyAt(event->pos());!id.isEmpty()){showMessage(id);return;}
         if(searching()&&foundActivated)if(const auto index=indexAt(event->pos());index.isValid())foundActivated(index.data(Qt::UserRole).toString());}
     void leaveEvent(QEvent* event)override{QListWidget::leaveEvent(event);point({-1,-1});}
+    // The pointer leaves the messages themselves (their viewport): nothing is under it any more.
+    bool viewportEvent(QEvent* event)override{if(event->type()==QEvent::Leave)point({-1,-1});return QListWidget::viewportEvent(event);}
     void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);placePill();settle();}
     void showEvent(QShowEvent* event)override{QListWidget::showEvent(event);settle();}
     void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
@@ -126,6 +128,10 @@ public:
     // One of the actions shown on the message under the pointer was clicked: which message, which action, where.
     std::function<void(QString,SocialMessageDelegate::Tool,QPoint)> toolActivated;
     std::function<void(QString,QString)> reactionClicked;   // a reaction under a message was clicked: which message, which emoji
+    QRect previewRectOf(const QString& id)const{   // where the card of a message's link is drawn
+        if(!messages_)return {};
+        for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id)return messages_->previewRect(optionAt(model()->index(r,0)),model()->index(r,0));
+        return {};}
     QRect reactionRectOf(const QString& id,const QString& emoji)const{   // where a reaction of a message is drawn
         if(!messages_)return {};
         for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id){const auto index=model()->index(r,0);return messages_->reactionRect(optionAt(index),index,emoji);}

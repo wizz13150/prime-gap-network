@@ -2,6 +2,7 @@
 #include "social/social_channels.h"
 #include "social/social_governance.h"
 #include "social/social_faces.h"
+#include "social/social_link_preview.h"
 #include "social/social_signing_contract.h"
 #include "social/social_public_names.h"
 #include <QElapsedTimer>
@@ -837,10 +838,12 @@ struct CoreSocialService::Impl {
    const auto text=textOf(r);const bool on=text.startsWith(chatReactMark()),off=!on&&text.startsWith(chatUnreactMark());if(!on&&!off)return {0,{}};
    const auto emoji=text.mid((on?chatReactMark():chatUnreactMark()).size()).trimmed();
    return chatReactionText(emoji)?QPair<int,QString>{on?1:-1,emoji}:QPair<int,QString>{0,{}};};
+  // A link's preview: a message that answers another and starts with the mark. Never listed among the messages.
+  const auto previewing=[&textOf](const Record& r){return !r.object.value("parents").toArray().isEmpty()&&textOf(r).startsWith(chatPreviewMark());};
   QVector<Channel> directory;for(const auto& room:rules.directory())directory.append({room.id,room.name,room.topic,0,room.category.isEmpty()?QString{}:rules.categories.value(room.category).name});
   if(!rules.rooms.contains(context.channel))directory.prepend({context.channel,context.channel,{}});
   for(const auto& r:records){if(!r.message.startsWith("PGN/SOCIAL/EVENT/1\n")||r.object.value("sender_script").toString()==context.identity.subject)continue;
-   const auto mark=request.readMarks.constFind(r.object.value("channel").toString());if(mark==request.readMarks.cend()||r.object.value("created_ms").toInteger()<=*mark||!shown(r)||correction(r)||reaction(r).first)continue;
+   const auto mark=request.readMarks.constFind(r.object.value("channel").toString());if(mark==request.readMarks.cend()||r.object.value("created_ms").toInteger()<=*mark||!shown(r)||correction(r)||reaction(r).first||previewing(r))continue;
    for(auto& entry:directory)if(entry.id==mark.key()){if(entry.unread<100000)++entry.unread;break;}}
   const auto silent=rules.rooms.contains(channel)?rules.sendRefusal(context.identity.subject,channel,QDateTime::currentMSecsSinceEpoch()):QString{};
   out.channels=directory;out.chatSend=SendAvailability{ready&&!outboxBad&&silent.isEmpty(),outboxBad?QString("Pending-message file needs attention; existing file preserved."):!silent.isEmpty()?silent:QString("Wallet-signed publication; recipient delivery is confirmed separately.")};
@@ -852,9 +855,17 @@ struct CoreSocialService::Impl {
   // message which is hidden here stays hidden with it; one whose message this node never read shows as it is.
   // Reactions leave the list of messages and are counted under the one they answer: for each member and each emoji,
   // their latest word. One by a member who is hidden here (banned, timed out) was not kept above, and counts nothing.
+  // Previews leave the list too: for each message, the latest one sent by the message's own author. One sent by
+  // anyone else counts for nothing, so nobody can put words or a picture under another member's message.
   struct Said{qint64 time{};QString id;bool on{};};QHash<QString,QMap<QString,QHash<QString,Said>>> reacted;
+  struct Carried{qint64 time{};QString id,text;};QHash<QString,Carried> previews;
   {QVector<Record> kept;kept.reserve(visible.size());
-   for(const auto& r:visible){const auto word=reaction(r);if(!word.first){kept.append(r);continue;}
+   QHash<QString,QString> writer;for(const auto& r:visible)writer.insert(r.object.value("event_id").toString(),r.object.value("sender_script").toString());
+   for(const auto& r:visible){
+    if(previewing(r)){const auto& v=r.object;const auto target=v.value("parents").toArray().first().toString();const auto time=v.value("created_ms").toInteger();const auto id=v.value("event_id").toString();
+     if(writer.value(target)==v.value("sender_script").toString()){auto& slot=previews[target];if(slot.id.isEmpty()||time>slot.time||(time==slot.time&&id>slot.id))slot={time,id,textOf(r)};}
+     continue;}
+    const auto word=reaction(r);if(!word.first){kept.append(r);continue;}
     const auto& v=r.object;const auto time=v.value("created_ms").toInteger();const auto id=v.value("event_id").toString();
     auto& said=reacted[v.value("parents").toArray().first().toString()][word.second][v.value("sender_script").toString()];
     if(said.id.isEmpty()||time>said.time||(time==said.time&&id>said.id))said={time,id,word.first>0};}
@@ -894,6 +905,8 @@ struct CoreSocialService::Impl {
       list.append({members.first().first,r});}
      std::sort(list.begin(),list.end(),[](const Shown& a,const Shown& b){return a.first!=b.first?a.first<b.first:a.r.id<b.r.id;});
      if(!list.isEmpty()){QVector<Reaction> cells;for(const auto& one:list){if(cells.size()>=ChatReactionKinds)break;cells.append(one.r);}entry.reactions=cells;}}
+    // The preview holds only if the message, as it reads now, still shows the link.
+    if(const auto carried=previews.constFind(entry.id);carried!=previews.cend())if(auto told=preview::decode(carried->text);told&&preview::holds(entry.body,told->url)){told->id=carried->id;entry.preview=*told;}
     out.entries.append(entry);}if(begin>0&&!after)out.nextCursor=visible[begin].object.value("event_id").toString();
    QVector<Participant> members{{context.identity.subject,displayName(context.identity.subject),"You",rolesOf(context.identity.subject)}};for(auto it=authors.begin();it!=authors.end()&&members.size()<200;++it)if(it.key()!=context.identity.subject)members.append({it.key(),displayName(it.key()),"Last message "+it.value().toLocalTime().toString("HH:mm"),rolesOf(it.key())});out.participants=members;
    // Everyone the settings window may name: the owners, whoever holds a role or a sanction, whoever wrote anywhere.

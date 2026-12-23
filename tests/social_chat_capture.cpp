@@ -7,6 +7,7 @@
 #include "ui/social_chat_list.h"
 #include "ui/public_profile_button.h"
 #include "social/social_faces.h"
+#include "social/social_link_preview.h"
 #include <QBuffer>
 #include <QHBoxLayout>
 #include <QSettings>
@@ -39,7 +40,7 @@ namespace {
 void need(bool good,const char* why){if(!good){std::fprintf(stderr,"FAILED: %s\n",why);std::fflush(stderr);std::exit(1);}}
 QString member(char c){return "0014"+QString(40,c);}
 struct World {
-    QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;QHash<QString,QVector<Reaction>> under;
+    QSet<QString> owners;QVector<gov::Event> events;std::shared_ptr<const gov::State> state;QVector<Participant> people;QVector<Entry> messages;QHash<QString,QString> edits;QHash<QString,QVector<Reaction>> under;QHash<QString,LinkPreview> cards;
     std::shared_ptr<const QHash<QString,Face>> faces=std::make_shared<const QHash<QString,Face>>();
     void decide(const QString& who,const QJsonArray& ops){const auto at=qMax(QDateTime::currentMSecsSinceEpoch(),state->latest+1);
         events.append(gov::Event{QString("%1").arg(events.size()+1,64,16,QChar('0')),who,at,ops});state=std::make_shared<const gov::State>(gov::resolve(events,owners));}
@@ -66,7 +67,7 @@ struct World {
             for(int n=begin;n<end;++n){Entry e;const auto& who=people[(n*7+n/3)%people.size()];e.id=QString("%1").arg(n,64,10,QChar('0'));e.author=who.name;e.authorId=who.id;e.body=QString::fromUtf8(lines[(n*3+n/5)%10]);e.bbcode=true;
                 e.createdUtc=QDateTime::currentDateTimeUtc().addSecs(-60*7*(all-n));e.nameColor=rules.nameColor(e.authorId);out.entries<<e;}
             return out;}
-        if(out.channel=="global")for(auto e:messages)if(rules.shows(e.id,e.authorId,"global",e.createdUtc.toMSecsSinceEpoch())){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned("global",e.id);if(under.contains(e.id))e.reactions=under.value(e.id);if(edits.contains(e.id)){e.body=edits.value(e.id);e.edited=true;}out.entries<<e;}
+        if(out.channel=="global")for(auto e:messages)if(rules.shows(e.id,e.authorId,"global",e.createdUtc.toMSecsSinceEpoch())){e.nameColor=rules.nameColor(e.authorId);e.pinned=rules.pinned("global",e.id);if(under.contains(e.id))e.reactions=under.value(e.id);if(cards.contains(e.id))e.preview=cards.value(e.id);if(edits.contains(e.id)){e.body=edits.value(e.id);e.edited=true;}out.entries<<e;}
         return out;
     }
 };
@@ -105,6 +106,15 @@ int main(int argc,char** argv){
     world.say(noisy,"BUY CHEAP COINS NOW >>> totally-not-a-scam.example",12);
     world.say(gapfan,"My rig found its first Gold tonight.",9);
     world.say(wizz,"Well done! Roles, channels and moderation are now decided here, signed by our wallets.",4);
+    // A link and the card its sender's Horizon prepared for it: title, description and a small picture, as they travel.
+    world.say(ath,"The talk about last week's record: https://www.youtube.com/watch?v=PGNgap41",4);
+    {LinkPreview told;told.id=QString(64,'7');told.url="https://www.youtube.com/watch?v=PGNgap41";told.title="A record prime gap of merit 41, explained";told.site="YouTube";
+     told.description="How the gap was found on the PGN network, how two independent audits confirmed it, and what it means for the search.";
+     QImage image(160,90,QImage::Format_RGB32);{QPainter p(&image);QLinearGradient sky(0,0,160,90);sky.setColorAt(0,QColor(0x0d,0x3b,0x44));sky.setColorAt(1,QColor(0x4b,0xc9,0xb0));p.fillRect(image.rect(),sky);
+      p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(QColor(255,255,255,230));p.drawPolygon(QPolygonF{{66,28},{66,62},{98,45}});}
+     for(int quality=70;quality>=10;quality-=10){QByteArray bytes;QBuffer out(&bytes);out.open(QIODevice::WriteOnly);image.save(&out,"JPEG",quality);if(bytes.size()<=preview::MaxJpeg){told.jpeg=bytes;break;}}
+     const auto back=preview::decode(preview::encode(told));need(back&&!back->jpeg.isEmpty(),"The card of the capture does not travel as a real one would");
+     world.cards.insert(world.messages.last().id,told);}
     // Emoji: the pictures that come with Horizon inside a sentence, and large in a message made only of emoji.
     world.say(gapfan,QString::fromUtf8("A :gap: of merit 31.4 \U0001F525 two audits done :audit: and a :gold: for the block \U0001F389"),3);
     world.say(dejan,QString::fromUtf8(":gold: :theorem: \U0001F44F"),2);
@@ -250,6 +260,12 @@ int main(int argc,char** argv){
      QHoverEvent over(QEvent::HoverMove,p,global,QPointF(-1,-1));QApplication::sendEvent(list->viewport(),&over);
      QMouseEvent move(QEvent::MouseMove,p,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&move);for(int i=0;i<10;++i)app.processEvents();
      save("chat-22-reactions");}
+    // A link's card under its message.
+    {QString linked;for(const auto& said:std::as_const(world.messages))if(said.body.contains("https://www.youtube.com/"))linked=said.id;
+     auto* chat=static_cast<ui::SocialChatList*>(list);for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==linked)list->scrollToItem(list->item(r),QAbstractItemView::PositionAtCenter);
+     for(int i=0;i<10;++i)app.processEvents();need(!chat->previewRectOf(linked).isEmpty()&&list->viewport()->rect().intersects(chat->previewRectOf(linked)),"The card of a link is not on screen");
+     QEvent away(QEvent::Leave);QApplication::sendEvent(list->viewport(),&away);for(int i=0;i<10;++i)app.processEvents();   // the pointer is on no message
+     save("chat-23-apercu-de-lien");list->scrollToBottom();for(int i=0;i<10;++i)app.processEvents();}
     // The actions on the message under the pointer: answer, correct one's own, the rest of its menu.
     {auto* chat=static_cast<ui::SocialChatList*>(list);QString mine;for(int r=0;r<list->count();++r)if(list->item(r)->data(ui::AuthorIdRole).toString()==wizz&&!list->item(r)->data(Qt::UserRole).toString().startsWith("pending:"))mine=list->item(r)->data(Qt::UserRole).toString();
      need(!mine.isEmpty(),"The conversation of the pictures holds no message of the reader");list->clearSelection();list->setCurrentItem(nullptr);

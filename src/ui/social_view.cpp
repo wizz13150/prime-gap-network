@@ -1438,10 +1438,10 @@ void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 r
         // A message its author corrected takes its new text.
         if(i==0&&!append){QHash<QString,const social::Entry*> fresh;for(const auto& e:data.entries)if(e.edited)fresh.insert(e.id,&e);
             if(!fresh.isEmpty())for(auto& e:p.entries)if(const auto it=fresh.constFind(e.id);it!=fresh.cend()){e.body=(*it)->body;e.edited=true;}}
-        // Reactions follow what the node says now, for the messages of the page it sent; what the reader just asked
+        // Reactions and link previews follow what the node says now, for the messages of the page it sent; what the reader just asked
         // stays shown until the node says the same.
         if(i==0&&!append){QHash<QString,const social::Entry*> now;for(const auto& e:data.entries)now.insert(e.id,&e);
-            for(auto& e:p.entries)if(const auto it=now.constFind(e.id);it!=now.cend())e.reactions=(*it)->reactions;}
+            for(auto& e:p.entries)if(const auto it=now.constFind(e.id);it!=now.cend()){e.reactions=(*it)->reactions;e.preview=(*it)->preview;}}
         if(i==0&&!reactionsWanted_.isEmpty()){const auto at=QDateTime::currentMSecsSinceEpoch();
             for(auto it=reactionsWanted_.begin();it!=reactionsWanted_.end();)if(it->second<at)it=reactionsWanted_.erase(it);else ++it;
             for(auto& e:p.entries)showWanted(e);}

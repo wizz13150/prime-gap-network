@@ -4,6 +4,7 @@
 #include "social/social_core_service.h"
 #include "social/social_governance.h"
 #include "social/social_faces.h"
+#include "social/social_link_preview.h"
 #include <QBuffer>
 #include <QImage>
 #include "social/social_signing_contract.h"
@@ -599,6 +600,44 @@ int main(int argc,char** argv){
   {const qint64 at=QDateTime::currentMSecsSinceEpoch();int n=0;
    for(uint code=0x1F600;n<ChatReactionKinds+5;++code,++n)relay.add(eventBy(relay,bob,"global",chatReactMark()+QString::fromUcs4(reinterpret_cast<const char32_t*>(&code),1),at+n,{target}));
    expect(waitFor([&]{return under(chat(service,reader.identity),target).size()==ChatReactionKinds;},8000),"A message holds more kinds of reactions than it may");}
+  service.stop();
+ }
+ // Link previews: the title, the description and a small picture a member's own Horizon read for a link of theirs.
+ // The card holds only for the message's author, for a link the message shows, and never counts as a message.
+ {Node relay;QTemporaryDir place;expect(place.isValid(),"No folder for the previews");
+  const QString ann="0014"+QString(40,'a'),bob="0014"+QString(40,'b'),cat="0014"+QString(40,'c');
+  CoreSocialContext reader{{relay.genesis,ann},"fixture-A",QString(32,'a'),"global","Isolated test"};reader.owners={ann};reader.ownerMiners.clear();reader.decisionsFile=place.filePath("chat/decisions.json");
+  const qint64 t=QDateTime::currentMSecsSinceEpoch()-600000;const QString link="https://www.youtube.com/watch?v=abc123";
+  LinkPreview told;told.url=link;told.title="A record prime gap, explained";told.description="How the gap of merit 41 was found and checked.";told.site="YouTube";told.jpeg=QByteArray("\xff\xd8\xff\xe0",4)+QByteArray(900,'x');
+  const QString carried=preview::encode(told);const auto back=preview::decode(carried);
+  expect(!carried.isEmpty()&&carried.size()<=4000&&back&&back->url==link&&back->title==told.title&&back->description==told.description&&back->site==told.site&&back->jpeg==told.jpeg,"A preview does not come back as it was written");
+  {auto odd=told;odd.url="http://www.youtube.com/watch?v=abc123";expect(preview::encode(odd).isEmpty(),"A preview was written for a link that is not https");
+   odd=told;odd.url="https://user:secret@example.org/";expect(preview::encode(odd).isEmpty(),"A preview was written for a link that holds a password");
+   odd=told;odd.url="https://localhost/";expect(preview::encode(odd).isEmpty(),"A preview was written for a link to this computer");
+   odd=told;odd.title=QString(QChar(0x202e))+"evil"+QChar('\n')+"line";const auto clean=preview::decode(preview::encode(odd));expect(clean&&clean->title=="evil line","A title keeps characters that reorder or break the line");
+   odd=told;odd.title=QString(500,'t');odd.description=QString(2000,'d');odd.jpeg=QByteArray("\xff\xd8\xff\xe0",4)+QByteArray(2396,'y');const auto big=preview::encode(odd);const auto fitted=preview::decode(big);
+   expect(!big.isEmpty()&&big.size()<=4000&&fitted&&fitted->title.size()<=preview::MaxTitle&&fitted->jpeg.size()==2400,"A long preview does not fit in one message");
+   odd=told;odd.jpeg=QByteArray(500,'z');const auto plainOne=preview::decode(preview::encode(odd));expect(plainOne&&plainOne->jpeg.isEmpty(),"Bytes that are no JPEG picture travel in a preview");
+   expect(!preview::decode(chatPreviewMark()+QString::fromLatin1(QByteArray("{\"u\":1,\"t\":\"x\"}").toBase64()))&&!preview::decode(chatPreviewMark()+QString::fromLatin1(QByteArray("[1,2]").toBase64()))&&!preview::decode(chatPreviewMark()+"not base64 !")&&!preview::decode("hello"),"Damaged previews are read");
+   expect(preview::holds("see "+link+" now",link)&&preview::holds("[url="+link+"]video[/url]",link)&&!preview::holds("see "+link+"extra",link)&&!preview::holds("nothing",link)&&preview::firstLink("a http://x.org b "+link+" c")==link&&preview::firstLink("no link").isEmpty(),"A link is not found in its message as a whole");}
+  const auto first=eventBy(relay,bob,"global","Look at this: "+link,t),second=eventBy(relay,cat,"global","No link in this one",t+1000),third=eventBy(relay,cat,"global","Mine: "+link,t+1500);relay.add(first);relay.add(second);relay.add(third);
+  relay.add(eventBy(relay,bob,"global",carried,t+2000,{idOf(first)}));     // by the author, for the link shown: holds
+  relay.add(eventBy(relay,bob,"global",carried,t+2500,{idOf(third)}));     // under someone else's message: nothing
+  relay.add(eventBy(relay,cat,"global",carried,t+3000,{idOf(second)}));    // the message shows no such link: nothing
+  auto other=told;other.title="Something else entirely";relay.add(eventBy(relay,cat,"global",preview::encode(other),t+3500,{idOf(first)}));   // someone else's words under bob's message: nothing
+  CoreSocialService service(reader,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+  expect(waitFor([&]{return chat(service,reader.identity).entries.size()==3;},8000),"Previews are listed as messages");
+  const auto under=[](const Snapshot& snap,const QString& id){for(const auto& e:snap.entries)if(e.id==id)return e.preview;return std::optional<LinkPreview>{};};
+  auto s=chat(service,reader.identity);const auto shownCard=under(s,idOf(first));
+  expect(shownCard&&shownCard->title==told.title&&shownCard->jpeg==told.jpeg&&!shownCard->id.isEmpty(),"The preview sent by a message's author is not under it, or someone else's words replaced it");
+  expect(!under(s,idOf(second))&&!under(s,idOf(third)),"A preview holds for a link its message does not show, or under someone else's message");
+  {ReadRequest request{Section::Chat,reader.identity};request.channel="mining";request.readMarks.insert("global",t-1);Snapshot seen;bool answered=false;
+   service.services().read(request,[&](Snapshot got,QString){seen=std::move(got);answered=true;});waitFor([&]{return answered;},4000);
+   int waiting=-1;if(seen.channels)for(const auto& room:*seen.channels)if(room.id=="global")waiting=room.unread;
+   expect(waiting==3,"Previews count as unread messages");}
+  // The author corrects the message and takes the link away: the card goes with it.
+  relay.add(eventBy(relay,bob,"global",chatEditMark()+"Never mind",QDateTime::currentMSecsSinceEpoch(),{idOf(first)}));
+  expect(waitFor([&]{const auto now=chat(service,reader.identity);for(const auto& e:now.entries)if(e.id==idOf(first))return e.edited&&!e.preview;return false;},8000),"A card stays under a message that no longer shows its link");
   service.stop();
  }
  Q_UNUSED(late);

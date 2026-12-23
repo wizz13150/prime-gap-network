@@ -323,6 +323,18 @@ static void view(const QString& path){
       // Words are no reaction.
       social.react(target,"hello",true);check(sent.size()==before+3,"Words were sent as a reaction");
       records[10].reactions.reset();social.refresh();settle(80);sent.clear();}   // the trials that follow count what they send themselves
+     // A link's card under its message: it takes room, and a click on it opens the link like a click on the link.
+     {const QString target=records[10].id;const auto rowHigh=[&]{return list->visualItemRect(list->item(rowOf(target))).height();};const int plain=rowHigh();
+      social::LinkPreview told;told.id="carrier";told.url="https://www.youtube.com/watch?v=abc";told.title="A record prime gap";told.description="How it was found";told.site="YouTube";
+      records[10].preview=told;social.refresh();settle(80);
+      check(!list->previewRectOf(target).isEmpty()&&rowHigh()>=plain+80,"A link's card is not shown under its message");
+      list->scrollToItem(list->item(rowOf(target)),QAbstractItemView::PositionAtCenter);settle();const QRect at=list->previewRectOf(target);
+      QString opened;const auto usual=list->linkActivated;list->linkActivated=[&](QString url){opened=url;};
+      const QPointF p=at.center();const QPointF global=list->viewport()->mapToGlobal(p);
+      QMouseEvent down(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&down);
+      QMouseEvent released(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&released);settle();
+      list->linkActivated=usual;check(opened==told.url,"A click on a link's card does not open its link");
+      records[10].preview.reset();social.refresh();settle(80);check(list->previewRectOf(target).isEmpty()&&rowHigh()==plain,"A card stays when its message no longer has one");}
      // Arrow up in the empty box.
      auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");QString lastMine,lastText;for(const auto& e:records)if(e.authorId=="a"){lastMine=e.id;lastText=e.body;}
      box->setPlainText("Something being written");{QKeyEvent up(QEvent::KeyPress,Qt::Key_Up,Qt::NoModifier);QApplication::sendEvent(box,&up);}settle();
