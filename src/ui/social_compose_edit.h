@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_bbcode.h"
 #include "ui/social_dark.h"
+#include "ui/social_emoji.h"
 #include <QPlainTextEdit>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -9,6 +10,9 @@
 #include <QDataStream>
 #include <QMimeData>
 #include <QKeyEvent>
+#include <QPainter>
+#include <QPaintEvent>
+#include <QTextLayout>
 #include <QInputMethodEvent>
 #include <functional>
 
@@ -64,7 +68,53 @@ public:
     }
     // Puts `text` where the caret is, under the same limits as typing: an emoji from the picker.
     void insert(const QString& text){if(text.isEmpty()||!isEnabled()||isReadOnly())return;guarded([&]{textCursor().insertText(text);});setFocus();}
+    // Where the emoji pictures of Horizon are drawn over the characters, in the coordinates of the viewport. For trials.
+    QVector<QRectF> emojiSlots()const{
+        QVector<QRectF> out;
+        if(SocialEmoji::shared().empty())return out;
+        const QPointF offset=contentOffset();
+        for(auto block=firstVisibleBlock();block.isValid();block=block.next()){
+            const QRectF box=blockBoundingGeometry(block).translated(offset);
+            if(box.top()>viewport()->height())break;
+            const auto* layout=block.layout();if(!block.isVisible()||!layout||box.bottom()<0)continue;
+            for(const auto& one:SocialEmoji::shared().find(block.text())){
+                const QTextLine line=layout->lineForTextPosition(one.start);
+                if(!line.isValid()||layout->lineForTextPosition(one.start+one.length-1).lineNumber()!=line.lineNumber())continue;
+                const qreal from=line.cursorToX(one.start),to=line.cursorToX(one.start+one.length);
+                if(qAbs(to-from)>=6)out.append(QRectF(box.left()+qMin(from,to),box.top()+line.y(),qAbs(to-from),line.height()));
+            }
+        }
+        return out;
+    }
 protected:
+    // The emoji a member types are shown with the pictures that come with Horizon, as in the conversation, in place of
+    // whatever font this computer has (Alex, 23 Dec 2026). The text is untouched: the picture is painted over the
+    // character, in its place. PGN's own emoji stay written ":gap:" until the message is sent.
+    void paintEvent(QPaintEvent* event)override{
+        QPlainTextEdit::paintEvent(event);
+        auto& emoji=SocialEmoji::shared();if(emoji.empty())return;
+        QPainter painter(viewport());painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        const QPointF offset=contentOffset();const auto chosen=textCursor();const qreal ratio=devicePixelRatioF();
+        for(auto block=firstVisibleBlock();block.isValid();block=block.next()){
+            const QRectF box=blockBoundingGeometry(block).translated(offset);
+            if(box.top()>viewport()->height())break;
+            const auto* layout=block.layout();if(!block.isVisible()||!layout||box.bottom()<0)continue;
+            for(const auto& one:emoji.find(block.text())){
+                const QTextLine line=layout->lineForTextPosition(one.start);
+                if(!line.isValid()||layout->lineForTextPosition(one.start+one.length-1).lineNumber()!=line.lineNumber())continue;
+                const qreal from=line.cursorToX(one.start),to=line.cursorToX(one.start+one.length);
+                if(qAbs(to-from)<6)continue;
+                const QRectF slot(box.left()+qMin(from,to),box.top()+line.y(),qAbs(to-from),line.height());
+                const int at=block.position()+one.start;
+                const bool selected=chosen.hasSelection()&&at<chosen.selectionEnd()&&at+one.length>chosen.selectionStart();
+                // The first pixel is left alone: the caret stands there when it is just before the emoji.
+                painter.fillRect(slot.adjusted(1,0,0,0),SocialDark::color(selected?SocialDark::Selected:SocialDark::Surface));
+                const qreal side=qMin(qMin(slot.width()-1,slot.height()-2),22.);
+                const QImage image=emoji.image(one.index,qMax(1,qRound(side*ratio)));
+                if(!image.isNull())painter.drawImage(QRectF(slot.center().x()+.5-side/2,slot.center().y()-side/2,side,side),image);
+            }
+        }
+    }
     void inputMethodEvent(QInputMethodEvent* event)override{guarded([&]{QPlainTextEdit::inputMethodEvent(event);});}
     void keyPressEvent(QKeyEvent* event)override{if(event->matches(QKeySequence::Undo)||event->matches(QKeySequence::Redo)){QPlainTextEdit::keyPressEvent(event);return;}guarded([&]{QPlainTextEdit::keyPressEvent(event);});}
     bool canInsertFromMimeData(const QMimeData* data)const override{return data&&data->hasText();}

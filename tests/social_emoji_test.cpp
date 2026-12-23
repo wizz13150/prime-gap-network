@@ -182,6 +182,24 @@ int main(int argc, char** argv)
         edit.setEnabled(false); edit.insert(":twin:");
         expect(edit.wireSource() == utf8(":gap: \U0001F600"), "nothing is put in a box that is closed");
     }
+    {   // What is typed shows the same pictures as the conversation, before it is sent.
+        SocialComposeEdit edit;
+        QFont face("Segoe UI"); face.setPixelSize(15); edit.setFont(face);
+        edit.resize(420, 90); edit.show(); QApplication::processEvents();
+        expect(edit.emojiSlots().isEmpty(), "an empty box has no picture");
+        edit.insert(utf8("Found one \U0001F525 and :gap: then \U0001F389"));
+        QApplication::processEvents();
+        const auto places = edit.emojiSlots();
+        expect(places.size() == 2 && places[0].width() >= 6 && places[0].right() <= places[1].left() && edit.viewport()->rect().contains(places[1].toAlignedRect()),
+               "each emoji typed has its place for a picture, in the order of the text; PGN's stay written until sent");
+        expect(edit.wireSource() == utf8("Found one \U0001F525 and :gap: then \U0001F389"), "the pictures change nothing of what is sent");
+        // The picture is really painted there: colours the text has not (the orange of the fire).
+        const QImage seen = edit.viewport()->grab().toImage();
+        int warm = 0;
+        const QRect first = places[0].toAlignedRect();
+        for (int y = first.top(); y <= first.bottom(); ++y) for (int x = first.left(); x <= first.right(); ++x) { const QColor c = seen.pixelColor(x, y); if (c.red() > 200 && c.red() - c.blue() > 100) ++warm; }
+        expect(warm > 15, "the picture of Horizon is painted over the emoji typed");
+    }
 
     // ---- The picker ----
     QString picked;

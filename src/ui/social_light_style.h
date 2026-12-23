@@ -68,8 +68,9 @@ QMenu::separator {height:1px;background:#244b52;margin:4px 8px;}
 // questions (styleProfileDialog in public_profile_button.h), the button that acts standing out.
 inline QString SocialQuestionStyle(){return QStringLiteral(R"QSS(
 QDialog,QMessageBox,QInputDialog {background:#0b1d24;}
+QInputDialog {border:1px solid #2f5560;}
 QLabel {color:#d8f1ee;font:13px "Segoe UI";background:transparent;}
-QLineEdit {background:#091b23;color:#dff5f2;border:1px solid #2f5560;border-radius:7px;padding:6px 8px;font:13px "Segoe UI";min-width:280px;}
+QLineEdit {background:#091b23;color:#dff5f2;border:1px solid #2f5560;border-radius:7px;padding:6px 8px;font:13px "Segoe UI";min-width:280px;selection-background-color:#0d4948;selection-color:#ffffff;}
 QLineEdit:focus {border-color:#4bc9b0;}
 QPlainTextEdit {background:#091b23;color:#dff5f2;border:1px solid #2f5560;border-radius:7px;padding:6px 8px;font:14px "Segoe UI";selection-background-color:#0d4948;}
 QPlainTextEdit:focus {border-color:#4bc9b0;}

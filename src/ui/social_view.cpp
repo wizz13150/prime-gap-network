@@ -35,6 +35,7 @@
 #include "social/social_access.h"
 #include "social/social_governance.h"
 #include <QInputDialog>
+#include <QDialogButtonBox>
 #include "ui/social_face_cache.h"
 #include <QStandardPaths>
 #include <QFileDialog>
@@ -1705,7 +1706,11 @@ void SocialView::confirm(const QString& title,const QString& body,const QString&
     box->setDefaultButton(box->addButton(QMessageBox::Cancel));connect(go,&QPushButton::clicked,box,[yes=std::move(yes)]{yes();});box->open();
 }
 void SocialView::askText(const QString& title,const QString& label,const QString& value,int limit,std::function<void(QString)> done){
-    auto* box=new QInputDialog(window());box->setObjectName("pgn-social-ask");box->setWindowTitle(title);box->setLabelText(label);box->setInputMode(QInputDialog::TextInput);box->setTextValue(value);box->setAttribute(Qt::WA_DeleteOnClose);
+    // What is asked is written in the window, over the field; the button says what it does.
+    auto* box=new QInputDialog(window());box->setObjectName("pgn-social-ask");box->setWindowTitle(title);box->setInputMode(QInputDialog::TextInput);box->setTextValue(value);box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setLabelText(QString("<div style='font-size:16px;font-weight:600;color:#e8fffb;'>%1</div><div style='font-size:12px;color:#9db6b9;margin-top:6px;'>%2</div>").arg(title.toHtmlEscaped(),label.toHtmlEscaped()));
+    box->setOkButtonText(title.startsWith("New")?QString("Create"):QString("Save"));
+    if(auto* buttons=box->findChild<QDialogButtonBox*>())if(auto* go=buttons->button(QDialogButtonBox::Ok)){go->setObjectName("pgn-social-ask-go");go->setProperty("pgnRole","act");}
     box->setStyleSheet(SocialQuestionStyle());if(auto* line=box->findChild<QLineEdit*>())line->setMaxLength(limit);
     connect(box,&QInputDialog::textValueSelected,this,[done=std::move(done)](const QString& text){if(!text.trimmed().isEmpty())done(text.trimmed());});box->open();
 }
@@ -1793,7 +1798,7 @@ void SocialView::placeEdit(){
     auto* host=new QWidget;host->setObjectName("pgn-social-inline-edit-host");host->setStyleSheet("QWidget#pgn-social-inline-edit-host{background:transparent;}");
     auto* box=new QVBoxLayout(host);box->setContentsMargins(SocialMessageMetrics::TextLeft-9,qMax(0,top-6),SocialMessageMetrics::Right,2);box->setSpacing(1);
     auto* field=new InlineEdit;field->setObjectName("pgn-social-inline-edit");field->setAccessibleName("Edit your message");field->setFrameShape(QFrame::NoFrame);
-    field->setStyleSheet(SocialDark::qss("QPlainTextEdit{background:@Surface;color:@Text;border:1px solid @BorderStrong;border-radius:8px;padding:4px 7px;selection-background-color:@AccentDim;}QPlainTextEdit:focus{border-color:@Accent;}"));
+    field->setStyleSheet(SocialDark::qss("QPlainTextEdit{background:@Surface;color:@Text;border:1px solid @BorderStrong;border-radius:8px;padding:4px 7px;selection-background-color:@Selected;selection-color:@Text;}QPlainTextEdit:focus{border-color:@Accent;}"));
     {QFont face("Segoe UI");face.setPixelSize(SocialMessageMetrics::BodyPixels);field->setFont(face);field->document()->setDefaultFont(face);}   // the font of the message it stands for
     field->setWireSource(chatEditText_);
     auto* hint=new QLabel;hint->setObjectName("pgn-social-inline-edit-hint");hint->setTextFormat(Qt::RichText);hint->setFixedHeight(18);

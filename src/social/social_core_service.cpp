@@ -254,6 +254,7 @@ struct CoreSocialService::Impl {
   if(newPicture)recordsSincePicture=0;
   pictureTime=seen;governance=std::move(state);saveDecisions();
   if(facesRead&&purgeFaces())facesChanged();
+  purgeArchive();
   changed();
   if(resolveAgain){resolveAgain=false;resolveDecisions();}
  }
@@ -413,7 +414,165 @@ struct CoreSocialService::Impl {
   clock.setInterval(2000);QObject::connect(&clock,&QTimer::timeout,owner,[this]{poll();retry();pollNames();checkSavedDecision();maybePicture();maybeVotes();maybeFace();});
   worker.setMaxThreadCount(1);owners=context.owners;governance=std::make_shared<gov::State>(gov::resolve({},owners));
   decisionsPath=context.decisionsFile;   // empty: kept in memory only
-  if(!decisionsPath.isEmpty())facesPath=QFileInfo(decisionsPath).absolutePath()+"/chat-pictures.json";
+  if(!decisionsPath.isEmpty()){facesPath=QFileInfo(decisionsPath).absolutePath()+"/chat-pictures.json";archivePath=QFileInfo(decisionsPath).absolutePath()+"/chat-history.jsonl";}
+ }
+ // ---- The archive of the conversations (Alex, 23 Dec 2026: a chat that keeps its history over time). The relays keep
+ // the last 2000 messages of all the channels together, and this service the last 1000: a quiet channel loses its
+ // history as soon as a busy one fills them. So every message this Horizon has verified is also written on this
+ // computer, one line each, and read back from there when a channel has no more to show from memory. The disk is
+ // read and written by the worker, never by the interface, and what comes back from it is checked by the wallet
+ // like what comes from the relay. What a moderator removed is erased from the file as well. ----
+ struct Stored{qint64 time{};QString id,author;qint64 offset{};int length{};};
+ struct Shelf{QHash<QString,QVector<Stored>> rooms;qint64 size{};};
+ static constexpr int ArchiveLines=30000,RecallLines=200,RecalledMost=4000,RecallRounds=6;
+ QString archivePath;bool archiveRead{},recalling{};qint64 archiveSize{};
+ QHash<QString,QVector<Stored>> archive;            // by channel, oldest first: where each message is in the file
+ QSet<QString> archived;                            // the messages the file holds
+ QVector<Record> archiveWaiting;                    // verified before the file was read
+ QMap<QString,Record> recalled;                     // read back from the disk and checked again; keyed like `records`
+ QHash<QString,QPair<qint64,QString>> recalledDownTo;   // by channel: everything on disk from there on was read back
+ QVector<std::function<void()>> recallQueue;std::function<void()> recallThen;
+ static bool before(const Stored& a,const Stored& b){return a.time!=b.time?a.time<b.time:a.id<b.id;}
+ // Reads the whole file once, on the worker. `drop`: messages to erase from it. A file with a line cut short, a
+ // message twice, something to erase or too many lines is written again without them (its oldest quarter leaves).
+ static Shelf shelve(const QString& file,const QString& genesis,const QSet<QString>& drop){
+  Shelf out;QFile f(file);if(!f.open(QIODevice::ReadOnly))return out;
+  struct Line{Stored s;QString room;};QVector<Line> lines;QSet<QString> seen;bool again=false;qint64 at=0;
+  while(!f.atEnd()){
+   const auto bytes=f.readLine();const qint64 offset=at;at+=bytes.size();
+   if(!bytes.endsWith('\n')){again=true;break;}
+   const auto row=QJsonDocument::fromJson(bytes).object();const auto message=row.value("m").toString().toUtf8();const auto body=fields(message);
+   const auto id=body.value("event_id").toString(),room=body.value("channel").toString();
+   if(!message.startsWith("PGN/SOCIAL/EVENT/1\n")||id.size()!=64||room.isEmpty()||room.size()>256||room.startsWith("sys/")||body.value("genesis").toString()!=genesis
+      ||row.value("s").toString().isEmpty()||seen.contains(id)||drop.contains(id)){again=true;continue;}
+   seen.insert(id);lines.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size())},room});
+  }
+  if(lines.size()>ArchiveLines){
+   QVector<qint64> times;times.reserve(lines.size());for(const auto& line:lines)times<<line.s.time;
+   std::sort(times.begin(),times.end());const auto from=times[lines.size()-ArchiveLines*3/4];
+   QVector<Line> kept;for(const auto& line:lines)if(line.s.time>=from)kept.append(line);lines=std::move(kept);again=true;
+  }
+  out.size=at;
+  if(again){
+   QSaveFile fresh(file);bool written=fresh.open(QIODevice::WriteOnly);qint64 next=0;QVector<Line> moved=lines;
+   for(auto& line:moved){if(!written)break;written=f.seek(line.s.offset);const auto bytes=written?f.read(line.s.length):QByteArray{};written=written&&bytes.size()==line.s.length&&fresh.write(bytes)==bytes.size();line.s.offset=next;next+=bytes.size();}
+   f.close();
+   if(written&&fresh.commit()){lines=std::move(moved);out.size=next;}
+   else{fresh.cancelWriting();if(f.open(QIODevice::ReadOnly)){out.size=f.size();}}   // the file stays as it was; what was to be erased is asked again later
+  }
+  for(const auto& line:lines)out.rooms[line.room].append(line.s);
+  for(auto& room:out.rooms)std::sort(room.begin(),room.end(),before);
+  return out;
+ }
+ void readArchive(QSet<QString> drop={}){
+  if(archivePath.isEmpty())return;
+  archiveRead=false;
+  aside([file=archivePath,genesis=context.identity.genesis,drop=std::move(drop)]{return shelve(file,genesis,drop);},[](Impl& p,Shelf shelf,bool current){
+   if(!current)return;
+   p.archive=std::move(shelf.rooms);p.archiveSize=shelf.size;p.archived.clear();
+   for(const auto& room:std::as_const(p.archive))for(const auto& s:room)p.archived.insert(s.id);
+   p.archiveRead=true;const auto waiting=std::move(p.archiveWaiting);p.archiveWaiting.clear();for(const auto& r:waiting)p.keep(r);
+   p.nextRecall();p.purgeArchive();
+  });
+ }
+ // A conversation message that was just verified: one line more in the file.
+ void keep(const Record& r){
+  if(archivePath.isEmpty()||!r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))return;
+  const auto& v=r.object;const auto id=v.value("event_id").toString(),room=v.value("channel").toString();
+  if(id.size()!=64||room.isEmpty()||room.size()>256||room.startsWith("sys/"))return;
+  if(!archiveRead){if(archiveWaiting.size()<2*VisibleRecords)archiveWaiting.append(r);return;}
+  if(archived.contains(id))return;
+  const auto author=v.value("sender_script").toString();const auto time=v.value("created_ms").toInteger();
+  if(governance->removed(id,author)||governance->wiped(author,time))return;   // it would be erased at once
+  const QByteArray line=QJsonDocument(QJsonObject{{"m",QString::fromUtf8(r.message)},{"s",r.signature}}).toJson(QJsonDocument::Compact)+'\n';
+  const Stored s{time,id,author,archiveSize,int(line.size())};archiveSize+=line.size();archived.insert(id);
+  auto& shelf=archive[room];shelf.insert(std::lower_bound(shelf.begin(),shelf.end(),s,before),s);
+  worker.start([file=archivePath,line]{QDir().mkpath(QFileInfo(file).absolutePath());QFile f(file);if(f.open(QIODevice::WriteOnly|QIODevice::Append))f.write(line);});
+ }
+ // A message that leaves the memory while its channel's history is being read from the disk stays with what was
+ // read back, so that the conversation has no hole.
+ void retire(const QString& key,const Record& r){
+  if(archivePath.isEmpty()||!r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))return;
+  const auto room=r.object.value("channel").toString();if(!recalledDownTo.contains(room))return;
+  recalled.insert(key,r);trimRecalled(room);
+ }
+ void trimRecalled(const QString& room){
+  if(recalled.size()<=RecalledMost)return;
+  for(auto it=recalled.begin();it!=recalled.end();)if(it->object.value("channel").toString()!=room)it=recalled.erase(it);else ++it;
+  for(auto it=recalledDownTo.begin();it!=recalledDownTo.end();)if(it.key()!=room)it=recalledDownTo.erase(it);else ++it;
+  if(recalled.size()>RecalledMost){recalled.clear();recalledDownTo.clear();}   // read again from its latest message when asked
+ }
+ // Does the disk hold messages of this channel older than what was read back so far?
+ bool archiveOlder(const QString& room)const{
+  if(archivePath.isEmpty())return false;
+  if(!archiveRead)return true;                       // not known yet: the answer waits for the file
+  const auto shelf=archive.constFind(room);if(shelf==archive.cend()||shelf->isEmpty())return false;
+  const auto down=recalledDownTo.constFind(room);if(down==recalledDownTo.cend())return true;
+  return before(shelf->first(),Stored{down->first,down->second,{},0,0});
+ }
+ // Reads back the two hundred messages of the channel that come before what was read back so far, then `then`.
+ void recall(const QString& room,std::function<void()> then){
+  if(!running){if(then)then();return;}
+  if(recalling||!archiveRead){recallQueue.append([this,room,then=std::move(then)]()mutable{recall(room,std::move(then));});return;}
+  const auto shelf=archive.value(room);int end=int(shelf.size());
+  if(const auto down=recalledDownTo.constFind(room);down!=recalledDownTo.cend())
+   end=int(std::lower_bound(shelf.begin(),shelf.end(),Stored{down->first,down->second,{},0,0},before)-shelf.begin());
+  if(end<=0){if(then)then();return;}
+  QSet<QString> held;for(const auto& r:records)held.insert(r.object.value("event_id").toString());for(const auto& r:recalled)held.insert(r.object.value("event_id").toString());
+  // Two hundred lines at a time, going down past what memory already holds, until some are to be read or the
+  // channel's first message is reached.
+  QVector<Stored> wanted;int begin=end;
+  do{end=begin;begin=qMax(0,end-RecallLines);for(int i=begin;i<end;++i)if(!held.contains(shelf[i].id))wanted.append(shelf[i]);}while(wanted.isEmpty()&&begin>0);
+  recalledDownTo.insert(room,{shelf[begin].time,shelf[begin].id});
+  if(wanted.isEmpty()){if(then)then();return;}
+  recalling=true;recallThen=std::move(then);
+  aside([file=archivePath,wanted]{
+   SavedRows rows;QFile f(file);if(!f.open(QIODevice::ReadOnly))return rows;
+   for(const auto& s:wanted){if(!f.seek(s.offset))continue;const auto row=QJsonDocument::fromJson(f.read(s.length)).object();const auto message=row.value("m").toString().toUtf8();
+    if(fields(message).value("event_id").toString()==s.id)rows.append({message,row.value("s").toString()});}   // the line is the one expected, or it is left out
+   return rows;
+  },[room](Impl& p,SavedRows rows,bool current){if(current)p.checkRecalled(room,std::move(rows),0);});
+ }
+ void checkRecalled(const QString& room,SavedRows rows,int index){
+  while(index<rows.size()){
+   const auto message=rows[index].first;const auto signature=rows[index].second;const auto body=fields(message);const auto key=hash(message);
+   const bool fit=message.startsWith("PGN/SOCIAL/EVENT/1\n")&&body.value("channel").toString()==room&&!signature.isEmpty()&&signature.size()<=512&&!records.contains(key)&&!recalled.contains(key)
+       &&signingRequestError({context.identity.genesis,body.value("sender_script").toString(),body.value("signing_address").toString()},message,QDateTime::currentMSecsSinceEpoch(),EnvelopeUse::StoredVerification).isEmpty();
+   if(!fit){++index;continue;}
+   const QPointer<CoreSocialService> weak(owner);const auto e=epoch;const auto script=body.value("sender_script").toString();
+   crypto.verify(script,message,signature,[weak,e,room,rows,index,message,signature,body,key](bool valid,QString){
+    if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;
+    if(valid)p.recalled.insert(key,{message,signature,body});
+    // Never deeper in the same call: the wallet may answer at once.
+    QTimer::singleShot(0,weak,[weak,e,room,rows,index]{if(weak&&weak->impl_->running&&weak->impl_->epoch==e)weak->impl_->checkRecalled(room,rows,index+1);});
+   });
+   return;
+  }
+  recalling=false;trimRecalled(room);
+  auto then=std::move(recallThen);recallThen=nullptr;if(then)then();
+  nextRecall();purgeArchive();
+ }
+ void nextRecall(){if(!recalling&&archiveRead&&!recallQueue.isEmpty()){auto next=recallQueue.takeFirst();next();}}
+ // What a moderator removed, and what a member whose messages were wiped had written, is erased from the disk too.
+ void purgeArchive(){
+  if(archivePath.isEmpty()||!archiveRead||recalling||!decisionsRead||pendingSaved())return;
+  QSet<QString> drop;const auto& rules=*governance;
+  for(const auto& room:std::as_const(archive))for(const auto& s:room)if(rules.removed(s.id,s.author)||rules.wiped(s.author,s.time))drop.insert(s.id);
+  if(drop.isEmpty())return;
+  for(auto it=recalled.begin();it!=recalled.end();)if(drop.contains(it->object.value("event_id").toString()))it=recalled.erase(it);else ++it;
+  readArchive(std::move(drop));
+ }
+ // A page of a channel. When memory has no more to show and the disk does, the disk is read first: the answer then
+ // comes a moment later, and the interface shows its loading animation meanwhile.
+ void page(ReadRequest request,Services::Reply done,int rounds=0){
+  auto out=snapshot(request);const auto room=channelOf(request.channel);
+  if(out.nextCursor.isEmpty()&&rounds<RecallRounds&&archiveOlder(room)){
+   const QPointer<CoreSocialService> weak(owner);
+   recall(room,[weak,request,done=std::move(done),rounds]{
+    if(!weak||!weak->impl_->running){done({},"Social connection closed.");return;}
+    weak->impl_->page(request,done,rounds+1);});
+   return;}
+  done(std::move(out),{});
  }
  void changed(){if(owner->changed)owner->changed();}
  bool namesFailed(QString reason,bool transient=false){const auto previous=names.revision();
@@ -618,12 +777,12 @@ struct CoreSocialService::Impl {
    // A receipt for a decision (older Horizons send one) settles the pending decision below and is not kept: only
    // conversations fill the bounded history.
    const bool kept=!body.value("channel").toString().startsWith("sys/");
-   if(kept){p.records.insert(key,{message,signature,body});p.observePosted(p.records[key]);}
+   if(kept){p.records.insert(key,{message,signature,body});p.observePosted(p.records[key]);p.keep(p.records[key]);}
    if(message.startsWith("PGN/SOCIAL/RECEIPT/1\n")&&body.value("recipient_script").toString()==p.context.identity.subject&&body.value("sender_script").toString()!=p.context.identity.subject){
     for(auto it=p.operations.begin();it!=p.operations.end();++it)if(fields(it->message).value("event_id")==body.value("event_id")&&fields(it->message).value("channel")==body.value("channel")){it->confirmed=true;it->receipt=message;it->receiptSignature=signature;const auto id=it.key();
      p.saveThen([id](Impl& p,QString saved){if(saved.isEmpty())p.finish(id,SendOutcome::Accepted,"Delivered · signed peer receipt verified");else p.report(saved);});break;}
    }
-   while(p.records.size()>VisibleRecords){auto oldest=p.records.begin();for(auto it=p.records.begin();it!=p.records.end();++it)if(it->object.value("created_ms").toInteger()<oldest->object.value("created_ms").toInteger())oldest=it;p.records.erase(oldest);}p.receive(rows,index+1,std::move(done));
+   while(p.records.size()>VisibleRecords){auto oldest=p.records.begin();for(auto it=p.records.begin();it!=p.records.end();++it)if(it->object.value("created_ms").toInteger()<oldest->object.value("created_ms").toInteger())oldest=it;p.retire(oldest.key(),*oldest);p.records.erase(oldest);}p.receive(rows,index+1,std::move(done));
   });
  }
  void poll(){
@@ -671,12 +830,14 @@ struct CoreSocialService::Impl {
   const auto silent=rules.rooms.contains(channel)?rules.sendRefusal(context.identity.subject,channel,QDateTime::currentMSecsSinceEpoch()):QString{};
   out.channels=directory;out.chatSend=SendAvailability{ready&&!outboxBad&&silent.isEmpty(),outboxBad?QString("Pending-message file needs attention; existing file preserved."):!silent.isEmpty()?silent:QString("Wallet-signed publication; recipient delivery is confirmed separately.")};
   out.chatHistoryGeneration=generation;QVector<Record> visible;QMap<QString,QDateTime> authors;
-  for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n")&&r.object.value("channel").toString()==channel&&shown(r)){visible.append(r);const auto script=r.object.value("sender_script").toString();const auto time=QDateTime::fromMSecsSinceEpoch(r.object.value("created_ms").toInteger(),Qt::UTC);if(!authors.contains(script)||authors[script]<time)authors[script]=time;}
+  // Memory first, then what was read back from the disk and is not in memory.
+  QVector<Record> held;held.reserve(records.size()+recalled.size());for(const auto& r:records)held.append(r);for(auto it=recalled.cbegin();it!=recalled.cend();++it)if(!records.contains(it.key()))held.append(*it);
+  for(const auto& r:held)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n")&&r.object.value("channel").toString()==channel&&shown(r)){visible.append(r);const auto script=r.object.value("sender_script").toString();const auto time=QDateTime::fromMSecsSinceEpoch(r.object.value("created_ms").toInteger(),Qt::UTC);if(!authors.contains(script)||authors[script]<time)authors[script]=time;}
   // The latest correction by a message's own author replaces its text and leaves the list. One that corrects a
   // message which is hidden here stays hidden with it; one whose message this node never read shows as it is.
   struct Edit{qint64 time{};QString id,text;};QHash<QString,Edit> edits;QSet<QString> unfolded;
   {QHash<QString,QString> authorOf,everyone;for(const auto& r:visible)authorOf.insert(r.object.value("event_id").toString(),r.object.value("sender_script").toString());
-   for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))everyone.insert(r.object.value("event_id").toString(),r.object.value("sender_script").toString());
+   for(const auto& r:held)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))everyone.insert(r.object.value("event_id").toString(),r.object.value("sender_script").toString());
    QVector<Record> kept;kept.reserve(visible.size());
    for(const auto& r:visible){
     if(!correction(r)){kept.append(r);continue;}
@@ -713,13 +874,16 @@ struct CoreSocialService::Impl {
 CoreSocialService::CoreSocialService(CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString path,QObject* parent):QObject(parent),impl_(std::make_unique<Impl>(this,std::move(c),std::move(k),std::move(r),std::move(path))){}
 CoreSocialService::~CoreSocialService(){stop();}
 const Identity& CoreSocialService::identity()const{return impl_->context.identity;}
-void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.outboxRead=false;p.unsaved.clear();p.starting.clear();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;
+void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.recalling=false;p.recallQueue.clear();p.recallThen=nullptr;p.recalled.clear();p.recalledDownTo.clear();p.archiveWaiting.clear();p.readArchive();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.outboxRead=false;p.unsaved.clear();p.starting.clear();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;
  // The pending messages are read by the worker; the chat starts reading the node once they are known.
  p.loadThen([weak,e](Impl& p){p.checkSaved(p.operations.keys(),0,[weak,e]{if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.clock.start();p.poll();p.retry();p.pollNames();});});}
-void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=false;++p.epoch;p.clock.stop();p.nameReading=false;++p.nameLookup;p.names.clear();const auto ids=p.waiting.keys();for(const auto& id:ids)p.finish(id,SendOutcome::Uncertain,"Social connection changed; pending message preserved.");
+void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=false;++p.epoch;p.clock.stop();
+ // The pages that were waiting for the disk are answered: the connection is closed.
+ {p.recalling=false;auto then=std::move(p.recallThen);p.recallThen=nullptr;auto queue=std::move(p.recallQueue);p.recallQueue.clear();if(then)then();for(auto& one:queue)one();}
+ p.nameReading=false;++p.nameLookup;p.names.clear();const auto ids=p.waiting.keys();for(const auto& id:ids)p.finish(id,SendOutcome::Uncertain,"Social connection changed; pending message preserved.");
  auto held=std::move(p.starting);p.starting.clear();for(auto& one:held)if(one.done)one.done({one.request.identity,one.request.channel,one.request.requestId,SendOutcome::Uncertain,{},"Social connection changed; draft retained."});}
 Services CoreSocialService::services(){Services out;const QPointer<CoreSocialService> weak(this);
- out.read=[weak](ReadRequest request,Services::Reply done){if(!weak){done({},"Social connection closed.");return;}auto& p=*weak->impl_;if(request.identity!=p.context.identity||request.limit<1||request.limit>100){done({},"Social identity or page mismatch.");return;}if(request.section==Section::Miners){if(weak->leaderboard)weak->leaderboard(request,std::move(done));else done({},"Authenticated per-miner counters are not available yet.");return;}if(request.section!=Section::Chat){done({},"This section is deferred.");return;}if(!p.ready){done({},p.error.isEmpty()?QString("Connecting to the native Social relay…"):p.error);return;}done(p.snapshot(request),{});};
+ out.read=[weak](ReadRequest request,Services::Reply done){if(!weak){done({},"Social connection closed.");return;}auto& p=*weak->impl_;if(request.identity!=p.context.identity||request.limit<1||request.limit>100){done({},"Social identity or page mismatch.");return;}if(request.section==Section::Miners){if(weak->leaderboard)weak->leaderboard(request,std::move(done));else done({},"Authenticated per-miner counters are not available yet.");return;}if(request.section!=Section::Chat){done({},"This section is deferred.");return;}if(!p.ready){done({},p.error.isEmpty()?QString("Connecting to the native Social relay…"):p.error);return;}p.page(std::move(request),std::move(done));};
  out.setFace=[weak](FaceRequest request,std::function<void(FaceResult)> done){if(weak)weak->impl_->setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed."});};
  out.govern=[weak](GovernRequest request,std::function<void(GovernResult)> done){if(weak)weak->impl_->govern(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed.",{}});};
  out.sendChat=[weak](SendRequest request,std::function<void(SendResult)> done){if(weak)weak->impl_->send(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,SendOutcome::Uncertain,{},"Social connection closed; draft preserved."});};return out;

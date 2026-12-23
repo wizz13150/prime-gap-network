@@ -9,6 +9,16 @@
 #include <iostream>
 #include <random>
 #include <algorithm>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+// The processor time this thread really used: what the computation costs, whatever else the computer is doing.
+static qint64 workedMs(){FILETIME made,ended,system,user;if(!GetThreadTimes(GetCurrentThread(),&made,&ended,&system,&user))return -1;
+    return qint64(((quint64(system.dwHighDateTime)<<32|system.dwLowDateTime)+(quint64(user.dwHighDateTime)<<32|user.dwLowDateTime))/10000);}
+#else
+#include <time.h>
+static qint64 workedMs(){timespec t{};if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t))return -1;return qint64(t.tv_sec)*1000+t.tv_nsec/1000000;}
+#endif
 using namespace pgn::social;
 using namespace pgn::social::gov;
 static int checks{};
@@ -425,10 +435,11 @@ static void fastEnough(){
     QVector<Event> log{by(Alex,10,{ops::grant(Ann,"administrator")})};
     for(int i=0;i<40;++i)log<<by(Ann,20+i,{ops::role(role(QString("r%1").arg(i),QString("Role %1").arg(i),10+i*4,{perm::Pin})),ops::grant("0014"+QString("%1").arg(i,40,16,QChar('0')),QString("r%1").arg(i))});
     for(int i=0;i<3000;++i)log<<by(i%2?Ann:Alex,100+i,{ops::removeMessage(message(100000+i)),ops::grant("0014"+QString("%1").arg(i%200,40,16,QChar('0')),"moderator")});
-    // The best of three: the computer that runs the tests is often busy with something else (a build, a miner).
-    QElapsedTimer clock;clock.start();auto s=resolve(log,Owners);auto ms=clock.elapsed();
-    for(int again=0;again<2&&ms>=1000;++again){clock.restart();s=resolve(log,Owners);ms=qMin(ms,clock.elapsed());}
-    std::cout<<"resolve of "<<log.size()<<" decisions over "<<s.roles.size()<<" roles: "<<ms<<" ms\n";
+    // What is measured is the processor time of the computation, the best of three: the computer that runs the tests
+    // is often busy with something else (a build, a miner), and the time on the clock then says nothing of the work.
+    QElapsedTimer clock;clock.start();auto worked=workedMs();auto s=resolve(log,Owners);auto ms=worked<0?clock.elapsed():workedMs()-worked;const auto onTheClock=clock.elapsed();
+    for(int again=0;again<2&&ms>=1000;++again){clock.restart();worked=workedMs();s=resolve(log,Owners);ms=qMin(ms,worked<0?clock.elapsed():workedMs()-worked);}
+    std::cout<<"resolve of "<<log.size()<<" decisions over "<<s.roles.size()<<" roles: "<<ms<<" ms of work ("<<onTheClock<<" ms on the clock the first time)\n";
     // Measured with the optimisation Horizon ships with; a build without it only proves the work ends.
 #ifdef __OPTIMIZE__
     const qint64 allowed=2000;

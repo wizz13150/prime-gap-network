@@ -19,6 +19,10 @@
 #include <QCheckBox>
 #include <QListWidget>
 #include <QMenu>
+#include <QPointer>
+#include <QDialog>
+#include <QAction>
+#include "ui/social_compose_edit.h"
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
@@ -133,7 +137,15 @@ int main(int argc,char** argv){
     QListWidgetItem* room=nullptr;for(int r=0;r<channels->count();++r)if(channels->item(r)->data(Qt::UserRole).toString()=="mersenne")room=channels->item(r);need(room,"A created channel is not in the rail");
     emit channels->customContextMenuRequested(channels->visualItemRect(room).center());app.processEvents();
     auto* railMenu=view.findChild<QMenu*>("pgn-social-channel-menu");need(railMenu,"A channel has no menu");
-    save("chat-6-menu-d-un-salon",{railMenu});railMenu->hide();
+    save("chat-6-menu-d-un-salon",{railMenu});
+    // The small window that asks for a name ("Rename…").
+    // The menu may be gone once its action ran: it is only hidden again if it is still there.
+    const QPointer<QMenu> railStill(railMenu);
+    {QAction* rename=nullptr;for(auto* action:railMenu->actions())if(action->text().startsWith("Rename"))rename=action;
+     if(rename&&rename->isEnabled()){railMenu->hide();rename->trigger();for(int i=0;i<10;++i)app.processEvents();
+      QWidget* ask=nullptr;for(auto* each:view.window()->findChildren<QDialog*>("pgn-social-ask"))if(each->isVisible())ask=each;need(ask,"Renaming a channel asks nothing");
+      save("chat-18-renommer-un-salon",{ask});static_cast<QDialog*>(ask)->reject();for(int i=0;i<10;++i)app.processEvents();}}
+    if(railStill)railStill->hide();
     // The members column's menu.
     if(auto* members=view.findChild<QListWidget*>("pgn-social-chat-members")){QListWidgetItem* who=row(members,gapfan);
         if(who){emit members->customContextMenuRequested(members->visualItemRect(who).center());app.processEvents();
@@ -182,6 +194,10 @@ int main(int argc,char** argv){
         need(asked.contains("noface")&&world.state->faceless.contains(mart),"Removing a profile picture was not decided");
         save("chat-15-photo-retiree");
     }
+    // What is typed shows the pictures of Horizon before it is sent.
+    {auto* box=view.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");need(box&&box->isEnabled(),"The message box cannot be written in");
+     static_cast<ui::SocialComposeEdit*>(box)->insert(QString::fromUtf8("Merit 31.4 on the first try \U0001F525\U0001F389 thanks \U0001F64F"));for(int i=0;i<10;++i)app.processEvents();
+     save("chat-19-emojis-dans-la-saisie");box->clear();for(int i=0;i<10;++i)app.processEvents();}
     // The emoji picker, opened from its button over the message box.
     {auto* open=view.findChild<QPushButton*>("pgn-social-format-emoji");need(open&&open->isEnabled(),"The message box has no emoji button that can be used");open->click();for(int i=0;i<10;++i)app.processEvents();
      auto* picker=view.findChild<QFrame*>("pgn-social-emoji-picker");need(picker&&picker->isVisible(),"The emoji picker did not open");

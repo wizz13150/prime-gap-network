@@ -16,6 +16,7 @@
 #include <QThread>
 #include <cstdio>
 #include <functional>
+#include <memory>
 using namespace pgn::social;
 namespace {
 int checks=0;
@@ -48,8 +49,11 @@ QByteArray eventBy(const Node& node,const QString& who,const QString& channel,co
 }
 QString idOf(const QByteArray& message){return QJsonDocument::fromJson(message.mid(message.indexOf('\n')+1)).object().value("event_id").toString();}
 QByteArray decisionBy(const Node& node,const QString& who,const QJsonArray& ops,qint64 at=QDateTime::currentMSecsSinceEpoch()){return eventBy(node,who,gov::channelId(),gov::encode(ops,{},0,0,0),at);}
-Snapshot chat(CoreSocialService& service,const Identity& identity,const QString& channel={}){
- Snapshot out;ReadRequest request{Section::Chat,identity};request.channel=channel;service.services().read(request,[&](Snapshot s,QString){out=std::move(s);});return out;
+// A page of a channel. The answer may come a moment later, when the service first reads its history from the disk.
+Snapshot chat(CoreSocialService& service,const Identity& identity,const QString& channel={},const QString& cursor={},int limit=100){
+ auto out=std::make_shared<Snapshot>();auto answered=std::make_shared<bool>(false);ReadRequest request{Section::Chat,identity};request.channel=channel;request.cursor=cursor;request.limit=limit;
+ service.services().read(request,[out,answered](Snapshot s,QString){*out=std::move(s);*answered=true;});
+ waitFor([answered]{return *answered;},4000);return *out;
 }
 bool shown(const Snapshot& s,const QString& id){for(const auto& e:s.entries)if(e.id==id)return true;return false;}
 GovernResult govern(CoreSocialService& service,const Identity& identity,const QJsonArray& ops,bool preview=false){
@@ -467,6 +471,63 @@ int main(int argc,char** argv){
    const int before=pictures();expect(choose(one,a.identity,{},true).accepted&&pictures()==before+1,"Removing one's picture is refused, or takes more than one message");
    expect(waitFor([&]{return faceOf(two,b.identity,owner).jpeg.isEmpty()&&faceOf(one,a.identity,owner).jpeg.isEmpty();}),"A removed profile picture still shows");
    one.stop();two.stop();
+  }
+ }
+ // ---- The archive of the conversations: what this Horizon verified is kept on this computer, read back from there
+ // when the node no longer has it, checked again, and erased when a moderator removes it. ----
+ {
+  QTemporaryDir place;expect(place.isValid(),"No temporary folder for the archive");
+  const QString file=place.filePath("chat/chat-history.jsonl");
+  const auto lines=[&file]{QFile f(file);QList<QByteArray> out;if(f.open(QIODevice::ReadOnly))for(const auto& line:f.readAll().split('\n'))if(!line.isEmpty())out<<line;return out;};
+  const auto onDisk=[&lines](const QString& id){for(const auto& line:lines())if(line.contains(id.toLatin1()))return true;return false;};
+  CoreSocialContext keeper{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};keeper.owners={owner};keeper.ownerMiners.clear();keeper.decisionsFile=place.filePath("chat/decisions.json");
+  const auto base=now()-600000;QStringList quiet5;QString removedId;
+  {
+   Node relay;CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox-1.json"));service.start();
+   expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open for the archive");
+   for(int i=0;i<5;++i){const auto m=eventBy(relay,og,"mining",QString("quiet %1").arg(i),base+i);quiet5<<idOf(m);relay.add(m);}
+   expect(waitFor([&]{return chat(service,keeper.identity,"mining").entries.size()==5;}),"The messages of a quiet channel did not arrive");
+   expect(waitFor([&]{return lines().size()==5;}),"A verified message is not written on this computer");
+   // A decision is not a conversation: it has its own file.
+   expect(govern(service,keeper.identity,{gov::ops::grant(moderator,"moderator")}).accepted&&waitFor([&]{return chat(service,keeper.identity).governance->has(moderator,gov::perm::Ban);}),"A decision was refused beside the archive");
+   expect(lines().size()==5,"A decision was written among the conversations");
+   // A busy channel pushes the quiet one out of the node's memory and out of this service's: its history stays.
+   for(int i=0;i<1100;++i)relay.add(eventBy(relay,stranger,"global",QString("busy %1").arg(i),base+1000+i));
+   expect(waitFor([&]{const auto s=chat(service,keeper.identity);return !s.entries.isEmpty()&&s.entries.last().body=="busy 1099";},60000),"A busy channel did not arrive whole");
+   expect(waitFor([&]{return lines().size()==1105;},20000),"The busy channel is not whole on this computer");
+   auto s=chat(service,keeper.identity,"mining");
+   expect(s.entries.size()==5&&s.entries.first().id==quiet5.first()&&s.entries.last().id==quiet5.last(),"A quiet channel lost its history when another one filled the memory");
+   // Going back in the busy channel: every message once, oldest last, to the very first one.
+   QStringList seen;QString cursor;int pages=0;
+   do{s=chat(service,keeper.identity,"global",cursor);for(int i=s.entries.size()-1;i>=0;--i)seen<<s.entries[i].body;cursor=s.nextCursor;++pages;}while(!cursor.isEmpty()&&pages<40);
+   bool whole=seen.size()==1100;for(int i=0;whole&&i<seen.size();++i)whole=seen[i]==QString("busy %1").arg(1099-i);
+   expect(whole&&pages==11,"Going back in a long channel skips, repeats or stops before its first message");
+   // Removing a message erases it from this computer too, and nothing else.
+   removedId=quiet5[2];expect(govern(service,keeper.identity,{gov::ops::removeMessage(removedId)}).accepted,"An owner cannot remove an archived message");
+   expect(waitFor([&]{return !onDisk(removedId);},20000),"A removed message stays written on this computer");
+   expect(lines().size()==1104&&onDisk(quiet5[1])&&onDisk(quiet5[3]),"Erasing one message erased others");
+   s=chat(service,keeper.identity,"mining");expect(s.entries.size()==4&&!shown(s,removedId),"A removed message comes back from the disk");
+   service.stop();
+  }
+  // Someone edits the file: a message whose signature no longer fits is not shown; a line cut short is dropped.
+  {auto all=lines();int at=-1;for(int i=0;i<all.size();++i)if(all[i].contains(quiet5[4].toLatin1()))at=i;expect(at>=0,"The last quiet message is not on the disk");
+   auto forged=QJsonDocument::fromJson(all[at]).object();forged.insert("s",signature("something else"));all[at]=QJsonDocument(forged).toJson(QJsonDocument::Compact);
+   QFile f(file);expect(f.open(QIODevice::WriteOnly|QIODevice::Truncate),"The archive cannot be rewritten by the test");for(const auto& line:all){f.write(line);f.write("\n");}f.write("{\"m\":\"PGN/SOCIAL/EVENT/1");}
+  {
+   // The node restarted and remembers nothing: the conversations come from this computer.
+   Node relay;relay.generation=QString(64,'d');CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox-2.json"));service.start();
+   expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open on an empty node");
+   Snapshot s;expect(waitFor([&]{s=chat(service,keeper.identity,"mining");return s.entries.size()==3;}),"The history kept on this computer is not shown when the node has forgotten it");
+   expect(s.entries[0].id==quiet5[0]&&s.entries[1].id==quiet5[1]&&s.entries[2].id==quiet5[3]&&s.entries[0].body=="quiet 0","What comes back from the disk is not what was written, in its order");
+   expect(!shown(s,quiet5[4]),"A message whose signature does not fit was shown from the disk");
+   expect(!shown(s,removedId),"A removed message came back after a restart");
+   s=chat(service,keeper.identity,"global");expect(s.entries.size()==100&&s.entries.last().body=="busy 1099"&&!s.nextCursor.isEmpty(),"A long channel does not open on its latest messages from the disk");
+   expect(waitFor([&]{const auto all=lines();return all.size()==1104&&all.last().endsWith('}');}),"A line cut short stays in the file");
+   // A new message joins what was kept.
+   const auto fresh=eventBy(relay,og,"mining","after the restart");relay.add(fresh);
+   expect(waitFor([&]{const auto page=chat(service,keeper.identity,"mining");return page.entries.size()==4&&page.entries.last().id==idOf(fresh);}),"A new message does not follow the history kept on this computer");
+   expect(waitFor([&]{return lines().size()==1105;}),"A new message is not added to the history kept");
+   service.stop();
   }
  }
  Q_UNUSED(late);
