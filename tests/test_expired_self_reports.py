@@ -15,6 +15,7 @@ from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SOURCE / d) for d in ("src/engine/gold", "src/engine/runtime_host", "src/protocol")]
 
+from autonomous_rounds import AutonomousRounds
 from gold_audit_proof import GoldReport
 from gold_chain_rules import AUTONOMOUS_AUDIT_RULES
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope
@@ -23,14 +24,15 @@ from open_ticket_assignments import OpenTicketAssignments
 from planned_gold_settlement import PlannedGoldSettlement
 from light_work_client import LightReservations, LightWorkClient
 from relay_reports import ReportKind, encode_report
-from relay_self_reservations import LightDoor, SearchedKind, add_self_reservation_kind
+from relay_self_reservations import LightDoor, ReservationKind, SearchedKind, add_self_reservation_kind
 from self_reservations import BACKDATED, EXPIRED, HOUR, STALE, SelfReservation, lane_request, reservation_challenge
 from ticket_intent import _id, _script, _tagged_hash
 
 
 CHAIN = "61589578f155ffb8dd337592e76a11519a726e7154845296afd6a4e18180b37c"
 ANCHOR, PARENT, BLOCK, FORK = ("aa" * 32, "11" * 32, "22" * 32, "33" * 32)
-ALICE, BOB = "0014" + "12" * 20, "0014" + "34" * 20
+ALICE, BOB, CAROL = "0014" + "12" * 20, "0014" + "34" * 20, "0014" + "56" * 20
+UNIQUE = SimpleNamespace(unique_tickets_active=lambda height: True)  # one report settled per range
 ISSUE = 1_800_000_000
 HOLES = (26, 59, 70, 91)
 
@@ -218,6 +220,49 @@ class Expiry(unittest.TestCase):
         """What this node knows of the audits: the requests whose two audits are done."""
         self.g.open_audits = SimpleNamespace(autonomous=SimpleNamespace(
             audited_reports=lambda: requests, placed_ranges=lambda tip: frozenset()))
+
+    def block_holds(self, piece, answers=()):
+        """A block holds the report of this ticket; its audits known here are these."""
+        rounds = AutonomousRounds.__new__(AutonomousRounds)
+        report = SimpleNamespace(chain=CHAIN, request=piece.request, range_number=piece.range, owner=piece.owner,
+                                 assigned_ticket=piece.lease_wire())
+        rounds.__dict__.update(
+            lock=Lock(), head=self.g.tip, height=self.g._head()["head_height"], _restored=True, prior={},
+            draws={b"s": "draw"}, answers={b"s": dict.fromkeys(answers, "answer")}, pending={
+                b"s": SimpleNamespace(deposit=SimpleNamespace(report=report))}, jobs={
+                b"s": (SimpleNamespace(draw=SimpleNamespace(report=report)), None)})
+        self.g.open_audits = SimpleNamespace(autonomous=rounds)
+        self.enterContext(patch("autonomous_rounds.time.time", lambda: self.now))
+        self.enterContext(patch("autonomous_rounds.rules_for", lambda chain: UNIQUE))
+        return rounds
+
+    def test_a_neighbour_keeps_the_next_reservation_of_a_returned_ticket(self):
+        """Tickets 890 and 863 of bench zero-doublon76: a block held the report, its audits never came, the ticket went
+        back at its hour. The neighbours refused the reservation of the next miner, and nobody stopped the third one."""
+        old = self.stage(reservation(38))
+        self.block_holds(old, answers=(0,))
+        relay = ReservationKind(self.service)
+        self.now = old.deadline - 1
+        self.assertEqual(self.service.placed_ranges(PARENT), {38}, "within its hour the ticket is spent")
+        self.now += 1
+        first, second = reservation(38, BOB, self.now), reservation(38, CAROL, self.now + 5)
+        self.assertIs(relay.verify(relay.encode(first)), True)
+        relay.deliver(relay.encode(first))
+        self.assertEqual(self.store.live()[38], first)
+        self.now += 5
+        self.assertIsNone(self.store.draw([38]), "never offered to a third miner")
+        self.assertTrue(self.store.lost(second), "and a miner that drew it at the same time learns it lost it")
+
+    def test_an_audited_or_unread_report_of_a_block_stays_spent_past_its_hour(self):
+        old = self.stage(reservation(38))
+        rounds = self.block_holds(old, answers=(0, 1))
+        relay = ReservationKind(self.service)
+        self.now = old.deadline
+        data = relay.encode(reservation(38, BOB, self.now))
+        self.assertEqual(relay.verify(data), STALE, "both audits done: it waits for its block")
+        rounds.answers.clear()
+        rounds._restored = False
+        self.assertEqual(relay.verify(data), STALE, "audits not read back yet after a start")
 
     def test_a_report_audited_twice_waits_for_its_block_past_its_hour(self):
         """Alex, 7 Dec 2026: two audits passed, the ticket waits for its block and no longer expires. Tickets 201, 412 and

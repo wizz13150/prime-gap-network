@@ -2137,12 +2137,23 @@ class AutonomousRounds:
 
     def placed_ranges(self, tip):
         """The ranges of the reports the blocks of this branch hold and that are not audited yet, as Core confirmed
-        them at this tip (self.draws): during a reorganisation a report of the rival branch never counts."""
+        them at this tip (self.draws): during a reorganisation a report of the rival branch never counts.
+
+        Nor does a report whose hour passed without its two audits: its ticket went back to the draw
+        (release_expired_self_reports, placed_for_draw). Counted here, the next miner's reservation was refused by
+        every neighbour, and two cards searched the ticket to its end (890 and 863 of bench zero-doublon76)."""
         with self.lock:
             if self.head != tip:
                 return frozenset()
-            return frozenset(placed.deposit.report.range_number for subject, placed in self.pending.items()
-                             if subject in self.draws)
+            held = [(placed.deposit.report, len(self.answers.get(subject, ())) == 2)
+                    for subject, placed in self.pending.items() if subject in self.draws]
+            kept = not self._restored  # audits not read back yet after a start: nothing is given back on a guess
+            height = self.height + 1
+        now = int(time.time())
+        return frozenset(report.range_number for report, audited in held
+                         if kept or audited or not rules_for(report.chain).unique_tickets_active(height)
+                         or SelfReservation.from_lease(report.chain, report.request, report.range_number, report.owner,
+                                                       report.assigned_ticket).deadline > now)
 
     def members_for_display(self, tip):
         """Every ticket without a Gold read from the blocks and not audited yet, as own_members_for_display:
