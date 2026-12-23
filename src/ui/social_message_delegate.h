@@ -32,6 +32,7 @@ constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=
 constexpr int BodyPixels=15;
 constexpr int EmojiInline=20;      // an emoji inside a sentence, the height of its line
 constexpr int EmojiAlone=44;       // the emoji of a message made only of emoji, as in Discord
+constexpr int EmojiExcerpt=15;     // in the excerpt of the message someone answers
 constexpr int EmojiAloneMost=30;   // beyond that many they are shown at the size of the text
 constexpr int CardGap=6;          // air above and below a chain card
 constexpr int CardHeight=62;
@@ -274,7 +275,7 @@ public:
                     const auto who=painter->fontMetrics().elidedText(message.replyAuthor,Qt::ElideRight,area.width()/3);const int used=painter->fontMetrics().horizontalAdvance(who)+8;
                     painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,who);
                     painter->setFont(face(12));painter->setPen(D::color(D::TextMuted));
-                    painter->drawText(area.adjusted(used,0,0,0),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.replyExcerpt,Qt::ElideRight,qMax(0,area.width()-used)));
+                    SocialEmojiDrawLine(*painter,area.adjusted(used,0,0,0),message.replyExcerpt,M::EmojiExcerpt);   // the emoji of the excerpt as pictures too
                 }
             }
             const QRect avatar(r.left()+M::AvatarLeft,top,M::Avatar,M::Avatar);

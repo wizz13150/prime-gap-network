@@ -98,7 +98,9 @@ inline QString cardTimeLabel(const TimelineRow& row,const QString& stamp){
 inline QString timelineExcerpt(const QString& body,int limit=90){
     static const QRegularExpression tag(R"(\[/?(b|i|u|s|quote|code|url)(=[^\]]*)?\])",QRegularExpression::CaseInsensitiveOption);
     auto text=QString(body).remove(tag).simplified();
-    return text.size()>limit?text.left(limit-1)+QChar(0x2026):text;
+    if(text.size()<=limit)return text;
+    int keep=limit-1;if(keep>0&&text.at(keep-1).isHighSurrogate())--keep;   // never half of a character written on two
+    return text.left(keep)+QChar(0x2026);
 }
 // "@Name" written as a word of its own, for any of the reader's names.
 inline bool timelineMentions(const QString& body,const QStringList& names){

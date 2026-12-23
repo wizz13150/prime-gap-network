@@ -218,9 +218,12 @@ struct CoreSocialService::Impl {
  QVector<gov::Event> knownRulings()const{QVector<gov::Event> out;out.reserve(rulings.size());for(const auto& e:rulings)out<<e;return out;}
  bool pendingSaved()const{for(const auto& row:decisions)if(!row.verified&&row.tries<5)return true;return false;}
  // The state is computed again from everything known, away from the interface; one computation at a time.
+ // judged: what this computation has read. A decision that arrives while it runs is not in its answer; it is read
+ // by the next one, and nothing is concluded about it meanwhile.
+ QSet<QString> judged;
  void resolveDecisions(){
   if(resolving){resolveAgain=true;return;}
-  resolving=true;
+  resolving=true;judged=QSet<QString>(rulings.keyBegin(),rulings.keyEnd());
   aside([events=knownRulings(),owners=owners,groups=ownerGroups]{return std::make_shared<const gov::State>(gov::resolve(events,owners,groups));},
         [](Impl& p,std::shared_ptr<const gov::State> state,bool current){if(current)p.resolved(std::move(state));});
  }
@@ -237,14 +240,15 @@ struct CoreSocialService::Impl {
   for(auto it=rulings.begin();it!=rulings.end();){
    const bool part=it->snapParts>0&&state->snapshotAt>0&&it->snapAt==state->snapshotAt&&it->snapId==state->snapshotId&&state->owners.contains(it->author);
    if(part)seen=qMax(seen,it->time);
-   const bool old=state->snapshotAt>0&&!part&&(it->snapParts>0?it->snapAt<state->snapshotAt:it->time<=state->snapshotAt)&&!standing.contains(it.key());
+   // (A vote that arrived during the computation is not among its standing votes yet: it is not "old", it is unread.)
+   const bool old=judged.contains(it.key())&&state->snapshotAt>0&&!part&&(it->snapParts>0?it->snapAt<state->snapshotAt:it->time<=state->snapshotAt)&&!standing.contains(it.key());
    if(old){decisions.remove(it.key());it=rulings.erase(it);}else ++it;}
   // Memory is bounded. What a member without any right signed leaves first: nobody pushes the decisions that
   // count out of it by signing many that do not.
   while(rulings.size()>gov::MaxEvents){auto oldest=rulings.end(),idle=rulings.end();
    for(auto it=rulings.begin();it!=rulings.end();++it){
-    if(!standing.contains(it.key())&&(oldest==rulings.end()||it->time<oldest->time))oldest=it;
-    if(standing.contains(it.key()))continue;
+    if(standing.contains(it.key())||!judged.contains(it.key()))continue;
+    if(oldest==rulings.end()||it->time<oldest->time)oldest=it;
     if(!state->owner(it->author)&&!state->formers.contains(it->author)&&!state->levels.contains(it->author)&&(idle==rulings.end()||it->time<idle->time))idle=it;}
    const auto gone=idle!=rulings.end()?idle:oldest;if(gone==rulings.end())break;decisions.remove(gone.key());rulings.erase(gone);}
   if(newPicture)recordsSincePicture=0;

@@ -16,11 +16,16 @@ namespace pgn::social {
 //   - the owner then says, in Chat settings > Roles > Owners, which code was theirs and until when, and what it had
 //     decided until then stays in force under the new code (social_governance.h, "heir").
 //
-// EMPTY ON PURPOSE (23 Dec 2026): Alex asked for three owners, himself (miner "Wizz"), Robert ("Rob44444uk") and Ben
-// ("Benxy"). Their mining scripts are written here only once Alex has confirmed each of them; a guessed one would
-// hand the chat to a stranger. While both lists are empty nobody governs and the chat behaves as in Beta 142.
+// The three owners: Alex, Robert and Ben. Alex was shown the three lines below (name in the ranking, identifier,
+// mining script) and confirmed them on 23 Dec 2026 at 03:00. Each line is the script the miner mines with, as the
+// public ranking of the testnet 551f12d3 lists it at height 874 next to the miner's name and identifier.
+// ONE line for one person: two lines for the same miner would give that person two voices out of three.
+// With both lists empty nobody governs and the chat behaves as in Beta 142.
 inline const QSet<QString>& chatOwnerMiners(){
     static const QSet<QString> miners{
+        "0014ee5fe2c000fae8b2573d4f80fd08e919509a7198",   // Alex: miner "wizz-rtx", identifier 9fd0b2d3...8a6671
+        "0014a43236e5c075e6a142aabe34261a32c2a6c857e6",   // Robert: miner "Rob44444uk", identifier 10df31f4...c46dbf
+        "0014592e0de080ddb2aba19b9a1423a25b4e9cd039f9",   // Ben: miner "Benxy", identifier cc9ebe52...e7c48b
     };
     return miners;
 }

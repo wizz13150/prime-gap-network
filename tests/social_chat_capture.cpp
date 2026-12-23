@@ -88,6 +88,7 @@ int main(int argc,char** argv){
     // Emoji: the pictures that come with Horizon inside a sentence, and large in a message made only of emoji.
     world.say(gapfan,QString::fromUtf8("A :gap: of merit 31.4 \U0001F525 two audits done :audit: and a :gold: for the block \U0001F389"),3);
     world.say(dejan,QString::fromUtf8(":gold: :theorem: \U0001F44F"),2);
+    world.messages.last().parents={world.messages[world.messages.size()-2].id};   // an answer: the excerpt above it shows its emoji as pictures too
     const QString spam=world.messages[4].id,pinned=world.messages[0].id;
     // Some members chose a profile picture, the others keep their coloured initials.
     world.faces=std::make_shared<const QHash<QString,Face>>(QHash<QString,Face>{{wizz,portrait("#2b7a78","#def2f1")},{rob,portrait("#7b4fa3","#f1e4ff")},{mart,portrait("#c9902b","#fff3d6")},{dejan,portrait("#2f6fb0","#e0efff")}});

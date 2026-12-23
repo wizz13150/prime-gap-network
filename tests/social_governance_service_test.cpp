@@ -62,7 +62,8 @@ GovernResult govern(CoreSocialService& service,const Identity& identity,const QJ
 int main(int argc,char** argv){
  QCoreApplication app(argc,argv);QTemporaryDir temp;expect(temp.isValid(),"No temporary folder");Node node;
  const QString owner="0014"+QString(40,'a'),og="0014"+QString(40,'b'),stranger="0014"+QString(40,'c'),moderator="0014"+QString(40,'d');
- CoreSocialContext context{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};context.owners={owner};context.decisionsFile=temp.filePath("chat/decisions.json");
+ // The trials name their own owners: the miners written in Horizon (social_owners.h) are not part of them.
+ CoreSocialContext context{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};context.owners={owner};context.ownerMiners.clear();context.decisionsFile=temp.filePath("chat/decisions.json");
  const auto me=context.identity;const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};
  QString first,second,late,quiet;
  {
@@ -275,10 +276,73 @@ int main(int argc,char** argv){
   {
    Node empty;empty.generation=QString(64,'6');
    CoreSocialService service(trio,empty.crypto(),empty.rpc(),place.filePath("outbox-2.json"));service.start();
-   expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->ousted.contains(thief)&&!v.governance->owner(thief);}),"The votes about an owner were lost with a restart");
+   const bool held=waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->ousted.contains(thief)&&!v.governance->owner(thief);});
+   if(!held){const auto v=chat(service,me);QFile f(place.filePath("trio/decisions.json"));const bool open=f.open(QIODevice::ReadOnly);const auto root=QJsonDocument::fromJson(f.readAll()).object();QStringList kinds;
+    for(const auto row:root.value("decisions").toArray()){const auto body=QString::fromUtf8(QByteArray::fromBase64(row.toObject().value("message").toString().section("bbcode_b64=",1).section('\n',0,0).toLatin1()));kinds<<body.left(60).replace('\n',' ');}
+    std::fprintf(stderr,"restart: authenticated=%d governance=%d votes=%d ousted=%d snapshotAt=%lld file=%d rows=%d\n%s\n",int(v.authenticated),int(bool(v.governance)),v.governance?int(v.governance->votes.size()):-1,v.governance?int(v.governance->ousted.size()):-1,
+     v.governance?(long long)v.governance->snapshotAt:-1LL,int(open),int(root.value("decisions").toArray().size()),qPrintable(kinds.join("\n")));}
+   expect(held,"The votes about an owner were lost with a restart");
    // Withdrawn: the owner is back.
    GovernResult back;expect(waitFor([&]{back=govern(service,me,{gov::ops::unoust(thief)},true);return back.accepted||!back.reason.contains("still being read");})&&govern(service,me,{gov::ops::unoust(thief)}).accepted,"A vote cannot be withdrawn");
    expect(waitFor([&]{const auto g=chat(service,me).governance;return g->owner(thief)&&g->ousted.isEmpty();}),"A withdrawn vote still sets the owner aside");
+   service.stop();
+  }
+ }
+ // ---- Owners are miners. Horizon names a miner by a script it mines with; the chain's registry says which chat
+ //      codes sign for that miner today, and those are the owners. A renewed code stops being one. ----
+ {
+  expect(chatOwnerMiners().size()==3&&chatOwners().isEmpty(),"Horizon ships with three owner miners and no owner code of its own");
+  for(const auto& script:chatOwnerMiners())expect(gov::memberText(script)&&script.startsWith("0014")&&script.size()==44,"An owner miner is not written as a mining script");
+  Node fresh;QTemporaryDir place;expect(place.isValid(),"No folder for the owner miners");
+  const QString anchor="0014"+QString(40,'e'),renewed="0014"+QString(40,'f'),miner=QString(64,'1'),another=QString(64,'2');
+  auto mined=context;mined.owners.clear();mined.ownerMiners={anchor};mined.decisionsFile=place.filePath("miners/decisions.json");
+  // What the node lists for each miner: the codes that sign for it today. The owner miner has no public name here:
+  // its codes are read all the same.
+  QHash<QString,QStringList> registry{{miner,{anchor,owner}},{another,{stranger}}};bool listed=true;int asked=0;
+  const auto ranking=[&](ReadRequest request,Services::Reply done){
+   ++asked;if(!listed){done({},"Core RPC read failed (1): the node is not there");return;}
+   Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="Trial registry";s.observedUtc=QDateTime::currentDateTimeUtc();
+   const Provenance from{request.identity.genesis,"Trial registry",QDateTime::currentDateTimeUtc(),true};
+   for(auto it=registry.cbegin();it!=registry.cend();++it){Miner m;m.id=it.key();m.name="Miner "+it.key().left(4);
+    PublicIdentity p;p.operatorId=it.key();p.displayName=it.key()==miner?QString{}:QString("Somebody");p.signingScripts=*it;p.aliasesComplete=true;p.provenance=from;m.publicIdentity=p;s.miners.append(m);}
+   LeaderboardPeriod period;period.anchor=QString(64,'c');period.height=10;period.total=s.miners.size();s.leaderboardPeriod=period;done(s,{});
+  };
+  // Asked until the service has finished reading its files; the answer it then gives is the one that counts.
+  const auto asks=[&](CoreSocialService& service,const Identity& who,const QJsonArray& ops){
+   GovernResult out;waitFor([&]{out=govern(service,who,ops,true);return out.accepted||!out.reason.contains("still being read");});return out;};
+  {
+   CoreSocialService service(mined,fresh.crypto(),fresh.rpc(),place.filePath("outbox.json"));service.leaderboard=ranking;service.start();
+   expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(owner);}),"The chat code the chain lists for an owner miner is not an owner");
+   const auto g=chat(service,me).governance;
+   expect(asked>0&&g->owner(anchor)&&g->ownerOf(owner)==anchor&&!g->owner(stranger)&&!g->owner(og),"The owners are not exactly the codes of the miner written in Horizon");
+   expect(asks(service,me,{gov::ops::role({"og","OG","#f2c94c",50,{},true})}).accepted&&govern(service,me,{gov::ops::role({"og","OG","#f2c94c",50,{},true})}).accepted,"An owner miner's chat code cannot decide");
+   expect(waitFor([&]{return chat(service,me).governance->roles.contains("og");}),"An owner miner's decision is not applied");
+   service.stop();
+  }
+  // Horizon starts while the node cannot say who the miners are: the owners known last time still hold.
+  {
+   listed=false;
+   CoreSocialService service(mined,fresh.crypto(),fresh.rpc(),place.filePath("outbox.json"));service.leaderboard=ranking;service.start();
+   expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(owner)&&v.governance->roles.contains("og");}),"Without the registry, the owners known last time are forgotten");
+   service.stop();
+  }
+  // The miner renews its chat code: the old one is nobody's, and what it decided waits for its owner's word.
+  {
+   listed=true;registry[miner]={anchor,renewed};
+   CoreSocialService service(mined,fresh.crypto(),fresh.rpc(),place.filePath("outbox.json"));service.leaderboard=ranking;service.start();
+   expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&!v.governance->owner(owner)&&v.governance->owner(renewed);}),"A renewed chat code still speaks for the owner miner");
+   expect(waitFor([&]{return !chat(service,me).governance->roles.contains("og");}),"What a code no longer listed had decided still holds without its owner's word");
+   expect(!asks(service,me,{gov::ops::role({"mine","Mine","#ff0000",150,gov::administratorPermissions(),false})}).accepted
+          &&!govern(service,me,{gov::ops::role({"mine","Mine","#ff0000",150,gov::administratorPermissions(),false})}).accepted,"A chat code the miner renewed still decides");
+   service.stop();
+  }
+  // The owner, with the new code, says which code was theirs and until when: what it had decided is in force again.
+  {
+   auto heir=mined;heir.identity.subject=renewed;heir.address="fixture-ffff";heir.device=QString(32,'f');const auto mineNow=heir.identity;
+   CoreSocialService service(heir,fresh.crypto(),fresh.rpc(),place.filePath("outbox-heir.json"));service.leaderboard=ranking;service.start();
+   expect(waitFor([&]{const auto v=chat(service,mineNow);return v.authenticated&&v.governance&&v.governance->owner(renewed);}),"The new chat code of the owner miner is not an owner");
+   expect(asks(service,mineNow,{gov::ops::heir(owner,now())}).accepted&&govern(service,mineNow,{gov::ops::heir(owner,now())}).accepted,"An owner cannot say which code was theirs");
+   expect(waitFor([&]{const auto g=chat(service,mineNow).governance;return g->roles.contains("og")&&!g->owner(owner);}),"What the old code had decided is not taken over by the new one");
    service.stop();
   }
  }

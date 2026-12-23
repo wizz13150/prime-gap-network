@@ -126,6 +126,14 @@ int main(int argc, char** argv)
         const auto grin = emoji.search("grinning");
         expect(grin.contains(0) && grin.size() > 3 && emoji.search("zzzzqq").isEmpty(), "the search reads the names");
         expect(emoji.search("face grinning") == emoji.search("grinning face") && emoji.search("  ").isEmpty(), "every word asked for, in any order");
+        const auto has = [&](const char* words, const char* text) { const int index = emoji.indexOf(utf8(text)); return index >= 0 && emoji.search(words).contains(index); };
+        expect(has("lol", "\U0001F602") && has("thumbsup", "\U0001F44D") && has("+1", "\U0001F44D") && has("tada", "\U0001F389") && has("heart", "\u2764\uFE0F")
+               && has(":joy:", "\U0001F602") && has("mining", "\u26CF\uFE0F") && has("check", "\u2705"), "the search also reads the short words people type, Discord's among them");
+        {
+            int named = 0;
+            for (const auto& one : emoji.all()) if (!one.also.isEmpty()) ++named;
+            expect(named >= 95, "every short word of the list found its emoji");
+        }
     }
 
     // ---- PGN's own collection ----
@@ -243,6 +251,26 @@ int main(int argc, char** argv)
         // Kept as written: read again, the same order.
         const auto lines = QSettings().value("social/emojiUse").toStringList();
         expect(lines.size() == SocialEmojiUse::Kept && lines.first() == QStringLiteral("2\t3\t:twin:"), "the counts are kept on this computer");
+    }
+
+    {   // One line with its emoji as pictures: the excerpt of the message someone answers.
+        const auto drawn = [&](const QString& text, int width) {
+            QImage image(300, 24, QImage::Format_ARGB32); image.fill(QColor("#061a20"));
+            QPainter painter(&image); QFont face("Segoe UI"); face.setPixelSize(12); painter.setFont(face); painter.setPen(QColor("#9fc4c0"));
+            SocialEmojiDrawLine(painter, QRect(10, 2, width, 20), text, 15);
+            return image;
+        };
+        // A picture has colours the text has not: the gold of the rosette, far from the grey-green of the letters.
+        const auto golden = [](const QImage& image, int from, int to) { int n = 0; for (int y = 0; y < image.height(); ++y) for (int x = from; x < to; ++x) { const QColor c = image.pixelColor(x, y); if (c.red() > 180 && c.red() - c.blue() > 90) ++n; } return n; };
+        const auto inked = [](const QImage& image, int from, int to) { int n = 0; for (int y = 0; y < image.height(); ++y) for (int x = from; x < to; ++x) if (image.pixelColor(x, y) != QColor("#061a20")) ++n; return n; };
+        const auto whole = drawn("Found :gold: today", 280);
+        expect(golden(whole, 10, 290) > 20 && inked(whole, 0, 10) == 0, "an excerpt shows its emoji as a picture, inside its area");
+        const auto plain = drawn("Found gold today", 280);
+        expect(golden(plain, 10, 290) == 0 && inked(plain, 10, 290) > 50, "an excerpt without emoji is its text");
+        const auto narrow = drawn("Found a very long gap today, see :gold: and :gap: and the rest of it", 120);
+        expect(inked(narrow, 132, 300) == 0 && inked(narrow, 10, 130) > 50 && golden(narrow, 10, 300) == 0, "too long, it is cut inside its area, a picture never half shown");
+        const auto first = drawn(":gold: and :gold: and a text that does not fit in so little room at all", 60);
+        expect(golden(first, 10, 70) > 20 && inked(first, 72, 300) == 0, "the pictures that fit are shown before the cut");
     }
 
     // ---- Pictures, when a folder is given ----

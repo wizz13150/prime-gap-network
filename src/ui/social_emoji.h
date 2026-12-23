@@ -9,6 +9,7 @@
 #include "ui/quadrigantium_rosette.h"
 #include <QByteArray>
 #include <QFont>
+#include <QFontMetrics>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QHash>
@@ -39,7 +40,7 @@ struct SocialEmojiFound { int start{}, length{}, index{}; bool pgn{}; };
 // ---- The standard emoji: Twemoji 17.0.3 (CC-BY 4.0), 1,914 pictures in the 9 groups of Unicode. ----
 class SocialEmoji {
 public:
-    struct One { QString text, name; int group{}; qint64 offset{}; int length{}; };
+    struct One { QString text, name; int group{}; qint64 offset{}; int length{}; QString also; };   // also: the short words people type for it
     // The pictures inside the program. A program built without them shows every emoji as the text it is.
     static SocialEmoji& shared()
     {
@@ -72,6 +73,43 @@ public:
             for (const auto& other : e.at(5).toArray()) spell(other.toString(), index);
         }
         pack_ = pack; base_ = base;
+        // The words people type in a search, Discord's short names among them: "lol", "thumbsup", "+1", "tada".
+        // The official names of Unicode alone ("face with tears of joy") are not what comes to mind.
+        static const struct { const char* text; const char* words; } typed[] = {
+            {"\U0001F600", "grin smile happy"}, {"\U0001F603", "smiley happy"}, {"\U0001F604", "smile happy"}, {"\U0001F601", "grin"},
+            {"\U0001F606", "laughing lol xd satisfied"}, {"\U0001F605", "sweat_smile phew"}, {"\U0001F602", "joy lol laugh crying"},
+            {"\U0001F923", "rofl lol laugh"}, {"\U0001F642", "slight_smile"}, {"\U0001F609", "wink"}, {"\U0001F60A", "blush smile"},
+            {"\U0001F607", "innocent angel"}, {"\U0001F60D", "heart_eyes love"}, {"\U0001F618", "kissing_heart kiss"},
+            {"\U0001F60E", "sunglasses cool"}, {"\U0001F913", "nerd geek"}, {"\U0001F9D0", "monocle hmm"}, {"\U0001F914", "thinking hmm"},
+            {"\U0001F610", "neutral meh"}, {"\U0001F644", "rolling_eyes eyeroll"}, {"\U0001F60F", "smirk"}, {"\U0001F62C", "grimacing oops"},
+            {"\U0001F634", "sleeping sleep zzz"}, {"\U0001F622", "cry sad"}, {"\U0001F62D", "sob cry sad"}, {"\U0001F621", "rage angry mad"},
+            {"\U0001F620", "angry mad"}, {"\U0001F631", "scream omg"}, {"\U0001F92F", "exploding_head mind_blown wow"},
+            {"\U0001F973", "partying party"}, {"\U0001F97A", "pleading please"}, {"\U0001F62E", "open_mouth wow"},
+            {"\U0001F608", "smiling_imp devil"}, {"\U0001F480", "skull dead"}, {"\U0001F4A9", "poop shit"}, {"\U0001F47B", "ghost boo"},
+            {"\U0001F916", "robot bot"}, {"\U0001F648", "see_no_evil"}, {"\U0001F44D", "thumbsup +1 yes like ok good"},
+            {"\U0001F44E", "thumbsdown -1 no dislike bad"}, {"\U0001F44F", "clap bravo applause"}, {"\U0001F64F", "pray thanks please"},
+            {"\U0001F4AA", "muscle strong"}, {"\U0001F44B", "wave hello hi bye"}, {"\U0001F44C", "ok_hand perfect"},
+            {"\U0001F91D", "handshake deal"}, {"\U0001F937", "shrug dunno"}, {"\U0001F926", "facepalm"}, {"\U0001F440", "eyes look"},
+            {"\U0001F9E0", "brain"}, {"\u2764\uFE0F", "heart love"}, {"\U0001F494", "broken_heart"}, {"\U0001F525", "fire lit hot"},
+            {"\U0001F389", "tada party congrats congratulations"}, {"\U0001F38A", "confetti party"}, {"\U0001F680", "rocket launch moon"},
+            {"\u2705", "white_check_mark check done yes ok"}, {"\u2714\uFE0F", "check done yes"}, {"\u274C", "x cross no wrong"}, {"\u2B50", "star"},
+            {"\u2728", "sparkles shiny"}, {"\U0001F4AF", "100 hundred perfect"}, {"\u26A1", "zap lightning fast"}, {"\U0001F4A1", "bulb idea"},
+            {"\u26A0\uFE0F", "warning careful"}, {"\U0001F6A8", "rotating_light alert siren"}, {"\U0001F3C6", "trophy win cup"},
+            {"\U0001F947", "first_place gold medal"}, {"\U0001F948", "second_place silver medal"}, {"\U0001F949", "third_place bronze medal"},
+            {"\U0001F48E", "gem diamond"}, {"\U0001F4B0", "moneybag money"}, {"\U0001F4C8", "chart_up stonks up"}, {"\U0001F4C9", "chart_down down"},
+            {"\u26CF\uFE0F", "pick mine mining miner"}, {"\U0001F9EE", "abacus count"}, {"\U0001F522", "1234 numbers"}, {"\u267E\uFE0F", "infinity"},
+            {"\u2795", "plus add"}, {"\u2797", "divide"}, {"\U0001F41B", "bug"}, {"\U0001F4BB", "computer laptop pc"},
+            {"\U0001F5A5\uFE0F", "desktop computer pc"}, {"\u23F3", "hourglass wait"}, {"\u23F0", "alarm_clock"}, {"\U0001F512", "lock locked"},
+            {"\U0001F511", "key"}, {"\U0001F3AF", "dart target bullseye"}, {"\u2615", "coffee"}, {"\U0001F37A", "beer cheers"},
+            {"\U0001F37B", "beers cheers"}, {"\U0001F942", "champagne_glass cheers toast"}, {"\U0001F384", "christmas_tree xmas"},
+            {"\U0001F381", "gift present"}, {"\U0001F4A4", "zzz sleep"}, {"\U0001F64C", "raised_hands hooray yay"},
+        };
+        for (const auto& one : typed) {
+            const QString text = QString::fromUtf8(one.text);
+            int index = byText_.value(text, -1);
+            if (index < 0) index = byText_.value(QString(text).remove(QChar(0xFE0F)), -1);
+            if (index >= 0) one_[index].also = QString::fromLatin1(one.words);
+        }
     }
     bool empty() const { return one_.isEmpty(); }
     const QVector<One>& all() const { return one_; }
@@ -115,7 +153,7 @@ public:
         }
         return out;
     }
-    // The pictures whose name holds every word asked for.
+    // The pictures whose name, or the short words people type for them, hold every word asked for.
     QVector<int> search(const QString& words) const
     {
         QVector<int> out;
@@ -123,7 +161,7 @@ public:
         if (asked.isEmpty()) return out;
         for (int i = 0; i < one_.size(); ++i) {
             bool every = true;
-            for (const auto& word : asked) if (!one_[i].name.contains(word, Qt::CaseInsensitive)) { every = false; break; }
+            for (const auto& word : asked) if (!one_[i].name.contains(word, Qt::CaseInsensitive) && !one_[i].also.contains(word)) { every = false; break; }
             if (every) out.append(i);
         }
         return out;
@@ -386,5 +424,44 @@ inline int SocialEmojiInDocument(QTextDocument& document, int within, int alone,
         ++placed;
     }
     return placed;
+}
+
+// One line of text with its emoji as pictures, cut with "…" where the room ends: the excerpt of the message someone
+// answers. Drawn at the left of `area`, centred in its height, with the font and the pen of the painter.
+inline void SocialEmojiDrawLine(QPainter& painter, const QRect& area, const QString& text, int pixels)
+{
+    const QFontMetrics metrics = painter.fontMetrics();
+    const auto found = SocialEmojiSpans(text);
+    if (found.isEmpty()) { painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, metrics.elidedText(text, Qt::ElideRight, qMax(0, area.width()))); return; }
+    struct Piece { QString words; int emoji{-1}; int width{}; };
+    QVector<Piece> pieces;
+    int at = 0, whole = 0;
+    const auto words = [&](int from, int to) { if (to <= from) return; const auto part = text.mid(from, to - from); pieces.append(Piece{part, -1, metrics.horizontalAdvance(part)}); whole += pieces.last().width; };
+    for (int i = 0; i < found.size(); ++i) {
+        if (found[i].start < at) continue;
+        words(at, found[i].start);
+        pieces.append(Piece{QString(), i, pixels + 2}); whole += pixels + 2;
+        at = found[i].start + found[i].length;
+    }
+    words(at, int(text.size()));
+    const QString dots(QChar(0x2026));
+    const bool cut = whole > area.width();
+    const int end = area.left() + area.width() - (cut ? metrics.horizontalAdvance(dots) : 0);
+    const qreal ratio = painter.device() ? painter.device()->devicePixelRatioF() : 1.;
+    int x = area.left();
+    for (const auto& piece : pieces) {
+        if (x + piece.width > end && cut) {
+            // What still fits of a text, then the dots; a picture is whole or not there.
+            const QString rest = piece.emoji < 0 ? metrics.elidedText(piece.words, Qt::ElideRight, qMax(0, end - x) + metrics.horizontalAdvance(dots)) : dots;
+            painter.drawText(QRect(x, area.top(), area.left() + area.width() - x, area.height()), Qt::AlignLeft | Qt::AlignVCenter, rest);
+            return;
+        }
+        if (piece.emoji < 0) painter.drawText(QRect(x, area.top(), piece.width + 1, area.height()), Qt::AlignLeft | Qt::AlignVCenter, piece.words);
+        else {
+            QImage image = SocialEmojiImage(found[piece.emoji], qMax(1, qRound(pixels * ratio)));
+            painter.drawImage(QRectF(x + 1, area.top() + (area.height() - pixels) / 2., pixels, pixels), image);
+        }
+        x += piece.width;
+    }
 }
 } // namespace pgn::ui
