@@ -2,6 +2,7 @@
 // The pieces of the block explorer (Alex, 23 Dec 2026): a table whose links open with one click or Enter, the tiles that
 // open the parts of a block, the scale that places a Gold between its difficulty and the world record, and the shares.
 #include "ui/gap_rosette.h"
+#include "ui/horizon_tray.h"
 #include "ui/wallet_style.h"
 #include <QApplication>
 #include <QClipboard>
@@ -44,6 +45,7 @@ public:
     // Shown in the middle while there is no row: what is being read, or why there is nothing.
     void setEmptyText(const QString& text){if(text==empty_)return;empty_=text;viewport()->update();}
     QString emptyText()const{return empty_;}
+    std::function<void(QMenu&,QTableWidgetItem*)> onMenu;   // what else this cell can do
     // These rows just arrived at the top: a gold light crosses them once and fades. Nothing moves under the pointer.
     void arrive(int rows){
         if(QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0||rows<=0)return;
@@ -69,8 +71,9 @@ protected:
         QTableWidget::keyPressEvent(event);
     }
     void contextMenuEvent(QContextMenuEvent* event)override{
-        auto* it=itemAt(viewport()->mapFromGlobal(event->globalPos()));if(!it||it->text().isEmpty())return;
-        QMenu menu(this);const auto* chosen=menu.addAction("Copy");if(menu.exec(event->globalPos())==chosen)copy(it);
+        // The menu key opens the menu of the cell chosen, as the right button does under the pointer.
+        const bool key=event->reason()==QContextMenuEvent::Keyboard;auto* it=key?currentItem():itemAt(viewport()->mapFromGlobal(event->globalPos()));if(!it||it->text().isEmpty())return;
+        QMenu menu(this);menu.setObjectName("pgn-explorer-menu");menu.setStyleSheet(HorizonTrayMenuStyle());const auto* chosen=menu.addAction("Copy");if(onMenu)onMenu(menu,it);if(menu.exec(key?viewport()->mapToGlobal(visualItemRect(it).bottomLeft()):event->globalPos())==chosen)copy(it);
     }
     void paintEvent(QPaintEvent* event)override{
         QTableWidget::paintEvent(event);

@@ -232,6 +232,14 @@ public:
             for(int i=0;i<3;++i)s.rosettes[i]=q.value(7+i).toInt();s.rosetteCoins=q.value(10).toLongLong();s.coins=q.value(11).toLongLong();s.hash=q.value(12).toString();out.append(s);}
         if(power&&!out.isEmpty())addPower(out);return out;
     }
+    // The Gold blocks these miners found, newest first, and how many there are.
+    struct Found { QVector<Summary> blocks;int total{}; };
+    Found foundBy(const QStringList& owners,int offset,int limit)const{
+        Found f;if(!open_||owners.isEmpty())return f;SqlQuery q(base());q.setForwardOnly(true);const auto who=QStringList(owners.size(),"?").join(',');
+        q.prepare("SELECT COUNT(DISTINCT height) FROM award WHERE grp=0 AND owner IN ("+who+")");for(const auto& o:owners)q.addBindValue(text(o));if(q.exec()&&q.next())f.total=q.value(0).toInt();
+        QVector<int> heights;q.prepare("SELECT DISTINCT height FROM award WHERE grp=0 AND owner IN ("+who+") ORDER BY height DESC LIMIT ? OFFSET ?");for(const auto& o:owners)q.addBindValue(text(o));q.addBindValue(limit);q.addBindValue(offset);if(q.exec())while(q.next())heights.append(q.value(0).toInt());
+        for(const int h:heights)f.blocks+=summaries(h,h);return f;
+    }
     // The height of the oldest block that is not older than this time.
     int heightAt(qint64 time)const{if(!open_)return 0;SqlQuery q(base());q.prepare("SELECT MIN(height) FROM block WHERE time>=?");q.addBindValue(time);return q.exec()&&q.next()?q.value(0).toInt():0;}
     // The rosettes a block inscribed, as the block after it paid them.
