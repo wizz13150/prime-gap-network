@@ -260,8 +260,14 @@ class Expiry(unittest.TestCase):
         self.now = old.deadline
         data = relay.encode(reservation(38, BOB, self.now))
         self.assertEqual(relay.verify(data), STALE, "both audits done: it waits for its block")
+        self.assertEqual(rounds.placed_ranges(PARENT), {38})
         rounds.answers.clear()
+        self.assertEqual(rounds.placed_ranges(PARENT), set(), "without them it went back at its hour")
+        rounds.pending[b"s"].deposit.report.assigned_ticket = "00"
+        self.assertEqual(rounds.placed_ranges(PARENT), {38}, "no hour to read: still spent, and nothing raised")
+        rounds.pending[b"s"].deposit.report.assigned_ticket = old.lease_wire()
         rounds._restored = False
+        self.assertEqual(rounds.placed_ranges(PARENT), {38})
         self.assertEqual(relay.verify(data), STALE, "audits not read back yet after a start")
 
     def test_a_report_audited_twice_waits_for_its_block_past_its_hour(self):

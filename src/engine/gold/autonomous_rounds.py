@@ -2150,10 +2150,16 @@ class AutonomousRounds:
             kept = not self._restored  # audits not read back yet after a start: nothing is given back on a guess
             height = self.height + 1
         now = int(time.time())
-        return frozenset(report.range_number for report, audited in held
-                         if kept or audited or not rules_for(report.chain).unique_tickets_active(height)
-                         or SelfReservation.from_lease(report.chain, report.request, report.range_number, report.owner,
-                                                       report.assigned_ticket).deadline > now)
+
+        def returned(report):
+            if not rules_for(report.chain).unique_tickets_active(height):
+                return False
+            try:
+                return SelfReservation.from_lease(report.chain, report.request, report.range_number, report.owner,
+                                                  report.assigned_ticket).deadline <= now
+            except (TypeError, ValueError):
+                return False  # no trustworthy hour: still spent, as release_expired_self_reports keeps it
+        return frozenset(report.range_number for report, audited in held if kept or audited or not returned(report))
 
     def members_for_display(self, tip):
         """Every ticket without a Gold read from the blocks and not audited yet, as own_members_for_display:
