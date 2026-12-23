@@ -492,7 +492,7 @@ protected:
             return;
         }
         if (gapIndex_->running()) return;
-        presentExtremes("chain", "loading");
+        if (!std::exchange(gapsAgain_, false)) presentExtremes("chain", "loading");
         const QPointer<LensHost> owner(this);
         gapIndex_->refresh(
             [owner](int read, int total) {
@@ -502,6 +502,7 @@ protected:
                 if (!owner) return;
                 if (!error.isEmpty()) {
                     owner->presentExtremes("chain", "unavailable", error);
+                    owner->askAgain(owner->gapsAgain_, owner->gapsTimer_, &LensHost::readChainExtremes, 10000);
                     return;
                 }
                 owner->presentGaps(snapshot);
@@ -512,13 +513,23 @@ protected:
             });
     }
 
+    // A page prepared while the node still starts gets no answer (23 Dec 2026: "Not connected" for minutes). It asks
+    // again until it is answered, and keeps what it shows meanwhile.
+    void askAgain(bool& again, QTimer& timer, void (LensHost::*read)(), int after = 3000) {
+        again = true;  // the next read shows no "loading"
+        if (timer.isActive()) return;
+        timer.setSingleShot(true);
+        timer.callOnTimeout(this, [this, read] { (this->*read)(); }, Qt::SingleShotConnection);
+        timer.start(sources_.fullNode ? after : 15000);
+    }
+
     // The ticket registry over the range the network has explored. The whole domain names that range, then a second read
     // cuts it in bins of whole tickets. The page may then look inside one bin.
     void refresh() {
         if (!ready_ || busy_ || (attempted_.isValid() && !attempted_.hasExpired(1500))) return;
         attempted_.start();
         busy_ = true;
-        present({{"status", "loading"}});
+        if (!std::exchange(atlasAgain_, false)) present({{"status", "loading"}});
         const QPointer<LensHost> owner(this);
         sources_.atlas({}, {}, 256, [owner](QJsonObject whole, QString error) {
             if (!owner) return;
@@ -526,6 +537,7 @@ protected:
                 owner->busy_ = false;
                 if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
                 owner->present({{"status", "unavailable"}, {"error", error.left(300)}});
+                owner->askAgain(owner->atlasAgain_, owner->atlasTimer_, &LensHost::refresh);
                 return;
             }
             const auto start = whole.value("observed_start").toString(), end = whole.value("observed_end").toString();
@@ -593,7 +605,7 @@ protected:
             return;
         }
         readingDisclosures_ = true;
-        present({{"channel", "disclosures"}, {"status", "loading"}});
+        if (!std::exchange(disclosuresAgain_, false)) present({{"channel", "disclosures"}, {"status", "loading"}});
         const QPointer<LensHost> owner(this);
         sources_.disclosures([owner](QJsonObject snapshot, QString error) {
             if (!owner) return;
@@ -601,8 +613,10 @@ protected:
             if (!error.isEmpty() || snapshot.value("schema") != "PGN_NUMBER_LENS_DISCLOSURES_V1") {
                 if (error.isEmpty()) error = QStringLiteral("The revealed reports could not be verified");
                 owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", error.left(300)}});
-                if (std::exchange(owner->chainWaiting_, false))
+                if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
                     owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + error);
+                owner->disclosed_.invalidate();
+                owner->askAgain(owner->disclosuresAgain_, owner->disclosuresTimer_, &LensHost::refreshDisclosures);
                 return;
             }
             owner->snapshot_ = snapshot;
@@ -760,6 +774,8 @@ private:
     bool ownPaged_{};
     QElapsedTimer extremesAsked_;
     bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{}, gapsShown_{};
+    bool atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
+    QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
 };
 }
 }
