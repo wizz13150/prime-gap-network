@@ -168,7 +168,7 @@ Said say(const QString& kind, const QJsonObject& d)
     }
     if (kind == "own_gateway")
         return {G::Network, bad(text(d, "own_gateway")) ? Tone::Watch : Tone::Normal,
-                with(QStringLiteral("This node's gateway: ") + text(d, "own_gateway"), text(d, "own_gateway_exit"))};
+                QStringLiteral("This node's gateway: ") + text(d, "own_gateway").replace('_', ' ')};
 
     if (kind == "software_versions") {
         QStringList versions;

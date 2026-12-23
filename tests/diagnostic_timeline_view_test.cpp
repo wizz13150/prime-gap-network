@@ -72,7 +72,7 @@ int main(int argc, char** argv)
         const QJsonArray history{at(now - 600000, "session_start"), at(now - 590000, "heartbeat"),
                                  at(now - 500000, "node", {{"host", "b.example"}, {"ok", false}, {"http_status", 503}}),
                                  at(now - 400000, "chain_height", {{"height", 18433}}),
-                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}, {"asked_from", "tray_menu"}}),
+                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}, {"asked_from", "tray_menu"}, {"cards", QJsonArray{}}, {"last_exit", R"({"code":1,"crashed":false,"utc":"x"})"}}),
                                  at(now - 200000, "peer_seen", {{"peer", "203.0.113.99"}}),
                                  at(now - 10000, "heartbeat")};
         pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now), now);
@@ -90,7 +90,7 @@ int main(int argc, char** argv)
         need(view->findChild<QLabel*>("pgn-timeline-count")->text() == "5 of 5 event(s)", "count");
 
         // The facts are words; the exact record is in the tooltip and in the copy.
-        need(table->item(1, 2)->text().endsWith("\nasked from: tray menu") && !table->item(1, 2)->text().contains('{'), "readable facts, none said twice");
+        need(table->item(1, 2)->text().endsWith("\nasked from: tray menu \u00b7 last exit (code: 1 \u00b7 crashed: no)") && !table->item(1, 2)->text().contains('{'), "readable facts, none said twice");
         auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
         need(search, "search");
         search->setText("refused address");
