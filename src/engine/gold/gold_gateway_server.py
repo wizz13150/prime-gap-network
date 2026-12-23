@@ -35,7 +35,7 @@ from light_work_client import LightWorkClient, WorkConnectionError, certificate_
 from native_work_transport import (IDENTITY_SCHEMA, REQUEST_ID, ReplyRouter, call_work_peer, connection_session,
                                    dispatch_work_frame, verify_work_peer, work_identity_challenge, work_overloaded,
                                    work_rejected, work_reply)
-from light_frames import LightPeers, is_light_frame
+from light_frames import LightPeers, OwnerLimit, is_light_frame
 from neighbour_relay import NeighbourRelay
 from relay_reports import register_report_kinds
 from work_relay import is_relay_frame
@@ -1501,7 +1501,7 @@ def main(argv=None):
         # address (tasks 81, 82). They have their own slots, never those of its miner or of its neighbours.
         from relay_self_reservations import LightDoor
         gateway.light_door = LightDoor()
-        gateway.light_peers = LightPeers(gateway)
+        gateway.light_peers = LightPeers(gateway, owner_limit=OwnerLimit(config.state_root))
     if open_audit_options is not None:
         gateway.open_audit_options = open_audit_options
     gateway.application_owned_work = config.owned

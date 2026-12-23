@@ -238,6 +238,8 @@ public:
     std::function<void()> refreshNetworkIndex;
     // The public name of the miner whose script ends so, empty when unknown.
     std::function<QString(const QString&)> networkNodeName;
+    // The folder of this computer's full node, empty for a Light Miner.
+    QString lightMinerLimitDirectory;
 
 private:
     void refreshIfDue() {
@@ -264,6 +266,7 @@ private:
             details_ = new NetworkIndexDialog(window());
             details_->setAttribute(Qt::WA_DeleteOnClose);
             details_->setNodeName(networkNodeName);
+            details_->setLightMinerLimit(lightMinerLimitDirectory);
         }
         details_->present(index_, received_.isValid() ? received_.elapsed() : -1);
         details_->show();

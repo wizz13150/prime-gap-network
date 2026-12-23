@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/light_miner_limit.h"
+
 // The network index (Beta 136): the word for the whole network beside the mode switch, and the window it opens.
 // Horizon computes nothing here: every number and the word come from the full node's /v1/network-index
 // (src/engine/gold/network_index.py), so the full node and every Horizon reading it say the same thing.
@@ -529,8 +531,15 @@ public:
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(0, 0, 0, 0);
         view_ = new NetworkIndexView(this);
-        box->addWidget(view_);
+        box->addWidget(view_, 1);
         resize(960, 620);
+    }
+    // On a full node only: the folder its engine reads the owner's choice from.
+    void setLightMinerLimit(const QString& directory)
+    {
+        if (directory.isEmpty() || findChild<QWidget*>("pgn-light-miner-limit")) return;
+        layout()->addWidget(new LightMinerLimitRow(directory, this));
+        resize(width(), height() + 48);
     }
     void setNodeName(std::function<QString(const QString&)> name) { view_->nodeName = std::move(name); }
     void present(const QJsonObject& index, qint64 receivedAgeMs)

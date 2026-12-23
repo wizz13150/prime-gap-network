@@ -1275,6 +1275,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        QTimer::singleShot(0,&window,closeOwned);
        return true;
       },roleNotice,top));
+  if(useLocalCore&&issuerFreeChain)roleSelector->lightMinerLimitDirectory=ownedGatewayDirectory;
   // A Light Miner's full node is the one Horizon reads; its waits are measured like the miner's own.
   if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);

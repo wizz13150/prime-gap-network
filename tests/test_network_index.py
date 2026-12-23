@@ -7,6 +7,7 @@ proven nodes. Temporary refusals never count as congestion (the "20 refused in 1
 import json
 from pathlib import Path
 import sys
+import tempfile
 from threading import BoundedSemaphore
 import unittest
 
@@ -166,6 +167,36 @@ class Counters(unittest.TestCase):
             self.assertEqual(peers._admit(200), (False, [200]))
         finally:
             peers.stop()
+
+    def test_the_owner_may_accept_fewer_light_miners(self):
+        # Alex, 23 Dec 2026: the owner of a full node may limit them. The choice is read again while the node runs.
+        clock = Clock(1000.0)
+        with tempfile.TemporaryDirectory() as folder:
+            limit = light_frames.OwnerLimit(Path(folder), clock=clock)
+            peers = LightPeers(object(), clock=clock, owner_limit=limit)
+
+            def choose(text):
+                (Path(folder) / limit.NAME).write_text(text, encoding="utf-8")
+                clock.now += limit.READ_SECONDS
+
+            try:
+                self.assertEqual(peers.in_use(), (0, 12))
+                for peer in range(8):
+                    self.assertEqual(peers._admit(peer), (True, []))
+                choose('{"schema":"PGN_LIGHT_MINERS_V1","most":6}')
+                self.assertEqual(peers.in_use(), (8, 8))
+                self.assertEqual(peers._admit(3), (True, []), "those already here keep their place")
+                self.assertEqual(peers._admit(50), (False, [50]))
+                choose('{"schema":"PGN_LIGHT_MINERS_V1","most":48}')
+                self.assertEqual(peers.in_use(), (8, 20))
+                choose('{"schema":"PGN_LIGHT_MINERS_V1","most":0}')
+                self.assertEqual(peers._admit(51), (False, [51]))
+                self.assertEqual(peers.in_use(), (8, 8))
+                for broken in ('{"schema":"PGN_LIGHT_MINERS_V1","most":65}', '{"most":3}', "[]", "{"):
+                    choose(broken)
+                    self.assertEqual(peers.in_use(), (8, 20), broken)
+            finally:
+                peers.stop()
 
     def test_light_places_full_is_counted_by_the_real_refusal_path(self):
         clock = Clock(100.0)

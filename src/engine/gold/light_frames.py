@@ -121,11 +121,33 @@ class _Held:
         self.answer, self.size = None, 0
 
 
+class OwnerLimit:
+    """The most Light Miners the owner of this computer accepts, chosen in Horizon (Network window) and read again while
+    the node runs. None without a choice, or when the file cannot be read: the measured places alone decide."""
+    NAME, SCHEMA, READ_SECONDS = "light-miners.json", "PGN_LIGHT_MINERS_V1", 5.0
+
+    def __init__(self, folder, *, clock=monotonic):
+        self.path, self.clock, self._value, self._until = folder / self.NAME, clock, None, float("-inf")
+
+    def __call__(self):
+        now = self.clock()
+        if now >= self._until:
+            self._until = now + self.READ_SECONDS
+            try:
+                with open(self.path, "rb") as source:
+                    kept = json.loads(source.read(1024))
+                most = kept["most"] if kept["schema"] == self.SCHEMA else None
+                self._value = most if type(most) is int and 0 <= most <= MAX_LIGHT_PEERS else None
+            except (OSError, ValueError, KeyError, TypeError):
+                self._value = None
+        return self._value
+
+
 class LightPeers:
     """The Light Miners connected to this full node, and the answers it gives them."""
 
-    def __init__(self, gateway, *, clock=monotonic, places=MAX_LIGHT_PEERS, load=None):
-        self.gateway, self.clock, self.places = gateway, clock, places
+    def __init__(self, gateway, *, clock=monotonic, places=MAX_LIGHT_PEERS, load=None, owner_limit=lambda: None):
+        self.gateway, self.clock, self.places, self.owner_limit = gateway, clock, places, owner_limit
         self.load = load   # service_load.ServiceLoad: refusals by cause and exchanges served (network index)
         self._peers = {}   # Core peer id -> last message
         self._since = {}   # Core peer id -> its first message
@@ -163,12 +185,13 @@ class LightPeers:
         now = self.clock()
         with self._lock:
             used = sum(1 for seen in self._peers.values() if now - seen < QUIET_SECONDS)
-            return used, self._room(used, now)
+            return used, max(used, self._room(used, now))  # fewer than those here: full, never beyond its places
 
     def _room(self, used, now):
         """The places this node offers with `used` taken, with the lock held."""
         more = 0 if now < self._slow_until else SURE_PLACES
-        return min(self.places, max(SURE_PLACES, used + more))
+        most = self.owner_limit()
+        return min(self.places if most is None else most, max(SURE_PLACES, used + more))
 
     def _waited(self, asked):
         """Seconds a question waited for its turn: what shows that this machine has enough Light Miners."""
