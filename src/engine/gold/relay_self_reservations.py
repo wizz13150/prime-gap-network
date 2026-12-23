@@ -658,7 +658,6 @@ class SelfReservationService:
         return piece, lease, lane
 
 
-MAX_HEARD = 4096  # reservations whose first second is remembered; a forgotten one counts from its next look
 RELAY_WAIT = 0.5  # seconds the relay's network thread may wait for a busy database or for the settled ledger's pages
 
 
@@ -667,7 +666,6 @@ class ReservationKind:
 
     def __init__(self, service):
         self.service = service
-        self._heard, self._heard_lock = OrderedDict(), threading.Lock()  # piece -> the second it was first heard here
 
     @property
     def genesis(self):
@@ -679,15 +677,6 @@ class ReservationKind:
     def _piece(self, data):
         item = decode_piece(data, self.genesis, _FIELDS)
         return SelfReservation.from_wire({**item, "genesis": self.genesis})
-
-    def _first_heard(self, data, store):
-        """A piece may wait here for its owner's previous report. Dated from the end of that wait, it was refused as
-        backdated and this node's own miner searched the same ticket to its end (1234 of bench zero-doublon76)."""
-        with self._heard_lock:
-            heard = self._heard.setdefault(bytes(data), int(store.clock()))
-            while len(self._heard) > MAX_HEARD:
-                self._heard.popitem(last=False)
-        return heard
 
     def wake_keys(self, data):
         """Waits for its owner's other pieces (an earlier lease, its report, its end); brings its owner and lease."""
@@ -702,7 +691,6 @@ class ReservationKind:
         store = self.service.store
         if store is None:
             return STALE
-        heard = self._first_heard(data, store)
         try:
             observed = self.service.window()
         except CoreObservationError:
@@ -730,8 +718,7 @@ class ReservationKind:
             # The winner this node holds (its own or one it kept): valid, and what it announces.
             # The relay never asks twice for a piece it stores, so this is the local publish path.
             return True
-        verdict = store.judge(piece, open_ranges=open_ranges, placed=self.service.placed_ranges(observed[0]),
-                              heard=heard)
+        verdict = store.judge(piece, open_ranges=open_ranges, placed=self.service.placed_ranges(observed[0]))
         if (verdict is False and store.own_range(piece.owner, worker=piece.worker) not in (None, piece.range)
                 and store.authentic(piece) is True):
             # A miner that lost its range moves on within seconds (light_ticket_cycle.TicketTaken). Its new
@@ -748,8 +735,7 @@ class ReservationKind:
         open_ranges = self.service.admission_ranges(observed, piece.range) if observed is not None else None
         if (open_ranges is None or piece.range not in open_ranges
                 or store.receive(piece, open_ranges=open_ranges,
-                                 placed=self.service.placed_ranges(observed[0]), wait=RELAY_WAIT,
-                                 heard=self._first_heard(data, store)) is not True):
+                                 placed=self.service.placed_ranges(observed[0]), wait=RELAY_WAIT) is not True):
             raise ValueError("The reservation was not kept")
 
     def pieces(self):
