@@ -1653,9 +1653,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // The Explorer names a miner as the chat does, and measures a Gold against the world records RESULTS keeps. Read only.
   explorer->minerName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& script){return weak?weak->property("pgn_miner_names").toHash().value(script).toString():QString{};};
   explorer->worldRecords=[file=pgn::app::mutableDataRoot(root)+"/testnet/record-reference.json"]{
-   QHash<quint64,double> merits;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return merits;
-   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(const double start=it.value().toDouble();start>2)merits.insert(it.key(),it.key()/std::log(start));
-   return merits;};
+   pgn::ui::BlockExplorerView::PublicRecords list;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return list;list.readAt=QDateTime::fromString(known.observedUtc,Qt::ISODateWithMs);list.source=known.sourceUrl;
+   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(const double start=it.value().toDouble();start>2)list.merits.insert(it.key(),it.key()/std::log(start));
+   return list;};
   if(networkWork)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](auto done){if(work&&work->latestPageReader)work->latestPageReader(0,std::move(done));else done({},"the page of tickets is closed");};
   if(networkWork){
    // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).

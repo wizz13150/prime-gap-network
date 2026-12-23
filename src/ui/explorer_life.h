@@ -41,7 +41,7 @@ struct LifeFact { QString text,link,owner;QColor color; };
 class BlockLifeView final:public QWidget {
 public:
     std::function<QString(const QString&)> name;       // a miner's name, or its address made short
-    std::function<QString(qint64)> money;
+    std::function<QString(qint64)> money,exact;  // as the scene writes it, and to the last digit on hover
     std::function<void(QString)> onLink;               // "m" script, "h" height
     QString mine;                                      // the script this Horizon mines with
     static constexpr int LeastHeight=160;  // below it the owner hides the scene: it never holds the window open
@@ -235,7 +235,7 @@ private:
         for(const auto& l:lanes_)if(l.box.contains(at)){if(!life_.live)return QString("%1\n%2 tickets of this block, %3 of its audits").arg(l.more?QString("%1 other miners").arg(l.more):nameOf(l.owner)).arg(l.tickets.size()).arg(l.audits);
                 QHash<QString,int> by;for(const int i:l.tickets)++by[life_.tickets[i].stage];QStringList lines{l.more?QString("%1 other miners").arg(l.more):nameOf(l.owner)};for(const auto& s:ticketStageLegend())if(by.value(s.key))lines<<QString("%1: %2").arg(s.text).arg(by[s.key]);return lines.join('\n');}
         for(const auto& r:payees_)if(r.box.contains(at)){if(r.payee.waiting)return r.payee.owner.isEmpty()?QString("The next Gold pays the miner who finds it"):QString("Rosettes the last block inscribed: the next Gold pays them");
-                return QString("%1\nreceived %2 from this block").arg(r.more?QString("%1 other miners").arg(r.more):nameOf(r.payee.owner),money?money(r.payee.coins):QString());}
+                return QString("%1\nreceived %2 from this block").arg(r.more?QString("%1 other miners").arg(r.more):nameOf(r.payee.owner),exact?exact(r.payee.coins):QString());}
         if(block_.contains(at))return life_.live?QString("The next block. It exists once a miner finds a Gold: it then settles the tickets whose two audits passed, and pays the rosettes of the block before it."):QString("Block %1: the tickets it settled come in on the left, the coins it pays leave on the right").arg(life_.height);
         return {};
     }
