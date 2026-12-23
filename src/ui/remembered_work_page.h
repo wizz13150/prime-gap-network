@@ -45,12 +45,19 @@ public:
         return true;
     }
     static bool write(const QString& path,const QJsonObject& page){
-        const auto bytes=QJsonDocument(QJsonObject{{"schema","PGN_LAST_TICKET_PAGE_V1"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
-            {"reports",page.value("reports")},{"audits",page.value("audits")}}).toJson(QJsonDocument::Compact);
+        QJsonObject kept{{"schema","PGN_LAST_TICKET_PAGE_V1"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
+            {"reports",page.value("reports")},{"audits",page.value("audits")}};
+        addCoverage(kept,page);
+        const auto bytes=QJsonDocument(kept).toJson(QJsonDocument::Compact);
         if(bytes.size()>MostBytes)return false;
         QDir().mkpath(QFileInfo(path).path());
         QSaveFile file(path);
         return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
+    }
+    // The band above the tickets, with the block it was read at: all of it, or none.
+    static void addCoverage(QJsonObject& to,const QJsonObject& from){
+        for(const auto* key:{"bestblockhash","height","scientific_coverage"})if(!from.contains(QLatin1String(key)))return;
+        for(const auto* key:{"bestblockhash","height","scientific_coverage"})to.insert(QLatin1String(key),from.value(QLatin1String(key)));
     }
     static QJsonObject readKept(const QString& path){
         QFile file(path);
@@ -86,6 +93,7 @@ public:
         }
         if(leases.isEmpty())return {};
         shown_=QJsonObject{{"genesis",genesis},{"leases",leases},{"reports",reports},{"audits",audits}};
+        addCoverage(shown_,last_);
         return shown_;
     }
     // The page of the Core, completed. The page itself when nothing usable is kept.

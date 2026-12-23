@@ -64,6 +64,15 @@ int main(int argc,char** argv){
         check(opening.complete(core,now)==done,"the page of the Core is completed as before");
         RememberedWorkPage none(folder.filePath("none.json"));check(none.alone(chain,now).isEmpty(),"nothing kept, nothing shown");
     }
+    {   // The band above the tickets opens on what was known too, with its block; never a part of it.
+        const auto elsewhere=file+".band";auto seen=page({settled(10,0)},1,chain);
+        seen.insert("bestblockhash",QString(64,'c'));seen.insert("height",874);
+        check(RememberedWorkPage(elsewhere).keep(seen,now)&&!RememberedWorkPage(elsewhere).alone(chain,now).contains("height"),"no coverage, no block kept");
+        const QJsonObject coverage{{"genesis",chain},{"height",874},{"validated_ranges",3706}};seen.insert("scientific_coverage",coverage);
+        check(RememberedWorkPage(elsewhere).keep(seen,now),"the page and its band are kept");
+        const auto kept=RememberedWorkPage(elsewhere).alone(chain,now);
+        check(kept.value("scientific_coverage")==coverage&&kept.value("height").toInt()==874&&kept.value("bestblockhash")==QString(64,'c'),"the band comes back whole");
+    }
     auto foreign=settled(12,0);foreign.insert("miner_script","0014bb");
     check(!lease(next.complete(page({foreign},1,chain),now),2).contains("issued_time"),"the hour of one miner is never given to another");
     QJsonArray full;for(int n=100;n<200;++n)full.append(settled(n,0));
