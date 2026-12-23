@@ -10,6 +10,10 @@ import threading
 import socket
 import time
 
+# A block holds at most 2,000,000 bytes and getblock 2 writes each one at most four times in hexadecimal: 16 MB. At
+# 4 MiB, a block of 77 tickets (4.2 MB) stopped the audits of every node for good (bench zero-doublon76, 23 Dec 2026).
+MAX_REPLY_BYTES = 16 * 1024 * 1024
+
 class CoreRpcError(RuntimeError):
     def __init__(self, code, message):
         self.code = code
@@ -88,9 +92,9 @@ class CoreRpc:
                     raise RuntimeError("Local Core request was cancelled before dispatch")
             connection.request("POST", endpoint, body, {"Authorization": "Basic " + base64.b64encode(cookie.strip()).decode(), "Content-Type": "application/json"})
             response = connection.getresponse()
-            raw = response.read(4 * 1024 * 1024 + 1)
+            raw = response.read(MAX_REPLY_BYTES + 1)
             status = response.status
-            if len(raw) > 4 * 1024 * 1024:
+            if len(raw) > MAX_REPLY_BYTES:
                 raise ValueError("Core reply exceeds worker budget")
             if status in (401, 403):
                 raise RuntimeError("Local Core authentication refused")
