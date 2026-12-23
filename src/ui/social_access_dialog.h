@@ -32,6 +32,7 @@ public:
 private:
     social::Identity identity_;Rules rules_;QVector<social::Participant> people_;social::Services services_;
     QHash<QString,QString> names_;mutable QHash<QString,QString> shown_;QSet<QString> added_;QStringList all_;
+    QPushButton* working_{};   // the amber outline of a read in progress, while a decision is signed and applied
     bool busy_{},settling_{};quint64 generation_{};Rules settledFrom_;QString roleExpected_,roomExpected_;
     QListWidget* nav_{};QStackedWidget* pages_{};QLabel *status_{},*standing_{};
     // Roles

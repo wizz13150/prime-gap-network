@@ -1,6 +1,7 @@
 #include "ui/social_access_dialog.h"
 #include "social/social_governance.h"
 #include "ui/social_dark.h"
+#include "ui/loading_outline.h"
 #include "ui/social_presentation.h"
 #include "ui/wallet_style.h"
 #include "ui/render/pill_switch.h"
@@ -135,6 +136,9 @@ SocialAccessDialog::SocialAccessDialog(social::Identity identity,Rules rules,QVe
     auto* body=new QVBoxLayout;body->setSpacing(10);pages_=new QStackedWidget;
     pages_->addWidget(rolesPage());pages_->addWidget(membersPage());pages_->addWidget(channelsPage());pages_->addWidget(sanctionsPage());pages_->addWidget(logPage());body->addWidget(pages_,1);
     auto* foot=new QHBoxLayout;status_=label({},"note");status_->setObjectName("pgn-social-access-status");foot->addWidget(status_,1);
+    // A decision being signed, then applied, shows the outline of every read in progress in Horizon (loading_outline.h).
+    working_=key("Working","pgn-social-settings-working",true);working_->setFocusPolicy(Qt::NoFocus);working_->setAttribute(Qt::WA_TransparentForMouseEvents);working_->hide();foot->addWidget(working_);
+    new LoadingOutline(working_,[this]{return !busy_?QString{}:settling_?QString::fromUtf8("Applying\u2026"):QString::fromUtf8("Signing\u2026");});
     auto* close=key("Close","pgn-social-settings-close");foot->addWidget(close);connect(close,&QPushButton::clicked,this,&QDialog::close);body->addLayout(foot);
     root->addLayout(body,1);
     connect(nav_,&QListWidget::currentRowChanged,pages_,&QStackedWidget::setCurrentIndex);nav_->setCurrentRow(0);
@@ -228,7 +232,7 @@ void SocialAccessDialog::settled(){
     roleExpected_.clear();roomExpected_.clear();banReason_->clear();
     say("Done. Every Horizon that reads the chat now applies it.");refresh();
 }
-void SocialAccessDialog::refresh(){
+void SocialAccessDialog::refresh(){if(working_)working_->setVisible(busy_);
     const auto me=identity_.subject;QString standing;
     if(rules_->owners.isEmpty())standing="No owner is written in this Horizon yet: nothing can be changed.";
     else if(rules_->owner(me))standing="You are an owner: every permission.";

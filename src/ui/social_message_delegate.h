@@ -158,8 +158,9 @@ public:
         painter->save();painter->setClipPath(shape);painter->fillRect(QRect(card.left(),card.top(),4,card.height()),edge);painter->restore();
         // The miner's disc, as everywhere in Social, with the sign of the fact on its edge.
         const int middle=card.top()+card.height()/2;const QRect disc(card.left()+16,middle-19,38,38);
+        if(!SocialDrawFace(painter,disc,message.authorId)){   // the miner's profile picture when the chat knows one
         painter->setPen(Qt::NoPen);painter->setBrush(miner);painter->drawEllipse(disc);
-        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.authorId,message.author));
+        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.authorId,message.author));}
         const QPointF c(disc.right()-1,disc.bottom()-3);
         painter->setPen(QPen(tint(edge,170),1));painter->setBrush(D::color(D::Deep));painter->drawEllipse(c,9.5,9.5);
         if(message.cardKind==Kind::Gold)gapRosetteIcon(MeritTier::Gold,false).paint(painter,QRect(qRound(c.x())-7,qRound(c.y())-8,14,17));

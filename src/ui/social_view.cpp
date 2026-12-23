@@ -170,6 +170,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         });
         // The first reading and the one asked for are shown on the button; the silent refresh is not (Alex, 20 Dec 2026).
         new LoadingOutline(p.refresh,[this,i]{auto& page=pages_[i];
+            if(i==0&&!working_.isEmpty())return working_;
             // The chat before its first messages: while they are read, and while the node that will give them starts.
             if(i==0&&!page.loaded&&(page.busy||((nodeState_==NodeState::Starting||nodeState_==NodeState::Silent)&&!(identity_.valid()&&services_.read))))return QString("Loading messages")+QChar(0x2026);
             // The Top 100 read beside the interface: named when it was asked for or never shown yet, silent otherwise.
@@ -1689,11 +1690,18 @@ void SocialView::askText(const QString& title,const QString& label,const QString
 }
 // Signed by the wallet, then judged by every Horizon. Nothing is shown as done before this node has read it back.
 // rehearse: first ask, without signing, what of other members' work could not be kept, and let the reader choose.
+// The outline of the Refresh button names what is on its way; it never stays lit by a node that does not answer.
+void SocialView::workingOn(const QString& what){
+    working_=what;const auto turn=++workingTurn_;const QPointer<SocialView> weak(this);
+    QTimer::singleShot(45000,this,[weak,turn]{if(weak)weak->workingDone(turn);});
+}
+void SocialView::workingDone(quint64 turn){if(turn==workingTurn_)working_.clear();}
 void SocialView::decide(QJsonArray decisions,QString doing,bool rehearse){
     if(!services_.govern||decisions.isEmpty()||!identity_.valid())return;
     const QPointer<SocialView> weak(this);const auto identity=identity_;
-    pageState(0,"loading",doing+QString::fromUtf8("\u2026"));
-    services_.govern({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),decisions,rehearse},[weak,identity,decisions,doing,rehearse](social::GovernResult result){
+    pageState(0,"loading",doing+QString::fromUtf8("\u2026"));workingOn(doing+QString::fromUtf8("\u2026"));const auto turn=workingTurn_;
+    services_.govern({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),decisions,rehearse},[weak,identity,decisions,doing,rehearse,turn](social::GovernResult result){
+        if(weak)weak->workingDone(turn);
         if(!weak||weak->identity_!=identity)return;
         if(!result.accepted){weak->pageState(0,"denied","Refused · "+result.reason.left(200),result.reason);return;}
         if(!rehearse){weak->pageState(0,"ready",doing+" · done");weak->read(0);return;}
@@ -1735,8 +1743,10 @@ void SocialView::chooseFace(bool remove){
 void SocialView::publishFace(const QString& file,bool remove){
     if(!identity_.valid()||!services_.setFace)return;
     const QPointer<SocialView> weak(this);const auto identity=identity_;
-    pageState(0,"loading",remove?QString::fromUtf8("Removing your profile picture\u2026"):QString::fromUtf8("Preparing your profile picture\u2026"));
-    services_.setFace({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),file,remove},[weak,identity,remove](social::FaceResult result){
+    const auto doing=remove?QString::fromUtf8("Removing your profile picture\u2026"):QString::fromUtf8("Preparing your profile picture\u2026");
+    pageState(0,"loading",doing);workingOn(doing);const auto turn=workingTurn_;
+    services_.setFace({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),file,remove},[weak,identity,remove,turn](social::FaceResult result){
+        if(weak)weak->workingDone(turn);
         if(!weak||weak->identity_!=identity)return;
         if(!result.accepted){weak->pageState(0,"denied",QString::fromUtf8("Profile picture not changed \u00b7 ")+result.reason.left(160),result.reason);
             auto* box=new QMessageBox(QMessageBox::NoIcon,"Profile picture","Your profile picture was not changed.\n\n"+result.reason.left(300),QMessageBox::Ok,weak->window());

@@ -111,6 +111,8 @@ private:
     QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QPushButton* previewChat_{};
     QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
     QString selfName_;
+    // A decision or a profile picture on its way: named in the outline of the Refresh button, as every read is.
+    QString working_;quint64 workingTurn_{};void workingOn(const QString& what);void workingDone(quint64 turn);
     QString currentChannel()const;
     QString chatDraftKey()const;
     QString legacyDraftChannel_;
