@@ -244,6 +244,11 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
         p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);rowsBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
+        // As in Discord: reaching the top of the conversation reads the page before it, without a click (Alex, 23 Dec
+        // 2026). Only a movement of the reader counts (wheel, keys, the handle), never a position set by the program,
+        // and the button stays for a conversation too short to scroll.
+        if(i==0)if(auto* bar=p.list->verticalScrollBar())connect(bar,&QAbstractSlider::actionTriggered,this,[this,bar]{
+            if(bar->sliderPosition()<=bar->minimum()+120&&pages_[0].more->isEnabled())read(0,true);});
         if(i==0){
             layout->setContentsMargins(0,0,0,0);auto* columns=new QHBoxLayout;columns->setSpacing(0);
             auto* rail=new QFrame;rail->setObjectName("pgn-social-channels-pane");rail->setFixedWidth(220);auto* railBox=vertical(rail,14);railBox->setSpacing(12);
