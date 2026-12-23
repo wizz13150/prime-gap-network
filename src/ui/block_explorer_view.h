@@ -97,6 +97,12 @@ struct BlockExplorerServices {
 };
 inline QString explorerAmountUnit(const QString& amount,const QString& unit){return amount=="—"||unit.isEmpty()?QString("—"):amount+" "+unit;}
 inline QString explorerAtomicAmount(QString value,const QString& unit="PGN"){bool okay{};const auto atomic=value.toLongLong(&okay);if(!okay||QString::number(atomic)!=value||atomic<0)return "—";const auto text=wallet::formatAtomicPgn(atomic,true);return explorerAmountUnit(text,unit);}
+// Two decimals are enough to read an amount; the exact one is on hover and in every export. A column keeps its decimals aligned.
+inline QString explorerCoins(qint64 atomic,bool column=false){
+ constexpr qint64 Coin=10000000000,Cent=Coin/100;const qint64 cents=atomic/Cent+(atomic%Cent>=Cent/2?1:0);
+ if(atomic>0&&!cents)return QStringLiteral("< 0.01");
+ const auto whole=QLocale().toString(cents/100);return !column&&atomic%Coin==0?whole:whole+QString(".%1").arg(cents%100,2,10,QChar('0'));
+}
 // A hash cut in its middle, as every explorer shows it: the start and the end are what people compare.
 inline QString explorerConfirmations(qint64 n){return QString(n==1?"%L1 confirmation":"%L1 confirmations").arg(n);}
 inline QString explorerShortHash(const QString& hash,int keep=8){return hash.size()<=2*keep+1?hash:hash.left(keep)+QStringLiteral("…")+hash.right(keep);}
@@ -181,8 +187,11 @@ class BlockExplorerView final:public QWidget {
             auto* app=QCoreApplication::instance();if(!app)return;
             QMetaObject::invokeMethod(app,[guard,show,found,opened]{if(!guard)return;if(opened)show(found);else guard->say("The rewards kept on this disk could not be read just now",true);},Qt::QueuedConnection);});
     }
-    void say(const QString& text,bool problem=false){status_->setStyleSheet(problem?"font:12px 'Segoe UI';color:#ffad4a;":"font:12px 'Segoe UI';color:#6f9296;");status_->setText(text);}
-    QString money(qint64 atomic)const{return explorerAmountUnit(wallet::formatAtomicPgn(atomic,true),unit_);}
+    void say(const QString& text,bool problem=false){if(problem)sought_.clear();status_->setStyleSheet(problem?"font:12px 'Segoe UI';color:#ffad4a;":"font:12px 'Segoe UI';color:#6f9296;");status_->setText(text);}
+    QString money(qint64 atomic)const{return explorerAmountUnit(explorerCoins(atomic),unit_);}
+    QString exactly(qint64 atomic)const{return explorerAmountUnit(wallet::formatAtomicPgn(atomic,true),unit_);}
+    void coinCell(ExplorerTable* table,int row,int column,qint64 atomic)const{table->cell(row,column,explorerCoins(atomic,true),true)->setToolTip(exactly(atomic));}
+    void coinLabel(QLabel* label,const QJsonValue& value)const{const auto exact=explorerAtomicAmount(value.toString(),unit_);label->setText(exact==QStringLiteral("—")?exact:money(value.toString().toLongLong()));label->setToolTip(exact);}
 
     // ---- Going back ----
     // Where the user is: a page, and the block, transaction, miner or ticket open in it.
@@ -194,8 +203,11 @@ class BlockExplorerView final:public QWidget {
         else if(p.page==BlocksPage){p.block=selected_.value("hash").toString();p.transaction=selectedTransaction_.value("txid").toString();}
         else if(p.page==RewardsPage){p.label=queryLabel_;p.script=queryScript_;p.ticket=queryTicket_;p.mine=myMiner_->isChecked();}return p;}
     // Called before the view goes elsewhere at the user's request.
-    void leave(){const auto here=place();if(here.page==BlocksPage&&!here.live&&here.block.isEmpty()&&here.transaction.isEmpty())return;ahead_.clear();if(visited_.isEmpty()||!(visited_.last()==here))visited_.append(here);back_->setEnabled(true);}
+    // The search field speaks of what it opened: any other way of moving empties it.
+    QString sought_;
+    void leave(){if(const auto kept=std::exchange(sought_,QString{});search_->text()!=kept)search_->clear();const auto here=place();if(here.page==BlocksPage&&!here.live&&here.block.isEmpty()&&here.transaction.isEmpty())return;ahead_.clear();if(visited_.isEmpty()||!(visited_.last()==here))visited_.append(here);back_->setEnabled(true);}
     void travel(QVector<Place>& from,QVector<Place>& to){
+        sought_.clear();search_->clear();
         const auto here=place();while(!from.isEmpty()&&from.last()==here)from.removeLast();
         if(!from.isEmpty()){to.append(here);const auto p=from.takeLast();
             if(p.live)openLive();
@@ -279,7 +291,7 @@ class BlockExplorerView final:public QWidget {
         qint64 total=0;int rosettes=0,audits=0;QVariantList inscribed{0,0,0};if(known)for(const auto& a:f.rewards->awards){total+=a.coin;audits+=a.kind==Kind::Audit;rosettes+=a.kind==Kind::Silver||a.kind==Kind::Bronze||a.kind==Kind::Rust;}
         for(const auto& a:f.inscribed)for(int c=0;c<3;++c)if(int(a.kind)==int(Kind::Silver)+c)inscribed[c]=inscribed[c].toInt()+1;
         const auto issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic"));QStringList paid;if(gold)paid<<"Gold";if(rosettes)paid<<QString("%1 rosettes").arg(rosettes);if(audits)paid<<"audit pay";
-        tiles_[0]->present(Paid,"PAID HERE",known?money(total):issued?money(*issued):later,known?(paid.isEmpty()?QString("nothing"):paid.join(" + ")):QString("Gold, rosettes, audit pay"),"Coins this block pays: its Gold, the rosettes the Gold before it inscribed, and any audit pay");
+        tiles_[0]->present(Paid,"PAID HERE",known?money(total):issued?money(*issued):later,known?(paid.isEmpty()?QString("nothing"):paid.join(" + ")):QString("Gold, rosettes, audit pay"),(known?exactly(total)+"\n":issued?exactly(*issued)+"\n":QString())+"Coins this block pays: its Gold, the rosettes the Gold before it inscribed, and any audit pay");
         tiles_[1]->present(Inscribed,"INSCRIBED",f.inscribed.isEmpty()?(known?QString("None"):later):QString(),!known?QString("rosettes"):last?QString("wait for the next Gold"):QString("paid by block %1").arg(height+1),"Rosettes this block inscribed: the next Gold block pays them",f.inscribed.isEmpty()?QVariantList{}:inscribed);
         tiles_[2]->present(Tickets,"TICKETS",known?QString::number(f.settled.size()):later,known?QString("%1 audits").arg(f.settled.size()*2):QString("reports and audits"),"Tickets whose report and two audits this block carries");
         const auto bytes=block.value("size").toInteger();const auto size=QLocale(QLocale::English).formattedDataSize(bytes,1,QLocale::DataSizeSIFormat);
@@ -296,7 +308,7 @@ class BlockExplorerView final:public QWidget {
         // What it inscribed, and the tickets it settled.
         inscribed_->setRowCount(int(f.inscribed.size()));
         for(int row=0;row<f.inscribed.size();++row){const auto& a=f.inscribed[row];rewardCell(inscribed_,row,0,a);ticketCell(inscribed_,row,1,a.ticketNumber);minerCell(inscribed_,row,2,a.owner);inscribed_->cell(row,3,QString::number(a.gap),true)->setToolTip("Lower prime "+a.lower);
-            inscribed_->cell(row,4,QString::number(a.merit,'f',3),true);inscribed_->cell(row,5,a.height?wallet::formatAtomicPgn(a.coin,true):QString("next Gold"),true);}
+            inscribed_->cell(row,4,QString::number(a.merit,'f',3),true);if(a.height)coinCell(inscribed_,row,5,a.coin);else inscribed_->cell(row,5,"next Gold",true)->setToolTip({});}
         inscribed_->setEmptyText(known?QString("This block inscribed no rosette."):nothing);inscribedNote_->setText(f.inscribed.isEmpty()?QString():last?QString("The next Gold block pays these rosettes."):"These rosettes were paid by "+blockLink(height+1)+".");
         settled_->setRowCount(int(f.settled.size()));
         for(int row=0;row<f.settled.size();++row){const auto& s=f.settled[row];ticketCell(settled_,row,0,s.report.ticketNumber);settled_->cell(row,1,explorerScientific(s.report.start))->setToolTip("Range "+s.report.start+" to "+s.report.end);minerCell(settled_,row,2,s.report.owner);
@@ -426,7 +438,7 @@ class BlockExplorerView final:public QWidget {
             if(a.kind==rewards::Kind::Audit)s.audit+=a.coin;else if(rewards::RewardStore::groupOf(a.kind)==rewards::RewardStore::Group::Golds)++s.golds;else ++s.rosettes[int(a.kind)-int(rewards::Kind::Silver)];}
         std::stable_sort(sums.begin(),sums.end(),[](const Sum& a,const Sum& b){return a.coins>b.coins;});payees_->setRowCount(int(sums.size()));
         for(int row=0;row<sums.size();++row){const auto& s=sums[row];minerCell(payees_,row,0,s.owner);auto* gold=payees_->cell(row,1,s.golds?QString("Gold"):QString("—"));gold->setIcon(s.golds?rewardIcon(rewards::Kind::Gold):QIcon{});gold->setForeground(QColor(s.golds?"#ffd700":"#6f9296"));
-            payees_->cell(row,2,{})->setData(Qt::UserRole+1,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2]});payees_->cell(row,3,s.audit?wallet::formatAtomicPgn(s.audit,true):QString("—"),true);payees_->cell(row,4,wallet::formatAtomicPgn(s.coins,true),true);}
+            payees_->cell(row,2,{})->setData(Qt::UserRole+1,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2]});if(s.audit)coinCell(payees_,row,3,s.audit);else payees_->cell(row,3,"—",true)->setToolTip({});coinCell(payees_,row,4,s.coins);}
     }
     void presentBlock(QJsonObject block,QString error){
         if(!error.isEmpty()){say(readable(error),true);return;}const bool wasTransaction=!selectedTransaction_.isEmpty();selectedTransaction_={};setProperty("pgn_explorer_selected_transaction",QJsonObject{});selected_=block;
@@ -572,12 +584,12 @@ class BlockExplorerView final:public QWidget {
             :a.height?QString("Inscribed by block %1, paid by block %2").arg(a.claimedAt).arg(a.height):QString("Inscribed by block %1, paid by the next Gold block").arg(a.claimedAt));
     }
     double recordMerit(quint64 gap)const{return worldMerits_.value(gap,std::nan(""));}
-    QHash<quint64,double> worldMerits_;QElapsedTimer recordsRead_;bool recordsReading_{};
+    QHash<quint64,double> worldMerits_;QDateTime worldReadAt_;QString worldSource_;QElapsedTimer recordsRead_;bool recordsReading_{};
     // The best merit known in the world for each gap length, from the public list the app already keeps.
     void readWorldRecords(){
         if(!worldRecords||recordsReading_||(recordsRead_.isValid()&&recordsRead_.elapsed()<3600000&&!worldMerits_.isEmpty()))return;recordsReading_=true;
         QThreadPool::globalInstance()->start([read=worldRecords,guard=QPointer<BlockExplorerView>(this)]{auto found=read();auto* app=QCoreApplication::instance();if(!app)return;
-            QMetaObject::invokeMethod(app,[guard,found=std::move(found)]{if(!guard)return;guard->recordsReading_=false;guard->recordsRead_.start();if(found.isEmpty())return;guard->worldMerits_=found;if(!guard->selected_.isEmpty())guard->presentBlockFacts(guard->selected_);if(guard->stack_->currentIndex()==RecordsPage)guard->fillPage();},Qt::QueuedConnection);});
+            QMetaObject::invokeMethod(app,[guard,found=std::move(found)]{if(!guard)return;guard->recordsReading_=false;guard->recordsRead_.start();if(found.merits.isEmpty())return;guard->worldMerits_=found.merits;guard->worldReadAt_=found.readAt;guard->worldSource_=found.source;if(!guard->selected_.isEmpty())guard->presentBlockFacts(guard->selected_);if(guard->stack_->currentIndex()==RecordsPage)guard->fillPage();},Qt::QueuedConnection);});
     }
     void resolveAddress(const QString& script){
         if(script.isEmpty()||addresses_.contains(script)||addressPending_.contains(script)||!services_.call)return;
@@ -598,10 +610,10 @@ class BlockExplorerView final:public QWidget {
         const auto when=leaseDateText(a.time,rewardZone_);explorerLink(table->cell(row,0,QString::number(a.height),true),"b"+a.block);table->cell(row,1,when.mid(5))->setToolTip(when);rewardCell(table,row,2,a);
         ticketCell(table,row,3,a.ticketNumber);minerCell(table,row,4,a.owner);
         table->cell(row,5,a.gap?QString::number(a.gap):QString("—"),true)->setToolTip(a.lower.isEmpty()?QString():"Lower prime "+a.lower);table->cell(row,6,std::isfinite(a.merit)?QString::number(a.merit,'f',3):QString("—"),true);
-        auto* amount=table->cell(row,7,wallet::formatAtomicPgn(a.coin,true),true);static const QFont mono("Consolas");amount->setFont(mono);
+        auto* amount=table->cell(row,7,explorerCoins(a.coin,true),true);static const QFont mono("Consolas");amount->setFont(mono);
         // Robert, 7 Dec 2026: an amount such as 85.33 or 256 must say where it comes from.
-        amount->setToolTip(!a.shares?QString():a.shares==1?QString("The whole %1 pot of block %2").arg(rewards::kindName(a.kind)).arg(a.height)
-            :QString("The %1 pot of block %2, %3, shared equally by %4 rosettes").arg(rewards::kindName(a.kind)).arg(a.height).arg(money(a.pot)).arg(a.shares));
+        amount->setToolTip(exactly(a.coin)+"\n"+(!a.shares?QString():a.shares==1?QString("The whole %1 pot of block %2").arg(rewards::kindName(a.kind)).arg(a.height)
+            :QString("The %1 pot of block %2, %3, shared equally by %4 rosettes").arg(rewards::kindName(a.kind)).arg(a.height).arg(exactly(a.pot)).arg(a.shares)));
         table->item(row,3)->setToolTip(a.ticketNumber.isEmpty()&&rewards::RewardStore::groupOf(a.kind)==rewards::RewardStore::Group::Golds?"The report of this Gold is not settled yet: its ticket appears once both audits pass":"");
     }
     void showAwards(ExplorerTable* table,const QVector<rewards::Award>& awards){
@@ -648,7 +660,7 @@ class BlockExplorerView final:public QWidget {
             const auto& m=f.miner;tile("SHARE OF THE GOLDS",m?QString("%1 %").arg(double(m->last100)*100./std::clamp(rw_.ledger?rw_.ledger->height():100,1,100),0,'f',1):QString("—"),"of the last 100 blocks");
             tile("LAST GOLD",m&&m->last?QString("Block %1").arg(m->last):QString("none yet"),m&&m->first?QString("the first was block %1").arg(m->first):QString());}
         subjectCopy_->setVisible(!subjectAddress_.isEmpty());
-        tile("GOLDS",QString("%L1").arg(sum.golds),money(sum.gold));tile("ROSETTES",QString("%L1").arg(sum.rosettes),money(sum.rosette));tile("RECEIVED",money(sum.gold+sum.rosette+sum.audit),QString("audit pay %1").arg(money(sum.audit)));
+        tile("GOLDS",QString("%L1").arg(sum.golds),money(sum.gold),exactly(sum.gold));tile("ROSETTES",QString("%L1").arg(sum.rosettes),money(sum.rosette),exactly(sum.rosette));tile("RECEIVED",money(sum.gold+sum.rosette+sum.audit),QString("audit pay %1").arg(money(sum.audit)),QString("%1\naudit pay %2").arg(exactly(sum.gold+sum.rosette+sum.audit),exactly(sum.audit)));
         while(n<subjectTiles_.size())subjectTiles_[n++]->hide();
     }
     // ---- Miners, Records and Charts ----
@@ -668,12 +680,17 @@ class BlockExplorerView final:public QWidget {
         ranked_=found;fillDuel();
         const auto share=[this](int row,int column,qint64 golds,int of){auto* item=miners_->cell(row,column,QString("%1 %").arg(double(golds)*100./std::max(1,of),0,'f',1));item->setData(ExplorerShareRole,double(golds)/std::max(1,of));item->setToolTip(QString("%1 of the last %2 Golds").arg(golds).arg(of));};
         miners_->setRowCount(int(found.size()));for(int row=0;row<found.size();++row){const auto& m=found[row];miners_->cell(row,0,QString::number(row+1),true);minerCell(miners_,row,1,m.owner);share(row,2,m.last100,std::min(100,tip));share(row,3,m.last1000,std::min(1000,tip));
-            miners_->cell(row,4,QString("%L1").arg(m.golds),true);miners_->cell(row,5,QString("%L1").arg(m.rosettes),true);miners_->cell(row,6,wallet::formatAtomicPgn(m.coins,true),true);explorerLink(miners_->cell(row,7,m.last?QString("Block %1").arg(m.last):QString("—"),true),m.last?QString("h%1").arg(m.last):QString());}
+            miners_->cell(row,4,QString("%L1").arg(m.golds),true);miners_->cell(row,5,QString("%L1").arg(m.rosettes),true);coinCell(miners_,row,6,m.coins);explorerLink(miners_->cell(row,7,m.last?QString("Block %1").arg(m.last):QString("—"),true),m.last?QString("h%1").arg(m.last):QString());}
     }
+    QString publicListRead()const{return worldReadAt_.isValid()?"as Horizon read it on "+QLocale(QLocale::English).toString(worldReadAt_.toLocalTime(),"d MMMM yyyy 'at' HH:mm"):QString("as Horizon keeps it");}
     void showRecords(const QVector<rewards::RewardStore::Best>& best,qint64 golds){
+        int beaten=0;for(const auto& b:best)beaten+=b.gold.merit>recordMerit(b.gold.gap);
+        recordsSource_->setText(worldMerits_.isEmpty()?QString("The public list of world records is not on this computer yet."):QString("World record: the best merit of the public list for the same gap, %1.%2").arg(publicListRead(),beaten?QString(beaten==1?" <b style='color:#ffd700'>1 Gold here beats it.</b>":" <b style='color:#ffd700'>%1 Golds here beat it.</b>").arg(beaten):QString()));recordsSource_->setToolTip(worldSource_);
         records_->setRowCount(int(best.size()));for(int row=0;row<best.size();++row){const auto& a=best[row].gold;const int rank=recordPage_*RewardRows+row+1;const double world=recordMerit(a.gap);records_->cell(row,0,QString::number(rank),true);
             auto* merit=records_->cell(row,1,QString::number(a.merit,'f',3));merit->setIcon(rewardIcon(a.kind));merit->setForeground(meritColor(rewards::kindTier(a.kind)));records_->cell(row,2,QString::number(a.gap),true)->setToolTip("Lower prime "+a.lower);
-            auto* record=records_->cell(row,3,std::isfinite(world)?QString::number(world,'f',3):QString("—"),true);record->setToolTip("Best merit known in the world for a gap of this length");records_->cell(row,4,std::isfinite(world)?QString("%1 %").arg(100.*a.merit/world,0,'f',1):QString("—"),true);
+            auto* record=records_->cell(row,3,std::isfinite(world)?QString::number(world,'f',3):QString("—"),true);record->setToolTip(QString("The best merit of the public list for a gap of %1, %2").arg(a.gap).arg(publicListRead()));
+            const bool beats=a.merit>world;auto* share=records_->cell(row,4,std::isfinite(world)?QString(beats?"beats it · %1 %":"%1 %").arg(100.*a.merit/world,0,'f',1):QString("—"),true);share->setForeground(QColor(beats?"#ffd700":"#e8fffb"));
+            share->setToolTip(beats?QString("This Gold beats the public list, %1: merit %2, against %3 for the best gap of %4 listed").arg(publicListRead(),QString::number(a.merit,'f',3),QString::number(world,'f',3)).arg(a.gap):QString("The merit of this Gold beside the best one listed for the same gap"));
             minerCell(records_,row,5,a.owner);ticketCell(records_,row,6,a.ticketNumber);explorerLink(records_->cell(row,7,QString::number(a.height),true),"b"+a.block);records_->cell(row,8,leaseDateText(a.time,leaseLocalZone()));
             const bool first=std::isfinite(best[row].before)&&a.merit>best[row].before;records_->cell(row,9,first?QString("was a record"):QString())->setToolTip(first?QString("The best merit of the chain when it was found: %1 before it").arg(best[row].before,0,'f',3):QString());}
         const int pages=int(std::max<qint64>(1,(golds+RewardRows-1)/RewardRows));recordsPager_->setPages(recordPage_,pages,golds>0);recordsPager_->setVisible(pages>1);
@@ -688,8 +705,9 @@ class BlockExplorerView final:public QWidget {
         if(history_.size()<2)chart_->setEmptyText(rw_.reading?QString("Reading the blocks of the chain…"):span_?QString("Fewer than two blocks in this period. Choose a longer one."):QString("A chart needs two Gold blocks."));chart_->present(std::move(s));
     }
     void presentRewardsSummary(const rewards::RewardStore::Totals& sum){
-        rewardsSummary_->setText(QString("<span style='color:#e8fffb;font-weight:600'>%1</span> · <b style='color:#ffd700'>%2</b> Gold (%3) · <b style='color:#c0c0c0'>%4</b> rosettes (%5) · <b>%6</b> audit pay (%7) · total <b style='color:#e8fffb'>%8</b>")
+        rewardsSummary_->setText(QString("<span style='color:#e8fffb;font-weight:600'>%1</span> · <b style='color:#ffd700'>%L2</b> Gold (%3) · <b style='color:#c0c0c0'>%L4</b> rosettes (%5) · <b>%6</b> audit pay (%7) · total <b style='color:#e8fffb'>%8</b>")
             .arg(QString("All miners")).arg(sum.golds).arg(money(sum.gold)).arg(sum.rosettes).arg(money(sum.rosette)).arg(sum.audits).arg(money(sum.audit)).arg(money(sum.gold+sum.rosette+sum.audit)));
+        rewardsSummary_->setToolTip(QString("Gold %1\nRosettes %2\nAudit pay %3\nTotal %4").arg(exactly(sum.gold),exactly(sum.rosette),exactly(sum.audit),exactly(sum.gold+sum.rosette+sum.audit)));
     }
     void presentRewardsProgress(){
         if(!rw_.problem.isEmpty()&&!rw_.problemAt.isValid())rw_.problemAt.start();
@@ -833,7 +851,7 @@ class BlockExplorerView final:public QWidget {
         minerCell(blocks_,row,2,s.owner);blocks_->item(row,2)->setData(ExplorerLinkRole,QVariant{});blocks_->item(row,2)->setData(Qt::ForegroundRole,QVariant{});
         blocks_->cell(row,6,std::isfinite(s.merit)?QString::number(s.merit,'f',2):QString("—"),true)->setToolTip(QString("Gap of %1").arg(s.gap));
         const auto paid=s.rosetteCoins>0?money(s.rosetteCoins):QString{};auto* item=blocks_->cell(row,3,{});item->setData(Qt::UserRole+1,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2],paid});
-        item->setToolTip(QString("Rosettes paid by this block: %1 Silver, %2 Bronze, %3 Rust").arg(s.rosettes[0]).arg(s.rosettes[1]).arg(s.rosettes[2])+(paid.isEmpty()?QString{}:QString(" · %1 to the rosettes").arg(paid)));
+        item->setToolTip(QString("Rosettes paid by this block: %1 Silver, %2 Bronze, %3 Rust").arg(s.rosettes[0]).arg(s.rosettes[1]).arg(s.rosettes[2])+(paid.isEmpty()?QString{}:QString(" · %1 to the rosettes").arg(exactly(s.rosetteCoins))));
     }
     void emitGoldMerits(){
         // For the chat's cards (Alex, 19 Dec 2026): the newest Golds and merit records, as many as a channel shows.
@@ -959,7 +977,7 @@ class BlockExplorerView final:public QWidget {
         beside<Pair>([a=duelist_[0],b=duelist_[1],tip](const auto& store){return Pair{store.figures(a,tip),store.figures(b,tip)};},[this,asked,tip](const Pair& f){if(asked!=duelAsked_)return;const rewards::RewardStore::Figures* side[]{&f.first,&f.second};QVector<MinerDuel::Line> lines;
             const auto line=[&](const QString& label,auto size,auto text,bool low=false){MinerDuel::Line l;l.label=label;l.lowWins=low;for(int s=0;s<2;++s){l.size[s]=double(size(*side[s]));l.text[s]=text(*side[s]);}lines.append(l);};const auto count=[](qint64 n){return QString("%L1").arg(n);};
             line("Last 100 Golds",[](auto& x){return x.miner.last100;},[&](auto& x){return QString("%1 %").arg(double(x.miner.last100)*100./std::clamp(tip,1,100),0,'f',1);});line("All Golds",[](auto& x){return x.miner.golds;},[&](auto& x){return count(x.miner.golds);});line("Rosettes",[](auto& x){return x.miner.rosettes;},[&](auto& x){return count(x.miner.rosettes);});
-            line("Received · "+unit_,[](auto& x){return x.miner.coins;},[&](auto& x){return QString("%L1").arg(qint64(std::llround(double(x.miner.coins)/1e10)));});line("Best merit",[](auto& x){return std::isfinite(x.best)?x.best:0.;},[&](auto& x){return std::isfinite(x.best)?QString::number(x.best,'f',3):QString("—");});line("Golds in a row",[](auto& x){return x.streak;},[&](auto& x){return count(x.streak);});
+            line("Received · "+unit_,[](auto& x){return x.miner.coins;},[&](auto& x){return explorerCoins(x.miner.coins);});line("Best merit",[](auto& x){return std::isfinite(x.best)?x.best:0.;},[&](auto& x){return std::isfinite(x.best)?QString::number(x.best,'f',3):QString("—");});line("Golds in a row",[](auto& x){return x.streak;},[&](auto& x){return count(x.streak);});
             duel_->present({shortMiner(duelist_[0]),side[0]->golds},{shortMiner(duelist_[1]),side[1]->golds},lines);});
     }
     void chooseDuelist(int s){
@@ -967,7 +985,7 @@ class BlockExplorerView final:public QWidget {
         menu.exec(duelists_[s]->mapToGlobal(QPoint(0,duelists_[s]->height()+4)));
     }
     // ---- Records of a period ----
-    qint64 recordSpan_{};QVector<ExplorerTile*> feats_;QVector<ChartChip*> recordPeriods_;
+    qint64 recordSpan_{};QVector<ExplorerTile*> feats_;QVector<ChartChip*> recordPeriods_;QLabel* recordsSource_{};
     void showFeats(const rewards::RewardStore::Feats& f){
         int n=0;const auto tile=[&](const QString& caption,const QString& value,const QString& sub,int height,const QString& tip){auto* t=feats_[n++];t->setProperty("pgn_link",height>0?QString("h%1").arg(height):QString());t->present(height>0?0:-1,caption,value,sub,tip);t->setChecked(false);};const auto none=QString("—");
         tile("BEST MERIT",std::isfinite(f.best)?QString::number(f.best,'f',3):none,f.bestHeight?QString("block %1").arg(f.bestHeight):QString("no Gold in this period"),f.bestHeight,"The highest merit of this period. Click to open its block.");
@@ -996,7 +1014,7 @@ class BlockExplorerView final:public QWidget {
     }
     void openSuggestion(){
         const auto* item=suggestions_->isVisible()?suggestions_->currentItem():nullptr;const auto to=item?item->data(Qt::UserRole).toString():QString();hideSuggestions();
-        if(to.isEmpty()){inspect(search_->text());return;}follow(to);search_->selectAll();
+        sought_=search_->text();if(to.isEmpty()){inspect(sought_);return;}follow(to);search_->selectAll();
     }
     void applyChrome(){
         setStyleSheet(WalletAccountStyle()+QStringLiteral(
@@ -1047,7 +1065,8 @@ public:
     void contactsChanged(){refreshMinerCells();if(stack_->currentIndex()==ChartsPage)fillPage();}
     std::function<void(BlockExplorerServices::Reply)> readWork;   // the tickets in progress, as tab 02 reads them; without it, the node's own list
     std::function<QString(QString suggested)> askFile;       // where a file goes; without it, the window of the system
-    std::function<QHash<quint64,double>()> worldRecords;      // gap to the best merit known; called on a worker thread
+    struct PublicRecords { QHash<quint64,double> merits;QDateTime readAt;QString source; };  // gap to the best merit known, when Horizon read the list and where
+    std::function<PublicRecords()> worldRecords;              // called on a worker thread
     rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
     // The rosettes these tickets found and are not paid yet, read from this node's own file beside the interface. done
     // is called once, later, and only when the file could be read. One reading at a time: on a slow disk they would
@@ -1229,7 +1248,7 @@ public:
         liveAge_=new ExplorerLine;liveAge_->setObjectName("pgn-explorer-live-age");liveAge_->setStyleSheet("font:13px 'Segoe UI';color:#69efc5;");liveBar->addWidget(liveTitle_);liveBar->addWidget(liveAge_,1);liveBox->addLayout(liveBar);
         liveStory_=new QLabel;liveStory_->setObjectName("pgn-explorer-live-story");liveStory_->setWordWrap(true);liveBox->addWidget(liveStory_);live_=new BlockLifeView;live_->setObjectName("pgn-explorer-live-scene");liveBox->addWidget(live_,3);
         heard_=new ExplorerTable("pgn-explorer-live-facts",{"Seen at","What your node reported","Miner"});widths(heard_,{84,0,190});heard_->setEmptyText("Nothing new since you opened this page.\nA range handed in, an audit done or a Gold appears here as soon as your node reports it.");liveBox->addWidget(heard_,2);
-        for(auto* scene:{life_,live_}){scene->name=[this](const QString& script){return shortMiner(script);};scene->money=[this](qint64 coins){return money(coins);};scene->onLink=[this](const QString& to){follow(to);};}live_->setEmptyText("Waiting for the verified chain…");
+        for(auto* scene:{life_,live_}){scene->name=[this](const QString& script){return shortMiner(script);};scene->money=[this](qint64 coins){return money(coins);};scene->exact=[this](qint64 coins){return exactly(coins);};scene->onLink=[this](const QString& to){follow(to);};}live_->setEmptyText("Waiting for the verified chain…");
         workTimer_.setInterval(WorkPollMs);connect(&workTimer_,&QTimer::timeout,this,[this]{askWork();});ageTimer_.setInterval(10000);connect(&ageTimer_,&QTimer::timeout,this,[this]{refreshAges();});
         side_=new QStackedWidget;side_->addWidget(detailPage);side_->addWidget(livePage);body_->addWidget(listPage);body_->addWidget(side_);body_->setStretchFactor(0,2);body_->setStretchFactor(1,3);
         // Rewards: every coin paid, ticket by ticket.
@@ -1256,9 +1275,10 @@ public:
         auto* minersPage=new QWidget;auto* minersBox=new QVBoxLayout(minersPage);minersBox->setContentsMargins(0,0,0,0);minersBox->setSpacing(8);minersBox->addWidget(miners_,3);{auto* line=new QHBoxLayout;line->setSpacing(8);auto* caption=new QLabel("COMPARE");caption->setStyleSheet(WalletCaptionStyle());line->addWidget(caption);
             for(int s=0;s<2;++s){auto* chip=duelists_[s]=new ChartChip("—",false);chip->setObjectName(s?"pgn-explorer-duel-second":"pgn-explorer-duel-first");chip->setToolTip("Choose the miner of this side. A right click on any miner offers it too.");chip->setStyleSheet(chip->styleSheet()+QString("QPushButton{color:%1;}").arg(MinerDuel::ink(s).name()));if(s){auto* against=new QLabel("with");against->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");line->addWidget(against);}line->addWidget(chip);connect(chip,&QPushButton::clicked,this,[this,s]{chooseDuelist(s);});}
             line->addStretch();minersBox->addLayout(line);}duel_=new MinerDuel;minersBox->addWidget(duel_,2);stack_->addWidget(minersPage);
-        auto* recordsPage=new QWidget;auto* recordsBox=new QVBoxLayout(recordsPage);recordsBox->setContentsMargins(0,0,0,0);recordsBox->setSpacing(8);records_=new ExplorerTable("pgn-explorer-records",{"#","Merit","Gap","World record","Of the record","Miner","Ticket","Block","Time","When found"});records_->alignRight({0,2,3,4,7});widths(records_,{52,96,70,106,106,0,110,70,136,118});
+        auto* recordsPage=new QWidget;auto* recordsBox=new QVBoxLayout(recordsPage);recordsBox->setContentsMargins(0,0,0,0);recordsBox->setSpacing(8);records_=new ExplorerTable("pgn-explorer-records",{"#","Merit","Gap","World record","Of the record","Miner","Ticket","Block","Time","When found"});records_->alignRight({0,2,3,4,7});widths(records_,{52,96,70,106,140,0,110,70,136,118});
         {auto* line=new QHBoxLayout;line->setSpacing(6);auto* group=new QButtonGroup(this);for(const auto& [text,days]:{std::pair{"All time",0},std::pair{"30 days",30},std::pair{"7 days",7},std::pair{"24 hours",1}}){auto* chip=new ChartChip(text);chip->setObjectName(QString("pgn-explorer-records-%1").arg(days));chip->setChecked(!days);chip->setProperty("days",days);group->addButton(chip);line->addWidget(chip);recordPeriods_.append(chip);connect(chip,&QPushButton::clicked,this,[this,days]{recordSpan_=qint64(days)*86400;recordPage_=0;fillPage();});}line->addStretch();recordsBox->addLayout(line);
             auto* tiles=new QHBoxLayout;tiles->setSpacing(8);for(int i=0;i<6;++i){auto* tile=new ExplorerTile;tile->setObjectName("pgn-explorer-tile");tiles->addWidget(tile,1);feats_.append(tile);connect(tile,&QPushButton::clicked,this,[this,tile]{tile->setChecked(false);if(const auto to=tile->property("pgn_link").toString();!to.isEmpty())follow(to);});}recordsBox->addLayout(tiles);}
+        recordsSource_=new QLabel;recordsSource_->setObjectName("pgn-explorer-records-source");recordsSource_->setWordWrap(true);recordsSource_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");recordsBox->addWidget(recordsSource_);
         recordsBox->addWidget(records_,1);recordsPager_=pagerLine(recordsBox,"pgn-explorer-records-pager");recordsPager_->onPage=[this](int page){recordPage_=page;fillPage();records_->scrollToTop();};stack_->addWidget(recordsPage);
         auto* chartsPage=new QWidget;auto* chartsBox=new QVBoxLayout(chartsPage);chartsBox->setContentsMargins(0,0,0,0);chartsBox->setSpacing(8);auto* choices=new QHBoxLayout;choices->setSpacing(6);chart_=new ExplorerChart;auto* metrics=new QButtonGroup(this);auto* spans=new QButtonGroup(this);
         for(const auto& [text,metric,tip]:{std::tuple{"Gold merit",Metric::Merit,"The merit of each Gold, above the difficulty its block asked"},std::tuple{"Time between Golds",Metric::Pace,"Minutes between each block and the one before it"},std::tuple{"Network power",Metric::Power,"Approximate (≈): the ranges settled in the three hours before each block, divided by those three hours"},std::tuple{"Rosettes paid",Metric::Rosettes,"Rosettes each block paid"},std::tuple{"Coins paid",Metric::Coins,"Every coin each block paid"}}){
@@ -1284,7 +1304,7 @@ public:
         connect(overview_,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem* item,int){if(item->data(0,Qt::UserRole).toString().isEmpty()){QApplication::clipboard()->setText(item->text(1));say("Copied · "+item->text(0));}});
         connect(blocks_,&QTableWidget::cellClicked,this,[this](int row,int){if(auto* item=blocks_->item(row,5))inspectHash(item->text());});connect(transactions_,&QTableWidget::cellClicked,this,[this](int row,int){transaction(row);});
         connect(outputs_,&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem* item,int column){const auto id=item->data(0,Qt::UserRole).toString(),address=item->data(0,Qt::UserRole+2).toString();if(column==1&&!id.isEmpty())inspectTransaction(id);else if(column==2&&!address.isEmpty())inspect(address);});
-        connect(find,&QPushButton::clicked,this,[this]{openSuggestion();});connect(search_,&QLineEdit::returnPressed,this,[this]{openSuggestion();});connect(latest,&QPushButton::clicked,this,[this]{openLatest();});
+        connect(find,&QPushButton::clicked,this,[this]{openSuggestion();});connect(search_,&QLineEdit::returnPressed,this,[this]{openSuggestion();});connect(latest,&QPushButton::clicked,this,[this]{sought_.clear();openLatest();});
         connect(older_,&QPushButton::clicked,this,[this]{if(auto* last=blocks_->item(blocks_->rowCount()-1,0))page(std::max(0,last->text().toInt()-1));});connect(newer_,&QPushButton::clicked,this,[this]{const int tip=snapshot_.value("height").toInt(-1);page(tip>=0&&pageTop_+BlockPageRows>=tip?-1:pageTop_+BlockPageRows);});
         connect(copy_,&QPushButton::clicked,this,[this]{openShare();});
     }
@@ -1293,7 +1313,7 @@ private:
     bool openNewest_{};QVector<ChartChip*> periods_;
     // A page chosen by its button. Rewards then shows every miner again; the page already open stays as it is.
     void openMode(Page page){
-        if(stack_->currentIndex()==page&&!(page==RewardsPage&&(!queryLabel_.isEmpty()||myMiner_->isChecked())))return;leave();
+        if(stack_->currentIndex()==page&&!(page==RewardsPage&&(!queryLabel_.isEmpty()||myMiner_->isChecked())))return;sought_.clear();leave();
         if(page==RewardsPage){const QSignalBlocker b1(allMiners_),b2(myMiner_);allMiners_->setChecked(true);myMiner_->setChecked(false);setQuery({},{},{});}openPage(page);
     }
     void linkLabel(QLabel* label){label->setTextFormat(Qt::RichText);label->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);connect(label,&QLabel::linkActivated,this,[this](const QString& to){QTimer::singleShot(0,this,[this,to]{follow(to);});});}
@@ -1410,8 +1430,8 @@ public:
     }
     // The cards of the chain: they follow it whatever page is open.
     void presentChain(const QJsonObject& value){
-        const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);minted_->setText(explorerAtomicAmount(value.value("minted_atomic").toString(),unit_));
-        rosettePot_->setText(value.contains("near_miss_pool_atomic")?explorerAtomicAmount(value.value("near_miss_pool_atomic").toString(),unit_):QString("—"));auditPot_->setText(value.contains("audit_pool_atomic")?explorerAtomicAmount(value.value("audit_pool_atomic").toString(),unit_):QString("—"));
+        const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);coinLabel(minted_,value.value("minted_atomic"));
+        coinLabel(rosettePot_,value.value("near_miss_pool_atomic"));coinLabel(auditPot_,value.value("audit_pool_atomic"));
         tipHeight_->setText(exactLedger?QString::number(ledger):"—");
         if(!exactLedger)return;const int tip=int(value.value("tip_height").toInteger(ledger));const auto top=value.value("blocks").toArray().first().toObject();if(top.value("height").toInteger(-1)==tip)tipTime_=top.value("time").toInteger();
         if(tip!=tip_){const bool fresh=tip_>=0&&tip>tip_;tip_=tip;tipLine_.clear();if(fresh){workBehind_=true;if(liveOpen()&&blocksOnScreen()){awaited_=tip;QTimer::singleShot(20000,this,[this,tip]{if(awaited_==tip){awaited_=0;presentWork();}});}QTimer::singleShot(0,this,[this]{askWork();});}if(seenTip_<0||seenTip_>tip)seenTip_=tip;// One movement says it: the scene when it is open, the new row when the top of the list is in view, else this card.
