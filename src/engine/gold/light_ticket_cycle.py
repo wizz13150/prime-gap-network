@@ -2461,7 +2461,8 @@ class LightTicketCycle:
             raise ValueError("Signed Gold proof exceeds the transport budget")
         audit_receipts = None
         if audit_handoff is not None:
-            available = publication_receipt_budget(proof, claim)
+            # One script carries the receipts: never ask for more than the relay may answer.
+            available = min(publication_receipt_budget(proof, claim), MAX_GOLD_SCRIPT_BYTES)
             if available:
                 audit_receipts = audit_handoff.collect_batch(parent,owned.request,available)
         intent = dict(genesis=self.client.genesis, actor=self.script, parent=parent, request_id=owned.request,
