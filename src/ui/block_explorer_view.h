@@ -603,6 +603,7 @@ class BlockExplorerView final:public QWidget {
         if(!rewardsAvailable())text="Rewards need a full node of this chain.";
         else if(!rw_.problem.isEmpty())text="⚠ "+rw_.problem;
         else if(!rw_.policy)text="Reading the chain's reward policy…";
+        else if(rw_.tip<1)text="No Gold block yet: no coin has been paid.";
         else if(rw_.ledger&&rw_.ledger->height()<rw_.tip)text=QString("Reading rewards · block %1 of %2").arg(rw_.ledger->height()).arg(rw_.tip);
         else if(rw_.ledger){const int unexplained=rewardStore_->unexplained();
             text=QString("Every Gold block from 1 to %1 read · %2 · rosettes claimed by the last Gold are paid by the next one (%3 waiting)").arg(rw_.tip).arg(unexplained?QString("%1 blocks not fully explained").arg(unexplained):QString("every coin explained")).arg(rw_.ledger->pendingClaims());}
@@ -640,7 +641,8 @@ class BlockExplorerView final:public QWidget {
                 if(!error.isEmpty()||hex.isEmpty()){rw.problem=error.isEmpty()?QString("The genesis block carries no reward policy"):error;guard->presentRewardsProgress();return;}
                 rw.policy=rewards::policyFromGenesis(QByteArray::fromHex(hex.toLatin1()));
                 if(!rw.policy){rw.problem="This chain's reward policy is unreadable";guard->presentRewardsProgress();return;}
-                rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->openRewardStore(QByteArray::fromHex(hex.toLatin1()));guard->startRewards();});return;}
+                rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->openRewardStore(QByteArray::fromHex(hex.toLatin1()));guard->startRewards();
+                if(rw.tip<1&&!rw.reading){guard->presentRewardsProgress();guard->rewardsRead();}});return;}  // an empty chain is read at once
         if(rw_.restored){verifyRestored(token);return;}
         if(!rw_.ticketsRead){readTickets(token);return;}
         nextRewardBlock(token);
