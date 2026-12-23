@@ -20,6 +20,7 @@
 #include "ui/block_rewards.h"
 #include "ui/explorer_chart.h"
 #include "ui/explorer_duel.h"
+#include "ui/explorer_words.h"
 #include "science/published_gaps_json.h"
 #include <QFileDialog>
 #include <QSaveFile>
@@ -860,6 +861,15 @@ class BlockExplorerView final:public QWidget {
         if(label.isEmpty()&&(status_->text().startsWith("Ticket ")||status_->text().startsWith("Address ")))say("Rewards, newest first");
         fillRewards();
     }
+    // ---- The words ----
+    ExplorerWordsPanel* words_{};ChartChip* wordsChip_{};
+    QRect wordsPlace()const{const int wide=std::min(420,width()-36),top=stack_->y();return {width()-wide-18,top,wide,std::max(200,height()-top-12)};}
+    void openWords(){wordsChip_->setChecked(true);words_->open(wordsPlace());}
+    // Each heading explains itself: the word it carries, or the one it stands for.
+    void explainHeadings(){
+        static const QHash<QString,QString> same{{"Golds","Gold"},{"All Golds","Gold"},{"Rosettes","Rosette"},{"Rosettes paid","Rosette"},{"First audit","Audit"},{"Second audit","Audit"},{"Range start","Range"},{"Audit pay","Audit pot"},{"Of the record","World record"}};
+        for(auto* table:{blocks_,payees_,blockRewards_,inscribed_,settled_,rewards_,miners_,records_})for(int c=0;c<table->columnCount();++c)if(auto* head=table->horizontalHeaderItem(c)){const auto text=explorerWord(same.value(head->text(),head->text()));if(!text.isEmpty())head->setToolTip(text);}
+    }
     // ---- Sharing a block, keeping a list ----
     // What leaves this computer carries the public name of a miner or its address: never a name of the address book, never "You".
     QString publicMiner(const QString& script)const{const auto name=minerName?minerName(script):QString();const auto address=addresses_.value(script);return !name.isEmpty()?name:explorerShortHash(address.isEmpty()?script:address,7);}
@@ -1006,7 +1016,7 @@ class BlockExplorerView final:public QWidget {
             "QTableWidget::item{padding:3px 8px;border:0;}QTableWidget#pgn-native-network-blocks::item{padding:3px 6px;border:0;}"));
     }
 protected:
-    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);hideSuggestions();arrangeRankings();const auto orientation=width()<960?Qt::Vertical:Qt::Horizontal;if(!splitInitialized_||body_->orientation()!=orientation){body_->setOrientation(orientation);body_->setSizes(orientation==Qt::Horizontal?QList<int>{width()*40/100,width()*60/100}:QList<int>{height()*40/100,height()*60/100});splitInitialized_=true;}arrangeColumns();QTimer::singleShot(0,this,[this]{arrangePaid();});}
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);hideSuggestions();if(words_&&words_->isVisible())words_->setGeometry(wordsPlace());arrangeRankings();const auto orientation=width()<960?Qt::Vertical:Qt::Horizontal;if(!splitInitialized_||body_->orientation()!=orientation){body_->setOrientation(orientation);body_->setSizes(orientation==Qt::Horizontal?QList<int>{width()*40/100,width()*60/100}:QList<int>{height()*40/100,height()*60/100});splitInitialized_=true;}arrangeColumns();QTimer::singleShot(0,this,[this]{arrangePaid();});}
     // The number of transactions is in the block's own tile: its column comes when the list is wide enough.
     // In a small window the name of the miner keeps its room, and the least useful column goes.
     void arrangeRankings(){const bool tight=width()<1200;miners_->setColumnHidden(3,tight);miners_->setColumnWidth(2,tight?176:210);records_->setColumnHidden(9,tight);records_->setColumnWidth(6,tight?96:110);}
@@ -1133,7 +1143,9 @@ public:
         auto* modes=new QButtonGroup(this);modes->setExclusive(true);
         const auto mode=[&](const char* text,const char* name,const char* tip,Page page){auto* chip=new ChartChip(text);chip->setObjectName(name);chip->setToolTip(tip);modes->addButton(chip);bar->addWidget(chip);connect(chip,&QPushButton::clicked,this,[this,page]{openMode(page);});return chip;};
         blocksMode_=mode("Blocks","pgn-explorer-mode-blocks","Every block: who found it, what it paid, inscribed and settled",BlocksPage);rewardsMode_=mode("Rewards","pgn-explorer-mode-rewards","Every coin the chain paid, ticket by ticket: Gold, rosettes and audit pay",RewardsPage);
-        minersMode_=mode("Miners","pgn-explorer-mode-miners","The share of each miner in the Golds",MinersPage);recordsMode_=mode("Records","pgn-explorer-mode-records","The best merits of the chain, beside the world records",RecordsPage);chartsMode_=mode("Charts","pgn-explorer-mode-charts","Merit, pace, power, rosettes and coins over time",ChartsPage);blocksMode_->setChecked(true);box->addLayout(bar);
+        minersMode_=mode("Miners","pgn-explorer-mode-miners","The share of each miner in the Golds",MinersPage);recordsMode_=mode("Records","pgn-explorer-mode-records","The best merits of the chain, beside the world records",RecordsPage);chartsMode_=mode("Charts","pgn-explorer-mode-charts","Merit, pace, power, rosettes and coins over time",ChartsPage);blocksMode_->setChecked(true);
+        words_=new ExplorerWordsPanel(this);wordsChip_=new ChartChip("?");wordsChip_->setObjectName("pgn-explorer-words-open");wordsChip_->setToolTip("What the words mean: merit, rosette, range, audit… (F1)");wordsChip_->setAccessibleName("What the words mean");bar->addWidget(wordsChip_);connect(wordsChip_,&QPushButton::clicked,this,[this](bool on){if(on)openWords();else words_->shut();});words_->onClose=[this]{wordsChip_->setChecked(false);wordsChip_->setFocus(Qt::OtherFocusReason);};
+        box->addLayout(bar);
         // Chain facts, on the wallet's cards.
         auto* facts=new QHBoxLayout;facts->setSpacing(10);
         const auto metric=[facts](const QString& caption,const char* name,const QString& tip,QLabel** secondary,std::function<void()> lead,QLabel** head=nullptr,QFrame** frame=nullptr){
@@ -1258,8 +1270,10 @@ public:
         presentRewardsProgress();
         for(auto* table:{blocks_,payees_,blockRewards_,inscribed_,settled_,rewards_,miners_,records_,heard_})table->onMenu=[this](QMenu& menu,QTableWidgetItem* item){minerMenu(menu,item);};
         for(auto* table:{payees_,blockRewards_,inscribed_,settled_,rewards_,miners_,records_,heard_})table->onLink=[this](const QString& to){follow(to);};
+        explainHeadings();
         const auto shortcut=[this](const QKeySequence& keys,auto run){auto* key=new QShortcut(keys,this);key->setContext(Qt::WidgetWithChildrenShortcut);connect(key,&QShortcut::activated,this,run);};
         for(const auto& keys:{QKeySequence(Qt::Key_Slash),QKeySequence(Qt::CTRL|Qt::Key_K)})shortcut(keys,[this]{search_->setFocus(Qt::ShortcutFocusReason);search_->selectAll();});
+        shortcut(QKeySequence(Qt::Key_F1),[this]{if(words_->isVisible())words_->shut();else openWords();});
         shortcut(QKeySequence(Qt::ALT|Qt::Key_Left),[this]{travel(visited_,ahead_);});shortcut(QKeySequence(Qt::ALT|Qt::Key_Right),[this]{travel(ahead_,visited_);});connect(back_,&QPushButton::clicked,this,[this]{travel(visited_,ahead_);});
         connect(allMiners_,&QPushButton::clicked,this,[this]{leave();allMiners_->setChecked(true);myMiner_->setChecked(false);setQuery({},{},{});});
         connect(myMiner_,&QPushButton::clicked,this,[this](bool on){myMiner_->setChecked(!on);leave();setRewardsMineOnly(on);});
