@@ -63,7 +63,8 @@ inline QByteArray join(const QVector<QByteArray>& chunks){
 }
 // A stranger's bytes: decoded only when they are a JPEG of exactly the expected size. Null otherwise.
 inline QImage checked(const QByteArray& bytes){
-    if(bytes.isEmpty()||bytes.size()>MaxBytes||!bytes.startsWith("\xff\xd8\xff"))return {};
+    // From its first marker to its last: a picture cut short would be decoded with its missing part filled in.
+    if(bytes.isEmpty()||bytes.size()>MaxBytes||!bytes.startsWith("\xff\xd8\xff")||!bytes.endsWith("\xff\xd9"))return {};
     QBuffer buffer;buffer.setData(bytes);if(!buffer.open(QIODevice::ReadOnly))return {};
     QImageReader reader(&buffer,"jpeg");reader.setDecideFormatFromContent(false);
     if(!reader.canRead()||reader.size()!=QSize(Side,Side))return {};

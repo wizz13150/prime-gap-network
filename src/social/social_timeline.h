@@ -38,13 +38,14 @@ struct TimelineRow {
     QString replyTo,replyAuthor,replyExcerpt;bool replyMissing{};
     ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle,cardTimeFallback;
     qint64 cardMerit{-1},cardBeaten{-1},cardHeight{-1},cardGap{-1};QList<int> cardRosettes;
+    int editing{};                       // its author is correcting it in place: the height kept for the field, the text left undrawn
     // Everything a row displays. Two rows with one stamp paint the same pixels.
     quint64 stamp()const{
         return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)^(qHash(nameColor)*43)^(quint64(edited)*47)
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
               |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
             ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
-            ^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1);
+            ^(quint64(editing)*53)^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1);
     }
 };
 struct TimelineInput {

@@ -98,7 +98,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         if(row.kind==social::TimelineRow::Kind::Card){f.body=y+M::CardGap;f.height=f.body+M::CardHeight+M::CardGap;return f;}
         if(row.groupStart){y+=M::GroupTop;if(!row.replyTo.isEmpty()){f.reply=y;y+=M::ReplyLine;}f.name=y;y+=M::NameLine;}
         else y+=M::GroupedTop;
-        f.body=y;y+=layout(row,width).height;
+        f.body=y;y+=row.editing>0?row.editing:layout(row,width).height;
         if(row.delivery==social::Delivery::Failed){f.note=y;y+=M::NoteLine;}
         f.height=y+M::Bottom;return f;
     }
@@ -302,10 +302,11 @@ public:
             painter->drawText(QRect(r.left(),r.top()+f.body+1,M::TextLeft-8,18),Qt::AlignRight|Qt::AlignVCenter,
                               message.delivery==social::Delivery::Sending?QString::fromUtf8("…"):message.delivery==social::Delivery::Failed?QString("!"):social::timelineClock(message.time,zone));
         }
+        if(message.editing<=0){   // while its author corrects it, the field lies where the text was
         painter->save();painter->translate(r.left()+M::TextLeft,r.top()+f.body);painter->setOpacity(waiting?.55:1);
         QAbstractTextDocumentLayout::PaintContext context;context.palette.setColor(QPalette::Text,D::color(D::TextSoft));
         context.clip=QRectF(0,0,bodyWidth(r.width()),layout(message,r.width()).height);
-        layout(message,r.width()).body->documentLayout()->draw(painter,context);painter->restore();
+        layout(message,r.width()).body->documentLayout()->draw(painter,context);painter->restore();}
         if(message.delivery==social::Delivery::Failed){
             painter->setFont(face(12));painter->setPen(D::color(D::Danger));
             painter->drawText(QRect(r.left()+M::TextLeft,r.top()+f.note,bodyWidth(r.width()),M::NoteLine),Qt::AlignLeft|Qt::AlignVCenter,

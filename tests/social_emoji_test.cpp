@@ -188,23 +188,28 @@ int main(int argc, char** argv)
     {
         expect(picker.isVisible() && picker.search()->text().isEmpty(), "opens ready for a search");
         const auto& sections = grid->sections();
-        expect(sections.size() == 5 + 9 && sections[0].title == "Prime gaps" && sections[0].tab == 1 && sections[5].title == "Smileys & Emotion" && sections[13].title == "Flags", "PGN's collection first, then the nine groups");
+        expect(sections.size() == 1 + 5 + 9 && sections[0].title == "Frequently used" && sections[0].tab == 0 && sections[1].title == "Prime gaps" && sections[1].tab == 1
+               && sections[6].title == "Smileys & Emotion" && sections[14].title == "Flags", "the most used first, then PGN's collection, then the nine groups");
+        expect(sections[0].cells.size() == SocialEmojiUse::Shown && sections[0].cells[0].text() == utf8("\U0001F600") && sections[0].cells[12].text() == ":gold:",
+               "before any pick, the usual ones: the grinning face first, some of PGN's among them");
         int cells = 0;
         for (const auto& section : sections) cells += int(section.cells.size());
-        expect(cells == 45 + emoji.all().size(), "every emoji is in the grid, once");
-        expect(!tab(0) && tab(1) && tab(10) && !tab(11), "one small tab for PGN and one for each group; none for the recent ones before a first pick");
-        expect(tab(1)->isChecked() && !tab(2)->isChecked(), "the tab of the category being read is the one pressed");
+        expect(cells == SocialEmojiUse::Shown + 45 + emoji.all().size(), "every emoji is in the grid");
+        expect(tab(0) && tab(1) && tab(10) && !tab(11), "one small tab for the most used, one for PGN and one for each group");
+        expect(tab(0)->isChecked() && !tab(1)->isChecked(), "the tab of the category being read is the one pressed");
         expect(grid->height() > 4000 && bar->maximum() > 3000, "one grid for all the categories, to scroll through");
         // Scrolling down passes from a category to the next, and the tabs follow.
-        bar->setValue(sections[5].top); QApplication::processEvents();
+        bar->setValue(sections[1].top); QApplication::processEvents();
+        expect(tab(1)->isChecked() && !tab(0)->isChecked(), "scrolled to PGN's collection, its tab is pressed");
+        bar->setValue(sections[6].top); QApplication::processEvents();
         expect(tab(2)->isChecked() && !tab(1)->isChecked(), "scrolled to the smileys, their tab is pressed");
-        bar->setValue(sections[6].top + 200); QApplication::processEvents();
+        bar->setValue(sections[7].top + 200); QApplication::processEvents();
         expect(tab(3)->isChecked() && !tab(2)->isChecked(), "scrolled further, the next tab is pressed");
         // A click on a tab brings its category to the top.
         tab(10)->click(); QApplication::processEvents();
-        expect(bar->value() == sections[13].top && tab(10)->isChecked() && !tab(3)->isChecked(), "a click on the tab of the flags shows the flags");
-        tab(1)->click(); QApplication::processEvents();
-        expect(bar->value() == 0 && tab(1)->isChecked(), "and a click on PGN's tab comes back to the top");
+        expect(bar->value() == sections[14].top && tab(10)->isChecked() && !tab(3)->isChecked(), "a click on the tab of the flags shows the flags");
+        tab(0)->click(); QApplication::processEvents();
+        expect(bar->value() == 0 && tab(0)->isChecked(), "and a click on the first tab comes back to the top");
     }
     {   // The search, and Enter for the first emoji found.
         picker.search()->setText("twin"); QApplication::processEvents();
@@ -216,22 +221,28 @@ int main(int argc, char** argv)
         QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
         QApplication::sendEvent(picker.search(), &enter); QApplication::processEvents();
         expect(picked == ":twin:" && times == 1 && !picker.isVisible(), "Enter takes the first emoji found and closes the picker");
-        expect(SocialEmojiRecent::list() == QStringList{":twin:"} && QSettings().value("social/emojiRecent").toStringList() == QStringList{":twin:"}, "what was picked is remembered");
+        expect(SocialEmojiUse::top().first() == ":twin:" && SocialEmojiUse::top().size() == SocialEmojiUse::Shown && SocialEmojiUse::top()[1] == utf8("\U0001F600")
+               && QSettings().value("social/emojiUse").toStringList().size() == 1, "what was picked takes the first place and is remembered; the usual ones follow");
     }
-    {   // Opened again: the recent ones first, and a click on an emoji.
+    {   // Opened again: what was picked comes first, and a click on an emoji.
         picker.openAbove(nullptr); QApplication::processEvents();
         const auto& sections = grid->sections();
-        expect(picker.search()->text().isEmpty() && sections.size() == 1 + 5 + 9 && sections[0].title == "Recently used" && sections[0].cells.size() == 1 && sections[0].cells[0].text() == ":twin:", "the recent ones come first");
-        expect(tab(0) && tab(0)->isChecked() && tab(1) && tab(10), "and have their tab");
+        expect(picker.search()->text().isEmpty() && sections.size() == 1 + 5 + 9 && sections[0].cells.size() == SocialEmojiUse::Shown && sections[0].cells[0].text() == ":twin:", "what was picked comes first");
         const int smileys = 6;
         bar->setValue(sections[smileys].top); QApplication::processEvents();
-        const QRect cell = grid->cellRect(smileys, 0);
-        expect(grid->cellAt(cell.center()).text() == utf8("\U0001F600") && !grid->cellAt(QPoint(cell.center().x(), sections[smileys].top + 5)).valid(), "a cell is its emoji; a title is none");
+        const QRect cell = grid->cellRect(smileys, 1);
+        expect(grid->cellAt(cell.center()).text() == emoji.all()[1].text && !grid->cellAt(QPoint(cell.center().x(), sections[smileys].top + 5)).valid(), "a cell is its emoji; a title is none");
         click(grid, cell.center());
-        expect(picked == utf8("\U0001F600") && times == 2 && !picker.isVisible(), "a click on an emoji picks it");
-        expect(SocialEmojiRecent::list() == QStringList({utf8("\U0001F600"), ":twin:"}), "the latest pick comes first");
-        for (int i = 0; i < 40; ++i) SocialEmojiRecent::add(emoji.all()[100 + i].text);
-        expect(SocialEmojiRecent::list().size() == SocialEmojiRecent::Most && SocialEmojiRecent::list().first() == emoji.all()[139].text, "three rows of recent ones, no more");
+        expect(picked == emoji.all()[1].text && times == 2 && !picker.isVisible(), "a click on an emoji picks it");
+        expect(SocialEmojiUse::top().mid(0, 2) == QStringList({emoji.all()[1].text, ":twin:"}), "picked as often, the latest comes first");
+        SocialEmojiUse::add(":twin:");
+        expect(SocialEmojiUse::top().mid(0, 2) == QStringList({":twin:", emoji.all()[1].text}), "picked more often, it comes first");
+        for (int i = 0; i < 200; ++i) SocialEmojiUse::add(emoji.all()[100 + i].text);
+        expect(SocialEmojiUse::top().size() == SocialEmojiUse::Shown && SocialEmojiUse::top().first() == ":twin:" && SocialEmojiUse::top()[1] == emoji.all()[299].text
+               && SocialEmojiUse::all().size() == SocialEmojiUse::Kept, "two rows shown, a bounded memory, the most picked still first");
+        // Kept as written: read again, the same order.
+        const auto lines = QSettings().value("social/emojiUse").toStringList();
+        expect(lines.size() == SocialEmojiUse::Kept && lines.first() == QStringLiteral("2\t3\t:twin:"), "the counts are kept on this computer");
     }
 
     // ---- Pictures, when a folder is given ----
@@ -243,9 +254,7 @@ int main(int argc, char** argv)
             expect(image.save(path), "a picture is saved");
             std::printf("%s\n", qPrintable(path));
         };
-        QSettings().remove("social/emojiRecent");
-        SocialEmojiRecent::list().clear();
-        for (const char* text : {":gap:", "\U0001F602", ":gold:", "\U0001F525", ":theorem:", "\U0001F44D", ":1132:", "\u2764\uFE0F"}) SocialEmojiRecent::list().append(utf8(text));
+        SocialEmojiUse::all().clear();   // as at a first opening: the usual ones
         SocialEmojiPicker shown;
         shown.openAbove(nullptr); QApplication::processEvents();
         save(shown.grab().toImage(), "emoji-1-selecteur-ouvert.png");
@@ -287,7 +296,6 @@ int main(int argc, char** argv)
             save(sheet(message, 584), "emoji-7-message-d-emojis-seuls.png");
         }
     }
-    QSettings().remove("social/emojiRecent");
     std::printf("social emoji: %d checks passed\n", checks);
     return 0;
 }

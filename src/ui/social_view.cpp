@@ -339,7 +339,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(tabs_->currentIndex()!=0)return;QVector<QWidget*> zones{channels_,pages_[0].list};if(membersPane_->isVisible())zones<<members_;zones<<pages_[0].draft;
         int current=-1;for(int i=0;i<zones.size();++i)if(zones[i]->hasFocus()||zones[i]->isAncestorOf(QApplication::focusWidget()))current=i;
         zones[(current+(backwards?zones.size()-1:1)+zones.size())%zones.size()]->setFocus();});}
-    auto* escape=new QShortcut(QKeySequence(Qt::Key_Escape),this);escape->setContext(Qt::WidgetWithChildrenShortcut);connect(escape,&QShortcut::activated,this,[this]{back(tabs_->currentIndex());});
+    auto* escape=new QShortcut(QKeySequence(Qt::Key_Escape),this);escape->setContext(Qt::WidgetWithChildrenShortcut);connect(escape,&QShortcut::activated,this,[this]{if(tabs_->currentIndex()==0&&!chatEditId_.isEmpty()){endEdit();return;}back(tabs_->currentIndex());});
     autosave_.setSingleShot(true);autosave_.setInterval(500);connect(&autosave_,&QTimer::timeout,this,[this]{saveDrafts();});
     updateAccess();for(int i=0;i<3;++i)loadEditor(i);
 }
@@ -761,7 +761,12 @@ void SocialView::renderChat(){
     input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=chatSaved_&&currentChannel().isEmpty()?savedChannel_:currentChannel();
     for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
     if(social::chainCardChannel(channel))input.cards=social::chainCardsOf(channel,chainGolds_?chainCardsFromChain_:chainCards_.cards());
-    if(!chat->setRows(social::timeline(input),[this]{filter(0);}))filter(0);
+    auto rows=social::timeline(input);
+    if(!chatEditId_.isEmpty()){   // the message being corrected keeps room for its field; gone, the correction ends
+        bool found=false;for(auto& row:rows)if(row.id==chatEditId_&&row.kind==social::TimelineRow::Kind::Message){row.editing=chatEditHeight_;found=true;}
+        if(!found){chatEditId_.clear();chatEditOriginal_.clear();chatEditText_.clear();chatEditHeight_=0;}}
+    if(!chat->setRows(rows,[this]{filter(0);}))filter(0);
+    placeEdit();
 }
 void SocialView::renderList(int i){
     if(i==0){renderChat();return;}
@@ -1731,18 +1736,78 @@ void SocialView::decide(QJsonArray decisions,QString doing,bool rehearse){
 // One's own message, corrected: the new text is signed like any message and takes the place of the old one in every
 // Horizon of this version. Older Horizons show it as a reply to the original.
 void SocialView::editMessage(const QString& id,const QString& text,const QString& channel){
-    auto* box=new QInputDialog(window());box->setObjectName("pgn-social-edit");box->setWindowTitle("Edit message");box->setLabelText("Your message. Formatting shows as its tags, for example [b]bold[/b].");
-    box->setInputMode(QInputDialog::TextInput);box->setOption(QInputDialog::UsePlainTextEditForTextInput);box->setTextValue(text);box->setOkButtonText("Save");box->setAttribute(Qt::WA_DeleteOnClose);box->setStyleSheet(SocialQuestionStyle());box->resize(560,280);
-    connect(box,&QInputDialog::textValueSelected,this,[this,id,text,channel](const QString& typed){
-        const auto next=typed.trimmed();if(next.isEmpty()||next==text||!services_.sendChat)return;
-        if(next.size()>3900){pageState(0,"denied",QString::fromUtf8("Not saved \u00b7 the message is too long"));return;}
-        const QPointer<SocialView> weak(this);const auto identity=identity_;pageState(0,"loading",QString::fromUtf8("Saving your edit\u2026"));
-        services_.sendChat({identity_,channel,QUuid::createUuid().toString(QUuid::WithoutBraces),social::chatEditMark()+next,{id}},[weak,identity](social::SendResult result){
-            if(!weak||weak->identity_!=identity||result.outcome==social::SendOutcome::Waiting)return;
-            if(result.outcome==social::SendOutcome::Rejected||result.outcome==social::SendOutcome::Uncertain){weak->pageState(0,"denied",QString::fromUtf8("Edit not saved \u00b7 ")+result.reason.left(160),result.reason);return;}
-            weak->pageState(0,"ready","Message edited");weak->read(0);});
-    });
-    box->open();
+    // Where the message is, as in Discord (Alex, 23 Dec 2026): its text becomes a field, with the two ways out under it.
+    if(id.isEmpty()||channel!=currentChannel()||!services_.sendChat)return;
+    endEdit();chatEditId_=id;chatEditOriginal_=text;chatEditText_=text;
+    const int lines=int(text.count(QChar('\n')))+1+int(text.size())/80;
+    chatEditHeight_=qBound(52,lines*20+20,196)+24;
+    renderChat();
+}
+// Leaves the correction without saving it.
+void SocialView::endEdit(){
+    if(chatEditId_.isEmpty())return;
+    chatEditId_.clear();chatEditOriginal_.clear();chatEditText_.clear();chatEditHeight_=0;renderChat();
+    if(pages_[0].draft->isEnabled())pages_[0].draft->setFocus(Qt::OtherFocusReason);
+}
+// The corrected text is signed like any message and takes the place of the old one in every Horizon of this version.
+// Older Horizons show it as a reply to the original.
+void SocialView::saveEdit(){
+    if(chatEditId_.isEmpty()||!services_.sendChat)return;
+    const QString next=chatEditText_.trimmed(),id=chatEditId_,was=chatEditOriginal_.trimmed(),room=currentChannel();
+    if(next.size()>3900){pageState(0,"denied",QString::fromUtf8("Not saved \u00b7 the message is too long"));return;}
+    endEdit();if(next.isEmpty()||next==was)return;
+    const QPointer<SocialView> weak(this);const auto identity=identity_;pageState(0,"loading",QString::fromUtf8("Saving your edit\u2026"));
+    services_.sendChat({identity_,room,QUuid::createUuid().toString(QUuid::WithoutBraces),social::chatEditMark()+next,{id}},[weak,identity](social::SendResult result){
+        if(!weak||weak->identity_!=identity||result.outcome==social::SendOutcome::Waiting)return;
+        if(result.outcome==social::SendOutcome::Rejected||result.outcome==social::SendOutcome::Uncertain){weak->pageState(0,"denied",QString::fromUtf8("Edit not saved \u00b7 ")+result.reason.left(160),result.reason);return;}
+        weak->pageState(0,"ready","Message edited");weak->read(0);});
+}
+namespace {
+// The field of a correction: Enter saves, Shift+Enter makes a new line, Escape leaves.
+class InlineEdit final:public SocialComposeEdit {
+public:
+    std::function<void()> save,cancel;
+protected:
+    void keyPressEvent(QKeyEvent* event)override{
+        if(event->key()==Qt::Key_Escape){if(cancel)cancel();return;}
+        if((event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter)&&!(event->modifiers()&Qt::ShiftModifier)){if(save)save();return;}
+        SocialComposeEdit::keyPressEvent(event);
+    }
+};
+}
+// Puts the field over the row being corrected, and takes it away when the correction is over. The delegate keeps the
+// room for it (TimelineRow::editing) and the list moves it with its row.
+void SocialView::placeEdit(){
+    auto* list=pages_[0].list;QListWidgetItem* row=nullptr;
+    if(!chatEditId_.isEmpty())for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()==chatEditId_){row=list->item(i);break;}
+    if(editHost_&&(!row||list->itemWidget(row)!=editHost_)){
+        for(int i=0;i<list->count();++i)if(list->itemWidget(list->item(i))==editHost_){list->removeItemWidget(list->item(i));break;}
+        editHost_.clear();
+    }
+    if(!row||editHost_)return;
+    int top=34;
+    if(auto* delegate=dynamic_cast<SocialMessageDelegate*>(list->itemDelegate())){
+        QStyleOptionViewItem option;option.rect=list->visualItemRect(row);
+        top=delegate->bodyOrigin(option,list->model()->index(list->row(row),0)).y()-option.rect.top();}
+    // Nothing of its own behind the field: the picture and the name of the author stay drawn by the row under it.
+    auto* host=new QWidget;host->setObjectName("pgn-social-inline-edit-host");host->setStyleSheet("QWidget#pgn-social-inline-edit-host{background:transparent;}");
+    auto* box=new QVBoxLayout(host);box->setContentsMargins(SocialMessageMetrics::TextLeft-9,qMax(0,top-6),SocialMessageMetrics::Right,2);box->setSpacing(1);
+    auto* field=new InlineEdit;field->setObjectName("pgn-social-inline-edit");field->setAccessibleName("Edit your message");field->setFrameShape(QFrame::NoFrame);
+    field->setStyleSheet(SocialDark::qss("QPlainTextEdit{background:@Surface;color:@Text;border:1px solid @BorderStrong;border-radius:8px;padding:4px 7px;selection-background-color:@AccentDim;}QPlainTextEdit:focus{border-color:@Accent;}"));
+    {QFont face("Segoe UI");face.setPixelSize(SocialMessageMetrics::BodyPixels);field->setFont(face);field->document()->setDefaultFont(face);}   // the font of the message it stands for
+    field->setWireSource(chatEditText_);
+    auto* hint=new QLabel;hint->setObjectName("pgn-social-inline-edit-hint");hint->setTextFormat(Qt::RichText);hint->setFixedHeight(18);
+    const QString link=QStringLiteral("<a href=\"%2\" style=\"color:%1;text-decoration:none;\">%2</a>").arg(SocialDark::css(SocialDark::Link));
+    hint->setText("escape to "+link.arg("cancel")+QString::fromUtf8(" \u00b7 enter to ")+link.arg("save"));
+    hint->setStyleSheet(SocialDark::qss("QLabel{color:@TextMuted;font:12px \"Segoe UI\";background:transparent;}"));
+    box->addWidget(field,1);box->addWidget(hint);
+    connect(field,&QPlainTextEdit::textChanged,this,[this,field]{chatEditText_=field->wireSource();});
+    // Not at once: both ways out take the field away, and they are called from inside it.
+    const auto later=[this](bool save){QTimer::singleShot(0,this,[this,save]{if(save)saveEdit();else endEdit();});};
+    field->save=[later]{later(true);};field->cancel=[later]{later(false);};
+    connect(hint,&QLabel::linkActivated,this,[later](const QString& chosen){later(chosen=="save");});
+    editHost_=host;list->setItemWidget(row,host);
+    auto cursor=field->textCursor();cursor.movePosition(QTextCursor::End);field->setTextCursor(cursor);field->setFocus(Qt::OtherFocusReason);
 }
 // The member's own profile picture. The file is only named here: the service reads it, cuts it to a square and
 // reduces it away from the interface, then signs and sends it. Every computer of this identity then shows it.

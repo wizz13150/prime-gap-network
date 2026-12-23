@@ -13,6 +13,9 @@
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QInputDialog>
+#include <QLabel>
+#include <QKeyEvent>
+#include <QPlainTextEdit>
 #include <QCheckBox>
 #include <QListWidget>
 #include <QMenu>
@@ -152,10 +155,14 @@ int main(int argc,char** argv){
     QAction* edit=nullptr;for(auto* action:ownMenu->actions())if(action->objectName()=="pgn-social-edit-message")edit=action;need(edit,"A member is not offered to edit their own message");
     save("chat-10-menu-de-son-message",{ownMenu});
     edit->trigger();ownMenu->hide();app.processEvents();
-    auto* editor=view.window()->findChild<QInputDialog*>("pgn-social-edit");need(editor,"Editing a message opens nothing");
-    editor->setTextValue("Well done! Roles, channels and moderation are decided here now, each decision signed by a wallet.");
-    save("chat-11-modifier-son-message",{editor});
-    editor->accept();for(int i=0;i<40;++i)app.processEvents();
+    // The correction is made where the message is: its text becomes a field, with the two ways out under it.
+    auto* editBox=view.findChild<QPlainTextEdit*>("pgn-social-inline-edit");
+    need(editBox&&editBox->isVisible()&&editBox->toPlainText().startsWith("Well done!")&&view.findChild<QLabel*>("pgn-social-inline-edit-hint"),"Editing a message does not open a field where the message is");
+    editBox->setPlainText("Well done! Roles, channels and moderation are decided here now, each decision signed by a wallet.");
+    save("chat-11-modifier-son-message");
+    {QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(editBox,&enter);}
+    for(int i=0;i<40;++i)app.processEvents();
+    need(!view.findChild<QPlainTextEdit*>("pgn-social-inline-edit"),"The field of a correction stays after it is saved");
     need(world.edits.contains(mine),"An edited message was not sent");
     save("chat-12-message-modifie");
     // Profile pictures: in the conversation and in the members column; who may remove messages may take one down.

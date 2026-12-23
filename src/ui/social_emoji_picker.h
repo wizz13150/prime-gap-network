@@ -4,7 +4,7 @@
 // name of the emoji under the pointer at the bottom. The tab of the category being read is the one shown pressed, and a
 // click on a tab brings its category to the top.
 //
-// PGN's own collection comes first, then the nine groups of Unicode. Nothing is read from the disk while it is open:
+// The emoji used most come first, then PGN's own collection, then the nine groups of Unicode. Nothing is read from the disk while it is open:
 // the pictures are inside the program (ui/social_emoji.h) and are decoded as they come into view.
 #include "ui/social_dark.h"
 #include "ui/social_emoji.h"
@@ -46,22 +46,67 @@ struct SocialEmojiCell {
     }
 };
 
-// The emoji picked lately, the latest first, kept from one opening of Horizon to the next.
-class SocialEmojiRecent {
+// The emoji a member uses most (Alex, 23 Dec 2026): the first thing the picker shows, so that the usual ones are one
+// click away. It starts from a list of common ones; every pick counts on this computer, and what is picked most takes
+// the first places. Kept on this computer only, from one opening of Horizon to the next.
+class SocialEmojiUse {
 public:
-    static constexpr int Most = 27;   // three rows of the grid
-    static QStringList& list()
+    static constexpr int Shown = 18;   // two rows of the grid
+    static constexpr int Kept = 120;
+    struct One { QString text; int count{}; qint64 last{}; };
+    static const QStringList& usual()
     {
-        static QStringList kept = [] { auto read = QSettings().value("social/emojiRecent").toStringList(); while (read.size() > Most) read.removeLast(); return read; }();
+        static const QStringList list = [] {
+            QStringList out;
+            for (const char* text : {"\U0001F600", "\U0001F602", "\U0001F44D", "\u2764\uFE0F", "\U0001F525", "\U0001F389", "\U0001F44F", "\U0001F64F", "\U0001F605",
+                                     "\U0001F914", "\U0001F440", "\U0001F680", ":gold:", ":gap:", ":merit:", ":record:", ":theorem:", ":audit:"})
+                out << QString::fromUtf8(text);
+            return out;
+        }();
+        return list;
+    }
+    // What was picked on this computer, the most picked first, the latest first among equals.
+    static QVector<One>& all()
+    {
+        static QVector<One> kept = [] {
+            QVector<One> read;
+            for (const auto& line : QSettings().value("social/emojiUse").toStringList()) {
+                const auto part = line.split(QChar('\t'));
+                if (part.size() == 3 && part[0].toInt() > 0 && !part[2].isEmpty() && read.size() < Kept) read.append({part[2], part[0].toInt(), part[1].toLongLong()});
+            }
+            sort(read);
+            return read;
+        }();
         return kept;
     }
     static void add(const QString& text)
     {
         if (text.isEmpty()) return;
-        auto& kept = list();
-        kept.removeAll(text); kept.prepend(text);
-        while (kept.size() > Most) kept.removeLast();
-        QSettings().setValue("social/emojiRecent", kept);
+        auto& kept = all();
+        qint64 latest = 0;
+        for (const auto& one : kept) latest = qMax(latest, one.last);
+        auto found = std::find_if(kept.begin(), kept.end(), [&](const One& one) { return one.text == text; });
+        if (found == kept.end()) { kept.append({text, 0, 0}); found = kept.end() - 1; }
+        found->count = qMin(found->count + 1, 1000000); found->last = latest + 1;
+        sort(kept);
+        while (kept.size() > Kept) kept.removeLast();
+        QStringList lines;
+        for (const auto& one : kept) lines << QString::number(one.count) + QChar('\t') + QString::number(one.last) + QChar('\t') + one.text;
+        QSettings().setValue("social/emojiUse", lines);
+    }
+    // What the picker shows first: the member's own, then the usual ones for the places left.
+    static QStringList top()
+    {
+        QStringList out;
+        for (const auto& one : all()) if (out.size() < Shown) out << one.text;
+        for (const auto& text : usual()) if (out.size() < Shown && !out.contains(text)) out << text;
+        return out;
+    }
+
+private:
+    static void sort(QVector<One>& list)
+    {
+        std::stable_sort(list.begin(), list.end(), [](const One& a, const One& b) { return a.count != b.count ? a.count > b.count : a.last > b.last; });
     }
 };
 
@@ -183,7 +228,13 @@ QPushButton[emojiTab="true"]:checked {background:@Selected;border-color:@BorderS
 QLabel#pgn-social-emoji-name {color:@Text;font:600 13px "Segoe UI";}
 QLabel#pgn-social-emoji-about {color:@TextMuted;font:12px "Segoe UI";}
 QLabel#pgn-social-emoji-credit {color:@TextFaint;font:11px "Segoe UI";}
+/* The scroll bar of the conversation (social_chat_style.h), the same here. */
 QScrollArea {background:@Surface;border:none;}
+QScrollBar:vertical {background:@Base;width:10px;margin:0;}
+QScrollBar::handle:vertical {background:@Border;min-height:28px;border-radius:5px;}
+QScrollBar::handle:vertical:hover {background:@BorderStrong;}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}
 )"));
         auto* all = new QVBoxLayout(this); all->setContentsMargins(1, 1, 1, 1); all->setSpacing(0);
         auto* top = new QHBoxLayout; top->setContentsMargins(10, 10, 10, 8);
@@ -198,7 +249,7 @@ QScrollArea {background:@Surface;border:none;}
         grid_ = new SocialEmojiGrid;
         scroll_ = new QScrollArea; scroll_->setObjectName("pgn-social-emoji-scroll"); scroll_->setWidget(grid_); scroll_->setWidgetResizable(false);
         scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn); scroll_->setFrameShape(QFrame::NoFrame);
-        scroll_->setFixedWidth(SocialEmojiGrid::Width + scroll_->verticalScrollBar()->sizeHint().width());
+        scroll_->setFixedWidth(SocialEmojiGrid::Width + 10);   // the grid and its scroll bar, 10 wide in the sheet above
         middle->addWidget(rail_); middle->addWidget(scroll_, 1); all->addLayout(middle, 1);
 
         auto* foot = new QWidget; foot->setObjectName("pgn-social-emoji-foot"); foot->setAttribute(Qt::WA_StyledBackground); foot->setFixedHeight(48);
@@ -221,13 +272,13 @@ QScrollArea {background:@Surface;border:none;}
         connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) { mark(value); });
         fill(); describe({});
     }
-    // Opens with its bottom right corner above `anchor`, inside the screen, ready for a search.
+    // Opens above `anchor`, their left sides in line, inside the screen, ready for a search.
     void openAbove(QWidget* anchor)
     {
         search_->clear(); fill(); describe({});
         scroll_->verticalScrollBar()->setValue(0);
         if (anchor) {
-            QPoint corner = anchor->mapToGlobal(QPoint(anchor->width(), 0)) - QPoint(width(), height() + 6);
+            QPoint corner = anchor->mapToGlobal(QPoint(0, 0)) - QPoint(0, height() + 6);
             if (const auto* screen = anchor->screen()) {
                 const QRect room = screen->availableGeometry();
                 corner.setX(qBound(room.left() + 4, corner.x(), qMax(room.left() + 4, room.right() - width() - 4)));
@@ -246,7 +297,7 @@ QScrollArea {background:@Surface;border:none;}
     }
 
 private:
-    enum { RecentTab = 0, PgnTab = 1, FirstGroupTab = 2 };
+    enum { MostTab = 0, PgnTab = 1, FirstGroupTab = 2 };
     static QIcon icon(const SocialEmojiCell& cell, qreal ratio)
     {
         QPixmap pixmap = QPixmap::fromImage(cell.image(qMax(1, qRound(22 * ratio))));
@@ -288,9 +339,9 @@ private:
             scroll_->verticalScrollBar()->setValue(0); mark(0);
             return;
         }
-        SocialEmojiGrid::Section recent{"Recently used", RecentTab, {}, 0};
-        for (const auto& text : SocialEmojiRecent::list()) { const auto cell = SocialEmojiCell::of(text); if (cell.valid()) recent.cells.append(cell); }
-        if (!recent.cells.isEmpty()) sections.append(recent);
+        SocialEmojiGrid::Section most{"Frequently used", MostTab, {}, 0};
+        for (const auto& text : SocialEmojiUse::top()) { const auto cell = SocialEmojiCell::of(text); if (cell.valid()) most.cells.append(cell); }
+        if (!most.cells.isEmpty()) sections.append(most);
         for (int i = 0; i < own.size(); ++i) {
             if (sections.isEmpty() || sections.last().tab != PgnTab || sections.last().title != own[i].group) sections.append(SocialEmojiGrid::Section{own[i].group, PgnTab, {}, 0});
             sections.last().cells.append(SocialEmojiCell{true, i});
@@ -299,14 +350,10 @@ private:
         for (int g = 0; g < emoji.groups().size(); ++g) sections.append(SocialEmojiGrid::Section{emoji.groups()[g], FirstGroupTab + g, {}, 0});
         for (int i = 0; i < emoji.all().size(); ++i) sections[base + emoji.all()[i].group].cells.append(SocialEmojiCell{false, i});
         grid_->setSections(sections);
-        // The tabs follow what there is to show: no "recently used" before the first pick.
-        if (tabs_->buttons().isEmpty() || bool(tabs_->button(RecentTab)) != !recent.cells.isEmpty()) {
-            // Not deleted here: this may run inside the click of one of them.
-            for (auto* button : tabs_->buttons()) { tabs_->removeButton(button); button->setObjectName({}); button->hide(); button->deleteLater(); }
-            while (auto* item = railBox_->takeAt(0)) delete item;
+        if (tabs_->buttons().isEmpty()) {
             const qreal ratio = devicePixelRatioF();
-            if (!recent.cells.isEmpty()) tab(RecentTab, "Recently used", icon(SocialEmojiCell::of(QString::fromUtf8("\U0001F552")), ratio));
-            tab(PgnTab, "PGN", icon(SocialEmojiCell{true, SocialPgnEmoji::indexOf("pgn")}, ratio));
+            tab(MostTab, "Frequently used", icon(SocialEmojiCell::of(QString::fromUtf8("\U0001F552")), ratio));
+            tab(PgnTab, "PGN", icon(SocialEmojiCell{true, SocialPgnEmoji::indexOf("gap")}, ratio));   // the gap: PGN's mark is too dark to be read at this size
             for (int g = 0; g < emoji.groups().size(); ++g) tab(FirstGroupTab + g, emoji.groups()[g], icon(emblem(emoji.groups()[g], g), ratio));
             railBox_->addStretch();
         }
@@ -336,7 +383,7 @@ private:
     {
         if (!cell.valid()) return;
         const QString text = cell.text();
-        SocialEmojiRecent::add(text);
+        SocialEmojiUse::add(text);
         const bool more = QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
         if (!more) hide();
         if (picked) picked(text);

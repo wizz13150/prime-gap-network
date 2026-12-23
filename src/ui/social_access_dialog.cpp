@@ -257,7 +257,8 @@ QWidget* SocialAccessDialog::rolesPage(){
     auto* editor=panel();auto* box=column(editor,14,10);roleTitle_=label({},"title");box->addWidget(roleTitle_);
     roleTabs_=new QTabWidget;roleTabs_->setObjectName("pgn-social-role-tabs");roleTabs_->setDocumentMode(true);roleTabs_->tabBar()->setDrawBase(false);box->addWidget(roleTabs_,1);
     // Display
-    auto* display=new QWidget;auto* db=column(display,4,10);db->addSpacing(6);db->addWidget(label("ROLE NAME","section"));
+    // In a scroll area: the Owners line adds two panels that do not fit the height of the window with the rest.
+    auto* display=new QWidget;display->setObjectName("pgn-social-settings-scroll");auto* db=column(display,4,10);db->addSpacing(6);db->addWidget(label("ROLE NAME","section"));
     roleName_=new QLineEdit;roleName_->setObjectName("pgn-social-role-name");roleName_->setMaxLength(32);db->addWidget(roleName_);
     db->addWidget(label("ROLE COLOUR","section"));auto* colours=new QHBoxLayout;colours->setSpacing(8);
     const auto swatch=[&](const QString& colour,const QString& tip){auto* out=new QToolButton;out->setProperty("pgnSwatch",true);out->setProperty("pgnColor",colour);out->setCheckable(true);out->setCursor(Qt::PointingHandCursor);out->setToolTip(tip);
@@ -291,7 +292,7 @@ QWidget* SocialAccessDialog::rolesPage(){
     roleDanger_=new QFrame;roleDanger_->setProperty("pgnDanger",true);auto* danger=column(roleDanger_,12,8);danger->addWidget(label("DELETE THIS ROLE","section"));
     danger->addWidget(label("Its members keep their other roles. What they decided with this role stays in force under your name, when you may decide it yourself.","note"));
     deleteRole_=key(QString::fromUtf8("Delete role\u2026"),"pgn-social-delete-role");deleteRole_->setProperty("pgn_danger",true);danger->addWidget(deleteRole_,0,Qt::AlignLeft);db->addWidget(roleDanger_);
-    roleTabs_->addTab(display,"Display");
+    {auto* around=new QScrollArea;around->setObjectName("pgn-social-role-display-scroll");around->setWidgetResizable(true);around->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);around->setWidget(display);roleTabs_->addTab(around,"Display");}
     // Permissions
     auto* scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);auto* inside=new QWidget;inside->setObjectName("pgn-social-settings-scroll");auto* pb=column(inside,4,8);pb->addSpacing(6);
     auto* ready=new QHBoxLayout;ready->setSpacing(8);ready->addWidget(label("Start from a profile:","note"));

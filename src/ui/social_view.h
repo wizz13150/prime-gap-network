@@ -141,6 +141,8 @@ private:
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
+    QString chatEditId_,chatEditOriginal_,chatEditText_;int chatEditHeight_{};   // one's own message being corrected where it is: its text before, its text now, the room kept
+    QPointer<QWidget> editHost_;                                                // the field of that correction, over its row
     void confirmLink(const QString& url);
     QString firstNewId_; // first message that arrived while the reader was in the history
     QString channel_;QVector<social::Channel> channelData_;std::optional<social::AccessSnapshot> access_;
@@ -157,6 +159,9 @@ public:
 private:
     void publishFace(const QString& file,bool remove);
     void editMessage(const QString& id,const QString& text,const QString& channel);
+    void endEdit();
+    void saveEdit();
+    void placeEdit();
     void askText(const QString& title,const QString& label,const QString& value,int limit,std::function<void(QString)> done);
     void confirm(const QString& title,const QString& body,const QString& act,std::function<void()> yes);
     QWidget* makeComposer(int index);

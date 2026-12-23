@@ -18,6 +18,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QRegularExpression>
 #include <QResource>
 #include <QSet>
@@ -283,7 +284,14 @@ private:
             const auto which = recipe.mid(8);
             const QIcon icon = which == "quad" ? quadrigantiumRosetteIcon()
                 : gapRosetteIcon(which == "gold" ? MeritTier::Gold : which == "silver" ? MeritTier::Silver : which == "bronze" ? MeritTier::Bronze : MeritTier::NearMiss, false);
-            icon.paint(&painter, QRect(0, 0, pixels, pixels), Qt::AlignCenter);
+            // The largest drawing Horizon has of it, brought to the height asked for.
+            QSize most;
+            for (const auto& size : icon.availableSizes()) if (size.height() > most.height()) most = size;
+            const QPixmap rosette = icon.pixmap(most.isValid() ? most : QSize(pixels, pixels));
+            if (rosette.isNull()) return;
+            QSizeF fit = rosette.size();
+            fit.scale(pixels, pixels, Qt::KeepAspectRatio);
+            painter.drawPixmap(QRectF((pixels - fit.width()) / 2, (pixels - fit.height()) / 2, fit.width(), fit.height()), rosette, QRectF(rosette.rect()));
             return;
         }
         painter.scale(pixels / 36., pixels / 36.);

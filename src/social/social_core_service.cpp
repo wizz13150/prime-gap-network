@@ -48,7 +48,7 @@ struct CoreSocialService::Impl {
  // disk, and resolved the same way by every Horizon (social_governance.h). Nothing here trusts the interface. ----
  struct Decision{QByteArray message;QString signature;bool verified{};int tries{};qint64 retryAt{};};
  QMap<QString,Decision> decisions;QMap<QString,gov::Event> rulings;std::shared_ptr<const gov::State> governance;
- QString decisionsPath;QThreadPool worker;bool decisionsRead{},decisionsDirty{},checkingSaved{},picturing{},resolving{},resolveAgain{};
+ QString decisionsPath;QThreadPool worker;bool decisionsRead{},decisionsUnsaved{},decisionsDirty{},checkingSaved{},picturing{},resolving{},resolveAgain{};
  qint64 startedMs{},pictureDue{},pictureHold{},pictureTime{},recordsSincePicture{};int savedChecked{};
  using SavedRows=QVector<QPair<QByteArray,QString>>;
  struct Saved{SavedRows rows;QSet<QString> owners;QHash<QString,QString> groups;};
@@ -267,7 +267,8 @@ struct CoreSocialService::Impl {
   rulings.insert(id,*event);decisions.insert(id,{message,signature,true});return true;
  }
  void saveDecisions(){
-  if(decisionsPath.isEmpty()||!decisionsRead)return;   // never write over a file that was not read yet
+  if(decisionsPath.isEmpty())return;
+  if(!decisionsRead){decisionsUnsaved=true;return;}   // never write over a file that was not read yet: written once it is
   QJsonArray named;QJsonObject grouped;if(!context.ownerMiners.isEmpty()){for(const auto& code:owners)named.append(code);for(auto it=ownerGroups.cbegin();it!=ownerGroups.cend();++it)grouped.insert(it.key(),*it);}
   worker.start([file=decisionsPath,genesis=context.identity.genesis,rows=decisions,named,grouped]{
    QJsonArray list;for(const auto& row:rows)list.append(QJsonObject{{"message",QString::fromUtf8(row.message)},{"signature",row.signature}});
@@ -300,7 +301,8 @@ struct CoreSocialService::Impl {
     for(const auto& code:saved.owners){const auto miner=saved.groups.value(code);if(!p.context.ownerMiners.contains(miner))continue;p.owners.insert(code);p.ownerGroups.insert(code,miner);}
     p.resolveDecisions();}
    for(const auto& row:rows){const auto id=fields(row.first).value("event_id").toString();if(!p.decisions.contains(id))p.decisions.insert(id,{row.first,row.second,false});}
-   p.decisionsRead=true;p.checkSavedDecision();
+   p.decisionsRead=true;if(p.decisionsUnsaved){p.decisionsUnsaved=false;p.saveDecisions();}   // what arrived while the file was being read
+   p.checkSavedDecision();
   });
  }
  // What the disk says is checked like what the relay says: its signature goes to the wallet, one at a time.

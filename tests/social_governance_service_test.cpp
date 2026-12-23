@@ -165,7 +165,7 @@ int main(int argc,char** argv){
   expect(govern(service,me,{gov::ops::category({"guests","Guests",10}),gov::ops::room(mersenne)}).accepted,"An owner cannot create a channel");
   expect(waitFor([&]{const auto v=chat(service,me);for(const auto& c:*v.channels)if(c.id=="mersenne")return true;return false;}),"A created channel is not in the rail");
   bool sent=false;service.services().sendChat({me,"mersenne","77777777-7777-4777-8777-777777777777","hello mersenne"},[&](SendResult r){sent=r.outcome==SendOutcome::Posted||r.outcome==SendOutcome::Accepted;});
-  expect(sent,"Nobody can write in a created channel");
+  expect(waitFor([&]{return sent;}),"Nobody can write in a created channel");   // answered once the message is safe on disk
   mersenne.name="mersenne-forum";mersenne.category="guests";mersenne.rules.insert("everyone",gov::Rule{{},{gov::perm::Send}});mersenne.rules.insert("og",gov::Rule{{gov::perm::Send},{}});mersenne.rulesSince=now();
   expect(govern(service,me,{gov::ops::room(mersenne)}).accepted,"An owner cannot restrict a channel");
   expect(waitFor([&]{const auto g=chat(service,me).governance;return g->rooms.value("mersenne").name=="mersenne-forum";}),"A renamed channel kept its old name");
@@ -208,7 +208,7 @@ int main(int argc,char** argv){
   // The restricted channel says why they cannot write there.
   s=chat(service,mine.identity,"mersenne");expect(s.chatSend&&!s.chatSend->allowed&&!s.chatSend->reason.isEmpty(),"A channel closed to someone does not say so");
   const int sentBefore=node.submitted;bool rejected=false;QString why;service.services().sendChat({mine.identity,"mersenne","88888888-8888-4888-8888-888888888888","let me in"},[&](SendResult r){rejected=r.outcome==SendOutcome::Rejected;why=r.reason;});
-  expect(rejected&&!why.isEmpty()&&node.submitted==sentBefore,"A message that every Horizon would hide was sent anyway");
+  expect(waitFor([&]{return rejected;})&&!why.isEmpty()&&node.submitted==sentBefore,"A message that every Horizon would hide was sent anyway");
   service.stop();
  }
  // Restart with a node that has forgotten everything: the decisions kept on disk are checked again and applied.
