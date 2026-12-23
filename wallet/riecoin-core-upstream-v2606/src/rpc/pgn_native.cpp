@@ -760,12 +760,16 @@ RPCMethod getpgnscientifictemplate(){
   manager.GenerateCoinbaseCommitment(block,&tip);
   auto options=node::ReadMiningArgs(EnsureAnyArgsman(request.context));
   if(!options)throw JSONRPCError(RPC_MISC_ERROR,"Local block assembly options invalid");
-  if(!early.empty()){
-   const auto added=GetSizeOfCompactSize(early.size())+early.size();
-   const auto cap=std::min<uint64_t>(options->block_max_weight.value_or(MAX_BLOCK_WEIGHT),MAX_BLOCK_WEIGHT);
-   if(added>=cap || GetBlockWeight(block)>cap-added)
+  {
+   // What the Gold block leaves of its 2 MB goes to the waiting transactions, counted by weight: never less than
+   // their size, so they cannot push the block over its limit. 32 units: growth of the transaction count.
+   const uint64_t added=early.empty()?0:GetSizeOfCompactSize(early.size())+early.size();
+   const uint64_t held=GetSerializeSize(TX_WITH_WITNESS(block))+added+32;
+   if(held>MAX_BLOCK_SERIALIZED_SIZE)
     throw JSONRPCError(RPC_INVALID_PARAMETER,"Early Gold witness would exceed the block budget");
-   options->block_max_weight=cap-added;
+   const uint64_t transactions=std::min<uint64_t>(options->block_max_weight.value_or(MAX_BLOCK_SERIALIZED_SIZE),
+    MAX_BLOCK_SERIALIZED_SIZE-held);
+   options->block_max_weight=GetBlockWeight(block)+32+transactions;
   }
   auto selected=node::BlockAssembler{active,&EnsureAnyMemPool(request.context),*options}.SelectTransactionsForBlock(std::move(block));
   CAmount actual_fees{};
@@ -794,7 +798,7 @@ RPCMethod getpgnscientifictemplate(){
     block.hashMerkleRoot=BlockMerkleRoot(block);
   }
   block.fChecked=false;block.checked_amount_max.reset();block.m_checked_merkle_root=false;block.m_checked_witness_commitment=false;
-  if(GetBlockWeight(block)>MAX_BLOCK_WEIGHT)throw JSONRPCError(RPC_INVALID_PARAMETER,"Final candidate exceeds block weight");
+  if(GetBlockWeight(block)>MAX_BLOCK_WEIGHT||GetSerializeSize(TX_WITH_WITNESS(block))>MAX_BLOCK_SERIALIZED_SIZE)throw JSONRPCError(RPC_INVALID_PARAMETER,"Final candidate exceeds block weight");
   const auto finalCheck=VerifyNativeCandidateBlockScience(active.CoinsTip(),tip,history.archive,block,budget);
   const auto finalQuote=finalCheck.candidate?PrepareNativeScienceMonetaryPlan(active.CoinsTip(),tip,block,*finalCheck.candidate,*money.policy,&audit_context):std::nullopt;
   if(!finalQuote||!VerifyNativeScienceCoinbase(*finalQuote,block,actual_fees))throw JSONRPCError(RPC_VERIFY_ERROR,"Final native candidate verification failed");

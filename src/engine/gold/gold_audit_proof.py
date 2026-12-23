@@ -52,15 +52,16 @@ MAX_GOLD_CLAIM_HEX = 2 * (MAX_SIGNATURE_BYTES + MAX_SCRIPT_WORK_BYTES + 650)
 MAX_REPORT_BATCH = 1 << 16
 MAX_EARLY_GOLD_RECEIPTS_PER_BLOCK = 2_500
 
-# Core charges four units for each base byte and allows 2,000,000 units.
+# Core allows 2 MB a block, audit witness included (MAX_BLOCK_SERIALIZED_SIZE; 500 KB of base bytes before Beta 144).
 # Reserve every possible audit payout output (128, with an amount and a
 # CompactSize-prefixed script) plus the remaining header and coinbase fields.
-GOLD_MAX_BASE_BYTES = 2_000_000 // 4
+GOLD_MAX_BASE_BYTES = 2_000_000
 GOLD_BLOCK_RESERVE_BYTES = 4096 + 128 * (8 + 3 + MAX_SCRIPT_WORK_BYTES)
 # What the reports of a new batch leave to the Gold proof (about 5 KB, never more than 6 on the bench of 22 Dec 2026),
 # to the answers of the reports before (0.6 KB each) and to the rosettes. The longest proof accepted anywhere, 262 KB,
-# left room for 42 reports, while 25 miners finish 70 tickets in ten minutes: 77 fit now.
-GOLD_BATCH_REST_BYTES = 128 * 1024
+# left room for 42 reports, while 25 miners finish 70 tickets in ten minutes. Measured on the real chain (23 Dec 2026):
+# 330 KB of rosettes a block, 3.7 KB a report and 1.2 KB for its two answers. About 300 reports fit with them.
+GOLD_BATCH_REST_BYTES = 768 * 1024
 
 
 def publication_receipt_budget(proof, claim):

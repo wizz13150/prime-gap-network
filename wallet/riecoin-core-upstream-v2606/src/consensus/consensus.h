@@ -12,10 +12,11 @@
 #include <cstdint>
 #include <cstdlib>
 
-/** The maximum allowed size for a serialized block, in bytes (only for buffer size limits) */
+/** The maximum allowed size for a serialized block, in bytes: 2 MB, witness included (network rule, 23 Dec 2026) */
 static const unsigned int MAX_BLOCK_SERIALIZED_SIZE = 2000000;
-/** The maximum allowed weight for a block, see BIP 141 (network rule) */
-static const unsigned int MAX_BLOCK_WEIGHT = 2000000;
+/** The maximum allowed weight for a block, see BIP 141 (network rule). Gold reports and rosettes are base bytes, four
+ *  units each: the 2,000,000 units taken over from Riecoin left them 500 KB, not 2 MB. The size above is the real limit. */
+static const unsigned int MAX_BLOCK_WEIGHT = 4 * MAX_BLOCK_SERIALIZED_SIZE;
 /** The maximum allowed number of signature check operations in a block (network rule) */
 static const int64_t MAX_BLOCK_SIGOPS_COST = 40000;
 /** Coinbase transaction outputs can only be spent after this number of new blocks (network rule) */

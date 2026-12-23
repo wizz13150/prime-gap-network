@@ -114,7 +114,7 @@ inline std::optional<std::vector<VerifiedPrivateGoldReceipt>> ReadPrivateGoldBat
         if (!single) return {};
         return std::vector<VerifiedPrivateGoldReceipt>{std::move(*single)};
     }
-    if (!manager.m_options.pgn_candidate_science_budget || payload.size()>MAX_BLOCK_WEIGHT)
+    if (!manager.m_options.pgn_candidate_science_budget || payload.size()>MAX_BLOCK_SERIALIZED_SIZE)
         return {};
     const auto& policy=*manager.m_options.pgn_candidate_science_budget;
     DataStream wire{std::as_bytes(payload.subspan(CompactEarlyBatchTag.size()))};

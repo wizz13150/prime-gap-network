@@ -4556,6 +4556,10 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     if (GetBlockWeight(block) > maxBlockWeight) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-weight", strprintf("%s : weight limit failed", __func__));
     }
+    // The weight counts a witness byte once and a base byte four times: this keeps the whole block within 2 MB.
+    if (block.nTime > 1706630867 && ::GetSerializeSize(TX_WITH_WITNESS(block)) > MAX_BLOCK_SERIALIZED_SIZE) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-size", strprintf("%s : size limit failed", __func__));
+    }
 
     return true;
 }

@@ -1125,7 +1125,7 @@ class PlannedGoldSettlement:
                     witness = None
                     open_audits = getattr(g, "open_audits", None)
                     if g.early_audit_challenges is not None or open_audits is not None:
-                        witness_budget = 4 * remaining - 9
+                        witness_budget = remaining - 9
                         # Issuer-free chains (plan 81 step 3): the open audit receipts this node holds.
                         # The early broker stays on there for ticket authorizations: open audits come first.
                         if witness_budget > 0:
@@ -1134,9 +1134,8 @@ class PlannedGoldSettlement:
                             else:
                                 witness = g.early_audit_challenges.collect(head, request, witness_budget)
                         if witness is not None:
-                            # Keep the existing CompactSize allowance. Round witness weight
-                            # up to whole base bytes before allowing any rosette output.
-                            remaining -= (len(witness) // 2 + 9 + 3) // 4
+                            # The witness counts in the 2 MB of the block like any other byte.
+                            remaining -= len(witness) // 2 + 9
                     if self.rosettes is not None and remaining > 0:
                         try:
                             rosette_script = self.rosettes.for_block(parent, remaining, proof=proof)
