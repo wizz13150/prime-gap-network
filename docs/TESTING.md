@@ -1,35 +1,74 @@
-# Horizon Gold testnet tester guide
+# PGN Horizon tester guide
 
-Download the complete Gold testnet build for your operating system from [Horizon releases](https://github.com/wizz13150/prime-gap-network/releases/tag/horizon-gold-testnet-42cb3b161536136a-components), then extract the complete folder.
+This guide is for the Gold testnet. Its coins, tPGN, have no value.
 
-- On Windows, launch `PGN-Horizon/PGN-Horizon.exe`.
-- On Ubuntu, run `./launch-horizon.sh` from the extracted `PGN-Horizon` folder. To compile from source, follow [BUILDING.md](BUILDING.md).
+## 1. Before you start
 
-Do not launch a component-update ZIP as the application. Older alpha packages use an older testnet epoch.
+To mine, you need an NVIDIA card and its driver:
 
-1. With no wallet configured, Horizon selects Wallet and opens Wallet management automatically. Create a new testnet wallet or open an existing Core data folder there. Existing configured wallets reopen normally.
-2. Choose **Full Node** to synchronize and validate the Gold chain, or **Light Miner** to use the configured Gold gateway without local chain synchronization. The two roles use the same mining and audit rules.
-3. Choose your public profile name. Mining and audit work require no manual admission or diagnostic recording. Core checks the signatures and submitted work automatically. Never share wallet files or credentials.
-4. Turn a local GPU ON. Observe the current work role, search progress, report state and audits. The Mining history counts discoveries observed by your client. The chain explorer counts accepted Gold blocks. Network Work shows reports awaiting audits and the number of audit slots they represent. The Wallet shows available and immature balances separately.
-5. For feedback, start Diagnostics recording, reproduce the issue, stop and Save ZIP. Record GPU performance while computation is running. Include OS/driver, device, displayed versions and approximate event time. Diagnostics remain local until you send them.
-6. For scientific data, use Number Lens → Native GPU observations → Export results (CSV). The archive preserves exact endpoints, gap sizes, counts and provenance. Its manifest identifies historical data that was not retained.
+- Windows, 64-bit: RTX 30, RTX 40 or RTX 50 series. RTX 40 support is not yet confirmed by a tester: tell us if it works for you.
+- Ubuntu 24.04, 64-bit: RTX 30 or RTX 50 series.
 
-Updates are optional and authenticated. Choose components or the complete update and confirm application. Horizon drains its own workers and restarts the affected application when necessary; wallet data remains outside component payloads.
+Without such a card, you can still run a Full Node.
 
-CPU/Huge pages and additional hardware remain wider qualification work. On Windows the account needs Lock pages in memory before a newly signed-in worker can use large pages. Running as administrator alone does not grant a missing account right. The card turns green only for actual confirmed large-page allocations. This preview has no one-click account-right setup assistant.
+## 2. Install
 
-This testnet uses tPGN. Audit assignment and execution happen off chain. Validated Gold blocks carry the data Core uses to check the chain during synchronization. The leaderboard displays Gold and rosette claims recorded in accepted blocks.
+Download the latest version from the [releases page](https://github.com/wizz13150/prime-gap-network/releases). Do not download the files named `components`: they are for the built-in updater.
 
-Never send wallet.dat, private keys, authentication cookies, private audit answers or entire work folders as an ordinary diagnostic report. The coordinator can observe accepted network reports and peer protocol behavior, not remotely control a tester's computer.
+**Windows**
 
-## Mining and startup status
+1. Extract the whole `PGN-Horizon-<version>-Windows-x64.zip`.
+2. Run `PGN-Horizon\PGN-Horizon.exe`.
 
-CPU mining may stay OFF while GPU mining is ON. Recording Diagnostics is optional and is never a prerequisite for starting either device. The network may allocate audit service before a new search ticket; audit computation is real GPU work in the same resident worker. Follow the device role and progress rather than the “Records to submit” comparison area, whose waiting message concerns external record checking.
+**Ubuntu 24.04**
 
-One connected peer can be enough for synchronization; the peer count is not a count of other miners. The current packages require no manual miner approval. Use the delivered Core component so native work validation matches the current testnet rules. Normal updates retain existing chain history and wallet data.
+```sh
+sudo apt install ca-certificates qt6-qpa-plugins libqt6webenginewidgets6 libqt6webenginecore6-bin libsecret-1-0
+tar -xzf PGN-Horizon-<version>-Ubuntu24.04-x64.tar.gz
+cd PGN-Horizon
+./launch-horizon.sh
+```
 
-If a device returns from Starting to OFF, copy the status text and export a diagnostic ZIP. The current process diagnostics retain bounded launch failures, stderr and exit information from before recording started; do not send wallet files, private keys or authentication cookies. Physical SM120 startup remains subject to the tester's actual result.
+Start Horizon from your normal account, not with `sudo`. In Light Miner mode, Horizon keeps its signing key in the Secret Service of your desktop (for example GNOME Keyring).
 
-## Authenticated updater recovery
+## 3. First start
 
-In the updater SDK environment from `docs/BUILDING.md`, run `python -I tests/test_update_fetch_recovery.py` and `python -I tests/test_authenticated_updates.py`. These suites require the updater dependencies and are separate from the default CTest set. They exercise temporary HTTP failure recovery, partial-body rejection, preserved 404 handling, and authoritative TUF length/hash checks after a retry. A successful metadata check or preparation is not an installation test.
+1. Choose the mode. **Full Node** keeps its own copy of the chain and is the default. **Light Miner** mines without it. You can switch later; Horizon restarts.
+2. Open **WALLET** and set up a receiving address. Your rewards are paid there.
+3. Choose your public name in the profile, at the top right.
+4. Open **01 MINING** and turn your card on.
+
+No registration or approval is needed.
+
+A Full Node uses TCP port **31569**. Opening it in your firewall or router lets other nodes reach yours. You can mine without doing so.
+
+## 4. Follow your work
+
+- **01 MINING**: your card, its current ticket and the gaps it finds.
+- **02 NETWORK WORK**: the tickets and audits of the network.
+- **03 NUMBER LENS**: the gaps published on the chain.
+- **WALLET**: your balance and the block explorer. New rewards must mature before you can spend them.
+
+To export your own results, open the profile menu at the top right, then **Scientific archive** > **Native GPU observations** > **Export results (CSV)**.
+
+## 5. Update
+
+Click **Updates** at the bottom of the window. Select the components, download them, then choose **Restart and install**. Your wallet is kept.
+
+Please stay on the latest version: an older one may stop following the chain when a rule changes.
+
+## 6. Known limits
+
+- **No mining on the processor.** Only the graphics cards listed above can mine.
+- **No card in another PC.** Horizon mines with the cards of the computer it runs on. Install it on each computer that mines.
+- **No RTX 40 on Ubuntu.** These cards mine on Windows only.
+- AMD and Intel cards, and NVIDIA cards older than the RTX 30 series, are not supported.
+
+## 7. Report a problem
+
+1. Open **05 DIAGNOSTICS** > **Advanced tools** and press **Save ZIP**. You do not need to record first.
+2. Post the file on [Discord](https://discord.gg/qZ2DerDMXQ) with your system, your card and the time of the problem.
+
+The ZIP leaves out wallet files, keys and chat messages, and hides names and IP addresses. Never send a wallet file, a private key or a password.
+
+To build Horizon yourself, see [BUILDING.md](BUILDING.md).

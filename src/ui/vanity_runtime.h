@@ -16,6 +16,18 @@ enum class VanityRuntimeCheck {
  // digest, size and times); hash again when anything differs.
  ReuseVerified,
 };
+// The generator every Windows package ships, described here instead of in a runtime.json: the installed updaters refuse a
+// *.json in the interface component. Both files travel with this program, so their digests change together.
+inline QJsonObject shippedVanityProfile(){
+#ifdef Q_OS_WIN
+ return {{"schema","pgn-vanity-runtime-1"},{"executable","pgn-vanity-session.exe"},
+  {"sha256","5f977a1e5348923629e41a9a1c80d40c80435b48f66e839acd6433f87df3ea53"},
+  {"local_gpu_module","EngineRuntime/vanity/pgn-vanity-gpu.dll"},
+  {"local_gpu_module_sha256","a719a4250b27f51935e998cf415469db0d55044bbac624ecd788adc7a1544233"}};
+#else
+ return {};
+#endif
+}
 // Deployment resolution only. No key access, process launch or mutable state.
 // Reads up to 192 MiB: call it on a worker thread, never on the UI thread.
 inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& dataRoot,const QString& applicationDir,
@@ -33,8 +45,11 @@ inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& data
   specPath=base+"/EngineRuntime/vanity/runtime.json";
   if(!QFileInfo::exists(specPath)){base=applicationDir;specPath=base+"/EngineRuntime/vanity/runtime.json";}
  }
- QFile spec(specPath);if(!spec.open(QIODevice::ReadOnly)||spec.size()>8192)fail("Generator deployment unavailable.");
- auto profile=QJsonDocument::fromJson(spec.readAll()).object();
+ QJsonObject profile;
+ if(QFile spec(specPath);spec.exists()||privateProfile){
+  if(!spec.open(QIODevice::ReadOnly)||spec.size()>8192)fail("Generator deployment unavailable.");
+  profile=QJsonDocument::fromJson(spec.readAll()).object();
+ }else if(profile=shippedVanityProfile();profile.isEmpty())fail("Generator deployment unavailable.");
  if(profile.value("schema")!="pgn-vanity-runtime-1")fail("Generator deployment schema is invalid.");
  const auto resolve=[&](const QString& input){return QFileInfo(QDir::isAbsolutePath(input)?input:QDir(base).filePath(input)).canonicalFilePath();};
  const auto checkedHash=[&](const QString& path,const QString& expected,qint64 limit){
