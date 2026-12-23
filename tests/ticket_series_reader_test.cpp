@@ -1,12 +1,96 @@
 #include "ui/ticket_series_reader.h"
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QList>
+#include <QTemporaryDir>
+#include <QThread>
 #include <iostream>
 #include <stdexcept>
 
 using pgn::ui::TicketSeriesReader;
 static void check(bool valid) {
     if (!valid) throw std::runtime_error("Ticket graph read failed");
+}
+
+// A start after another one: the graph shows from the kept file before the node answers, and only the new blocks are read.
+static void keptBetweenStarts(QCoreApplication& app) {
+    const QString a(64, 'a'), b(64, 'b'), c(64, 'c'), genesis(64, '5');
+    QTemporaryDir folder;
+    const auto file = folder.filePath("runtime/ticket-curve.json");
+    struct Start {
+        TicketSeriesReader reader;
+        QList<QJsonObject> messages;
+        TicketSeriesReader::Reply reply;
+        int offset = -1, limit = -1, requests = 0;
+        Start(const QString& path, const QString& chain) {
+            reader.keepIn(path, chain);
+            reader.read = [this](int first, int size, TicketSeriesReader::Reply done) {
+                ++requests; offset = first; limit = size; reply = std::move(done);
+            };
+            reader.publish = [this](QJsonObject message) { messages.append(message); };
+        }
+        void answer(const QString& tip, int height, const QString& previous) {
+            QJsonArray rows;
+            for (int i = 0; i < qMin(limit, height-offset); ++i)
+                rows.append(QJsonArray{1800000000 + 600*(height-offset-i), (height-offset-i) % 3});
+            reply({{"state",QJsonObject{{"bestblockhash",tip},{"height",height}}},
+                   {"previous",previous},{"offset",offset},{"blocks",rows}}, {});
+        }
+    };
+    const auto until = [&](const std::function<bool()>& ready) {
+        QElapsedTimer waited; waited.start();
+        while (!ready() && waited.elapsed() < 5000) { app.processEvents(); QThread::msleep(2); }
+        check(ready());
+    };
+    const auto heightKept = [&] { return TicketSeriesReader::unpack(file, genesis).value("height").toInt(); };
+    {
+        Start first(file, genesis);
+        first.reader.open();
+        first.reader.observe(a, 300); // the head arrives while the missing file is looked for
+        until([&] { return first.requests == 1; });
+        check(first.messages.size() == 1 && first.messages[0]["action"] == "loading");
+        first.answer(a, 300, genesis);
+        until([&] { return heightKept() == 300; });
+    }
+    {
+        Start second(file, genesis);
+        second.reader.open();
+        until([&] { return !second.messages.isEmpty(); });
+        check(second.requests == 0 && second.messages[0]["action"] == "blocks" && second.messages[0]["done"].toBool());
+        check(second.messages[0]["tip"] == a && second.messages[0]["blocks"].toArray().size() == 300);
+        second.reader.observe(b, 302);
+        check(second.requests == 1 && second.offset == 0 && second.limit == 2);
+        check(second.messages.size() == 1); // the graph stays on screen meanwhile
+        second.reply({}, "busy"); // the node is still starting: nothing is taken away
+        check(second.messages.size() == 1);
+        second.reader.stop();
+        second.reader.observe(b, 302);
+        second.answer(b, 302, a);
+        check(second.messages.last()["extend"].toBool() && second.messages.last()["done"].toBool());
+        until([&] { return heightKept() == 302; });
+        const auto rows = TicketSeriesReader::unpack(file, genesis).value("blocks").toArray();
+        for (int i = 0; i < rows.size(); ++i) check(rows[i].toArray()[0].toInteger() == 1800000000 + 600*(302-i));
+        // The page starts again: it is given the whole series, without a read.
+        second.reader.reset();
+        second.reader.open();
+        check(second.requests == 2 && !second.messages.last()["extend"].toBool() &&
+              second.messages.last()["blocks"].toArray().size() == 302);
+    }
+    {
+        Start third(file, genesis); // the kept branch lost: everything is replaced
+        third.reader.open();
+        until([&] { return !third.messages.isEmpty(); });
+        third.reader.observe(c, 303);
+        third.answer(c, 303, a);
+        until([&] { return third.requests == 2; });
+        check(third.offset == 0 && third.limit == 303);
+        third.answer(c, 303, genesis);
+        check(!third.messages.last()["extend"].toBool());
+        until([&] { return heightKept() == 303; });
+    }
+    check(TicketSeriesReader::unpack(file, QString(64, '6')).isEmpty()); // another chain
+    { QFile cut(file); check(cut.open(QIODevice::ReadWrite) && cut.resize(cut.size() / 2)); }
+    check(TicketSeriesReader::unpack(file, genesis).isEmpty());
 }
 
 int main(int argc, char** argv) {
@@ -69,5 +153,6 @@ int main(int argc, char** argv) {
     reader.observe(c, 0);
     answer(c, 0, genesis);
     check(messages.last()["done"].toBool() && messages.last()["blocks"].toArray().isEmpty());
-    std::cout << "PASS ticket series, cancellation, fork replacement and genesis\n";
+    keptBetweenStarts(app);
+    std::cout << "PASS ticket series kept between starts, cancellation, fork replacement and genesis\n";
 }
