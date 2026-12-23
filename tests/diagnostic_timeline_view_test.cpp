@@ -12,6 +12,10 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QClipboard>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QTableWidget>
 
@@ -84,6 +88,41 @@ int main(int argc, char** argv)
         filter->setCurrentIndex(0);
         need(visibleRows(table) == 5, "all again");
         need(view->findChild<QLabel*>("pgn-timeline-count")->text() == "5 of 5 event(s)", "count");
+
+        // The facts are words; the exact record is in the tooltip and in the copy.
+        need(table->item(1, 2)->text().contains("by: device card") && !table->item(1, 2)->text().contains('{'), "readable facts");
+        auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
+        need(search, "search");
+        search->setText("refused address");
+        need(visibleRows(table) == 1 && !table->isRowHidden(1), "every word is looked for, in the sentence and its facts");
+        search->setText("nothing like this");
+        need(visibleRows(table) == 0 && empty->isVisible() && empty->text().contains("Clear the search"), "no result says what to do");
+        search->clear();
+        need(visibleRows(table) == 5 && !empty->isVisible(), "all back");
+
+        // A click on a track: what happened at that moment; a second click, or the button, shows everything again.
+        auto* mining = view->findChild<QWidget*>("pgn-timeline-track-mining");
+        auto* moment = view->findChild<QPushButton*>("pgn-timeline-moment");
+        need(moment && !moment->isVisible(), "no moment chosen");
+        const auto press = [&](qint64 ms) {
+            const QPointF at(mining->width() * (1. - double(now - ms) / (2 * 3600 * 1000)), 8);
+            QMouseEvent event(QEvent::MouseButtonPress, at, mining->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(mining, &event);
+        };
+        press(now - 400000);
+        need(moment->isVisible() && visibleRows(table) == 1 && !table->isRowHidden(2), "only that moment");
+        pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now + 1000), now + 1000);
+        need(moment->isVisible() && visibleRows(table) == 1 && !table->isRowHidden(2), "a new reading keeps the moment");
+        moment->click();
+        need(!moment->isVisible() && visibleRows(table) == 5, "every moment again");
+        press(now - 100 * 60000);
+        need(visibleRows(table) == 0 && empty->text().contains("at that moment"), "a quiet moment says so");
+        press(now - 100 * 60000);
+        need(visibleRows(table) == 5, "a second click lets go");
+        table->selectRow(1);
+        QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(table, &copy);
+        need(QApplication::clipboard()->text().contains("Mining ON was refused") && QApplication::clipboard()->text().contains("no receiving address"), "Ctrl+C takes the whole line");
 
         const auto nodes = view->findChild<QWidget*>("pgn-timeline-track-nodes")->property("pgn_timeline_slices").value<QList<int>>();
         need(nodes.size() == 48 && nodes.last() == 2, "the failing node is red up to now");
