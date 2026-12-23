@@ -1,0 +1,72 @@
+#pragma once
+#include <QDateTime>
+#include <QHash>
+#include <QList>
+#include <QString>
+#include <optional>
+struct sqlite3;
+
+// What the user knows of their payments and the chain does not: whom they paid and why. The Mining wallet's history gives
+// no recipient, and no wallet keeps a note. Horizon writes a payment here before it leaves, so an answer that is lost, or
+// a computer that stops at that moment, never makes a payment disappear or leave twice. No key and nothing secret is
+// kept; the file stays on this computer, one for each chain.
+namespace pgn::wallet {
+struct PaymentOutput {
+    QString address;
+    qint64 amount{};
+    bool operator==(const PaymentOutput&) const = default;
+};
+struct JournalPayment {
+    qint64 id{};
+    QString txid;   // empty: no answer yet, the payment may have left
+    QString wallet; // "mining", or "core:" and the name of the PGN Core wallet
+    QDateTime at;
+    std::optional<qint64> fee;
+    QString note;
+    QList<PaymentOutput> outputs;
+    QString expected; // the transaction it will be if it leaves, when the wallet signed it before sending: enough to find it again
+    qint64 total() const { qint64 sum = 0; for (const auto& output : outputs) sum += output.amount; return sum; }
+};
+struct PaidSummary {
+    int times{};
+    qint64 total{};
+    QDateTime last;
+};
+
+class PaymentJournal final {
+public:
+    static constexpr int NoteLength = 300;
+    // The journal of this chain, in the folder of its data.
+    static PaymentJournal& shared(bool testnet);
+    explicit PaymentJournal(const QString& file); // ":memory:" keeps nothing after the run
+    ~PaymentJournal();
+    PaymentJournal(const PaymentJournal&) = delete;
+    bool ready() const { return database_; }
+
+    // Before the payment leaves. The number names it until its transaction is known; 0: it could not be written.
+    qint64 begin(const JournalPayment& payment);
+    void settle(qint64 id, const QString& txid); // it left
+    void drop(qint64 id);                        // the wallet refused it: nothing left
+    QList<JournalPayment> unanswered(const QString& wallet) const;
+    QList<JournalPayment> unansweredTo(const QString& script) const; // from any wallet: they may have left
+    // What the wallet's own history says of its payments. A payment that had no answer and is found there left: it takes
+    // its transaction. Answers how many were found.
+    struct Seen { QString txid, address; qint64 amount{}, time{}; }; // address: empty when the wallet does not tell it
+    int reconcile(const QString& wallet, const QList<Seen>& history);
+    QStringList addresses() const; // every address paid, or that a payment was meant for
+
+    QList<JournalPayment> payments(const QString& wallet, int limit) const; // the latest first
+    std::optional<JournalPayment> payment(const QString& txid) const;
+    // By script, so every spelling of an address counts as the same person.
+    PaidSummary paid(const QString& script) const;
+
+    // A note on any transaction, received or sent.
+    QString note(const QString& txid) const { return notes_.value(txid); }
+    bool setNote(const QString& txid, const QString& text);
+
+private:
+    QList<JournalPayment> read(const QString& where, const QVariantList& values, int limit) const;
+    sqlite3* database_{};
+    QHash<QString, QString> notes_;
+};
+}

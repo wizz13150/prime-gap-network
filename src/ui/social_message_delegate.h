@@ -1,12 +1,19 @@
 #pragma once
 #include "social/social_bbcode.h"
 #include "social/social_timeline.h"
+#include "social/social_link_preview.h"
 #include "ui/gap_rosette.h"
 #include "ui/social_dark.h"
+#include "ui/social_emoji.h"
 #include "ui/social_miner_profile_panel.h"
 #include "ui/social_presentation.h"
+#include "ui/social_face_cache.h"
+#include "ui/social_icons.h"
 #include <QAbstractTextDocumentLayout>
 #include <QAbstractItemView>
+#include <QBuffer>
+#include <QImageReader>
+#include <QTextLayout>
 #include <QHelpEvent>
 #include <QToolTip>
 #include <QCache>
@@ -28,6 +35,12 @@ namespace SocialMessageMetrics {
 constexpr int AvatarLeft=16,Avatar=38,TextLeft=68,Right=28;
 constexpr int DayBand=40,NewBand=22,GroupTop=12,NameLine=22,GroupedTop=1,Bottom=2,NoteLine=18;
 constexpr int BodyPixels=15;
+constexpr int EmojiInline=20;      // an emoji inside a sentence, the height of its line
+constexpr int EmojiAlone=44;       // the emoji of a message made only of emoji, as in Discord
+constexpr int PreviewTop=6,PreviewHigh=84,PreviewWide=440,PreviewPicture=104;   // a link's card under a message: room above, its size, the room of its picture
+constexpr int ChipHigh=24,ChipGap=6,ChipTop=4,ChipEmoji=17;   // a reaction under a message: its cell, the room between cells and above them, its picture
+constexpr int EmojiExcerpt=15;     // in the excerpt of the message someone answers
+constexpr int EmojiAloneMost=30;   // beyond that many they are shown at the size of the text
 constexpr int CardGap=6;          // air above and below a chain card
 constexpr int CardHeight=62;
 constexpr int ReplyLine=20;       // "answering …" above the name of a reply
@@ -38,6 +51,8 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     mutable int built_{};
     mutable bool probed_{};
     QString highlight_;   // the searched words, marked in every body that contains them
+    mutable QHash<QString,QPixmap> pictures_;   // the pictures of the link cards already read, by the message that carries them
+    QPoint pointer_{-1,-1};bool canEdit_{};   // where the pointer is in the list; whether one's own messages can be corrected now
     static QFont face(int pixels,QFont::Weight weight=QFont::Normal){QFont f("Segoe UI");f.setPixelSize(pixels);f.setWeight(weight);return f;}
     int listWidth(const QStyleOptionViewItem& option)const{
         const auto* list=qobject_cast<const QListWidget*>(parent());return list?list->viewport()->width():option.rect.width();
@@ -53,6 +68,8 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         social::bbcode::render(*made->body,row.body,social::bbcode::MaxSource,SocialDark::bbcode());
         decorate(*made->body);
         if(marked)mark(*made->body,highlight_);
+        // Emoji become the pictures that come with Horizon, last, so that the places found above stay as they are.
+        SocialEmojiInDocument(*made->body,SocialMessageMetrics::EmojiInline,SocialMessageMetrics::EmojiAlone,SocialMessageMetrics::EmojiAloneMost);
         for(auto block=made->body->begin();block.isValid();block=block.next())if(block.layout())block.layout()->setCacheEnabled(true);
         made->body->setTextWidth(key.second);made->height=int(std::ceil(made->body->size().height()));
         ++built_;cache_.insert(key,made);return *made;
@@ -82,7 +99,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         for(auto cursor=document.find(words);!cursor.isNull();cursor=document.find(words,cursor))cursor.mergeCharFormat(found);
     }
     // Vertical offsets of one row, shared by sizeHint, paint and bodyOrigin.
-    struct Frame { int day{},fresh{},head{},reply{},name{},body{},note{},height{}; };
+    struct Frame { int day{},fresh{},head{},reply{},name{},body{},preview{},reactions{},note{},height{}; };
     Frame frame(const social::TimelineRow& row,int width)const{
         namespace M=SocialMessageMetrics;Frame f;int y=0;
         if(row.dayStart){f.day=y;y+=M::DayBand;}
@@ -91,7 +108,9 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
         if(row.kind==social::TimelineRow::Kind::Card){f.body=y+M::CardGap;f.height=f.body+M::CardHeight+M::CardGap;return f;}
         if(row.groupStart){y+=M::GroupTop;if(!row.replyTo.isEmpty()){f.reply=y;y+=M::ReplyLine;}f.name=y;y+=M::NameLine;}
         else y+=M::GroupedTop;
-        f.body=y;y+=layout(row,width).height;
+        f.body=y;y+=row.editing>0?row.editing:layout(row,width).height;
+        if(row.editing<=0&&!row.preview.url.isEmpty()){y+=M::PreviewTop;f.preview=y;y+=M::PreviewHigh;}
+        if(row.editing<=0&&!row.reactions.isEmpty()){const auto cells=chips(reactionsShown(row),width);if(!cells.isEmpty()){y+=SocialMessageMetrics::ChipTop;f.reactions=y;y+=cells.last().bottom()+1+2;}}
         if(row.delivery==social::Delivery::Failed){f.note=y;y+=M::NoteLine;}
         f.height=y+M::Bottom;return f;
     }
@@ -112,6 +131,7 @@ public:
     // The web address under a point of the row, if any.
     QString linkAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point)const{
         const auto message=row(index);if(message.kind==social::TimelineRow::Kind::Card)return {};
+        if(!message.preview.url.isEmpty()&&previewRect(option,index).contains(point))return message.preview.url;   // the card opens its link
         return layout(message,option.rect.width()).body->documentLayout()->anchorAt(point-bodyOrigin(option,index));
     }
     // The full date of a message, as Discord shows it under the pointer: "Friday 18 December 2026 at 22:07".
@@ -129,6 +149,9 @@ public:
     bool helpEvent(QHelpEvent* event,QAbstractItemView* view,const QStyleOptionViewItem& option,const QModelIndex& index)override{
         if(event&&view&&event->type()==QEvent::ToolTip&&index.isValid()){
             const auto message=row(index);
+            if(const auto tool=toolAt(option,index,event->pos());tool!=NoTool){QToolTip::showText(event->globalPos(),toolName(tool),view->viewport());return true;}
+            if(!message.preview.url.isEmpty()&&previewRect(option,index).contains(event->pos())){QToolTip::showText(event->globalPos(),message.preview.url,view->viewport());return true;}
+            {QString who;if(!reactionAt(option,index,event->pos(),&who).isEmpty()&&!who.isEmpty()){QToolTip::showText(event->globalPos(),who,view->viewport());return true;}}
             if(message.kind!=social::TimelineRow::Kind::Card&&stampRect(option,index).contains(event->pos())){QToolTip::showText(event->globalPos(),fullStamp(message.time),view->viewport());return true;}
         }
         return QStyledItemDelegate::helpEvent(event,view,option,index);
@@ -157,8 +180,9 @@ public:
         painter->save();painter->setClipPath(shape);painter->fillRect(QRect(card.left(),card.top(),4,card.height()),edge);painter->restore();
         // The miner's disc, as everywhere in Social, with the sign of the fact on its edge.
         const int middle=card.top()+card.height()/2;const QRect disc(card.left()+16,middle-19,38,38);
+        if(!SocialDrawFace(painter,disc,message.authorId)){   // the miner's profile picture when the chat knows one
         painter->setPen(Qt::NoPen);painter->setBrush(miner);painter->drawEllipse(disc);
-        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.authorId,message.author));
+        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.authorId,message.author));}
         const QPointF c(disc.right()-1,disc.bottom()-3);
         painter->setPen(QPen(tint(edge,170),1));painter->setBrush(D::color(D::Deep));painter->drawEllipse(c,9.5,9.5);
         if(message.cardKind==Kind::Gold)gapRosetteIcon(MeritTier::Gold,false).paint(painter,QRect(qRound(c.x())-7,qRound(c.y())-8,14,17));
@@ -206,6 +230,69 @@ public:
         painter->setPen(D::color(D::TextMuted));
         if(right-at>30)painter->drawText(QRect(at,line,right-at,18),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(rest,Qt::ElideRight,right-at));
     }
+    // The card of a link under its message: the site, the title, two lines of description and a small picture, all
+    // of them sent by the message's author. Nothing is asked of the site here.
+    QRect previewRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
+        namespace M=SocialMessageMetrics;const auto message=row(index);const auto f=frame(message,option.rect.width());if(!f.preview)return {};
+        return {option.rect.left()+M::TextLeft,option.rect.top()+f.preview,qMin(bodyWidth(option.rect.width()),int(M::PreviewWide)),M::PreviewHigh};}
+    // The picture of a card: a small JPEG, read once. One that is not a small JPEG is not shown.
+    QPixmap picture(const social::LinkPreview& told)const{
+        if(told.jpeg.isEmpty())return {};
+        if(const auto known=pictures_.constFind(told.id);known!=pictures_.cend())return *known;
+        QPixmap out;{QBuffer buffer;buffer.setData(told.jpeg);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"jpeg");const QSize size=reader.size();
+            if(size.isValid()&&size.width()>=16&&size.height()>=16&&size.width()<=640&&size.height()<=640){const QImage image=reader.read();if(!image.isNull())out=QPixmap::fromImage(image);}}
+        if(pictures_.size()>300)pictures_.clear();
+        pictures_.insert(told.id,out);return out;}
+    // Words on two lines at most, the second one cut with an ellipsis.
+    static void twoLines(QPainter& painter,const QRect& area,const QString& text,const QFont& font){
+        painter.setFont(font);const QFontMetrics metrics(font);const int high=area.height()/2;
+        QTextLayout lines(text,font);lines.beginLayout();
+        auto first=lines.createLine();if(!first.isValid()){lines.endLayout();return;}
+        first.setLineWidth(area.width());auto second=lines.createLine();if(second.isValid())second.setLineWidth(area.width());
+        const QString top=text.mid(first.textStart(),first.textLength()).trimmed(),rest=second.isValid()?text.mid(second.textStart()):QString{};
+        lines.endLayout();
+        painter.drawText(QRect(area.left(),area.top(),area.width(),high),Qt::AlignLeft|Qt::AlignVCenter,top);
+        if(!rest.isEmpty())painter.drawText(QRect(area.left(),area.top()+high,area.width(),high),Qt::AlignLeft|Qt::AlignVCenter,metrics.elidedText(rest,Qt::ElideRight,area.width()));}
+    // The reactions under a message: one rounded cell per emoji, its picture and how many members chose it. One whose
+    // emoji this Horizon cannot draw is left out.
+    static bool reactionKnown(const QString& emoji){const auto spans=SocialEmojiSpans(emoji);return spans.size()==1&&spans[0].start==0&&spans[0].length==emoji.size();}
+    static QVector<social::Reaction> reactionsShown(const social::TimelineRow& row){QVector<social::Reaction> out;for(const auto& r:row.reactions)if(reactionKnown(r.id))out.append(r);return out;}
+    QVector<QRect> chips(const QVector<social::Reaction>& shown,int width)const{   // from the left of the text, top of the first line
+        namespace M=SocialMessageMetrics;const QFontMetrics digits(face(12,QFont::DemiBold));QVector<QRect> out;int x=0,y=0;const int room=bodyWidth(width);
+        for(const auto& r:shown){const int w=8+M::ChipEmoji+5+digits.horizontalAdvance(r.count.value_or("1"))+9;if(x>0&&x+w>room){x=0;y+=M::ChipHigh+M::ChipGap;}out.append({x,y,w,M::ChipHigh});x+=w+M::ChipGap;}
+        return out;}
+    QRect reactionRect(const QStyleOptionViewItem& option,const QModelIndex& index,const QString& emoji)const{
+        const auto message=row(index);const auto f=frame(message,option.rect.width());if(!f.reactions)return {};
+        const auto shown=reactionsShown(message);const auto cells=chips(shown,option.rect.width());
+        for(int n=0;n<shown.size();++n)if(shown[n].id==emoji)return cells[n].translated(option.rect.left()+SocialMessageMetrics::TextLeft,option.rect.top()+f.reactions);
+        return {};}
+    // The reaction under a point of the row: its emoji, and through `tip` who chose it.
+    QString reactionAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point,QString* tip=nullptr)const{
+        const auto message=row(index);if(message.kind!=social::TimelineRow::Kind::Message||message.reactions.isEmpty())return {};
+        const auto f=frame(message,option.rect.width());if(!f.reactions)return {};
+        const auto shown=reactionsShown(message);const auto cells=chips(shown,option.rect.width());const QPoint local=point-QPoint(option.rect.left()+SocialMessageMetrics::TextLeft,option.rect.top()+f.reactions);
+        for(int n=0;n<shown.size();++n)if(cells[n].contains(local)){if(tip)*tip=shown[n].label;return shown[n].id;}
+        return {};}
+    // The actions offered on the message under the pointer, at its top right as in Discord: react to it, answer it,
+    // correct it when it is one's own, and the rest of what its menu holds.
+    enum Tool{NoTool,ToolReply,ToolEdit,ToolMore,ToolReact};
+    static constexpr int ToolSide=28,ToolHigh=24;
+    void setPointer(QPoint point){pointer_=point;}
+    void setCanEdit(bool can){canEdit_=can;}
+    bool canEdit()const{return canEdit_;}
+    QVector<Tool> tools(const social::TimelineRow& message)const{
+        if(message.kind!=social::TimelineRow::Kind::Message||message.delivery!=social::Delivery::Published||message.editing>0||message.id.startsWith("pending:"))return {};
+        QVector<Tool> out;if(canEdit_)out<<ToolReact;out<<ToolReply;if(message.own&&canEdit_)out<<ToolEdit;out<<ToolMore;return out;}
+    static const char* toolName(Tool tool){return tool==ToolReact?"Add reaction":tool==ToolReply?"Reply":tool==ToolEdit?"Edit":tool==ToolMore?"More":"";}
+    QRect toolsRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
+        const auto message=row(index);const int count=tools(message).size();if(!count)return {};
+        const auto f=frame(message,option.rect.width());const auto& r=option.rect;const int top=r.top()+f.head+(message.groupStart?SocialMessageMetrics::GroupTop-4:0)+1;
+        return {r.right()-SocialMessageMetrics::Right-count*ToolSide-4,top,count*ToolSide+4,qMin(ToolHigh,r.bottom()-top)};}
+    QRect toolRect(const QRect& strip,int n)const{return {strip.left()+2+n*ToolSide,strip.top()+1,ToolSide,strip.height()-2};}
+    Tool toolAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point)const{
+        const QRect strip=toolsRect(option,index);if(!strip.contains(point))return NoTool;
+        const auto offered=tools(row(index));for(int n=0;n<offered.size();++n)if(toolRect(strip,n).contains(point))return offered[n];
+        return NoTool;}
     // The "answering …" line of a reply; clicking it shows the original.
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
         const auto message=row(index);if(message.replyTo.isEmpty()||!message.groupStart)return {};
@@ -260,28 +347,31 @@ public:
                 const QRect area(r.left()+M::TextLeft,r.top()+f.reply,bodyWidth(r.width()),M::ReplyLine);
                 if(message.replyMissing){
                     QFont faint=face(12);faint.setItalic(true);painter->setFont(faint);painter->setPen(D::color(D::TextFaint));
-                    painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,"Original message not loaded");
+                    painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,message.replyExcerpt.isEmpty()?QString("Original message not loaded"):message.replyExcerpt);
                 }else{
                     painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(D::TextSoft));
                     const auto who=painter->fontMetrics().elidedText(message.replyAuthor,Qt::ElideRight,area.width()/3);const int used=painter->fontMetrics().horizontalAdvance(who)+8;
                     painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,who);
                     painter->setFont(face(12));painter->setPen(D::color(D::TextMuted));
-                    painter->drawText(area.adjusted(used,0,0,0),Qt::AlignLeft|Qt::AlignVCenter,painter->fontMetrics().elidedText(message.replyExcerpt,Qt::ElideRight,qMax(0,area.width()-used)));
+                    SocialEmojiDrawLine(*painter,area.adjusted(used,0,0,0),message.replyExcerpt,M::EmojiExcerpt);   // the emoji of the excerpt as pictures too
                 }
             }
             const QRect avatar(r.left()+M::AvatarLeft,top,M::Avatar,M::Avatar);
-            painter->setOpacity(waiting?.6:1);painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(message.authorId));painter->drawEllipse(avatar);
-            painter->setFont(face(13,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(message.authorId,author));
+            painter->setOpacity(waiting?.6:1);
+            if(!SocialDrawFace(painter,avatar,message.authorId)){   // their profile picture, or the coloured initials
+            painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(message.authorId));painter->drawEllipse(avatar);
+            painter->setFont(face(13,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(message.authorId,author));}
             painter->setOpacity(1);
             painter->setFont(face(15,QFont::DemiBold));
             if(!probed_&&parent()){probed_=true;parent()->setProperty("pgn_actual_author_font",SocialActualFont(painter->font()));
                 parent()->setProperty("pgn_actual_body_font",SocialActualFont(face(M::BodyPixels)));}
-            painter->setPen(D::color(message.own?D::Accent:D::Text));
+            painter->setPen(D::roleColor(message.nameColor,message.own?D::Accent:D::Text));   // a role's colour, as in the members column
             const auto name=painter->fontMetrics().elidedText(author,Qt::ElideRight,qMax(80,r.width()-M::TextLeft-220));
             const QRect nameRect(r.left()+M::TextLeft,top-2,painter->fontMetrics().horizontalAdvance(name)+2,M::NameLine);
             painter->drawText(nameRect,Qt::AlignLeft|Qt::AlignVCenter,name);
             QString stamp=social::timelineStamp(message.time,now,zone);
             if(message.pinned)stamp+=QString::fromUtf8(" · pinned");
+            if(message.edited)stamp+=QString::fromUtf8(" · edited");
             if(message.delivery==social::Delivery::Sending)stamp=message.deliveryNote.isEmpty()?QString::fromUtf8("sending…"):QString::fromUtf8("sending… your node is busy");
             else if(message.delivery==social::Delivery::Failed)stamp="not sent";
             painter->setFont(face(11));painter->setPen(D::color(message.delivery==social::Delivery::Failed?D::Danger:D::TextFaint));
@@ -291,15 +381,44 @@ public:
             painter->drawText(QRect(r.left(),r.top()+f.body+1,M::TextLeft-8,18),Qt::AlignRight|Qt::AlignVCenter,
                               message.delivery==social::Delivery::Sending?QString::fromUtf8("…"):message.delivery==social::Delivery::Failed?QString("!"):social::timelineClock(message.time,zone));
         }
+        if(message.editing<=0){   // while its author corrects it, the field lies where the text was
         painter->save();painter->translate(r.left()+M::TextLeft,r.top()+f.body);painter->setOpacity(waiting?.55:1);
         QAbstractTextDocumentLayout::PaintContext context;context.palette.setColor(QPalette::Text,D::color(D::TextSoft));
         context.clip=QRectF(0,0,bodyWidth(r.width()),layout(message,r.width()).height);
-        layout(message,r.width()).body->documentLayout()->draw(painter,context);painter->restore();
+        layout(message,r.width()).body->documentLayout()->draw(painter,context);painter->restore();}
         if(message.delivery==social::Delivery::Failed){
             painter->setFont(face(12));painter->setPen(D::color(D::Danger));
             painter->drawText(QRect(r.left()+M::TextLeft,r.top()+f.note,bodyWidth(r.width()),M::NoteLine),Qt::AlignLeft|Qt::AlignVCenter,
                               painter->fontMetrics().elidedText(message.deliveryNote.isEmpty()?QString("Not sent. Press Enter in the message box to try again."):message.deliveryNote,Qt::ElideRight,bodyWidth(r.width())));
         }
+        if(f.preview){const QRect card=previewRect(option,index);const auto& told=message.preview;const bool on=card.contains(pointer_);
+            painter->setPen(QPen(D::color(on?D::BorderStrong:D::Border),1));painter->setBrush(D::color(D::Surface));painter->drawRoundedRect(QRectF(card).adjusted(.5,.5,-.5,-.5),6,6);
+            painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::AccentDim));painter->drawRoundedRect(QRectF(card.left()+1,card.top()+1,3,card.height()-2),1.5,1.5);
+            int right=card.right()-10;
+            if(const QPixmap image=picture(told);!image.isNull()){const QRect box(card.right()-9-M::PreviewPicture,card.top()+8,M::PreviewPicture,M::PreviewHigh-16);
+                const QSize size=image.size().scaled(box.size(),Qt::KeepAspectRatio);const QRect at(box.right()-size.width()+1,box.center().y()-size.height()/2,size.width(),size.height());
+                QPainterPath round;round.addRoundedRect(QRectF(at),4,4);painter->save();painter->setClipPath(round);painter->setRenderHint(QPainter::SmoothPixmapTransform);painter->drawPixmap(at,image);painter->restore();right=at.left()-10;}
+            const int left=card.left()+14,wide=qMax(40,right-left);int line=card.top()+8;
+            painter->setFont(face(11));painter->setPen(D::color(D::TextMuted));painter->drawText(QRect(left,line,wide,14),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(face(11)).elidedText(told.site.isEmpty()?social::preview::host(told.url):told.site,Qt::ElideRight,wide));line+=16;
+            painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::AccentDim));painter->drawText(QRect(left,line,wide,18),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(face(14,QFont::DemiBold)).elidedText(told.title,Qt::ElideRight,wide));line+=20;
+            if(!told.description.isEmpty()){painter->setPen(D::color(D::TextSoft));twoLines(*painter,QRect(left,line,wide,32),told.description,face(12));}
+            painter->setBrush(Qt::NoBrush);}
+        if(f.reactions){const auto shown=reactionsShown(message);const auto cells=chips(shown,r.width());
+            for(int n=0;n<shown.size();++n){const QRect cell=cells[n].translated(r.left()+M::TextLeft,r.top()+f.reactions);const bool mine=shown[n].selected,on=cell.contains(pointer_);
+                painter->setPen(QPen(D::color(mine?D::AccentDim:on?D::BorderStrong:D::Border),1));painter->setBrush(D::color(mine?D::AccentDeep:on?D::Raised:D::Surface));painter->drawRoundedRect(QRectF(cell).adjusted(.5,.5,-.5,-.5),8,8);
+                SocialEmojiDrawLine(*painter,QRect(cell.left()+8,cell.top()+(M::ChipHigh-M::ChipEmoji)/2,M::ChipEmoji+2,M::ChipEmoji),shown[n].id,M::ChipEmoji);
+                painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(mine?D::Text:D::TextSoft));
+                painter->drawText(QRect(cell.left()+8+M::ChipEmoji+5,cell.top(),cell.width()-8-M::ChipEmoji-5-4,cell.height()),Qt::AlignLeft|Qt::AlignVCenter,shown[n].count.value_or("1"));}
+            painter->setBrush(Qt::NoBrush);}
+        // Under the pointer: what can be done with this message, one click away.
+        if(hover){const auto offered=tools(message);if(!offered.isEmpty()){
+            const QRect strip=toolsRect(option,index);
+            painter->setPen(QPen(D::color(D::BorderStrong),1));painter->setBrush(D::color(D::Surface));painter->drawRoundedRect(QRectF(strip).adjusted(.5,.5,-.5,-.5),6,6);
+            for(int n=0;n<offered.size();++n){const QRect cell=toolRect(strip,n);const bool on=cell.contains(pointer_);
+                if(on){painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Selected));painter->drawRoundedRect(QRectF(cell).adjusted(1,1,-1,-1),4,4);}
+                const int side=qMin(16,cell.height()-4);
+                SocialIcon(offered[n]==ToolReact?SocialGlyph::React:offered[n]==ToolReply?SocialGlyph::Reply:offered[n]==ToolEdit?SocialGlyph::Pencil:SocialGlyph::More,D::color(on?D::Text:D::TextMuted))
+                    .paint(painter,QRect(cell.center().x()-side/2,cell.center().y()-side/2,side,side));}}}
         painter->restore();
     }
 };

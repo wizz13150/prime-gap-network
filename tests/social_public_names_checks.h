@@ -6,9 +6,11 @@
 #include "ui/social_view.h"
 #include "ui/social_presentation.h"
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QListWidget>
 #include <QTemporaryDir>
+#include <QThread>
 #include <stdexcept>
 
 namespace pgn::test::names {
@@ -34,6 +36,16 @@ inline void run(QApplication& app,const QString& path){
     expect(directory.append(second,final).isEmpty()&&!directory.collecting(),"Complete pinned name registry failed");
     const auto nameA=directory.display(identity(),scriptA),nameB=directory.display(identity(),scriptB);
     expect(nameA==initial.miners[0].name&&nameB==final.miners[0].name&&nameA!=nameB,"Homonyms merged or names differ from Leaderboard");
+    // The chat's owners are miners: from any code of a miner that never changes, every code the chain lists for it
+    // today, and nothing of another miner's. An unknown code names nobody; another identity's registry is not used.
+    {PublicNames chain;chain.begin(identity());const QString renewed="0014"+QString(40,'7'),other="0014"+QString(40,'8');
+     const auto miner=decode(first,wire({row(QString(64,'2'),"Wizz",{scriptA,renewed}),row(QString(64,'3'),"Rob",{scriptB})},0,2));
+     expect(chain.append(first,miner).isEmpty()&&!chain.collecting(),"Owner fixture failed");
+     const auto codes=chain.codesOfMiners(identity(),{scriptA});
+     expect(codes&&*codes==QSet<QString>{scriptA,renewed},"The codes the chain lists for a miner are not those of the chat's owner");
+     const auto none=chain.codesOfMiners(identity(),{other});expect(none&&none->isEmpty(),"A code the chain does not know names an owner");
+     expect(!chain.codesOfMiners(Identity{QString(64,'b'),scriptA},{scriptA}),"Another network's registry names the chat's owners");
+     PublicNames partial;partial.begin(identity());expect(partial.append(first,initial).isEmpty()&&!partial.codesOfMiners(identity(),{scriptA}),"A registry read in part names the chat's owners");}
     directory.begin(identity());
     expect(directory.append(first,initial).isEmpty()&&directory.collecting(),"Recent name refresh did not accept first page");
     directory.abandonRefresh();
@@ -76,7 +88,10 @@ inline void run(QApplication& app,const QString& path){
         else done(QJsonObject{{"genesis",identity().genesis},{"accepted_local",true}},{});
     };
     CoreSocialContext context{identity(),"SYNTHETIC-OWNED-ADDRESS",QString(32,'a'),"global","SYNTHETIC UNIT NETWORK"};
-    CoreSocialService service(context,crypto,rpc,path);service.leaderboard=[&](ReadRequest request,Services::Reply done){requests.append({request,done});};service.start();app.processEvents();
+    CoreSocialService service(context,crypto,rpc,path);service.leaderboard=[&](ReadRequest request,Services::Reply done){requests.append({request,done});};
+    // The service reads its pending messages away from this thread: a start has begun once it asks for the names.
+    const auto begin=[&]{const auto before=requests.size();service.start();QElapsedTimer wait;wait.start();while(requests.size()==before&&wait.elapsed()<4000){app.processEvents();QThread::msleep(2);}};
+    begin();
     expect(requests.size()==1,"Native Social service did not request authenticated public names");
     auto snapshot=[&]{Snapshot s;QString error;service.services().read({Section::Chat,identity()},[&](Snapshot v,QString e){s=v;error=e;});expect(error.isEmpty(),"Chat became unavailable while resolving names");return s;};
     auto chat=snapshot();expect(chat.entries.size()==1&&chat.entries[0].author==scriptB&&chat.entries[0].authorId==scriptB,"Unresolved author key was changed or guessed");
@@ -94,7 +109,7 @@ inline void run(QApplication& app,const QString& path){
     expect(ui::SocialAvatarInitials(scriptA,publicIdentityDisplayName(QString(64,'2'),"Wizz"))=="W","Operator suffix contaminated avatar initials");
     expect(ui::SocialAvatarInitials(scriptA,"Miner Bob")=="MB","Legitimate Miner-prefixed public name was treated as missing identity");
     lookup.second({},"duplicate callback must be ignored");expect(snapshot().entries[0].author==chat.entries[0].author,"Duplicate name completion replaced established registry");
-    service.stop();service.start();app.processEvents();const auto late=requests.last();service.stop();late.second(decode(late.first,wire({a,b})),{});
-    service.start();app.processEvents();expect(snapshot().entries[0].author==scriptB,"Stopped service late callback restored old public names");service.stop();
+    service.stop();begin();const auto late=requests.last();service.stop();late.second(decode(late.first,wire({a,b})),{});
+    begin();expect(snapshot().entries[0].author==scriptB,"Stopped service late callback restored old public names");service.stop();
 }
 }
