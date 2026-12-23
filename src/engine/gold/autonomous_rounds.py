@@ -698,7 +698,7 @@ VIEW_DEPTH = 2048  # blocks of a tip's ancestry kept in memory; an older height 
 
 
 class _ChainView:
-    """The ancestors of one tip: {height: block hash} and {height: median time past}, never changed once built."""
+    """The ancestors of one tip: {height: block hash} and {height: header time}, never changed once built."""
     __slots__ = ("tip", "height", "hashes", "times")
 
     def __init__(self, tip, height, hashes, times=()):
@@ -1020,8 +1020,8 @@ class AutonomousRounds:
                 header = call("getblockheader", [at])
                 _require(header["hash"] == at and header["height"] == h, "Changed header")
                 hashes[h] = at
-                if type(header.get("mediantime")) is int:
-                    times[h] = header["mediantime"]  # the clock of prior_anchor_allowed
+                if type(header.get("time")) is int:
+                    times[h] = header["time"]  # the clock of prior_anchor_allowed
                 at, h = header.get("previousblockhash"), h - 1
                 if at is None:
                     break

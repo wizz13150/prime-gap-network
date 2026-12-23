@@ -161,7 +161,7 @@ static void RuleTable()
          !PriorAnchorAllowed(WeeklyAuditGoldRules, 1 << 20, (1 << 20) - 1, 0, 0),
          "An earlier anchor: below the report's block, at most the reach, only on 1b003fb5 from its height");
     // 23 Dec 2026 (Alex: "on va parler en temps, on ne parle plus en bloc"): from its height, at most two hours between
-    // the median times of the block before the ticket's and of the anchor, however many blocks.
+    // the header times of the block before the ticket's and of the anchor, however many blocks.
     auto timed = autonomous;
     timed.timed_prior_anchor_from = p + 100;
     const int64_t t{1800000000};
