@@ -757,17 +757,32 @@ class BlockExplorerView final:public QWidget {
                 if(!error.isEmpty()||hex.isEmpty()){rw.problem=error.isEmpty()?QString("The genesis block carries no reward policy"):error;guard->presentRewardsProgress();return;}
                 rw.policy=rewards::policyFromGenesis(QByteArray::fromHex(hex.toLatin1()));
                 if(!rw.policy){rw.problem="This chain's reward policy is unreadable";guard->presentRewardsProgress();return;}
-                rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->openRewardStore(QByteArray::fromHex(hex.toLatin1()));guard->startRewards();
-                if(rw.tip<1&&!rw.reading){guard->presentRewardsProgress();guard->rewardsRead();}});return;}  // an empty chain is read at once
+                rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->openRewardStore(QByteArray::fromHex(hex.toLatin1()));});return;}
         if(rw_.restored){verifyRestored(token);return;}
         if(!rw_.ticketsRead){readTickets(token);return;}
         nextRewardBlock(token);
     }
     // The blocks read by an earlier opening, then only the new ones.
-    void openRewardStore(const QByteArray& genesisCoinbase){
-        genesisCoinbase_=genesisCoinbase;const auto policy=QCryptographicHash::hash(genesisCoinbase,QCryptographicHash::Sha256);rewardStore_=std::make_unique<rewards::RewardStore>();
-        // A disk that refuses is replaced by the memory of this run: the views read one place only.
-        if((rewardsInMemory_||!rewardStore_->open(services_.rewardsDirectory,rw_.genesis,policy))&&!rewardStore_->open({},rw_.genesis,policy)){rw_.problem="The rewards cannot be kept: "+rewardStore_->lastError();return;}
+    // Opened beside the interface: a new version may have every number of the file to write again, and the disk its own pace.
+    void openRewardStore(const QByteArray& genesisCoinbase,int tries=0){
+        genesisCoinbase_=genesisCoinbase;const auto policy=QCryptographicHash::hash(genesisCoinbase,QCryptographicHash::Sha256);
+        rw_.reading=true;presentRewardsProgress();
+        const auto store=std::make_shared<std::unique_ptr<rewards::RewardStore>>(std::make_unique<rewards::RewardStore>());
+        const auto token=rewardsGeneration_;const QPointer<BlockExplorerView> guard(this);
+        QThreadPool::globalInstance()->start([=,memory=rewardsInMemory_,folder=services_.rewardsDirectory,genesis=rw_.genesis]{
+            bool ready=!memory&&(*store)->open(folder,genesis,policy);
+            // Held by another program: tried again for half a minute. Any other refusal of the disk is replaced by the
+            // memory of this run: the views read one place only.
+            const bool again=!ready&&!memory&&(*store)->held()&&tries<10;
+            if(!ready&&!again)ready=(*store)->open({},genesis,policy);
+            if(auto* app=QCoreApplication::instance())QMetaObject::invokeMethod(app,[=]{if(!guard||guard->rewardsGeneration_!=token)return;
+                if(again){QTimer::singleShot(1000,guard,[=]{if(guard->rewardsGeneration_==token)guard->openRewardStore(genesisCoinbase,tries+1);});return;}
+                guard->rw_.reading=false;guard->rewardStore_=std::move(*store);
+                if(!ready){guard->rw_.problem="The rewards cannot be kept: "+guard->rewardStore_->lastError();guard->presentRewardsProgress();return;}
+                guard->resumeRewards();guard->startRewards();
+                if(guard->rw_.tip<1&&!guard->rw_.reading){guard->presentRewardsProgress();guard->rewardsRead();}},Qt::QueuedConnection);});  // an empty chain is read at once
+    }
+    void resumeRewards(){
         const auto kept=rewardStore_->last();if(!kept)return;
         if(!rw_.ledger->restore(kept->ledger)||rw_.ledger->height()!=kept->height||rw_.ledger->hash()!=kept->hash){rw_.ledger=std::make_unique<rewards::Ledger>(*rw_.policy);return rewardStore_->clear();}
         rw_.restored=true;
@@ -824,7 +839,7 @@ class BlockExplorerView final:public QWidget {
     // A store that can no longer be written (a full disk) gives way to the memory of this run, read again from block 1.
     void storeFailed(){
         rw_.reading=false;if(rewardsInMemory_){rw_.problem="The rewards cannot be kept";presentRewardsProgress();return;}
-        rewardsInMemory_=true;++rewardsGeneration_;rewardStore_.reset();resetRewards();openRewardStore(genesisCoinbase_);startRewards();
+        rewardsInMemory_=true;++rewardsGeneration_;rewardStore_.reset();resetRewards();openRewardStore(genesisCoinbase_);
     }
     void rewardsRead(){
         fillRewards(false);if(scope_==Scope::Everyone)refreshBlockLines();else listOwned();fillPage();readPace();countFollowed();

@@ -174,6 +174,12 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      Store other;require(other.open(folder.path(),genesis,"another policy")&&!other.last(),"blocks of another policy were kept");other.close();
      QFile damaged(folder.filePath(genesis.left(16)+"-rewards.sqlite"));require(damaged.open(QIODevice::WriteOnly)&&damaged.write(QByteArray(9000,'x'))==9000,"fixture");damaged.close();
      Store repaired;require(repaired.open(folder.path(),genesis,"policy")&&!repaired.last()&&repaired.add(k1,28*65536,one.save())&&repaired.last(),"a damaged store was not replaced");
+     // Another program holds the file, or the disk is full: nothing of it is lost, and the next opening finds it whole.
+     {const auto path=folder.filePath(genesis.left(16)+"-rewards.sqlite");repaired.close();
+      sqlite3* other=nullptr;require(sqlite3_open(path.toUtf8().constData(),&other)==SQLITE_OK&&sqlite3_exec(other,"PRAGMA locking_mode=EXCLUSIVE;BEGIN EXCLUSIVE",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture");
+      const auto before=QFileInfo(path).size();Store refused;require(!refused.open(folder.path(),genesis,"policy")&&refused.held()&&QFileInfo(path).size()==before&&before>0,"a file held by another program was emptied");
+      sqlite3_exec(other,"ROLLBACK",nullptr,nullptr,nullptr);sqlite3_close(other);
+      Store back;require(back.open(folder.path(),genesis,"policy")&&back.last()&&!back.held(),"the kept blocks were lost with the lock");}
      Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");}
     // Back to 1.48e20 on the same chain (23 Dec 2026): a store kept before is renumbered in place, never read again.
     {QTemporaryDir folder;const QString genesis="551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd";
