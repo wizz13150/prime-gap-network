@@ -54,6 +54,16 @@ int main(int argc,char** argv){
     const auto other=page({settled(10,0)},1,QString(64,'b'));
     check(next.complete(other,now)==other,"another chain takes nothing");
 
+    {   // Before the node answers: the kept page by itself (Alex, 23 Dec 2026).
+        RememberedWorkPage opening(file);const auto kept=opening.alone(chain,now);
+        check(kept.value("leases").toArray().size()==5&&kept.value("genesis")==chain,"every kept ticket but the one whose hour is over");
+        QStringList numbers;for(const auto& value:kept.value("leases").toArray())numbers<<value.toObject().value("ticket_number").toString();
+        check(numbers==QStringList({"20","21","12","10","11"}),"in the order they had");
+        check(opening.ticket(id(21)).value("leases").toArray().size()==1,"and a click on one under way shows its evidence");
+        check(opening.alone(QString(64,'b'),now).isEmpty()&&opening.alone({},now).isEmpty(),"never the tickets of another chain");
+        check(opening.complete(core,now)==done,"the page of the Core is completed as before");
+        RememberedWorkPage none(folder.filePath("none.json"));check(none.alone(chain,now).isEmpty(),"nothing kept, nothing shown");
+    }
     auto foreign=settled(12,0);foreign.insert("miner_script","0014bb");
     check(!lease(next.complete(page({foreign},1,chain),now),2).contains("issued_time"),"the hour of one miner is never given to another");
     QJsonArray full;for(int n=100;n<200;++n)full.append(settled(n,0));

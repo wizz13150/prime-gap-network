@@ -1116,6 +1116,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(lightStatus)lightStatus->readTicketAtlas(start,end,bins,std::move(consume));
    else pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(consume));
   });
+  // The last page known shows at once; the node's own answer then replaces it (Alex, 23 Dec 2026).
+  if(goldOnlyTestnet)lastWorkPage->whenRead([lastWorkPage,installedGenesis,view=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{
+   if(view)view->showKept(lastWorkPage->alone(installedGenesis,QDateTime::currentSecsSinceEpoch()));});
   networkWork->latestPageReader=[workReader](int offset,auto done){workReader(offset,{},std::move(done),true);};
   if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
   else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){
@@ -1241,6 +1244,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   lensSources.corpusFolder=pgn::app::mutableDataRoot(root)+"/runtime/number-lens-corpus";
   lensSources.ownPage=[&inspectWallet](int offset,pgn::ui::NumberLensReply reply){pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));};
   lensSources.blocks=pgn::wallet::lazyCoreBlockSource([&inspectWallet]{return pgn::ui::walletNetworkRuntime(inspectWallet);});
+  lensSources.gapFile=pgn::app::mutableDataRoot(root)+"/runtime/published-gaps.bin";
  }
  auto* lensViews=pgn::ui::createNumberLensViews(std::move(lensSources));
  if(lensViews){lensBox->addWidget(lensViews);lensGraph->setParent(lens);lensGraph->hide();}
