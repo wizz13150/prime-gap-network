@@ -182,9 +182,9 @@ public:
         new EmptyHint(history_, "No earlier result. Each complete measurement stays here, to compare settings and computers.");
 
         if (!workload_) phase_->setText("The benchmark cannot run: " + why + ".");
-        else phase_->setText(QStringLiteral("Ready. Workload %1 · %2 slices of %3 positions.")
-                                 .arg(workload_->id).arg(workload_->slices.size())
-                                 .arg(QString::number(double(workload_->slicePositions), 'g', 3)));
+        else phase_->setText(QStringLiteral("Ready."));
+        if (workload_) phase_->setToolTip(QStringLiteral("Workload %1 · %2 slices of %3 positions").arg(workload_->id).arg(workload_->slices.size())
+                                              .arg(QString::number(double(workload_->slicePositions), 'g', 3)));
         setProperty("pgn_benchmark_cpu_workload", workload_ ? workload_->sha256 : QString());
         loadHistory();
         refresh();

@@ -83,7 +83,10 @@ public:
         if(value.gpuUuid.isEmpty())return;
         if(!sources_.contains(value.gpuUuid)&&sources_.size()>=64)return;
         sources_.insert(value.gpuUuid,{fresh?MemoryBenchmarkTarget{value.gpuUuid,value.runId,image}:MemoryBenchmarkTarget{},value.observedUtc});
-        if(fresh&&devices_->findData(value.gpuUuid)<0)devices_->addItem(value.gpuName+" · "+value.gpuUuid,value.gpuUuid);
+        if(fresh&&devices_->findData(value.gpuUuid)<0){
+            devices_->addItem(value.gpuName+" · "+value.gpuUuid,value.gpuUuid);
+            if(devices_->currentIndex()<0)devices_->setCurrentIndex(0); // a list with a placeholder chooses nothing by itself
+        }
         updateTarget();
         // Source-window observation can lag a controlled executor's own jobs;
         // the executor must independently recheck target/lease at every write.

@@ -101,8 +101,8 @@ public:
   auto* title=new QLabel(bench?"BENCHMARK · THIS COMPUTER":"ENGINE CONFIGURATION · CURRENT SOURCE");title->setStyleSheet("font:700 18px 'Segoe UI';color:#e9fffb");box->addWidget(title);
   auto* notice=new QLabel(bench?"CPU score measures this processor on a fixed test workload, the same for every computer. The other pages keep 30-second measurements of the running GPU source; mining is not restarted. Nothing here is sent to the network.":
    "These settings identify the actual running source. Import/export is a local profile operation: it does not change CUDA, clocks, a reservation or a running job.");notice->setWordWrap(true);box->addWidget(notice);
-  status_=new QLabel(bench?NotMining:"Waiting for the running engine");status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);box->addWidget(status_);
-  actions_=new QWidget;auto* actions=new QHBoxLayout(actions_);actions->setContentsMargins(0,0,0,0);box->addWidget(actions_);
+  status_=new QLabel(bench?NotMining:"Waiting for the running engine",this);status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);if(!bench)box->addWidget(status_);
+  actions_=new QWidget(this);auto* actions=new QHBoxLayout(actions_);actions->setContentsMargins(0,0,0,0);if(!bench)box->addWidget(actions_);
   if(bench){
    measure_=new QPushButton("Measure current run · 30 s");measure_->setObjectName("pgn-benchmark-measure");measure_->setEnabled(false);measure_->setToolTip("Reads the counters of the running GPU for 30 seconds. Mining goes on.");actions->addWidget(measure_);
    cancel_=new QPushButton("Cancel measurement");cancel_->setObjectName("pgn-benchmark-cancel");cancel_->setEnabled(false);actions->addWidget(cancel_);
@@ -155,13 +155,15 @@ public:
    });
    box->addWidget(HorizonCoinNavigation(tabs_,{{"01 CURRENT","ACTUAL ENGINE"},{"02 IMPORTED","LOCAL PROFILE ONLY"},{"03 MODULE","DECLARED CAPABILITIES"}},this));}
   box->addWidget(tabs_,1);
+  // Under the page they act on, so that the tabs never move from one page to the next.
+  if(bench){box->addWidget(status_);box->addWidget(actions_);}
   timeout_=new QTimer(this);timeout_->setSingleShot(true);connect(timeout_,&QTimer::timeout,this,[this]{finishError("30 full seconds could not be measured: mining paused or stopped meanwhile. Nothing was saved.");});
  }
  void device(const FrontierTelemetrySnapshot& v){
   if(memory_)presentMemoryBenchmarkSource(memory_,v);
   latest_=v;const auto p=profile(v);QList<QStringList> profileRows;for(auto i=p.begin();i!=p.end();++i)profileRows.append({i.key(),profileText(i.key(),p)});stableRows(source_,profileRows);
   setProperty("pgn_engine_actual_run",v.runId);setProperty("pgn_engine_profile",p);
-  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?"Mining is running: a measurement takes 30 seconds and does not stop it.":NotMining);return;}
+  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?"Mining is running: a measurement takes 30 seconds and does not stop it.":v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
   if(!next)return;
   if(next->run!=first_->run||next->device!=first_->device||next->start!=first_->start||next->end!=first_->end||next->clock!=first_->clock||next->engine!=first_->engine||next->version!=first_->version||next->profile!=first_->profile||next->artifact!=first_->artifact){finishError("The source identity, engine artifact or range changed during measurement. No result saved; measure the new run separately.");return;}
   if(next->ns<first_->ns){finishError("Source clock reset. No result saved.");return;}
