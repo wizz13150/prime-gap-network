@@ -1554,15 +1554,16 @@ class AutonomousRounds:
         store = getattr(getattr(self.service.gateway, "gold_settlement", None), "database", None)
         if store in (None, ":memory:"):
             return []
+        now = int(time.time())
         try:
             with closing(sqlite3.connect(str(store), timeout=2)) as db:
                 (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,report_id,hex(script)))
                                          FROM (SELECT * FROM compact_gold_deposits WHERE genesis=? AND deadline>?
-                                               UNION SELECT * FROM compact_gold_deposits WHERE genesis=?
-                                               AND request_id IN (SELECT value FROM json_each(?)))
+                                               UNION ALL SELECT * FROM compact_gold_deposits WHERE genesis=?
+                                               AND request_id IN (SELECT value FROM json_each(?)) AND deadline<=?)
                                          WHERE typeof(script)='blob'""",
-                                      (self.service.genesis, int(time.time()), self.service.genesis,
-                                       json.dumps(list(self.audited_reports() or ()))))
+                                      (self.service.genesis, now, self.service.genesis,
+                                       json.dumps(list(self.audited_reports() or ())), now))
             return [(request, report, bytes.fromhex(script)) for request, report, script in json.loads(rows)]
         except sqlite3.Error:
             return None
