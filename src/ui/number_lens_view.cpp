@@ -921,6 +921,7 @@ public:
         auto* profile = new QWebEngineProfile(this);
         profile->setUrlRequestInterceptor(new LensRequests(profile));
         page_ = new LensPage(profile, this);
+        page_->setBackgroundColor(QColor(3, 20, 27));  // white until the page is drawn otherwise
         page_->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
         page_->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
         page_->settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);
