@@ -4661,8 +4661,10 @@ show(location.hash.slice(1));
   const SMALL = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47];
   // Singular series of a pair at distance h; the second form drops the primes of q, whose factor is already
   // settled once the residue of the lower prime mod q is known.
-  const series = h => SMALL.reduce((s, p) => h % p ? s : s * (p - 1) / (p - 2), 1);
-  const seriesOff = (h, q) => SMALL.reduce((s, p) => q % p === 0 || h % p ? s : s * (p - 1) / (p - 2), 1);
+  // Kept once worked out: a long chain asks for the same few hundred values hundreds of millions of times.
+  const worked = [];
+  const seriesOff = (h, q) => (worked[q] ??= [])[h] ??= SMALL.reduce((s, p) => q && q % p === 0 || h % p ? s : s * (p - 1) / (p - 2), 1);
+  const series = h => seriesOff(h, 0);
   let brush = null, cls = null, single = null, sortKey = "merit", sortDir = -1, rows = [];
   const svgNs = "http://www.w3.org/2000/svg";
   const el = (tag, attrs, parent) => { const n = document.createElementNS(svgNs, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); parent?.appendChild(n); return n; };
@@ -4858,12 +4860,22 @@ show(location.hash.slice(1));
     const step = Math.max(1, Math.round((h1 - h0) / 10 / 10) * 10 || 1);
     for (let h = Math.ceil(h0 / step) * step; h <= h1; h += step) el("text", {x: sx(h), y: H - 4, "text-anchor": "middle"}, svg).textContent = "block " + fmt.format(h);
     const focus = brush || cls !== null || single !== null;
-    for (const g of all) {
-      const hot = lit.has(g) && (single === null || g === single);
-      const c = el("circle", {cx: sx(g.height), cy: sy(g.merit), r: hot && focus ? 3 : 2, fill: hot ? (focus ? "#ffad4a" : "#2fb89d") : "#1d4f59", opacity: hot ? .85 : .5, style: "cursor:pointer"}, svg);
-      c.onmousemove = e => show(e, `block ${fmt.format(g.height)} · report ${g.request}\ngap ${fmt.format(g.gap)} · merit ${g.merit.toFixed(3)}\np₁ = ${g.lower}`);
-      c.onmouseleave = hide; c.onclick = () => { single = single === g ? null : g; draw(); };
-    }
+    // One drawing per colour: a circle for each of a hundred thousand gaps stops the page for minutes.
+    const dots = {back: "", lit: ""};
+    for (const g of all) dots[lit.has(g) && (single === null || g === single) ? "lit" : "back"] += `M${sx(g.height).toFixed(1)} ${sy(g.merit).toFixed(1)}h0`;
+    for (const [d, stroke, width, opacity] of [[dots.back, "#1d4f59", 4, .5], [dots.lit, focus ? "#ffad4a" : "#2fb89d", focus ? 6 : 4, .85]])
+      if (d) el("path", {d, fill: "none", stroke, "stroke-width": width, "stroke-linecap": "round", opacity}, svg);
+    const under = e => {  // the gap under the pointer, 6 pixels around it
+      const box = svg.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      let near = null, far = 36;
+      for (const g of all) { const d = (sx(g.height) - x) ** 2 + (sy(g.merit) - y) ** 2; if (d < far) { far = d; near = g; } }
+      return near;
+    };
+    svg.onmousemove = e => {
+      const g = under(e); svg.style.cursor = g ? "pointer" : "";
+      if (g) show(e, `block ${fmt.format(g.height)} · report ${g.request}\ngap ${fmt.format(g.gap)} · merit ${g.merit.toFixed(3)}\np₁ = ${g.lower}`); else hide();
+    };
+    svg.onmouseleave = hide; svg.onclick = e => { const g = under(e); if (g) { single = single === g ? null : g; draw(); } };
     const order = [...all].sort((a, b) => a.height - b.height); let best = -1, records = 0; const pts = [];
     for (const g of order) if (g.merit > best) { best = g.merit; records++; pts.push(sx(g.height) + "," + sy(best)); }
     // Rényi: for independent draws in a random order the number of records has mean H_n = 1 + 1/2 + … + 1/n and
@@ -4894,6 +4906,7 @@ show(location.hash.slice(1));
     if (pane.hidden) return;
     const source = pick.source.value, gs = store();
     const other = source === "own" ? "chain" : "own", theirs = window.pgnScience?.store?.[other]?.gaps.length || 0, read = window.pgnScience?.store?.[source] || {};
+    drawn = {gaps: read.gaps, state: read.status + (read.error || "")};
     const none = gs.length && !base().length, away = read.status === "unavailable", bare = read.status === "ready" && !gs.length;
     // Nothing to show: why, and the way out in one click.
     say(gs.length ? none ? "No gap matches these limits of merit and block." : "" : away ? (source === "own" ? "No gap of your reports to show. " : "The gaps of the chain are not available. ") + (read.error || "") : bare ? source === "own" ? "Your reports hold no gap yet." : "No gap is published on the chain yet." : "Reading the gaps…",
@@ -4918,7 +4931,7 @@ show(location.hash.slice(1));
     byId("workbench-code").textContent = viewCode(top);
     labels(top);
   }
-  let top = 0, way = null;
+  let top = 0, way = null, drawn = {};
   function say(text, label, go) {
     banner.firstChild.textContent = text; banner.hidden = !text;
     pick.way.textContent = label; pick.way.hidden = !label; way = go;
@@ -4937,7 +4950,9 @@ show(location.hash.slice(1));
     const answer = previous(packet);
     try {
       if ((packet?.channel === "published" || packet?.channel === "extremes") && (packet.source === "chain" || packet.source === "own")) {
-        if (packet.source === pick.source.value) setTimeout(draw, 0);
+        // The gaps come in many parts and count once the last one is there: only then is everything drawn again.
+        const read = window.pgnScience?.store?.[packet.source], now = read?.status + (read?.error || "");
+        if (packet.source === pick.source.value && (read?.gaps !== drawn.gaps || now !== drawn.state)) setTimeout(draw, 0);
       }
     } catch (e) { console.error(e); }
     return answer;
