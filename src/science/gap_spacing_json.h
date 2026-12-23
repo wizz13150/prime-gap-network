@@ -57,7 +57,7 @@ inline QJsonObject spacingPacket(const QString& source, const std::vector<std::v
     packet.insert("short", spacing::Short);
     packet.insert("stats", QJsonObject{{"cv", verdict(r.cv)}, {"short", verdict(r.shortShare)}});
     packet.insert("worlds", worlds);
-    packet.insert("model", "Poisson: the same number of positions drawn uniformly in each ticket");
+    packet.insert("model", "Poisson: the same number of positions drawn uniformly in each range");
     return packet;
 }
 
@@ -95,7 +95,7 @@ inline QJsonObject spacingSievePacket(int worlds = 199)
     auto packet = spacingPacket("sieve", spacingSieveTickets(),
                                 QJsonObject{{"tickets", SpacingSieveTickets}, {"ticket_width", QString::number(SpacingSieveWidth)},
                                             {"start", QString::number(SpacingSieveStart)}, {"min_gap", SpacingSieveMinGap}}, worlds);
-    packet.insert("label", QStringLiteral("Exact sieve: %1 tickets of 100,000 integers from 1,000,000,000; gaps of %2 or more")
+    packet.insert("label", QStringLiteral("Exact sieve: %1 ranges of 100,000 integers from 1,000,000,000; gaps of %2 or more")
                                .arg(SpacingSieveTickets).arg(SpacingSieveMinGap));
     return packet;
 }

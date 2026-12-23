@@ -420,15 +420,15 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
     r.shapeWorlds = shapeWorlds;
     r.real = profiles(tickets, lnX);
     if (r.real.ranks.empty()) {
-        r.error = QStringLiteral("Too few gaps listed per ticket to draw a profile (at least 3 ranks are needed).");
+        r.error = QStringLiteral("Too few gaps listed per range to draw a profile (at least 3 ranks are needed).");
         return r;
     }
     if (r.real.rows.size() < std::size_t(DensityNeighbour) + 8) {
-        r.error = QStringLiteral("Too few tickets with a full profile (at least 13 are needed).");
+        r.error = QStringLiteral("Too few ranges with a full profile (at least 13 are needed).");
         return r;
     }
     if (!(width > 0)) {
-        r.error = QStringLiteral("The ticket width is unknown, so Cramér tickets cannot be drawn.");
+        r.error = QStringLiteral("The range width is unknown, so Cramér ranges cannot be drawn.");
         return r;
     }
     extremes::Rng rng(seed);

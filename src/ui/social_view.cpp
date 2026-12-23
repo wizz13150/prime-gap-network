@@ -191,7 +191,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");
             table->onProfileAction=[this](QString action,QString id){profileAction(action,id);};
             auto* header=new LeaderboardHeader(p.ranking);p.ranking->setHorizontalHeader(header);
-            p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Tickets reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
+            p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Ranges reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
             header->setSectionResizeMode(0,QHeaderView::Stretch);const int widths[]{0,158,116,116,112,152};for(int col=1;col<6;++col){header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,widths[col]);}
             p.ranking->setAccessibleName("Leaderboard of authenticated network activity. Rank among loaded rows for the selected sort.");
             p.ranking->setStyleSheet(SocialLeaderboardTableStyle());

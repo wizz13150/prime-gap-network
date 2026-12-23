@@ -181,7 +181,7 @@ int main(int argc,char** argv){
 
     view->selectSection(social::Section::Miners);auto data=snapshot(pending.last().request);data.miners=miners();data.miners[2].validatedSearchPositions.provenance.source="<img src='not-loaded'>";pending.last().reply(data,{});
     auto* table=find<QTableWidget>(*view,"pgn-social-miners");
-    const QStringList columns{"Miner","Validated positions","Tickets reported","Tickets validated","Audits validated","Last activity · block"};
+    const QStringList columns{"Miner","Validated positions","Ranges reported","Tickets validated","Audits validated","Last activity · block"};
     check(table->columnCount()==12&&table->isColumnHidden(11),"Legacy Core keeps six metrics plus five tiers; unsupported largest gap stays hidden");for(int i=0;i<columns.size();++i)check(table->horizontalHeaderItem(i)->text()==columns[i],"Wrong leaderboard columns");
     {const ui::MeritTier tiers[]{ui::MeritTier::Gold,ui::MeritTier::Silver,ui::MeritTier::Bronze,ui::MeritTier::NearMiss};
      for(int col=6;col<11;++col){const auto* h=table->horizontalHeaderItem(col);check(!h->icon().isNull()&&!h->data(Qt::AccessibleTextRole).toString().isEmpty()&&!h->toolTip().isEmpty(),"Tier glyph lacks icon/accessibility");for(int row=0;row<table->rowCount();++row)check(table->item(row,col)->text()==QString::fromUtf8("—"),"Tier counter fabricated from absent data");}

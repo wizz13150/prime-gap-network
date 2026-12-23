@@ -29,10 +29,6 @@ inline void drawRangeTile(QPainter& painter,const QRectF& box,const QColor& acce
     }
     painter.restore();
 }
-inline QString compactRangeNumber(const QString& value){
-    if(value.size()<8)return value;
-    return value.left(1)+"."+value.mid(1,7)+"e"+QString::number(value.size()-1);
-}
 // An exact sub-interval in a shared tile, not whole-cell reservation/coverage.
 // Only its observed cursor fills the lower track; no tween or interpolation.
 inline void drawRangeSpan(QPainter& painter,const QRectF& box,const QColor& accent,

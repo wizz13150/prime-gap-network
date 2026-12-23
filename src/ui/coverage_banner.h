@@ -60,8 +60,8 @@ public:
         if(!coverage_.available)return coverage_.tooltip;
         const auto at=places();
         if(x<at.range-Gap/2)return "The whole search, one box per number size, from 68 to 95 bits.\nA box fills up as its numbers are searched in a row, with no hole.";
-        if(!at.counters||x<at.tickets-Gap/2)return "The range being searched now, cut into "+QString::number(coverage_.rangeTotal)+" tickets.\nThe bar counts the tickets done in a row, with no hole.";
-        if(x<at.tickets+at.counters/2)return "Tickets searched, audited and written in the chain.";
+        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" ranges, one for each ticket.\nThe bar counts the tickets confirmed in a row, with no hole.";
+        if(x<at.tickets+at.counters/2)return "Tickets whose range is searched and audited, written in the chain.";
         return "The lowest ticket not confirmed yet.\nTickets are drawn at random, so later ones may already be confirmed.";
     }
 protected:
@@ -129,7 +129,7 @@ private:
     }
     void drawRange(QPainter& p,int x,int width)const{
         const auto& c=coverage_;
-        head(p,x,width,"CURRENT RANGE","",c.rangePercent);
+        head(p,x,width,"CURRENT WINDOW","",c.rangePercent);
         const QRectF bar(x+.5,BarTop+.5,width-1,BarHeight-1);const auto shape=rounded(bar,BarHeight/2.0);
         p.fillPath(shape,QColor("#0a2c33"));
         if(c.rangeDone>0){

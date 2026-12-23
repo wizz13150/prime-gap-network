@@ -137,7 +137,7 @@ int main(int argc, char** argv)
         REQUIRE(waitOutcome(page.get()));
         REQUIRE(page->property("pgn_benchmark_cpu_outcome").toString() == "saved");
         REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-rate")->text().contains("positions per second"));
-        REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-meaning")->text().contains("one ticket of this network"));
+        REQUIRE(page->findChild<QLabel*>("pgn-benchmark-cpu-meaning")->text().contains("one range of this network"));
         REQUIRE(page->findChild<QTableWidget*>("pgn-benchmark-cpu-passes")->rowCount() >= 6);
         REQUIRE(page->findChild<QTableWidget*>("pgn-benchmark-cpu-history")->rowCount() == 1);
         const auto last = page->property("pgn_benchmark_cpu_last").toJsonObject();
