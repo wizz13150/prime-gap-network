@@ -11,6 +11,9 @@ const last = html.indexOf("</script>", html.indexOf("// Provenance · live (task
 assert(first>0 && last>first);
 const scripts = html.slice(html.lastIndexOf("<script>", first)+8, last).split("</script><script>");
 assert.equal(scripts.length,5);
+// The page writes every number and place with these shared functions, declared before its views.
+const shared = html.slice(html.indexOf("window.pgnPlace = "), html.indexOf("const payload = JSON.parse"));
+assert(shared.includes("window.pgnNumber = "));
 const ids = ["section","records-live","scale-live","ring-live"];
 const lower = "150338268368908818019";
 const upper = "150338268368908819321";
@@ -24,9 +27,10 @@ function read(source) {
             addEventListener(key, func) { this[key]=func; }, querySelectorAll: () => []});
         return els.get(id);
     }
-    const window = {pgnLensRole:source==="chain"?"full_node":"light_miner",
+    const window = {addEventListener(){}, pgnLensRole:source==="chain"?"full_node":"light_miner",
                     chrome:{webview:{postMessage:s=>sent.push(JSON.parse(s))}},
                     pgnLensChannel:p=>{forwarded.push(p);return true;}};
+    new Function("window",shared)(window);
     for (const script of scripts) new Function("window","document","console",script)(
         window, {getElementById}, {error:e=>exceptions.push(String(e))});
     for (const [view,show] of [["gap-section-live","Section"],["exact-records-live","RecordsLive"],

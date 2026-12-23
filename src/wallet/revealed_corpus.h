@@ -111,7 +111,7 @@ private:
     {
         if (m_cancelled) { finish({}, QStringLiteral("cancelled")); return; }
         if (error.isEmpty()) error = m_collector->accept(view);
-        if (error.isEmpty() && m_failed) error = QStringLiteral("The corpus file could not be written (disk full or over 512 MB)");
+        if (error.isEmpty() && m_failed) error = QStringLiteral("The corpus file could not be written (disk full or folder not writable)");
         if (error == disclosed_detail::moved() && --m_attempts > 0) { restart(); return; }
         if (!error.isEmpty()) { finish({}, error); return; }
         if (m_progress) m_progress(m_collector->nextOffset(), m_collector->total());
