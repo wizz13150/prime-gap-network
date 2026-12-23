@@ -75,13 +75,6 @@ class NextTicket(base.ClientCase):
                 ranges += [self.ticket(client, number)[1]["range"] for number in (0, 1)]
         self.assertEqual(len(set(ranges)), 4)
 
-    def test_a_light_miner_is_a_newcomer_until_its_first_gold(self):
-        client = self.client(self.door())
-        self.ticket(client, 0)
-        self.assertTrue(client.is_newcomer())
-        client._door_stores[0].gold = "77"
-        self.assertFalse(client.is_newcomer())
-
     def test_a_card_whose_second_number_is_another_card_keeps_one_ticket(self):
         door = self.door()
         client = self.client(door)
@@ -147,7 +140,6 @@ class OwnNodeMiner(unittest.TestCase):
             client.observe_planned_work(own.CHAIN, owner, number, engine_contract=True,
                                         ticket_signer=lambda challenge: lease_end.fake_sign(owner, challenge))
             return given[-1]
-        self.assertFalse(client.is_newcomer(), "its own node keeps no places for newcomers")
         first, second = ask(0), ask(1)
         self.assertEqual((first.worker, second.worker), (0, AHEAD_WORKERS))
         self.assertNotEqual(first.range, second.range)
@@ -184,7 +176,7 @@ class TheCardNeverWaits(unittest.TestCase):
     """The real ticket loop. The node answers after ANSWER seconds, a relay look takes 1.5 s, a report 3 s to stage."""
     ANSWER = 2.0
 
-    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, newcomer=False, refusals=0,
+    def run_miner(self, *, last_ticket=pause.SEARCH, drain_at=None, audits=0, begun=(), refusals=0,
                   autonomous=None, given_from="search 0"):
         with tempfile.TemporaryDirectory() as folder:
             def stage(ticket):
@@ -201,7 +193,6 @@ class TheCardNeverWaits(unittest.TestCase):
                 return miner.node.observe(anchor, script, number, **options)
             miner.miner.client.observe_planned_work = slow
             miner.miner.client.ticket_worker = lambda number: AHEAD_WORKERS * (number & 1)
-            miner.miner.client.is_newcomer = lambda: newcomer
             miner.miner._planned_report_path = lambda ticket: mock.Mock(
                 is_file=lambda: ticket in miner.searched and any(name == f"end {int(ticket, 16)}"
                                                                  for name, _ in miner.events))
@@ -215,6 +206,8 @@ class TheCardNeverWaits(unittest.TestCase):
             given = []
 
             def take(cancelled, limit, prepared, *, expected_head=None):
+                if given and begun:
+                    pause.sleep(self.ANSWER)  # the look for another audit in place of the one begun elsewhere
                 if given or not any(name == given_from for name, _ in miner.events):
                     return ()
                 miner.note("audits taken")
@@ -225,6 +218,7 @@ class TheCardNeverWaits(unittest.TestCase):
                 miner.note(f"audit {audit.number}")
                 pause.sleep(1.5)  # longer than HANDOFF_HEAD_FRESH_SECONDS
                 miner.note(f"audit end {audit.number}")
+                return audit.number not in begun  # False: another miner had begun it
             miner.handoff.take_gold_batch, miner.handoff.compute = take, compute
             draining = pause.Event()
             miner.miner.draining = draining.is_set
@@ -295,11 +289,18 @@ class TheCardNeverWaits(unittest.TestCase):
         second = miner.node.drawn[f"{1:064x}"]
         self.assertGreater(second - miner.at("search 0"), pause.SEARCH - pause.LEAD)
 
-    def test_a_miner_without_a_gold_asks_near_the_end(self):
-        """Fable audit, 23 Dec 2026: a door keeps 20 places for them, two for each card would halve their number."""
-        miner = self.run_miner(newcomer=True)
+    def test_a_slow_card_does_not_wait_for_an_audit_either(self):
+        """Bench zero-doublon77: tickets of 15 minutes and a second, 8 s idle between the last audit and the ticket."""
+        with mock.patch.object(cycle, "RESERVE_AT_START_SECONDS", 1):
+            miner = self.run_miner(audits=1, begun=(0,), autonomous=mock.Mock())
+        self.assertLess(miner.at("search 1") - miner.at("audit end 0"), 0.3)
+
+    def test_the_very_first_ticket_reserves_the_next_one_as_it_starts(self):
+        """Alex, 23 Dec 2026: every miner, from its first ticket (bench zero-doublon77: cards idle up to 9 s)."""
+        miner = self.run_miner(last_ticket=None)
         second = miner.node.drawn[f"{1:064x}"]
-        self.assertGreater(second - miner.at("search 0"), pause.SEARCH - pause.LEAD)
+        self.assertLess(second - miner.at("search 0"), self.ANSWER + 0.5)
+        self.assertLess(miner.at("search 1") - miner.at("end 0"), 0.3)
 
     def test_a_refused_ask_is_made_again_during_the_same_ticket(self):
         with mock.patch.object(cycle, "RESERVE_AGAIN_SECONDS", 0.5):

@@ -39,7 +39,7 @@ from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
 from light_gateway import SCRIPT, CoreObservationError, HeadChanged, InvalidScope, _hash
 from relay_gold import decode_piece, encode_piece
-from self_reservations import (FULL, HELD, POOL, SKEW, WORKERS, LeaseEnd, PoolShort, SelfReservation, lane_request,
+from self_reservations import (HELD, POOL, SKEW, WORKERS, LeaseEnd, PoolShort, SelfReservation, lane_request,
                                workers_active)
 from work_relay import STALE
 
@@ -449,7 +449,7 @@ class SelfReservationService:
             # The hour of a live ticket cannot be moved: the owner goes on with the piece it signed.
             return {**offer, "range": str(held.range), "request": held.request, "held": held.wire()}
         open_ranges = self.open_ranges((head, anchor, ranges))
-        if (store.strangers(now, open_ranges=open_ranges) >= door.strangers
+        if (store.strangers(now, open_ranges=open_ranges, asking=(owner, worker)) >= door.strangers
                 and (proven_range is None or not door.proven(self.gateway, owner, proven_range, head))):
             raise CoreObservationError("light_door_full")
         wanted = dict(owner=owner, worker=worker, exclude={int(value) for value in payload["done"]},
@@ -555,14 +555,11 @@ class SelfReservationService:
             return {**result, "kept": False, "refusal": "closed"}
         check = (lambda: self._check_tip(head)) if store.rules.report_audits_from else None
         known = store.is_live(piece, now)
-        verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, before_write=check)
-        if (verdict == FULL and proven_range is not None
-                and door.proven(self.gateway, piece.owner, proven_range, head)):
-            # Core is asked about proven work only when the quota would refuse the owner. Each card has its own
-            # ticket, its miner's first Gold found or not (bench zero-doublon62, 21 Dec 2026: held to one ticket,
-            # the two cards of a new miner took turns).
-            verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=True,
-                                  before_write=check)
+        # A miner that shows its Gold never holds a place of the newcomers: cards always hold a ticket now, so a place
+        # taken before that Gold would never come back (Fable audit, 23 Dec 2026).
+        proven = proven_range is not None and door.proven(self.gateway, piece.owner, proven_range, head)
+        verdict = store.serve(piece, now, open_ranges=open_ranges, strangers=door.strangers, proven=proven,
+                              before_write=check)
         if verdict is True:
             if not known:
                 self._announce()

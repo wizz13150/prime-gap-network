@@ -490,10 +490,9 @@ class LightTicketCycle:
         return callable(number) and number(round_index) != number(round_index + 1)
 
     def _reserves_at_start(self, round_index):
-        """Whether the next ticket is reserved as this one starts. Near the end for a slow card, whose hour would run
-        out, and for a miner without a Gold: a door keeps few places for them (Fable audit, 23 Dec 2026)."""
-        return (self._holds_two_tickets(round_index) and self._search_seconds is not None
-                and self._search_seconds <= RESERVE_AT_START_SECONDS and not self.client.is_newcomer())
+        """The next ticket is reserved as this one starts, for every miner (Alex, 23 Dec 2026). Only a card known to be
+        slow asks near the end: the hour of a ticket reserved at the start would run out."""
+        return self._holds_two_tickets(round_index) and (self._search_seconds or 0) <= RESERVE_AT_START_SECONDS
 
     def _ahead_of_the_card(self, anchor, number):
         """The next ticket, reserved while this one is computed. It is owed once its own calculation begins: stop after
@@ -1049,9 +1048,9 @@ class LightTicketCycle:
             def run_audit_round(replace=None):
                 """One lookup and its audits: how many were refused, None when nothing was found."""
                 nonlocal prepared_audit
-                # Asked during a whole search already: a card that holds its next ticket starts it now, and computes
-                # after it the audits that come meanwhile.
-                next_in_hand = round_index > first_round and self._reserves_at_start(round_index)
+                # Audits and the next ticket were asked for during the search already: the card goes on now, and computes
+                # after its next ticket the audits that come meanwhile.
+                next_in_hand = round_index > first_round and self._holds_two_tickets(round_index)
                 if follow_gold_plan and not stopping() and not self.draining():
                     # A ticket never starts on a guess: the background lookup backs off up to a
                     # minute, so the relays are asked again before each ticket, even just after a

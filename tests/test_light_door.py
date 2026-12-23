@@ -394,6 +394,14 @@ class Quota(DoorCase):
         self.assertTrue(self.deposit(door, piece, proven_range="77")["reservation"]["kept"])
         self.assertEqual(service.store.strangers(NOW), 1)
 
+    def test_a_miner_gives_its_place_back_with_its_first_gold(self):
+        door, service, _ = self.node("door", strangers=1)
+        door.golds[77] = (MINER, 12)
+        offer = self.offer(door, proven_range="77")["offer"]
+        self.assertTrue(self.deposit(door, signed(MINER, offer), proven_range="77")["reservation"]["kept"])
+        self.assertEqual(service.store.strangers(NOW), 0)
+        self.fill(door, 1)  # the place is there for a newcomer
+
     def test_what_is_not_proven_work(self):
         door, _, _ = self.node("door", strangers=0)
         check = lambda owner, number: door.light_door.proven(door, owner, number, HEAD)  # noqa: E731
