@@ -42,17 +42,6 @@ struct BoardEntry {
 
 enum class Standing { Ranked, Unranked, Implausible, ToCheck };
 
-inline const char* standingName(Standing s)
-{
-    switch (s) {
-    case Standing::Ranked: return "ranked";
-    case Standing::Unranked: return "unranked";
-    case Standing::Implausible: return "implausible";
-    case Standing::ToCheck: return "to check";
-    }
-    return "";
-}
-
 struct ModelSummary {
     std::string workload, model;
     double median = 0;
