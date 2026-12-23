@@ -1194,6 +1194,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(goldOnlyTestnet)networkWork->observeAuditRows(rows);
   return networkWork->auditProjection(rows,surface);
  });
+ if(goldOnlyTestnet)animation->keepTicketSeries(pgn::app::mutableDataRoot(root)+"/runtime/ticket-curve.json",installedGenesis);
  if(goldOnlyTestnet)animation->setTicketSeriesReader([&inspectWallet,useLocalCore,gatewayStatus](int offset,int limit,auto done){
   if(useLocalCore){
    if(auto* runtime=pgn::ui::walletNetworkRuntime(inspectWallet)){

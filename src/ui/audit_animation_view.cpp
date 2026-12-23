@@ -49,6 +49,7 @@ struct AuditAnimationView::Impl{
   if(periods&&periods->checkedId()>=0)series.publish({{"action","period"},{"seconds",periods->checkedId()}});
   series.publish({{"action","zone"},{"local",!(zone&&zone->isChecked())}});
   if(!records.isEmpty())series.publish({{"action","records"},{"records",records}});
+  series.open();
  }
  QJsonArray records;
  // One line under the band (Alex, 20 Dec 2026): what the pointer reads on the graph at the left, its legend and buttons at
@@ -128,6 +129,7 @@ void AuditAnimationView::setRecordBlocks(const QJsonArray& records){
  if(impl_->records==records)return;impl_->records=records;
  if(impl_->graphShown()&&impl_->series.publish)impl_->series.publish({{"action","records"},{"records",records}});
 }
+void AuditAnimationView::keepTicketSeries(const QString& file,const QString& genesis){impl_->series.keepIn(file,genesis);}
 void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  if(impl_->animation||!read)return;
