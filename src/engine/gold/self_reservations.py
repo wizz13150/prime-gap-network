@@ -15,7 +15,8 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
    WORKER_TICKETS_FROM time (before it, every piece is worker 0: one per owner, as before). Still per owner:
    no second piece for the same range before E, the retained hours, and no two workers on one range.
    A received piece issued more than SKEW seconds before its reception cannot displace a reservation
-   this node knew in time, or for more than SKEW seconds (no backdating). Two that reach it late and
+   this node knew in time, or for more than SKEW seconds (no backdating). Its reception is the second it was
+   first heard here, not the one it could at last be judged. Two that reach it late and
    together, as at a node that just joined, are ranked by rule 4: their order of arrival proves nothing.
 6. Every active staged report spends its range here for every owner (one request id per
    range). On report-audited chains, settlement retires an expired, unplaced report
@@ -401,7 +402,7 @@ class SelfReservations:
         winner = self.live(now).get(piece.range)
         return winner is not None and winner.owner != piece.owner and winner.rank() < piece.rank()
 
-    def judge(self, piece, now=None, *, open_ranges=None, placed=frozenset()):
+    def judge(self, piece, now=None, *, open_ranges=None, placed=frozenset(), heard=None):
         """The verdict receive would give, without keeping anything.
 
         True: valid and new. False: forged or against the rules (strike).
@@ -410,14 +411,15 @@ class SelfReservations:
         Gold claim, so it no longer holds its owner's one live range.
         placed: the ranges whose report a block of this branch holds. Their tickets are spent even at a node
         that never received the report before its block (ALEX, 17 Dec 2026: it kept WIZZ on ticket 92, whose
-        report was in a block, and refused every later ticket of WIZZ for the rest of that hour)."""
+        report was in a block, and refused every later ticket of WIZZ for the rest of that hour).
+        heard: the second this node first heard the piece, when it could not be judged at once (rule 5)."""
         now = self._now(now)
         verdict = self._judge_piece(piece, now)
         if verdict is not True:
             return verdict
         with closing(sqlite3.connect(self.path)) as db:
             return self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
-                                     self._spent(db, piece.owner) | placed)
+                                     self._spent(db, piece.owner) | placed, heard)
 
     def authentic(self, piece, now=None):
         """True when the piece alone is valid (chain, hour, its owner's signature); else the verdict of judge."""
@@ -444,7 +446,7 @@ class SelfReservations:
                     WHERE genesis=? AND request_id=? AND proof=?""",
                                (piece.genesis, piece.request, piece.lease_wire())).fetchone() is not None)
 
-    def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset()):
+    def _judge_known(self, db, piece, known, now, open_ranges, spent=frozenset(), heard=None):
         """The verdict against the stored live pieces (read in the caller's transaction).
         spent: the ranges this node holds the piece owner's report for (rule 6)."""
         if any(other == piece for other in known) or self._archived(db, piece):
@@ -477,7 +479,7 @@ class SelfReservations:
                    for other in same_owner if other.worker == piece.worker):
                 return False
         rivals = [other for other in known if other.range == piece.range]
-        if rivals and piece.issued < now - SKEW:
+        if rivals and piece.issued < (now if heard is None else min(now, heard)) - SKEW:
             # Received within SKEW of its issue, or more than SKEW ago: an older piece no longer displaces it.
             settled = set(db.execute("""SELECT owner,generation FROM self_reservations
                 WHERE genesis=? AND range=? AND received<=MAX(deadline-?,?)""",
@@ -486,9 +488,9 @@ class SelfReservations:
                 return STALE
         return True
 
-    def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset(), wait=30):
-        """Keep a received piece when judge says True; returns the verdict. placed: as in judge. wait: seconds a busy
-        database may take (the relay thread waits little and is offered the piece again)."""
+    def receive(self, piece, now=None, *, open_ranges=None, placed=frozenset(), wait=30, heard=None):
+        """Keep a received piece when judge says True; returns the verdict. placed, heard: as in judge. wait: seconds a
+        busy database may take (the relay thread waits little and is offered the piece again)."""
         supplied_time = now
         now = self._now(now)
         verdict = self._judge_piece(piece, now)
@@ -504,7 +506,7 @@ class SelfReservations:
                     db.execute("ROLLBACK")
                     return STALE
                 verdict = self._judge_known(db, piece, self._rows(db, now, proposal=piece), now, open_ranges,
-                                            self._spent(db, piece.owner) | placed)
+                                            self._spent(db, piece.owner) | placed, heard)
                 if verdict is True:
                     self._keep(db, piece, now, open_ranges, placed=placed)
                 db.execute("COMMIT")

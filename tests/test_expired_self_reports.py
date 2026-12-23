@@ -25,7 +25,7 @@ from planned_gold_settlement import PlannedGoldSettlement
 from light_work_client import LightReservations, LightWorkClient
 from relay_reports import ReportKind, encode_report
 from relay_self_reservations import LightDoor, ReservationKind, SearchedKind, add_self_reservation_kind
-from self_reservations import BACKDATED, EXPIRED, HOUR, STALE, SelfReservation, lane_request, reservation_challenge
+from self_reservations import BACKDATED, EXPIRED, HOUR, SKEW, STALE, SelfReservation, lane_request, reservation_challenge
 from ticket_intent import _id, _script, _tagged_hash
 
 
@@ -252,6 +252,28 @@ class Expiry(unittest.TestCase):
         self.now += 5
         self.assertIsNone(self.store.draw([38]), "never offered to a third miner")
         self.assertTrue(self.store.lost(second), "and a miner that drew it at the same time learns it lost it")
+
+    def test_a_reservation_that_waited_for_its_owners_report_counts_from_its_arrival(self):
+        """Ticket 1234 of bench zero-doublon76: C heard A's reservation in time but not yet the report of A's previous
+        ticket. Judged minutes later it was refused as backdated, and C searched the ticket A had to its end."""
+        relay = ReservationKind(self.service)
+        previous = reservation(26, BOB)
+        self.assertTrue(self.store.receive(previous))
+        self.now += 600
+        first = reservation(59, BOB, self.now)
+        self.now += 2
+        self.assertIsNone(relay.verify(relay.encode(first)), "its owner still holds its previous ticket here")
+        self.now += 80
+        mine = reservation(59, ALICE, self.now)
+        self.assertTrue(self.store.receive(mine))
+        self.assertFalse(self.store.lost(mine))
+        self.now += 2 * SKEW
+        self.stage(previous)
+        self.assertIs(relay.verify(relay.encode(first)), True)
+        relay.deliver(relay.encode(first))
+        self.assertTrue(self.store.lost(mine), "the miner of this node learns that the ticket was taken")
+        backdated = reservation(59, CAROL, first.issued - 1)
+        self.assertEqual(relay.verify(relay.encode(backdated)), STALE, "first heard now: nothing proves its date")
 
     def test_an_audited_or_unread_report_of_a_block_stays_spent_past_its_hour(self):
         old = self.stage(reservation(38))
