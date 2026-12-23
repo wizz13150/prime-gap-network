@@ -2,6 +2,7 @@
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
 #include "ui/empty_hint.h"
+#include "ui/fact_line.h"
 #include <QTableWidget>
 #include "ui/panel_style.h"
 #include <QApplication>
@@ -237,6 +238,34 @@ int main(int argc, char** argv)
         empty = false;
         over->refresh();
         check(!over->isVisible(), "until they hold something");
+    }
+    // A line of facts loses whole facts where the place is short, never half of one.
+    {
+        const QString line = QString::fromUtf8("Block 874 \u00b7 23/12/2026 02:28:06 local \u00b7 Rate 30 tickets/h \u00b7 2 h average 35.1 tickets/h \u00b7 Best merit 35.86");
+        FactLine facts;
+        facts.resize(2000, 24);
+        facts.show();
+        facts.setFacts(line, QColor("#ff6474"));
+        spin(20);
+        check(facts.shownFacts().size() == 5 && facts.toolTip().isEmpty() && facts.text().contains("#ff6474"), "with room, every fact shows");
+        const QStringList all = line.split(QString::fromUtf8(" \u00b7 "));
+        bool whole = true, rateBeforeHour = false;
+        for (int width = 1200; width > 120; width -= 7) {
+            facts.resize(width, 24);
+            spin(1);
+            for (const auto& fact : facts.shownFacts()) whole = whole && all.contains(fact);
+            rateBeforeHour = rateBeforeHour || facts.shownFacts() == QStringList{all[0], all[2]};
+        }
+        check(whole, "no fact is ever cut in the middle");
+        check(rateBeforeHour, "the rate stays longer than the hour, which the axis shows too");
+        check(facts.toolTip().contains("Best merit 35.86"), "the tooltip keeps the whole line");
+        facts.resize(2000, 24);
+        spin(20);
+        check(facts.shownFacts() == all, "the facts come back with the room");
+        facts.setFacts(QString::fromUtf8("Hover the chart or a block \u00b7 Wheel to zoom"));
+        check(facts.shownFacts().size() == 2 && !facts.text().contains("<b>"), "a hint is not a block");
+        facts.setFacts("<b>No block</b> in this interval");
+        check(facts.text().contains("&lt;b&gt;"), "a name is never read as markup");
     }
     // The button that restarts the node is given back when the node answers, and never kept for ever.
     {
