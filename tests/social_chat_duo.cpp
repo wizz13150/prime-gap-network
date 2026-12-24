@@ -115,7 +115,7 @@ QMenu* openSub(QMenu* menu,QAction* entry){if(!menu||!entry||!entry->menu())retu
  return entry->menu();}
 }
 int main(int argc,char** argv){
- QApplication app(argc,argv);if(argc<2||argc>3){std::fprintf(stderr,"Usage: pgn-social-chat-duo <folder> [reactions|links|manage]\n");return 2;}
+ QApplication app(argc,argv);if(argc<2||argc>3){std::fprintf(stderr,"Usage: pgn-social-chat-duo <folder> [reactions|links|manage|sizes]\n");return 2;}
  const QString part=argc>2?QString::fromLocal8Bit(argv[2]):QString("all");
  QCoreApplication::setOrganizationName("pgn-chat-duo");QCoreApplication::setApplicationName("trial");
  const QString out=QString::fromLocal8Bit(argv[1]);QDir().mkpath(out);QTemporaryDir temp;if(!temp.isValid())return 2;
@@ -160,7 +160,7 @@ int main(int argc,char** argv){
  // Enter in the box: the message's id once the node holds it; empty when it never left.
  const auto sendFrom=[&](const Person& who)->QString{const int before=relay.count(false,false);pressKey(who.box,Qt::Key_Return);if(!until([&]{return relay.count(false,false)>before;},10000))return {};return relay.lastMessage();};
  const auto shot=[&](const QString& file,const QString& said){
-  pump(120);const int gapWide=12,top=26;QImage whole(ann.view->width()+bob.view->width()+gapWide,ann.view->height()+top,QImage::Format_RGB32);whole.fill(QColor("#0b0f14"));QPainter painter(&whole);
+  pump(120);const int gapWide=12,top=26;QImage whole(ann.view->width()+bob.view->width()+gapWide,qMax(ann.view->height(),bob.view->height())+top,QImage::Format_RGB32);whole.fill(QColor("#0b0f14"));QPainter painter(&whole);
   int left=0;for(const Person* one:{&ann,&bob}){
    painter.setPen(QColor("#9fb3c8"));QFont face("Segoe UI");face.setPixelSize(14);face.setBold(true);painter.setFont(face);painter.drawText(QRect(left+8,0,one->view->width()-16,top),Qt::AlignVCenter|Qt::AlignLeft,one->name+(one->script==annId?QString::fromUtf8("  \u00b7  owner"):QString::fromUtf8("  \u00b7  member")));
    painter.drawPixmap(left,top,one->view->grab());
@@ -415,6 +415,23 @@ int main(int argc,char** argv){
      else shot("ban-lift-missing","The page Bans & timeouts shows no active Lift button for Bob (NOT PLAYED)");
      if(auto* close=window->findChild<QPushButton*>("pgn-social-settings-close"))clickAt(close,close->rect().center());pump(300);}}
   }
+ }
+ // ---- A small window, then a large one: the same conversation on a page of 720 by 480 and on one of 1500 by 940.
+ if(part=="all"||part=="sizes"){
+  const auto fits=[](const Person& who){QStringList out;   // what sticks out of the page, if anything
+   for(const char* name:{"pgn-social-chat-channels","pgn-social-send-0","pgn-social-global-channel"})if(auto* w=who.view->findChild<QWidget*>(name);w&&w->isVisible()){
+    const QRect at(w->mapTo(who.view,QPoint(0,0)),w->size());if(!who.view->rect().contains(at))out<<name;}
+   return out.isEmpty()?QString("everything stays inside the page"):"OUT OF THE PAGE: "+out.join(", ");};
+  const auto lounge=[&](const Person& who){auto* rail=who.view->findChild<QListWidget*>("pgn-social-chat-channels");if(!rail)return;
+   for(int r=0;r<rail->count();++r)if(rail->item(r)->data(Qt::UserRole).toString()=="lounge"){rail->scrollToItem(rail->item(r));pump(40);clickAt(rail->viewport(),rail->visualItemRect(rail->item(r)).center());pump(900);return;}};
+  ann.view->resize(720,480);bob.view->resize(1500,940);pump(400);
+  typeIn(bob.box,"A long sentence, to see how a page of any size folds it: the gap that ticket 512 gave has a merit of 31.4, it was audited twice by two other miners, and the video that explains how such a gap is found and checked is here: "+video);pump(1200);
+  const QString longOne=sendFrom(bob);const bool carded=!longOne.isEmpty()&&until([&]{ann.bring(longOne);bob.bring(longOne);return !ann.list->previewRectOf(longOne).isEmpty()&&!bob.list->previewRectOf(longOne).isEmpty();},20000);
+  shot("sizes-small-large",QString("Ann's page is 720 by 480, Bob's 1500 by 940: the long message and its card are on both (%1). Small page: %2. Large page: %3").arg(carded?"yes":"NO").arg(fits(ann)).arg(fits(bob)));
+  lounge(ann);lounge(bob);
+  shot("sizes-empty",QString("Both open a channel where nobody wrote yet: what an empty channel says. Small page: %1. Large page: %2").arg(fits(ann)).arg(fits(bob)));
+  ann.view->resize(1500,940);bob.view->resize(720,480);pump(600);
+  shot("sizes-swapped",QString("The pages swap sizes while the empty channel is shown. Large page: %1. Small page: %2").arg(fits(ann)).arg(fits(bob)));
  }
  std::printf("DONE %d steps; the node holds %d messages, %d decisions, %d signed messages beside the channels, %d receipts of which %d for what is beside\n",step,relay.count(false,false),relay.decisions(),relay.count(true,false),relay.count(false,true)+relay.count(true,true),relay.count(true,true));
  ann.service->stop();bob.service->stop();delete ann.view;delete bob.view;delete ann.service;delete bob.service;return 0;
