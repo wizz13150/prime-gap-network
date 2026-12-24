@@ -65,6 +65,7 @@ from gold_chain_rules import rules_for
 from gold_publication import pushed_payload, validate_gold_candidate
 from horizon_gold_proof import canonical_hex
 from light_gateway import CoreObservationError, InvalidScope, SCRIPT, _hash, _validate_signature
+from self_reservations import reading
 from work_relay import MAX_PIECE, STALE, piece_id
 
 
@@ -187,7 +188,7 @@ class BatchKind:
         if self._retired != key[1]:
             self.batches.retire_relayed(key[1])  # relayed batches expire with their parent
             self._retired = key[1]
-        with closing(sqlite3.connect(self.batches.database, timeout=.2)) as db:
+        with reading(self.batches.database, timeout=.2) as db:
             held = db.execute("""SELECT winner,root FROM compact_gold_batches WHERE genesis=? AND parent=?
                                  AND block IS NULL ORDER BY rowid DESC LIMIT ?""", (*key, self.limit)).fetchall()
             pieces = []
@@ -889,7 +890,7 @@ class ReceiptKind:
             return []
         current = head["head_hash"]
         self._refresh(current)
-        with closing(sqlite3.connect(self.gateway.gold_settlement.database, timeout=.2)) as db:
+        with reading(self.gateway.gold_settlement.database, timeout=.2) as db:
             rows = db.execute("""SELECT request_id,entry,checked_head FROM compact_gold_receipts WHERE genesis=?
                                  ORDER BY rowid DESC LIMIT ?""", (self.gateway.genesis, self.limit)).fetchall()
         pieces = []

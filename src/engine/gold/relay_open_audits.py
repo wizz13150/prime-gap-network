@@ -52,7 +52,7 @@ from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenRece
                               place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
                               ticket_subject)
 from relay_gold import decode_piece, encode_piece
-from self_reservations import WORKERS, SelfReservation, workers_active
+from self_reservations import WORKERS, SelfReservation, kept_reads, workers_active
 from work_relay import STALE
 
 OPENING, ANSWER, RECEIPT = "open-opening", "open-answer", "open-receipt"
@@ -2014,15 +2014,16 @@ class OpenAuditService:
             return None
 
     def _run(self):
-        while not self._stop.is_set():
-            try:
-                self.step()
-            except Exception:
-                self.stats["errors"] += 1
-            # A new tip wakes the next turn at once (LightGateway.watch_head): course zero-doublon52 saw a block read
-            # up to 1 s plus a turn after it came, and an answer of that block refused meanwhile.
-            self._wake.wait(1.0)
-            self._wake.clear()
+        with kept_reads():
+            while not self._stop.is_set():
+                try:
+                    self.step()
+                except Exception:
+                    self.stats["errors"] += 1
+                # A new tip wakes the next turn at once (LightGateway.watch_head): course zero-doublon52 saw a block read
+                # up to 1 s plus a turn after it came, and an answer of that block refused meanwhile.
+                self._wake.wait(1.0)
+                self._wake.clear()
 
     def start(self):
         self._stop.clear()

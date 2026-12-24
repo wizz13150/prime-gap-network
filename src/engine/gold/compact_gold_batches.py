@@ -13,6 +13,7 @@ from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, R
 from gold_chain_rules import reserved_seconds, rules_for
 from horizon_gold_proof import canonical_hex
 from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
+from self_reservations import reading
 
 
 MAX_CACHED_SETTLED = 65_536
@@ -338,7 +339,7 @@ class CompactGoldBatches:
         lease, signature, historic path blob or unbounded set of reports.
         """
         genesis = self.gateway.genesis
-        with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+        with reading(self.database, timeout=.2) as db:
             if root is None:
                 # The producer and previously received pieces have their own publishers.
                 return db.execute("""SELECT 1 FROM compact_gold_report_places p
@@ -357,7 +358,7 @@ class CompactGoldBatches:
     def own_placements(self, floor, after, scan):
         """One bounded page of accepted batch descriptors. The stored positions are dense from zero."""
         try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            with reading(self.database, timeout=.2) as db:
                 return db.execute("""SELECT b.rowid,b.block,b.parent,b.winner,b.root,
                                      (SELECT position+1 FROM compact_gold_batch_members m
                                       WHERE m.genesis=b.genesis AND m.parent=b.parent AND m.winner=b.winner
@@ -499,7 +500,7 @@ class CompactGoldBatches:
         """Cyclic page of received pieces. Sort row ids only, without sorting the blobs."""
         table = "compact_gold_placed_chunks" if chunks else "compact_gold_placed_batches"
         try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            with reading(self.database, timeout=.2) as db:
                 return db.execute(f"""SELECT p.rowid,p.piece FROM {table} p JOIN
                     (SELECT rowid AS id FROM {table} WHERE genesis=? AND height>=?
                      ORDER BY rowid<=?,rowid LIMIT ?) page ON p.rowid=page.id
@@ -930,7 +931,7 @@ class CompactGoldBatches:
     def relayed(self, head_hash):
         """[(winner, root, members)] of the relayed batches kept for head_hash."""
         try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            with reading(self.database, timeout=.2) as db:
                 rows = db.execute("""SELECT winner,root,members FROM compact_gold_relayed_batches
                                      WHERE genesis=? AND parent=?""", (self.gateway.genesis,head_hash)).fetchall()
         except sqlite3.Error as error:

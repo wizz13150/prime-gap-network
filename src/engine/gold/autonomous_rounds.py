@@ -28,7 +28,7 @@ from gold_chain_rules import open_audit_seed, reserved_seconds, rules_for
 from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 from light_gateway import CoreObservationError, InvalidScope
 from relay_gold import decode_piece, encode_piece
-from self_reservations import SKEW, SelfReservation
+from self_reservations import SKEW, SelfReservation, reading
 from ticket_intent import _id, signing_message
 from work_relay import STALE
 
@@ -1575,7 +1575,7 @@ class AutonomousRounds:
             return []
         now = int(time.time())
         try:
-            with closing(sqlite3.connect(str(store), timeout=2)) as db:
+            with reading(store, timeout=2) as db:
                 (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,report_id,hex(script)))
                                          FROM (SELECT * FROM (
                                                SELECT request_id,report_id,script FROM compact_gold_deposits
