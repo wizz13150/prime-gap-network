@@ -344,7 +344,10 @@ class BlockExplorerView final:public QWidget {
     static QString link(const QString& to,const QString& text){return explorerLink(to,text);}
     static QString blockLink(int height){return link(QString("h%1").arg(height),QString("block %1").arg(height));}
     // Its Gold: who found it, from which ticket, and how good it is.
+    // A name that changes in the address book is written again here too, as in the lists and in the sentence.
+    std::function<void()> goldAgain_;
     void showGold(const QJsonObject& block,const rewards::Award* award,const rewards::RewardStore::Summary& line,const QString& later){
+        goldAgain_=[this,block,known=award!=nullptr,kept=award?*award:rewards::Award{},line,later]{showGold(block,known?&kept:nullptr,line,later);};
         goldMerit_->setText(award?QString::number(award->merit,'f',3):later);goldGap_->setText(award?QString("gap of %1").arg(award->gap):QString("gap"));goldPanel_->setToolTip(award?"Lower prime "+award->lower:QString());
         const auto row=[](const QString& name,const QString& value){return QString("<tr><td style='color:#9fc4c4;padding-right:12px'>%1</td><td style='color:#e8fffb'>%2</td></tr>").arg(name,value);};
         goldFacts_->setText("<table cellspacing='0' cellpadding='1'>"+row("Found by",award?link("m"+award->owner,shortMiner(award->owner))+(award->owner==mineScript_&&!mineScript_.isEmpty()?" · You":""):later)
@@ -741,7 +744,7 @@ class BlockExplorerView final:public QWidget {
     void refreshMinerCells(){
         for(auto* table:{blocks_,payees_,blockRewards_,inscribed_,settled_,rewards_,miners_,records_,heard_})for(int row=0;row<table->rowCount();++row)for(int column=0;column<table->columnCount();++column)
             if(auto* item=table->item(row,column);item&&item->data(ExplorerMinerRole).isValid())dressMiner(table,item);
-        if(!selected_.isEmpty()&&story_.read)tellStory(selected_.value("height").toInt());if(!queryScript_.isEmpty())presentSubject();else presentFollowed();life_->update();live_->update();
+        if(!selected_.isEmpty()&&story_.read)tellStory(selected_.value("height").toInt());if(const auto again=goldAgain_;again&&goldPanel_->isVisibleTo(this))again();if(!queryScript_.isEmpty())presentSubject();else presentFollowed();life_->update();live_->update();
     }
     rewards::RewardStore::Filter rewardFilter()const{
         rewards::RewardStore::Filter f;f.owner=myMiner_->isChecked()?mineScript_:queryScript_;f.ticket=queryTicket_;
