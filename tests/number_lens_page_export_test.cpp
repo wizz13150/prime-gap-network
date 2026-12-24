@@ -2,7 +2,12 @@
 // (Alex, 23 Dec 2026: more tests as a human; a file that is not whole must never pass for a whole one). Offscreen, on a
 // made-up chain. PGN_LENS_SHOTS=<folder> keeps a picture of every step; PGN_LENS_BLOCKS and PGN_LENS_TICKETS make the
 // chain long, and the longest time the window did not answer is printed.
+// On Windows the page is in the browser Horizon uses, without a window.
+#ifdef _WIN32
+#include "number_lens_hidden_browser.h"
+#else
 #include "ui/number_lens_view.h"
+#endif
 #include "wallet/disclosed_reports.h"
 
 #include <QApplication>
@@ -21,7 +26,9 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#ifndef Q_OS_WIN
 #include <QWebEngineView>
+#endif
 
 #include <cstdlib>
 #include <iostream>
@@ -84,19 +91,28 @@ public slots:
 
 struct Lens {
     QTemporaryDir folder, miner;
+#ifdef Q_OS_WIN
+    HiddenWidget* view{};
+    audit3d::Surface* web{};
+#else
     QWidget* view{};
     QWebEngineView* web{};
+#endif
     Desktop desktop;
     int shots = 0, clicks = 0, keys = 0;
 
     QVariant js(const QString& code)
     {
+#ifdef Q_OS_WIN
+        return hidden_browser::evaluate(*web, code);
+#else
         QVariant answer;
         bool answered = false;
         QEventLoop loop;
         web->page()->runJavaScript(code, [&](const QVariant& value) { answer = value; answered = true; loop.quit(); });
         if (!answered) loop.exec();
         return answer;
+#endif
     }
     void wait(const QString& code, const QString& why, int most = 60000)
     {
@@ -113,10 +129,20 @@ struct Lens {
         const auto to = qEnvironmentVariable("PGN_LENS_SHOTS");
         if (to.isEmpty()) return;
         if (!widget) pause(500);
-        (widget ? widget : view)->grab().save(QDir(to).filePath(QStringLiteral("%1-%2.png").arg(++shots, 2, 10, QChar('0')).arg(name)));
+        const auto file = QDir(to).filePath(QStringLiteral("%1-%2.png").arg(++shots, 2, 10, QChar('0')).arg(name));
+#ifdef Q_OS_WIN
+        if (!widget) {
+            hidden_browser::answer([&](std::function<void(QString)> done) { web->capture(file, [done](bool saved) { done(saved ? "saved" : ""); }); });
+            return;
+        }
+#endif
+        (widget ? widget : view)->grab().save(file);
     }
     void press(const QPointF& at)
     {
+#ifdef Q_OS_WIN
+        hidden_browser::press(*web, at);
+#else
         auto* target = web->focusProxy();
         for (const auto type : {QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
             const bool move = type == QEvent::MouseMove;
@@ -124,6 +150,7 @@ struct Lens {
                               type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
             QCoreApplication::sendEvent(target, &event);
         }
+#endif
         ++clicks;
     }
     // A real press in the middle of what the user sees; refused when something else is in front.
@@ -137,7 +164,16 @@ struct Lens {
     void click(const QString& selector) { press(middle(selector)); }
     void key(int code, Qt::KeyboardModifiers with = Qt::NoModifier, const QString& text = {}, QWidget* to = nullptr)
     {
+#ifdef Q_OS_WIN
+        if (!to) {
+            hidden_browser::key(*web, code, with, text);
+            ++keys;
+            return pause(30);
+        }
+        auto* target = to;
+#else
         auto* target = to ? to : web->focusProxy();
+#endif
         for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
             auto* event = new QKeyEvent(type, code, with, text);
             QCoreApplication::postEvent(target, event);
@@ -207,6 +243,20 @@ struct Lens {
         require(!box<QFileDialog>(), "The dialog did not close");
         return it.file;
     }
+    // What the file explorer was asked to show; on Windows a program that opens no window stands in for it.
+    bool folderShown(const QString& file)
+    {
+#ifdef Q_OS_WIN
+        const auto want = "explorer.exe " + ui::number_lens::explorerSelect(QDir::toNativeSeparators(folder.filePath(file)));
+        for (int i = 0; i < 100; ++i, pause(50)) {
+            QFile asked(QCoreApplication::applicationDirPath() + "/explorer.exe.asked.txt");
+            if (asked.open(QIODevice::ReadOnly) && QString::fromUtf8(asked.readAll()).remove('"') == QString(want).remove('"') + "\n") return true;
+        }
+        return false;
+#else
+        return desktop.opened.size() == 2 && desktop.opened.last() == QFileInfo(folder.path()).absoluteFilePath();
+#endif
+    }
     QList<QByteArray> lines(const QString& name)
     {
         QFile file(folder.filePath(name));
@@ -249,7 +299,14 @@ void run(const QString& coinbase, const QString& reports)
     require(lens.view, "The page is missing");
     lens.view->resize(1380, 860);
     lens.view->show();
+#ifdef Q_OS_WIN
+    lens.web = hidden_browser::surfaceOf(lens.view);
+    for (QElapsedTimer spent = [] { QElapsedTimer t; t.start(); return t; }(); !hidden_browser::browser(*lens.web); pause(40))
+        require(spent.elapsed() < 60000, "The browser did not start: " + lens.web->property("pgn_audit3d_error").toString());
+    hidden_browser::command(*lens.web, "Emulation.setFocusEmulationEnabled", {{"enabled", true}});  // as when its window is in front
+#else
     lens.web = lens.view->findChild<QWebEngineView*>();
+#endif
 
     QTimer hand;
     QObject::connect(&hand, &QTimer::timeout, [&] { lens.answer(); });
@@ -276,6 +333,29 @@ void run(const QString& coinbase, const QString& reports)
     int gaps = lens.js("window.pgnScience.store.chain.gaps.length").toInt();
     require(gaps == 5 * Blocks, "The made-up chain is not whole");
 
+#ifdef Q_OS_WIN
+    // The same preparation of the comparisons, timed here on as many gaps: the window must not wait for it.
+    if (gaps >= 50000) {
+        time("comparisons with chance", [&] { lens.wait("window.pgnExtremesData?.()?.chain?.status==='ready'", "The comparisons never arrive", 600000); });
+        const auto silent = worst;
+        science::PublishedGapSnapshot same;
+        QStringList starts;
+        for (int i = 1; i <= Tickets; ++i) starts.append(QString::number(1000000 + i * 1000));
+        for (int i = 0; i < gaps; ++i) {
+            science::PublishedGap gap;
+            gap.height = 1 + i / 5;
+            gap.gap = 100 + 2 * (i % 400);
+            gap.lower = QString::number(1001000 + (qint64(i) * 7919) % (qint64(Tickets) * 1000));
+            same.gaps.append(gap);
+        }
+        QElapsedTimer spent;
+        spent.start();
+        const auto input = science::chainExtremeInput(same, "1000000", "1000", starts);
+        const auto whole = spent.elapsed();
+        std::cout << "  their preparation alone: " << whole << " ms" << std::endl;
+        require(input.error.isEmpty() && (whole < 200 || silent < whole / 2), QStringLiteral("The window waits for the preparation of the comparisons: %1 ms").arg(silent));
+    }
+#endif
     std::cout << "1. First time, with the mouse" << std::endl;
     lens.see("source-export");
     const QString cards = "#native-source-export ", gapsCsv = cards + "[data-export=\"published-csv\"]";
@@ -294,7 +374,7 @@ void run(const QString& coinbase, const QString& reports)
     require(lens.desktop.opened == QStringList{lens.folder.filePath(file)}, "Open file did not open the file");
     lens.click("#export-status button:nth-of-type(2)");
     pause(200);
-    require(lens.desktop.opened.size() == 2 && lens.desktop.opened.last() == QFileInfo(lens.folder.path()).absoluteFilePath(), "Show in folder did not open the folder");
+    require(lens.folderShown(file), "Show in folder did not open the folder");
     std::cout << "  file saved and opened in " << lens.clicks - 1 << " clicks and " << lens.keys << " key" << std::endl;
 
     std::cout << "2. Every day, with the keyboard only" << std::endl;
@@ -409,11 +489,21 @@ void run(const QString& coinbase, const QString& reports)
     lens.wait("/were not corrected together/.test(byId('board-banner').textContent)", "Verdicts that did not all arrive are corrected, or wait for ever");
     // Asked while the tab is out of sight: answered once it is back.
     lens.view->hide();
-    lens.js("lensSend('spirals',{centre:'41'})");
+    lens.js("lensSend('spirals',{centre:'40'});lensSend('spirals',{centre:'41'})");
     pause(800);
     require(!lens.js("Boolean(window.pgnSpiralsData()['41'])").toBool(), "A tab out of sight computes");
     lens.view->show();
     lens.wait("window.pgnSpiralsData()['41']?.status==='ready'", "A question asked out of sight is lost");
+    require(!lens.js("Boolean(window.pgnSpiralsData()['40'])").toBool(), "Every question asked out of sight is answered, not the last one");
+    // Export pressed, then another tab at once: the page says that a file is to be named, and it is asked at the return.
+    lens.see("source-export");
+    lens.view->hide();
+    lens.js("document.querySelector('" + gapsCsv + "').click()");
+    lens.said("Choose where to save the file");
+    pause(16000);
+    require(lens.status().startsWith("Choose where to save the file") && !lens.unexpected, "Out of sight, the page says what is not true: " + lens.status());
+    file = lens.choose([&] { lens.view->show(); }, "Save " + n(gaps) + " gaps, up to block " + n(Blocks).remove(',') + " (CSV)");
+    lens.said("Saved " + n(gaps) + " gaps in " + file);
     lens.js("lensSend('spirals',{centre:'9e9'})");
     lens.wait("window.pgnSpiralsData()['9e9']?.status==='unavailable'", "An unknown centre waits for ever");
     // Two files saved: each line opens its own.
@@ -456,14 +546,22 @@ void run(const QString& coinbase, const QString& reports)
     answers = true;
     // A file that nobody may replace, as when a spreadsheet has it open on Windows.
     const auto locked = lens.folder.filePath(QStringLiteral("pgn-revealed-reports-h%1.csv").arg(Blocks));
-    if (!QProcess::execute("chattr", {"+i", locked})) {
+#ifdef Q_OS_WIN
+    const auto held_open = CreateFileW(QDir::toNativeSeparators(locked).toStdWString().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const auto lock = [&] { return held_open != INVALID_HANDLE_VALUE; };
+    const auto unlock = [&] { CloseHandle(held_open); };
+#else
+    const auto lock = [&] { return !QProcess::execute("chattr", {"+i", locked}); };
+    const auto unlock = [&] { QProcess::execute("chattr", {"-i", locked}); };
+#endif
+    if (lock()) {
         lens.choose([&] { lens.click(cards + "[data-export=\"disclosures-csv\"]"); }, "Save " + n(Tickets) + " reports, up to block " + n(Blocks).remove(',') + " (CSV)");
         lens.said("Export failed");
         const auto text = lens.status();
         lens.shot("file-locked");
-        QProcess::execute("chattr", {"-i", locked});
+        unlock();
         require(text.contains("save under another name") && lens.lines(QFileInfo(locked).fileName()).size() == Tickets + 1, "A locked file is not explained, or was damaged: " + text);
-    } else std::cout << "  locked file: not tried here (chattr)" << std::endl;
+    } else std::cout << "  locked file: not tried here" << std::endl;
 
     // The node falls in the middle of a reading: what was read is shown, and a filtered list of it can leave.
     Blocks += 48;
@@ -535,7 +633,10 @@ void run(const QString& coinbase, const QString& reports)
 int main(int argc, char** argv)
 {
     QTemporaryDir settings;
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settings.path());
+    QSettings::setDefaultFormat(QSettings::IniFormat);  // never the registry
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QTemporaryDir browser;
+    qputenv("WEBVIEW2_USER_DATA_FOLDER", QDir::toNativeSeparators(browser.path()).toUtf8());
     QCoreApplication::setOrganizationName("PGN");
     QCoreApplication::setApplicationName("PGN Horizon test");
     QApplication app(argc, argv);

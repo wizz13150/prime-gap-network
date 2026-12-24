@@ -2021,6 +2021,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Qt6::WebEngineWidgets)
  target_link_libraries(pgn-number-lens-page-export-test PRIVATE Qt6::WebEngineWidgets Qt6::Concurrent)
  add_test(NAME number-lens-page-export COMMAND pgn-number-lens-page-export-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/number-lens-blocks/block-21.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/own-reports)
  set_tests_properties(number-lens-page-export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTWEBENGINE_DISABLE_SANDBOX=1" TIMEOUT 300)
+elseif(WIN32)
+ # The same page in WebView2, held by no window: its folder also holds the stand-in for the file explorer.
+ add_executable(pgn-number-lens-page-export-test tests/number_lens_page_export_test.cpp)
+ target_include_directories(pgn-number-lens-page-export-test PRIVATE src third_party/webview2/include)
+ target_compile_features(pgn-number-lens-page-export-test PRIVATE cxx_std_20)
+ set_target_properties(pgn-number-lens-page-export-test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lens-page")
+ target_link_libraries(pgn-number-lens-page-export-test PRIVATE Qt6::Widgets Qt6::Concurrent ole32 shlwapi)
+ add_executable(pgn-number-lens-explorer-stand-in WIN32 tests/number_lens_explorer_stand_in.cpp)
+ set_target_properties(pgn-number-lens-explorer-stand-in PROPERTIES OUTPUT_NAME explorer RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lens-page")
+ add_dependencies(pgn-number-lens-page-export-test pgn-number-lens-explorer-stand-in pgn-number-lens-assets)
+ add_custom_command(TARGET pgn-number-lens-page-export-test POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/audit-artifacts/number-lens.rcc" "$<TARGET_FILE_DIR:pgn-number-lens-page-export-test>/assets/number-lens.rcc"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:pgn-number-lens-page-export-test>/WebView2Loader.dll"
+  VERBATIM)
+ add_test(NAME number-lens-page-export COMMAND pgn-number-lens-page-export-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/number-lens-blocks/block-21.json ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/own-reports)
+ set_tests_properties(number-lens-page-export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300)
 endif()
 add_executable(pgn-audit-activity-snapshot-test tests/audit_activity_snapshot_test.cpp)
 target_include_directories(pgn-audit-activity-snapshot-test PRIVATE src)
