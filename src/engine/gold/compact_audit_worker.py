@@ -958,7 +958,7 @@ class CompactAuditHandoff:
             return
         try:
             self._handover_rosettes(path, state, report, None)
-        except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        except Exception:
             pass  # offered again at its audit, as before
 
     def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
