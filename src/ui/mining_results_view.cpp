@@ -334,7 +334,7 @@ class MiningResultsView final:public QWidget {
     }
     void present(const ResultsTurn& turn){
         latest_=turn.data;
-        if(bestHeader_&&recentHeader_){const int required=std::max(16,legend_->heightForWidth(std::max(1,legend_->width())));if(bestHeader_->height()!=required){bestHeader_->setFixedHeight(required);recentHeader_->setFixedHeight(required);}}
+        if(bestHeader_&&recentHeader_){const int required=std::max(16,legend_->heightForWidth(std::max(1,legend_->width())));if(bestHeader_->minimumHeight()!=required||recentHeader_->minimumHeight()!=required){bestHeader_->setFixedHeight(required);recentHeader_->setFixedHeight(required);}}
         if(!latest_.error.isEmpty()){state_->show();state_->setText("Results unavailable · "+latest_.error);state_->setStyleSheet("color:#ffad4a");setProperty("pgn_results_error",latest_.error);return;}
         state_->hide();fill(best_,latest_.best);fill(recent_,latest_.recent);
         presentStatisticsScope();

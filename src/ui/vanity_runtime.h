@@ -50,7 +50,7 @@ inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& data
   if(!spec.open(QIODevice::ReadOnly)||spec.size()>8192)fail("The address generator cannot be loaded. Check the installation.");
   profile=QJsonDocument::fromJson(spec.readAll()).object();
  }else if(profile=shippedVanityProfile();profile.isEmpty())fail("The address generator cannot be loaded. Check the installation.");
- if(profile.value("schema")!="pgn-vanity-runtime-1")fail("Generator deployment schema is invalid.");
+ if(profile.value("schema")!="pgn-vanity-runtime-1")fail("The address generator cannot be loaded. Check the installation.");
  const auto resolve=[&](const QString& input){return QFileInfo(QDir::isAbsolutePath(input)?input:QDir(base).filePath(input)).canonicalFilePath();};
  const auto checkedHash=[&](const QString& path,const QString& expected,qint64 limit){
   static const QRegularExpression lowercaseDigest("\\A[0-9a-f]{64}\\z");

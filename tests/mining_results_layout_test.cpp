@@ -93,6 +93,7 @@ int main(int argc,char** argv){
                     foundLegend=true;const auto bottom=label->mapTo(view.get(),QPoint(0,label->height())).y();need(bottom<=best->mapTo(view.get(),QPoint(0,0)).y(),"legend consumes a footer row below Best");
                 }
                 need(foundLegend,"missing inline Best legend");
+                need(best->mapTo(view.get(),QPoint(0,0)).y()==recent->mapTo(view.get(),QPoint(0,0)).y(),"Best and Recent start at different heights");
                 auto* selected=recent->item(2,0);const auto key=selected->data(Qt::UserRole);recent->setCurrentCell(2,0);recent->selectRow(2);
                 auto scope=data.value("scopes").toObject(),ticket=scope.value("ticket").toObject(),stats=ticket.value("statistics").toObject();stats.insert("count_total",201);ticket.insert("statistics",stats);scope.insert("ticket",ticket);data.insert("scopes",scope);
                 pgn::ui::presentMiningTicketData(view.get(),data);settle(view.get());need(recent->currentItem()&&recent->currentItem()->data(Qt::UserRole)==key,"stream refresh lost selection identity");

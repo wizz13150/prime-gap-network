@@ -35,7 +35,8 @@ QLabel* emptyState(const char* name)
     return label;
 }
 // Horizon's own addresses serve its features; they are never proposed to be paid on.
-bool internalLabel(const QString& label) { return label.startsWith(QStringLiteral("Horizon ")); }
+// The two addresses that CoreRuntime makes for itself. A name typed by the user is never one of them for starting alike.
+bool internalLabel(const QString& label) { return label == QStringLiteral("Horizon Social") || label == QStringLiteral("Horizon Public Name"); }
 
 }
 
@@ -855,7 +856,7 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
         const auto amount = pgn::wallet::exactAtomicField(row, "amount");
         const auto label = row.value("label").toString(), address = row.value("address").toString();
         const bool used = light_ || (amount && *amount > 0) || !row.value("txids").toArray().isEmpty();
-        const QStringList cells{label.isEmpty() ? QString("—") : label, address, internalLabel(label) ? "For Horizon" : used ? "Used" : "Not used yet",
+        const QStringList cells{label.isEmpty() ? QString("—") : label, address, used ? "Used" : internalLabel(label) ? "For Horizon" : "Not used yet",
                                 amount ? pgn::wallet::formatAtomicPgn(*amount) : QString("—")};
         for (int column = 0; column < cells.size(); ++column) {
             auto* item = addresses_->item(at, column);
@@ -876,7 +877,7 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
         showAddress(addresses_->item(chosen, 1)->text(), addresses_->item(chosen, 0)->data(Qt::UserRole).toString(), addresses_->item(chosen, 2)->text());
     } else if (shownAddress_.isEmpty() && !rows.isEmpty()) {
         addresses_->clearSelection();
-        addressState_->setText(theirs ? "Every address here has been used. Create a new one, or choose one in the list."
+        addressState_->setText(theirs ? "Your addresses have all been used. Create a new one, or choose one in the list."
                                       : "Create your first address below. The ones in the list are for Horizon itself: its chat and its public name.");
     }
     presentRequests();
@@ -1296,7 +1297,7 @@ void WalletAccountPanel::presentLatest()
         line.amount->setToolTip(walletEntryState(entry));
     }
     showHint(latestEmpty_, count ? QString{} : QString("Payments and mining rewards are listed here."));
-    showHint(historyEmpty_, count ? QString{} : QString("No transactions yet. Payments you receive or send are listed here."));
+    showHint(historyEmpty_, count ? QString{} : QString("No transactions yet. Payments you receive or send are listed here. Your address is in Receive."));
 }
 // A page of what was found: only these lines are ever made for the table.
 void WalletAccountPanel::presentPage()

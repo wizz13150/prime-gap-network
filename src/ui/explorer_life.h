@@ -623,7 +623,7 @@ private:
         const bool fits = sum < in.width() * .68;
         const double room = in.width() - (fits ? sum : 0);
         p.setPen(QColor(r.more ? "#9fc4c4" : "#e8fffb"));
-        p.drawText(QRectF(in.left(), in.top(), room, 18), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(r.payee.waiting && r.payee.owner.isEmpty() ? QString(p.fontMetrics().horizontalAdvance("Who finds the Gold") <= room ? "Who finds the Gold" : "Its finder") : r.more ? others(r.more, payees_.size()) : nameOf(r.payee.owner), Qt::ElideMiddle, int(room)));
+        p.drawText(QRectF(in.left(), in.top(), room, 18), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(r.payee.waiting && r.payee.golds && !r.more ? QString(p.fontMetrics().horizontalAdvance("Who finds the Gold") <= room ? "Who finds the Gold" : "Its finder") : r.more ? others(r.more, payees_.size()) : nameOf(r.payee.owner), Qt::ElideMiddle, int(room)));
         if (fits && here > 0) { p.setPen(motion::faded(QColor(r.payee.golds ? "#ffd700" : "#e8fffb"), here)); p.drawText(QRectF(in.left(), in.top(), in.width(), 18), Qt::AlignRight | Qt::AlignVCenter, coins); }
         double x = in.left();
         const double y = in.top() + 18;
@@ -923,7 +923,7 @@ private:
             return lines.join('\n');
         }
         for (const auto& r : payees_) if (r.box.contains(at)) {
-            if (r.payee.waiting) return r.payee.owner.isEmpty() ? QString("The next Gold pays the miner who finds it") : QString("Rosettes the last block inscribed: the next Gold pays them");
+            if (r.payee.waiting) return r.payee.golds && !r.more ? QString("The next Gold pays the miner who finds it") : QString("%1Rosettes the last block inscribed: the next Gold pays them").arg(r.more ? others(r.more, payees_.size()) + QChar('\n') : QString());
             return QString("%1\nreceived %2 from this block").arg(r.more ? others(r.more, payees_.size()) : nameOf(r.payee.owner), exact ? exact(r.payee.coins) : QString());
         }
         if (block_.contains(at)) return life_.live ? QString("The next block. It exists once a miner finds a Gold: it then settles the tickets whose two audits passed, and pays the rosettes of the block before it.") : QString("Block %1: the tickets it settled come in on the left, the coins it pays leave on the right").arg(life_.height) + (cellsMore_ ? QString("\n%1 more than there is room to draw").arg(tickets(cellsMore_)) : QString());

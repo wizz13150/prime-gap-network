@@ -98,7 +98,7 @@ private:
         const auto text = page.text->toPlainText();
         if (page.address->text().isEmpty()) return say(page, "Create a receiving address first.", "attention");
         if (text.trimmed().isEmpty()) return say(page, "Write the message first.", "attention");
-        if (reservedMessage(text)) return say(page, "This text looks like one of Horizon's own statements, which could speak in your name in the chat. It is never signed by hand.", "attention");
+        if (reservedMessage(text)) return say(page, "Horizon keeps this text for its own messages, in the chat and on the network. It is never signed by hand.", "attention");
         page.go->setEnabled(false);
         const QPointer<WalletMessageDialog> weak(this);
         request_("signmessage", {page.address->text(), text}, [weak, text](QJsonValue value, QString error) {
