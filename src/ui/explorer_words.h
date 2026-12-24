@@ -23,6 +23,8 @@ inline bool explorerReadsYou(const QString& name){
         const auto it=drawn.constFind(c);const auto one=it!=drawn.cend()?QString(QLatin1Char(*it)):QString::fromUcs4(&c,1).toLower();whole+=one;word+=one;}
     end();return found||whole==QStringLiteral("you");
 }
+// Who found a gap, as the lists of prime gaps write it: the public name of the miner, then the network that searched.
+inline QString explorerCredit(const QString& name){return name.isEmpty()?QStringLiteral("PGN"):name+QStringLiteral(", PGN");}
 // A name that somebody chose, made safe to show anywhere: no markup, nothing invisible, none of the marks this page draws
 // itself (★, ·), 32 characters at most. A name that reads "You" or looks like an address is not used: the address shows.
 // Public names only: the user's own word for a contact is shown as they typed it.

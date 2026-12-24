@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QStorageInfo>
 #include <QStringDecoder>
 #include <algorithm>
 #include <memory>
@@ -112,6 +113,7 @@ void AddressBook::load()
 {
     problem_.clear();
     contacts_.clear();
+    byScript_.clear();
     unread_ = {};
     QFile file(file_);
     const QFileInfo info(file_);
@@ -140,11 +142,20 @@ void AddressBook::load()
         }
         for (const auto& value : document.value("contacts").toArray()) {
             const auto row = value.toObject();
-            Contact contact{cleanContactText(row.value("name").toString(), NameLength), row.value("address").toString(),
+            Contact contact{cleanContactText(row.value("name").toString(), NameLength), bareAddress(row.value("address").toString()),
                             cleanContactText(row.value("note").toString(), NoteLength), std::clamp(row.value("color").toInt(), 0, ContactColors - 1),
                             QDateTime::fromString(row.value("added").toString(), Qt::ISODate)};
-            if (!contact.name.isEmpty() && checkAddress(contact.address, testnet_).valid()) contacts_.append(contact);
-            else unread_.append(value);
+            const auto script = contact.name.isEmpty() ? QString{} : checkAddress(contact.address, testnet_).script;
+            if (script.isEmpty()) { unread_.append(value); continue; }
+            const auto [same, twice] = [&] { const auto at = byScript_.constFind(script); return std::pair(at == byScript_.cend() ? 0 : *at, at != byScript_.cend()); }();
+            if (!twice) { byScript_.insert(script, int(contacts_.size())); contacts_.append(contact); continue; }
+            // One address in two spellings is one contact: the first one, and its note keeps the other name.
+            auto& kept = contacts_[same];
+            QStringList note{kept.note};
+            if (nameKey(contact.name) != nameKey(kept.name)) note.append(QStringLiteral("also named ") + contact.name);
+            if (contact.note != kept.note) note.append(contact.note);
+            note.removeAll(QString{});
+            kept.note = cleanContactText(note.join(QStringLiteral(" \u00b7 ")), NoteLength);
         }
     }
     arrange();
@@ -184,7 +195,9 @@ void AddressBook::refresh()
 }
 QString AddressBook::write(const QList<Contact>& contacts)
 {
-    if (file_.isEmpty() || !QDir().mkpath(QFileInfo(file_).absolutePath())) return QStringLiteral("Horizon has no folder to keep the address book in.");
+    const auto folder = QFileInfo(file_).absolutePath();
+    if (file_.isEmpty()) return QStringLiteral("Horizon has no folder to keep the address book in.");
+    if (!QDir().mkpath(folder)) return QStringLiteral("The folder of the address book cannot be made, and nothing was changed: %1").arg(QDir::toNativeSeparators(folder));
     QJsonArray rows;
     for (const auto& contact : contacts)
         rows.append(QJsonObject{{"name", contact.name}, {"address", contact.address}, {"note", contact.note}, {"color", contact.color},
@@ -196,7 +209,17 @@ QString AddressBook::write(const QList<Contact>& contacts)
     QSaveFile file(file_); // written beside, then put in place in one move: a full disk leaves the former book whole
     // flush() first: QSaveFile::commit() alone calls a full disk a success and puts an empty file in place (seen 23 Dec 2026).
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.flush() || !file.commit())
-        return QStringLiteral("The address book could not be saved, and nothing was changed. %1").arg(file.errorString());
+    {
+        // In our words: those of the system come in its own language.
+        const auto why = file.errorString();
+        file.cancelWriting();
+        const QStorageInfo disk(folder);
+        if (disk.isValid() && disk.bytesAvailable() < bytes.size() + 4096)
+            return QStringLiteral("The disk is full, so the address book was not saved. Your contacts are as they were. Free some space, then try again.");
+        if (const QFileInfo now(file_); now.exists() ? !now.isWritable() : !QFileInfo(folder).isWritable())
+            return QStringLiteral("Horizon may not write the file of the address book, so nothing was saved. Your contacts are as they were. Check that this file isn't read-only: %1").arg(QDir::toNativeSeparators(file_));
+        return QStringLiteral("The address book was not saved, and your contacts are as they were. %1").arg(why);
+    }
     const QFileInfo info(file_);
     read_ = info.lastModified();
     readSize_ = info.size();
@@ -311,7 +334,7 @@ QString AddressBook::save(Contact contact, const QString& former)
     return change([&](QList<Contact>& all) -> QString {
         contact.name = cleanContactText(contact.name, NameLength);
         contact.note = cleanContactText(contact.note, NoteLength);
-        contact.address = contact.address.trimmed();
+        contact.address = bareAddress(contact.address);
         contact.color = std::clamp(contact.color, 0, ContactColors - 1);
         if (const auto error = fault(contact, replaces); !error.isEmpty()) return error;
         const auto* edited = replaces.isEmpty() ? nullptr : find(replaces);
@@ -398,7 +421,7 @@ AddressBook::Import AddressBook::readImport(const QByteArray& csv) const
         const auto& row = rows[i];
         const auto cell = [&row, &unmarked](int column) { return column >= 0 && column < row.size() ? unmarked(row[column].trimmed()) : QString{}; };
         if (std::all_of(row.begin(), row.end(), [](const QString& value) { return value.trimmed().isEmpty(); })) continue;
-        Contact contact{cleanContactText(cell(name), NameLength), cell(address), cleanContactText(cell(note), NoteLength),
+        Contact contact{cleanContactText(cell(name), NameLength), bareAddress(cell(address)), cleanContactText(cell(note), NoteLength),
                         color >= 0 ? std::clamp(cell(color).toInt(), 0, ContactColors - 1) : int(draft.contacts_.size() % ContactColors),
                         QDateTime::fromString(cell(added), Qt::ISODate)};
         if (!contact.added.isValid()) contact.added = QDateTime::currentDateTimeUtc();

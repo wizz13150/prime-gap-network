@@ -59,6 +59,12 @@ inline AddressCheck checkAddress(const QString& typed, bool testnet)
     const auto start = QString::fromStdString(mine.keyhash_alias->required_namespace);
     return {text.startsWith(start, Qt::CaseInsensitive) && text.size() >= 20 ? AddressState::Damaged : AddressState::NotAnAddress, {}};
 }
+// An address copied from a mail or a page can be cut by spaces and line breaks, seen or not: no address holds any.
+inline QString bareAddress(QString text)
+{
+    text.removeIf([](QChar letter) { return letter.isSpace() || letter.category() == QChar::Other_Control || letter.category() == QChar::Other_Format; });
+    return text;
+}
 // The part of an address that is not the same for everybody: after "tpgn1q", or after "tpgn".
 inline QString addressBody(const QString& address, bool testnet)
 {

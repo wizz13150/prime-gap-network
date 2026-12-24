@@ -287,6 +287,8 @@ public:
     QVector<Settled> settled(int height)const{return settledBy("height",height);}
     QVector<Settled> ticketSettled(const QString& number)const{return number.isEmpty()?QVector<Settled>{}:settledBy("ticket_number",number);}
     // Every miner of a Gold or of a rosette, the most Golds of the last 100 blocks first.
+    // Everybody who was ever paid: their names are looked up before a list is written.
+    QStringList owners()const{QStringList out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);if(q.exec("SELECT DISTINCT owner FROM total WHERE owner<>''"))while(q.next())out<<q.value(0).toString();return out;}
     QVector<Miner> miners(int tip)const{
         QVector<Miner> out;if(!open_)return out;QHash<QString,int> at;SqlQuery q(base());q.setForwardOnly(true);
         if(!q.exec("SELECT owner,grp,rows,coin FROM total WHERE owner<>''"))return out;

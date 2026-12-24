@@ -162,12 +162,12 @@ ContactDialog::ContactDialog(AddressBook& book, const QString& edited, const Con
     connect(address_, &QLineEdit::editingFinished, this, [this] { touchedAddress_ = !address_->text().isEmpty(); check(); });
     connect(note_, &QLineEdit::textChanged, this, [this] { leaving_ = false; });
     connect(colors_, &QButtonGroup::idClicked, this, [this](int) { check(); });
-    connect(paste_, &QPushButton::clicked, this, [this] { address_->setText(QGuiApplication::clipboard()->text().trimmed()); (name_->text().isEmpty() ? name_ : note_)->setFocus(); });
+    connect(paste_, &QPushButton::clicked, this, [this] { address_->setText(copied_); (name_->text().isEmpty() ? name_ : note_)->setFocus(); });
     connect(cancel_, &QPushButton::clicked, this, [this] { leaving_ = true; reject(); });
     connect(save_, &QPushButton::clicked, this, [this] { store(); });
-    copied_ = QGuiApplication::clipboard()->text().trimmed();
+    copied_ = wallet::bareAddress(QGuiApplication::clipboard()->text().left(1000));
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
-        copied_ = QGuiApplication::clipboard()->text().trimmed();
+        copied_ = wallet::bareAddress(QGuiApplication::clipboard()->text().left(1000));
         const bool leaving = leaving_;
         check();
         leaving_ = leaving;
@@ -179,7 +179,7 @@ ContactDialog::ContactDialog(AddressBook& book, const QString& edited, const Con
 }
 Contact ContactDialog::typed() const
 {
-    return {name_->text(), address_->text().trimmed(), note_->text(), colors_->checkedId(), first_.added};
+    return {name_->text(), wallet::bareAddress(address_->text()), note_->text(), colors_->checkedId(), first_.added};
 }
 void ContactDialog::check()
 {
