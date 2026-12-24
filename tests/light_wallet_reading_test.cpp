@@ -59,11 +59,11 @@ struct Answer {
     QString error;
 };
 
-static Answer ask(pgn::app::HorizonLightWallet& wallet, const QString& method) {
+static Answer ask(pgn::app::HorizonLightWallet& wallet, const QString& method, const QJsonArray& args = {}) {
     Answer answer;
     QEventLoop loop;
     bool done = false;
-    wallet.request(method, {}, [&](QJsonValue value, QString error) {
+    wallet.request(method, args, [&](QJsonValue value, QString error) {
         answer = {value, error};
         done = true;
         loop.quit();
@@ -170,6 +170,36 @@ int main(int argc, char** argv) {
         check(history.error.isEmpty() && history.value.toArray().size() == 1, "a prepared operation reads the history");
         waitIdle(wallet);
         check(prepared >= 1 && prepared == calls(counter), "each operation runs in a freshly prepared environment");
+    }
+    {
+        // After a payment that failed, Horizon must know whether it may have left: the wallet's program tells what it holds.
+        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {}, worker);
+        const auto answered = [&](const QJsonObject& fields) {
+            QFile::remove(counter);
+            QJsonObject answer = fields;
+            answer.insert("schema", "PGN_LIGHT_WALLET_RESULT_V1");
+            write(script, {QJsonDocument(answer).toJson(QJsonDocument::Compact)});
+            const auto told = ask(wallet, "commitPayment", {QJsonObject{{"recipient", "tpgn1test"}}});
+            waitIdle(wallet);
+            return told;
+        };
+        for (const bool holds : {true, false}) {
+            const auto told = answered({{"error", "any sentence"}, {"pending", holds}});
+            check(told.error == "any sentence" && told.value.toObject().value("pending") == QJsonValue(holds), "a failed payment tells what the wallet holds");
+        }
+        check(!answered({{"error", "any sentence"}}).value.isObject(), "a wallet that does not say it is not made to say no");
+        check(answered({{"txid", QString(64, 'c')}}).value == QJsonValue(QString(64, 'c')), "a payment that left gives its transaction");
+        QFile::remove(counter);
+        write(script, {"not an answer"});
+        const auto stopped = ask(wallet, "commitPayment", {QJsonObject{{"recipient", "tpgn1test"}}});
+        check(!stopped.error.isEmpty() && !stopped.value.isObject(), "a program that stops leaves the question open");
+        waitIdle(wallet);
+        write(script, {summary(10, 10, true)});
+        bool busy = false;
+        wallet.request("getbalances", {}, [](QJsonValue, QString) {});
+        wallet.request("commitPayment", {QJsonObject{}}, [&](QJsonValue value, QString error) { busy = !error.isEmpty() && value.toObject().value("pending") == QJsonValue(false); });
+        check(busy, "a payment asked while the wallet is busy has not left");
+        waitIdle(wallet);
     }
     if (failures == 0) std::cout << "PASS light wallet reading\n";
     return failures == 0 ? 0 : 1;

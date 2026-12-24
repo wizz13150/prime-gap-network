@@ -1,0 +1,136 @@
+#pragma once
+#include "ui/wallet_payees.h"
+#include "ui/wallet_widgets.h"
+#include "wallet/payment_plan.h"
+#include <QButtonGroup>
+#include <QLineEdit>
+#include <QPointer>
+#include <QTimer>
+#include <QWidget>
+#include <optional>
+class QBoxLayout;
+class QScrollArea;
+
+// The Send page: whom, how much, why, at what fee, and the payment itself. The wallet that pays is reached only through
+// the request given to setWallet; changing it closes the review and forgets the form.
+namespace pgn::ui {
+// What the payer can show or send to the person paid: date, amounts, addresses, transaction. The private note stays out.
+QString paymentProof(const wallet::JournalPayment& payment, const QString& unit);
+
+class WalletSendPage final : public QWidget {
+public:
+    WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal& journal, const QString& unit, bool testnet, QWidget* parent = nullptr);
+    ~WalletSendPage() override;
+    int lostAfterSeconds = 65; // Core's own time limit for a payment, and a little more
+    struct Payer {
+        wallet::WalletRequest request;
+        QString key, title; // "mining" or "core:NAME"; the name shown in the review
+        bool light{}, locked{}, readOnly{};
+    };
+    void setWallet(const Payer& payer);
+    // Which wallet answers changes nothing in the form; only its name, its lock.
+    void describe(const QString& key, const QString& title, bool locked, bool readOnly);
+    void setAvailable(std::optional<qint64> amount);
+    void setSavedPayment(bool pending); // the Mining wallet holds a signed payment without an answer
+    void forget();
+    void payTo(const QString& address, std::optional<qint64> amount = {});
+    void payAgain(const wallet::JournalPayment& payment);
+    void presentPeople();
+    // Looks for the payments whose answer was lost; called at each reading of the wallet.
+    void lookForLost();
+    // What became of a payment that had no answer. Never: it is taken off the journal, and the page may fill the form again.
+    void askFate(const wallet::JournalPayment& payment, const QList<wallet::PaymentJournal::Seen>& history, std::function<void(wallet::Fate, QString why)> reply);
+    void lostFound(); // the history has just shown a payment that had no answer
+    void focusFirst();
+
+    std::function<void()> onLeft; // a payment left, or may have: read the wallet again
+    std::function<void(const QString& txid)> onSee;
+    std::function<void()> onContacts;
+    // The passphrase of an encrypted wallet, asked last; replaced in the tests. An empty answer: the user gave up.
+    std::function<QString(const QString& problem)> askPassphrase;
+
+protected:
+    void resizeEvent(QResizeEvent*) override;
+
+private:
+    struct Row {
+        QWidget* box{};
+        QBoxLayout* line{};
+        QLineEdit *address{}, *amount{};
+        QAction* badge{};
+        QPushButton *max{}, *remove{};
+        QLabel *state{}, *fault{};
+    };
+    enum class Stage { Editing, Reviewing, Signing, Sending };
+
+    Row* addRow();
+    void removeRow(int index);
+    void dropRow(int index);
+    void clearForm();
+    void begun();
+    void arrange();
+    void nameRows();
+    void resolve(Row& row);
+    void presentAddress(Row& row);
+    void typed(int index);
+    void check();
+    void presentSummary();
+    void setMax(int index);
+    qint64 otherAmounts(int except) const;
+    std::optional<wallet::PaymentAsk> asked() const; // empty while something is missing or wrong
+    void plan();
+    void planned(std::optional<wallet::PaymentPlan> plan, const QString& error);
+    QString plainError(const QString& error) const;
+    void review();
+    QString waitingPayment(const QString& recipient) const;
+    void openReview();
+    bool journalReady();
+    void unwritten();
+    void confirmed();
+    void passphrase(const QString& problem);
+    void sign();
+    void sendSigned(const wallet::SignedPayment& payment);
+    void sendMining(int attempt);
+    void left(const QString& txid);
+    void failed(const QString& error);
+    void lost(const QString& error);
+    void say(const QString& text, const char* role = "note");
+    void retrySaved();
+    void readLowestFee();
+    bool current(quint64 generation) const { return generation == generation_; }
+
+    wallet::AddressBook& book_;
+    wallet::PaymentJournal& journal_;
+    const QString unit_;
+    const bool testnet_;
+    Payer payer_;
+    std::optional<qint64> available_;
+    quint64 generation_{}, planGeneration_{};
+    Stage stage_{Stage::Editing};
+    bool filling_{}, wantReview_{}, partialMax_{};
+    int max_{-1};
+    std::optional<wallet::PaymentAsk> plannedAsk_;
+    std::optional<wallet::PaymentPlan> plan_;
+    QString planError_;
+    std::optional<qint64> lowestFee_; // atoms for 1,000 bytes
+    QTimer planClock_;
+    QList<Row*> rows_;
+    QHash<QLineEdit*, QString> before_; // what an amount was before the last key
+
+    WalletNotice* lostNotice_{};
+    QFrame *form_{}, *summary_{};
+    QScrollArea* scroll_{};
+    QVBoxLayout* rowsBox_{};
+    QPushButton *add_{}, *send_{}, *retry_{}, *nameSent_{}, *copySent_{}, *seeSent_{}, *proofSent_{};
+    QLabel *availableText_{}, *message_{}, *feeState_{}, *safe_{};
+    QLineEdit *note_{}, *fee_{};
+    QWidget* feeRow_{};
+    QButtonGroup* fees_{};
+    WalletFacts* facts_{};
+    QLabel *from_{}, *to_{}, *amount_{}, *feeFact_{}, *total_{}, *leftAfter_{};
+    PayeePanel* people_{};
+    QPointer<QDialog> review_;
+    QString sent_, sentTo_;
+    QHash<qint64, int> missing_; // how many times the wallet answered that a lost payment is unknown
+};
+}

@@ -5,14 +5,20 @@
 #include "ui/network_metrics_view.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/wallet_account_panel.h"
+#include "ui/wallet_send_page.h"
 #include "wallet/payment_journal.h"
+#include "wallet/payment_plan.h"
 #include "wallet_fake.h"
 #include "wallet_human.h"
 #include <QCheckBox>
+#include <QDir>
 #include <QFile>
+#include <QLockFile>
 #include <QMainWindow>
 #include <QPlainTextEdit>
 #include <QTemporaryDir>
+#include <sqlite3.h>
+#include <thread>
 using namespace human;
 using namespace pgn::ui;
 using pgn::wallet::AddressBook;
@@ -47,6 +53,7 @@ int main(int argc, char** argv)
     const auto twinOf = [](const QString& of, quint64 seed) { const auto body = of.mid(6); return address(seed, body.first(3).toLatin1(), body.last(3).toLatin1()); };
     const auto robert = address(1), alex = address(2), stranger = address(4), mine = address(60);
     FakeCore core, second;
+    core.spell = [](const QString& address) { return otherSpelling(address); };
     second.name = "Savings";
     core.addresses = {QJsonObject{{"address", mine}, {"label", "Savings"}, {"amount", 0}, {"txids", QJsonArray{}}}};
     QMainWindow window;
@@ -84,8 +91,8 @@ int main(int argc, char** argv)
         review();
         click(*dialog(), "pgn-wallet-review-send");
         settle(150);
-        check(core.sent.size() == 1 && core.sent[0][0] == robert && core.sent[0][1] == "12.5000000000", "the address and the amount of the review are the ones sent");
-        check(text(window, "pgn-wallet-send-message").contains("may still have left"), "a lost answer is said");
+        check(core.sent.size() == 1 && core.paidTo(0) == QList{std::pair(robert, qint64(125000000000))}, "the address and the amount of the review are the ones sent");
+        check(text(window, "pgn-wallet-send-message").contains("may have left"), "a lost answer is said");
         core.sendError.clear();
         click(window, "pgn-pay-again-0");
         settle();
@@ -107,14 +114,15 @@ int main(int argc, char** argv)
         settle();
     });
     part("the history finds the lost payment", [&] {
-        const QString txid(64, 'c');
+        const auto txid = FakeCore::txidOf(core.sent[0][0].toString());
+        core.known.append(txid);
         core.entries.prepend(FakeCore::entry("send", -125000000000LL, robert, QDateTime::currentSecsSinceEpoch(), 0, txid));
         core.tip += "+";
         panel->refreshWallet();
         settle(150);
         check(journal.unanswered("core:PGN").isEmpty(), "the payment without an answer is matched with the history");
         check(journal.payment(txid).has_value(), "and takes its transaction");
-        check(text(window, "pgn-wallet-send-message").contains("did leave"), "the user is told that it left");
+        check(static_cast<WalletNotice*>(see(window, "pgn-wallet-lost-notice"))->text().contains("did leave"), "the user is told that it left");
         picture(window, "lost-payment-found");
         fill(robert, "12.5");
         review();
@@ -136,7 +144,7 @@ int main(int argc, char** argv)
         click(*dialog(), "pgn-wallet-review-send");
         panel->selectProvider(second.request(), [] { return true; }, false);
         settle();
-        core.held({}, "Core RPC error (-6): Insufficient funds");
+        core.held({}, "Core RPC error (-26): bad-txns");
         settle();
         check(journal.unanswered("core:PGN").isEmpty(), "a payment refused by Core does not stay without an answer");
         panel->selectProvider(core.request(), [] { return true; }, false);
@@ -149,38 +157,31 @@ int main(int argc, char** argv)
         fill(stranger, "3");
         review();
         click(*dialog(), "pgn-wallet-review-send");
-        field(window, "pgn-wallet-recipient")->setText(alex);
+        const bool closed = field(window, "pgn-wallet-recipient")->isReadOnly(); // nothing can be typed meanwhile
+        if (!closed) field(window, "pgn-wallet-recipient")->setText(alex);
         core.held(QString(64, 'd'), {});
         core.waits = false;
         settle();
-        check(core.sent.last()[0] == stranger && core.sent.last()[1] == "3.0000000000", "the reviewed address was paid");
+        check(core.paidTo(int(core.sent.size()) - 1) == QList{std::pair(stranger, qint64(30000000000))}, "the reviewed address was paid");
         check(!text(window, "pgn-wallet-send-message").contains("Alex"), "the message does not name somebody else");
-        check(field(window, "pgn-wallet-recipient")->text() == alex, "what the user has typed since stays");
+        check(closed || field(window, "pgn-wallet-recipient")->text() == alex, "what the user has typed since stays");
         picture(window, "field-changed-while-sending");
     });
     part("the Mining wallet stops in the middle of a payment", [&] {
-        QString failure = "The wallet operation was interrupted.";
-        int paid = 0;
-        const auto mining = [&](const QString& method, const QJsonArray& args, FakeCore::Done done) {
-            if (method == "getwalletinfo") return done(QJsonObject{{"account_status", "Ready"}, {"payment_pending", false}}, {});
-            if (method == "getbalances") return done(QJsonObject{{"mine", exact({{"trusted", "9000000000000"}, {"immature", "0"}})}}, {});
-            if (method == "listtransactions") return done(QJsonArray{}, {});
-            if (method == "listreceivedbyaddress") return done(QJsonArray{QJsonObject{{"label", "Local wallet"}, {"address", address(61)}}}, {});
-            if (method == "quotePayment") return done(QJsonObject{{"recipient", args[0]}, {"amount_atomic", args[1]}, {"fee_atomic", "15300"}}, {});
-            if (method == "commitPayment") { ++paid; return done({}, failure); }
-            done({}, "Unexpected " + method);
-        };
-        panel->selectProvider(mining, [] { return true; }, true);
+        FakeMining mining;
+        mining.stop = FakeMining::Stop::AfterSending;
+        panel->selectProvider(mining.request(), [] { return true; }, true);
         panel->refreshWallet();
         settle(150);
         fill(address(70), "7");
         review();
         click(*dialog(), "pgn-wallet-review-send");
         settle();
-        check(paid == 1 && journal.unanswered("mining").size() == 1, "the payment is kept: it may have been signed");
+        check(mining.paid.size() == 1 && journal.unanswered("mining").size() == 1, "the payment is kept: it may have been signed");
         check(text(window, "pgn-wallet-send-message").contains("may still have left"), "and the user is told so");
         picture(window, "mining-wallet-interrupted");
-        failure = "The network changed. Review the payment again.";
+        mining.stop = FakeMining::Stop::None;
+        mining.changes = 9;
         fill(address(71), "7");
         review();
         click(*dialog(), "pgn-wallet-review-send");
@@ -189,6 +190,233 @@ int main(int argc, char** argv)
         panel->selectProvider(core.request(), [] { return true; }, false);
         panel->refreshWallet();
         settle(150);
+    });
+    const auto send = [&](const QString& to, const QString& amount) { fill(to, amount); review(); click(*dialog(), "pgn-wallet-review-send"); settle(120); };
+    const auto message = [&] { return text(window, "pgn-wallet-send-message"); };
+    const auto above = [&] { return visible(window, "pgn-wallet-history-unanswered") ? static_cast<WalletNotice*>(see(window, "pgn-wallet-history-unanswered"))->text() : QString(); };
+    const auto act = [&] { click(*see(window, "pgn-wallet-history-unanswered"), "pgn-wallet-notice-act"); settle(); };
+    part("nothing leaves without being written down", [&] {
+        sqlite3* other = nullptr;
+        check(sqlite3_open(journal.file().toUtf8().constData(), &other) == SQLITE_OK, "another program opens the list of payments");
+        const auto hold = [&](const char* order) { return sqlite3_exec(other, order, nullptr, nullptr, nullptr) == SQLITE_OK; };
+        const auto before = core.sent.size();
+        fill(address(110), "1");
+        review();
+        check(hold("BEGIN EXCLUSIVE"), "and holds it");
+        click(*dialog(), "pgn-wallet-review-send");
+        settle(1500);
+        check(core.sent.size() == before && message().contains("could not") && message().contains("Nothing was sent"), "PGN Core: a payment that cannot be written down does not leave, and it is said");
+        check(hold("ROLLBACK"), "the file is free again");
+        check(field(window, "pgn-wallet-recipient")->text() == address(110), "the form is kept");
+        picture(window, "not-written-not-sent");
+        FakeMining mining;
+        panel->selectProvider(mining.request(), [] { return true; }, true);
+        panel->refreshWallet();
+        settle(150);
+        fill(address(110), "1");
+        review();
+        hold("BEGIN EXCLUSIVE");
+        click(*dialog(), "pgn-wallet-review-send");
+        settle(1500);
+        check(mining.paid.isEmpty() && message().contains("Nothing was sent"), "Mining wallet: the same");
+        hold("ROLLBACK");
+        sqlite3_close(other);
+        send(address(110), "1");
+        check(mining.paid.size() == 1 && message().startsWith("Payment sent"), "once the file is free, the payment leaves");
+        panel->selectProvider(core.request(), [] { return true; }, false);
+        panel->refreshWallet();
+        settle(150);
+    });
+    part("a damaged list of payments", [&] {
+        const auto file = home.path() + "/damaged/payments.sqlite";
+        QDir().mkpath(QFileInfo(file).path());
+        QDir().mkpath(file); // stands for a file that cannot be opened for a moment
+        PaymentJournal broken(file);
+        check(!broken.ready() && !broken.damaged() && !broken.reopen(), "a file that does not open is not called damaged");
+        QDir().rmdir(file);
+        check(broken.reopen(), "and is opened as soon as it can be");
+        QFile bad(home.path() + "/damaged/bad.sqlite");
+        const QByteArray words = QByteArray("these are not payments ").repeated(400);
+        if (!bad.open(QIODevice::WriteOnly) || bad.write(words) < 0) throw std::runtime_error("file");
+        bad.close();
+        PaymentJournal damaged(bad.fileName());
+        check(!damaged.ready() && damaged.damaged() && !damaged.begin({0, {}, "core:PGN", QDateTime::currentDateTime(), {}, {}, {{robert, 5}}}), "nothing is written in a damaged file");
+        QMainWindow small;
+        auto* page = new WalletSendPage(book, damaged, "tPGN", true);
+        small.setCentralWidget(page);
+        small.resize(1200, 640);
+        small.show();
+        small.activateWindow();
+        page->setWallet({core.request(), "core:PGN", "PGN Core wallet", false, false, false});
+        page->setAvailable(core.trusted);
+        const auto before = core.sent.size();
+        page->payTo(robert, 10000000000LL);
+        settle(500);
+        press(Qt::Key_Return);
+        settle(300);
+        auto* notice = static_cast<WalletNotice*>(see(small, "pgn-wallet-lost-notice"));
+        check(!dialog() && core.sent.size() == before && notice->text().contains("damaged"), "no payment leaves, and the reason is said");
+        picture(small, "damaged-list");
+        click(*notice, "pgn-wallet-notice-act");
+        settle();
+        const auto kept = QFileInfo(bad).dir().entryList({"bad.sqlite.unreadable-*"});
+        QFile aside(kept.isEmpty() ? QString("none") : QFileInfo(bad).dir().filePath(kept.first()));
+        check(kept.size() == 1 && aside.open(QIODevice::ReadOnly) && aside.readAll() == words, "one click starts a new list, and the damaged file is kept whole");
+        click(small, "pgn-wallet-amount");
+        press(Qt::Key_Return);
+        until([&] { return dialog() != nullptr; }, 2000, "payments are possible again");
+        press(Qt::Key_Escape);
+        settle();
+        small.hide();
+        window.activateWindow();
+        settle();
+    });
+    part("what each failure means", [&] {
+        using enum pgn::wallet::Departure;
+        using pgn::wallet::coreDeparture, pgn::wallet::miningDeparture;
+        for (const auto* lost : {"Core RPC error envelope invalid", "Core RPC error (-1): Wallet db error, transaction commit failed", "Core RPC error (-4): any", "Core RPC error (-32603): any", "Core RPC returned invalid JSON", "Core RPC read failed (4): timed out"})
+            check(coreDeparture(lost) == Unknown, std::string("may have left: ") + lost);
+        for (const auto* no : {"Core RPC error (-26): min relay fee not met", "Core RPC error (-25): bad-txns-inputs-missingorspent", "Core RPC error (-28): Loading"}) check(coreDeparture(no) == Refused, std::string("refused: ") + no);
+        check(coreDeparture("Core RPC error (-27): Transaction outputs already in utxo set") == Left, "already in a block: it left");
+        check(miningDeparture(FakeMining::holds(false), "any sentence, in any language") == Refused && miningDeparture(FakeMining::holds(true), "any sentence, in any language") == Saved && miningDeparture({}, "any") == Unknown,
+              "the Mining wallet: what it holds decides, not its sentence");
+        check(miningDeparture(FakeMining::holds(true), "Retry the saved payment before creating another.") == Refused, "a payment refused because an older one is saved is not that one");
+        core.sendError = "Core RPC error envelope invalid";
+        send(address(111), "1");
+        check(message().contains("may have left") && journal.unanswered("core:PGN").size() == 1, "an answer that could not be read is never called a refusal");
+        core.sendError.clear();
+        for (const auto& one : journal.unanswered("core:PGN")) journal.drop(one.id);
+        core.tip += "+";
+        panel->refreshWallet();
+        settle(150);
+    });
+    part("a payment that never left has an end", [&] {
+        tab(window, "History");
+        const auto old = QDateTime::currentDateTime().addSecs(-900);
+        const auto lost = journal.begin({0, {}, "core:PGN", old, 15300, "for the bread", {{robert, 20000000000LL}}}); // without its number, as before Beta 145
+        core.tip += "+";
+        panel->refreshWallet();
+        settle(150);
+        check(above().contains("Robert") && above().contains("had no answer"), "History shows the payment that had no answer");
+        picture(window, "history-unanswered");
+        core.reachable = false;
+        act();
+        check(!above().contains("never left") && !journal.unanswered("core:PGN").isEmpty(), "Core does not answer: the warning stays");
+        core.reachable = true;
+        act();
+        check(above().contains("never left") && journal.unanswered("core:PGN").isEmpty(), "Core has nothing: the user can end it");
+        picture(window, "history-never-left");
+        act();
+        check(visible(window, "pgn-wallet-recipient") && field(window, "pgn-wallet-recipient")->text() == robert && field(window, "pgn-wallet-amount")->text() == "2", "and one click fills the form again");
+        check(lost != 0, "it had been written down");
+        // Known to Core: it cannot be ended.
+        const auto txid = QString(64, '9');
+        core.known.append(txid);
+        core.silence = "gettransaction"; // Horizon has not had the time to look
+        journal.begin({0, {}, "core:PGN", old, 15300, {}, {{robert, 30000000000LL}}, txid});
+        tab(window, "History");
+        core.tip += "+";
+        panel->refreshWallet();
+        settle(150);
+        core.silence.clear();
+        act();
+        check(above().contains("did leave") && journal.payment(txid).has_value(), "a payment Core knows is found, not ended");
+
+        FakeMining mining;
+        panel->selectProvider(mining.request(), [] { return true; }, true);
+        for (const auto& one : journal.unanswered("mining")) journal.drop(one.id);
+        mining.stop = FakeMining::Stop::AfterSending;
+        send(robert, "4");
+        mining.stop = FakeMining::Stop::None;
+        tab(window, "History");
+        panel->refreshWallet();
+        settle(150);
+        act();
+        check(above().contains("waits for its block") && journal.unanswered("mining").size() == 1, "Mining wallet: a payment that may be this one is never ended");
+        picture(window, "history-mining-waits");
+        auto confirmed = FakeCore::entry("send", -40000000000LL - FakeMining::feeOf(1), {}, QDateTime::currentSecsSinceEpoch() - 600, 1, mining.last); // the hour of the block, ten minutes early
+        mining.entries = {confirmed};
+        panel->refreshWallet();
+        settle(150);
+        check(journal.unanswered("mining").isEmpty() && journal.payment(mining.last).has_value() && above().isEmpty(), "its block arrives, by a computer whose clock is late: it is found");
+        mining.stop = FakeMining::Stop::BeforeSigning;
+        send(robert, "6");
+        tab(window, "History");
+        panel->refreshWallet();
+        settle(150);
+        act();
+        check(above().contains("never left") && journal.unanswered("mining").isEmpty(), "Mining wallet: what it keeps is older, so this one was never signed");
+        panel->selectProvider(core.request(), [] { return true; }, false);
+        panel->refreshWallet();
+        settle(150);
+        // The proof fails when a later payment took the only place.
+        PaymentJournal memory(":memory:");
+        const auto first = memory.begin({0, {}, "mining", old, {}, {}, {{robert, 5}}}), later = memory.begin({0, {}, "mining", old.addSecs(60), {}, {}, {{robert, 5}}});
+        memory.settle(later, mining.last);
+        auto fate = pgn::wallet::Fate::Never;
+        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, [&](auto told, QString, QString) { fate = told; });
+        check(first && fate == pgn::wallet::Fate::Unknown, "a later payment hides an older one: nothing is proved, nothing is ended");
+        const auto oldest = memory.begin({0, {}, "mining", old.addDays(-20), {}, {}, {{robert, 5}}}), last = memory.begin({0, {}, "mining", old, {}, {}, {{robert, 5}}});
+        memory.drop(first);
+        memory.settle(later, QString(64, 'e'));
+        memory.settle(last, mining.last);
+        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, [&](auto told, QString, QString) { fate = told; });
+        check(oldest && fate == pgn::wallet::Fate::Unprovable, "three weeks later it can be let go, and nobody is told that it did not leave");
+    });
+    part("Retry pressed again", [&] {
+        FakeMining mining;
+        mining.silent = true;
+        panel->selectProvider(mining.request(), [] { return true; }, true);
+        panel->refreshWallet();
+        settle(150);
+        send(robert, "1");
+        panel->refreshWallet();
+        settle(120);
+        mining.silent = false;
+        click(window, "pgn-wallet-retry");
+        settle();
+        const auto txid = mining.last;
+        check(journal.payment(txid).has_value() && journal.unanswered("mining").isEmpty(), "Retry finds its payment");
+        const auto other = journal.begin({0, {}, "mining", QDateTime::currentDateTime(), 4000, {}, {{alex, 7}}});
+        mining.saved = true; // the button is still there
+        panel->refreshWallet();
+        settle(120);
+        click(window, "pgn-wallet-retry");
+        settle();
+        const auto waiting = journal.unanswered("mining");
+        check(waiting.size() == 1 && waiting.first().id == other, "a second press does not take another payment for the one already known");
+        journal.drop(other);
+        panel->selectProvider(core.request(), [] { return true; }, false);
+        panel->refreshWallet();
+        settle(150);
+    });
+    part("the hour of another computer", [&] {
+        PaymentJournal memory(":memory:");
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        memory.begin({0, {}, "mining", QDateTime::fromSecsSinceEpoch(now), 10, {}, {{robert, 500}}});
+        check(!memory.reconcile("mining", {{QString(64, 'a'), {}, -510, now - 3 * 3600}}), "a payment of three hours before is another one");
+        check(memory.reconcile("mining", {{QString(64, 'a'), {}, -510, now - 3600}, {QString(64, 'b'), {}, -510, now + 60}}) == 1 && memory.payment(QString(64, 'b')), "one that comes after is preferred");
+        memory.begin({0, {}, "mining", QDateTime::fromSecsSinceEpoch(now), 10, {}, {{robert, 500}}});
+        check(memory.reconcile("mining", {{QString(64, 'c'), {}, -510, now - 3600}}) == 1, "a block stamped an hour early is recognised");
+    });
+    part("many addresses paid", [&] {
+        PaymentJournal memory(":memory:");
+        for (int i = 0; i < 40; ++i) {
+            QList<pgn::wallet::PaymentOutput> outputs;
+            for (int k = 0; k < 100; ++k) outputs.append({address(60000 + i * 100 + k), 5});
+            memory.begin({0, {}, "core:PGN", QDateTime::currentDateTime(), {}, {}, outputs});
+        }
+        AddressBook alone(home.path() + "/alone.json", true);
+        alone.alsoCompare(&window, [&] { QList<AddressBook::Likeness> known; for (const auto& one : memory.addresses()) known.append({"one you have paid", one}); return known; });
+        alone.likeness(address(1));
+        QElapsedTimer clock;
+        clock.start();
+        for (int i = 0; i < 50; ++i) alone.likeness(address(1));
+        std::cout << "COMPARED with 4000 addresses in " << clock.elapsed() / 50. << " ms for each key" << std::endl;
+        check(clock.elapsed() < 50 * 16, "comparing at each key takes less than a picture");
+        check(bool(alone.likeness(twinOf(address(60000), 5))), "the look-alike is still found");
+        memory.begin({0, {}, "core:PGN", QDateTime::currentDateTime(), {}, {}, {{address(70000), 5}}});
+        check(bool(alone.likeness(twinOf(address(70000), 5))), "an address paid a moment ago too");
     });
     part("look-alikes of an address paid and of one's own", [&] {
         for (const auto& [of, what] : {std::pair(stranger, "of an address already paid"), std::pair(mine, "of one's own address")}) {
@@ -270,6 +498,41 @@ int main(int argc, char** argv)
         mixed.save({"Robert", robert, {}, 0, {}});
         QFile again(file);
         check(mixed.contacts().size() == 1 && again.open(QIODevice::ReadOnly) && again.readAll().contains("pgnx1future"), "and stays in the file");
+    });
+    part("an address book that cannot be opened for a moment", [&] {
+        const auto file = home.path() + "/held.json", away = home.path() + "/held-away.json";
+        { AddressBook first(file, true); first.save({"Robert", robert, {}, 0, {}}); }
+        QFile::rename(file, away);
+        QDir().mkpath(file); // stands for a file held by another program
+        AddressBook held(file, true);
+        check(!held.problem().isEmpty() && QFileInfo(file).isDir() && QDir(home.path()).entryList({"held.json.unreadable*"}, QDir::AllEntries).isEmpty(), "it is said, and nothing is moved away");
+        check(!held.save({"Alex", alex, {}, 0, {}}).isEmpty(), "nothing is written over it");
+        QDir().rmdir(file);
+        QFile::rename(away, file);
+        held.refresh();
+        check(held.problem().isEmpty() && held.nameOf(robert) == "Robert", "and the contacts are there as soon as it opens");
+    });
+    part("two windows save together", [&] {
+        const auto file = home.path() + "/shared.json";
+        AddressBook one(file, true), two(file, true);
+        QList<pgn::wallet::Contact> lists[2];
+        for (int i = 0; i < 60; ++i) lists[i % 2].append({QString("Miner %1").arg(i), address(50000 + i), {}, 0, {}});
+        QString faults[2];
+        const auto write = [&](AddressBook& book, int side) { for (const auto& contact : lists[side]) if (const auto fault = book.save(contact); !fault.isEmpty()) faults[side] = fault; };
+        std::thread other([&] { write(two, 1); });
+        write(one, 0);
+        other.join();
+        AddressBook read(file, true);
+        std::cout << "TOGETHER " << read.contacts().size() << " of 60 contacts" << std::endl;
+        check(read.contacts().size() == 60 && faults[0].isEmpty() && faults[1].isEmpty(), "no contact of either is lost");
+        QLockFile turn(file + ".lock");
+        check(turn.tryLock(0) && !one.save({"Late", address(50100), {}, 0, {}}).isEmpty() && !one.findName("Late"), "whoever cannot have its turn is told, and nothing is half done");
+    });
+    part("files that are no list of contacts", [&] {
+        check(book.readImport(QByteArray(AddressBook::LargestFile + 1, 'a')).error.contains("too large"), "a file too large is said too large");
+        QByteArray rows;
+        for (int i = 0; i < 9000; ++i) rows += QByteArray("one,two,three,four,five,six,seven,eight,nine,ten,eleven,twelve") + (i == 8000 ? "," + address(5).toLatin1() : QByteArray()) + "\n";
+        check(book.readImport(rows).error.contains("No address"), "an address is looked for in the first lines only");
     });
     part("one journal for each network", [&] { check(&PaymentJournal::shared(false) != &PaymentJournal::shared(true), "the two networks do not share their payments"); });
     std::cout.flush();

@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <optional>
 struct sqlite3;
 
@@ -41,9 +42,17 @@ public:
     explicit PaymentJournal(const QString& file); // ":memory:" keeps nothing after the run
     ~PaymentJournal();
     PaymentJournal(const PaymentJournal&) = delete;
+    // Nothing is sent without its line here: a payment without a trace could be paid twice. Not ready, it tries again at
+    // each call of reopen(), so a file that was held for a moment stops nobody for long.
     bool ready() const { return database_; }
+    QString file() const { return file_; }
+    bool reopen();
+    bool damaged() const { return damaged_; } // read, and not a list of payments
+    // The damaged file is kept under another name, told in the answer, and a new list starts. Only when the user asks.
+    QString startAgain();
 
-    // Before the payment leaves. The number names it until its transaction is known; 0: it could not be written.
+    // Before the payment leaves. The number names it until its transaction is known; 0: it could not be written, and the
+    // payment must not leave.
     qint64 begin(const JournalPayment& payment);
     void settle(qint64 id, const QString& txid); // it left
     void drop(qint64 id);                        // the wallet refused it: nothing left
@@ -66,7 +75,11 @@ public:
 
 private:
     QList<JournalPayment> read(const QString& where, const QVariantList& values, int limit) const;
+    void noteDamage();
+    const QString file_;
     sqlite3* database_{};
+    bool damaged_{};
+    mutable std::optional<QStringList> addresses_; // asked at each key: read once, until a payment comes or goes
     QHash<QString, QString> notes_;
 };
 }

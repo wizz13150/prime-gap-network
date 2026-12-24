@@ -8,8 +8,7 @@ namespace pgn::ui {
 using wallet::Contact;
 namespace {
 enum PayeeRole { AddressRole = Qt::UserRole, SearchRole };
-constexpr int TileHeight = 54, TileWidth = 212, PaymentHeight = 40;
-QString shortAddress(const QString& address) { return address.left(11) + QStringLiteral("…") + address.right(6); }
+constexpr int TileHeight = 54, TileWidth = 212, PaymentHeight = 40, TallPaymentHeight = 60;
 void clear(QGridLayout* grid)
 {
     while (auto* item = grid->takeAt(0)) { if (item->widget()) { item->widget()->hide(); item->widget()->deleteLater(); } delete item; }
@@ -34,7 +33,7 @@ void PayeeCompleter::fill()
 {
     model_->clear();
     for (const auto& contact : book_.contacts()) {
-        auto* item = new QStandardItem(QIcon(contactBadge(contact.name, contact.color, 24)), contact.name + QStringLiteral("    ") + shortAddress(contact.address));
+        auto* item = new QStandardItem(QIcon(contactBadge(contact.name, contact.color, 24)), contact.name + QStringLiteral("    ") + contact.address);
         item->setData(contact.address, AddressRole);
         item->setData(contact.name + ' ' + contact.address + ' ' + contact.note, SearchRole);
         item->setEditable(false);
@@ -64,9 +63,14 @@ PayeePanel::PayeePanel(wallet::AddressBook& book, wallet::PaymentJournal& journa
 {
     setObjectName("pgn-wallet-payees");
     setProperty("walletPlain", true);
-    auto* row = new QHBoxLayout(this);
-    row->setContentsMargins(0, 0, 0, 0);
+    // The two cards end where their contents end; what is left of the page stays free.
+    auto* page = new QVBoxLayout(this);
+    page->setContentsMargins(0, 0, 0, 0);
+    page->setSpacing(0);
+    auto* row = new QHBoxLayout;
     row->setSpacing(12);
+    page->addLayout(row);
+    page->addStretch(1);
     const auto card = [&](QFrame*& frame, const QString& title, QGridLayout*& grid, QLabel*& nothing, int stretch) {
         frame = walletCard();
         auto* box = new QVBoxLayout(frame);
@@ -143,7 +147,7 @@ void PayeePanel::presentContacts()
         name->setTextFormat(Qt::PlainText);
         name->setStyleSheet("font:600 13px 'Segoe UI';color:#e8fffb;");
         name->setText(QFontMetrics(QFont("Segoe UI", 10, QFont::DemiBold)).elidedText(contact.name, Qt::ElideRight, TileWidth - 66));
-        auto* when = new QLabel(last.contains(contact.address) ? "Paid " + walletWhen(last.value(contact.address)).toLower() : shortAddress(contact.address));
+        auto* when = new QLabel(last.contains(contact.address) ? "Paid " + walletWhen(last.value(contact.address)).toLower() : QString("Never paid yet"));
         when->setProperty("walletRole", "quiet");
         for (auto* label : {badge, name, when}) label->setAttribute(Qt::WA_TransparentForMouseEvents);
         text->addStretch();
@@ -159,20 +163,31 @@ void PayeePanel::presentContacts()
 void PayeePanel::presentPayments()
 {
     clear(latest_);
-    const auto payments = journal_.payments(wallet_, std::max(1, (height() - 56) / PaymentHeight));
+    auto payments = journal_.payments(wallet_, std::max(1, (height() - 56) / PaymentHeight));
+    // An address without a name is written whole, on two lines when the card is narrow.
+    const bool narrow = payments_->width() < 600;
+    int room = height() - 56;
+    lines_ = 0;
+    for (const auto& payment : payments) {
+        room -= narrow && !book_.find(payment.outputs.first().address) ? TallPaymentHeight : PaymentHeight;
+        if (lines_ && room < 0) break;
+        ++lines_;
+    }
+    payments = payments.mid(0, lines_);
     noPayment_->setVisible(payments.isEmpty());
     for (int i = 0; i < payments.size(); ++i) {
         const auto& payment = payments[i];
         const auto& first = payment.outputs.first();
         const auto* contact = book_.find(first.address);
         auto* badge = new QLabel;
-        badge->setFixedHeight(PaymentHeight);
+        badge->setMinimumHeight(PaymentHeight);
         badge->setPixmap(contactBadge(contact ? contact->name : QString{}, contact ? contact->color : 7, 26));
         latest_->addWidget(badge, i, 0);
         auto* who = new QLabel;
         who->setTextFormat(Qt::RichText);
+        who->setWordWrap(!contact);
         who->setText(QString("<span style='color:#e8fffb'>%1%2</span><br><span style='font-size:12px;color:#7fa3a7'>%3%4</span>")
-            .arg((contact ? contact->name.left(26) : shortAddress(first.address)).toHtmlEscaped(),
+            .arg((contact ? contact->name.left(26) : walletBreakable(first.address)).toHtmlEscaped(),
                  payment.outputs.size() > 1 ? QString(" and %1 more").arg(payment.outputs.size() - 1) : QString{},
                  payment.txid.isEmpty() ? QString("No answer yet · look in History") : walletWhen(payment.at.toSecsSinceEpoch()),
                  payment.note.isEmpty() ? QString{} : QStringLiteral(" · ") + payment.note.left(28).toHtmlEscaped()));
@@ -197,6 +212,6 @@ void PayeePanel::resizeEvent(QResizeEvent* event)
     QWidget::resizeEvent(event);
     const int columns = std::max(1, (contacts_->width() - 36 + 8) / (TileWidth + 8)), rows = std::max(1, (height() - 56) / (TileHeight + 8));
     if (columns != columns_ || rows != rows_) presentContacts();
-    if (event->size().height() != event->oldSize().height()) presentPayments();
+    if (event->size() != event->oldSize()) presentPayments();
 }
 }

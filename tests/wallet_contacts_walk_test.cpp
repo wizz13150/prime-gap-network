@@ -27,11 +27,12 @@ int main(int argc, char** argv)
     const auto body = robert.mid(6);
     const auto twin = address(77, body.first(3).toLatin1(), body.last(3).toLatin1());
     FakeCore core;
+    core.spell = [](const QString& address) { return otherSpelling(address); };
     const auto now = QDateTime::currentSecsSinceEpoch();
     core.entries = {FakeCore::entry("immature", 1714285714286LL, address(50), now - 4000, 7, QString(64, '1')),
-                    FakeCore::entry("send", -1010000000000LL, stranger, now - 90000, 12, QString(64, '2')),
+                    FakeCore::entry("send", -1010000000000LL, otherSpelling(stranger), now - 90000, 12, QString(64, '2')),
                     FakeCore::entry("receive", 870000000000LL, address(50), now - 200000, 40, QString(64, '3')),
-                    FakeCore::entry("send", -25000000000LL, alex, now - 300000, 60, QString(64, '4'))};
+                    FakeCore::entry("send", -25000000000LL, otherSpelling(alex), now - 300000, 60, QString(64, '4'))};
     core.addresses = {QJsonObject{{"address", address(60)}, {"label", "Savings"}, {"amount", 0}, {"txids", QJsonArray{}}}};
     bool complete = true;
     const auto report = [](const char* walk) { std::cout << "WALK " << walk << ": " << std::exchange(clicks, 0) << " clicks, " << std::exchange(keys, 0) << " keys\n"; };
@@ -130,7 +131,7 @@ int main(int argc, char** argv)
         auto* history = see<QTableWidget>(window, "pgn-wallet-transactions");
         need(history->item(0, 2)->text().startsWith("Robert"), "the history names Robert");
         int row = -1;
-        for (int i = 0; i < history->rowCount(); ++i) if (history->item(i, 2)->text().contains(stranger)) row = i;
+        for (int i = 0; i < history->rowCount(); ++i) if (history->item(i, 2)->text().contains(otherSpelling(stranger))) row = i;
         need(row >= 0, "the stranger is in the history");
         clicks = keys = 0;
         clickAt(history->viewport(), history->visualItemRect(history->item(row, 1)).center());
@@ -186,10 +187,7 @@ int main(int argc, char** argv)
         press(Qt::Key_V, Qt::ControlModifier);
         press(Qt::Key_Tab);
         type("1,5");
-        need(!see<QPushButton>(window, "pgn-wallet-review-payment")->isEnabled(), "a comma is not paid");
-        picture(window, "send-comma");
-        for (int i = 0; i < 3; ++i) press(Qt::Key_Backspace);
-        type("1.5");
+        need(field(window, "pgn-wallet-amount")->text() == "1.5", "a comma becomes the point it stands for");
         picture(window, "send-look-alike");
         press(Qt::Key_Return);
         until([&] { return dialog() != nullptr; }, 1000, "review of the look-alike");
@@ -198,7 +196,7 @@ int main(int argc, char** argv)
         picture(window, "review-look-alike");
         press(Qt::Key_Escape);
         until([&] { return !dialog(); }, 500, "left");
-        need(core.sent.size() == 2, "nothing left");
+        need(core.sent.size() == 2 && core.paidTo(0) == QList{std::pair(robert, qint64(25000000000))} && core.paidTo(1) == QList{std::pair(robert, qint64(10000000000))}, "only Robert was paid, what the reviews said");
 
         // 4. The unexpected: a full disk, another window, a damaged file, an answer lost.
         if (const auto small = qEnvironmentVariable("PGN_SMALL_DISK"); !small.isEmpty()) {
