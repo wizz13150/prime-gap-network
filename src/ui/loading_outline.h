@@ -2,6 +2,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QLayout>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
@@ -56,7 +57,7 @@ public:
             if (step.isEmpty() && !pressed) { tell({}); return; }
         }
         // Read and answered before it could be seen: the outline alone, around the button's own words.
-        if (step.isEmpty() && pressed && shown_.isEmpty()) { answered_ = true; tookMs_ = 0; step = button_->text().isEmpty() ? QStringLiteral("Refreshed") : button_->text(); }
+        if (step.isEmpty() && pressed && shown_.isEmpty()) { answered_ = true; tookMs_ = 0; step = button_->text().isEmpty() ? QStringLiteral("Refreshed") : words(); }
         if (step == shown_) {
             if (!step.isEmpty() && !answered_ && moved_.hasExpired(StalledMs)) { finish(); stalled_ = step; tell(QStringLiteral("No answer for %1 minutes. Press to try again.").arg(std::max(1, StalledMs / 60000))); }
             return;
@@ -67,13 +68,14 @@ public:
             if (since_.isValid() && since_.elapsed() < ShownAtLeastMs) return;
             const auto took = answered_ ? -1 : tookMs_;
             finish();
+            say(took);
             if (took >= 0) tell(QStringLiteral("Last reading: %1 s").arg(took / 1000., 0, 'f', took < 10000 ? 1 : 0));
             button_->setProperty("pgn_loading_last_ms", took >= 0 ? QVariant(took) : QVariant{});
             return;
         }
         if (!answered_) tookMs_ = -1;
         if (shown_.isEmpty()) {
-            text_ = button_->text();
+            text_ = words();
             // The line added below by an earlier reading is not the button's own tooltip.
             tip_ = button_->toolTip() == told_ && !told_.isEmpty() ? base_ : button_->toolTip();
             minimum_ = button_->minimumWidth();
@@ -168,6 +170,24 @@ private:
         }
         button_->setToolTip(tip_);
     }
+    // The button's own words, without the time this class added after them.
+    QString words() const { return !said_.isEmpty() && button_->text() == said_ ? own_ : button_->text(); }
+    // "Refresh · 1.4 s", only when the room is there already: the button and its neighbours keep their place.
+    void say(qint64 took)
+    {
+        auto* rows = button_->parentWidget() ? button_->parentWidget()->layout() : nullptr;
+        if (took < 0 || text_.isEmpty() || !rows || !button_->isVisible()) return;
+        rows->activate();
+        const auto before = button_->geometry();
+        own_ = text_;
+        said_ = QString::fromUtf8("%1 · %2 s").arg(own_).arg(took / 1000., 0, 'f', took < 10000 ? 1 : 0);
+        button_->setText(said_);
+        rows->activate();
+        if (button_->geometry() == before && button_->sizeHint().width() <= before.width()) return;
+        button_->setText(own_);
+        said_.clear();
+        rows->activate();
+    }
     // One more line under the button's own tooltip.
     void tell(const QString& line)
     {
@@ -181,7 +201,7 @@ private:
     Step step_;
     QTimer poll_, frame_;
     QElapsedTimer since_, moved_;
-    QString shown_, text_, tip_, sheet_, stalled_, base_, told_;
+    QString shown_, text_, tip_, sheet_, stalled_, base_, told_, said_, own_;
     qint64 tookMs_{-1};
     bool clicked_{}, answered_{};
     int minimum_{};
