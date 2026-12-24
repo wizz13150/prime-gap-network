@@ -1866,6 +1866,16 @@ target_compile_features(pgn-block-explorer-view-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-block-explorer-view-test PRIVATE pgn-wallet-runtime Qt6::Widgets SQLite3::SQLite3)
 add_test(NAME block-explorer-view COMMAND pgn-block-explorer-view-test)
 
+# The nodes of this test are played on 127.0.0.1 by the test itself: slow, silent, refusing, missing, 500 tickets.
+add_executable(pgn-work-view-all-nodes-test tests/work_view_all_nodes_test.cpp)
+target_include_directories(pgn-work-view-all-nodes-test PRIVATE src src/ui/render wallet/riecoin-core-upstream-v2606/src)
+target_compile_features(pgn-work-view-all-nodes-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-work-view-all-nodes-test PRIVATE pgn-wallet-runtime pgn-booking Qt6::Widgets Qt6::Network SQLite3::SQLite3)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME work-view-all-nodes COMMAND "${Python3_EXECUTABLE}" -B -X utf8 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_local_certificate.py" "$<TARGET_FILE:pgn-work-view-all-nodes-test>")
+    set_tests_properties(work-view-all-nodes PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 add_executable(pgn-horizon-tray-test tests/horizon_tray_test.cpp src/ui/horizon_tray_hover.cpp)
 target_include_directories(pgn-horizon-tray-test PRIVATE src)
 target_compile_features(pgn-horizon-tray-test PRIVATE cxx_std_20)
