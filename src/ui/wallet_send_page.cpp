@@ -876,7 +876,7 @@ void WalletSendPage::passphrase(const QString& problem)
     presentSummary();
     payer_.request("walletpassphrase", {secret, 20}, [weak, generation](QJsonValue, QString error) {
         if (!weak || !weak->current(generation)) return;
-        if (error.isEmpty()) return weak->sign();
+        if (error.isEmpty()) { weak->opened_ = true; return weak->sign(); }
         if (error.contains("incorrect", Qt::CaseInsensitive)) return weak->passphrase("That passphrase is not right.");
         weak->failed(error);
     });
@@ -891,10 +891,15 @@ void WalletSendPage::sign()
     const QPointer<WalletSendPage> weak(this);
     wallet::signCorePayment(payer_.request, *plan_, [weak, generation = generation_, departed = departure_](wallet::SignedPayment payment, QString error) {
         if (!weak || !weak->current(generation) || weak->departure_ != departed) return; // signed for nothing: never sent
-        weak->answered_ = true;
-        if (error.contains("walletpassphrase")) { weak->leaving_ = false; return weak->passphrase("The wallet locked itself again."); }
-        if (!error.isEmpty()) return weak->failed(error);
-        weak->sendSigned(payment);
+        const auto go = [weak, generation, departed, payment, error] {
+            if (!weak || !weak->current(generation) || weak->departure_ != departed) return;
+            weak->answered_ = true;
+            if (error.contains("walletpassphrase")) { weak->leaving_ = false; return weak->passphrase("The wallet locked itself again."); }
+            if (!error.isEmpty()) return weak->failed(error);
+            weak->sendSigned(payment);
+        };
+        if (std::exchange(weak->opened_, false)) wallet::lockAgain(weak->payer_.request, go);
+        else go();
     });
 }
 void WalletSendPage::leaves()

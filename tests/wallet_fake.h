@@ -38,6 +38,7 @@ struct FakeCore {
     std::function<QString(const QString&)> spell = [](const QString& address) { return address; }; // how this Core writes an address
     QString changeTo;     // the address of the change, when a payment has some
     int followers{};      // payments that spend the change of the one asked
+    qint64 hiddenFee{};   // a node that announces less than its payment costs
     bool swaps{};         // a signer gone wrong: it leaves out the coins it was given
     QStringList replaced; // drafts whose place was taken
     // The draft sent that spends one of these coins, and still holds its place.
@@ -126,6 +127,20 @@ struct FakeCore {
         if (method == "walletpassphrase") {
             open = args[0].toString() == passphrase;
             return open ? done(QJsonValue::Null, {}) : done({}, "Core RPC error (-14): Error: The wallet passphrase entered was incorrect.");
+        }
+        if (method == "walletlock") { open = false; return done(QJsonValue::Null, {}); }
+        if (method == "decodepsbt") { // the first coin holds everything, the others nothing; one is told by its whole transaction
+            const auto& draft = drafts[args[0].toString()];
+            qint64 sum = 1 + draft.fee + hiddenFee;
+            QJsonArray outputs{exact({{"value", "1"}})}, held;
+            for (const auto& [to, amount] : draft.outputs) { sum += amount; outputs.append(exact({{"value", QString::number(amount)}})); }
+            for (qsizetype i = 0; i < draft.inputs.size(); ++i) {
+                const auto amount = QString::number(i ? 0 : sum);
+                QJsonArray whole;
+                for (int k = 0; k <= draft.inputs[i].toObject().value("vout").toInt(); ++k) whole.append(exact({{"value", amount}}));
+                held.append(i % 2 ? QJsonObject{{"non_witness_utxo", QJsonObject{{"vout", whole}}}} : QJsonObject{{"witness_utxo", exact({{"amount", amount}})}});
+            }
+            return done(QJsonObject{{"tx", QJsonObject{{"vin", draft.inputs}, {"vout", outputs}}}, {"inputs", held}}, {});
         }
         if (method == "walletprocesspsbt") {
             if (locked && !open) return done({}, "Core RPC error (-13): Error: Please enter the wallet passphrase with walletpassphrase first.");

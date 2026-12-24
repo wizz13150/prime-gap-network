@@ -268,7 +268,7 @@ int main(int argc, char** argv)
         agree();
         until([&] { return core.sent.size() == before + 1; }, 1000, "paid by an encrypted wallet");
         need(told.size() == 2 && told[0].isEmpty() && told[1].contains("not right"), "the passphrase comes last, and is asked again when it is wrong");
-        core.open = false;
+        need(!core.open && core.asked.lastIndexOf("walletlock") < core.asked.lastIndexOf("sendrawtransaction"), "the wallet locks again as soon as the payment is signed, before it leaves");
         fill("pgn-wallet-recipient", "rob");
         press(Qt::Key_Return);
         type("1");
@@ -345,6 +345,12 @@ int main(int argc, char** argv)
         core.reachable = true;
         until([&] { return enabled("pgn-wallet-review-payment") && text(window, "pgn-wallet-send-fee").contains("tPGN"); }, 3000, "the node is back: the fee is asked again by itself");
         need(!dialog(), "and no review opens by itself");
+        // The node announces a fee, and its payment costs more: no review opens.
+        core.hiddenFee = 5000;
+        fill("pgn-wallet-amount", "6");
+        until([&] { return text(window, "pgn-wallet-send-fee").contains("could not be verified"); }, 1500, "a fee that is not the one of the payment is refused in plain words");
+        need(!enabled("pgn-wallet-review-payment"), "and the payment cannot be reviewed");
+        core.hiddenFee = 0;
         fill("pgn-wallet-amount", "5");
         ready();
         report("the unexpected");

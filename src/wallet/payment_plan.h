@@ -144,6 +144,36 @@ inline void askMiningFate(const WalletRequest& request, const PaymentJournal& jo
 // Core speaks of its fee options in atoms for one byte, with three decimals.
 inline QString feeRateText(qint64 atomsPerKvb) { return QString("%1.%2").arg(atomsPerKvb / 1000).arg(atomsPerKvb % 1000, 3, 10, QChar('0')); }
 
+// The fee shown to the user is worked out here, from the coins the prepared payment spends and those it pays, and must be
+// the one the node announced: a payment is never reviewed on a number alone.
+inline void recountFee(const WalletRequest& request, const PaymentPlan& plan, PlanReply reply)
+{
+    request("decodepsbt", {plan.psbt}, [plan, reply = std::move(reply)](QJsonValue value, QString error) {
+        if (!error.isEmpty()) return reply({}, error);
+        const auto prepared = value.toObject();
+        const auto transaction = prepared.value("tx").toObject();
+        const auto taken = transaction.value("vin").toArray(), coins = prepared.value("inputs").toArray();
+        const auto paid = exactTransactionOutput(transaction);
+        std::optional<qint64> spent;
+        if (!taken.isEmpty() && taken.size() == coins.size()) spent = 0;
+        for (qsizetype i = 0; spent && i < coins.size(); ++i) {
+            const auto coin = coins[i].toObject();
+            // Core gives the coin itself, or the whole transaction it comes from.
+            auto amount = exactAtomicField(coin.value("witness_utxo").toObject(), "amount");
+            if (!amount) amount = exactAtomicField(coin.value("non_witness_utxo").toObject().value("vout").toArray().at(taken[i].toObject().value("vout").toInt(-1)).toObject(), "value");
+            if (amount && *amount >= 0) *spent += *amount; else spent.reset();
+        }
+        if (!spent || !paid || *spent - *paid != plan.fee) return reply({}, "The fee of this payment could not be verified. Nothing was sent.");
+        reply(plan, {});
+    });
+}
+// The passphrase was given for one payment: the wallet locks again as soon as it is signed. A wallet that does not answer
+// locks by itself a few seconds later, and the payment goes on.
+inline void lockAgain(const WalletRequest& request, std::function<void()> then)
+{
+    request("walletlock", {}, [then = std::move(then)](QJsonValue, QString) { then(); });
+}
+
 inline void planCorePayment(const WalletRequest& request, const PaymentAsk& ask, PlanReply reply)
 {
     QJsonArray outputs;
@@ -152,7 +182,7 @@ inline void planCorePayment(const WalletRequest& request, const PaymentAsk& ask,
     if (ask.feeFrom >= 0) options.insert("subtractFeeFromOutputs", QJsonArray{ask.feeFrom});
     if (ask.atomsPerKvb) options.insert("fee_rate", feeRateText(*ask.atomsPerKvb));
     if (!ask.coins.isEmpty()) options.insert("add_inputs", false);
-    request("walletcreatefundedpsbt", {ask.coins, outputs, 0, options, false}, [ask, reply = std::move(reply)](QJsonValue value, QString error) {
+    request("walletcreatefundedpsbt", {ask.coins, outputs, 0, options, false}, [request, ask, reply = std::move(reply)](QJsonValue value, QString error) {
         if (!error.isEmpty()) return reply({}, error);
         const auto answer = value.toObject();
         const auto fee = exactAtomicField(answer, "fee");
@@ -163,7 +193,7 @@ inline void planCorePayment(const WalletRequest& request, const PaymentAsk& ask,
             pays -= plan.fee;
             if (pays <= 0) return reply({}, "The network fee is larger than what is left.");
         }
-        reply(plan, {});
+        recountFee(request, plan, reply);
     });
 }
 

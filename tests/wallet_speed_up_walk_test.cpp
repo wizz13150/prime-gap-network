@@ -238,6 +238,7 @@ int main(int argc, char** argv)
             click(*dialog(), "pgn-wallet-speed-up-send");
             until([&] { return said("pgn-wallet-speed-up-message").startsWith("Done"); }, 3000, "a locked wallet pays once it is opened");
             need(words.isEmpty(), "asked twice");
+            need(!core.open, "the wallet locks again as soon as the new version is signed");
             close();
             // Six people in one payment: every one of them can be read before signing.
             core.locked = false;

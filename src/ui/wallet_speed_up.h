@@ -49,7 +49,7 @@ private:
     std::optional<wallet::PaymentPlan> plan_;
     Stage stage_{Stage::Reading};
     quint64 turn_{}; // an answer to an older question is not shown
-    bool asking_{};
+    bool asking_{}, opened_{}; // opened_: by the passphrase of this payment
     int left_{DelaySeconds};
     QTimer clock_, typing_;
     QVBoxLayout* people_{};

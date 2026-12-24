@@ -108,7 +108,7 @@ inline void planFasterPayment(const WalletRequest& request, const WaitingPayment
         PaymentPlan plan{payment.outputs, fee, answer.value("psbt").toString(), {}, {}};
         if (plan.psbt.isEmpty() || plan.fee <= payment.fee) return reply({}, "PGN Core prepared no higher fee.");
         for (const auto& input : payment.inputs) plan.replaces.insert(input.toObject().value("txid").toString() + ':' + QString::number(input.toObject().value("vout").toInteger()));
-        reply(plan, {});
+        recountFee(request, plan, reply);
     });
 }
 }

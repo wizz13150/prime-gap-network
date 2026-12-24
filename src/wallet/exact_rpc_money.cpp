@@ -35,7 +35,7 @@ QJsonValue annotate(const UniValue& source,const QJsonValue& value,bool transact
 }
 }
 ExactRpcMoney annotateExactRpcMoney(const QByteArray& bytes,const QString& id,const QString& method,const QJsonValue& result){
- static const QSet<QString> methods{"getbalances","listtransactions","listunspent","listreceivedbyaddress","getblock","gettransaction","getrawtransaction","getpgnexplorerview","walletcreatefundedpsbt","decoderawtransaction"};
+ static const QSet<QString> methods{"getbalances","listtransactions","listunspent","listreceivedbyaddress","getblock","gettransaction","getrawtransaction","getpgnexplorerview","walletcreatefundedpsbt","decodepsbt","decoderawtransaction"};
  if(!methods.contains(method))return {result,{}};
  const bool transactionTrustFlag=method=="listtransactions"||method=="gettransaction";
  try{UniValue parsed;require(parsed.read(std::string_view(bytes.constData(),size_t(bytes.size())))&&parsed.isObject());unique(parsed);require(parsed["id"].isStr()&&QString::fromStdString(parsed["id"].get_str())==id);return {annotate(parsed["result"],result,transactionTrustFlag),{}};}

@@ -281,7 +281,7 @@ void WalletSpeedUpDialog::passphrase(const QString& problem)
     if (secret.isEmpty()) return refused("The wallet stayed locked.", true);
     payer_.request("walletpassphrase", {secret, 20}, [weak](QJsonValue, QString error) {
         if (!weak) return;
-        if (error.isEmpty()) return weak->sign();
+        if (error.isEmpty()) { weak->opened_ = true; return weak->sign(); }
         if (error.contains("incorrect", Qt::CaseInsensitive)) return weak->passphrase("That passphrase is not right.");
         weak->refused(error);
     });
@@ -292,9 +292,14 @@ void WalletSpeedUpDialog::sign()
     const QPointer<WalletSpeedUpDialog> weak(this);
     wallet::signCorePayment(payer_.request, *plan_, [weak, fee = plan_->fee](wallet::SignedPayment payment, QString error) {
         if (!weak) return; // the wallet on screen changed: signed for nothing, never sent
-        if (error.contains("walletpassphrase")) return weak->passphrase("The wallet locked itself again.");
-        if (!error.isEmpty()) return weak->refused(error);
-        weak->send(payment, fee);
+        const auto go = [weak, payment, error, fee] {
+            if (!weak) return;
+            if (error.contains("walletpassphrase")) return weak->passphrase("The wallet locked itself again.");
+            if (!error.isEmpty()) return weak->refused(error);
+            weak->send(payment, fee);
+        };
+        if (std::exchange(weak->opened_, false)) wallet::lockAgain(weak->payer_.request, go);
+        else go();
     });
 }
 void WalletSpeedUpDialog::send(const wallet::SignedPayment& payment, qint64 fee)
