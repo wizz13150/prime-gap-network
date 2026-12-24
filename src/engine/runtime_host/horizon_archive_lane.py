@@ -134,7 +134,7 @@ class ArchiveLane:
                     folder = self.pending.popleft()
                 else:
                     folder = retry if retry is not None and now >= self.held[retry][1] else None
-            started = time.monotonic()
+            started, blamed = time.monotonic(), folder
             try:
                 if folder is not None:
                     with self._ticket_guard(folder) as allowed:
@@ -142,6 +142,7 @@ class ArchiveLane:
                             owners = self._compact(folder) or []
                             self._offer_dependencies(folder, {'owner_tickets': owners})
                         self.held.pop(folder, None)
+                    blamed = None  # what fails from here on is the sweep, not this ticket
                 if time.monotonic() >= next_sweep:
                     # Catch up old work by elapsed I/O cost, not one historical
                     # directory per thirty seconds. The 10% duty wait below
@@ -156,7 +157,7 @@ class ArchiveLane:
                             catch_up = False
                     next_sweep = time.monotonic() + (min(.25, self.sweep_seconds) if catch_up else self.sweep_seconds)
             except Exception as error:
-                if not self._hold(folder, error):
+                if not self._hold(blamed, error):
                     self._report(error)
                     next_sweep = time.monotonic() + self.sweep_seconds
             finally:

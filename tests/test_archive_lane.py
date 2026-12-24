@@ -175,6 +175,27 @@ class ArchiveLaneTests(unittest.TestCase):
         self.assertEqual((len(tries), len(self.notes)), (4, 1))
         self.assertIn('session-index.sqlite3: The process cannot access', self.notes[0]['message'])
 
+    def test_a_sweep_that_fails_is_never_blamed_on_the_ticket_just_stored(self):
+        stored, swept = [], threading.Event()
+        def sweep(*_, **__):
+            if stored and not self.notes:
+                swept.set()
+                raise self.held_open(self.ticket(2))
+            return {'visited': 0}
+        self.ticket(2).parent.mkdir(parents=True, exist_ok=True)
+        with patch.object(ArchiveLane, '_compact', side_effect=lambda folder: stored.append(folder) or []), \
+             patch.object(ArchiveLane, 'retry_seconds', (.01,) * 3, create=True), \
+             patch.object(lane_module, 'compact_batch', side_effect=sweep):
+            lane = self.lane(sweep_seconds=.01)
+            lane.offer(self.ticket(1))
+            self.assertTrue(swept.wait(5))
+            for _ in range(300):
+                if self.notes:
+                    break
+                threading.Event().wait(.01)
+            self.assertTrue(lane.close())
+        self.assertEqual((stored, len(self.notes), lane.held), ([self.ticket(1)], 1, {}))
+
     @unittest.skipUnless(sys.platform == 'win32', 'Only Windows refuses to delete an open file')
     def test_windows_reader_of_the_index_never_costs_a_notice_nor_a_proof(self):
         import sqlite3
