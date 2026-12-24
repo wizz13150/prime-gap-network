@@ -189,7 +189,7 @@ void PayeePanel::presentPayments()
         who->setText(QString("<span style='color:#e8fffb'>%1%2</span><br><span style='font-size:12px;color:#7fa3a7'>%3%4</span>")
             .arg((contact ? contact->name.left(26) : walletBreakable(first.address)).toHtmlEscaped(),
                  payment.outputs.size() > 1 ? QString(" and %1 more").arg(payment.outputs.size() - 1) : QString{},
-                 payment.txid.isEmpty() ? QString("No answer yet · look in History") : walletWhen(payment.at.toSecsSinceEpoch()),
+                 payment.txid.isEmpty() ? QString("No answer yet · look in History") : (payment.guessed ? "Probably sent · " : "") + walletWhen(payment.at.toSecsSinceEpoch()),
                  payment.note.isEmpty() ? QString{} : QStringLiteral(" · ") + payment.note.left(28).toHtmlEscaped()));
         who->setToolTip(plainTip(first.address + (payment.note.isEmpty() ? QString{} : '\n' + payment.note)));
         who->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);

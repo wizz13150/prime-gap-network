@@ -110,10 +110,15 @@ inline void askCoreFate(const WalletRequest& request, const PaymentJournal& jour
 }
 // The Mining wallet saves a payment before it sends it, and keeps the last one: "Retry" tells which it is, and sends that
 // same one again at most. If it is older than the payment looked for, that one was never saved, so it never left.
-inline void askMiningFate(const WalletRequest& request, const PaymentJournal& journal, const JournalPayment& payment, const QList<PaymentJournal::Seen>& history, FateReply reply)
+inline void askMiningFate(const WalletRequest& request, const PaymentJournal& journal, const JournalPayment& payment, const QList<PaymentJournal::Seen>& history, int enoughSeconds, FateReply reply)
 {
-    request("retryPayment", {}, [&journal, payment, history, reply = std::move(reply)](QJsonValue value, QString error) {
-        if (error == "There is no saved payment to retry.") return reply(Fate::Never, {}, {});
+    // Its program may still be signing a payment asked a moment ago, and says until then that it keeps none.
+    const auto never = [payment, enoughSeconds, reply] {
+        if (payment.at.secsTo(QDateTime::currentDateTime()) >= enoughSeconds) return reply(Fate::Never, {}, {});
+        reply(Fate::Unknown, {}, QString("The Mining wallet doesn't know this payment yet, but it may still be preparing it. Horizon can tell from %1.").arg(payment.at.addSecs(enoughSeconds + 60).toString("HH:mm")));
+    };
+    request("retryPayment", {}, [&journal, payment, history, never, reply = std::move(reply)](QJsonValue value, QString error) {
+        if (error == "There is no saved payment to retry.") return never();
         if (!error.isEmpty())
             return reply(Fate::Unknown, {}, miningDeparture(value, error) == Departure::Saved ? "The Mining wallet holds a signed payment that the network has not answered yet. Look again in a moment."
                                                                                               : "The Mining wallet doesn't answer. Look again in a moment.");
@@ -121,9 +126,9 @@ inline void askMiningFate(const WalletRequest& request, const PaymentJournal& jo
         const auto kept = journal.payment(txid);
         // The proof: the last payment it signed is one that it named itself, before this one. A transaction matched by its
         // amount proves nothing: it may be this very payment, given to another of the same amount.
-        if (kept && !kept->guessed && kept->id < payment.id) return reply(Fate::Never, {}, {});
+        if (kept && !kept->guessed && kept->id < payment.id) return never();
         for (const auto& seen : history) // made before Horizon kept them; its hour is the one of another computer
-            if (!kept && seen.txid == txid && seen.time < payment.at.toSecsSinceEpoch() - PaymentJournal::ClockGap) return reply(Fate::Never, {}, {});
+            if (!kept && seen.txid == txid && seen.time < payment.at.toSecsSinceEpoch() - PaymentJournal::ClockGap) return never();
         int alike = 0;
         for (const auto& one : journal.unanswered(payment.wallet)) alike += one.total() == payment.total();
         // The nodes forget a payment that no block takes after two weeks.

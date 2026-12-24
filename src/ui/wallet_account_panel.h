@@ -61,6 +61,7 @@ private:
     void updateProviderControls();
     void presentInfo(const QJsonObject&);
     void presentBalances(const QJsonObject& mine);
+    void drawBalances();
     void hideAmounts(bool hidden);
     WalletNotice* news_{};
     QHash<QString, bool> leaving_; // payments sent, and whether they waited for their block at the last reading
@@ -73,6 +74,9 @@ private:
     void saveNote();
     QJsonObject chosenEntry() const;
     std::optional<wallet::JournalPayment> chosenPayment() const;
+    std::optional<wallet::JournalPayment> chosenProof() const; // the same, when it is certain
+    std::optional<wallet::JournalPayment> paymentTold(const QJsonObject& entry) const;
+    QList<wallet::Receipt> receipts() const;
     void presentEntry();
     void presentAddresses(const QJsonArray&);
     void presentRequests();
@@ -82,14 +86,14 @@ private:
     QString walletKey() const;
     QJsonObject withPayee(QJsonObject entry) const;
     QStringList unnamedPayees() const;
-    void matchLostPayments();
+    bool matchLostPayments();
     void presentFlow();
     void askSeen();
     QList<wallet::PaymentJournal::Seen> paymentsSeen() const;
     void presentUnanswered();
     void presentNews();
     void letEarningsOpen();
-    std::pair<QString, QString> paymentWords(const QString& txid) const;
+    std::function<QString()> paymentWords(const QString& txid) const;
     void lookedAtHistory();
     void askUnanswered(const wallet::JournalPayment& payment);
     void openWithPassphrase();
@@ -134,7 +138,8 @@ private:
     QLineEdit *askAmount_{}, *askNote_{};
     QPushButton *copyLink_{}, *proveAddress_{};
     QLabel* requestState_{};
-    QHash<qint64, bool> paidBefore_; // to say it once when a request is paid
+    std::function<QString()> requestWords_; // written again when the sums are covered or shown
+    QHash<qint64, int> paidBefore_; // to say once that a request is paid (1), then that it is in a block (2)
     QString shownAddress_;
     WalletContactsPage* contactsPage_{};
     // History

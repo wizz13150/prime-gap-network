@@ -36,7 +36,7 @@ public:
         QString txid, to, address; // to: the name of the contact, empty when it has none
         int color = 7, confirmations{};
         qint64 amount{}, time{};
-        bool incoming{};
+        bool incoming{}, probable{}; // probable: Horizon matched the recipient by the amount and the hour
         Step step{Step::Sent};
         double from{}, place_{};
         qint64 movedAt{};

@@ -78,18 +78,21 @@ inline QByteArray walletHistoryCsv(const QList<QJsonObject>& entries, const std:
 {
     using wallet::csvQuoted;
     QString text = QStringLiteral("date,utc,type,name,address,amount,fee,unit,note,label,state,transaction,block\r\n");
+    QSet<QString> charged;
     for (const auto& entry : entries) {
         const auto when = walletHistoryTime(entry);
         const auto at = QDateTime::fromSecsSinceEpoch(when);
         const auto address = entry.value("address").toString();
-        const auto amount = wallet::exactAtomicField(entry, "amount"), fee = wallet::exactAtomicField(entry, "fee");
+        const auto amount = wallet::exactAtomicField(entry, "amount");
+        const auto fee = walletFeeOnce(entry, charged);
+        const bool counts = !walletEntryVoid(entry), probable = entry.value("payee_probable").toBool();
         const auto kind = walletEntryKind(entry);
         text += QStringList{when ? at.toLocalTime().toString("yyyy-MM-dd HH:mm:ss") : QString{}, when ? at.toUTC().toString(Qt::ISODate) : QString{},
                             kind == WalletEntryKind::Sent ? "Sent" : kind == WalletEntryKind::Received ? "Received" : kind == WalletEntryKind::Reward ? "Mining reward" : entry.value("category").toString(),
                             csvQuoted(kind == WalletEntryKind::Sent ? nameOf(address) : QString{}), csvQuoted(address),
-                            // Numbers stay numbers: a spreadsheet can add them.
-                            amount ? wallet::formatAtomicPgn(*amount) : QString{}, fee ? wallet::formatAtomicPgn(*fee) : QString{}, unit,
-                            csvQuoted(entry.value("note").toString()), csvQuoted(entry.value("label").toString()), csvQuoted(walletEntryState(entry)),
+                            // Numbers stay numbers: a spreadsheet can add them. So a payment that never moved a coin has none, and a fee is there once.
+                            amount && counts ? wallet::formatAtomicPgn(*amount) : QString{}, fee ? wallet::formatAtomicPgn(fee) : QString{}, unit,
+                            csvQuoted(entry.value("note").toString()), csvQuoted(entry.value("label").toString()), csvQuoted(walletEntryState(entry) + (probable ? ", probable recipient" : "")),
                             entry.value("txid").toString(), entry.value("blockheight").isDouble() ? QString::number(entry.value("blockheight").toInteger()) : QString{}}.join(',') + "\r\n";
     }
     return wallet::CsvMark + text.toUtf8();

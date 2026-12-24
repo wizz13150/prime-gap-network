@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include "wallet/address_check.h"
 #include <functional>
@@ -35,6 +36,12 @@ struct FakeCore {
     int forgets{};     // so many answers "unknown" before the right one
     std::function<QString(const QString&)> spell = [](const QString& address) { return address; }; // how this Core writes an address
     static QString txidOf(const QString& draft) { return draft.sliced(5).rightJustified(64, '7'); }
+    // An answer exactly as the real Core writes it, read by the same code as in Horizon.
+    static QJsonValue told(const QString& method, const QByteArray& result)
+    {
+        const auto whole = QByteArray("{\"id\":\"fake\",\"result\":") + result + '}';
+        return pgn::wallet::annotateExactRpcMoney(whole, "fake", method, QJsonDocument::fromJson(whole).object().value("result")).value;
+    }
     static QJsonObject exact(const QJsonObject& fields) { return {{"_pgn_atomic", fields}}; }
     static QJsonObject entry(const QString& category, qint64 amount, const QString& address, qint64 time, int confirmations, const QString& txid)
     {

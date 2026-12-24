@@ -309,10 +309,12 @@ void WalletAccountPanel::payTo(const QString& address, std::optional<qint64> amo
     sendPage_->payTo(address, amount);
 }
 // The wallet's history tells whether a payment without an answer left.
-void WalletAccountPanel::matchLostPayments()
+bool WalletAccountPanel::matchLostPayments()
 {
-    if (journal_.reconcile(walletKey(), paymentsSeen())) sendPage_->lostFound();
+    const bool found = journal_.reconcile(walletKey(), paymentsSeen());
+    if (found) sendPage_->lostFound();
     presentUnanswered();
+    return found;
 }
 QList<wallet::PaymentJournal::Seen> WalletAccountPanel::paymentsSeen() const
 {
@@ -335,10 +337,11 @@ void WalletAccountPanel::presentUnanswered()
     const auto payment = waiting.last();
     const auto& to = payment.outputs.first().address;
     const auto name = book_.nameOf(to);
-    unanswered_->say(QString("%1Your payment of %2 %3 to %4, %5, had no answer: it may have left. %6")
-        .arg(waiting.size() > 1 ? QString("1 of %1 \u00b7 ").arg(waiting.size()) : QString{}, wallet::formatAtomicPgn(payment.total(), true), unit_, name.isEmpty() ? to : name,
+    const auto count = waiting.size();
+    unanswered_->say([this, payment, count, undecided, to = (name.isEmpty() ? to : name) + (payment.outputs.size() > 1 ? QString(" and %1 more").arg(payment.outputs.size() - 1) : QString{})] { return QString("%1Your payment of %2 %3 to %4, %5, had no answer: it may have left. %6")
+        .arg(count > 1 ? QString("1 of %1 \u00b7 ").arg(count) : QString{}, shownMoney(wallet::formatAtomicPgn(payment.total(), true)), unit_, to,
              walletWhen(payment.at.toSecsSinceEpoch()).toLower(),
-             undecided ? QString("Another one of the same amount had none either, and the list holds fewer of them: nothing tells which one left.") : QString("Horizon looks for it here.")), "This payment never left", [this, payment] { askUnanswered(payment); }, true);
+             undecided ? QString("Another one of the same amount had none either, and the list holds fewer of them: nothing tells which one left.") : QString("Horizon looks for it here.")); }, "This payment never left", [this, payment] { askUnanswered(payment); }, true);
 }
 void WalletAccountPanel::askUnanswered(const wallet::JournalPayment& payment)
 {
@@ -399,15 +402,14 @@ void WalletAccountPanel::askSeen()
     int asked = 0;
     for (const auto& entry : entries_) {
         const auto txid = entry.value("txid").toString();
-        if (entry.value("category") != "send" || entry.value("confirmations").toInt() != 0 || asking_.contains(txid)) continue;
+        if (entry.value("category") != "send" || entry.value("confirmations").toInt() != 0 || walletEntryVoid(entry) || asking_.contains(txid)) continue;
         if (++asked > WalletFlowModel::MostPayments) return;
         // Missing twice, and the history read since still shows it out of any block.
         if (missing_.value(txid) == 2) {
             ++missing_[txid]; // told once
             seen_.remove(txid);
             presentFlow();
-            const auto [what, to] = paymentWords(txid);
-            news_->say("Your payment" + what + to + " no longer waits at this node, which had too many or found it too old. PGN Core offers it again by itself: don't send it twice.",
+            news_->say([this, words = paymentWords(txid)] { return "Your payment" + words() + " no longer waits at this node, which had too many or found it too old. PGN Core offers it again by itself: don't send it twice."; },
                        "See it", [this, txid] { news_->hide(); showTransaction(txid); });
         }
         asking_.insert(txid);
@@ -428,13 +430,14 @@ void WalletAccountPanel::askSeen()
         });
     }
 }
-// " of 5 tPGN" and " to Robert", as much as the list of payments knows.
-std::pair<QString, QString> WalletAccountPanel::paymentWords(const QString& txid) const
+// " of 5 tPGN to Robert", as much as the list of payments knows; asked again when the sums are covered or shown.
+std::function<QString()> WalletAccountPanel::paymentWords(const QString& txid) const
 {
     const auto payment = journal_.payment(txid);
-    if (!payment || payment->outputs.isEmpty()) return {};
+    if (!payment || payment->outputs.isEmpty()) return [] { return QString{}; };
     const auto to = payment->outputs.first().address, name = book_.nameOf(to);
-    return {" of " + shownMoney(wallet::formatAtomicPgn(payment->total(), true)) + " " + unit_, " to " + (name.isEmpty() ? to : name)};
+    const auto whom = (payment->guessed ? " probably to " : " to ") + (payment->outputs.size() > 1 ? QString("%1 recipients").arg(payment->outputs.size()) : name.isEmpty() ? to : name);
+    return [sum = wallet::formatAtomicPgn(payment->total(), true), rest = " " + unit_ + whom] { return " of " + shownMoney(sum) + rest; };
 }
 // What happened while nobody was looking: coins received, a payment that has just entered its block. Mining rewards are
 // not told one by one: they come all day long, and the picture above shows them.
@@ -456,7 +459,7 @@ void WalletAccountPanel::presentNews()
         const auto when = walletHistoryTime(entry);
         newest = std::max(newest, when);
         if (kind == WalletEntryKind::Sent) {
-            leaving.insert(txid, confirmations == 0);
+            leaving.insert(txid, confirmations == 0 && !walletEntryVoid(entry));
             if (confirmations < 0 && leaving_.value(txid) && !fallen.contains(txid)) fallen.append(txid);
             if (confirmations > 0 && leaving_.value(txid) && !arrived.contains(txid)) arrived.append(txid);
         } else if (kind == WalletEntryKind::Received && looked && when > looked && confirmations >= 0 && !transactions_->item(i, 1)->text().startsWith("Self")) {
@@ -468,16 +471,12 @@ void WalletAccountPanel::presentNews()
     if (!looked) QSettings().setValue(lookedKey(walletKey()), std::max<qint64>(newest, 1)); // the first time: all of it is old
     const auto money = [this](qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)) + " " + unit_; };
     if (!fallen.isEmpty()) {
-        const auto [what, to] = paymentWords(fallen.first());
-        news_->say("Your payment" + what + to + " will not arrive: another payment used the same coins first.", "See it", [this, txid = fallen.first()] { news_->hide(); showTransaction(txid); });
+        news_->say([words = paymentWords(fallen.first())] { return "Your payment" + words() + " will not arrive: another payment used the same coins first."; }, "See it", [this, txid = fallen.first()] { news_->hide(); showTransaction(txid); });
     } else if (!arrived.isEmpty()) {
-        const auto payment = journal_.payment(arrived.first());
-        const auto to = payment ? payment->outputs.first().address : QString{};
-        const auto name = book_.nameOf(to);
-        news_->say(payment ? "Your payment of " + money(payment->total()) + " to " + (name.isEmpty() ? to : name) + " is in a block." : QString("Your payment is in a block."),
+        news_->say([words = paymentWords(arrived.first())] { return "Your payment" + words() + " is in a block."; },
                    "See it", [this, txid = arrived.first()] { news_->hide(); showTransaction(txid); });
     } else if (received && tabs_->currentWidget() != historyPage_)
-        news_->say(received == 1 ? money(sum) + " received" + (on.isEmpty() ? QString{} : " on " + on) + "." : QString("%1 payments received since you last looked, %2 in all.").arg(received).arg(money(sum)),
+        news_->say([money, sum, received, on] { return received == 1 ? money(sum) + " received" + (on.isEmpty() ? QString{} : " on " + on) + "." : QString("%1 payments received since you last looked, %2 in all.").arg(received).arg(money(sum)); },
                    "See it", [this, last] { showTransaction(last); });
     if (tabs_->currentWidget() == historyPage_ && isVisible()) return lookedAtHistory();
     tabs_->setTabText(tabs_->indexOf(historyPage_), received ? QString("History (%1)").arg(received) : QString("History"));
@@ -712,17 +711,28 @@ void WalletAccountPanel::askPayment()
 {
     const auto text = askAmount_->text().trimmed();
     const auto amount = text.isEmpty() ? std::nullopt : wallet::parsePgnTransfer(text);
-    const auto say = [this](const QString& words, const char* role) { setWalletRole(requestState_, role); requestState_->setText(words); };
+    const auto say = [this](const QString& words, const char* role) { requestWords_ = {}; setWalletRole(requestState_, role); requestState_->setText(words); };
     if (shownAddress_.isEmpty()) return say("Create an address first.", "attention");
     if (!text.isEmpty() && (!amount || *amount <= 0)) { askAmount_->setFocus(); return say("This amount is not right. Write it like 12.5.", "attention"); }
     const auto note = wallet::cleanContactText(askNote_->text(), wallet::PaymentJournal::NoteLength);
     QGuiApplication::clipboard()->setText(wallet::paymentLinkText({shownAddress_, amount, note}));
-    const auto kept = journal_.keepRequest({0, shownAddress_, amount, note, QDateTime::currentDateTime()});
+    QStringList known; // what is already on this address: the same sum received before does not pay it
+    const auto script = wallet::checkAddress(shownAddress_, testnet_).script;
+    for (const auto& one : receipts()) if (one.time >= QDateTime::currentSecsSinceEpoch() - wallet::PaymentJournal::ClockGap && wallet::checkAddress(one.address, testnet_).script == script) known.append(one.id);
+    const auto kept = journal_.keepRequest({0, shownAddress_, amount, note, QDateTime::currentDateTime(), known});
     say(kept ? "Link copied. Horizon says here when it is paid." : "Link copied, but it could not be kept in the list.", kept ? "good" : "attention");
     askAmount_->clear();
     askNote_->clear();
     lists_->button(1)->setChecked(true);
     presentRequests();
+}
+QList<wallet::Receipt> WalletAccountPanel::receipts() const
+{
+    QList<wallet::Receipt> all;
+    for (const auto& entry : entries_) if (entry.value("category") == "receive" && !walletEntryVoid(entry))
+        all.append({entry.value("address").toString(), wallet::exactAtomicField(entry, "amount").value_or(0), walletHistoryTime(entry), entry.value("confirmations").toInt(),
+                    entry.value("txid").toString() + ':' + QString::number(entry.value("vout").toInteger()), entry.value("timereceived").toInteger()});
+    return all;
 }
 std::optional<wallet::PaymentRequest> WalletAccountPanel::chosenRequest() const
 {
@@ -739,10 +749,7 @@ void WalletAccountPanel::presentRequests()
     own.insert(wallet::checkAddress(shownAddress_, testnet_).script);
     auto all = journal_.requests();
     all.removeIf([&](const wallet::PaymentRequest& one) { return !own.contains(wallet::checkAddress(one.address, testnet_).script); });
-    QList<wallet::Receipt> receipts;
-    for (const auto& entry : entries_) if (entry.value("category") == "receive")
-        receipts.append({entry.value("address").toString(), wallet::exactAtomicField(entry, "amount").value_or(0), walletHistoryTime(entry), entry.value("confirmations").toInt()});
-    const auto states = wallet::requestStates(all, receipts);
+    const auto states = wallet::requestStates(all, receipts());
     const bool shown = lists_->checkedId() == 1;
     int waiting = 0;
     for (const auto& state : states) waiting += !state.paid;
@@ -758,8 +765,8 @@ void WalletAccountPanel::presentRequests()
     for (int i = 0; i < all.size(); ++i) {
         const auto& one = all[i];
         const auto& state = states[i];
-        const auto words = state.paid ? (state.settled ? "\u2713 Received " : "On its way \u00b7 ") + walletWhen(state.last)
-            : state.received ? "Received " + shownMoney(wallet::formatAtomicPgn(state.received, true)) + " so far" : QString("Waiting");
+        const auto words = state.settled ? "\u2713 Received " + walletWhen(state.last) : state.paid ? QString("Arrived, not in a block yet")
+            : state.received ? shownMoney(wallet::formatAtomicPgn(state.received, true)) + " arrived so far" : QString("Waiting");
         const QStringList cells{walletWhen(one.at.toSecsSinceEpoch()), one.note.isEmpty() ? QString("\u2014") : one.note, one.amount ? wallet::formatAtomicPgn(*one.amount, true) : QString("Any"), words};
         for (int column = 0; column < cells.size(); ++column) {
             auto* item = requests_->item(i, column);
@@ -772,11 +779,14 @@ void WalletAccountPanel::presentRequests()
         }
         if (chosen && chosen->id == one.id) requests_->selectRow(i);
         // Said once, at the moment it happens, and not for what was already paid when the wallet opened.
-        if (const auto before = paidBefore_.constFind(one.id); before != paidBefore_.cend() && !*before && state.paid) {
-            setWalletRole(requestState_, "good");
-            requestState_->setText("\u2713 " + shownMoney(wallet::formatAtomicPgn(state.received, true)) + " " + unit_ + " received" + (one.note.isEmpty() ? QString{} : " for " + one.note) + ".");
+        if (const auto before = paidBefore_.constFind(one.id); before != paidBefore_.cend() && *before < state.paid + state.settled) {
+            requestWords_ = [this, sum = wallet::formatAtomicPgn(state.received, true), reason = one.note.isEmpty() ? QString{} : " for " + one.note, settled = state.settled] {
+                return settled ? "\u2713 " + shownMoney(sum) + " " + unit_ + " received" + reason + "." : shownMoney(sum) + " " + unit_ + " arrived" + reason + ", not in a block yet: wait before you count on it.";
+            };
+            setWalletRole(requestState_, state.settled ? "good" : "attention");
+            requestState_->setText(requestWords_());
         }
-        paidBefore_.insert(one.id, state.paid);
+        paidBefore_.insert(one.id, state.paid + state.settled);
     }
     if (!chosen && !all.isEmpty()) requests_->selectRow(0);
 }
@@ -991,7 +1001,7 @@ QWidget* WalletAccountPanel::historyPage()
         tabs_->setCurrentWidget(sendPage_);
         sendPage_->payAgain(*payment);
     });
-    bindWalletCopy(copyProof_, [this] { const auto payment = chosenPayment(); return payment ? paymentProof(*payment, unit_) : QString{}; });
+    bindWalletCopy(copyProof_, [this] { const auto payment = chosenProof(); return payment ? paymentProof(*payment, unit_) : QString{}; });
     if (!chooseExport) chooseExport = [this] {
         const auto folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
         return QFileDialog::getSaveFileName(this, "Export the history", folder + "/PGN history " + QDate::currentDate().toString(Qt::ISODate) + ".csv", "CSV table (*.csv)");
@@ -1066,12 +1076,12 @@ void WalletAccountPanel::readHistory(quint64 generation, int skip, std::vector<Q
         weak->historyRead_ = weak->historyKey_;
         // A payment that lost its answer may be among them, new or not.
         const auto former = std::exchange(weak->entries_, std::move(entries));
-        weak->matchLostPayments();
+        const bool found = weak->matchLostPayments();
         weak->presentFlow();
         weak->askSeen();
         weak->presentRequests();
         // The same entries again (the Mining wallet is read every five seconds): a long table is not filled anew.
-        if (weak->historyShown_ && weak->historyMore_ == full && weak->entries_ == former) return;
+        if (!found && weak->historyShown_ && weak->historyMore_ == full && weak->entries_ == former) return;
         weak->historyMore_ = full;
         weak->historyShown_ = true;
         weak->presentHistory();
@@ -1082,7 +1092,10 @@ void WalletAccountPanel::readHistory(quint64 generation, int skip, std::vector<Q
 QJsonObject WalletAccountPanel::withPayee(QJsonObject entry) const
 {
     if (entry.value("category") != "send" || !entry.value("address").toString().isEmpty()) return entry;
-    if (const auto payment = journal_.payment(entry.value("txid").toString())) entry.insert("address", payment->outputs.first().address);
+    if (const auto payment = journal_.payment(entry.value("txid").toString())) {
+        entry.insert("address", payment->outputs.first().address);
+        if (payment->guessed) entry.insert("payee_probable", true);
+    }
     return entry;
 }
 void WalletAccountPanel::presentHistory()
@@ -1168,6 +1181,7 @@ void WalletAccountPanel::presentDays(int firstRow)
     QDate day;
     qint64 sum = 0;
     int entries = 0;
+    QSet<QString> charged;
     const auto close = [&] { if (head) total->setData(HistoryDay, entries > 1 ? walletSignedAmount(sum) : QString{}); };
     for (int i = std::max(0, firstRow); i < transactions_->rowCount() && firstRow >= 0; ++i) {
         if (transactions_->isRowHidden(i)) continue;
@@ -1188,9 +1202,8 @@ void WalletAccountPanel::presentDays(int firstRow)
         if (!opens && transactions_->item(i, 3)->data(HistoryDay).isValid()) transactions_->item(i, 3)->setData(HistoryDay, {});
         const int height = HistoryRowHeight + (opens ? HistoryDayHeight : 0);
         if (transactions_->rowHeight(i) != height) transactions_->setRowHeight(i, height);
-        const auto category = entry.value("category").toString();
-        if (entry.value("confirmations").toInteger() >= 0 && category != "orphan" && category != "immature") {
-            sum += wallet::exactAtomicField(entry, "amount").value_or(0) + wallet::exactAtomicField(entry, "fee").value_or(0);
+        if (!walletEntryVoid(entry) && entry.value("category") != "immature") {
+            sum += wallet::exactAtomicField(entry, "amount").value_or(0) + walletFeeOnce(entry, charged);
             ++entries;
         }
     }
@@ -1219,9 +1232,21 @@ QJsonObject WalletAccountPanel::chosenEntry() const
 std::optional<wallet::JournalPayment> WalletAccountPanel::chosenPayment() const
 {
     const auto entry = chosenEntry();
-    const auto txid = entry.value("txid").toString(), address = entry.value("address").toString();
+    const auto txid = entry.value("txid").toString();
     if (entry.value("category") != "send" || txid.isEmpty()) return {};
     if (auto kept = journal_.payment(txid)) return kept;
+    return paymentTold(entry);
+}
+std::optional<wallet::JournalPayment> WalletAccountPanel::chosenProof() const
+{
+    const auto kept = chosenPayment();
+    if (!kept || !kept->guessed) return kept;
+    const auto entry = chosenEntry();
+    return entry.value("payee_probable").toBool() ? std::nullopt : paymentTold(entry);
+}
+std::optional<wallet::JournalPayment> WalletAccountPanel::paymentTold(const QJsonObject& entry) const
+{
+    const auto txid = entry.value("txid").toString(), address = entry.value("address").toString();
     const auto amount = wallet::exactAtomicField(entry, "amount");
     if (!amount || !wallet::checkAddress(address, testnet_).valid()) return {};
     return wallet::JournalPayment{0, txid, walletKey(), QDateTime::fromSecsSinceEpoch(walletHistoryTime(entry)), {}, {}, {{address, std::abs(*amount)}}, {}};
@@ -1247,12 +1272,14 @@ void WalletAccountPanel::presentEntry()
     // A name goes with an address somebody else owns: the one this wallet paid.
     const auto payee = entry.value("category") == "send" ? entry.value("address").toString() : QString{};
     const auto* contact = book_.find(payee);
-    entryName_->setVisible(there && contact);
-    if (contact) entryName_->setText(QString("To <b>%1</b>").arg(contact->name.toHtmlEscaped()));
     nameEntry_->setVisible(there && !contact && wallet::checkAddress(payee, testnet_).valid());
     const auto payment = chosenPayment();
     payAgain_->setVisible(payment && !readOnly_);
-    copyProof_->setVisible(payment.has_value());
+    entryName_->setVisible(there && (contact || entry.value("payee_probable").toBool()));
+    if (entryName_->isVisibleTo(entry_)) entryName_->setText((entry.value("payee_probable").toBool() ? QString("Probably to <b>%1</b>: found by its amount and its hour") : QString("To <b>%1</b>")).arg(contact ? contact->name.toHtmlEscaped() : QString("this address")));
+    // A payment matched by its likeness proves nothing, unless the wallet itself names the one it paid.
+    const bool probable = entry.value("payee_probable").toBool();
+    copyProof_->setVisible(chosenProof().has_value());
     // The note of the entry one leaves is kept, and a note being typed is never replaced by a refresh of the list.
     entryNote_->setVisible(there);
     if (const auto txid = entry.value("txid").toString(); txid != noteOf_) {
@@ -1405,6 +1432,7 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     sendPage_->setSavedPayment(data.value("payment_pending").toBool());
     presentIdentity();
     contactsPage_->present();
+    journal_.writeOwed();
     sendPage_->lookForLost();
     presentUnanswered();
 }
@@ -1412,10 +1440,12 @@ void WalletAccountPanel::hideAmounts(bool hidden)
 {
     walletAmountsHidden() = hidden;
     QSettings().setValue("wallet/hide_amounts", hidden);
-    if (sums_) presentBalances(*sums_); else hide_->setText(hidden ? "Show amounts" : "Hide amounts");
+    drawBalances();
     if (historyShown_) presentHistory();
     presentRequests();
-    for (auto* table : {addresses_, transactions_}) table->viewport()->update();
+    if (requestWords_) requestState_->setText(requestWords_());
+    for (auto* notice : {news_, unanswered_}) notice->redraw();
+    for (auto* table : {addresses_, transactions_, requests_}) table->viewport()->update();
     flow_->redraw();
     sendPage_->redraw();
     contactsPage_->present();
@@ -1424,14 +1454,29 @@ void WalletAccountPanel::hideAmounts(bool hidden)
 void WalletAccountPanel::presentBalances(const QJsonObject& mine)
 {
     sums_ = mine;
+    drawBalances();
+    bool complete = true;
+    for (const auto* key : {"trusted", "untrusted_pending", "immature"}) {
+        // The Mining wallet reads confirmed blocks only: it has no pending sum, and that is not a fault.
+        const auto amount = pgn::wallet::exactAtomicField(mine, key);
+        if (!light_ || key != QLatin1String("untrusted_pending")) complete &= amount && *amount >= 0;
+    }
+    // Alex 13 Dec 2026: no "Nothing received yet" line. Without an address yet, the status line says what to do.
+    showHint(balanceHint_, complete || light_ ? QString{} : QString("The node did not give exact balances. Nothing is shown rather than a guess."));
+    sendPage_->setAvailable(complete || light_ ? pgn::wallet::exactAtomicField(mine, "trusted") : std::nullopt);
+    flow_->setSums(pgn::wallet::exactAtomicField(mine, "trusted"), pgn::wallet::exactAtomicField(mine, "immature"));
+    setProperty("pgn_wallet_balance_known", complete);
+    if (!complete && !light_) showHint(account_, "Exact native wallet balances are unavailable");
+}
+// The figures alone, covered or not. Whether they still hold is said when they are read, never here.
+void WalletAccountPanel::drawBalances()
+{
     const bool hidden = walletAmountsHidden();
     hide_->setText(hidden ? "Show amounts" : "Hide amounts");
+    if (!sums_) return;
     const QStringList keys{"trusted", "untrusted_pending", "immature"};
-    bool complete = true;
     for (int i = 0; i < 3; ++i) {
-        const auto amount = pgn::wallet::exactAtomicField(mine, keys[i]);
-        // The Mining wallet reads confirmed blocks only: it has no pending sum, and that is not a fault.
-        if (!(light_ && i == 1)) complete &= amount && *amount >= 0;
+        const auto amount = pgn::wallet::exactAtomicField(*sums_, keys[i]);
         balances_[i]->setText(!amount ? "— " + unit_ : hidden && i == 0 ? QStringLiteral("<span style='font-size:%1px'>%2</span>").arg(WalletBalancePx).arg(shownMoney({})) : i == 0 ? walletAmountHtml(*amount, unit_, WalletBalancePx, 28)
                                                               : shownMoney(pgn::wallet::formatAtomicPgn(*amount)) + " " + unit_);
         if (i == 0) balances_[0]->setAccessibleName(hidden ? QString("Available: hidden") : amount ? "Available " + pgn::wallet::formatAtomicPgn(*amount) + " " + unit_ : QString("Available: unknown"));
@@ -1441,12 +1486,6 @@ void WalletAccountPanel::presentBalances(const QJsonObject& mine)
             if (balances_[i]->styleSheet() != style) balances_[i]->setStyleSheet(style);
         }
     }
-    // Alex 13 Dec 2026: no "Nothing received yet" line. Without an address yet, the status line says what to do.
-    showHint(balanceHint_, complete || light_ ? QString{} : QString("The node did not give exact balances. Nothing is shown rather than a guess."));
-    sendPage_->setAvailable(complete || light_ ? pgn::wallet::exactAtomicField(mine, "trusted") : std::nullopt);
-    flow_->setSums(pgn::wallet::exactAtomicField(mine, "trusted"), pgn::wallet::exactAtomicField(mine, "immature"));
-    setProperty("pgn_wallet_balance_known", complete);
-    if (!complete && !light_) showHint(account_, "Exact native wallet balances are unavailable");
 }
 // The wallet view above keeps the state of the link to the node.
 QString WalletAccountPanel::nodeTrouble()

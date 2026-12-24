@@ -214,6 +214,7 @@ public:
     }
     void say(const QString& text, const QString& action = {}, std::function<void()> then = {}, bool problem = false)
     {
+        words_ = {};
         then_ = std::move(then);
         setWalletRole(text_, problem ? "attention" : "value");
         text_->setText(text);
@@ -221,12 +222,20 @@ public:
         act_->setVisible(!action.isEmpty());
         show();
     }
+    // With a sum in it: written again when the sums are covered or shown.
+    void say(std::function<QString()> words, const QString& action = {}, std::function<void()> then = {}, bool problem = false)
+    {
+        say(words(), action, std::move(then), problem);
+        words_ = std::move(words);
+    }
+    void redraw() { if (words_) text_->setText(words_()); }
     QString text() const { return isHidden() ? QString{} : text_->text(); }
     void act() { if (isHidden() || !then_) return; const auto then = std::exchange(then_, {}); then(); }
 private:
     QLabel* text_{};
     QPushButton* act_{};
     std::function<void()> then_;
+    std::function<QString()> words_;
 };
 // Two columns: what it is, and its value, which can be selected.
 class WalletFacts final : public QWidget {
