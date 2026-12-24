@@ -28,8 +28,10 @@
 #include <QTemporaryDir>
 #include <iostream>
 #include "wallet_human.h"
+#include "header_fit.h"
 #include <memory>
 namespace {
+int titlesCut=0;
 constexpr qint64 Now=1798060000; // fixed clock: 23 Dec 2026
 QJsonObject money(const QJsonObject& fields){return {{"_pgn_atomic",fields}};}
 QString address(int i){return human::address(i%4+1);}
@@ -73,6 +75,8 @@ QJsonArray peers(){
 QString target;
 void settle(int ms=60){QElapsedTimer t;t.start();while(t.elapsed()<ms)QApplication::processEvents(QEventLoop::AllEvents,10);}
 void shoot(QWidget* page,const QString& name){
+ // No title of a table is cut, on a small, an ordinary and a large window.
+ for(const int width:{1100,1380,1920}){page->resize(width,900);page->show();settle();if(const auto cut=cutTitlesOn(page);!cut.isEmpty()){++titlesCut;std::cerr<<"CUT "<<name.toStdString()<<" at "<<width<<": "<<cut.toStdString()<<"\n";}}
  for(const auto size:{QSize(1280,640),QSize(1440,740),QSize(1920,920)}){ // window minus Horizon's own header, tabs and footer
   page->resize(size);page->show();settle();
   if(page->height()>size.height()||page->width()>size.width())std::cerr<<"CUT "<<name.toStdString()<<" "<<size.width()<<"x"<<size.height()<<" needs "<<page->width()<<"x"<<page->height()<<"\n";
@@ -157,5 +161,5 @@ int main(int argc,char** argv){
  }
  {QTemporaryDir folder;std::unique_ptr<QWidget> view(pgn::ui::createWalletCoreView(folder.path(),{},true,account(false,24),true));view->show();settle(400);
   if(auto* pages=view->findChild<QStackedWidget*>("pgn-wallet-pages"))pages->setCurrentIndex(0);settle(200);shoot(view.get(),"whole-wallet");}
- std::cout<<"CAPTURED "<<QDir(target).entryList({"*.png"}).size()<<" images\n";return 0;
+ std::cout<<"CAPTURED "<<QDir(target).entryList({"*.png"}).size()<<" images\n";return titlesCut?1:0;
 }

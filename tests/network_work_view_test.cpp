@@ -1,3 +1,4 @@
+#include "header_fit.h"
 #include "ui/network_work_view.h"
 #include "ui/panel_style.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -15,6 +16,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QJsonObject page{{"leases",leases},{"reports",reports},{"audits",audits},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150},{"active_lease_count",100}};int pageReads=0,detailReads=0;QString error;
  NetworkWorkView view([&](int,NetworkWorkView::Result consume){++pageReads;consume(page,error);},[&](const QString&,NetworkWorkView::Result consume){++detailReads;consume({},"Unexpected per-ticket RPC");});view.resize(1280,800);view.show();app.processEvents();
  auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");auto* tree=view.findChild<QTreeWidget*>();QPushButton* refresh=nullptr;for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")refresh=b;need(table&&tree&&refresh,"real work controls");need(table->selectedItems().isEmpty()&&table->verticalScrollBar()->value()==0&&view.property("pgn_selected_ticket_evidence").toJsonObject().isEmpty(),"the table opens with a ticket chosen for the reader");table->selectRow(0);app.processEvents();need(table->rowCount()==100,"100 real widget rows");
+ for(const int width:{1100,1380,1920}){view.resize(width,800);for(int n=0;n<8;++n)app.processEvents();const auto cut=width<1200?cutTitles(table->horizontalHeader()):cutTitlesOn(&view);if(!cut.isEmpty()){std::cerr<<width<<": "<<cut.toStdString()<<"\n";for(int c=0;c<table->columnCount();++c)if(!table->isColumnHidden(c))std::cerr<<table->horizontalHeaderItem(c)->text().toStdString()<<"="<<table->columnWidth(c)<<" ";std::cerr<<"\n";}need(cut.isEmpty(),"a title of tab 02 is cut");}
+ view.resize(1280,800);app.processEvents();
  // Report submission and mining lease times describe different events.
  auto timed=leases[0].toObject();
  const qint64 issuedAt=1796528072, expiresAt=1796531672, reportedAt=1796552755;
