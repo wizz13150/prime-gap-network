@@ -239,14 +239,17 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       QLocale::setDefault(was);qInstallMessageHandler(before);require(!warned,"a text has fewer places than values");
       require(sqlite3_exec(raw,"DELETE FROM award WHERE position>=500",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture end");sqlite3_close(raw);}
      // While the chain is read for the first time, nobody is said to have found nothing.
-     {QTemporaryDir fresh;auto slow=services;slow.rewardsDirectory=fresh.path();QVector<std::function<void()>> held;bool hold=true;
-      slow.coinbase=[&](int h,auto done){if(hold)held.append([&,h,done]{services.coinbase(h,done);});else services.coinbase(h,done);};
-      BlockExplorerView view(slow,nullptr,"test");view.setMiningIdentity("tpgn1q0f72mhnxda6sm8tw96df3g90laap0d0spga63j");view.wantRewards();view.presentSnapshot(emptyPage(tip));
+     for(const bool breaks:{false,true}){QTemporaryDir fresh;auto slow=services;slow.rewardsDirectory=fresh.path();QVector<std::function<void()>> held;bool hold=true;
+      slow.coinbase=[&](int h,auto done){if(hold)held.append([&,h,done]{if(breaks)done(QJsonObject{},"Core is unavailable");else services.coinbase(h,done);});else services.coinbase(h,done);};
+      BlockExplorerView view(slow,nullptr,"test");view.setMiningIdentity("tpgn1q0f72mhnxda6sm8tw96df3g90laap0d0spga63j");view.wantRewards();
+      view.findChild<QPushButton*>("pgn-explorer-scope-mine")->click();require(static_cast<ExplorerTable*>(view.findChild<QTableWidget*>("pgn-native-network-blocks"))->emptyText().contains("has not answered yet"),"a chain is said to be read before the node answers");view.presentSnapshot(emptyPage(tip));
       QElapsedTimer clock;clock.start();while(held.isEmpty()&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,5);require(!held.isEmpty(),"fixture");
       auto* list=static_cast<ExplorerTable*>(view.findChild<QTableWidget*>("pgn-native-network-blocks"));auto* total=view.findChild<QLabel*>("pgn-explorer-page-total");
       const auto until=[&](auto ready){clock.restart();while(!ready()&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,5);return ready();};
-      view.findChild<QPushButton*>("pgn-explorer-scope-mine")->click();require(until([&]{return list->emptyText().startsWith("Reading")&&total->text().isEmpty();}),"a miner is said to have no Gold before the chain is read");
-      hold=false;for(const auto& go:std::exchange(held,{}))go();settle(view);require(until([&]{return list->emptyText().contains("not found a Gold")&&total->text()=="0 blocks";}),"a miner without a Gold is not told so once the chain is read");}
+      require(until([&]{return list->emptyText().startsWith("Reading")&&total->text().isEmpty();}),"a miner is said to have no Gold before the chain is read");
+      hold=false;for(const auto& go:std::exchange(held,{}))go();settle(view);
+      if(breaks){require(until([&]{return list->emptyText().contains("Core is unavailable");}),"a reading that stopped is said to go on for ever");continue;}
+      require(until([&]{return list->emptyText().contains("not found a Gold")&&total->text()=="0 blocks";}),"a miner without a Gold is not told so once the chain is read");}
      tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
      tip=36;require(opened()==0,"a node that caught up read everything again");}
     // What the explorer shows of a block: who won it, what it inscribed, what it settled, and who audited.
