@@ -308,7 +308,7 @@ class BlockExplorerView final:public QWidget {
     }
     void showBlockFacts(const QJsonObject& block,const BlockFacts& f,bool read){
         using rewards::Kind;using Awards=QVector<rewards::Award>;const int height=block.value("height").toInt();const bool gold=block.value("proof_type")=="prime_gap",known=f.rewards.has_value(),last=known&&rw_.ledger&&rw_.ledger->hash()==block.value("hash").toString();
-        const bool waits=!known&&rewardsAvailable()&&(rw_.reading||rw_.restored||!read);const auto later=waits?QString("Reading…"):QString("—");
+        const bool waits=!known&&rewardsAvailable()&&rw_.problem.isEmpty()&&(rw_.reading||rw_.restored||!read);const auto later=waits?QString("Reading…"):QString("—");
         goldPanel_->setVisible(gold);if(gold)showGold(block,known&&!f.rewards->awards.isEmpty()&&f.rewards->awards.first().gap?&f.rewards->awards.first():nullptr,f.line,known?QString("—"):later);
         story_=f.story;goldGapLength_=f.line.gap;tellStory(height);
         // The tiles: what the block pays, inscribes, settles and carries.
@@ -323,7 +323,7 @@ class BlockExplorerView final:public QWidget {
         tiles_[4]->present(Details,"DETAILS",explorerShortHash(block.value("hash").toString(),4),explorerConfirmations(block.value("confirmations").toInteger()),block.value("hash").toString(),{},explorerNumber(block.value("confirmations").toInteger())+" conf.");markTiles();
         // Who received what.
         const auto& awards=known?f.rewards->awards:Awards{};fillPayees(awards);showAwards(blockRewards_,awards);everyCoin_->setText(known?QString("Every coin · %1").arg(awards.size()):QString("Every coin"));
-        const auto nothing=!gold?QString("This block carries no Gold, so it pays no reward."):!rewardsAvailable()?QString("Rewards need a full node of this chain."):waits?QString("Reading the rewards of the chain…"):known?QString("This block pays no reward."):QString("The rewards of this block have not been read.");
+        const auto nothing=!gold?QString("This block carries no Gold, so it pays no reward."):!rewardsAvailable()?QString("Rewards need a full node of this chain."):waits?QString("Reading the rewards of the chain…"):known?QString("This block pays no reward."):QString("The rewards of this block have not been read.")+(rw_.problem.isEmpty()?QString():"\n"+rw_.problem);
         for(auto* table:{payees_,blockRewards_})table->setEmptyText(nothing);const bool problem=known&&!f.rewards->explained;
         blockRewardsNote_->setStyleSheet(problem?"font:12px 'Segoe UI';color:#ffad4a;":"font:12px 'Segoe UI';color:#9fc4c4;");
         blockRewardsNote_->setText(!known?nothing:problem?"⚠ "+f.rewards->problem:QString("Every coin of this block is explained.")+(rosettes?" Its rosettes were inscribed in "+blockLink(height-1)+".":QString()));
@@ -865,7 +865,7 @@ class BlockExplorerView final:public QWidget {
     void presentRewardsProgress(){
         if(!rw_.problem.isEmpty()&&!rw_.problemAt.isValid())rw_.problemAt.start();
         // The lists say once why they are not complete, a reading that stopped included.
-        if(const auto missing=unread();missing!=std::exchange(unreadTold_,missing)){if(scope_!=Scope::Everyone)listOwned();if(!missing.isEmpty()&&!rw_.problem.isEmpty())fillPage();}
+        if(const auto missing=unread();missing!=std::exchange(unreadTold_,missing)){if(scope_!=Scope::Everyone)listOwned();if(!missing.isEmpty()&&!rw_.problem.isEmpty()){fillPage();if(!selected_.isEmpty())presentBlockFacts(selected_);}}
         QString text;
         if(!rewardsAvailable())text="Rewards need a full node of this chain.";
         else if(!rw_.problem.isEmpty())text="⚠ "+rw_.problem;
