@@ -180,7 +180,8 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       const auto before=QFileInfo(path).size();Store refused;require(!refused.open(folder.path(),genesis,"policy")&&refused.held()&&QFileInfo(path).size()==before&&before>0,"a file held by another program was emptied");
       sqlite3_exec(other,"ROLLBACK",nullptr,nullptr,nullptr);sqlite3_close(other);
       Store back;require(back.open(folder.path(),genesis,"policy")&&back.last()&&!back.held(),"the kept blocks were lost with the lock");}
-     Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");}
+     Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");
+     Store copy;require(copy.openImage(memory.image())&&copy.totals().golds==1&&copy.file().isEmpty(),"a store in memory cannot be read by another thread");}
     // Back to 1.48e20 on the same chain (23 Dec 2026): a store kept before is renumbered in place, never read again.
     {QTemporaryDir folder;const QString genesis="551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd";
      using Store=rewards::RewardStore;rewards::Ledger one(*parsed);rewards::BlockRewards k1,k2,k3;

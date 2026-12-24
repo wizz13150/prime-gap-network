@@ -124,5 +124,25 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
  if(argc>1){bounded.resize(1360,800);app.processEvents();bounded.grab().save(QString::fromLocal8Bit(argv[1])+"/three-counters.png");}
  counters["gold_blocks"]=11355;bounded.presentSnapshot(counters);require(goldCount->text()=="—"&&coordinationCount->text()=="—","Invalid Gold count produced a plausible coordination count");
  counters.remove("gold_blocks");bounded.presentSnapshot(counters);require(goldCount->text()=="—"&&coordinationCount->text()=="—","Missing count was replaced by a fake zero");
+ { // A name somebody chose: no markup, nothing invisible, none of the page's own marks, never "You", never an address.
+  require(explorerName(QString::fromUtf8("  <b>Eve</b>\u202E & co  "))=="bEve/b co","A public name kept markup or an invisible direction mark");
+  require(explorerName("You").isEmpty()&&explorerName(QString::fromUtf8("Y\u043eu")).isEmpty()&&explorerName(QString::fromUtf8("\u2605 You \u2605")).isEmpty()&&explorerName("Youri")=="Youri","A public name can pass for this wallet");
+  require(explorerName(QString::fromUtf8("tpgn1qw3\u2026ahqq")).isEmpty()&&explorerName("tpgn1q"+QString(38,'a')).isEmpty(),"A public name can pass for an address");
+  require(explorerName(QString(90,'a')).size()==32&&explorerName(QString::fromUtf8("Zo\u00eb \u6797"))==QString::fromUtf8("Zo\u00eb \u6797"),"A public name is not bounded, or an ordinary one is changed");
+ }
+ require(explorerCoins(1230000000000LL)=="123"&&explorerCoins(1234567890000LL)==QString::fromUtf8("\u2248 123.46"),"A rounded amount does not say so");
+ { // The tickets in progress: every page is read, an answer asked before a Gold is dropped, a long silence names both causes.
+  BlockExplorerServices none{[](QString,auto){},[](int,auto){},[](int,auto){},[](QString,QString,auto){}};BlockExplorerView live(none,nullptr,"test");live.resize(1380,900);
+  const auto recent=[&](int h,qint64 ago){auto shot=page(h,h%2?b:a);auto rows=shot.value("blocks").toArray();auto top=rows[0].toObject();top["time"]=QDateTime::currentSecsSinceEpoch()-ago;rows[0]=top;shot["blocks"]=rows;return shot;};
+  const auto work=[](int h,int offset,int total){QJsonArray leases;for(int i=offset;i<std::min(offset+100,total);++i)leases.append(QJsonObject{{"ticket_number",QString::number(h*1000+i)},{"miner_script","0014"+QString::number(i%7).repeated(40)},{"source","gateway_pending"},{"state","assigned"},{"started",true}});return QJsonObject{{"state",QJsonObject{{"height",h},{"active_lease_count",total},{"leases",leases}}},{"audits",QJsonArray{}}};};
+  std::vector<int> offsets;std::vector<BlockExplorerServices::Reply> asked;live.readWork=[&](int offset,auto done){offsets.push_back(offset);asked.push_back(std::move(done));};
+  live.show();live.presentSnapshot(recent(100,30));live.findChild<QPushButton*>("pgn-explorer-next")->click();require(offsets==std::vector<int>{0},"The tickets in progress were not asked");
+  const auto shown=[&]{return live.findChild<BlockLifeView*>("pgn-explorer-live-scene")->life().tickets;};
+  const auto answer=[&](const QJsonObject& value){const auto reply=asked.back();reply(value,{});};
+  answer(work(100,0,250));answer(work(100,100,250));answer(work(100,200,250));require(offsets==std::vector<int>{0,100,200}&&shown().size()==250,"Only a part of the tickets in progress is shown");
+  offsets.clear();asked.clear();live.presentSnapshot(recent(101,1000));app.processEvents();require(!asked.empty(),"A new block does not ask for its tickets");
+  live.presentSnapshot(recent(102,900));app.processEvents();const auto before=asked.size();answer(work(101,0,3));require(asked.size()>before,"An answer asked before a Gold was kept after it");answer(work(102,0,4));require(shown().size()==4&&shown().first().number.startsWith("102"),"The tickets of the block before are shown for the next one");
+  live.presentSnapshot(recent(103,9*3600));const auto age=live.findChild<QLabel*>("pgn-explorer-live-age")->text();require(age.contains("may be late")&&age.contains("nobody mines")&&!age.contains("just arrived"),"A long silence is shown as live");
+ }
  std::cout<<"PASS explorer: latest intent wins, stable refresh/selection, exact amounts, non-skipping paging, compact/wide layout and destroyed-view callback safety\n";
 }

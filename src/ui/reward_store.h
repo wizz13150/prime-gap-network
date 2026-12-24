@@ -71,6 +71,14 @@ public:
         if(sqlite3_open_v2(file.toUtf8().constData(),&db_,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
         sqlite3_busy_timeout(db_,1000);return open_=true;
     }
+    // A store kept in memory, copied whole: another thread then reads the copy while the interface goes on.
+    QByteArray image()const{sqlite3_int64 size=0;auto* raw=open_?sqlite3_serialize(db_,"main",&size,0):nullptr;const QByteArray copy=raw?QByteArray(reinterpret_cast<const char*>(raw),qsizetype(size)):QByteArray();sqlite3_free(raw);return copy;}
+    bool openImage(const QByteArray& image){
+        close();if(image.isEmpty())return false;path_=":memory:";
+        if(sqlite3_open_v2(":memory:",&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
+        auto* raw=static_cast<unsigned char*>(sqlite3_malloc64(sqlite3_uint64(image.size())));if(!raw){close();return false;}std::copy(image.cbegin(),image.cend(),reinterpret_cast<char*>(raw));
+        if(sqlite3_deserialize(db_,"main",raw,image.size(),image.size(),SQLITE_DESERIALIZE_FREEONCLOSE|SQLITE_DESERIALIZE_READONLY)!=SQLITE_OK){close();return false;}return open_=true;
+    }
     // The same file, for the thread that keeps the pages of reports: the interface never waits for that write.
     bool openToKeepReports(const QString& file){
         close();if(file.isEmpty())return false;path_=file;
@@ -247,7 +255,7 @@ public:
         const auto count=[&](const char* sql,std::initializer_list<QVariant> values){q.prepare(QString::fromLatin1(sql));for(const auto& v:values)q.addBindValue(v);const qint64 n=q.exec()&&q.next()?q.value(0).toLongLong():-1;q.finish();return n;};
         s.weekGolds=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<=? AND time>?",{height,time-WeekSeconds});s.weekBetter=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<? AND time>? AND merit>?",{height,time-WeekSeconds,s.merit});
         s.chainBetter=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<? AND merit>=?",{height,s.merit});s.nth=count("SELECT COUNT(DISTINCT height) FROM award WHERE grp=0 AND height<=? AND owner=?",{height,text(s.owner)});
-        q.setForwardOnly(true);q.prepare("SELECT owner FROM award WHERE grp=0 AND height<=? ORDER BY height DESC,position");q.addBindValue(height);if(q.exec())while(q.next()&&q.value(0).toString()==s.owner)++s.streak;
+        q.setForwardOnly(true);q.prepare("SELECT owner,height FROM award WHERE grp=0 AND height<=? ORDER BY height DESC,position");q.addBindValue(height);int last=-1;if(q.exec())while(q.next()&&q.value(0).toString()==s.owner){const int h=q.value(1).toInt();s.streak+=h!=last;last=h;}
         s.read=s.weekGolds>=0&&s.weekBetter>=0&&s.chainBetter>=0&&s.nth>=0;return s;
     }
     // The Gold blocks these miners found, newest first, and how many there are.

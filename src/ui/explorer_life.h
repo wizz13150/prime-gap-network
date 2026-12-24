@@ -28,7 +28,8 @@
 
 namespace pgn::ui {
 struct BlockLife {
-    struct Ticket { QString number,owner,stage;int passed{};QStringList auditors; };   // stage: the legend key of tab 02; passed: audits answered
+    // stage: the legend key of tab 02; passed: audits handed in; auditors: who handed them in; held: who holds one now
+    struct Ticket { QString number,owner,stage;int passed{};QStringList auditors,held; };
     struct Payee { QString owner;qint64 coins{},audit{};int golds{},rosettes[3]{};bool waiting{}; };
     int height{};QString hash;bool live{};
     QString finder,ticket;double merit{std::nan("")};
@@ -73,9 +74,12 @@ public:
             if(old->stage==t.stage&&old->passed==t.passed)continue;pulse_[t.number]=t0;
             const bool handed=rank(old->stage)<2&&rank(t.stage)>=2;if(handed){fly(Lane,t.owner,Block,{},stageColor("pending_audits"),t0,950,3.6,"ticket");facts<<LifeFact{ticket+": range finished, report handed in",link,t.owner,stageColor("pending_audits")};}
             else if(old->stage=="reserved"&&t.stage=="assigned")facts<<LifeFact{ticket+": its range is being computed",link,t.owner,stageColor(t.stage)};
-            for(int k=old->passed;k<t.passed;++k){const auto who=k<t.auditors.size()?t.auditors[k]:QString();fly(Lane,who.isEmpty()?t.owner:who,Block,{},stageColor("audits_committed"),t0,950,3,"audit");
-                facts<<LifeFact{QString(k?"%1: second audit done, ready for the block":"%1: first audit done").arg(ticket),link,who,stageColor("audits_committed")};}
-            if(t.stage=="audits_assigned"&&old->stage=="pending_audits")facts<<LifeFact{ticket+": taken by an auditor",link,t.auditors.value(0),stageColor(t.stage)};
+            // Who did this one: an auditor that had not handed anything in at the last look. Unknown: said without a name, and nothing flies.
+            auto who=t.auditors;for(const auto& a:old->auditors)who.removeOne(a);
+            for(int k=old->passed;k<t.passed;++k){const auto by=who.value(k-old->passed);if(!by.isEmpty())fly(Lane,by,Block,{},stageColor("audits_committed"),t0,950,3,"audit");
+                facts<<LifeFact{QString(k?"%1: second audit done":"%1: first audit done").arg(ticket),link,by,stageColor("audits_committed")};}
+            if(t.stage=="audits_passed"&&old->stage!="audits_passed")facts<<LifeFact{ticket+": both audits passed, ready for the block",link,t.owner,stageColor(t.stage)};
+            if(t.stage=="audits_assigned"&&old->stage=="pending_audits")facts<<LifeFact{ticket+": taken by an auditor",link,t.held.value(0),stageColor(t.stage)};
             if(t.stage=="audit_failed")facts<<LifeFact{ticket+": an audit does not match",link,t.owner,stageColor(t.stage)};}
         // Several changes in one answer follow each other: the eye reads one movement at a time.
         int moved=int(std::min<std::uint32_t>(count_-flownBefore,flights_.size()));
@@ -149,7 +153,7 @@ private:
         lanes_.clear();payees_.clear();const double w=width(),h=height();const double side=std::clamp(w*.30,150.,360.),card=std::clamp(w*.24,150.,236.);const double top=28,bottom=h-44;
         left_=QRectF(12,top,side,std::max(20.,bottom-top));right_=QRectF(w-12-side,top,side,left_.height());const double height=std::min(168.,left_.height());block_=QRectF((w-card)/2,top+(left_.height()-height)/2,card,height);
         QHash<QString,int> at;const auto lane=[&](const QString& owner)->LaneBox&{if(!at.contains(owner)){at.insert(owner,int(lanes_.size()));LaneBox l;l.owner=owner;lanes_.append(l);}return lanes_[at[owner]];};
-        for(int i=0;i<life_.tickets.size();++i){lane(life_.tickets[i].owner).tickets.append(i);if(!life_.live)for(const auto& a:life_.tickets[i].auditors)if(!a.isEmpty())++lane(a).audits;}
+        for(int i=0;i<life_.tickets.size();++i){lane(life_.tickets[i].owner).tickets.append(i);for(const auto& a:life_.tickets[i].auditors+life_.tickets[i].held)if(!a.isEmpty())++lane(a).audits;}
         if(!life_.live&&!life_.finder.isEmpty())lane(life_.finder);
         std::stable_sort(lanes_.begin(),lanes_.end(),[this](const LaneBox& a,const LaneBox& b){const bool x=a.owner==life_.finder&&!life_.live,y=b.owner==life_.finder&&!life_.live;return x!=y?x:a.tickets.size()!=b.tickets.size()?a.tickets.size()>b.tickets.size():a.audits>b.audits;});
         for(const auto& one:life_.payees){PayeeBox b;b.payee=one;payees_.append(b);}
@@ -167,7 +171,7 @@ private:
     }
     QPointF end(End kind,const QString& owner,bool leaving)const{
         if(kind==Block)return QPointF(leaving?block_.right()-6:block_.left()+10,block_.center().y());if(kind==Chain)return chain_.isEmpty()?block_.center():chain_.first().center();
-        if(kind==Lane){for(const auto& l:lanes_)if(l.owner==owner)return QPointF(l.box.right(),l.box.center().y());return lanes_.isEmpty()?QPointF(left_.right(),left_.center().y()):QPointF(lanes_.last().box.right(),lanes_.last().box.center().y());}
+        if(kind==Lane){for(const auto& l:lanes_)if(l.owner==owner)return QPointF(l.box.right(),l.box.center().y());return lanes_.isEmpty()||!lanes_.last().more?QPointF(left_.right(),left_.center().y()):QPointF(lanes_.last().box.right(),lanes_.last().box.center().y());}
         for(const auto& r:payees_)if(r.payee.owner==owner)return QPointF(r.box.left(),r.box.center().y());return payees_.isEmpty()?QPointF(right_.left(),right_.center().y()):QPointF(payees_.last().box.left(),payees_.last().box.center().y());
     }
     // Before its first dot arrives, what a block pays or holds is only outlined: a figure is shown whole or dim, never partly.
@@ -179,6 +183,7 @@ private:
         p.setFont(ChartTextFont(13));p.setPen(QColor(l.more?"#9fc4c4":"#e8fffb"));p.drawText(QRectF(in.left(),in.top(),room,18),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(l.more?QString("%1 other miners").arg(l.more):nameOf(l.owner),Qt::ElideMiddle,int(room)));
         if(!life_.live){QStringList said;if(l.tickets.size())said<<QString("%1 ticket%2").arg(l.tickets.size()).arg(l.tickets.size()>1?"s":"");if(l.audits)said<<QString("%1 audit%2").arg(l.audits).arg(l.audits>1?"s":"");if(finder)said.prepend("found the Gold");
             p.setFont(ChartTextFont(12));p.setPen(QColor(finder?"#e6cf5a":"#9fc4c4"));p.drawText(QRectF(in.left(),in.top()+18,room,17),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(said.join(" · "),Qt::ElideRight,int(room)));return;}
+        if(l.tickets.isEmpty()){p.setFont(ChartTextFont(12));p.setPen(QColor("#9fc4c4"));p.drawText(QRectF(in.left(),in.top()+18,in.width(),17),Qt::AlignLeft|Qt::AlignVCenter,QString(l.audits==1?"%1 audit":"%1 audits").arg(l.audits));return;}
         // One dot per ticket; the ones that do not fit are counted.
         const double size=8,gap=4;const int fits=std::max(1,int((in.width()-34)/(size+gap)));const int n=int(l.tickets.size());const int shown=n<=fits?n:fits;
         for(int i=0;i<shown;++i){const auto& t=life_.tickets[l.tickets[i]];const QRectF dot(in.left()+i*(size+gap),in.top()+22,size,size);const auto color=stageColor(t.stage);const auto pulse=pulse_.constFind(t.number);
@@ -205,7 +210,8 @@ private:
         p.setPen(QPen(QColor(sealed?"#c9a800":"#3fb89a"),1.4,sealed?Qt::SolidLine:Qt::DashLine));p.setBrush(QColor(sealed?"#1b1c0c":"#0a2830"));p.drawRoundedRect(b,10,10);
         const auto in=b.adjusted(12,8,-12,-8);double y=in.top();const auto line=[&](const QString& text,const QColor& ink,int px,bool strong,double tall){p.setFont(ChartTextFont(px,strong));p.setPen(ink);p.drawText(QRectF(in.left(),y,in.width(),tall),Qt::AlignHCenter|Qt::AlignVCenter,p.fontMetrics().elidedText(text,Qt::ElideRight,int(in.width())));y+=tall;};
         line(QString("Block %1").arg(life_.height),QColor("#e8fffb"),15,true,22);
-        if(life_.live){int searching=0,handed=0,passed=0,ready=0;for(const auto& t:life_.tickets){const int r=rank(t.stage);searching+=r==0||r==1;if(r<2)continue;const bool done=t.passed>=2||r==5;ready+=done;handed+=!done;if(!done)passed+=t.passed;}
+        if(life_.live){int searching=0,handed=0,passed=0,ready=0;for(const auto& t:life_.tickets){const int r=rank(t.stage);searching+=r==0||r==1;if(r<2)continue;const bool done=r==5;  // two reports handed in are not yet two audits passed
+                ready+=done;handed+=!done;if(!done)passed+=t.passed;}
             line("being built",QColor("#69efc5"),12,false,18);y+=6;const auto row=[&](const QString& key,const QString& text){if(y+19>in.bottom()+4)return;p.setFont(ChartTextFont(12));p.setPen(Qt::NoPen);p.setBrush(stageColor(key));p.drawEllipse(QRectF(in.left()+2,y+5,8,8));p.setPen(QColor("#e8fffb"));p.drawText(QRectF(in.left()+17,y,in.width()-17,18),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(text,Qt::ElideRight,int(in.width()-17)));y+=20;};
             row("assigned",QString("%1 searching").arg(searching));{const auto whole=QString("%1 in audit · %2 of %3 done").arg(handed).arg(passed).arg(handed*2);p.setFont(ChartTextFont(12));row("audits_assigned",handed&&p.fontMetrics().horizontalAdvance(whole)<=in.width()-17?whole:QString("%1 in audit").arg(handed));}row("audits_committed",QString("%1 ready").arg(ready));
             line("waits for its Gold",QColor("#9fc4c4"),12,false,20);return;}
@@ -233,7 +239,7 @@ private:
     }
     QString tipAt(const QPointF& at)const{
         for(const auto& l:lanes_)if(l.box.contains(at)){if(!life_.live)return QString("%1\n%2 tickets of this block, %3 of its audits").arg(l.more?QString("%1 other miners").arg(l.more):nameOf(l.owner)).arg(l.tickets.size()).arg(l.audits);
-                QHash<QString,int> by;for(const int i:l.tickets)++by[life_.tickets[i].stage];QStringList lines{l.more?QString("%1 other miners").arg(l.more):nameOf(l.owner)};for(const auto& s:ticketStageLegend())if(by.value(s.key))lines<<QString("%1: %2").arg(s.text).arg(by[s.key]);return lines.join('\n');}
+                QHash<QString,int> by;for(const int i:l.tickets)++by[life_.tickets[i].stage];QStringList lines{l.more?QString("%1 other miners").arg(l.more):nameOf(l.owner)};for(const auto& s:ticketStageLegend())if(by.value(s.key))lines<<QString("%1: %2").arg(s.text).arg(by[s.key]);if(l.audits)lines<<QString("Audits of other tickets, held or handed in: %1").arg(l.audits);return lines.join('\n');}
         for(const auto& r:payees_)if(r.box.contains(at)){if(r.payee.waiting)return r.payee.owner.isEmpty()?QString("The next Gold pays the miner who finds it"):QString("Rosettes the last block inscribed: the next Gold pays them");
                 return QString("%1\nreceived %2 from this block").arg(r.more?QString("%1 other miners").arg(r.more):nameOf(r.payee.owner),exact?exact(r.payee.coins):QString());}
         if(block_.contains(at))return life_.live?QString("The next block. It exists once a miner finds a Gold: it then settles the tickets whose two audits passed, and pays the rosettes of the block before it."):QString("Block %1: the tickets it settled come in on the left, the coins it pays leave on the right").arg(life_.height);
