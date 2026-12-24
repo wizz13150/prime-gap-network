@@ -370,6 +370,8 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.payable_gaps_from = PayableGapsFrom551f12d3;
     return rules;
 }()};
+// Two settled reports on one range would owe the same rosette twice, and no block could follow (due_payments.h).
+static_assert(!ColourGoldRules.payable_gaps_from || ColourGoldRules.ticket_unique_from == 1);
 
 // True when a block at `carrier_height` may place a ticket on `range`: always on a chain whose search never moved,
 // else outside the closed ranges and never past the end of the moved search.
