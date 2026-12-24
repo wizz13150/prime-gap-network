@@ -315,6 +315,11 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         const auto batch=ReadReportBatchRoot(coinbase);
         if (!claim || !batch || claim->request!=proof->request || claim->proof.scientific_root!=proof->report_root)
             return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};
+        // Judged from the claim and the height alone, so a refusal says the block is bad, never that this node lacks
+        // history: a node that built such blocks with an older Core marks them and follows the network again.
+        if (!TicketRangeOpen(rules, claim->range, parent.nHeight + 1) || (rules.SelfReservation() && claim->lease &&
+                !FourCardsAllow(rules, claim->lease->deadline, claim->lease->generation[0])))
+            return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         if (autonomous) {
             // All reports must be eligible on this branch at inclusion, including
             // tickets without Gold. Share the verified lane plans across the batch.
