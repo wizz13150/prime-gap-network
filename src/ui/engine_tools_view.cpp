@@ -103,7 +103,7 @@ public:
   auto* notice=new QLabel(bench?"CPU score measures this processor on a fixed test workload, the same for every computer. The other pages keep 30-second measurements of the running GPU source; mining is not restarted. Nothing here is sent to the network.":
    "These settings identify the actual running source. Import/export is a local profile operation: it does not change CUDA, clocks, a reservation or a running job.");notice->setWordWrap(true);box->addWidget(notice);
   status_=new QLabel(bench?NotMining:"Waiting for the running engine",this);status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);if(!bench)box->addWidget(status_);
-  actions_=new QWidget(this);auto* actions=new QHBoxLayout(actions_);actions->setContentsMargins(0,0,0,0);if(!bench)box->addWidget(actions_);
+  actions_=new QWidget(this);actions_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* actions=new QHBoxLayout(actions_);actions->setContentsMargins(0,0,0,0);if(!bench)box->addWidget(actions_);
   if(bench){
    seconds_=new screens::SecondsTrack(30,this);
    measure_=new QPushButton("Measure current run · 30 s");measure_->setObjectName("pgn-benchmark-measure");measure_->setEnabled(false);measure_->setToolTip("Reads the counters of the running GPU for 30 seconds. Mining goes on.");actions->addWidget(measure_);
@@ -141,7 +141,8 @@ public:
    new EmptyHint(hardware_,"No graphics card is read yet. Its clocks, power and temperature appear here as soon as the driver answers.");
    new EmptyHint(history_,"No measurement yet. While mining runs, press Measure current run: 30 seconds later its result stays here.");
    // The four buttons measure the running GPU: the two pages with a measure of their own do not show them.
-   const auto own=[this]{const bool shown=tabs_->currentIndex()!=0&&tabs_->currentWidget()!=memory_;actions_->setVisible(shown);status_->setVisible(shown);seconds_->setVisible(shown);};
+   const auto own=[this]{const bool shown=tabs_->currentIndex()!=0&&tabs_->currentWidget()!=memory_;actions_->setVisible(shown);status_->setVisible(shown);seconds_->setVisible(shown);
+    tabs_->setMinimumHeight(shown?240:0);};  // on a low window the list gives way, not the words of the buttons
    connect(tabs_,&QTabWidget::currentChanged,this,own);own();
   }else{imported_=table(this,{"Property","Imported local profile"});imported_->setObjectName("pgn-engine-imported-profile");tabs_->addTab(imported_,"Imported profile");
    module_=table(this,{"Property","Module declaration / observation"});module_->setObjectName("pgn-engine-module-capabilities");tabs_->addTab(module_,"Module capabilities");

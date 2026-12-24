@@ -755,11 +755,11 @@ class BlockExplorerView final:public QWidget {
         return script==mineScript_&&!mineScript_.isEmpty()?shown+QStringLiteral("  · You"):shown;
     }
     void minerCell(ExplorerTable* table,int row,int column,const QString& script){
-        auto* item=table->cell(row,column,{});item->setData(ExplorerMinerRole,script);explorerLink(item,script.isEmpty()?QString():"m"+script);dressMiner(table,item);resolveAddress(script);
+        auto* item=table->cell(row,column,{});if(!table->itemDelegateForColumn(column))table->setItemDelegateForColumn(column,new ExplorerMinerDelegate(table));item->setData(ExplorerMinerRole,script);explorerLink(item,script.isEmpty()?QString():"m"+script);dressMiner(table,item);resolveAddress(script);
     }
     void dressMiner(ExplorerTable* table,QTableWidgetItem* item){
-        const auto script=item->data(ExplorerMinerRole).toString(),text=minerText(script,table==rewards_||table==miners_||table==records_),address=addresses_.value(script);
-        if(item->text()!=text)item->setText(text);const auto tip=script.isEmpty()?QString():(address.isEmpty()?QString():address+"\n")+"Script "+script;if(item->toolTip()!=tip)item->setToolTip(tip);
+        const auto script=item->data(ExplorerMinerRole).toString(),text=minerText(script,table==rewards_||table==miners_||table==records_),address=addresses_.value(script),name=nameOf(script);
+        if(item->text()!=text)item->setText(text);if(item->data(ExplorerNameRole).toString()!=name)item->setData(ExplorerNameRole,name);const auto tip=script.isEmpty()?QString():(name.isEmpty()?QString():name+"\n")+(address.isEmpty()?QString():address+"\n")+"Script "+script;if(item->toolTip()!=tip)item->setToolTip(tip);
     }
     static void ticketCell(ExplorerTable* table,int row,int column,const QString& number){explorerLink(table->cell(row,column,number.isEmpty()?QString("—"):"Ticket "+number),number.isEmpty()?QString():"t"+number);}
     static void rewardCell(ExplorerTable* table,int row,int column,const rewards::Award& a){
