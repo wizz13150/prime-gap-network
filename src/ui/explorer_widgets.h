@@ -250,6 +250,9 @@ public:
         setEnabled(page>=0);setCursor(page>=0?Qt::PointingHandCursor:Qt::ArrowCursor);setAccessibleName(caption+": "+value+", "+sub);show();update();
     }
     int page()const{return page_;}
+    QString caption()const{return caption_->text();}QString value()const{return value_->text();}
+    // A new block changed this figure: its digits roll from the one before.
+    void changed(const QString& before){value_->changed(before,QColor("#ffd700"));}
 protected:
     void paintEvent(QPaintEvent* event)override{
         QPushButton::paintEvent(event);if(counts_.isEmpty())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QFont f(font());f.setPixelSize(13);f.setBold(false);p.setFont(f);paintRosetteCounts(&p,value_->geometry(),counts_);
