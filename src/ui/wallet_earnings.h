@@ -1,8 +1,9 @@
 #pragma once
+#include "ui/motion.h"
+#include "ui/wallet_balance_motion.h"
 #include "wallet/earnings.h"
 #include <QButtonGroup>
 #include <QLabel>
-#include <QTimer>
 #include <QWidget>
 #include <array>
 #include <functional>
@@ -12,11 +13,14 @@ namespace pgn::ui {
 class EarningsChart final : public QWidget {
 public:
     explicit EarningsChart(const QString& unit, QWidget* parent = nullptr);
-    void present(QList<wallet::EarnedBar> bars); // a bar that grows does it in half a second, and only when coins came
+    void present(QList<wallet::EarnedBar> bars); // what has just been earned falls on its bar, once
     std::function<void(QDate from, QDate to)> onSee; // the bar that was clicked
     int chosen() const { return chosen_; }
     int frames() const { return frames_; }
-    bool animating() const { return clock_.isActive(); }
+    bool animating() const { return motion_.moving(); }
+    motion::Motion& movement() { return motion_; }
+    QRegion moving() const { return animating() ? falling() : QRegion(); }
+    static constexpr int FallMs = 750, MeltsAt = 1250, LandMs = 2000;
     QSize minimumSizeHint() const override { return {320, 150}; }
 
 protected:
@@ -31,12 +35,12 @@ protected:
 
 private:
     QRectF area() const;
+    QRegion falling() const; // the columns that receive something
     void choose(int index);
     const QString unit_;
     QList<wallet::EarnedBar> bars_;
-    QList<qint64> before_; // the totals the bars grow from
-    QTimer clock_;
-    qint64 startedAt_{};
+    QList<wallet::EarnedSum> before_; // the bars before what has just been earned; empty at rest
+    motion::Motion motion_;
     int chosen_ = -1, frames_{};
 };
 
@@ -60,6 +64,8 @@ private:
     bool known_{}, reading_{}, again_{};
     QString stamp_; // of the file, as last read
     std::array<QLabel*, 4> sums_{}, counts_{};
+    std::array<WalletRoll*, 4> rolls_{};
+    std::array<std::optional<qint64>, 4> drawn_{}; // the sums on screen; none before the first reading
     std::array<QLabel*, 3> kinds_{};
     QLabel* hint_{};
     EarningsChart* chart_{};

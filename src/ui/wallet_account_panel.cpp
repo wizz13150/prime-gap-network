@@ -678,6 +678,8 @@ QWidget* WalletAccountPanel::receivePage()
     requests_ = walletTable({"Asked", "What it is for", "Amount · " + unit_, "State"}, {2});
     requests_->setObjectName("pgn-wallet-requests");
     requests_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    requestAmounts_ = new WalletRequestDelegate({2}, requests_);
+    requests_->setItemDelegate(requestAmounts_);
     requests_->hide();
     listBox->addWidget(requests_, 1);
     requestTools_ = new QWidget;
@@ -804,7 +806,11 @@ void WalletAccountPanel::presentRequests()
             if (item->text() != cells[column]) item->setText(cells[column]);
             item->setToolTip(plainTip(column == 1 ? cells[1] : one.address));
             if (column == 0) item->setData(Qt::UserRole, qlonglong(one.id));
-            if (column == 2) item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            if (column == 2) {
+                item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                item->setData(WalletRequestDelegate::PartRole, state.paid ? 1. : one.amount && *one.amount > 0 ? std::clamp(double(state.received) / double(*one.amount), 0., 1.) : 0.);
+                item->setData(WalletRequestDelegate::BlockRole, state.settled && !state.probable);
+            }
             if (column == 3) item->setForeground(state.settled && !state.probable ? QColor("#69efc5") : state.received ? QColor("#ffad4a") : QColor("#9fc4c4"));
         }
         if (chosen && chosen->id == one.id) requests_->selectRow(i);
@@ -824,6 +830,7 @@ void WalletAccountPanel::presentRequests()
         paidBefore_.insert(one.id, state.paid + state.settled);
     }
     if (!chosen && !all.isEmpty()) requests_->selectRow(0);
+    requestAmounts_->follow();
 }
 void WalletAccountPanel::showAddress(const QString& address, const QString& label, const QString& state)
 {
@@ -1566,6 +1573,7 @@ void WalletAccountPanel::resetDisplayedWallet()
     addresses_->setRowCount(0);
     requests_->setRowCount(0);
     paidBefore_.clear();
+    requestAmounts_->forget();
     requestState_->clear();
     askAmount_->clear();
     askNote_->clear();
