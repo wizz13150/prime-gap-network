@@ -29,6 +29,7 @@ from light_work_client import (AHEAD_WORKERS, WorkConnectionError, WorkHeadChang
                                WorkPlanChanged, WorkPlanInactive, WorkRoundAlreadyAudited, WorkServiceUnavailable,
                                work_service_reason)
 from merit_policy import minimum_gap_ratio
+from ticket_start_target import ticket_target
 from native_ticket_job import prepare_native_ticket
 from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
@@ -332,6 +333,13 @@ class LightTicketCycle:
         work, root = self.compute_planned(assignment, run_job)
         return self.publish_planned(anchor, round_index, work, root)
 
+    def _start_target(self, assignment):
+        targets = getattr(self.client, "ticket_targets", None)
+        if not targets or "assigned_ticket" not in assignment:
+            return None
+        end = signed_ticket_hour(self.client.genesis, assignment["assigned_ticket"])
+        return None if end is None else ticket_target(targets, end - reserved_seconds_until(self.client.genesis, end))
+
     def compute_planned(self, assignment, run_job, on_native_finished=None):
         """Seal and retain a verified planned ticket before any network publication."""
         job = prepare_native_ticket(dict(assignment, state="assigned"))
@@ -356,11 +364,18 @@ class LightTicketCycle:
                 self._hour_ends.value = None
             if on_native_finished is not None:
                 on_native_finished()
-            # A block pays with its own target. When it fell since this ticket began, a gap just under the ticket's is a
-            # Gold: judged with the older one it was paid neither as a Gold nor as a rosette (bench zero-doublon78, 23 Dec
-            # 2026: 29.618 found at 29.7, its report taken at 29.5). When it rose, publication reads it again already.
-            told = getattr(self.client, "gold_target_q16", None)
-            if type(told) is int and Fraction(told, 65536) < Fraction(int(work["target_numerator"]), int(work["target_denominator"])):
+            # The target of the start of this ticket judges all its gaps, until each is paid (ticket_start_target.py).
+            # Core's own answer, read at the end: a block could arrive while the reservation was signed.
+            told = self._start_target(assignment)
+            if told is None:
+                # Before that rule a block pays with its own target. When it fell since this ticket began, a gap just
+                # under the ticket's is a Gold: judged with the older one it was paid neither as a Gold nor as a rosette
+                # (bench zero-doublon78, 23 Dec 2026: 29.618 found at 29.7, its report taken at 29.5).
+                told = getattr(self.client, "gold_target_q16", None)
+                if type(told) is not int or Fraction(told, 65536) >= Fraction(int(work["target_numerator"]),
+                                                                              int(work["target_denominator"])):
+                    told = None
+            if told is not None:
                 now = Fraction(told, 65536)
                 work.update(target_numerator=str(now.numerator), target_denominator=str(now.denominator))
             sealed = seal_report(computed, work)

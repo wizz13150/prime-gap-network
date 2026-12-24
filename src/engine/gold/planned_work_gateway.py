@@ -23,6 +23,7 @@ from lease_epoch import FINAL_RECEIPT_GRACE_SECONDS, LeaseEpoch
 from light_gateway import (DECIMAL, SCRIPT, CoreObservationError, HeadChanged, InvalidScope, RoundAlreadyAudited,
                            LightGateway, _hash, _uint, _validate_signature, _wire)
 from planned_gold_settlement import PlannedGoldSettlement
+from ticket_start_target import read_ticket_targets
 from ticket_intent import _id, _script, _tagged_hash, early_ticket_challenge, genesis_audit_seed, worker_ticket_challenge
 
 
@@ -142,6 +143,9 @@ class PlannedWorkGateway(LightGateway):
                 status["gold_audit_centiles"] = self.gold_audit_centiles_at(status)
                 if self.gold_followups_at(status):
                     status["gold_followups"] = True
+                targets = self.ticket_targets()
+                if targets is not None:
+                    status["ticket_targets"] = [list(row) for row in targets]
                 pending = getattr(getattr(self, "open_audits", None), "own_openings_pending", None)
                 if pending is not None:
                     # Horizon closes only at 0: the audits of this miner's tickets in a block must start first.
@@ -181,13 +185,20 @@ class PlannedWorkGateway(LightGateway):
                     _wire(type(recovery) is bool, "Gold audit anchor recovery capability")
                     followups = plan.get("gold_followups", False)
                     _wire(type(followups) is bool, "Audited Gold follow-up capability")
+                    targets = read_ticket_targets(plan["ticket_targets"]) if "ticket_targets" in plan else None
+                    _wire((targets is None) == ("ticket_targets" not in plan), "Targets of the start of a ticket")
                     work_rounds = plan.get("work_rounds", verified_plan.rounds)
                     _wire(type(work_rounds) is int and verified_plan.rounds <= work_rounds < 2**32,
                           "active Gold ticket reserve limit")
                     cached = (tip, {"anchor": plan["anchor"], "anchor_height": plan["anchor_height"]},
-                              verified_plan, centiles, recovery, work_rounds, followups, lease_epoch)
+                              verified_plan, centiles, recovery, work_rounds, followups, lease_epoch, targets)
                     self._gold_plan_cache = cached
         return cached[1], cached[2]
+
+    def ticket_targets(self):
+        """The targets a ticket may take from its start, at the last head read; None before the rule holds."""
+        cached = self._gold_plan_cache
+        return None if cached is None else cached[8]
 
     def gold_lease_epoch_at(self, head):
         self.gold_plan_at(head)

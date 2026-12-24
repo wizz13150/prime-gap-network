@@ -224,6 +224,7 @@ def read_reports(rpc):
             reports[request] = dict(
                 ticket=row["ticket"], owner=row["miner_script"], height=row["height"],
                 target_height=jobs[0]["issued"] if early else row["height"],
+                ticket_target=audit.get("ticket_target_q16"),  # the one of its start, once it judges the ticket's gaps
                 start=int(lease["start"]), end=int(lease["end"]), validated=validated,
                 **{name: source[name] for source, name in ((row, "ticket_request"), (audit, "details_root"))
                    if name in source})
@@ -296,7 +297,7 @@ def read_awards(rpc, reports, height):
                 report = ticket
             if report is None:
                 raise ValueError(f"Block {at} pays a rosette of an unknown report")
-            colour = rosette(lower, gap, targets[report["target_height"]])
+            colour = rosette(lower, gap, report["ticket_target"] or targets[report["target_height"]])
             pending.append((gap_identity(lower, gap), colour, report["owner"], gap, lower))
     return awards, times, len(pending)
 

@@ -69,6 +69,7 @@ class NativeCandidateReservation {
         uint256 plan_anchor, report_anchor;
         CompactGoldSource compact_gold{CompactGoldSource::None};
         std::optional<FactClaim> gold_opening;
+        std::optional<int32_t> ticket_start; // the block whose next target judges its gaps, else the parent (ticket_start_target.h)
     };
     uint256 m_parent,m_policy,m_ticket;
     std::variant<CandidateRangeLease, PlannedRange> m_lease;
@@ -97,6 +98,10 @@ public:
     const FactClaim* AuditedGoldOpening()const {
         const auto* planned=std::get_if<PlannedRange>(&m_lease);
         return planned && planned->gold_opening ? &*planned->gold_opening : nullptr;
+    }
+    std::optional<int32_t> TicketStart()const {
+        const auto* planned=std::get_if<PlannedRange>(&m_lease);
+        return planned ? planned->ticket_start : std::nullopt;
     }
     const CandidateRangeLease& Lease()const{return std::get<CandidateRangeLease>(m_lease);}
     const CScript& MinerScript() const

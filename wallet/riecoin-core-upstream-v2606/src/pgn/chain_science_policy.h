@@ -25,6 +25,13 @@ public:
     const uint256& Id()const{return m_id;}
     const uint256& EffectiveParent()const{return m_effective_parent;}
     const ScienceVerificationDefinition& Definition()const{return m_definition;}
+    // The same policy at the same parent, its gaps judged with the target of `start` (ticket_start_target.h).
+    ChainSciencePolicy WithTargetOf(const ChainSciencePolicy& start)const{
+        auto judged=*this;
+        judged.m_definition.evidence.target_numerator=start.m_definition.evidence.target_numerator;
+        judged.m_definition.evidence.target_denominator=start.m_definition.evidence.target_denominator;
+        return judged;
+    }
 };
 struct ChainSciencePolicyCheck {ChainRangePolicyVerdict verdict;std::optional<ChainSciencePolicy> policy;};
 // Pure payload validation only, never a native admission/configuration seal.

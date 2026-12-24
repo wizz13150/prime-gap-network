@@ -165,6 +165,18 @@ std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsVi
     return DeriveNativeAuditedGoldFollowupReservation(view,parent,ranges,history,budget.schedule.archive,
         budget.signature,projected,request,report_root).reservation;
 }
+std::optional<ChainSciencePolicy> ReadTicketSciencePolicy(const CCoinsView& view,const CBlockIndex& parent,
+    const NativeRequestHistoryArchive& history,const NativeBlockScienceBudget& budget,
+    const NativeCandidateReservation& reservation,const ChainSciencePolicy& science)
+{
+    const auto started=reservation.TicketStart();
+    if (!started || *started==parent.nHeight) return science;
+    const auto* block=parent.GetAncestor(*started);
+    if (!block) return {};
+    const auto start=ReadChainSciencePolicy(view,*block,history,budget.schedule.archive,budget.policy,&budget.schedule,
+        &budget.signature,ReplayCacheStorage::MemoryOnly,&parent).policy;
+    return start ? std::optional{science.WithTargetOf(*start)} : std::nullopt;
+}
 bool HasNativeCandidateBlockScienceEnvelope(const CBlock& block){
     if(block.vtx.empty()||!block.vtx.front())return false;
     for(const auto& output:block.vtx.front()->vout){
@@ -303,6 +315,11 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         const auto batch=ReadReportBatchRoot(coinbase);
         if (!claim || !batch || claim->request!=proof->request || claim->proof.scientific_root!=proof->report_root)
             return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};
+        // Judged from the claim and the height alone, so a refusal says the block is bad, never that this node lacks
+        // history: a node that built such blocks with an older Core marks them and follows the network again.
+        if (!TicketRangeOpen(rules, claim->range, parent.nHeight + 1) || (rules.SelfReservation() && claim->lease &&
+                !FourCardsAllow(rules, claim->lease->deadline, claim->lease->generation[0])))
+            return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         if (autonomous) {
             // All reports must be eligible on this branch at inclusion, including
             // tickets without Gold. Share the verified lane plans across the batch.
@@ -420,7 +437,9 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         if (!next_ticket_plan || (installs_handover && *next_ticket_plan==parent.nHeight+1))
             return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
     }
-    auto checked=VerifyNativeProfiledScience(view,parent,*ranges.policy,*policy.policy,*reservation,
+    const auto judged=ReadTicketSciencePolicy(view,parent,history,budget,*reservation,*policy.policy);
+    if(!judged)return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
+    auto checked=VerifyNativeProfiledScience(view,parent,*ranges.policy,*judged,*reservation,
         proof->report_root,proof->signature,proof->evidence,budget.signature,
         proof->gold_membership?&*proof->gold_membership:nullptr);
     if(!checked.candidate)return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};
