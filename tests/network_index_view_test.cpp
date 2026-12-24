@@ -111,14 +111,17 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         view->changeMotion().hold(230);
         view->requestsMotion().hold(1300);
         if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-dialogue.png"));
-        {
+        const auto cost = [&](const char* what) {
             QImage image(view->size(), QImage::Format_ARGB32_Premultiplied);
             QElapsedTimer spent;
             spent.start();
-            for (int i = 0; i < 100; ++i) view->render(&image);
-            std::cout << "network window: " << spent.nsecsElapsed() / 100 / 1000 << " us each" << std::endl;
-        }
+            for (int i = 0; i < 100; ++i) view->render(&image, {}, what[0] == 'm' ? QRegion(20, 92, 600, 400) : QRegion(view->rect()));
+            std::cout << "network window, " << what << ": " << spent.nsecsElapsed() / 100 / 1000 << " us each" << std::endl;
+        };
+        cost("everything changes");
         view->changeMotion().finish();
+        cost("map while requests cross");
+        if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-requetes.png"));
         view->requestsMotion().finish();
         const auto rest = dialog.grab().toImage();
         NetworkIndexDialog fresh(nullptr);

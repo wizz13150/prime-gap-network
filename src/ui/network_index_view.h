@@ -16,6 +16,8 @@
 #include <QJsonObject>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPixmap>
+#include <QRegion>
 #include <QStringList>
 #include <QVBoxLayout>
 #include <QtGlobal>
@@ -265,6 +267,8 @@ public:
     {
         setObjectName("pgn-network-index-picture");
         setMinimumSize(900, 600);
+        requests_.onDone = [this] { still_ = {}; };
+        change_.onStep = [this] { update(changedParts()); };
         change_.onDone = [this] { left_.clear(); cameFrom_.clear(); update(); };
     }
     void present(NetworkIndexPicture picture, qint64 ageMs)
@@ -284,6 +288,7 @@ public:
         }
         before_ = std::exchange(picture_, std::move(picture));
         age_ = ageMs;
+        still_ = {};
         seen_ = seen_ || picture_.live;
         setAccessibleName(QStringLiteral("Network, %1").arg(picture_.word));
         setAccessibleDescription(picture_.spoken());
@@ -306,11 +311,25 @@ protected:
         QPainter p(this);
         p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
         p.fillRect(rect(), QColor("#020f15"));
-        drawMap(p);
-        if (map().contains(event->rect())) return;
-        drawHeader(p);
-        drawFigures(p);
-        drawHealth(p);
+        const auto& asked = event->region();
+        if (asked.intersects(map().toAlignedRect())) {
+            // While the requests cross, nothing else of the map changes: it is drawn once for all of them.
+            if (requests_.moving() && !change_.moving()) {
+                if (still_.isNull() || still_.deviceIndependentSize().toSize() != size()) {
+                    still_ = QPixmap(size() * devicePixelRatioF());
+                    still_.setDevicePixelRatio(devicePixelRatioF());
+                    still_.fill(QColor("#020f15"));
+                    QPainter once(&still_);
+                    once.setRenderHints(p.renderHints());
+                    drawMap(once);
+                }
+                p.drawPixmap(map(), still_, QRectF(map().topLeft() * still_.devicePixelRatio(), map().size() * still_.devicePixelRatio()));
+            } else drawMap(p);
+            drawRequests(p);
+        }
+        if (asked.intersects(QRect(0, 0, width(), int(Header)))) drawHeader(p);
+        if (asked.intersects(figures())) drawFigures(p);
+        if (asked.intersects(lamps())) drawHealth(p);
     }
 
 private:
@@ -342,6 +361,21 @@ private:
         QHash<QString, int> count;
         for (const auto& node : picture.nodes) out.append(node.owner + u'#' + QString::number(count[node.owner]++));
         return out;
+    }
+    QRect figures() const { return QRectF(width() - Margin - Side, Header, Side, map().height()).toAlignedRect(); }
+    QRect lamps() const { return QRectF(0, height() - Margin - Lamps, width(), Lamps + 2).toAlignedRect(); }
+    // Only the parts whose figures changed are painted again.
+    QRegion changedParts() const
+    {
+        const auto &a = before_, &b = picture_;
+        QRegion parts;
+        if (a.color != b.color) parts += QRect(0, 0, width(), int(Header));
+        if (a.color != b.color || a.used != b.used || a.places != b.places || a.requests != b.requests || a.usual != b.usual || a.lightUsed != b.lightUsed || a.lightPlaces != b.lightPlaces) parts += figures();
+        bool nodes = a.nodes.size() != b.nodes.size() || a.live != b.live;
+        for (qsizetype i = 0; !nodes && i < a.nodes.size(); ++i) nodes = a.nodes[i].owner != b.nodes[i].owner || a.nodes[i].used != b.nodes[i].used || a.nodes[i].light != b.nodes[i].light;
+        if (nodes) parts += map().toAlignedRect();
+        for (qsizetype i = 0; i < qMin(a.health.size(), b.health.size()); ++i) if (a.health[i].level != b.health[i].level) parts += lamps();
+        return parts;
     }
     double moved() const { return change_.moving() ? motion::eased(motion::standard(), change_.at()) : 1.; }
     double shareOf(qint64 part, qint64 whole) const { return part < 0 || whole <= 0 ? 0. : double(part) / double(whole); }
@@ -448,24 +482,12 @@ private:
         if (moves < 1) for (qsizetype i = 0; i < count; ++i) if (cameFrom_.contains(name.at(i))) drawn[i] = cameFrom_.value(name.at(i)) + (at.at(i) - cameFrom_.value(name.at(i))) * moves;
         const auto fresh = [&](qsizetype i) { return moves < 1 && !cameFrom_.contains(name.at(i)); };
         const auto beforeNames = moves < 1 ? names(before_) : QStringList{};
-        // More dots on a link: more requests answered by that node in the last minute. They cross once per reading.
-        const double ms = requests_.moving() ? requests_.at() * RequestsMs : -1;
         for (qsizetype i = 0; i < count; ++i) {
             const auto& node = picture_.nodes.at(i);
             p.setPen(QPen(node.counted ? QColor("#2b6470") : QColor("#24434b"), 1.4, node.counted ? Qt::SolidLine : Qt::DashLine));
             p.setOpacity(fresh(i) ? moves : 1.);
             p.drawLine(centre, drawn.at(i));
             p.setOpacity(1);
-            const int dots = ms < 0 || !picture_.live || node.requests <= 0 ? 0 : qBound(1, int(std::ceil(std::log2(double(node.requests) + 1) / 1.5)), 7);
-            p.setPen(Qt::NoPen);
-            for (int d = 0; d < dots; ++d) {
-                const double t = (ms - 240. * d - 40. * double(i)) / 1600;
-                if (t <= 0 || t >= 1) continue;
-                QColor dot = teal();
-                dot.setAlphaF(.25 + .75 * std::sin(t * std::numbers::pi));
-                p.setBrush(dot);
-                p.drawEllipse(drawn.at(i) + (centre - drawn.at(i)) * t, 2.6, 2.6);
-            }
         }
         p.setPen(QPen(QColor("#3b8290"), 1.4));
         p.setBrush(QColor("#0b2a33"));
@@ -504,6 +526,31 @@ private:
         text(p, {x + 24, y - 1, 90, 18}, QStringLiteral("requests"), 12, soft());
         if (picture_.nodes.size() > count)
             text(p, {area.right() - 116, y - 1, 100, 18}, QStringLiteral("+ %1 more").arg(picture_.nodes.size() - count), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+    }
+
+    // More dots on a link: more requests answered by that node in the last minute. They cross once per reading, and are
+    // seen between the two circles only.
+    void drawRequests(QPainter& p) const
+    {
+        if (!requests_.moving() || !picture_.live) return;
+        const double ms = requests_.at() * RequestsMs;
+        const auto to = places(picture_);
+        p.setPen(Qt::NoPen);
+        for (qsizetype i = 0; i < to.at.size(); ++i) {
+            const auto& node = picture_.nodes.at(i);
+            if (node.requests <= 0) continue;
+            const int dots = qBound(1, int(std::ceil(std::log2(double(node.requests) + 1) / 1.5)), 7);
+            const auto way = to.centre - to.at.at(i);
+            const double length = std::hypot(way.x(), way.y());
+            for (int d = 0; d < dots; ++d) {
+                const double t = (ms - 240. * d - 40. * double(i)) / 1600;
+                if (t * length < to.radius + 7 || (1 - t) * length < 36) continue;
+                QColor dot = teal();
+                dot.setAlphaF(.25 + .75 * std::sin(t * std::numbers::pi));
+                p.setBrush(dot);
+                p.drawEllipse(to.at.at(i) + way * t, 2.6, 2.6);
+            }
+        }
     }
 
     // One segment of the ring is one connection the node can hold.
@@ -599,6 +646,7 @@ private:
     QList<Left> left_;
     qint64 age_{-1};
     bool seen_{};
+    QPixmap still_; // the map without its dots, while they cross
     motion::Motion requests_{this, [this] { return map().toAlignedRect(); }};
     motion::Motion change_{this};
 };
