@@ -95,11 +95,12 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(ChainstateManager&
   if(!canonical||canonical->GetBlockHash()!=anchor.GetBlockHash())
    throw std::runtime_error("Leaderboard snapshot reorganized during Gold projection");
  };
- const auto due=[&]{
+ std::optional due{DuePayments{}};
+ if(PayableGapsKnown(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock),parent->GetBlockTime())){
   LOCK(cs_main);
   checkCanonical();
-  return PaidWithoutClaim(manager,*anchor.GetAncestor(block.Height()));
- }();
+  due=PaidWithoutClaim(manager,*anchor.GetAncestor(block.Height()));
+ }
  if(!due)throw std::runtime_error("Accepted Gold payments without a claim unavailable");
  for(const auto& row:due->rosettes)
   tally(row.owed.claim.recipient,block.Height(),{row.lower,row.gap},2+size_t(row.owed.claim.tier),naturalLogBounds(row.lower,accuracy,arithmetic));

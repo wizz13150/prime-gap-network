@@ -4,6 +4,7 @@
 // paying block: the debts are read again from the reports and the audits the chain already holds.
 #pragma once
 
+#include <logging.h>
 #include <pgn/branch_index.h>
 #include <pgn/canonical_encoding.h>
 #include <pgn/candidate_block_science.h>
@@ -12,8 +13,8 @@
 #include <pgn/ticket_start_target.h>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
-#include <set>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -60,10 +61,97 @@ inline std::vector<unsigned char> DuePaymentPayload(const DueGold& due)
     return payload.data;
 }
 
-// One second after the block before it: every node builds the same block, and nobody waits.
+// The earliest time allowed after the block before it: every node builds the same block, and a run of them stays inside
+// the few seconds a block may be ahead of the clock.
 inline int64_t DuePaymentTime(const CBlockIndex& parent)
 {
-    return std::max<int64_t>(parent.GetBlockTime(), parent.GetMedianTimePast()) + 1;
+    return std::max<int64_t>(parent.GetBlockTime(), parent.GetMedianTimePast() + 1);
+}
+
+// A gap the audits of a block give a right to, paid or not.
+struct AuditedGap {
+    uint256 request;
+    CScript owner;
+    RangeContract range;
+    Integer lower, gap;
+    uint256 gap_id;
+    std::optional<GoldRosetteTier> tier; // none: a Gold
+    int32_t placed;                      // the height of the report
+};
+using AuditedGaps = KeptByBlock<AuditedGap, 16384>;
+
+// The gaps of the reports whose audits stand in carrier, in the order they are paid. The branch of carrier fixes them.
+// Null: this node lacks a part of its own history, named in its log.
+inline AuditedGaps::Receipts ReadAuditedGaps(const CCoinsView& view, const CBlockIndex& tip, const CBlockIndex& carrier,
+    const NativeRequestHistoryArchive& history, const NativeBlockScienceBudget& budget, const ChainRangePolicy& ranges)
+{
+    using namespace compact_gold_audit;
+    auto& kept = AuditedGaps::Instance();
+    if (auto gaps = kept.Find(carrier.GetBlockHash())) return gaps;
+    const auto missing = [&](std::string_view what) {
+        LogError("PGN: the payments due after block %d cannot be read: %s", carrier.nHeight, what);
+        return AuditedGaps::Receipts{};
+    };
+    const auto& chain = ranges.Chain();
+    const auto rules = GoldChainRulesFor(chain);
+    const auto& manager = *history.BlockSource();
+    const auto receipts = ReadAcceptedEarlyGoldReceipts(manager, view, history, tip, carrier);
+    if (!receipts) return missing("its audits");
+
+    std::vector<const GoldClaim*> reports;
+    for (const auto& receipt : *receipts) reports.push_back(&receipt.receipt.terms.report);
+    std::ranges::sort(reports, [](const auto* a, const auto* b) {
+        return std::tie(a->request, a->owner) < std::tie(b->request, b->owner);
+    });
+    const WireBudget wire{budget.maximum_payload_bytes, budget.maximum_coinbase_outputs, budget.signature};
+    const auto& pool = ranges.Definition();
+    std::vector<AuditedGap> audited;
+    for (const auto* report : reports) {
+        if (!report->lease || !PayableGapsCarried(rules, report->lease->deadline)) continue;
+        const bool batch_member = report->proof.report_index != 0 || !report->proof.report_path.empty();
+        const auto fact = view.GetPgnFact(batch_member ? AutonomousTicketDepositKey(chain, *report)
+                                                       : GoldPhysicalClaimKey(chain, report->range));
+        const auto* placed = fact ? BranchIndex(carrier, manager.m_blockman.LookupBlockIndex(fact->block)) : nullptr;
+        if (!placed || !placed->pprev) return missing("the place of a report");
+        const auto stored = history.Load(view, tip, placed->nHeight, budget.schedule.archive);
+        if (!stored.block || !stored.block->Coinbase()) return missing("the block of a report");
+        std::optional<PayableGaps> gaps;
+        for (const auto& output : stored.block->Coinbase()->vout) {
+            if (!IsAutonomousDeposit(output.scriptPubKey, true)) continue;
+            auto deposit = ReadAutonomousDeposit(output, wire, true, &report->request);
+            if (!deposit || deposit->report.owner != report->owner ||
+                deposit->report.proof.count_root != report->proof.count_root) continue;
+            gaps = std::move(deposit->gaps);
+            break;
+        }
+        if (!gaps) return missing("the gaps of a report");
+        const auto started = TicketStartBlock(rules, *placed->pprev, report->lease->deadline);
+        const auto* start_block = placed->pprev->GetAncestor(started.value_or(placed->pprev->nHeight));
+        const auto science = ReadChainSciencePolicy(view, *start_block, history, budget.schedule.archive, budget.policy,
+            &budget.schedule, &budget.signature, ReplayCacheStorage::MemoryOnly, &tip).policy;
+        if (!science) return missing("the target of a report");
+        const auto& evidence = science->Definition().evidence;
+        const auto ticket = (HashWriter{TaggedHash("PGN/TICKET-LANE-TICKET/1")} << report->request).GetHash();
+        const Integer start = TicketRangeStart(pool, report->range);
+        Integer end = start + pool.width;
+        if (pool.limit && end > *pool.limit) end = *pool.limit;
+        for (const auto& gap : *gaps) {
+            const Integer lower = start + gap.offset, size = Integer{gap.half} * 2;
+            // The highest of the four targets it meets: the Gold's, then one less for each colour.
+            for (int below = 0; below < 4; ++below) {
+                if (compareMerit(lower, size, evidence.target_numerator - below * evidence.target_denominator,
+                                 evidence.target_denominator, evidence.accuracy, evidence.arithmetic) !=
+                    MeritDecision::Meets) continue;
+                audited.push_back({report->request, report->owner, {ToHash(ticket), start, end - start, PartitionCount},
+                                   lower, size, ScientificGapFactKey(lower, size, evidence.encoding),
+                                   below ? std::optional{GoldRosetteTier(below - 1)} : std::nullopt, placed->nHeight});
+                break;
+            }
+        }
+    }
+    auto gaps = std::make_shared<const std::vector<AuditedGap>>(std::move(audited));
+    kept.Keep(carrier.GetBlockHash(), gaps);
+    return gaps;
 }
 
 // tip is the block of view. It may stand after parent: a payment made after parent does not count, so a past block is read
@@ -73,85 +161,31 @@ inline std::optional<DuePayments> ReadDuePayments(const CCoinsView& view, const 
     const NativeRequestHistoryArchive& history, const NativeBlockScienceBudget& budget, const ChainRangePolicy& ranges,
     const CBlockIndex* view_tip = nullptr)
 {
-    using namespace compact_gold_audit;
-    const auto& tip = view_tip ? *view_tip : parent;
     const auto& chain = ranges.Chain();
-    const auto rules = GoldChainRulesFor(chain);
-    if (!PayableGapsKnown(rules, parent.GetBlockTime())) return DuePayments{};
+    if (!PayableGapsKnown(GoldChainRulesFor(chain), parent.GetBlockTime())) return DuePayments{};
     const auto* manager = history.BlockSource();
     if (!manager) return {};
     // A paying block holds no audit: the debts left are those of the last block that is not one.
     const auto* carrier = &parent;
     while (carrier->pprev && view.GetPgnFact(DuePaymentFactKey(chain, carrier->GetBlockHash()))) carrier = carrier->pprev;
     if (carrier->nHeight <= 0) return DuePayments{};
-    const auto receipts = ReadAcceptedEarlyGoldReceipts(*manager, view, history, tip, *carrier);
-    if (!receipts) return {};
-
-    std::vector<const GoldClaim*> reports;
-    for (const auto& receipt : *receipts) reports.push_back(&receipt.receipt.terms.report);
-    std::ranges::sort(reports, [](const auto* a, const auto* b) {
-        return std::tie(a->request, a->owner) < std::tie(b->request, b->owner);
-    });
-    const WireBudget wire{budget.maximum_payload_bytes, budget.maximum_coinbase_outputs, budget.signature};
-    const auto& pool = ranges.Definition();
+    const auto gaps = ReadAuditedGaps(view, view_tip ? *view_tip : parent, *carrier, history, budget, ranges);
+    if (!gaps) return {};
     const auto paid = [&](const uint256& key) {
         const auto fact = view.GetPgnFact(key);
         return fact && BranchIndex(parent, manager->m_blockman.LookupBlockIndex(fact->block));
     };
     DuePayments due;
-    std::set<uint256> seen;
-    for (const auto* report : reports) {
-        if (!report->lease || !PayableGapsCarried(rules, report->lease->deadline)) continue;
-        const bool batch_member = report->proof.report_index != 0 || !report->proof.report_path.empty();
-        const auto fact = view.GetPgnFact(batch_member ? AutonomousTicketDepositKey(chain, *report)
-                                                       : GoldPhysicalClaimKey(chain, report->range));
-        const auto* placed = fact ? BranchIndex(parent, manager->m_blockman.LookupBlockIndex(fact->block)) : nullptr;
-        if (!placed || !placed->pprev) return {};
-        const auto stored = history.Load(view, tip, placed->nHeight, budget.schedule.archive);
-        if (!stored.block || !stored.block->Coinbase()) return {};
-        std::optional<PayableGaps> gaps;
-        for (const auto& output : stored.block->Coinbase()->vout) {
-            if (!IsAutonomousDeposit(output.scriptPubKey, true)) continue;
-            auto deposit = ReadAutonomousDeposit(output, wire, true);
-            if (!deposit || deposit->report.request != report->request || deposit->report.owner != report->owner ||
-                deposit->report.proof.count_root != report->proof.count_root) continue;
-            gaps = std::move(deposit->gaps);
-            break;
-        }
-        if (!gaps) return {};
-        const auto started = TicketStartBlock(rules, *placed->pprev, report->lease->deadline);
-        const auto* start_block = placed->pprev->GetAncestor(started.value_or(placed->pprev->nHeight));
-        const auto science = ReadChainSciencePolicy(view, *start_block, history, budget.schedule.archive, budget.policy,
-            &budget.schedule, &budget.signature, ReplayCacheStorage::MemoryOnly, &tip).policy;
-        if (!science) return {};
-        const auto& evidence = science->Definition().evidence;
-        const auto ticket = (HashWriter{TaggedHash("PGN/TICKET-LANE-TICKET/1")} << report->request).GetHash();
-        const Integer start = TicketRangeStart(pool, report->range);
-        Integer end = start + pool.width;
-        if (pool.limit && end > *pool.limit) end = *pool.limit;
-        const auto meets = [&](const PayableGap& gap, int tier) {
-            return compareMerit(start + gap.offset, Integer{gap.half} * 2,
-                                evidence.target_numerator - tier * evidence.target_denominator, evidence.target_denominator,
-                                evidence.accuracy, evidence.arithmetic) == MeritDecision::Meets;
-        };
-        for (const auto& gap : *gaps) {
-            const Integer lower = start + gap.offset, size = Integer{gap.half} * 2;
-            const auto id = ScientificGapFactKey(lower, size, evidence.encoding);
-            // Paid already: the Gold of its own block, or a gap listed by two reports.
-            if (paid(id) || paid(GoldRosetteFactKey(chain, id)) || !seen.insert(id).second) continue;
-            if (meets(gap, 0)) {
-                if (!due.gold)
-                    due.gold = DueGold{report->request, report->owner, {ToHash(ticket), start, end - start, PartitionCount},
-                                       lower, size, id, placed, carrier};
-                continue;
-            }
-            if (carrier != &parent) continue; // the first block after the audits has paid them
-            for (const auto tier : {GoldRosetteTier::Silver, GoldRosetteTier::Bronze, GoldRosetteTier::Rust}) {
-                if (!meets(gap, 1 + int(tier))) continue;
-                due.rosettes.push_back({{report->request, {id, tier, report->owner}}, lower, size});
-                break;
-            }
-        }
+    for (const auto& gap : *gaps) {
+        // The first block after the audits has paid the rosettes, and one Gold is paid at a time.
+        if (gap.tier ? carrier != &parent : due.gold.has_value()) continue;
+        // Paid already: the Gold of its own block, or a near miss claimed before this rule.
+        if (paid(gap.gap_id) || paid(GoldRosetteFactKey(chain, gap.gap_id))) continue;
+        if (gap.tier)
+            due.rosettes.push_back({{gap.request, {gap.gap_id, *gap.tier, gap.owner}}, gap.lower, gap.gap});
+        else
+            due.gold = DueGold{gap.request, gap.owner, gap.range, gap.lower, gap.gap, gap.gap_id,
+                               parent.GetAncestor(gap.placed), carrier};
     }
     return due;
 }
