@@ -108,13 +108,27 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
     {
         // Robert 20 Dec 2026: the bar opens a few tickets before the first missing one, not on the settled history.
         const auto start=[&]{return atlasInteger(view.property("pgn_ticket_atlas_start").toString());};
-        const AtlasInteger end=atlasInteger(bounds()),from=end-60*ticketWidth,before=start();need(before<from,"the whole history is framed before");
+        const AtlasInteger end=atlasInteger(bounds()),before=start(),from=end-(end-before)/101-60*ticketWidth;  // 60 tickets before the newest one: a view leaves 1 % of its width after it
+        need(before<from,"the whole history is framed before");
         view.setSettledFrom(from);need(start()<=from&&from-start()<ticketWidth&&atlasInteger(bounds())+(end-before)/50>=end,"the bar starts just before the first missing ticket and still reaches the newest one");
         view.embeddedCommand({{"action","zoom"},{"steps",-1}});const auto zoomed=view.property("pgn_ticket_atlas_start");
         view.setSettledFrom(from+ticketWidth);need(view.property("pgn_ticket_atlas_start")==zoomed,"a zoom by hand stays when the first missing ticket moves");
         view.embeddedCommand({{"action","history"}});need(start()<from-ticketWidth&&view.property("pgn_ticket_atlas_whole_history").toBool(),"All tickets shows the settled history again (Alex 20 Dec)");
         view.embeddedCommand({{"action","active"}});need(start()<=from+ticketWidth&&from+ticketWidth-start()<ticketWidth&&!view.property("pgn_ticket_atlas_whole_history").toBool(),"Active area goes back to Robert's view");
         view.setSettledFrom(std::nullopt);view.focusActive();
+    }
+    {
+        // Alex 24 Dec 2026: after the search went back to its start, the bar showed 1,000 tickets while the newest one was
+        // near the 500th: it ends at the newest ticket found there, and follows it.
+        const auto genesis=view.property("pgn_ticket_atlas_snapshot").toJsonObject().value("genesis").toString();
+        const auto last=[&]{return AtlasInteger((atlasInteger(bounds())-origin)/ticketWidth);};
+        const auto rows=[&](int newest){QJsonArray a;for(const qint64 n:{qint64(20),qint64(newest),qint64(90000)})a.append(QJsonObject{{"request",QString(64,n==20?'d':n==90000?'e':'f')},{"stage","assigned"},{"start",coordinate(origin+ticketWidth*(n-1))},{"end",coordinate(origin+ticketWidth*n)}});return a;};
+        view.setTableStages(rows(505),genesis);view.setSettledFrom(origin+17*ticketWidth);view.focusActive();
+        std::cout<<"restarted search ends at ticket "<<last().str()<<'\n';
+        need(last()>=505&&last()<=560,"the bar ends at the newest ticket of the search under way");
+        view.setTableStages(rows(720),genesis);need(last()>=720&&last()<=800,"the bar follows a newer ticket at once");
+        view.setTableStages(rows(505),genesis);need(last()>=505&&last()<=560,"a bar far wider than its tickets closes in again");
+        view.setTableStages({},{});view.setSettledFrom(std::nullopt);view.focusActive();
     }
     settle(400);
     {
