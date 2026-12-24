@@ -112,7 +112,8 @@ inline QJsonObject networkBitCoverage(const QJsonObject& metrics,const QString& 
     using Integer=boost::multiprecision::cpp_int;
     const auto number=[](const QJsonValue& value){
         const auto text=value.toString();
-        if(!value.isString()||!QRegularExpression("^(0|[1-9][0-9]{0,38})$").match(text).hasMatch())throw std::invalid_argument("Coverage decimal");
+        static const QRegularExpression decimal("^(0|[1-9][0-9]{0,38})$");
+        if(!value.isString()||!decimal.match(text).hasMatch())throw std::invalid_argument("Coverage decimal");
         return Integer(text.toStdString());
     };
     try{

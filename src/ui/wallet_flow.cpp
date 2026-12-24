@@ -623,7 +623,7 @@ void WalletFlowView::drawTrack(QPainter& p, const WalletFlowModel::Payment& one,
         const QFontMetricsF metrics(small);
         p.setFont(small);
         p.setPen(faded(settled ? Living : Quiet, here));
-        p.drawText(track.alone ? line : line.translated(0, -2), Qt::AlignRight | Qt::AlignVCenter, metrics.horizontalAdvance(words) <= line.width() ? words : settled ? QString("Settled \u00b7 6") : QString("%1 of %2").arg(confirmations).arg(WalletFlowModel::PaymentDepth));
+        p.drawText(track.alone ? line : line.translated(0, -2), Qt::AlignRight | Qt::AlignVCenter, metrics.horizontalAdvance(words) <= line.width() ? words : settled ? QString("Settled \u00b7 %1").arg(WalletFlowModel::PaymentDepth) : QString("%1 of %2").arg(confirmations).arg(WalletFlowModel::PaymentDepth));
     }
 }
 

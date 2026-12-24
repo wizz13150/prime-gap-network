@@ -56,6 +56,7 @@ public:
             column->addWidget(page.text);
             page.signature = line("Signature", sign ? "Appears here once signed" : "", prefix + "signature");
             page.signature->setReadOnly(sign);
+            page.outline = new WalletOutline(page.signature);
             page.answer = walletLabel({});
             page.answer->setObjectName(prefix + "answer");
             page.answer->setTextFormat(Qt::PlainText);
@@ -88,7 +89,7 @@ public:
     }
 
 private:
-    struct Page { QLineEdit *address{}, *signature{}; QPlainTextEdit* text{}; QLabel* answer{}; QPushButton* go{}; };
+    struct Page { QLineEdit *address{}, *signature{}; QPlainTextEdit* text{}; QLabel* answer{}; QPushButton* go{}; WalletOutline* outline{}; };
     static void say(Page& page, const QString& text, const char* role) { setWalletRole(page.answer, role); page.answer->setText(text); }
     void sign()
     {
@@ -111,6 +112,7 @@ private:
             page.signature->setCursorPosition(0);
             weak->copy_->show();
             say(page, "Signed. Send the three parts together.", "good");
+            page.outline->close();
         });
     }
     void check()
@@ -127,6 +129,8 @@ private:
             page.go->setEnabled(true);
             if (page.address->text().trimmed() != address || page.signature->text().trimmed() != signature || page.text->toPlainText() != text) return;
             const auto name = wallet::AddressBook::shared(weak->testnet_).nameOf(address);
+            // Only the answer of the wallet draws: the contour closes on a good signature, and stops on a false one.
+            if (error.isEmpty() && value.isBool()) { if (value.toBool()) page.outline->close(); else page.outline->stop(); }
             if (value.isBool() && value.toBool()) return say(page, "\u2713 Signed by the owner of this address" + (name.isEmpty() ? QString(".") : ": " + name + "."), "good");
             say(page, error.isEmpty() || wallet::coreErrorCode(error) == -3 || wallet::coreErrorCode(error) == -5 ? "This signature is NOT of this address and this message. One changed letter or space is enough." : "Not checked. " + error, "attention");
         });

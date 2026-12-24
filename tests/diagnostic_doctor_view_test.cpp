@@ -133,6 +133,12 @@ int main(int argc, char** argv)
         list.insert(1, make("SYS-01", CheckGroup::System, CheckState::Watch, "20 s late compared with the nodes.", "open_date_time"));
         pgn::ui::presentDiagnosticChecks(d, list, "Full Node", 0);
         need(d->property("pgn_doctor_tone").toString() == "amber" && text(d, "pgn-doctor-title") == "Mining works · 1 point to watch", "amber");
+        // Its group is open: the rows lie on the plate of the card, with no darker square of their own.
+        d->resize(1180, 1280);
+        const auto page = d->grab().toImage();
+        auto* late = d->findChild<QWidget*>("pgn-doctor-check-SYS-01");
+        need(late && late->width() > 80, "the open row is laid out");
+        need(page.pixelColor(late->mapTo(d, QPoint(late->width() - 2, 1))) == QColor("#061b22"), "a row keeps the background of its card");
         need(d->findChild<QToolButton*>("pgn-doctor-group-head-system")->isChecked(), "a group with a point to watch opens");
 
         // Problems: the first in the order of causes is the title; its action shows only once registered.

@@ -66,7 +66,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     auto* network = new QLabel(testnet_ ? "Testnet" : "Mainnet");
     network->setProperty("walletRole", "chip");
     line->addWidget(network);
-    protection_ = new QLabel;
+    protection_ = new WalletLockChip;
     protection_->setObjectName("pgn-wallet-protection");
     line->addWidget(protection_);
     count_ = new QLabel;
@@ -695,16 +695,17 @@ QWidget* WalletAccountPanel::receivePage()
     connect(forget, &QPushButton::clicked, this, [this] { if (const auto one = chosenRequest()) { journal_.forgetRequest(one->id); presentRequests(); } });
 
     bindWalletCopy(copyAddress_, [this] { return shownAddress_; });
+    auto* made = new WalletOutline(address_);
     connect(addresses_, &QTableWidget::currentCellChanged, this, [this](int at) {
         if (at < 0 || !addresses_->item(at, 1) || !addresses_->item(at, 2)) return;
         showAddress(addresses_->item(at, 1)->text(), addresses_->item(at, 0)->data(Qt::UserRole).toString(), addresses_->item(at, 2)->text());
     });
-    connect(generate_, &QPushButton::clicked, this, [this] {
+    connect(generate_, &QPushButton::clicked, this, [this, made] {
         generate_->setEnabled(false);
         const auto provider = providerGeneration_;
         const auto label = label_->text().trimmed();
         const QPointer<WalletAccountPanel> weak(this);
-        request_("getnewaddress", {label, "bech32"}, [weak, provider, label](QJsonValue value, QString error) {
+        request_("getnewaddress", {label, "bech32"}, [weak, provider, label, made](QJsonValue value, QString error) {
             if (!weak || weak->providerGeneration_ != provider) return;
             weak->generate_->setEnabled(true);
             if (error.isEmpty() && (!value.isString() || value.toString().isEmpty())) error = "The wallet did not return an address.";
@@ -715,6 +716,7 @@ QWidget* WalletAccountPanel::receivePage()
             }
             weak->label_->clear();
             weak->showAddress(value.toString(), label, "Not used yet");
+            made->close();
             weak->refreshWallet();
         });
     });
@@ -1044,6 +1046,7 @@ QWidget* WalletAccountPanel::historyPage()
     });
 
     connect(kinds_, &QButtonGroup::idClicked, this, [this](int) { presentHistoryFilter(); });
+    exported_ = new WalletExportCard(transactions_);
     states_ = new WalletDayDelegate({3}, transactions_);
     transactions_->setItemDelegate(states_);
     connect(search_, &QLineEdit::textChanged, this, [this] { presentHistoryFilter(); });
@@ -1108,6 +1111,7 @@ void WalletAccountPanel::historyFailed(const QString& why)
     --pending_;
     readingHistory_ = false;
     older_->setEnabled(true);
+    if (!exportTo_.isEmpty()) exported_->failed();
     exportTo_.clear();
     olderFrom_ = -1;
     historyWanted_ = std::max(int(HistoryPage), historyHave_); // the page that failed is asked again, never jumped over
@@ -1143,6 +1147,7 @@ void WalletAccountPanel::readHistory(quint64 generation, std::shared_ptr<History
         const bool more = !weak->light_ && page.size() >= count, enough = !more || reading->skip >= weak->historyWanted_;
         settled = settled && more;
         const auto next = [weak, generation, reading] {
+            if (!weak->exportTo_.isEmpty()) weak->exported_->page(qint64(reading->count));
             if (weak->historyWanted_ == WholeHistory && !weak->historyHave_) weak->historyStatus_->setText(QString("Reading older entries\u2026 %1 so far").arg(reading->count));
             weak->readHistory(generation, reading);
         };
@@ -1366,6 +1371,7 @@ void WalletAccountPanel::writeHistory(const QString& path)
     writing_ = true;
     export_->setEnabled(false);
     historyStatus_->setText(QString("Writing %1 entries\u2026").arg(found_->rows.size()));
+    exported_->writing(qint64(found_->rows.size()));
     const QPointer<WalletAccountPanel> weak(this);
     QThreadPool::globalInstance()->start([weak, path, found = found_, unit = unit_, provider = providerGeneration_] {
         QList<QJsonObject> entries;
@@ -1381,6 +1387,7 @@ void WalletAccountPanel::writeHistory(const QString& path)
             weak->writing_ = false;
             weak->export_->setEnabled(weak->found_ && !weak->found_->rows.empty());
             if (weak->providerGeneration_ != provider) return; // the words are for the wallet it was written for
+            if (fault.isEmpty()) weak->exported_->saved(QFileInfo(path).fileName()); else weak->exported_->failed();
             weak->historyStatus_->setText(fault.isEmpty() ? QString("%1 entries saved in %2. %3Anyone who opens this file can read them.").arg(QString::number(count), QDir::toNativeSeparators(path), weak->light_ ? "" : whole ? "It is the whole history. " : "They were looked for in the whole history. ")
                                                           : "The history could not be saved there. " + fault);
         }, Qt::QueuedConnection);
@@ -1615,6 +1622,8 @@ void WalletAccountPanel::resetDisplayedWallet()
     for (auto& sum : drawn_) sum.reset();
     cause_->forget();
     states_->forget();
+    protection_->forget();
+    exported_->forget();
     for (auto& line : latestRows_) { line.identity.clear(); for (auto* roll : line.rolls) roll->movement().finish(); }
     for (const auto& line : latestRows_) for (auto* text : {line.type, line.when, line.amount}) text->hide();
     presentEntry();
@@ -1634,6 +1643,7 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     if (!light_) {
         protection_->setText(watching ? "Read only" : locked_ ? "Locked" : encrypted ? "Unlocked" : "Not encrypted");
         setWalletRole(protection_, watching || locked_ ? "chip" : "chip-attention");
+        protection_->tell(watching || !encrypted ? WalletLockChip::Lock::None : locked_ ? WalletLockChip::Lock::Closed : WalletLockChip::Lock::Open);
         protection_->setToolTip(watching ? "This wallet watches addresses: it holds no private key and can't send."
             : locked_ ? "Its passphrase is asked before it sends." : encrypted ? "It can send without asking its passphrase until it locks again."
                       : "Anyone who opens this wallet's file can spend its coins.");

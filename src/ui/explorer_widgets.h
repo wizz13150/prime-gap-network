@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QHash>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
@@ -17,6 +18,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSet>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -44,6 +46,7 @@ public:
         verticalHeader()->hide();verticalHeader()->setDefaultSectionSize(rowHeight);setEditTriggers(QAbstractItemView::NoEditTriggers);setSelectionBehavior(QAbstractItemView::SelectRows);setSelectionMode(QAbstractItemView::SingleSelection);
         setAlternatingRowColors(true);setShowGrid(false);setIconSize(QSize(16,19));setWordWrap(false);setTextElideMode(Qt::ElideMiddle);setMouseTracking(true);
         connect(this,&QTableWidget::cellClicked,this,[this](int row,int column){follow(item(row,column));});
+        connect(horizontalHeader(),&QHeaderView::sectionResized,this,[this](int column){if(!placing_&&!stretches(column)&&QGuiApplication::mouseButtons().testFlag(Qt::LeftButton))drawn_.insert(column);});
     }
     // Shown in the middle while there is no row: what is being read, or why there is nothing.
     void setEmptyText(const QString& text){if(text==empty_)return;empty_=text;viewport()->update();}
@@ -67,14 +70,21 @@ public:
         auto* it=item(row,column);if(!it){it=new QTableWidgetItem;setItem(row,column,it);}
         if(it->text()!=text)it->setText(text);if(right)it->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);return it;
     }
-    // A date or an hour is never cut: the column grows to its longest value. It never shrinks, so nothing moves twice.
-    void fitValues(int column){
-        if(isColumnHidden(column))return;int need=horizontalHeader()->sectionSizeHint(column);
-        for(int row=0;row<rowCount();++row)need=std::max(need,sizeHintForIndex(model()->index(row,column)).width()+2);
-        if(need>columnWidth(column))setColumnWidth(column,need);
+    // Neither a title nor a value is cut: each column is as wide as the longest of them, and the column that takes the room
+    // left (the miner) gives way. On a narrow window the air beside the short values goes first. What a column needed once
+    // it keeps, so nothing moves twice; a column that draws more than words keeps its own width; a column the user drew keeps the width they gave it.
+    void fitValues(int names=-1){
+        for(int c=0;c<columnCount();++c){int& need=needs_[c];need=std::max(need,horizontalHeader()->sectionSizeHint(c));if(c==names||stretches(c))continue;
+            for(int row=0;row<rowCount();++row){
+                const auto* it=item(row,c);if(!it)continue;auto& known=measured_[c];const auto key=it->text()+QLatin1Char(it->icon().isNull()?'0':'1');if(known.contains(key))continue; // its width is already in need
+                if(known.size()>2000)known.clear();known.insert(key);need=std::max(need,sizeHintForIndex(model()->index(row,c)).width()+2);}}
+        place();
     }
+    void setColumnWidth(int column,int width){wanted_[column]=width;place();}
     void alignRight(std::initializer_list<int> columns){for(const int c:columns)horizontalHeaderItem(c)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
 protected:
+    void resizeEvent(QResizeEvent* event)override{QTableWidget::resizeEvent(event);place();}
+    void changeEvent(QEvent* event)override{if(event->type()==QEvent::FontChange||event->type()==QEvent::StyleChange)measured_.clear();QTableWidget::changeEvent(event);}
     bool viewportEvent(QEvent* event)override{
         switch(event->type()){case QEvent::Enter:case QEvent::HoverEnter:case QEvent::MouseMove:case QEvent::MouseButtonPress:case QEvent::Wheel:case QEvent::Resize:endSlide();break;default:break;}return QTableWidget::viewportEvent(event);}
     void scrollContentsBy(int dx,int dy)override{endSlide();QTableWidget::scrollContentsBy(dx,dy);}
@@ -104,6 +114,16 @@ protected:
         if(rowCount()||empty_.isEmpty())return;QPainter p(viewport());QFont f(font());f.setPixelSize(14);p.setFont(f);p.setPen(QColor("#9fc4c4"));p.drawText(viewport()->rect().adjusted(24,24,-24,-24),Qt::AlignCenter|Qt::TextWordWrap,empty_);
     }
 private:
+    QHash<int,int> needs_,wanted_;QHash<int,QSet<QString>> measured_;QSet<int> drawn_;bool placing_{};
+    bool stretches(int column)const{return horizontalHeader()->sectionResizeMode(column)==QHeaderView::Stretch;}
+    void place(){
+        if(placing_)return;placing_=true;int wide=0;
+        for(int c=0;c<columnCount();++c)if(!isColumnHidden(c))wide+=stretches(c)?std::max(needs_.value(c),90):drawn_.contains(c)?columnWidth(c):std::max(needs_.value(c),wanted_.value(c,columnWidth(c)));
+        const bool tight=wide>viewport()->width();
+        for(int c=0;c<columnCount();++c)if(!isColumnHidden(c)&&!stretches(c)&&!drawn_.contains(c)&&(needs_.contains(c)||wanted_.contains(c))){
+            const int need=needs_.value(c),to=tight&&need&&!itemDelegateForColumn(c)?need:std::max(need,wanted_.value(c));if(to!=columnWidth(c))QTableWidget::setColumnWidth(c,to);}
+        placing_=false;
+    }
     bool follow(const QTableWidgetItem* it){const auto link=it?it->data(ExplorerLinkRole).toString():QString{};if(link.isEmpty()||!onLink)return false;
         // After this event: the link may fill this very table again.
         QMetaObject::invokeMethod(this,[this,link]{if(onLink)onLink(link);},Qt::QueuedConnection);return true;}
