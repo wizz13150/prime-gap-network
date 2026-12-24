@@ -66,4 +66,35 @@ private:
     bool known_ = false;
 };
 
+// The shorter waits: a click left without an answer for a second or more is already felt (Alex, 24 Dec 2026: never a
+// freeze), and ClockWatch only sees those above eight. Read by a quick timer of the interface; one line at most every ten
+// seconds, with the longest wait and their number, so that a bad minute never fills the history.
+class InterfaceWaits {
+public:
+    explicit InterfaceWaits(qint64 intervalMs) : interval_(intervalMs) {}
+
+    // `awakeMs`: ClockReading::awakeMs, so that a sleeping computer is never a wait.
+    QJsonObject observe(qint64 awakeMs)
+    {
+        if (first_ < 0) first_ = awakeMs;
+        else if (const auto wait = awakeMs - last_ - interval_; wait >= 1000) {
+            if (!count_++ || wait > longest_) {
+                longest_ = wait;
+                at_ = last_ - first_;
+            }
+        }
+        last_ = awakeMs;
+        if (!count_ || (said_ >= 0 && awakeMs - said_ < 10000)) return {};
+        const QJsonObject line{{"longest_ms", longest_}, {"times", count_}, {"after_open_s", at_ / 1000}};
+        said_ = awakeMs;
+        count_ = 0;
+        longest_ = 0;
+        return line;
+    }
+
+private:
+    qint64 interval_, first_ = -1, last_ = 0, said_ = -1, longest_ = 0, at_ = 0;
+    int count_ = 0;
+};
+
 } // namespace pgn::diagnostics

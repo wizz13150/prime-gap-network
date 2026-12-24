@@ -113,6 +113,12 @@ public:
         timer->setInterval(int(intervalMs));
         connect(timer, &QTimer::timeout, timer, [this] { tick(); });
         timer->start();
+        auto* answers = new QTimer(sources_.window);
+        connect(answers, &QTimer::timeout, answers, [this] {
+            const auto wait = waits_.observe(diagnostics::readClocks().awakeMs);
+            if (!wait.isEmpty()) recorder_->record("interface_wait", wait);
+        });
+        answers->start(int(answersMs));
         if (sources_.timeline) ui::setDiagnosticTimelineRefresh(sources_.timeline, [this] { runTimeline(); });
         if (sources_.doctor) ui::setDiagnosticDoctorCallbacks(sources_.doctor, [this] { runDoctor(); }, [this] { copyReport(); });
         ui::setDiagnosticReport(sources_.view, [this](const QJsonObject& capture, const QByteArray& archive, const QString& error,
@@ -121,6 +127,7 @@ public:
 
 private:
     static constexpr qint64 intervalMs = 5000;
+    static constexpr qint64 answersMs = 500;
 
     static void onQtMessage(QtMsgType type, const QMessageLogContext& context, const QString& text)
     {
@@ -503,6 +510,7 @@ private:
     HorizonDiagnosticsSources sources_;
     diagnostics::NodeProbe* probe_ = nullptr;
     diagnostics::ClockWatch clocks_{intervalMs};
+    diagnostics::InterfaceWaits waits_{answersMs};
     qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, nextTimeline_ = 0, freeBytes_ = -1;
     bool probing_ = false, looking_ = false, checking_ = false, reading_ = false;
     struct DoctorRun {

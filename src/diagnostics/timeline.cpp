@@ -194,6 +194,8 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::System, Tone::Watch, QStringLiteral("The computer clock jumped by %1 s").arg(d.value("by_s").toInteger())};
     if (kind == "interface_frozen")
         return {G::System, Tone::Watch, QStringLiteral("Horizon was frozen for ") + duration(d.value("for_s").toInteger())};
+    if (kind == "interface_wait")
+        return {G::System, Tone::Normal, QStringLiteral("The window took %1 s to answer").arg(double(d.value("longest_ms").toInteger()) / 1000, 0, 'f', 1)};
     if (kind == "disk_space")
         return {G::System, d.value("free_gb").toDouble() < 5 ? Tone::Watch : Tone::Normal,
                 QStringLiteral("Free space %1 GB").arg(d.value("free_gb").toDouble(), 0, 'f', 1)};
