@@ -151,6 +151,21 @@ private:
         if(onViewportChanged)onViewportChanged();
     }
     void requestSoon(){debounce_.start();}
+    // The end of the newest ticket known between two places: in the table, or in a bin of the map fine enough to tell.
+    std::optional<Int> newestTicketEnd(const Int& from,const Int& to)const{
+        std::optional<Int> end;const auto see=[&](const Int& a,const Int& b){if(a>=from&&b<=to&&b>a&&(!end||b>*end))end=b;};
+        if(tableStagesApply())for(const auto& entry:tableStages_){const auto row=entry.toObject();
+            if(row.value("start").isString()&&row.value("end").isString())see(pgn::wallet::atlasInteger(row.value("start")),pgn::wallet::atlasInteger(row.value("end")));}
+        for(const auto& entry:snapshot_.value("details").toArray()){const auto row=entry.toObject();
+            if(row.value("start").isString()&&row.value("end").isString())see(pgn::wallet::atlasInteger(row.value("start")),pgn::wallet::atlasInteger(row.value("end")));}
+        const auto bins=snapshot_.value("bins").toArray();
+        for(qsizetype i=bins.size()-1;i>=0;--i){const auto bin=bins[i].toObject();const Int a=pgn::wallet::atlasInteger(bin.value("start")),b=pgn::wallet::atlasInteger(bin.value("end"));
+            if(a>=to||b<=from||b-a>(to-from)/8)continue;
+            const auto stages=bin.value("stages").toObject();bool held=false;
+            for(const auto* state:pgn::wallet::AtlasStates)held=held||pgn::wallet::atlasInteger(stages.value(state).toObject().value("positions"))>0;
+            if(held){see(std::max(a,from),std::min(b,to));break;}}
+        return end;
+    }
     // True when an active area was known (so the first framing is done), false when there is none yet.
     bool fitActiveArea(bool recenter){
         if(snapshot_.isEmpty())return false;
@@ -172,15 +187,17 @@ private:
         if(!wholeHistory_&&settledFrom_&&*settledFrom_<bounds->second){
             bounds->first=std::max(bounds->first,*settledFrom_);
             // 23 Dec 2026: the search went back to 1.48e20, below everything already done. New tickets are drawn among
-            // the 500 lowest free ones: the view holds twice that, and the old tickets above stay one click away.
-            const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width"));
-            if(width>0)bounds->second=std::min(bounds->second,Int(*settledFrom_+width*ActiveTicketsShown));
+            // the 500 lowest free ones: the view looks no further than twice that, and the old tickets above stay one
+            // click away. It ends at the newest ticket found there, not at that limit (Alex, 24 Dec 2026).
+            const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width")),reach=*settledFrom_+width*ActiveTicketsShown;
+            if(width>0&&bounds->second>reach)bounds->second=newestTicketEnd(*settledFrom_,reach).value_or(reach);
         }
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin"));
         const Int limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
         const Int a=std::max(bounds->first,origin),b=std::min(bounds->second,limit);
         if(b<=a)return false;
-        if(!recenter&&!first_.isEmpty()&&a>=first()&&b<=last())return true;
+        // What is in view stays put, unless the view is far wider than the tickets it is for.
+        if(!recenter&&!first_.isEmpty()&&a>=first()&&b<=last()&&last()-first()<=(b-a)*5/4)return true;
         // Clip here: viewport() keeps the width, so a margin past the first ticket would end up on the right.
         const Int margin=std::max(Int(1),Int((b-a)/100));
         viewport(std::max(origin,Int(a-margin)),std::min(limit,Int(b+margin)));
