@@ -132,7 +132,7 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     box->addSpacing(4);
     auto* actions = new QHBoxLayout;
     actions->setSpacing(12);
-    send_ = new QPushButton("Review payment…");
+    send_ = new WalletSendButton("Review payment…");
     send_->setObjectName("pgn-wallet-review-payment");
     send_->setEnabled(false);
     send_->setProperty("pgn_primary", true);
@@ -594,13 +594,18 @@ void WalletSendPage::presentSummary()
     total_->setText(plan_ ? money(plan_->total()) : QString("—"));
     leftAfter_->setText(plan_ && whole_ ? shownMoney(formatAtomicPgn(std::max<qint64>(0, *whole_ - plan_->total()))) + " " + unit_ : QString("—"));
     static constexpr const char* names[]{"Review payment…", "Review payment…", "Signing…", "Sending…"};
+    if (stage_ != Stage::Editing) send_->setMinimumWidth(send_->width()); // the shorter words do not make it shrink
     send_->setText(names[int(stage_)]);
     // While a payment leaves, the form shows that payment and nothing else can be typed in it.
     const bool leaving = stage_ == Stage::Signing || stage_ == Stage::Sending;
+    const bool sent = stage_ == Stage::Editing && !sent_.isEmpty();
+    send_->tell(stage_ == Stage::Signing ? WalletSendButton::Fact::Signing : stage_ == Stage::Sending ? WalletSendButton::Fact::Sending : sent ? WalletSendButton::Fact::Sent : WalletSendButton::Fact::None);
     for (auto* row : rows_) for (auto* line : {row->address, row->amount}) line->setReadOnly(leaving);
     note_->setReadOnly(leaving);
     send_->setEnabled(stage_ == Stage::Editing && !leaving_ && asked() && planError_.isEmpty());
-    safe_->setText(payer_.readOnly ? "This wallet is read only: it holds no key and can't pay." : "Nothing leaves before you confirm the review.");
+    safe_->setText(payer_.readOnly ? "This wallet is read only: it holds no key and can't pay."
+        : sent ? payer_.light ? "The network has it." : "Your node has it. They will see it in a moment."
+        : stage_ == Stage::Sending && !payer_.light ? "Signed on this computer." : "Nothing leaves before you confirm the review.");
 }
 
 // ---- The coins, chosen by hand -------------------------------------------------------------------------------------
@@ -928,6 +933,7 @@ void WalletSendPage::sendMining(int attempt)
         if (!here) return;
         if (error.isEmpty()) return weak->left(txid);
         if (departure == wallet::Departure::Saved) {
+            weak->send_->tell(WalletSendButton::Fact::Unknown);
             weak->stage_ = Stage::Editing;
             weak->say("Your payment is signed and saved, but the network has not answered yet. Press Retry saved payment: it is the same payment, it can't leave twice.");
             weak->setSavedPayment(true);
@@ -970,6 +976,7 @@ void WalletSendPage::left(const QString& txid)
 }
 void WalletSendPage::failed(const QString& error)
 {
+    send_->tell(WalletSendButton::Fact::Refused);
     stage_ = Stage::Editing;
     const auto said = plainError(error);
     plannedAsk_.reset();
@@ -982,6 +989,7 @@ void WalletSendPage::failed(const QString& error)
 }
 void WalletSendPage::lost(const QString& error)
 {
+    send_->tell(WalletSendButton::Fact::Unknown);
     stage_ = Stage::Editing;
     // The form is emptied: a second click must not be able to pay twice. The payment comes back if it never left.
     clearForm();
@@ -1114,6 +1122,7 @@ void WalletSendPage::begun()
     sent_.clear();
     sentTo_.clear();
     say({});
+    presentSummary();
 }
 void WalletSendPage::clearForm()
 {
@@ -1158,6 +1167,7 @@ void WalletSendPage::forget()
 {
     ++generation_;
     ++planGeneration_;
+    send_->forget();
     way_->forget();
     presentWay();
     if (picking_) picking_->reject();

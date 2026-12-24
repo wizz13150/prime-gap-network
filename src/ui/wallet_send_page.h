@@ -144,7 +144,8 @@ private:
     QFrame *form_{}, *summary_{};
     QScrollArea* scroll_{};
     QVBoxLayout* rowsBox_{};
-    QPushButton *add_{}, *send_{}, *retry_{}, *nameSent_{}, *copySent_{}, *seeSent_{}, *proofSent_{}, *choose_{};
+    WalletSendButton* send_{};
+    QPushButton *add_{}, *retry_{}, *nameSent_{}, *copySent_{}, *seeSent_{}, *proofSent_{}, *choose_{};
     QLabel *availableText_{}, *message_{}, *feeState_{}, *safe_{};
     QLineEdit *note_{}, *fee_{};
     QWidget* feeRow_{};
