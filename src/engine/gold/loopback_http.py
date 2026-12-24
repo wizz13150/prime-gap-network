@@ -105,6 +105,8 @@ def body_limit(gateway, path):
     limits["/v1/open-audit-open"] = 2 * MAX_BODY_BYTES
     if rules_for(getattr(gateway, "genesis", None)).autonomous_audits_from:
         limits["/v1/planned-report"] = 2 * _MAX_SCRIPT + MAX_BODY_BYTES  # the report carries its 100 witnesses
+    if getattr(gateway, "archive_free_gold", False):  # and its near misses, bounded as on their own route
+        limits["/v1/planned-report"] = limits.get("/v1/planned-report", MAX_BODY_BYTES) + 2 * MAX_GOLD_SCRIPT_BYTES
     return limits.get(path, MAX_BODY_BYTES)
 
 

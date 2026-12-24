@@ -1607,7 +1607,24 @@ class LightWorkClient:
             return dict(result, publication_gateway=gateway)
         return result
 
-    def stage_compact_report(self, anchor, head_hash, report, signature, *, early_ack=None, deposit=None):
+    def stage_compact_report(self, anchor, head_hash, report, signature, *, early_ack=None, deposit=None,
+                             rosettes=None):
+        """Hand over a finished report, with the proofs of its near misses. A node of an older version refuses the
+        field it does not know: the report alone goes then, and its near misses by their own route as before. After any
+        other failure under the larger message, the next try carries the report alone as well."""
+        alone = self.__dict__.setdefault("_reports_alone", set())
+        if rosettes and len(rosettes) <= 2 * MAX_GOLD_SCRIPT_BYTES and report.request not in alone:
+            try:
+                return self._stage_compact_report(anchor, head_hash, report, signature, early_ack, deposit, rosettes)
+            except WorkConnectionError as error:
+                status = (error.observation or {}).get("http_status") or getattr(error, "http_status", None)
+                if status not in (400, 413):
+                    if status != 409:  # not a head that moved: the larger message may be what did not get through
+                        alone.add(report.request)
+                    raise
+        return self._stage_compact_report(anchor, head_hash, report, signature, early_ack, deposit)
+
+    def _stage_compact_report(self, anchor, head_hash, report, signature, early_ack, deposit, rosettes=None):
         _id(anchor)
         _id(head_hash)
         if report.chain != self.genesis:
@@ -1623,6 +1640,8 @@ class LightWorkClient:
             if early_ack is not None or type(deposit) is not str or not 0 < len(deposit) <= 2 * _MAX_SCRIPT:
                 raise ValueError("Expected one bounded autonomous deposit")
             payload["deposit"] = deposit
+        if rosettes:
+            payload["rosettes"] = rosettes
         gateway = self._assigned_work_gateway(head_hash, report)
         params = ("POST", "/v1/planned-report", "PGN_LIGHT_PLANNED_WORK_V1", payload)
         try:
@@ -1630,7 +1649,9 @@ class LightWorkClient:
                 result, gateway = self._exchange_with_gateway(*params)  # the door that holds the report gets its end
             else:
                 result = self._exchange_at(gateway, *params)
-        except WorkConnectionError:
+        except WorkConnectionError as error:
+            if rosettes and (error.observation or {}).get("http_status") in (400, 413):
+                raise  # an older node: the report alone follows at once, and the end with it
             # The answer may be lost while the door kept the report (bench 53, 21 Dec 2026, E02 ticket 22: the reply
             # was cut, door A had staged it, no end ever left, nodes B and D held the card's next ticket 64 s). The
             # end goes now all the same: a door without the report answers "no-report" and it is tried again.

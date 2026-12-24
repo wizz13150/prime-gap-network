@@ -71,6 +71,7 @@ OPEN_REPORTS_PER_REQUEST = 8
 OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
+REPORT_ROSETTES_SECONDS = 2.0  # all the proofs that leave with a report, a few hundredths of a second each
 ROSETTES_AGAIN_SECONDS = 3600  # a proof its node refused that many times is offered again after an hour
 GOLD_FLOOR = 55, 2  # 27.5: Core never goes below (TestnetGoldFloorQ16, native_elapsed_retarget.h)
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
@@ -259,6 +260,7 @@ class CompactAuditHandoff:
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
+        self._rosettes_unbuilt = set()  # reports whose proofs were not ready in time to leave with them
         self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
         self._handover = None                  # the worker that empties the handover queue
         self._handover_idle = True
@@ -535,6 +537,12 @@ class CompactAuditHandoff:
                         return
                     try:
                         extras = {"deposit": state["deposit"]} if state.get("deposit") else {}
+                        try:  # a node that does not hold this report has not seen its near misses either
+                            near = self._ready_rosettes(path, report) if observation.get("staged_here") is False else None
+                        except (OSError, ValueError):
+                            near = None
+                        if near:
+                            extras["rosettes"] = near
                         self.client.stage_compact_report(state["anchor"], head, report, signature, **extras)
                     except (WorkPlanInactive, WorkRoundAlreadyAudited):
                         # A spare can see a closed range before its settlement.
@@ -883,6 +891,68 @@ class CompactAuditHandoff:
         reader.end()
         return entries
 
+    def _build_rosettes(self, state, report, seconds=None):
+        """The proofs of every near miss of one retained report, as the script a node takes; empty without any.
+        seconds: the time all of them may take together."""
+        until = None if seconds is None else monotonic() + seconds
+        # The exact generation may survive under network-report-<root>.json
+        # even if a newer ticket has replaced the unversioned report.
+        _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
+        computed = body["computed"]
+        start, end = int(computed["start"]), int(computed["end"])
+        numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
+        # The chain judges them with the target of the block that takes the report, not known yet: every gap that
+        # any target may still pay is handed over, and the node keeps those of that block (_below_window). Once the
+        # target of the start of the ticket judges them, it is the sealed one: every near miss lies under it.
+        lowest = min((numerator, denominator), GOLD_FLOOR, key=lambda target: Fraction(*target))
+        work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
+        claims = []
+        opened_roots = ((state["rosette_root"], state["gold_membership_root"])
+                        if state.get("gold_membership_root") is not None else None)
+        for gap in computed["best"]:
+            lower = gap["lower_prime"]
+            prime, length = int(lower), int(gap["gap"])
+            minimum = minimum_gap_ratio(prime,lowest[0]-3*lowest[1],lowest[1])
+            gold = minimum_gap_ratio(prime,numerator,denominator)
+            if minimum <= length < gold:
+                limit = {} if until is None else dict(timeout=until - monotonic())
+                if limit and limit["timeout"] <= 0:
+                    raise RuntimeError("The proofs of the near misses take too long")
+                evidence = build(self.rosette_builder, work, computed, lower, **limit)
+                claims.append(rosette_claim(report, dict(evidence, rosette_opened_roots=opened_roots)))
+        return rosette_batch(claims) if claims else ""
+
+    def report_rosettes(self, path, state, report):
+        """The same script, to leave in the very request that hands the report over: a miner has nothing to send, nor
+        to come back for, once its report is accepted (Alex, 24 Dec 2026). Built beside the card. Empty when there is
+        nothing to pay, or when the proofs are not ready within REPORT_ROSETTES_SECONDS, tried once: the next ticket
+        waits for this report. They are then handed over at the next look, as before."""
+        key = report.request, state.get("report_root")
+        if self.rosette_builder is None or key in self._rosettes_unbuilt or not self._offered_early(path):
+            return ""
+        try:
+            script = self._ready_rosettes(path, report)
+            if script is None:
+                script = self._build_rosettes(state, report, REPORT_ROSETTES_SECONDS)
+                atomic_bytes(self._rosette_path(path), script.encode("ascii"))
+            return script
+        except Exception:  # whatever stops them, the report leaves
+            self._rosettes_unbuilt.add(key)
+            return ""
+
+    def _ready_rosettes(self, path, report):
+        """The proofs already built for this report; None when they are not."""
+        prepared = self._rosette_path(path)
+        if prepared.is_symlink() or not prepared.is_file():
+            return None
+        raw = prepared.read_bytes()
+        return self._retained_rosette_script(raw, report) if raw else ""
+
+    def rosettes_went(self, state, report):
+        """The node keeps the near misses of this report: they are not handed over a second time."""
+        with self._files:
+            self._rosettes_handed[report.request, state.get("report_root")] = None
+
     def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
@@ -894,30 +964,7 @@ class CompactAuditHandoff:
         if not prepared.is_file() or (path.suffix != ".json" and not prepared.stat().st_size):
             if path.suffix == ".json" and not self._offered_early(path) and not detailed.is_file():
                 return
-            # The exact generation may survive under network-report-<root>.json
-            # even if a newer ticket has replaced the unversioned report.
-            _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
-            computed = body["computed"]
-            start, end = int(computed["start"]), int(computed["end"])
-            numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
-            # The chain judges them with the target of the block that takes the report, not known yet: every gap that
-            # any target may still pay is handed over, and the node keeps those of that block (_below_window). Once the
-            # target of the start of the ticket judges them, it is the sealed one: every near miss lies under it.
-            lowest = min((numerator, denominator), GOLD_FLOOR, key=lambda target: Fraction(*target))
-            work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
-            claims = []
-            opened_roots = ((state["rosette_root"], state["gold_membership_root"])
-                            if state.get("gold_membership_root") is not None else None)
-            for gap in computed["best"]:
-                lower = gap["lower_prime"]
-                prime, length = int(lower), int(gap["gap"])
-                minimum = minimum_gap_ratio(prime,lowest[0]-3*lowest[1],lowest[1])
-                gold = minimum_gap_ratio(prime,numerator,denominator)
-                if minimum <= length < gold:
-                    evidence = build(self.rosette_builder, work, computed,lower)
-                    claims.append(rosette_claim(report, dict(evidence, rosette_opened_roots=opened_roots)))
-            script = rosette_batch(claims) if claims else ""
-            atomic_bytes(prepared, script.encode("ascii"))
+            atomic_bytes(prepared, self._build_rosettes(state, report).encode("ascii"))
         with prepared.open("rb") as stream:
             raw = stream.read(2 * MAX_GOLD_SCRIPT_BYTES + 1)
         if len(raw) > 2 * MAX_GOLD_SCRIPT_BYTES:

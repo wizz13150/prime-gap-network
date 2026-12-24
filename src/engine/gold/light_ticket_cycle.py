@@ -2322,6 +2322,9 @@ class LightTicketCycle:
                 and not state.get("staged_parent") and not state.get("gold_stage_attempt")
                 and rules_for(owned.chain).report_audits_from):
             state = self._merge_compact_report(path, state, gold_stage_attempt=True)
+        rosettes = audit_handoff.report_rosettes(path, state, owned) if audit_handoff is not None else ""
+        if rosettes:
+            options["rosettes"] = rosettes
         try:
             staged = self.client.stage_compact_report(anchor, parent, owned, signature, **options)
         except WorkServiceUnavailable:
@@ -2333,6 +2336,8 @@ class LightTicketCycle:
             if confirmed is None:
                 raise
             return {"report_included": True, "confirmed_report": confirmed}, signature
+        if rosettes and staged.get("rosettes_kept"):
+            audit_handoff.rosettes_went(state, owned)
         late_pledge = staged.get("early_pledge")
         if pledge is None and late_pledge is not None:
             reference = epoch_lease_reference(owned.assigned_ticket)

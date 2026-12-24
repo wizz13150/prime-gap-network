@@ -745,7 +745,8 @@ class PlannedGoldSettlement:
         early = getattr(g, "early_pledges", g.early_audit_challenges is not None)
         if early:
             fields.add("early_ack")
-        if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket", "deposit"}
+        if (type(payload) is not dict or not fields.issubset(payload) or set(payload) - fields - {"assigned_ticket", "deposit", "rosettes"}
+                or type(payload.get("rosettes", "")) is not str
                 or any(not _hash(payload[key]) for key in ("count_root", "scientific_root"))):
             raise InvalidScope("Expected signed compact report roots")
         _validate_signature(payload["signature"])
@@ -885,10 +886,15 @@ class PlannedGoldSettlement:
                                (*key,payload["early_ack"]))
                 if g.ticket_assignments is not None:
                     g.ticket_assignments.mark_submitted(db, *key)
+                rosettes = (self.rosettes.keep_with_report(db, claim.request, payload["rosettes"])
+                            if self.rosettes is not None and payload.get("rosettes") else 0)
         except sqlite3.Error as error:
             raise CoreObservationError("Compact report staging unavailable") from error
         result = {**observation, "report_staged": True, "count_root": claim.count_root,
                   "scientific_root": claim.scientific_root, "report_included": confirmed}
+        if rosettes:
+            self.rosettes.early_revision += 1  # after the commit: the relay reads them from the store
+            result["rosettes_kept"] = rosettes
         if retry is not None:
             result["initial_gold_retry"] = True
         if autonomous:
