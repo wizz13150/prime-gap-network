@@ -1259,7 +1259,7 @@ add_test(NAME engine-tools-module COMMAND pgn-engine-tools-module-test)
 # The tabs walked by hand: real clicks and keys, one picture for each step when a folder is given.
 add_executable(pgn-tabs-walk tests/tabs_walk_test.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp src/ui/diagnostic_capture_view.cpp)
 target_include_directories(pgn-tabs-walk PRIVATE "${PGN_RENDER_SOURCE}" src)
-target_link_libraries(pgn-tabs-walk PRIVATE pgn-mining-ui pgn-social-view pgn-diagnostics pgn-booking Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(pgn-tabs-walk PRIVATE pgn-mining-ui pgn-mining-results pgn-social-view pgn-diagnostics pgn-booking Qt6::Widgets Qt6::Concurrent)
 add_test(NAME tabs-walk COMMAND pgn-tabs-walk)
 set_tests_properties(tabs-walk PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
 set_tests_properties(engine-tools-module PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
