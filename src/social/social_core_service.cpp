@@ -522,10 +522,12 @@ QMap<QString,QVector<Waiting>> waiting;
    if(!current)return;
    p.archive=std::move(shelf.rooms);p.archiveSize=shelf.size;p.archived.clear();p.archivePlain=p.archiveBeside=0;
    for(const auto& room:std::as_const(p.archive))for(const auto& s:room){p.archived.insert(s.id);++(s.side?p.archiveBeside:p.archivePlain);}
-   p.archiveRead=true;const auto waiting=std::move(p.archiveWaiting);p.archiveWaiting.clear();for(const auto& r:waiting)p.keep(r);
    // Sorted, and still over a limit (many messages of the same date): sorting again at each message received would
-   // read the whole file each time for nothing. It is tried again a minute later at the earliest.
+   // read the whole file each time for nothing. It is tried again a minute later at the earliest. This is judged on
+   // what the sorting left, before the messages that arrived meanwhile are added: they may pass the limit again, and
+   // that calls for a new sorting at once, not a minute later.
    if(!shelf.refused){p.purgeWait=PurgeAgainMs;p.trimNotBefore=p.overArchive()?QDateTime::currentMSecsSinceEpoch()+PurgeAgainMost:0;}
+   p.archiveRead=true;const auto waiting=std::move(p.archiveWaiting);p.archiveWaiting.clear();for(const auto& r:waiting)p.keep(r);
    if(shelf.refused&&!p.purgeHeld){p.purgeHeld=true;const QPointer<CoreSocialService> weak(p.owner);const auto e=p.epoch;
     const int wait=p.purgeWait;p.purgeWait=qMin(wait*2,int(PurgeAgainMost));
     QTimer::singleShot(wait,p.owner,[weak,e]{if(!weak)return;auto& again=*weak->impl_;again.purgeHeld=false;if(again.running&&again.epoch==e){again.purgeArchive();again.trimArchive();}});}
