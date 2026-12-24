@@ -324,11 +324,12 @@ int main(int argc, char** argv)
             node.setProperty("pgn_core_link_detail", QString(detail));
             node.setProperty("pgn_core_link_state", QString(key));
         };
-        QWidget menu(&window, Qt::Tool);
-        menu.resize(300, 60);
+        QWidget menu(&window);  // in the window: a separate one would be hidden by it in the pictures
+        menu.setGeometry(200, 300, 300, 60);
         auto* button = new QPushButton("Restart node", &menu);
         button->setGeometry(20, 14, 260, 32);
         menu.show();
+        menu.raise();
         const auto start = [&](int silence, int longest) {
             button->setEnabled(false);
             button->setText(QString::fromUtf8("Restarting node…"));
@@ -354,7 +355,7 @@ int main(int argc, char** argv)
         start(60000, 60000);
         settle(100);
         check(!button->isEnabled() && button->text().contains("still starting"), "the button says that the node still starts");
-        picture(menu, "restart-starting");
+        picture(window, "restart-starting");
         readBox("restart-refused");
         state("rejected", "Core executable fingerprint mismatch; not launched");
         settle(300);
@@ -378,7 +379,7 @@ int main(int argc, char** argv)
         check(button->isEnabled() && button->text() == "Restart node" && button->toolTip().contains("has been starting for"), "a node that starts for ever gives the button back");
         check(!QApplication::activeModalWidget(), "and nothing jumps in front of the person");
         check(bubble(button, button->rect().center()).contains("goes on by itself"), "the bubble says for how long");
-        picture(menu, "restart-slow-bubble");
+        picture(window, "restart-slow-bubble");
         QToolTip::hideText();
         start(60000, 60000);
         state("ready");
