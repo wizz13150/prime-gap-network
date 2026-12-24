@@ -150,6 +150,9 @@ private:
 // What a line says, and what it says when the window is small: a shorter sentence, never a cut one.
 inline void explorerLine(QLabel* line,const QString& text,const QString& brief){line->setProperty("pgn_short",brief);line->setText(text);line->update();}
 
+// A link in a sentence of the Explorer. Its text is shown as typed, whatever a name holds.
+inline QString explorerLink(const QString& to,const QString& text){return QString("<a href='%1' style='color:#69efc5;text-decoration:none'>%2</a>").arg(to,text.toHtmlEscaped());}
+
 // A fact of the chain on a card of the wallet. A card that leads somewhere opens it with one click or Enter.
 class ExplorerFact final:public QFrame {
 public:
