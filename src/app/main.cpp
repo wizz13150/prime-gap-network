@@ -894,8 +894,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Tasks 81 and 82: on an issuer-free chain a Light Miner finds its full node on the network by itself.
   const bool peerLightMiner=issuerFreeChain&&!useLocalCore;
   const auto lightGatewayDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/light-gateway");
-  if(peerLightMiner)new pgn::app::HorizonLightGateway(&window,root,lightGatewayDirectory,installedGenesis,
-      pgn::wallet::managedCoreBundleRoot(root,applicationDirectory),pgn::wallet::defaultCoreDataDirectory(installedGenesis),lightState);
+  // A gateway of this computer goes on serving while a miner here finishes its ticket and the window closes.
+  const auto gatewayStillUsed=std::make_shared<std::function<bool()>>();
+  const auto keepGateway=[gatewayStillUsed]{return *gatewayStillUsed&&(*gatewayStillUsed)();};
+  if(peerLightMiner)(new pgn::app::HorizonLightGateway(&window,root,lightGatewayDirectory,installedGenesis,
+      pgn::wallet::managedCoreBundleRoot(root,applicationDirectory),pgn::wallet::defaultCoreDataDirectory(installedGenesis),lightState))->keepWhile(keepGateway);
   const auto pairedExecutor=goldOnlyTestnet?pgn::app::horizonC3Executor(lightState,installedGenesis):std::nullopt;
   const auto lightEnvironment=goldOnlyTestnet
       ?pgn::app::lightLaunchEnvironment(root,installedGenesis,lightState,false,applicationDirectory)
@@ -1415,6 +1418,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  cpuInventoryProfile.close();
  auto* cpuFleet=new pgn::mining::CpuNormalResources(&window);
+ *gatewayStillUsed=[cpu=QPointer(cpuFleet)]{return cpu&&!cpu->allStopped();};
  try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(pgn::app::mutableDataRoot(root),installedGenesis,
      startupArguments.contains("--update-healthcheck")||startupArguments.contains("--resume-mining"));}
  catch(const std::exception& error){window.setProperty("pgn_update_resume_error",QString::fromUtf8(error.what()));}
@@ -1589,8 +1593,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
     return roleSelector?roleSelector->networkLightPlaces():QString{};
    });
-   if(goldOnlyTestnet)new pgn::app::HorizonGoldGateway(&window,inspectWallet,root,
-        QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis,lightState);
+   if(goldOnlyTestnet)(new pgn::app::HorizonGoldGateway(&window,inspectWallet,root,
+        QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis,lightState))->keepWhile(keepGateway);
    auto snapshot=std::make_shared<QJsonObject>();
    const auto refreshBacklog=[gatewayStatus,snapshot,networkObservation,view=QPointer<QWidget>(miningResults),
                               wallet=QPointer<QWidget>(inspectWallet)]{
@@ -2821,6 +2825,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // Voie B (lot 144, Alex 19 Dec 2026): once worker tickets are live on this chain, every other card switched ON
    // mines too, with its own worker and its own ticket under the same identity. The attached card is worker 0.
    auto* cardWorkers=new pgn::app::HorizonCardWorkers(lightWorker,root,state,installedGenesis);
+   *gatewayStillUsed=[cpu=QPointer(cpuFleet),first=QPointer(lightWorker),cards=QPointer(cardWorkers)]{
+    return (first&&first->running())||(cards&&cards->anyRunning())||(cpu&&!cpu->allStopped());
+   };
    const bool cardWorkersLive=!paired&&issuerFreeChain&&pgn::app::workerTicketsFrom(installedGenesis)>0;
    cardWorkers->beforeLaunch=lightWorker->beforeLaunch;cardWorkers->preparingCheckMs=lightWorker->preparingCheckMs;
    cardWorkers->onDiagnostic=[](const QString& id,const QString& event,const QJsonObject& detail){
