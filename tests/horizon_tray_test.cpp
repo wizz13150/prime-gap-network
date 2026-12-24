@@ -140,6 +140,30 @@ int main(int argc,char** argv){
         p.end();shot=tall;p.begin(&shot);
         p.end();shot.save(QString(argv[1])+"/tray-bouton.png");
         std::printf("button at %d,%d %dx%d\n",b.x(),b.y(),b.width(),b.height());}
+    {   // Model 46A: digits roll, bars glide, a new block and another number of peers light their tile once.
+        pgn::ui::HorizonTrayCard live;
+        const auto sample=[](int height,int peers,qint64 ticket,double first){return pgn::ui::trayCardState(QJsonObject{{"mining_control",QJsonObject{{"desired_on",true}}},{"ticket",QJsonObject{{"phase","Searching"}}},
+            {"network",QJsonObject{{"height",height},{"peers",peers}}},{"workers",QJsonArray{QJsonObject{{"name","GPU 0 · RTX 3090"},{"ticket_number",ticket},{"progress",first},{"rate",3e5},{"load",96}},
+                QJsonObject{{"name","GPU 1 · RTX 3060"},{"ticket_number",2415},{"progress",.31},{"rate",1.9e5},{"load",88}}}}});};
+        const auto still=[&]{return !live.valuesMotion().moving()&&!live.blockLight().moving()&&!live.peersLight().moving();};
+        const auto shoot=[&](const char* name){if(argc>1)live.grab().save(QString(argv[1])+"/"+name+".png");};
+        const auto rest=[&]{live.valuesMotion().finish();live.blockLight().finish();live.peersLight().finish();};
+        live.setState(sample(976,8,2412,.40));live.setState(sample(976,8,2412,.45));require(still(),"a hidden card does not move");
+        live.show();app.processEvents();require(still(),"the card opens on the last values");
+        live.setState(sample(976,8,2412,.45));require(still(),"the same reading moves nothing");
+        live.setState(sample(977,8,2412,.75));require(live.valuesMotion().moving()&&live.blockLight().moving()&&!live.peersLight().moving(),"a new block lights its tile");
+        live.valuesMotion().hold(150);live.blockLight().hold(150);
+        require(live.bars()[0]>.45&&live.bars()[0]<.75&&live.bars()[1]==.31,"the bar is on its way to the reading");shoot("tray-bloc");rest();
+        require(live.bars()[0]==.75,"the bar ends on the reading");
+        live.setState(sample(977,9,2412,.97));require(live.peersLight().moving()&&!live.blockLight().moving(),"another peer lights its tile");
+        live.valuesMotion().hold(190);live.peersLight().hold(190);shoot("tray-pair");rest();
+        live.setState(sample(977,9,2418,.04));live.valuesMotion().hold(160);shoot("tray-ticket-1");live.valuesMotion().hold(560);shoot("tray-ticket-2");
+        require(live.bars()[0]<=.04,"a new ticket starts from nothing");rest();
+        QImage image(live.size(),QImage::Format_ARGB32_Premultiplied);QElapsedTimer spent;spent.start();
+        for(int i=0;i<200;++i)live.render(&image);
+        std::printf("tray card: %lld us each\n",static_cast<long long>(spent.nsecsElapsed()/200/1000));
+        live.hide();live.setState(sample(978,7,2418,.06));require(still(),"hidden, the values are simply there");
+    }
     if(QSystemTrayIcon::isSystemTrayAvailable()){tray.hideToTray();require(!window.isVisible(),"the button hides the window");tray.restore();require(window.isVisible(),"the icon brings it back");}
     else require(!tray.hideButton()->isEnabled(),"without a notification area the button cannot lose the window");
     std::printf("PASS tray: hide button, live card values, no-sample safety\n");

@@ -3,6 +3,7 @@
 // window away; the icon by the clock keeps Horizon alive, a live card on hover tells what the miner is doing,
 // and a right click opens a short menu. The card follows the window's art direction and only reads values.
 #include "ui/horizon_tray_hover.h"
+#include "ui/motion_paint.h"
 #include <QApplication>
 #include <QCursor>
 #include <QElapsedTimer>
@@ -86,21 +87,51 @@ inline TrayCardState trayCardState(const QJsonObject& sample,double progress=-1)
 
 // The card, version 3 (Alex 21 Dec 2026): the layout of the Windows 11 flyouts and of miner panels such as
 // NiceHash QuickMiner. Four tiles, a speed chart with its scale, one line per graphics card with its ticket.
+// Model 46A (24 Dec 2026): while the card is open, digits roll and bars glide from one reading to the next; a new block
+// lights its tile in gold once, another number of peers in mint. A finished ticket empties its bar to the right.
 class HorizonTrayCard final:public QWidget{
 public:
     HorizonTrayCard():QWidget(nullptr,Qt::ToolTip|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus){
         setObjectName("pgn-tray-card");setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_ShowWithoutActivating);
         setFixedWidth(380);clock_.start();
-        auto* pulse=new QTimer(this);pulse->setInterval(40);connect(pulse,&QTimer::timeout,this,[this]{if(isVisible())update();});pulse->start();
+        pulse_.setInterval(40);connect(&pulse_,&QTimer::timeout,this,[this]{update();});
+        values_.onStep=[this]{update(tiles());update(cards());};
     }
     void setMark(const QPixmap& mark){mark_=mark;}
     void setState(const TrayCardState& state){
-        state_=state;history_.append(state.rate);while(history_.size()>60)history_.removeFirst();
+        const auto drawn=bars();
+        const auto before=std::exchange(state_,state);history_.append(state.rate);while(history_.size()>60)history_.removeFirst();
+        const bool known=std::exchange(known_,true);
+        bool moved=false;before_.clear();from_.clear();turned_.clear();
+        for(int i=0;i<state.rows.size();++i){
+            const bool same=known&&i<before.rows.size()&&before.rows[i].label==state.rows[i].label&&before.rows[i].value!=QStringLiteral("—");
+            before_.append(same?before.rows[i].value:state.rows[i].value);moved|=before_.last()!=state.rows[i].value;}
+        bool turned=false;
+        for(int i=0;i<state.workers.size();++i){
+            const auto& now=state.workers[i];const bool same=known&&i<before.workers.size()&&before.workers[i].name==now.name&&before.workers[i].progress>=0&&now.progress>=0;
+            from_.append(same?drawn.value(i,now.progress):now.progress);turned_.append(same&&!now.ticket.isEmpty()&&!before.workers[i].ticket.isEmpty()&&before.workers[i].ticket!=now.ticket);
+            turned|=turned_.last();moved|=from_.last()!=now.progress;}
         setFixedHeight(heightFor(state));update();
+        const auto changed=[&](int row){return row<state.rows.size()&&before_[row]!=state.rows[row].value;};
+        if(changed(1))block_.play(LightMs,QEasingCurve::Linear);
+        if(changed(3))peers_.play(LightMs,QEasingCurve::Linear);
+        length_=turned?640:RollMs;
+        if(moved||turned)values_.play(length_,QEasingCurve::Linear);else values_.finish();
     }
     const TrayCardState& state()const{return state_;}
     const QList<double>& history()const{return history_;}
+    motion::Motion& valuesMotion(){return values_;}
+    motion::Motion& blockLight(){return block_;}
+    motion::Motion& peersLight(){return peers_;}
+    // Where the end of each bar is drawn at this instant.
+    QList<double> bars()const{
+        QList<double> out;const double ms=values_.at()*length_;
+        for(int i=0;i<state_.workers.size();++i){const double to=state_.workers[i].progress;
+            out.append(!values_.moving()||i>=from_.size()?to:turned_[i]?to*motion::soft((ms-320)/320):motion::between(from_[i],to,motion::soft(ms/320)));}
+        return out;}
 protected:
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);if(!calmMotion())pulse_.start();}
+    void hideEvent(QHideEvent* event)override{pulse_.stop();QWidget::hideEvent(event);}
     static constexpr int Top=52,Tiles=116,Chart=118,WorkerHead=26,WorkerRow=46;
     static int heightFor(const TrayCardState& s){return Top+Tiles+Chart+WorkerHead+int(std::max<qsizetype>(1,s.workers.size()))*WorkerRow+10;}
     static QString axis(double value){
@@ -114,8 +145,9 @@ protected:
         QPainterPath path;path.addRoundedRect(frame,10,10);
         QLinearGradient back(frame.topLeft(),frame.bottomLeft());back.setColorAt(0,QColor("#0b2a31"));back.setColorAt(1,QColor("#061a1f"));
         p.fillPath(path,back);p.setPen(QPen(QColor("#256573"),1));p.drawPath(path);
-        const double t=clock_.elapsed()/1000.0;
-        if(state_.live){const double x=frame.left()+std::fmod(t*140,frame.width()+80)-40;
+        const bool calm=calmMotion();
+        const double t=calm?0:clock_.elapsed()/1000.0;
+        if(state_.live&&!calm){const double x=frame.left()+std::fmod(t*140,frame.width()+80)-40;
             QLinearGradient band(x-50,0,x+50,0);band.setColorAt(0,QColor(105,239,197,0));band.setColorAt(.5,QColor(105,239,197,200));band.setColorAt(1,QColor(105,239,197,0));
             p.setPen(QPen(QBrush(band),2));p.drawLine(QPointF(frame.left()+12,frame.top()+1),QPointF(frame.right()-12,frame.top()+1));}
         const QColor dim("#7fa9ad"),text("#e8fffb"),line("#17434d");
@@ -127,7 +159,7 @@ protected:
         p.setFont(caption);const int pillWidth=QFontMetrics(caption).horizontalAdvance(state_.status)+30;
         const QRectF pill(width()-16-pillWidth,16,pillWidth,20);
         QColor fill=state_.statusColor;fill.setAlpha(40);p.setPen(QPen(state_.statusColor,1));p.setBrush(fill);p.drawRoundedRect(pill,10,10);
-        QColor dot=state_.statusColor;if(state_.live)dot.setAlphaF(.45+.55*(0.5+0.5*std::sin(t*4)));
+        QColor dot=state_.statusColor;if(state_.live&&!calm)dot.setAlphaF(.45+.55*(0.5+0.5*std::sin(t*4)));
         p.setPen(Qt::NoPen);p.setBrush(dot);p.drawEllipse(QPointF(pill.left()+11,pill.center().y()),4,4);
         p.setPen(state_.statusColor);p.drawText(pill.adjusted(20,0,-8,0),Qt::AlignCenter,state_.status);
         p.setPen(line);p.drawLine(QPointF(16,50),QPointF(width()-16,50));
@@ -135,10 +167,13 @@ protected:
         int y=Top+8;const double w=(width()-32-8)/2.0;
         for(int i=0;i<state_.rows.size();++i){
             const auto& row=state_.rows[i];const QRectF tile(16+(i%2)*(w+8),y+(i/2)*54,w,46);
-            p.setPen(QPen(line,1));p.setBrush(QColor(13,58,66,120));p.drawRoundedRect(tile,8,8);
+            const auto& light=i==1?block_:peers_;const double lit=(i==1||i==3)&&light.moving()?1-motion::soft(light.at()):0;
+            p.setPen(QPen(motion::between(line,QColor(i==1?"#ffd700":"#69efc5"),lit),1));
+            p.setBrush(motion::between(QColor(13,58,66,120),QColor(i==1?"#3a3208":"#0f3f3c"),lit));p.drawRoundedRect(tile,8,8);
             p.setFont(caption);p.setPen(dim);p.drawText(tile.adjusted(10,5,-8,-24),Qt::AlignLeft|Qt::AlignVCenter,row.label.toUpper());
-            p.setFont(QFont("Segoe UI",12,QFont::DemiBold));p.setPen(row.accent.isValid()?row.accent:text);
-            p.drawText(tile.adjusted(10,18,-8,-4),Qt::AlignLeft|Qt::AlignVCenter,row.value);
+            p.setFont(QFont("Segoe UI",12,QFont::DemiBold));const auto ink=row.accent.isValid()?row.accent:text;p.setPen(ink);
+            if(values_.moving()&&i<before_.size()&&before_[i]!=row.value)motion::rollText(p,tile.adjusted(10,18,-8,-4),before_[i],row.value,values_.at()*length_/RollMs,ink);
+            else p.drawText(tile.adjusted(10,18,-8,-4),Qt::AlignLeft|Qt::AlignVCenter,row.value);
         }
         y=Top+Tiles;
         // Speed over the last minute, with its scale: values on the left, seconds below.
@@ -168,7 +203,8 @@ protected:
         p.drawText(QRectF(16,y,200,16),Qt::AlignLeft|Qt::AlignVCenter,QString("GRAPHICS CARDS · %1").arg(state_.workers.size()));
         y+=WorkerHead;
         if(state_.workers.isEmpty()){p.setFont(body);p.setPen(QColor("#5f8a8e"));p.drawText(QRectF(16,y,width()-32,WorkerRow-10),Qt::AlignLeft|Qt::AlignVCenter,"No graphics card mining");}
-        for(const auto& worker:state_.workers){
+        const auto ends=bars();
+        for(int index=0;index<state_.workers.size();++index){const auto& worker=state_.workers[index];
             p.setFont(strong);p.setPen(text);
             p.drawText(QRectF(16,y,130,16),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(strong).elidedText(worker.name,Qt::ElideRight,130));
             p.setFont(body);p.setPen(dim);
@@ -177,7 +213,10 @@ protected:
             if(worker.load>=0)facts<<QString("load %1 %").arg(worker.load);
             p.drawText(QRectF(width()-246,y,230,16),Qt::AlignRight|Qt::AlignVCenter,facts.join("  ·  "));
             const QRectF track(16,y+22,width()-108,6);p.setPen(Qt::NoPen);p.setBrush(QColor("#0d3a42"));p.drawRoundedRect(track,3,3);
-            if(worker.progress>=0){QRectF used=track;used.setWidth(track.width()*worker.progress);
+            if(worker.progress>=0){QRectF used=track;used.setWidth(track.width()*ends[index]);
+                if(values_.moving()&&turned_.value(index)&&values_.at()*length_<320){  // the ticket that ended
+                    const double left=track.width()*from_[index]*motion::soft(values_.at()*length_/320);
+                    used=track;used.setLeft(track.left()+left);used.setWidth(track.width()*from_[index]-left);}
                 QLinearGradient g(used.topLeft(),used.topRight());g.setColorAt(0,QColor("#2bb3a0"));g.setColorAt(1,QColor("#69efc5"));
                 p.setBrush(g);if(used.width()>0)p.drawRoundedRect(used,3,3);}
             p.setFont(strong);p.setPen(worker.progress>=0?text:dim);
@@ -187,7 +226,12 @@ protected:
         }
     }
 private:
-    TrayCardState state_;QList<double> history_;QPixmap mark_;QElapsedTimer clock_;
+    static constexpr int RollMs=380,LightMs=1100;
+    QRect tiles()const{return {8,Top,width()-16,Tiles};}
+    QRect cards()const{return {8,Top+Tiles+Chart+WorkerHead-4,width()-16,height()};}
+    TrayCardState state_;QList<double> history_;QPixmap mark_;QElapsedTimer clock_;QTimer pulse_;
+    bool known_{};int length_{RollMs};QStringList before_;QList<double> from_;QList<bool> turned_;
+    motion::Motion values_{this},block_{this,[this]{return tiles();}},peers_{this,[this]{return tiles();}};
 };
 
 inline QString HorizonTrayMenuStyle(){
