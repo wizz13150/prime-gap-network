@@ -22,10 +22,20 @@ PaymentJournal& PaymentJournal::shared(bool testnet)
     static const auto journal = open(false);
     return *journal;
 }
-PaymentJournal::PaymentJournal(const QString& file)
+PaymentJournal::PaymentJournal(const QString& file) : file_(file) { reopen(); }
+void PaymentJournal::noteDamage()
 {
-    if (file != ":memory:") QDir().mkpath(QFileInfo(file).absolutePath());
-    if (sqlite3_open_v2(file.toUtf8().constData(), &database_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK) {
+    const int code = database_ ? sqlite3_errcode(database_) & 0xff : SQLITE_OK;
+    if (code == SQLITE_NOTADB || code == SQLITE_CORRUPT) damaged_ = true;
+}
+bool PaymentJournal::reopen()
+{
+    if (database_) return true;
+    damaged_ = false;
+    addresses_.reset();
+    notes_.clear();
+    if (file_ != ":memory:") QDir().mkpath(QFileInfo(file_).absolutePath());
+    if (sqlite3_open_v2(file_.toUtf8().constData(), &database_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK) {
         sqlite3_busy_timeout(database_, 1000);
         SqlQuery q{SqlBase(database_)};
         bool good = q.exec("PRAGMA synchronous=FULL"); // a payment written here is on the disk before it leaves
@@ -37,11 +47,23 @@ PaymentJournal::PaymentJournal(const QString& file)
             good = good && q.exec(QString::fromLatin1(table));
         if (good && q.exec("SELECT txid,text FROM note")) {
             while (q.next()) notes_.insert(q.value(0).toString(), q.value(1).toString());
-            return;
+            return true;
         }
+        noteDamage();
     }
     sqlite3_close_v2(database_); // damaged or not writable: the file is left as it is
     database_ = nullptr;
+    return false;
+}
+QString PaymentJournal::startAgain()
+{
+    if (!damaged_) return {};
+    sqlite3_close_v2(database_);
+    database_ = nullptr;
+    const auto aside = file_ + QStringLiteral(".unreadable-") + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+    if (!QFile::rename(file_, aside)) return {};
+    QFile::rename(file_ + "-journal", aside + "-journal"); // what SQLite had begun belongs to the former file
+    return reopen() ? aside : QString{};
 }
 PaymentJournal::~PaymentJournal() { sqlite3_close_v2(database_); }
 
@@ -68,8 +90,11 @@ qint64 PaymentJournal::begin(const JournalPayment& payment)
     // Until its transaction is known, its note waits under its own number.
     if (good && !payment.note.isEmpty()) good = setNote(QStringLiteral("payment:%1").arg(id), payment.note);
     q.finish();
+    addresses_.reset();
     if (good && base.commit()) return id;
+    noteDamage();
     base.rollback();
+    notes_.remove(QStringLiteral("payment:%1").arg(id));
     return 0;
 }
 void PaymentJournal::settle(qint64 id, const QString& txid)
@@ -86,6 +111,7 @@ void PaymentJournal::settle(qint64 id, const QString& txid)
 void PaymentJournal::drop(qint64 id)
 {
     if (!database_ || !id) return;
+    addresses_.reset();
     SqlQuery q{SqlBase(database_)};
     for (const auto* text : {"DELETE FROM output WHERE payment=?", "DELETE FROM payment WHERE id=?"}) {
         q.prepare(QString::fromLatin1(text));
@@ -131,20 +157,25 @@ int PaymentJournal::reconcile(const QString& wallet, const QList<Seen>& history)
     for (const auto& one : history) if (!one.txid.isEmpty()) transactions[one.txid].append(one);
     const auto script = [](const QString& address) { return addressScript(address, core::PgnTestnetAddressPolicy()) + addressScript(address, core::BasePgnAddressPolicy()); };
     int found = 0;
-    // The oldest payment takes the oldest transaction that is the same: same addresses, same amounts, not before it.
+    // The oldest payment takes the oldest transaction that is the same: same addresses, same amounts, not before it. The
+    // Mining wallet only knows the hour written in the block, by another computer, which may be up to two hours early:
+    // such a transaction is taken when no later one fits. A payment said lost while it left would be paid again.
+    constexpr qint64 clocks = 2 * 3600;
     std::ranges::reverse(waiting);
     for (const auto& lost : waiting) {
+        if (!lost.expected.isEmpty()) continue; // its transaction is known: the wallet is asked for that one
         QString best;
         qint64 at = 0;
         for (auto it = transactions.cbegin(); it != transactions.cend(); ++it) {
-            const auto time = it->first().time;
-            if (time < lost.at.toSecsSinceEpoch() || (!best.isEmpty() && time >= at) || payment(it.key())) continue;
+            const auto after = it->first().time - lost.at.toSecsSinceEpoch();
+            const auto rank = after >= 0 ? after : (qint64(1) << 40) - after;
+            if (after < -clocks || (!best.isEmpty() && rank >= at) || payment(it.key())) continue;
             const bool same = it->first().address.isEmpty()
                 ? it->size() == 1 && (std::abs(it->first().amount) == lost.total() || (lost.fee && std::abs(it->first().amount) == lost.total() + *lost.fee))
                 : std::ranges::all_of(lost.outputs, [&](const PaymentOutput& output) {
                       return std::ranges::any_of(*it, [&](const Seen& seen) { return std::abs(seen.amount) == output.amount && script(seen.address) == script(output.address); });
                   });
-            if (same) { best = it.key(); at = time; }
+            if (same) { best = it.key(); at = rank; }
         }
         if (best.isEmpty()) continue;
         settle(lost.id, best);
@@ -154,10 +185,12 @@ int PaymentJournal::reconcile(const QString& wallet, const QList<Seen>& history)
 }
 QStringList PaymentJournal::addresses() const
 {
+    if (addresses_) return *addresses_;
     QStringList all;
     if (!database_) return all;
     SqlQuery q{SqlBase(database_)};
     if (q.exec("SELECT DISTINCT address FROM output")) while (q.next()) all.append(q.value(0).toString());
+    addresses_ = all;
     return all;
 }
 QList<JournalPayment> PaymentJournal::payments(const QString& wallet, int limit) const { return read("wallet=?", {wallet}, limit); }

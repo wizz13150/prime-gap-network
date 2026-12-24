@@ -86,7 +86,8 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
 
     tabs_ = new QTabWidget;
     tabs_->addTab(balancesPage(metrics), "Balances");
-    tabs_->addTab(sendPage(), "Send");
+    createSendPage();
+    tabs_->addTab(sendPage_, "Send");
     tabs_->addTab(receivePage(), "Receive");
     contactsPage_ = new WalletContactsPage(book_);
     contactsPage_->setUnit(unit_);
@@ -131,8 +132,9 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     connect(backup_, &QPushButton::clicked, this, [this] { if (onBackup) onBackup(walletName_); });
     showAddress({}, {}, {});
     // A contact added, renamed or deleted shows at once in every page.
-    book_.watch(this, [this] { checkPayment(); if (historyShown_) presentHistory(); });
+    book_.watch(this, [this] { if (historyShown_) presentHistory(); });
     updateProviderControls();
+    sendPage_->setWallet({request_, walletKey(), walletTitle(), light_, false, false});
     clock_.setInterval(5000);
     connect(&clock_, &QTimer::timeout, this, [this] { if (isVisible()) refreshWallet(); });
     clock_.start();
@@ -252,289 +254,95 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
     box->addLayout(top);
     box->addWidget(createNetworkMetricsView(metrics), 1);
 
-    connect(goSend, &QPushButton::clicked, this, [this] { tabs_->setCurrentWidget(send_page_); recipient_->setFocus(Qt::OtherFocusReason); });
+    connect(goSend, &QPushButton::clicked, this, [this] { tabs_->setCurrentWidget(sendPage_); sendPage_->focusFirst(); });
     connect(goReceive, &QPushButton::clicked, this, [this] { showReceivingSetup(); });
     connect(all, &QPushButton::clicked, this, [this] { tabs_->setCurrentWidget(historyPage_); });
     return page;
 }
 
 // ---- Send --------------------------------------------------------------------------------------------------------
-QWidget* WalletAccountPanel::sendPage()
+void WalletAccountPanel::createSendPage()
 {
-    auto* page = send_page_ = new QWidget;
-    auto* whole = new QVBoxLayout(page);
-    whole->setContentsMargins(0, 12, 0, 4);
-    whole->setSpacing(12);
-    auto* row = new QHBoxLayout;
-    row->setSpacing(12);
-    auto* form = walletCard();
-    auto* box = new QVBoxLayout(form);
-    box->setContentsMargins(18, 16, 18, 18);
-    box->setSpacing(6);
-    auto* recipientCaption = walletLabel("Recipient", "title");
-    box->addWidget(recipientCaption);
-    recipient_ = new QLineEdit;
-    recipient_->setObjectName("pgn-wallet-recipient");
-    recipient_->setPlaceholderText("Name of a contact, or " + unit_ + " address");
-    recipientBadge_ = recipient_->addAction(QIcon{}, QLineEdit::LeadingPosition);
-    recipientBadge_->setVisible(false);
-    payees_ = new PayeeCompleter(book_, this);
-    recipient_->setCompleter(payees_);
-    recipient_->setClearButtonEnabled(true);
-    recipient_->setMaxLength(256);
-    recipientCaption->setBuddy(recipient_);
-    box->addWidget(recipient_);
-    recipientState_ = walletLabel({}, "quiet");
-    recipientState_->setObjectName("pgn-wallet-recipient-state");
-    recipientState_->setTextFormat(Qt::PlainText);
-    box->addWidget(recipientState_);
-    box->addSpacing(8);
-    auto* amountCaption = walletLabel("Amount in " + unit_, "title");
-    box->addWidget(amountCaption);
-    amount_ = new QLineEdit;
-    amount_->setObjectName("pgn-wallet-amount");
-    amount_->setPlaceholderText("0.0");
-    amount_->setMaxLength(64);
-    amountCaption->setBuddy(amount_);
-    box->addWidget(amount_);
-    sendAvailable_ = walletLabel("Available to send: — " + unit_, "quiet");
-    sendAvailable_->setObjectName("pgn-wallet-send-available");
-    box->addWidget(sendAvailable_);
-    box->addSpacing(10);
-    auto* actions = new QHBoxLayout;
-    actions->setSpacing(12);
-    send_ = new QPushButton("Review payment…");
-    send_->setObjectName("pgn-wallet-review-payment");
-    send_->setEnabled(false);
-    send_->setProperty("pgn_primary", true);
-    actions->addWidget(send_);
-    retry_ = new QPushButton("Retry saved payment");
-    retry_->hide();
-    actions->addWidget(retry_);
-    actions->addWidget(walletLabel("Nothing leaves the wallet before you confirm the review."), 1);
-    box->addLayout(actions);
-    sendMessage_ = walletLabel({}, "note");
-    sendMessage_->setObjectName("pgn-wallet-send-message");
-    sendMessage_->setTextFormat(Qt::PlainText);
-    sendMessage_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    sendMessage_->hide();
-    box->addSpacing(6);
-    box->addWidget(sendMessage_);
-    auto* after = new QHBoxLayout;
-    copySent_ = new QPushButton("Copy transaction ID");
-    seeSent_ = new QPushButton("See it in History");
-    nameSent_ = new QPushButton("Save to contacts…");
-    nameSent_->setObjectName("pgn-wallet-name-sent");
-    for (auto* button : {nameSent_, copySent_, seeSent_}) { button->hide(); after->addWidget(button); }
-    after->addStretch();
-    box->addLayout(after);
-    row->addWidget(form, 13, Qt::AlignTop);
-
-    auto* summary = walletCard();
-    auto* summaryBox = new QVBoxLayout(summary);
-    summaryBox->setContentsMargins(18, 16, 18, 16);
-    summaryBox->setSpacing(12);
-    summaryBox->addWidget(walletLabel("This payment", "title"));
-    paymentFacts_ = new WalletFacts;
-    fromFact_ = paymentFacts_->add("From");
-    fromFact_->setObjectName("pgn-wallet-send-from");
-    fromFact_->setTextFormat(Qt::PlainText);
-    toFact_ = paymentFacts_->add("To", "—", true);
-    amountFact_ = paymentFacts_->add("Amount", "—", true);
-    paymentFacts_->add("Network fee", "Shown in the review");
-    leftFact_ = paymentFacts_->add("Left after", "—", true);
-    summaryBox->addWidget(paymentFacts_);
-    row->addWidget(summary, 9, Qt::AlignTop);
-    whole->addLayout(row);
-    people_ = new PayeePanel(book_, journal_, unit_);
-    people_->onChoose = [this](const QString& address) { payTo(address); };
-    people_->onAgain = [this](const wallet::JournalPayment& payment) { payTo(payment.outputs.first().address, payment.outputs.first().amount); };
-    people_->onContacts = [this] { tabs_->setCurrentWidget(contactsPage_); if (book_.contacts().isEmpty()) contactsPage_->create(); };
-    whole->addWidget(people_, 1);
-
-    connect(recipient_, &QLineEdit::textChanged, this, [this] { checkPayment(); });
-    connect(amount_, &QLineEdit::textChanged, this, [this] { checkPayment(); });
-    connect(recipient_, &QLineEdit::returnPressed, this, [this] { resolveRecipient(); amount_->setFocus(); });
-    connect(recipient_, &QLineEdit::editingFinished, this, [this] { resolveRecipient(); });
-    connect(nameSent_, &QPushButton::clicked, this, [this] { openContactDialog(this, testnet_, sentTo_, {}, [this](const wallet::Contact&) { nameSent_->hide(); }); });
-    connect(amount_, &QLineEdit::returnPressed, this, [this] { if (send_->isEnabled()) reviewPayment(); });
-    connect(send_, &QPushButton::clicked, this, [this] { reviewPayment(); });
-    connect(retry_, &QPushButton::clicked, this, [this] {
-        const auto provider = providerGeneration_;
-        const QPointer<WalletAccountPanel> weak(this);
-        request_("retryPayment", {}, [weak, provider](QJsonValue value, QString error) {
-            if (!weak || weak->providerGeneration_ != provider) return;
-            if (!error.isEmpty()) weak->showSendMessage(error, "note");
-            else if (value.isString() && !value.toString().isEmpty()) {
-                // The saved payment is the one that had no answer.
-                const auto waiting = weak->journal_.unanswered(weak->walletKey());
-                weak->paymentSent(value.toString(), waiting.isEmpty() ? 0 : waiting.first().id, waiting.isEmpty() ? QString{} : waiting.first().outputs.first().address);
-            }
-            weak->refreshWallet();
-        });
-    });
-    bindWalletCopy(copySent_, [this] { return sentTransaction_; });
-    connect(seeSent_, &QPushButton::clicked, this, [this] {
-        search_->clear();
-        kinds_->button(0)->click();
-        tabs_->setCurrentWidget(historyPage_);
-        for (int i = 0; i < transactions_->rowCount(); ++i)
-            if (transactions_->item(i, 0)->data(HistoryEntry).toJsonObject().value("txid") == sentTransaction_) { transactions_->selectRow(i); break; }
-    });
-    checkPayment();
-    return page;
-}
-// Someone who typed a name and pressed Enter, or went on to the amount, meant that contact.
-void WalletAccountPanel::resolveRecipient()
-{
-    const auto typed = recipient_->text().trimmed(), address = payees_->resolved(typed);
-    if (!address.isEmpty() && address != recipient_->text()) recipient_->setText(address);
+    sendPage_ = new WalletSendPage(book_, journal_, unit_, testnet_);
+    sendPage_->onLeft = [this] { historyRead_.clear(); contactsPage_->present(); refreshWallet(); };
+    sendPage_->onSee = [this](const QString& txid) { showTransaction(txid); };
+    sendPage_->onContacts = [this] { tabs_->setCurrentWidget(contactsPage_); if (book_.contacts().isEmpty()) contactsPage_->create(); };
 }
 void WalletAccountPanel::payTo(const QString& address, std::optional<qint64> amount)
 {
-    tabs_->setCurrentWidget(send_page_);
-    sentTransaction_.clear();
-    showSendMessage({}, "note");
-    recipient_->setText(address);
-    if (amount) amount_->setText(pgn::wallet::formatAtomicPgn(*amount, true));
-    amount_->setFocus(Qt::OtherFocusReason);
-    amount_->selectAll();
-}
-// Known at once, without the node; the wallet that pays checks the address again before the review.
-void WalletAccountPanel::presentRecipient()
-{
-    const auto text = recipient_->text().trimmed();
-    const auto check = wallet::checkAddress(text, testnet_);
-    const auto say = [this](const QString& state, const char* role) { setWalletRole(recipientState_, role); recipientState_->setText(state); };
-    const auto* contact = book_.find(text);
-    recipientBadge_->setVisible(contact);
-    if (contact) recipientBadge_->setIcon(contactBadge(contact->name, contact->color, 20));
-    if (check.state == wallet::AddressState::Empty)
-        return say(book_.contacts().isEmpty() ? "Paste the address you were given." : "Type a name you saved, or paste an address.", "quiet");
-    if (!check.valid()) {
-        if (check.state != wallet::AddressState::NotAnAddress) return say(book_.fault({"\u2013", text}), "attention");
-        const auto meant = payees_->resolved(text);
-        return say(!meant.isEmpty() ? "Press Enter to choose " + book_.nameOf(meant) + "."
-                                    : "Not an address, and not the name of a contact. Choose one in the list, or paste an address.", meant.isEmpty() ? "attention" : "quiet");
-    }
-    if (const auto waiting = waitingPayment(text); !waiting.isEmpty())
-        return say("A payment to this address had no answer (" + waiting + "). It may have left: look in History before you pay again.", "attention");
-    if (contact) return say("\u2713 " + contact->name + " · in your contacts", "good");
-    if (const auto twin = book_.likeness(text))
-        return say("Careful: this address starts and ends like " + twin.of + ", but it is another one.", "attention");
-    const auto before = journal_.paid(check.script);
-    say(QString("\u2713 Valid %1 address · ").arg(testnet_ ? "testnet" : "mainnet") +
-        (before.times ? "last paid " + walletWhen(before.last.toSecsSinceEpoch()) : QString("never paid from Horizon")), "good");
-}
-void WalletAccountPanel::checkPayment()
-{
-    const auto recipient = recipient_->text().trimmed(), text = amount_->text().trimmed();
-    presentRecipient();
-    const auto number = pgn::wallet::parsePgnTransfer(text);
-    const bool amountGood = number && *number > 0 && *number <= available_;
-    QString fault;
-    if (!text.isEmpty() && !amountGood)
-        fault = text.contains(',') ? QString("Use a point for the decimals, and no space.")
-            : !number || *number <= 0 ? QString("Enter an amount above zero, with at most 10 decimals.")
-                                      : "More than the " + pgn::wallet::formatAtomicPgn(available_) + " " + unit_ + " available.";
-    setWalletRole(sendAvailable_, fault.isEmpty() ? "quiet" : "attention");
-    sendAvailable_->setText(!fault.isEmpty() ? fault : "Available to send: " +
-        (available_ > 0 || property("pgn_wallet_balance_known").toBool() ? pgn::wallet::formatAtomicPgn(available_) : QString("—")) + " " + unit_);
-    const bool recipientGood = wallet::checkAddress(recipient, testnet_).valid();
-    const auto name = recipientGood ? book_.nameOf(recipient) : QString{};
-    toFact_->setText(!recipientGood ? QString("—") : (name.isEmpty() ? QString{} : "<span style=\"font:600 13px 'Segoe UI'\">" + name.toHtmlEscaped() + "</span><br>") + walletAddressHtml(recipient));
-    amountFact_->setText(amountGood ? pgn::wallet::formatAtomicPgn(*number) + " " + unit_ : QString("—"));
-    leftFact_->setText(amountGood ? pgn::wallet::formatAtomicPgn(available_ - *number) + " " + unit_ + ", less the fee" : QString("—"));
-    send_->setEnabled(recipientGood && amountGood && !sending_);
-}
-void WalletAccountPanel::showSendMessage(const QString& text, const char* role)
-{
-    setWalletRole(sendMessage_, role);
-    showHint(sendMessage_, text.left(600));
-    const bool sent = !sentTransaction_.isEmpty();
-    copySent_->setVisible(sent);
-    seeSent_->setVisible(sent);
-    nameSent_->setVisible(sent && !sentTo_.isEmpty() && !book_.find(sentTo_));
-}
-// Written before the payment leaves: whatever happens next, Horizon knows whom it was for.
-qint64 WalletAccountPanel::keepPayment(const QString& recipient, qint64 amount, std::optional<qint64> fee)
-{
-    return journal_.begin({0, {}, walletKey(), QDateTime::currentDateTime(), fee, {}, {{recipient, amount}}});
-}
-void WalletAccountPanel::paymentFailed(const QString& error, bool mayHaveLeft, qint64 kept)
-{
-    sending_ = false;
-    sentTransaction_.clear();
-    if (!mayHaveLeft) journal_.drop(kept);
-    else historyRead_.clear(); // the history is read again at once: it knows
-    // The history may have answered before the wallet did.
-    const bool left = mayHaveLeft && kept && std::ranges::none_of(journal_.unanswered(walletKey()), [kept](const auto& one) { return one.id == kept; });
-    if (left) showSendMessage("The wallet's answer was lost, but the payment did leave: it is in History. Don't send it again.", "note-good");
-    else showSendMessage(error + (mayHaveLeft ? " The payment may still have left: look in History before you try again." : ""), "note");
-    presentPeople();
-    checkPayment();
-    refreshWallet();
-}
-// An answer for a wallet that is no longer on screen: only the journal learns it.
-void WalletAccountPanel::answerOfFormer(const QString& txid, const QString& error, qint64 kept)
-{
-    if (error.isEmpty()) journal_.settle(kept, txid);
-    else if (neverLeft(error)) journal_.drop(kept);
-}
-// The refusals after which nothing can have left. Every other failure is an answer that did not arrive.
-bool WalletAccountPanel::neverLeft(const QString& error)
-{
-    return error.startsWith("Core RPC error") // Core's own words
-        || error == "Core RPC cookie is not ready" || error == "Verified loaded display wallet required" || error.startsWith("Wait for the "); // Horizon did not ask
-}
-// "12.5 tPGN, today 14:20": the latest payment to this address that had no answer, from any wallet.
-QString WalletAccountPanel::waitingPayment(const QString& recipient) const
-{
-    const auto script = wallet::checkAddress(recipient, testnet_).script;
-    const auto waiting = journal_.unansweredTo(script);
-    if (waiting.isEmpty()) return {};
-    qint64 amount = 0;
-    for (const auto& output : waiting.first().outputs) if (wallet::checkAddress(output.address, testnet_).script == script) amount += output.amount;
-    return wallet::formatAtomicPgn(amount, true) + " " + unit_ + ", " + walletWhen(waiting.first().at.toSecsSinceEpoch()).toLower();
+    tabs_->setCurrentWidget(sendPage_);
+    sendPage_->payTo(address, amount);
 }
 // The wallet's history tells whether a payment without an answer left.
 void WalletAccountPanel::matchLostPayments()
 {
+    if (journal_.reconcile(walletKey(), paymentsSeen())) sendPage_->lostFound();
+    presentUnanswered();
+}
+QList<wallet::PaymentJournal::Seen> WalletAccountPanel::paymentsSeen() const
+{
     QList<wallet::PaymentJournal::Seen> seen;
     for (const auto& entry : entries_) if (entry.value("category") == "send")
         seen.append({entry.value("txid").toString(), entry.value("address").toString(), pgn::wallet::exactAtomicField(entry, "amount").value_or(0), walletHistoryTime(entry)});
-    if (!journal_.reconcile(walletKey(), seen)) return;
-    if (sentTransaction_.isEmpty() && !sending_) showSendMessage("The payment that had no answer did leave: it is in History.", "note-good");
-    presentPeople();
-    checkPayment();
+    return seen;
 }
-void WalletAccountPanel::paymentSent(const QString& txid, qint64 kept, const QString& recipient)
+// The oldest payment without an answer, above the history that could hold it. It goes away when it is found, or when the
+// user says that it never left and the wallet confirms it: a warning that nothing can end is no longer read.
+void WalletAccountPanel::presentUnanswered()
 {
-    sending_ = false;
-    journal_.settle(kept, txid);
-    sentTransaction_ = txid;
-    sentTo_ = recipient; // the address that was paid, whatever the field holds by now
-    const auto name = book_.nameOf(sentTo_);
-    if (recipient_->text().trimmed() == recipient) {
-        recipient_->clear();
-        amount_->clear();
-    }
-    showSendMessage("Payment sent" + (name.isEmpty() ? QString{} : " to " + name) + ". Transaction " + txid, "note-good");
-    presentPeople();
-    checkPayment();
-    historyRead_.clear();
-    refreshWallet();
+    const auto waiting = journal_.unanswered(walletKey());
+    const auto oldest = waiting.isEmpty() ? 0 : waiting.last().id;
+    if (oldest == unansweredShown_) return;
+    unansweredShown_ = oldest;
+    if (!oldest) return unanswered_->hide();
+    const auto payment = waiting.last();
+    const auto& to = payment.outputs.first().address;
+    const auto name = book_.nameOf(to);
+    unanswered_->say(QString("%1Your payment of %2 %3 to %4, %5, had no answer: it may have left. Horizon looks for it here.")
+        .arg(waiting.size() > 1 ? QString("1 of %1 \u00b7 ").arg(waiting.size()) : QString{}, wallet::formatAtomicPgn(payment.total(), true), unit_, name.isEmpty() ? to : name,
+             walletWhen(payment.at.toSecsSinceEpoch()).toLower()), "This payment never left", [this, payment] { askUnanswered(payment); }, true);
 }
-void WalletAccountPanel::presentPeople()
+void WalletAccountPanel::askUnanswered(const wallet::JournalPayment& payment)
 {
-    people_->present(walletKey());
-    contactsPage_->present();
+    unanswered_->say("Asking the wallet\u2026");
+    sendPage_->askFate(payment, paymentsSeen(), [this, payment](wallet::Fate fate, QString why) {
+        if (fate == wallet::Fate::Unknown) return unanswered_->say(why, "Look again", [this, payment] { askUnanswered(payment); }, true);
+        if (fate == wallet::Fate::Unprovable) return unanswered_->say(why, "Stop watching it", [this, payment] {
+            journal_.drop(payment.id);
+            unansweredShown_ = 0;
+            unanswered_->hide();
+            presentUnanswered();
+        }, true);
+        if (journal_.unanswered(walletKey()).isEmpty()) unansweredShown_ = 0; // the last word stays until it is closed
+        if (fate == wallet::Fate::Left) {
+            unanswered_->say("This payment did leave. It is in the list.");
+            historyRead_.clear();
+            return refreshWallet();
+        }
+        unanswered_->say("The wallet confirms it: this payment never left, and no coin was taken.", "Fill the form again", [this, payment] {
+            unanswered_->hide();
+            tabs_->setCurrentWidget(sendPage_);
+            sendPage_->payAgain(payment);
+        });
+    });
+}
+void WalletAccountPanel::showTransaction(const QString& txid)
+{
+    search_->clear();
+    kinds_->button(0)->click();
+    tabs_->setCurrentWidget(historyPage_);
+    for (int i = 0; i < transactions_->rowCount(); ++i)
+        if (transactions_->item(i, 0)->data(HistoryEntry).toJsonObject().value("txid") == txid) { transactions_->selectRow(i); transactions_->scrollToItem(transactions_->item(i, 0)); break; }
 }
 QStringList WalletAccountPanel::unnamedPayees() const
 {
     QStringList found;
+    QSet<QString> scripts; // one line for each person, whichever way the address is spelled
     const auto offer = [&](const QString& address) {
-        if (!address.isEmpty() && !found.contains(address) && !book_.find(address)) found.append(address);
+        const auto script = wallet::checkAddress(address, testnet_).script;
+        if (script.isEmpty() || scripts.contains(script) || book_.find(address)) return;
+        scripts.insert(script);
+        found.append(address);
     };
     for (const auto& payment : journal_.payments(walletKey(), 50)) for (const auto& output : payment.outputs) offer(output.address);
     // Payments made before Horizon kept them, or from the console: PGN Core still knows whom they were for.
@@ -557,104 +365,6 @@ void WalletAccountPanel::openWithPassphrase()
     });
     secret.fill(QChar(0));
 }
-void WalletAccountPanel::openReview(const QString& recipient, qint64 amount, std::optional<qint64> fee, bool estimate, std::function<void()> send)
-{
-    const auto provider = providerGeneration_;
-    WalletPaymentReview::Payment payment{walletTitle(), recipient, unit_, amount, fee, estimate, {}, {}, {}, {}};
-    if (const auto* contact = book_.find(recipient)) {
-        payment.name = contact->name;
-        payment.badge = contactBadge(contact->name, contact->color, 26);
-    } else payment.twin = book_.likeness(recipient).of;
-    payment.waiting = waitingPayment(recipient);
-    payment.firstTime = !journal_.paid(wallet::checkAddress(recipient, testnet_).script).times;
-    auto* review = new WalletPaymentReview(payment, this);
-    review->setAttribute(Qt::WA_DeleteOnClose);
-    review_ = review;
-    connect(review, &QDialog::finished, this, [this, provider, send = std::move(send)](int result) {
-        if (providerGeneration_ != provider) return; // another wallet is on screen: nothing leaves
-        if (result == QDialog::Accepted) { send(); return; }
-        sending_ = false;
-        checkPayment();
-    });
-    review->open();
-}
-void WalletAccountPanel::reviewPayment()
-{
-    book_.refresh(); // the names of the review are those of now
-    resolveRecipient();
-    const auto recipient = recipient_->text().trimmed();
-    const auto number = pgn::wallet::parsePgnTransfer(amount_->text().trimmed());
-    if (sending_ || recipient.isEmpty() || !number || *number <= 0 || *number > available_) return checkPayment();
-    if (locked_ && !light_) {
-        openWithPassphrase();
-        return;
-    }
-    sending_ = true;
-    sentTransaction_.clear();
-    showSendMessage({}, "note");
-    checkPayment();
-    const QPointer<WalletAccountPanel> weak(this);
-    const auto provider = providerGeneration_;
-    const auto amount = *number;
-    if (light_) {
-        const auto atomicAmount = QString::number(amount);
-        request_("quotePayment", {recipient, atomicAmount}, [weak, provider, recipient, amount, atomicAmount](QJsonValue value, QString error) {
-            if (!weak || weak->providerGeneration_ != provider) return;
-            if (!error.isEmpty()) return weak->paymentFailed(error, false);
-            const auto quote = value.toObject();
-            bool valid = false;
-            const auto fee = quote.value("fee_atomic").toString().toLongLong(&valid);
-            if (!valid || fee < 0 || quote.value("recipient") != recipient || quote.value("amount_atomic") != atomicAmount)
-                return weak->paymentFailed("The wallet returned an invalid fee quote.", false);
-            weak->openReview(recipient, amount, fee, false, [weak, provider, quote, recipient, amount, fee] {
-                const auto kept = weak->keepPayment(recipient, amount, fee);
-                weak->request_("commitPayment", {quote}, [weak, provider, kept, recipient](QJsonValue result, QString failure) {
-                    if (!weak) return;
-                    // A payment the wallet has signed and saved says so itself: "Payment saved. Retry…". A wallet program
-                    // that stopped, or lost its node, may have signed and sent before: only its other answers are refusals.
-                    const bool saved = failure.startsWith("Payment saved");
-                    const bool unsure = failure == "The wallet operation was interrupted." || failure == "The protected wallet or configured Full Node is unavailable.";
-                    // The answer is kept even when another wallet is on screen by now.
-                    if (weak->providerGeneration_ != provider) {
-                        if (failure.isEmpty()) weak->journal_.settle(kept, result.toString());
-                        else if (!saved && !unsure) weak->journal_.drop(kept);
-                        return;
-                    }
-                    if (!failure.isEmpty()) return weak->paymentFailed(failure, unsure, saved ? 0 : kept);
-                    weak->paymentSent(result.toString(), kept, recipient);
-                });
-            });
-        });
-        return;
-    }
-    // The canonical text of the amount goes to Core and is what the review shows.
-    const auto exact = pgn::wallet::formatAtomicPgn(amount);
-    request_("validateaddress", {recipient}, [weak, provider, recipient, amount, exact](QJsonValue value, QString error) {
-        if (!weak || weak->providerGeneration_ != provider) return;
-        if (!error.isEmpty()) return weak->paymentFailed(error, false);
-        if (!value.toObject().value("isvalid").toBool()) return weak->paymentFailed("PGN Core rejected this " + weak->unit_ + " address.", false);
-        // Core prepares the payment without signing or sending it, only to tell its fee. The fee of the payment itself
-        // can differ slightly when Core picks other coins, so the review says "About".
-        weak->request_("walletcreatefundedpsbt", {QJsonArray{}, QJsonArray{QJsonObject{{recipient, exact}}}, 0, QJsonObject{}, false},
-            [weak, provider, recipient, amount, exact](QJsonValue plan, QString refusal) {
-            if (!weak || weak->providerGeneration_ != provider) return;
-            const auto fee = refusal.isEmpty() ? pgn::wallet::exactAtomicField(plan.toObject(), "fee") : std::nullopt;
-            if (!refusal.isEmpty() && !refusal.contains("Method not found", Qt::CaseInsensitive))
-                return weak->paymentFailed(refusal.contains("Insufficient funds", Qt::CaseInsensitive)
-                    ? QString("The available balance doesn't cover this amount and its network fee. Send a little less.") : refusal, false);
-            weak->openReview(recipient, amount, fee && *fee >= 0 ? fee : std::nullopt, true, [weak, provider, recipient, amount, exact, fee] {
-                const auto kept = weak->keepPayment(recipient, amount, fee);
-                weak->request_("sendtoaddress", {recipient, exact}, [weak, provider, kept, recipient](QJsonValue result, QString failure) {
-                    if (!weak) return;
-                    if (weak->providerGeneration_ != provider) return weak->answerOfFormer(result.toString(), failure, kept);
-                    if (!failure.isEmpty()) return weak->paymentFailed(failure, !neverLeft(failure), kept);
-                    weak->paymentSent(result.toString(), kept, recipient);
-                });
-            });
-        });
-    });
-}
-
 // ---- Receive -----------------------------------------------------------------------------------------------------
 QWidget* WalletAccountPanel::receivePage()
 {
@@ -820,6 +530,10 @@ QWidget* WalletAccountPanel::historyPage()
     auto* box = new QVBoxLayout(page);
     box->setContentsMargins(0, 10, 0, 4);
     box->setSpacing(8);
+    unanswered_ = new WalletNotice;
+    unanswered_->setObjectName("pgn-wallet-history-unanswered");
+    unanswered_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    box->addWidget(unanswered_);
     auto* tools = new QHBoxLayout;
     tools->setSpacing(6);
     kinds_ = new QButtonGroup(this);
@@ -1018,11 +732,14 @@ void WalletAccountPanel::presentHistoryFilter()
 {
     const int kind = kinds_->checkedId();
     const auto text = search_->text().trimmed().toLower();
+    // An address has two spellings, and Core's list may hold the other one.
+    const auto script = wallet::checkAddress(search_->text(), testnet_).script;
     int shown = 0, first = -1;
     for (int i = 0; i < transactions_->rowCount(); ++i) {
         const auto* item = transactions_->item(i, 0);
         const bool match = (kind == 0 || item->data(HistoryKind).toInt() == kind) &&
-                           (text.isEmpty() || item->data(HistorySearch).toString().contains(text));
+                           (text.isEmpty() || item->data(HistorySearch).toString().contains(text) ||
+                            (!script.isEmpty() && wallet::checkAddress(item->data(HistoryEntry).toJsonObject().value("address").toString(), testnet_).script == script));
         transactions_->setRowHidden(i, !match);
         shown += match;
         if (match && first < 0) first = i;
@@ -1081,7 +798,7 @@ void WalletAccountPanel::setMiningWalletPresent(bool present) { miningPresent_ =
 void WalletAccountPanel::presentIdentity()
 {
     title_->setText(walletTitle());
-    fromFact_->setText(walletTitle());
+    sendPage_->describe(walletKey(), walletTitle(), locked_ && !light_, readOnly_);
     backup_->setVisible(!light_ && onBackup && property("pgn_wallet_account_observed").toBool());
     if (light_) {
         about_->setText("Your mining rewards arrive here. A backup of the PGN Core wallet doesn't contain this wallet.");
@@ -1107,7 +824,6 @@ void WalletAccountPanel::updateProviderControls()
     confirmedOnly_->setVisible(light_);
     generate_->setText(light_ ? "Set up receiving address" : "Create");
     generate_->setEnabled(true);
-    retry_->hide();
     setProperty("pgn_wallet_account_provider", light_ ? "protected" : "core");
     presentIdentity();
 }
@@ -1122,35 +838,29 @@ void WalletAccountPanel::resetDisplayedWallet()
 {
     ++refreshGeneration_;
     ++providerGeneration_;
-    if (review_) review_->reject(); // a review belongs to the wallet it was opened for
     pending_ = 0;
-    available_ = 0;
-    sending_ = locked_ = historyMore_ = historyShown_ = false;
+    locked_ = readOnly_ = historyMore_ = historyShown_ = false;
     walletName_.clear();
     historyKey_.clear();
     historyRead_.clear();
     historyWanted_ = HistoryPage;
+    unansweredShown_ = 0;
+    unanswered_->hide();
     entries_.clear();
-    sentTransaction_.clear();
     setProperty("pgn_wallet_account_observed", false);
     setProperty("pgn_wallet_balance_known", false);
     setProperty("pgn_wallet_protected_address_fingerprint", QVariant{});
     updateProviderControls();
     label_->clear();
-    recipient_->clear();
-    amount_->clear();
-    sentTo_.clear();
-    presentPeople();
+    sendPage_->setWallet({request_, walletKey(), walletTitle(), light_, false, false});
     search_->clear();
     kinds_->button(0)->setChecked(true);
-    showSendMessage({}, "note");
     addresses_->setRowCount(0);
     transactions_->setRowCount(0);
     showAddress({}, {}, {});
     addressState_->clear();
     for (auto* balance : balances_) balance->setText("— " + unit_);
     for (const auto& line : latestRows_) for (auto* text : {line.type, line.when, line.amount}) text->hide();
-    checkPayment();
     presentEntry();
     showHint(balanceHint_, "Reading the selected wallet…");
     for (auto* label : {addressesEmpty_, historyEmpty_, latestEmpty_}) showHint(label, Reading);
@@ -1162,9 +872,8 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     const bool encrypted = data.contains("unlocked_until");
     locked_ = encrypted && data.value("unlocked_until").toInteger() == 0;
     const bool watching = data.contains("private_keys_enabled") && !data.value("private_keys_enabled").toBool();
-    const auto before = walletKey();
     walletName_ = light_ ? QString{} : data.value("walletname").toString();
-    if (walletKey() != before || !property("pgn_wallet_account_observed").toBool()) presentPeople();
+    readOnly_ = watching;
     showHint(account_, data.value("account_status").toString()); // the Mining wallet says what it is doing
     if (!light_) {
         protection_->setText(watching ? "Read only" : locked_ ? "Locked" : encrypted ? "Unlocked" : "Not encrypted");
@@ -1182,8 +891,11 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     unlock_->setVisible(!light_ && locked_);
     lock_->setVisible(!light_ && encrypted && !locked_);
     setProperty("pgn_wallet_account_observed", true);
-    retry_->setVisible(data.value("payment_pending").toBool());
+    sendPage_->setSavedPayment(data.value("payment_pending").toBool());
     presentIdentity();
+    contactsPage_->present();
+    sendPage_->lookForLost();
+    presentUnanswered();
 }
 void WalletAccountPanel::presentBalances(const QJsonObject& mine)
 {
@@ -1204,10 +916,9 @@ void WalletAccountPanel::presentBalances(const QJsonObject& mine)
     }
     // Alex 13 Dec 2026: no "Nothing received yet" line. Without an address yet, the status line says what to do.
     showHint(balanceHint_, complete || light_ ? QString{} : QString("The node did not give exact balances. Nothing is shown rather than a guess."));
-    available_ = complete || light_ ? pgn::wallet::exactAtomicField(mine, "trusted").value_or(0) : 0;
+    sendPage_->setAvailable(complete || light_ ? pgn::wallet::exactAtomicField(mine, "trusted") : std::nullopt);
     setProperty("pgn_wallet_balance_known", complete);
     if (!complete && !light_) showHint(account_, "Exact native wallet balances are unavailable");
-    checkPayment();
 }
 void WalletAccountPanel::refreshWallet()
 {
@@ -1224,9 +935,8 @@ void WalletAccountPanel::refreshWallet()
     const auto current = [weak, generation] { return weak && weak->refreshGeneration_ == generation; };
     const auto unreadable = [weak](const QString& error) {
         showHint(weak->account_, error);
-        weak->available_ = 0;
+        weak->sendPage_->setAvailable({});
         weak->setProperty("pgn_wallet_balance_known", false);
-        weak->checkPayment();
     };
     request_("getwalletinfo", {}, [weak, current, unreadable, generation](QJsonValue value, QString error) {
         if (!current()) return;

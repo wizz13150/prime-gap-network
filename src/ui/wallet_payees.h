@@ -43,6 +43,6 @@ private:
     QGridLayout *tiles_{}, *latest_{};
     QLabel *noContact_{}, *noPayment_{};
     QPushButton* all_{};
-    int columns_{}, rows_{};
+    int columns_{}, rows_{}, lines_{};
 };
 }

@@ -36,6 +36,9 @@ public:
     // The page draws a thousand contacts in 0.1 to 0.2 s (measured 23 Dec 2026): ten thousand is the last size it still
     // draws in about two seconds, and far more people than anybody pays by hand.
     static constexpr int MostContacts = 10000;
+    // A full book at its longest: every letter of a name, a note and an address escaped in six signs. No file of contacts,
+    // kept or imported, is larger.
+    static constexpr qint64 LargestFile = qint64(MostContacts) * (NameLength + NoteLength + 128 + 32) * 6;
 
     static AddressBook& shared(bool testnet);
     AddressBook(QString file, bool testnet);
@@ -104,7 +107,9 @@ private:
     QMultiHash<QString, int> byLook_, bySkeleton_;
     QJsonArray unread_; // lines this version cannot read: written back as they are
     QDateTime read_;
-    qint64 readSize_{-1};
+    qint64 readSize_{-1}; // -1: no file; Unread: there is one, and it could not be read yet
+    static constexpr qint64 Unread = -2;
+    mutable QHash<QString, QString> looks_; // of the addresses the wallets know: compared again at each key
     struct Watcher { QPointer<QObject> owner; std::function<void()> changed; };
     QList<Watcher> watchers_;
     struct Known { QPointer<QObject> owner; std::function<QList<Likeness>()> addresses; };

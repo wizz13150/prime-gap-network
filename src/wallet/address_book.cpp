@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -16,8 +17,6 @@
 namespace pgn::wallet {
 namespace {
 const QString Schema = QStringLiteral("PGN_ADDRESS_BOOK_V1");
-// A full book at its longest: every letter of a name, a note and an address escaped in six signs.
-constexpr qint64 LargestFile = qint64(AddressBook::MostContacts) * (AddressBook::NameLength + AddressBook::NoteLength + 128 + 32) * 6;
 
 // Signs that are drawn as nothing, or as a space, and are not of the "format" kind that is always left out.
 bool drawnAsNothing(char16_t letter)
@@ -124,15 +123,25 @@ void AddressBook::load()
     read_ = info.lastModified();
     readSize_ = info.exists() ? info.size() : -1;
     if (info.exists()) {
-        const auto document = info.size() <= LargestFile && file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject{};
+        // Held by another program, or a disk that does not answer: the file may be perfectly good. It is left where it is
+        // and read again at the next occasion.
+        const bool opened = info.size() <= LargestFile && file.open(QIODevice::ReadOnly);
+        const auto bytes = opened ? file.readAll() : QByteArray{};
+        const bool whole = opened && file.error() == QFileDevice::NoError && bytes.size() == file.size();
         file.close();
-        if (document.value("schema") != Schema) {
-            // The file stays as it is, under another name: nothing is written over contacts that cannot be read.
+        const auto document = whole ? QJsonDocument::fromJson(bytes).object() : QJsonObject{};
+        if (!whole) {
+            problem_ = info.size() > LargestFile ? QStringLiteral("The file of the address book is far too large to be one, and was left as it is: %1").arg(QDir::toNativeSeparators(file_))
+                                                 : QStringLiteral("The address book cannot be read just now: another program may be using it. Horizon tries again by itself.");
+            readSize_ = Unread;
+        } else if (document.value("schema") != Schema) {
+            // Read, and not an address book: it stays as it is, under another name. Nothing is written over contacts that
+            // cannot be read.
             const auto aside = file_ + QStringLiteral(".unreadable-") + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
-            problem_ = file.exists() && QFile::rename(file_, aside)
-                ? QStringLiteral("The address book could not be read. It was kept as %1, and a new one starts empty.").arg(QDir::toNativeSeparators(aside))
-                : QStringLiteral("The address book cannot be read just now. Close the program that uses it, then open this page again.");
-            readSize_ = QFileInfo::exists(file_) ? QFileInfo(file_).size() : -1;
+            const bool kept = QFile::rename(file_, aside);
+            problem_ = kept ? QStringLiteral("The address book could not be read. It was kept as %1, and a new one starts empty.").arg(QDir::toNativeSeparators(aside))
+                            : QStringLiteral("The address book is damaged, and another program holds its file. Close that program: Horizon tries again by itself.");
+            readSize_ = kept ? -1 : Unread;
         }
         for (const auto& value : document.value("contacts").toArray()) {
             const auto row = value.toObject();
@@ -171,8 +180,11 @@ QString AddressBook::problem() const
 void AddressBook::refresh()
 {
     const QFileInfo info(file_);
-    if (info.exists() ? info.lastModified() == read_ && info.size() == readSize_ : readSize_ < 0) return;
+    if (info.exists() ? info.lastModified() == read_ && info.size() == readSize_ : readSize_ == -1) return;
+    const auto before = contacts_;
+    const auto said = problem();
     load();
+    if (contacts_ == before && problem() == said) return;
     for (const auto& watcher : QList<Watcher>(watchers_)) if (watcher.owner) watcher.changed();
 }
 QString AddressBook::write(const QList<Contact>& contacts)
@@ -197,6 +209,11 @@ QString AddressBook::write(const QList<Contact>& contacts)
 }
 QString AddressBook::change(const std::function<QString(QList<Contact>&)>& edit)
 {
+    // Two windows that save together do it one after the other: the second one reads what the first has written.
+    QLockFile turn(file_ + ".lock");
+    turn.setStaleLockTime(10000);
+    if (!file_.isEmpty() && QDir().mkpath(QFileInfo(file_).absolutePath()) && !turn.tryLock(3000) && turn.error() == QLockFile::LockFailedError)
+        return QStringLiteral("Another Horizon window is saving the address book, and nothing was changed. Try again in a moment.");
     refresh(); // never over what another window has just saved
     if (!problem_.isEmpty() && QFileInfo::exists(file_)) return problem_;
     auto next = contacts_;
@@ -236,7 +253,11 @@ void AddressBook::alsoCompare(QObject* owner, std::function<QList<Likeness>()> k
 QMultiHash<QString, AddressBook::Likeness> AddressBook::others() const
 {
     QMultiHash<QString, Likeness> all;
-    for (const auto& known : known_) if (known.owner) for (const auto& one : known.addresses()) all.insert(addressLookKey(one.address, testnet_), one);
+    for (const auto& known : known_) if (known.owner) for (const auto& one : known.addresses()) {
+        auto look = looks_.constFind(one.address);
+        if (look == looks_.cend()) look = looks_.insert(one.address, addressLookKey(one.address, testnet_));
+        all.insert(*look, one);
+    }
     return all;
 }
 AddressBook::Likeness AddressBook::likeness(const QString& address) const { return likeness(address, others()); }
@@ -339,8 +360,12 @@ QByteArray AddressBook::exported() const
 AddressBook::Import AddressBook::readImport(const QByteArray& csv) const
 {
     Import result;
+    if (csv.size() > LargestFile) {
+        result.error = QStringLiteral("This file is too large to be a list of contacts: the address book keeps %1 at most.").arg(MostContacts);
+        return result;
+    }
     QStringDecoder decoder(QStringDecoder::Utf8);
-    const QString text = csv.size() > LargestFile ? QString{} : QString(decoder(csv.startsWith("\xef\xbb\xbf") ? csv.sliced(3) : csv));
+    const QString text = QString(decoder(csv.startsWith("\xef\xbb\xbf") ? csv.sliced(3) : csv));
     if (text.trimmed().isEmpty() || decoder.hasError()) { result.error = QStringLiteral("This file holds no list of contacts."); return result; }
     const auto rows = csvRows(text);
     if (rows.isEmpty()) { result.error = QStringLiteral("This file holds no list of contacts."); return result; }
@@ -362,8 +387,9 @@ AddressBook::Import AddressBook::readImport(const QByteArray& csv) const
     if (address >= 0) first = 1;
     else {
         name = note = color = added = -1;
-        for (const auto& row : rows)
-            for (int i = 0; i < row.size() && address < 0; ++i) if (checkAddress(row[i], testnet_).valid()) address = i;
+        // A list of contacts shows an address in its first lines; another file is not searched to its end.
+        for (qsizetype line = 0; line < std::min<qsizetype>(rows.size(), 100) && address < 0; ++line)
+            for (int i = 0; i < rows[line].size() && address < 0; ++i) if (checkAddress(rows[line][i], testnet_).valid()) address = i;
         if (address < 0) { result.error = QStringLiteral("No address of this network was found in this file. It needs one line for each contact: name, address."); return result; }
         name = address == 0 ? 1 : 0;
     }

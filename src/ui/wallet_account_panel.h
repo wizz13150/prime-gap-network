@@ -1,6 +1,6 @@
 #pragma once
 #include "ui/wallet_core_view.h"
-#include "ui/wallet_payees.h"
+#include "ui/wallet_send_page.h"
 #include "ui/wallet_widgets.h"
 #include <QBoxLayout>
 #include <QJsonArray>
@@ -42,7 +42,8 @@ protected:
     void resizeEvent(QResizeEvent*) override;
 private:
     QWidget* balancesPage(NetworkMetricsHub*);
-    QWidget* sendPage();
+    void createSendPage();
+    void showTransaction(const QString& txid);
     QWidget* receivePage();
     QWidget* historyPage();
     void updateProviderControls();
@@ -54,23 +55,13 @@ private:
     void presentEntry();
     void presentAddresses(const QJsonArray&);
     void showAddress(const QString& address, const QString& label, const QString& state);
-    void presentRecipient();
-    void resolveRecipient();
-    void presentPeople();
     QString walletKey() const;
     QJsonObject withPayee(QJsonObject entry) const;
     QStringList unnamedPayees() const;
-    void checkPayment();
-    void reviewPayment();
-    qint64 keepPayment(const QString& recipient, qint64 amount, std::optional<qint64> fee);
-    void openReview(const QString& recipient, qint64 amount, std::optional<qint64> fee, bool estimate, std::function<void()> send);
-    void paymentFailed(const QString& error, bool mayHaveLeft, qint64 kept = 0);
-    void paymentSent(const QString& txid, qint64 kept, const QString& recipient);
-    void answerOfFormer(const QString& txid, const QString& error, qint64 kept);
-    static bool neverLeft(const QString& error);
-    QString waitingPayment(const QString& recipient) const;
     void matchLostPayments();
-    void showSendMessage(const QString& text, const char* role);
+    QList<wallet::PaymentJournal::Seen> paymentsSeen() const;
+    void presentUnanswered();
+    void askUnanswered(const wallet::JournalPayment& payment);
     void openWithPassphrase();
     QString walletTitle() const;
     static void showHint(QLabel*, const QString&);
@@ -92,19 +83,9 @@ private:
     QFrame* latest_{};
     struct LatestRow { QLabel *type{}, *when{}, *amount{}; };
     std::vector<LatestRow> latestRows_;
-    // Send
-    QWidget* send_page_{};
-    QLineEdit *recipient_{}, *amount_{};
-    QLabel *recipientState_{}, *sendAvailable_{}, *sendMessage_{}, *toFact_{}, *fromFact_{}, *amountFact_{}, *leftFact_{};
-    WalletFacts* paymentFacts_{};
-    QPushButton *send_{}, *retry_{}, *copySent_{}, *seeSent_{}, *nameSent_{};
-    QAction* recipientBadge_{};
-    PayeeCompleter* payees_{};
-    PayeePanel* people_{};
-    QString sentTo_;
-    QString sentTransaction_, walletName_;
-        bool sending_{}, locked_{};
-    QPointer<WalletPaymentReview> review_;
+    WalletSendPage* sendPage_{};
+    QString walletName_;
+    bool locked_{}, readOnly_{};
     // Receive
     QWidget* receivePage_{};
     QFrame* newAddress_{};
@@ -117,6 +98,8 @@ private:
     // History
     QWidget* historyPage_{};
     QLabel *historyStatus_{}, *historyEmpty_{};
+    WalletNotice* unanswered_{};
+    qint64 unansweredShown_{};
     QButtonGroup* kinds_{};
     QLineEdit* search_{};
     QTableWidget* transactions_{};
@@ -133,6 +116,5 @@ private:
     int pending_{};
     bool asked_{};
     quint64 refreshGeneration_{}, providerGeneration_{};
-    qint64 available_{};
 };
 }

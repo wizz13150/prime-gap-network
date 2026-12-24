@@ -210,7 +210,7 @@ void ContactDialog::check()
     const auto& copied = copied_;
     const bool offer = contact.address.isEmpty() && copied.size() < 128 && wallet::checkAddress(copied, book_.testnet()).valid() && !book_.find(copied);
     paste_->setVisible(offer);
-    if (offer) paste_->setText(QString("Use the address you copied: %1…%2").arg(copied.left(12), copied.right(6)));
+    if (offer) paste_->setText("Use the address you copied:\n" + copied);
     save_->setEnabled(book_.fault(contact, edited_).isEmpty());
     adjustSize();
 }
@@ -593,7 +593,8 @@ void WalletContactsPage::presentSuggestions()
         line->setProperty("walletPlain", true);
         auto* row = new QHBoxLayout(line);
         row->setContentsMargins(0, 0, 0, 0);
-        auto* text = new QLabel(address.left(12) + QStringLiteral("…") + address.right(8));
+        auto* text = new QLabel(walletBreakable(address));
+        text->setWordWrap(true);
         text->setStyleSheet(walletMonoStyle(12));
         text->setToolTip(address);
         row->addWidget(text, 1);
@@ -665,10 +666,7 @@ void WalletContactsPage::importFile()
     if (path.isEmpty()) return;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { notice_->say("This file could not be opened. " + file.errorString(), {}, {}, true); return; }
-    // Twice the longest line of a contact for each one the book can keep: no list of contacts is larger.
-    constexpr qint64 largest = qint64(AddressBook::MostContacts) * (AddressBook::NameLength + AddressBook::NoteLength + 128 + 32) * 8;
-    if (file.size() > largest) { notice_->say(QString("This file is too large to be a list of contacts: the address book keeps %1 at most.").arg(AddressBook::MostContacts), {}, {}, true); return; }
-    const auto found = book_.readImport(file.readAll());
+    const auto found = book_.readImport(file.read(AddressBook::LargestFile + 1)); // a larger file is refused without being read whole
     if (!found.error.isEmpty()) { notice_->say(found.error, {}, {}, true); return; }
     // What will change is said before it changes.
     auto* ask = new QDialog(this);
