@@ -1,5 +1,6 @@
 #pragma once
 #include <QTimer>
+#include "ui/motion_marks.h"
 #include "ui/render/graph_view.h"
 #include "ui/render/series_columns.h"
 #include "wallet/difficulty_history.h"
@@ -125,6 +126,16 @@ private:
     std::vector<Block> blocks_;
     std::shared_ptr<const pgn::wallet::DifficultySeries> series_;
     std::optional<Hover> hover_;
+    // A new block or a new reading (Alex, 24 Dec 2026, choice 25A): time slides one step to the left, the new piece of the
+    // curves is drawn at the right edge, then the dot of the block opens. The info line has the new values at once.
+    static constexpr int SlideMs = 600, OpensMs = 800, ArrivalMs = 1600;
+    struct Shown { FrontierGraphView view; double last{}; qint64 height{-1}; double heightMs{}; bool known{}; };
+    Shown shown() const;
+    void arrives(const Shown& before);
+    Shown before_;
+    motion::Motion arrival_{this};
+    motion::Pace pace_;
+    double reach_{1.e9};  // where the curves end while the new piece is being drawn
     QPointF hoverAt_; // where the pointer is: the values under it stay on screen when a new reading arrives
     std::optional<FrontierGraphView> view_;
     std::optional<FrontierGraphView> zoomTarget_; // where a wheel zoom is gliding to

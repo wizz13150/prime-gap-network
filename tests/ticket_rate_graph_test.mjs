@@ -111,6 +111,43 @@ assert.match(info.textContent,/Block 2 .*Rate .*2 h average/);
     graph.receive({action:'records',records:[]});
     assert.ok(drawn().every(d=>d.fill==='#ffd700'),'a list without records gives the gold back');
 }
+// Alex 24 Dec 2026 (25A): a new block slides the time one step, its piece of curve is drawn, then its dot opens. The line
+// names it at the first image; the last image is the one a plain painting gives; at rest nothing is asked for.
+{
+    let now=1e6;
+    const clock=performance.now;
+    performance.now=()=>now;
+    const step=()=>{const next=frames.splice(0);dots.length=0;next.forEach(f=>f());return [...dots];};
+    const blocks=Array.from({length:30},(_,i)=>[1700000000+i*600,2]).reverse();
+    graph.receive({action:'blocks',tip:'N',height:30,extend:false,offset:0,blocks,done:true});
+    graph.receive({action:'period',seconds:0});
+    canvas.onpointerleave();step();
+    assert.equal(frames.length,0,'the first reading moves nothing');
+    const add=(height,time)=>graph.receive({action:'blocks',tip:'N'+height,height,extend:true,offset:0,blocks:[[time,3]],done:true});
+    add(31,1700000000+30*600);
+    const first=step();
+    assert.match(info.textContent,/^Block 31 /,'the new block is named at once');
+    assert.equal(first.filter(d=>d.r===2.6).length,30,'the dot of the new block is not open yet');
+    now+=10;assert.equal(step().length,0,'no more than thirty images a second');
+    now+=400;const middle=step();
+    assert.ok(middle.length&&middle.filter(d=>d.r===2.6).every((d,i)=>d.x<first.filter(d=>d.r===2.6)[i].x+1e-9),'the points slide to the left');
+    now+=550;assert.ok(step().some(d=>d.fill==='#ffd700'&&d.r>0&&d.r<2.6),'the dot of the block opens');
+    now+=900;const last=step();
+    assert.equal(frames.length,0,'the movement ends');
+    canvas.onpointerleave();
+    assert.deepEqual(step(),last,'the last image is the plain one');
+    window.matchMedia=()=>({matches:true});
+    add(32,1700000000+31*600);const calm=step();
+    assert.equal(frames.length,0,'nothing moves when Windows asks for less animation');
+    assert.equal(calm.filter(d=>d.r===2.6).length,32);
+    delete window.matchMedia;
+    graph.receive({action:'hide'});
+    add(33,1700000000+32*600);
+    assert.equal(frames.length,0,'a hidden graph paints nothing');
+    graph.receive({action:'show'});graph.receive({action:'cached'});step();
+    assert.equal(frames.length,0,'coming back to the graph moves nothing');
+    performance.now=clock;
+}
 graph.receive({action:'unavailable'});
 paint();
 assert.match(info.textContent,/unavailable/);
