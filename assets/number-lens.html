@@ -5699,7 +5699,7 @@ show(location.hash.slice(1));
   function squares({o, d, X, Y}) {
     const base = [...d.x, ...d.y, o.w, o.h].join(), held = sorted.get(o);
     if (held?.base === base && held.all === o.pts) return held;
-    const pts = within(o.pts, X, o.w), wide = Math.ceil(o.w / REACH) + 2, high = Math.ceil(o.h / REACH) + 2, first = new Int32Array(wide * high).fill(-1), next = new Int32Array(pts.length), xs = new Float64Array(pts.length), ys = new Float64Array(pts.length);
+    const pts = within(o.pts, X, REACH), wide = Math.ceil(o.w / REACH) + 2, high = Math.ceil(o.h / REACH) + 2, first = new Int32Array(wide * high).fill(-1), next = new Int32Array(pts.length), xs = new Float64Array(pts.length), ys = new Float64Array(pts.length);
     for (let i = pts.length - 1; i >= 0; i--) {
       const x = xs[i] = X(pts[i].x), y = ys[i] = Y(pts[i].y), a = Math.floor(x / REACH) + 1, b = Math.floor(y / REACH) + 1;
       if (!(a >= 0 && a < wide && b >= 0 && b < high)) continue;  // further from the picture than the pointer reaches
@@ -5776,11 +5776,11 @@ show(location.hash.slice(1));
   };
   // One upright line per ticket, from a block to a later one: [place, block, block]. The same line is drawn once.
   const posts = (list, X, Y) => {
-    const seen = new Set(), out = [];
+    const seen = new Set(), out = [], held = y => Math.round(Math.max(Y.from - 5, Math.min(Y.to + 5, y)) * 10);  // cut just outside the window: far ends would share a key
     for (const {x: place, from, to} of within(list, X, 1)) {
       const x = X(place);
       if (x < X.from - 1 || x > X.to + 1) continue;
-      const a = Math.round(x * 10), b = Math.round(Y(from) * 10), c = Math.round(Y(to) * 10), key = (a * 2e5 + b + 1e5) * 2e5 + c + 1e5;
+      const a = Math.round(x * 10), b = held(Y(from)), c = held(Y(to)), key = (a * 2e5 + b + 1e5) * 2e5 + c + 1e5;
       if (!seen.has(key)) { seen.add(key); out.push("M" + a / 10 + " " + b / 10 + "V" + c / 10); }
     }
     return out.join("");
@@ -6354,7 +6354,7 @@ show(location.hash.slice(1));
   function band() {
     const c = store.chain, top = c.gaps.length ? best(c) : null, set = (id, text) => { const e = byId(id); if (e && e.textContent !== text) e.textContent = text; if (e?.tagName === "STRONG") e.toggleAttribute("data-wait", text === "…"); };
     const starting = live.role === "full_node";  // its own node answers late while it starts: Horizon asks again until it does
-    set("band-block", live.status === "ready" ? n0(live.meta.height) : live.status === "unavailable" && !starting ? "Not connected" : "…");
+    set("band-block", live.status === "ready" ? n0(Math.max(live.meta.height, c.status === "ready" && c.meta.genesis === live.meta.genesis ? c.meta.height : 0)) : live.status === "unavailable" && !starting ? "Not connected" : "…");
     set("band-tickets", live.status === "ready" ? n0(live.rows.length) : "—"); set("band-gaps", c.status === "ready" ? n0(c.gaps.length) : c.status === "unavailable" && !starting ? "Full node only" : "…"); set("band-merit", top ? f2(top.merit) : "—");
     const o = store.own, say = (x, where, wait) => x.status === "ready" ? plural(x.gaps.length, "gap") + " in " + plural(x.byTicket.size, "ticket") + where : x.status === "unavailable" ? x.error || "Not available here." : wait;
     set("card-gaps", say(c, ", with both primes, merit and block.", "Reading the blocks of the chain…")); { const e = byId("card-gaps-block"); if (e) { e.hidden = c.status !== "ready"; if (c.status === "ready") set("card-gaps-block", "Read up to block " + n0(c.meta.height) + ". A file always reads the newest blocks first."); } } set("card-own", o.status === "ready" && !o.gaps.length ? "No gap of this computer yet. Those of your first mined range will come here." : say(o, " of this computer.", "Reading your reports…"));

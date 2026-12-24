@@ -576,7 +576,7 @@ void run(const QString& coinbase, const QString& reports)
         const auto text = lens.status();
         lens.shot("file-locked");
         unlock();
-        require(text.contains("save under another name") && lens.lines(QFileInfo(locked).fileName()).size() == Tickets + 1, "A locked file is not explained, or was damaged: " + text);
+        require(text.contains("save under another name") && !text.contains(".:") && lens.lines(QFileInfo(locked).fileName()).size() == Tickets + 1, "A locked file is not explained, or was damaged: " + text);
     } else std::cout << "  locked file: not tried here" << std::endl;
 
     // The node falls in the middle of a reading: what was read is shown, and a filtered list of it can leave.

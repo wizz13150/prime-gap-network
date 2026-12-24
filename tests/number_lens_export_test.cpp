@@ -259,9 +259,10 @@ void checkOwnGaps(const QString& fixtures)
     require(listed.count("\r\n") == 2 && listed.startsWith(csv.left(csv.indexOf("\r\n"))) && csv.contains(listed.mid(listed.indexOf("\r\n") + 2)),
             "A filtered list of this computer's gaps does not have the lines of the whole file");
     mine = science::ownGapSnapshot(scan);
-    int last = -1;
-    for (const auto& report : scan.reports) if (!report.best.isEmpty()) last = std::max(last, report.chainHeight);
-    require(last > 0 && mine.height == last, "The list of this computer does not say up to which block it goes");
+    auto placed = scan;  // the same reports, once blocks have registered them
+    int last = -1, block = 7;
+    for (auto& report : placed.reports) { report.chainHeight = block++; if (!report.best.isEmpty()) last = report.chainHeight; }
+    require(last > 0 && science::ownGapSnapshot(placed).height == last, "The list of this computer does not say up to which block it goes");
     require(!science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, "7", 4, 0})), "A gap of no report entered the Workbench file");
     const std::atomic_bool stop{true};
     QBuffer cut;
@@ -302,7 +303,8 @@ void checkInterrupted()
     }, run);
     require(cancelled == "cancelled" && last == 2500 && run.total == 5000 && content(path) == "whole\r\n",
             "A cancelled export went on, or replaced the former file");
-    require(!saveWhole(folder.filePath("absent/tickets.csv"), [](QIODevice&, ExportRun&) { return QString(); }).isEmpty(), "A missing folder was not reported");
+    const auto absent = saveWhole(folder.filePath("absent/tickets.csv"), [](QIODevice&, ExportRun&) { return QString(); });
+    require(!absent.isEmpty() && !absent.endsWith('.'), "A missing folder was not reported, or with a full stop of its own");
 #ifdef Q_OS_LINUX
     // A disk that fills up: the write itself fails, in the middle.
     std::signal(SIGXFSZ, SIG_IGN);
