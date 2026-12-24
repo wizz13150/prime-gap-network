@@ -2172,6 +2172,12 @@ target_include_directories(pgn-motion-test PRIVATE src)
 target_compile_features(pgn-motion-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-motion-test PRIVATE Qt6::Widgets)
 add_test(NAME motion COMMAND pgn-motion-test)
+# The animations of Social, Number Lens, Benchmark, Diagnostics and the Block Explorer: <test> [folder for the pictures]
+add_executable(pgn-social-motion-test tests/social_motion_test.cpp assets/pgn.qrc assets/emoji/emoji.qrc)
+set_target_properties(pgn-social-motion-test PROPERTIES AUTORCC ON)
+target_link_libraries(pgn-social-motion-test PRIVATE pgn-social-view)
+add_test(NAME social-motion COMMAND pgn-social-motion-test)
+set_tests_properties(social-motion PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 set_tests_properties(light-worker-restart PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(pgn-mining-status-line-test tests/mining_status_line_test.cpp src/ui/mining_ticket_progress.cpp)
