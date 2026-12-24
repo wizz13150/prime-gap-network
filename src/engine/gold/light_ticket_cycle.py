@@ -1345,6 +1345,7 @@ class LightTicketCycle:
                     reserve_next(staged, at_start=True)
                 if (follow_gold_plan and prepared_audit is not None and not self.draining()
                         and getattr(audit_handoff, "autonomous", None) is not None):
+                    audit_handoff.card_searching = True
                     early_lookup = audit_handoff.request_lookup()
 
                     def look_on(first=prepared_audit, searched=searched):
@@ -1368,8 +1369,6 @@ class LightTicketCycle:
                             self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else self._full_hour())
                     try:
                         try:
-                            if extra_looks:
-                                audit_handoff.card_searching = True
                             work, root = self.compute_planned(assignment, run_job, start_closing_check)
                         finally:
                             searched.set()
