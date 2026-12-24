@@ -37,8 +37,13 @@ QLabel* emptyState(const char* name)
 // A node that answers too late is said in plain words; its own refusals keep their reason.
 QString saidPlainly(const QString& error) { return error.contains("Core RPC read failed") ? NodePresence::plain(error) : error; }
 // Horizon's own addresses serve its features; they are never proposed to be paid on.
-// The two addresses that CoreRuntime makes for itself. A name typed by the user is never one of them for starting alike.
-bool internalLabel(const QString& label) { return label == QStringLiteral("Horizon Social") || label == QStringLiteral("Horizon Public Name"); }
+// The names that CoreRuntime (chat, public name) and the engine (horizon_local_runtime.py, horizon_network_worker.py)
+// give to the addresses they make. A name typed by the user is never one of them for starting alike.
+bool internalLabel(const QString& label)
+{
+    static const QStringList own{"Horizon Social", "Horizon Public Name", "Horizon miner", "Horizon audit", "Horizon normal CPU mining"};
+    return own.contains(label) || label.startsWith(QStringLiteral("Horizon mining GPU-"), Qt::CaseInsensitive);
+}
 
 }
 
@@ -704,7 +709,7 @@ QWidget* WalletAccountPanel::receivePage()
     });
     connect(generate_, &QPushButton::clicked, this, [this] {
         const auto label = label_->text().trimmed();
-        if (internalLabel(label)) { // the node finds its own addresses by these two names
+        if (internalLabel(label)) { // Horizon finds its own addresses by these names
             setWalletRole(addressState_, "attention");
             addressState_->setText("Horizon uses this name for itself. Choose another label.");
             label_->setFocus();
@@ -886,7 +891,7 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
     } else if (shownAddress_.isEmpty() && !rows.isEmpty()) {
         addresses_->clearSelection();
         addressState_->setText(theirs ? "Your addresses have all been used. Create a new one, or choose one in the list."
-                                      : "Create your first address below. The ones in the list are for Horizon itself: its chat and its public name.");
+                                      : "Create your first address below. The ones in the list are for Horizon itself: its chat, its public name and its mining.");
     }
     presentRequests();
 }

@@ -392,7 +392,7 @@ class BlockExplorerView final:public QWidget {
             t.stage=ticketLegendKey({},audit,lease.value("audited").toBool()||audit.value("audited").toBool(),submitted,submitted&&audit.isEmpty(),rangeBegun(lease));if(t.stage.isEmpty())continue;
             for(const auto& j:audit.value("jobs").toArray()){const auto job=j.toObject();const auto state=job.value("state");const bool held=state=="assigned"&&!job.value("expired").toBool();if(state=="committed"||state=="passed"){++t.passed;t.auditors<<job.value("actor").toString();}else if(held)t.held<<job.value("actor").toString();}
             t.passed=std::min(t.passed,2);l.tickets.append(t);}
-        if(rw_.policy&&rw_.ledger&&rw_.ledger->height()==tip_){BlockLife::Payee gold;gold.waiting=true;gold.golds=1;gold.coins=rw_.policy->gold;l.payees.append(gold);QHash<QString,int> at;
+        if(rw_.policy&&rw_.ledger&&!rw_.restored&&rw_.ledger->height()==tip_){BlockLife::Payee gold;gold.waiting=true;gold.golds=1;gold.coins=rw_.policy->gold;l.payees.append(gold);QHash<QString,int> at;
             for(const auto& a:rw_.ledger->inscribed()){if(!at.contains(a.owner)){at.insert(a.owner,int(l.payees.size()));BlockLife::Payee p;p.owner=a.owner;p.waiting=true;l.payees.append(p);}if(const int c=int(a.kind)-int(rewards::Kind::Silver);c>=0&&c<3)++l.payees[at[a.owner]].rosettes[c];}}
         return l;
     }
@@ -935,7 +935,7 @@ class BlockExplorerView final:public QWidget {
         rewardsProgress_->setText(text);
         // The number waiting is the one of the last block, or it is not given.
         if(rw_.ledger&&rw_.tip>0&&!rw_.problem.isEmpty())explorerLine(rosetteNote_,"next Gold fills it","next Gold fills it");
-        else if(rw_.ledger&&rw_.tip>0&&(rw_.restored||rw_.ledger->height()!=rw_.tip))explorerLine(rosetteNote_,"reading the rewards","reading");
+        else if(rw_.ledger&&(rw_.restored||(rw_.tip>0&&rw_.ledger->height()!=rw_.tip)))explorerLine(rosetteNote_,"reading the rewards","reading");
         else if(rw_.ledger&&rw_.ledger->height()>0){const int waiting=rw_.ledger->pendingClaims();explorerLine(rosetteNote_,waiting==1?QString("next Gold fills it · 1 waiting"):QString("next Gold fills it · %1 waiting").arg(waiting),waiting==1?QString("1 rosette waits"):QString("%1 rosettes wait").arg(waiting));}
         // The first reading of the chain is named in the buttons of the explorer and of tab 02; a new block is read in silence.
         const bool reading=rewardsAvailable()&&rw_.problem.isEmpty()&&rw_.reading;

@@ -276,7 +276,7 @@ private:
    +row("Connected",peerDurationText(t-f.connectedAt)+" · since "+QDateTime::fromSecsSinceEpoch(f.connectedAt,QTimeZone("UTC")).toString("yyyy-MM-dd HH:mm")+" UTC")
    +row("Horizon",peerHorizonText(f))+row("Client",peerClientText(f)+(f.protocol>0?QString(" · protocol %1").arg(f.protocol):QString()));
   if(f.role!=PeerRole::LightMiner){
-   QString chain=f.commonBlock>=0?QString("Has block %1").arg(f.reached()):QString("Common height unknown");
+   QString chain=f.commonBlock>=0?QString(f.reached()>f.commonBlock?"Announces block %1":"Has block %1").arg(f.reached()):QString("Common height unknown");
    if(f.syncing)chain+=" · syncing";
    rows+=row("Chain",chain);
   }

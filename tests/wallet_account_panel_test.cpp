@@ -48,6 +48,7 @@ struct FakeWallet {
             }
             if (method == "listreceivedbyaddress")
                 return done(QJsonArray{QJsonObject{{"address", "tpgn1qinternaladdress"}, {"label", "Horizon Public Name"}, {"amount", 0}, {"txids", QJsonArray{}}},
+                                       QJsonObject{{"address", "tpgn1qminingaddress"}, {"label", "Horizon mining GPU-9b4a9af7"}, {"amount", 0}, {"txids", QJsonArray{}}},
                                        QJsonObject{{"address", "tpgn1qusedaddress"}, {"label", "Horizon Shop"}, {"amount", 0}, {"txids", QJsonArray{"a"}}},
                                        QJsonObject{{"address", "tpgn1qfreshaddress"}, {"label", "Robert"}, {"amount", 0}, {"txids", QJsonArray{}}}}, {});
             if (method == "validateaddress") return done(QJsonObject{{"isvalid", params[0] == human::address(1)}}, {});
@@ -157,11 +158,13 @@ int main(int argc, char** argv)
         need(plain(address) == "tpgn1qfreshaddress", "proposed address");
         need(get<QLabel>(panel, "pgn-wallet-receiving-state")->text() == QString::fromUtf8("Robert · Not used yet"), "its state");
         const auto* list = get<QTableWidget>(panel, "pgn-wallet-addresses");
-        need(list->item(0, 2)->text() == "For Horizon" && list->item(1, 2)->text() == "Used", "a name the user chose is never taken for one of Horizon's");
+        need(list->item(0, 2)->text() == "For Horizon" && list->item(1, 2)->text() == "For Horizon" && list->item(2, 2)->text() == "Used", "a name the user chose is never taken for one of Horizon's");
         auto* chosen = get<QLineEdit>(panel, "pgn-wallet-address-label");
-        chosen->setText("Horizon Social");
-        get<QPushButton>(panel, "pgn-wallet-create-address")->click();
-        need(plain(address) != "tpgn1qbrandnewaddress", "a name that Horizon keeps for itself is refused");
+        for (const char* kept : {"Horizon Social", "Horizon audit", "Horizon miner"}) {
+            chosen->setText(kept);
+            get<QPushButton>(panel, "pgn-wallet-create-address")->click();
+            need(plain(address) != "tpgn1qbrandnewaddress", "a name that Horizon keeps for itself is refused");
+        }
         chosen->clear();
         get<QPushButton>(panel, "pgn-wallet-create-address")->click();
         need(plain(address) == "tpgn1qbrandnewaddress", "new address shown at once");
