@@ -1,7 +1,6 @@
 #pragma once
 #include "ui/render/telemetry.h"
 #include "mining/source_age.h"
-#include "engine/reading_process.h"
 #include <QProcess>
 #include <QTimer>
 #include <QJsonDocument>
@@ -23,31 +22,6 @@ public:
   if(state()!=QProcess::NotRunning){kill();waitForFinished(1000);}
  }
 };
-
-// The one JSON object a command wrote before it ended well; anything else says why in `error`.
-inline QJsonObject localRuntimeAnswer(const QByteArray& bytes,const QByteArray& errors,bool endedWell,QString* error){
- QJsonParseError parse;const auto document=QJsonDocument::fromJson(bytes,&parse);
- if(bytes.size()<=262144&&endedWell&&parse.error==QJsonParseError::NoError&&document.isObject())return document.object();
- const auto lastLine=QString::fromUtf8(errors.right(2048)).trimmed().section('\n',-1).trimmed().left(600);
- *error=lastLine.isEmpty()?QString("Installed local runtime returned an invalid response"):QString("Mining controller: %1").arg(lastLine);
- return {};
-}
-
-// A reading of the computer, asked again and again while Horizon is open: started, waited for and stopped away from the
-// window's thread. Same answers and same errors as localRuntimeQuery. Never for a command that prepares or changes anything.
-inline void localRuntimeReading(QObject* owner,const QString& program,const QStringList& arguments,
-                                std::function<void(QJsonObject,QString)> consume,int timeoutMs=20000){
- readProgram(owner,program,arguments,timeoutMs,262144,[consume=std::move(consume)](const ReadingAnswer& read){
-  QString error;QJsonObject value;
-  switch(read.end){
-   case ReadingAnswer::End::NotStarted:error="Installed local runtime could not start";break;
-   case ReadingAnswer::End::TimedOut:error="Local runtime discovery/preparation timed out";break;
-   case ReadingAnswer::End::TooLong:error="Local runtime response exceeds 256 KiB";break;
-   case ReadingAnswer::End::Answered:value=localRuntimeAnswer(read.output,read.errors,read.normalExit&&!read.code,&error);break;
-  }
-  consume(value,error);
- });
-}
 
 // Finite discovery/preparation only. No work is opened by these commands.
 inline void localRuntimeQuery(QObject* owner,const QString& program,const QStringList& arguments,
@@ -73,9 +47,14 @@ inline void localRuntimeQuery(QObject* owner,const QString& program,const QStrin
   process->closeWriteChannel();
  });
  QObject::connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),process,[process,bytes,errors,finish,done](int code,QProcess::ExitStatus status){
-  if(*done)return;bytes->append(process->readAllStandardOutput());errors->append(process->readAllStandardError());
-  QString error;const auto value=localRuntimeAnswer(*bytes,*errors,!code&&status==QProcess::NormalExit,&error);
-  finish(value,error);
+  if(*done)return;bytes->append(process->readAllStandardOutput());QJsonParseError parse;
+  const auto document=QJsonDocument::fromJson(*bytes,&parse);
+  if(bytes->size()>262144||code||status!=QProcess::NormalExit||parse.error!=QJsonParseError::NoError||!document.isObject()){
+   errors->append(process->readAllStandardError());
+   const auto lastLine=QString::fromUtf8(errors->right(2048)).trimmed().section('\n',-1).trimmed().left(600);
+   finish({},lastLine.isEmpty()?QString("Installed local runtime returned an invalid response"):QString("Mining controller: %1").arg(lastLine));return;
+  }
+  finish(document.object(),{});
  });
  process->setProgram(program);process->setArguments(arguments);deadline->start(20000);process->start();
 }
