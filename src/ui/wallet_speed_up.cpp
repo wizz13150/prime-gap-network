@@ -141,6 +141,7 @@ void WalletSpeedUpDialog::waiting(const wallet::WaitingPayment& payment)
     const auto script = [this](const QString& address) { return wallet::checkAddress(address, payer_.testnet).script; };
     for (auto& output : payment_->outputs)
         if (kept) if (const auto paid = script(output.address); !paid.isEmpty()) for (const auto& one : kept->outputs) if (script(one.address) == paid) output.address = one.address;
+    if (payment_->outputs.size() > 1) people_->addWidget(walletLabel(QString("%1 recipients").arg(payment_->outputs.size()), "quiet"));
     for (qsizetype i = 0; i < payment_->outputs.size(); ++i) {
         const auto& output = payment_->outputs[i];
         const auto name = book_.nameOf(output.address);

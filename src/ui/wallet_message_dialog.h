@@ -2,6 +2,7 @@
 #include "ui/wallet_widgets.h"
 #include "wallet/address_book.h"
 #include "wallet/payment_plan.h"
+#include "wallet/wallet_refusals.h"
 #include <QDialog>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -11,7 +12,7 @@
 namespace pgn::ui {
 // Horizon signs its own statements (chat, names, audits) with the same addresses, and each of them starts with this mark.
 // A text that starts with it could be one of them, given by a swindler to be signed by hand: it never is.
-inline bool reservedMessage(const QString& text) { return text.trimmed().startsWith("PGN/", Qt::CaseInsensitive); }
+inline bool reservedMessage(const QString& text) { return wallet::reservedStatement(text); }
 class WalletMessageDialog final : public QDialog {
 public:
     WalletMessageDialog(wallet::WalletRequest request, const QString& address, bool testnet, QWidget* parent) : QDialog(parent), request_(std::move(request)), testnet_(testnet)

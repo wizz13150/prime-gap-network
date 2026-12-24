@@ -954,7 +954,7 @@ void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,s
  static const QStringList allowed{"signmessage","verifymessage","listunspent","getaddressinfo","getmempoolentry","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","walletcreatefundedpsbt","walletprocesspsbt","decoderawtransaction","sendrawtransaction","gettransaction","getmempoolinfo","walletpassphrase","walletlock"};
  if(!allowed.contains(method)||!displayWalletReady()||!processAlive()){consume({},wallet::refusal::NotReady);return;}
  // Horizon's own statements start with this mark: a text typed by hand can never pass for one of them.
- if(method=="signmessage"&&params.at(1).toString().trimmed().startsWith("PGN/",Qt::CaseInsensitive)){consume({},"This text is reserved for Horizon's own statements");return;}
+ if(method=="signmessage"&&wallet::reservedStatement(params.at(1).toString())){consume({},"This text is reserved for Horizon's own statements");return;}
  const auto owner=epoch();const auto display=walletManager_->displayGeneration();const auto name=walletManager_->displayWallet();
  if(walletManager_->selecting()){consume({},wallet::refusal::Selecting);return;}
  const bool mutating=QStringList{"signmessage","getnewaddress","walletprocesspsbt","sendrawtransaction","walletpassphrase","walletlock"}.contains(method);

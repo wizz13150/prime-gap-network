@@ -184,8 +184,11 @@ inline void signCorePayment(const WalletRequest& request, const PaymentPlan& pla
                 waited.append({addressScript(output.address, core::PgnTestnetAddressPolicy()) + addressScript(output.address, core::BasePgnAddressPolicy()), output.amount});
             for (const auto& entry : transaction.value("vout").toArray()) {
                 const auto output = entry.toObject();
+                if (output.value("scriptPubKey").toObject().value("hex").toString().isEmpty()) continue;
                 waited.removeOne(std::pair(output.value("scriptPubKey").toObject().value("hex").toString(), exactAtomicField(output, "value").value_or(-1)));
             }
+            // An address nobody can read names no output: it is never taken for one without a script.
+            for (const auto& one : waited) if (one.first.isEmpty()) return reply({}, "An address of this payment could not be read. It was not sent.");
             const auto txid = transaction.value("txid").toString();
             auto kept = plan.replaces;
             for (const auto& entry : transaction.value("vin").toArray())

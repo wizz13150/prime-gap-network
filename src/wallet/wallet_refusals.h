@@ -3,6 +3,14 @@
 
 // What Horizon itself answers before anything is asked to a wallet. A payment stopped by one of these has not left.
 // "Displayed wallet changed; result discarded" is not one of them: the wallet had been asked.
+namespace pgn::wallet {
+// What Horizon and its node sign themselves starts with one of these. Nobody can be led to sign such a text by hand.
+inline bool reservedStatement(const QString& text)
+{
+    const auto shown = text.trimmed();
+    return shown.startsWith(QLatin1String("PGN/"), Qt::CaseInsensitive) || shown.startsWith(QLatin1String("PGN node load"), Qt::CaseInsensitive);
+}
+}
 namespace pgn::wallet::refusal {
 inline constexpr char NotReady[] = "Verified loaded display wallet required";
 inline constexpr char Selecting[] = "Wait for the wallet selection to finish";

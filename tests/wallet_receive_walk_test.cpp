@@ -121,6 +121,11 @@ int main(int argc, char** argv)
         need(see<QLabel>(*dialog(), "pgn-wallet-sign-answer")->text().contains("never signed by hand") && see<QLineEdit>(*dialog(), "pgn-wallet-sign-signature")->text().isEmpty(), "a text that could speak in my name in the chat is refused");
         click(*dialog(), "pgn-wallet-sign-text");
         press(Qt::Key_A, Qt::ControlModifier);
+        type("PGN node load 00ff");
+        click(*dialog(), "pgn-wallet-sign-go");
+        need(see<QLabel>(*dialog(), "pgn-wallet-sign-answer")->text().contains("never signed by hand"), "nor a load announced in my name");
+        click(*dialog(), "pgn-wallet-sign-text");
+        press(Qt::Key_A, Qt::ControlModifier);
         type("This address is mine, 24 December");
         click(*dialog(), "pgn-wallet-sign-go");
         settle();

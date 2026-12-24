@@ -159,8 +159,8 @@ private:
         result_->show();
         status_->hide();
         advice_->setText(copy.value("same_drive").toBool()
-                ? "PGN Core wrote the file, and Horizon checked that it opens and is complete. <b>It is on the same drive as the wallet:</b> copy it to another drive, or one failure takes both."
-                : "PGN Core wrote the file, and Horizon checked that it opens and is complete.");
+                ? "PGN Core wrote the file, and Horizon checked that it opens and is whole. <b>It is on the same drive as the wallet:</b> copy it to another drive, or one failure takes both."
+                : "PGN Core wrote the file, and Horizon checked that it opens and is whole.");
         setWalletRole(advice_, copy.value("same_drive").toBool() ? "note" : "note-good");
         reuse_->show();
         go_->hide();
