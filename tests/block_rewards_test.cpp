@@ -76,11 +76,11 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     const auto written=ledger;
     require(ledger.add(2,QString(64,'2'),1700000600,block2,targets,book,&second),"second Gold refused");
     // What a miner waits for is what the next Gold pays it, colour by colour.
-    require(written.waiting({},{})==std::array<int,3>{1,1,1},"the waiting rosettes are not counted by colour");
+    require(written.waiting({},{})==std::array<int,4>{1,1,1,0},"the waiting rosettes are not counted by colour");
     for(const auto& a:second.awards)if(a.kind==Kind::Silver||a.kind==Kind::Rust){const auto mine=written.waiting(a.owner,{});
-        require(mine==(a.kind==Kind::Silver?std::array<int,3>{1,1,0}:std::array<int,3>{0,0,1}),"a miner is told the rosettes of another");
+        require(mine==(a.kind==Kind::Silver?std::array<int,4>{1,1,0}:std::array<int,4>{0,0,1}),"a miner is told the rosettes of another");
         if(!a.ticketNumber.isEmpty())require(written.waiting({},a.ticketNumber)[a.kind==Kind::Silver?0:2]==1,"the rosette of a ticket is not found");}
-    require(written.waiting("nobody",{})==std::array<int,3>{},"a stranger waits for a rosette");
+    require(written.waiting("nobody",{})==std::array<int,4>{},"a stranger waits for a rosette");
     require(second.explained,"rosette payments were not matched to their claims");
     QMap<Kind,qint64> paid;QHash<QString,QString> tickets;
     for(const auto& a:second.awards){paid[a.kind]+=a.coin;if(!a.ticketNumber.isEmpty())tickets[a.ticketNumber]=a.owner;}

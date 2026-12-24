@@ -279,26 +279,26 @@ void WalletSpeedUpDialog::passphrase(const QString& problem)
     auto secret = ask ? ask(problem) : QString{};
     if (!weak) return;
     if (secret.isEmpty()) return refused("The wallet stayed locked.", true);
-    payer_.request("walletpassphrase", {secret, 20}, [weak](QJsonValue, QString error) {
-        if (!weak) return;
-        if (error.isEmpty()) { weak->opened_ = true; return weak->sign(); }
+    payer_.request("walletpassphrase", {secret, 20}, [weak, request = payer_.request](QJsonValue, QString error) {
+        if (!weak) return error.isEmpty() ? wallet::lockAgain(request) : void();
+        if (error.isEmpty()) return weak->sign(true);
         if (error.contains("incorrect", Qt::CaseInsensitive)) return weak->passphrase("That passphrase is not right.");
         weak->refused(error);
     });
     secret.fill(QChar(0));
 }
-void WalletSpeedUpDialog::sign()
+// `opened`: by the passphrase of this payment. Whatever becomes of it, the wallet locks again.
+void WalletSpeedUpDialog::sign(bool opened)
 {
     const QPointer<WalletSpeedUpDialog> weak(this);
-    wallet::signCorePayment(payer_.request, *plan_, [weak, fee = plan_->fee](wallet::SignedPayment payment, QString error) {
-        if (!weak) return; // the wallet on screen changed: signed for nothing, never sent
+    wallet::signCorePayment(payer_.request, *plan_, [weak, opened, request = payer_.request, fee = plan_->fee](wallet::SignedPayment payment, QString error) {
         const auto go = [weak, payment, error, fee] {
-            if (!weak) return;
+            if (!weak) return; // the wallet on screen changed: signed for nothing, never sent
             if (error.contains("walletpassphrase")) return weak->passphrase("The wallet locked itself again.");
             if (!error.isEmpty()) return weak->refused(error);
             weak->send(payment, fee);
         };
-        if (std::exchange(weak->opened_, false)) wallet::lockAgain(weak->payer_.request, go);
+        if (opened && error != QLatin1String(wallet::refusal::Changed)) wallet::lockAgain(request, go);
         else go();
     });
 }

@@ -855,7 +855,7 @@ class BlockExplorerView final:public QWidget {
         subjectCopy_->setVisible(!subjectAddress_.isEmpty());
         tile("GOLDS",explorerNumber(sum.golds),money(sum.gold),exactly(sum.gold));tile("ROSETTES PAID",explorerNumber(sum.rosettes),money(sum.rosette),exactly(sum.rosette));
         // Those the last Gold block has just written, or nothing certain while that block is being read.
-        if((!script.isEmpty()||!queryTicket_.isEmpty())&&rw_.ledger&&rw_.tip>0&&!rw_.restored&&!rw_.astray&&rw_.problem.isEmpty()&&rw_.ledger->height()==rw_.tip){const auto w=rw_.ledger->waiting(script,queryTicket_);const int all=w[0]+w[1]+w[2];
+        if((!script.isEmpty()||!queryTicket_.isEmpty())&&rw_.ledger&&rw_.tip>0&&!rw_.restored&&!rw_.astray&&rw_.problem.isEmpty()&&rw_.ledger->height()==rw_.tip){const auto w=rw_.ledger->waiting(script,queryTicket_);const int all=w[0]+w[1]+w[2]+w[3];
             tile("ROSETTES WAITING",explorerNumber(all),all?QString("paid with the next Gold"):QString("every one is paid"),QString("%1 Silver \u00b7 %2 Bronze \u00b7 %3 Rust").arg(w[0]).arg(w[1]).arg(w[2]));}
         else tile("ROSETTES WAITING",QString("\u2014"),script.isEmpty()&&queryTicket_.isEmpty()?"your address is not known yet":"reading the last block");
         tile("RECEIVED",money(sum.gold+sum.rosette+sum.audit),QString("audit pay %1").arg(money(sum.audit)),QString("%1\naudit pay %2").arg(exactly(sum.gold+sum.rosette+sum.audit),exactly(sum.audit)));
@@ -937,6 +937,8 @@ class BlockExplorerView final:public QWidget {
         if(rw_.ledger&&rw_.tip>0&&!rw_.problem.isEmpty())explorerLine(rosetteNote_,"next Gold fills it","next Gold fills it");
         else if(rw_.ledger&&(rw_.restored||(rw_.tip>0&&rw_.ledger->height()!=rw_.tip)))explorerLine(rosetteNote_,"reading the rewards","reading");
         else if(rw_.ledger&&rw_.ledger->height()>0){const int waiting=rw_.ledger->pendingClaims();explorerLine(rosetteNote_,waiting==1?QString("next Gold fills it · 1 waiting"):QString("next Gold fills it · %1 waiting").arg(waiting),waiting==1?QString("1 rosette waits"):QString("%1 rosettes wait").arg(waiting));}
+        // The page of one miner gives a number of the last block too: it leaves with the others.
+        if(rewardsOnScreen()&&!subject_->isHidden())presentSubject();
         // The first reading of the chain is named in the buttons of the explorer and of tab 02; a new block is read in silence.
         const bool reading=rewardsAvailable()&&rw_.problem.isEmpty()&&rw_.reading;
         if(rw_.ledger&&rw_.tip>0&&rw_.ledger->height()>=rw_.tip)rewardsOnce_=true;

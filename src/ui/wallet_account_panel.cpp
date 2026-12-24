@@ -724,7 +724,7 @@ QWidget* WalletAccountPanel::receivePage()
             if (error.isEmpty() && (!value.isString() || value.toString().isEmpty())) error = "The wallet did not return an address.";
             if (!error.isEmpty()) {
                 setWalletRole(weak->addressState_, "attention");
-                weak->addressState_->setText("No address was created. " + saidPlainly(error).left(400));
+                weak->addressState_->setText(error.contains("Core RPC read failed") ? QString("PGN Core did not answer. Look at the list below before you try again.") : "No address was created. " + error.left(400));
                 return;
             }
             weak->label_->clear();

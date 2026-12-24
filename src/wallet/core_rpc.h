@@ -28,8 +28,13 @@ inline constexpr qsizetype CoreBlockTransactionResponseBytes=2*CoreMaxBlockBytes
 // valid transaction has at least 60 bytes (MIN_TRANSACTION_WEIGHT is 240 units, four a byte).
 inline constexpr qsizetype CoreBlockIdListResponseBytes=(CoreMaxBlockBytes/60)*70+4096;
 // A read passes `explicitLimit` only when its response is one block's worth of data.
+// What a wallet answers grows with its rewards: a payment carries the whole first transaction of each Gold block it
+// spends from, and a miner holds a coin of nearly every block. The bound is the one Core sets to a question (MAX_SIZE).
+inline constexpr qsizetype CoreWalletResponseBytes=0x02000000;
 inline qsizetype coreRpcResponseLimit(const QString& method,qsizetype explicitLimit=0){
  if(explicitLimit>0)return explicitLimit;
+ for(const char* grows:{"walletcreatefundedpsbt","walletprocesspsbt","gettransaction","listunspent","listreceivedbyaddress"})
+  if(method==QLatin1String(grows))return CoreWalletResponseBytes;
  // These native payloads have a512KiB server budget. The JSON-RPC envelope
  // adds its own result/id/error fields outside that payload.
  return method=="getpgnauditactivity"||method=="getpgnworkview"||method=="getpgnticketatlas"?524288+1024:262144;

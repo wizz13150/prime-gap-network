@@ -32,7 +32,7 @@ private:
     void present();
     void confirmed();
     void passphrase(const QString& problem);
-    void sign();
+    void sign(bool opened = false);
     void send(const wallet::SignedPayment& payment, qint64 fee);
     void refused(const QString& error, bool samePlan = false);
     void over(const QString& text, const char* role);
@@ -49,7 +49,7 @@ private:
     std::optional<wallet::PaymentPlan> plan_;
     Stage stage_{Stage::Reading};
     quint64 turn_{}; // an answer to an older question is not shown
-    bool asking_{}, opened_{}; // opened_: by the passphrase of this payment
+    bool asking_{};
     int left_{DelaySeconds};
     QTimer clock_, typing_;
     QVBoxLayout* people_{};

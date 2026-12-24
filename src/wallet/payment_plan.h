@@ -2,6 +2,7 @@
 #include "wallet/wallet_refusals.h"
 #include "wallet/exact_rpc_money.h"
 #include "wallet/payment_journal.h"
+#include "wallet/prepared_payment.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -146,30 +147,14 @@ inline QString feeRateText(qint64 atomsPerKvb) { return QString("%1.%2").arg(ato
 
 // The fee shown to the user is worked out here, from the coins the prepared payment spends and those it pays, and must be
 // the one the node announced: a payment is never reviewed on a number alone.
-inline void recountFee(const WalletRequest& request, const PaymentPlan& plan, PlanReply reply)
+inline void recountFee(const PaymentPlan& plan, const PlanReply& reply)
 {
-    request("decodepsbt", {plan.psbt}, [plan, reply = std::move(reply)](QJsonValue value, QString error) {
-        if (!error.isEmpty()) return reply({}, error);
-        const auto prepared = value.toObject();
-        const auto transaction = prepared.value("tx").toObject();
-        const auto taken = transaction.value("vin").toArray(), coins = prepared.value("inputs").toArray();
-        const auto paid = exactTransactionOutput(transaction);
-        std::optional<qint64> spent;
-        if (!taken.isEmpty() && taken.size() == coins.size()) spent = 0;
-        for (qsizetype i = 0; spent && i < coins.size(); ++i) {
-            const auto coin = coins[i].toObject();
-            // Core gives the coin itself, or the whole transaction it comes from.
-            auto amount = exactAtomicField(coin.value("witness_utxo").toObject(), "amount");
-            if (!amount) amount = exactAtomicField(coin.value("non_witness_utxo").toObject().value("vout").toArray().at(taken[i].toObject().value("vout").toInt(-1)).toObject(), "value");
-            if (amount && *amount >= 0) *spent += *amount; else spent.reset();
-        }
-        if (!spent || !paid || *spent - *paid != plan.fee) return reply({}, "The fee of this payment could not be verified. Nothing was sent.");
-        reply(plan, {});
-    });
+    if (preparedFee(plan.psbt) != plan.fee) return reply({}, "The fee of this payment could not be verified. Nothing was sent.");
+    reply(plan, {});
 }
 // The passphrase was given for one payment: the wallet locks again as soon as it is signed. A wallet that does not answer
 // locks by itself a few seconds later, and the payment goes on.
-inline void lockAgain(const WalletRequest& request, std::function<void()> then)
+inline void lockAgain(const WalletRequest& request, std::function<void()> then = [] {})
 {
     request("walletlock", {}, [then = std::move(then)](QJsonValue, QString) { then(); });
 }
@@ -193,7 +178,7 @@ inline void planCorePayment(const WalletRequest& request, const PaymentAsk& ask,
             pays -= plan.fee;
             if (pays <= 0) return reply({}, "The network fee is larger than what is left.");
         }
-        recountFee(request, plan, reply);
+        recountFee(plan, reply);
     });
 }
 

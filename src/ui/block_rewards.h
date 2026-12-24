@@ -280,11 +280,12 @@ public:
     int height()const{return height_;}
     QString hash()const{return hash_;}
     int pendingClaims()const{return int(pending_.size());}
-    // Of one miner or of one ticket: its Silver, Bronze and Rust written in the last Gold block, paid with the next one.
-    std::array<int,3> waiting(const QString& owner,const QString& ticket)const{
-        std::array<int,3> found{};
+    // Of one miner or of one ticket: its Silver, Bronze and Rust written in the last Gold block, paid with the next one, and
+    // those whose colour is not known.
+    std::array<int,4> waiting(const QString& owner,const QString& ticket)const{
+        std::array<int,4> found{};
         for(const auto& p:pending_)if((owner.isEmpty()||p.owner==owner)&&(ticket.isEmpty()||p.ticketNumber==ticket))
-            if(p.colour>=Kind::Silver&&p.colour<=Kind::Rust)++found[std::size_t(int(p.colour)-int(Kind::Silver))];
+            ++found[p.colour>=Kind::Silver&&p.colour<=Kind::Rust?std::size_t(int(p.colour)-int(Kind::Silver)):3];
         return found;
     }
     // The rosettes the last Gold inscribed. The next Gold pays them: until then they have no coin.

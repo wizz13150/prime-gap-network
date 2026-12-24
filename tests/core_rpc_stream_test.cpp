@@ -189,6 +189,8 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);try{
  recoverIncompleteInspection();
  exchange(400000,coreRpcResponseLimit("getpgnauditactivity"),false,false);
  exchange(400000,coreRpcResponseLimit("getbalances"),true,true);
+ // A payment made of three rewards of full Gold blocks, and the coins of a miner of many blocks.
+ for(const char* method:{"walletcreatefundedpsbt","walletprocesspsbt","listunspent","gettransaction"})exchange(2500000,coreRpcResponseLimit(method),false,false);
  exchange(600000,coreRpcResponseLimit("getpgnauditactivity"),true,true);
  // One coinbase of the real chain (block 34: 868,971 hex digits) read over HTTP for the published gaps.
  exchange(868971,coreRpcResponseLimit("getrawtransaction",CoreBlockTransactionResponseBytes),false,false);

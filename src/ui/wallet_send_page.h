@@ -103,7 +103,7 @@ private:
     void unwritten();
     void confirmed();
     void passphrase(const QString& problem);
-    void sign();
+    void sign(bool opened = false); // opened: by the passphrase of this payment
     void sendSigned(const wallet::SignedPayment& payment);
     void sendMining(int attempt);
     void left(const QString& txid);
@@ -130,7 +130,7 @@ private:
     Stage stage_{Stage::Editing};
     // From the moment a payment may leave until the screen has said what became of it. An answer cut short (no memory
     // left) must not give the form back full, nor leave the page waiting for ever.
-    bool leaving_{}, answered_{}, opened_{}; // opened_: by the passphrase of this payment
+    bool leaving_{}, answered_{};
     quint64 departure_{};
     qint64 kept_{};
     QElapsedTimer leavingFor_;

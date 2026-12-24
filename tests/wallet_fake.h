@@ -1,4 +1,5 @@
 #pragma once
+#include "wallet/prepared_payment.h"
 #include "wallet/wallet_refusals.h"
 #include <algorithm>
 #include "wallet/exact_rpc_money.h"
@@ -30,6 +31,42 @@ struct FakeCore {
     QJsonObject options; // of the last payment prepared
     struct Draft { QList<std::pair<QString, qint64>> outputs; qint64 fee{}; QJsonArray inputs; };
     QHash<QString, Draft> drafts;
+    QHash<QString, QString> prepared; // the text of a prepared payment, and its draft
+    qsizetype reward = 60000; // bytes of rosettes and reports written in the block a coin comes from
+    static QByteArray little(quint64 value, int bytes)
+    {
+        QByteArray out;
+        for (int i = 0; i < bytes; ++i) out.append(char(value >> (8 * i)));
+        return out;
+    }
+    static QByteArray lengthOf(qsizetype value) { return value < 253 ? little(value, 1) : value < 65536 ? char(253) + little(value, 2) : char(254) + little(value, 4); }
+    static QByteArray field(const QByteArray& bytes) { return lengthOf(bytes.size()) + bytes; }
+    static QByteArray output(qint64 amount, const QByteArray& script) { return little(quint64(amount), 8) + field(script); }
+    // As PGN Core writes it (BIP 174). The first coin holds everything and comes with the whole transaction that made it, a
+    // reward of a Gold block; the others hold nothing and come alone.
+    QString preparedText(const Draft& draft) const
+    {
+        const QByteArray none("\0", 1), script(22, 'k'), final(4, char(255));
+        QByteArray inputs, coins, outputs = output(1, script);
+        qint64 sum = 1 + draft.fee + hiddenFee;
+        for (const auto& [to, amount] : draft.outputs) { sum += amount; outputs += output(amount, script); }
+        for (qsizetype i = 0; i < draft.inputs.size(); ++i) {
+            const int at = draft.inputs[i].toObject().value("vout").toInt();
+            QByteArray from(32, char('a' + i % 20));
+            if (i) coins += field("\1") + field(output(0, script));
+            else {
+                QByteArray made = little(2, 4) + little(1, 1) + QByteArray(32, 0) + final + field("height") + final + lengthOf(at + 2);
+                for (int k = 0; k <= at; ++k) made += output(k == at ? sum : 7, script);
+                made += output(0, QByteArray(reward, 'r')) + little(0, 4);
+                from = pgn::wallet::prepared::identity(made);
+                coins += field(none) + field(made);
+            }
+            coins += none;
+            inputs += from + little(quint64(at), 4) + none + final;
+        }
+        const auto payment = little(2, 4) + lengthOf(draft.inputs.size()) + inputs + lengthOf(draft.outputs.size() + 1) + outputs + little(0, 4);
+        return QString::fromLatin1((QByteArray("psbt\xff") + field(none) + field(payment) + none + coins + QByteArray(draft.outputs.size() + 1, 0)).toBase64());
+    }
     bool relayed{};    // another node has asked for the waiting payments
     QStringList known; // transactions of the wallet
     QStringList evicted; // of the wallet, and no longer held by the node
@@ -121,7 +158,9 @@ struct FakeCore {
             const auto id = "draft" + QString::number(0xd0000 + drafts.size(), 16);
             drafts.insert(id, draft);
             auto answer = exact({{"fee", QString::number(draft.fee)}});
-            answer.insert("psbt", id);
+            const auto text = preparedText(draft);
+            prepared.insert(text, id);
+            answer.insert("psbt", text);
             return done(answer, {});
         }
         if (method == "walletpassphrase") {
@@ -129,22 +168,9 @@ struct FakeCore {
             return open ? done(QJsonValue::Null, {}) : done({}, "Core RPC error (-14): Error: The wallet passphrase entered was incorrect.");
         }
         if (method == "walletlock") { open = false; return done(QJsonValue::Null, {}); }
-        if (method == "decodepsbt") { // the first coin holds everything, the others nothing; one is told by its whole transaction
-            const auto& draft = drafts[args[0].toString()];
-            qint64 sum = 1 + draft.fee + hiddenFee;
-            QJsonArray outputs{exact({{"value", "1"}})}, held;
-            for (const auto& [to, amount] : draft.outputs) { sum += amount; outputs.append(exact({{"value", QString::number(amount)}})); }
-            for (qsizetype i = 0; i < draft.inputs.size(); ++i) {
-                const auto amount = QString::number(i ? 0 : sum);
-                QJsonArray whole;
-                for (int k = 0; k <= draft.inputs[i].toObject().value("vout").toInt(); ++k) whole.append(exact({{"value", amount}}));
-                held.append(i % 2 ? QJsonObject{{"non_witness_utxo", QJsonObject{{"vout", whole}}}} : QJsonObject{{"witness_utxo", exact({{"amount", amount}})}});
-            }
-            return done(QJsonObject{{"tx", QJsonObject{{"vin", draft.inputs}, {"vout", outputs}}}, {"inputs", held}}, {});
-        }
         if (method == "walletprocesspsbt") {
             if (locked && !open) return done({}, "Core RPC error (-13): Error: Please enter the wallet passphrase with walletpassphrase first.");
-            return done(QJsonObject{{"psbt", args[0]}, {"complete", true}, {"hex", args[0]}}, {});
+            return done(QJsonObject{{"psbt", args[0]}, {"complete", true}, {"hex", prepared.value(args[0].toString())}}, {});
         }
         if (method == "decoderawtransaction") {
             QJsonArray outputs;

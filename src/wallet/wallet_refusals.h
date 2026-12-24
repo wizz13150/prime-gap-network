@@ -17,6 +17,7 @@ inline constexpr char Selecting[] = "Wait for the wallet selection to finish";
 inline constexpr char Busy[] = "Wait for the current wallet operation to finish";
 inline constexpr char NoCookie[] = "Core RPC cookie is not ready";
 inline constexpr char MiningBusy[] = "The wallet is already handling a request.";
+inline constexpr char Changed[] = "Displayed wallet changed; result discarded";
 inline bool beforeAsking(const QString& error)
 {
     for (const auto* own : {NotReady, Selecting, Busy, NoCookie}) if (error == QLatin1String(own)) return true;

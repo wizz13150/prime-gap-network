@@ -951,7 +951,7 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
  });
 }
 void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){
- static const QStringList allowed{"signmessage","verifymessage","listunspent","getaddressinfo","getmempoolentry","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","walletcreatefundedpsbt","walletprocesspsbt","decodepsbt","decoderawtransaction","sendrawtransaction","gettransaction","getmempoolinfo","walletpassphrase","walletlock"};
+ static const QStringList allowed{"signmessage","verifymessage","listunspent","getaddressinfo","getmempoolentry","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","walletcreatefundedpsbt","walletprocesspsbt","decoderawtransaction","sendrawtransaction","gettransaction","getmempoolinfo","walletpassphrase","walletlock"};
  if(!allowed.contains(method)||!displayWalletReady()||!processAlive()){consume({},wallet::refusal::NotReady);return;}
  // Horizon's own statements start with this mark: a text typed by hand can never pass for one of them.
  if(method=="signmessage"&&wallet::reservedStatement(params.at(1).toString())){consume({},"This text is reserved for Horizon's own statements");return;}
@@ -961,7 +961,7 @@ void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,s
  if(mutating&&!walletManager_->holdDisplayOperation()){consume({},wallet::refusal::Busy);return;}
  rpc(method,params,[this,owner,display,mutating,consume=std::move(consume)](QJsonValue value,QString error){
     if(mutating)walletManager_->finishDisplayOperation(display);
-   if(!owner.matches(epoch())||!connected_||!processAlive()||display!=walletManager_->displayGeneration()){consume({},"Displayed wallet changed; result discarded");return;}
+   if(!owner.matches(epoch())||!connected_||!processAlive()||display!=walletManager_->displayGeneration()){consume({},wallet::refusal::Changed);return;}
    consume(value,error);
   // Choosing and signing coins, or opening an encrypted wallet, can take longer than a read: an answer given up too early
   // would show a payment as failed while Core sends it.
