@@ -360,7 +360,8 @@ class BlockExplorerView final:public QWidget {
         goldFacts_->setText("<table cellspacing='0' cellpadding='1'>"+row("Found by",award?link("m"+award->owner,shortMiner(award->owner))+(award->owner==mineScript_&&!mineScript_.isEmpty()?" · You":""):later)
             +row("Ticket",!award?later:award->ticketNumber.isEmpty()?QString("known once audited"):link("t"+award->ticketNumber,award->ticketNumber))+row("Network power",cards?networkPowerText(cards):line.searched>0?networkPowerText(line.power()):later)+"</table>");
         goldFacts_->setToolTip(cards?"Network power: what the graphics cards at work computed at this block.\nThe ranges each miner started in an hour, divided by that time.":"Network power, approximate: the ranges settled in the three hours before this block, divided by those three hours.\nThe tickets of that time were not read by this computer.");if(award)resolveAddress(award->owner);
-        const auto target=line.target>0?double(line.target):block.value("merit_target_q16").toDouble();scale_->present(target>0?target/65536.:std::nan(""),award?award->merit:std::nan(""),award?recordMerit(award->gap):std::nan(""));
+        // A Gold is judged by the difficulty its range started with. Until the audits tell it, the block's own is shown only where it can be true.
+        auto target=line.target>0?double(line.target):block.value("merit_target_q16").toDouble();if(line.target<=0&&award&&award->merit*65536.<target)target=0;scale_->present(target>0?target/65536.:std::nan(""),award?award->merit:std::nan(""),award?recordMerit(award->gap):std::nan(""));
         if(award&&target>0&&goldOpened_.change(block.value("hash").toString()))scale_->climb();
     }
     motion::Watched<QString> goldOpened_;   // the first block of the session is no event, each one opened after it is

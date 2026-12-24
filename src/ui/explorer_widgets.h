@@ -47,6 +47,10 @@ inline QString explorerMinerLine(const QFontMetrics& font,const QString& text,co
     const int left=room-font.horizontalAdvance(head+dot+tail);const bool cut=name.contains(QStringLiteral("…"))||name.contains(QStringLiteral("..."));
     if(!cut&&!address.isEmpty()&&!address.contains(QStringLiteral("…"))&&left>=font.horizontalAdvance(QStringLiteral("0000…0000")))return head+dot+font.elidedText(address,Qt::ElideMiddle,left)+tail;
     if(font.horizontalAdvance(head+tail)<=room)return head+tail;
+    // Two miners with one name carry a piece of their address in it: the name stays whole, that piece keeps its end, or goes.
+    const auto dots=std::max(name.lastIndexOf(QStringLiteral("…")),name.lastIndexOf(QStringLiteral("...")));const auto space=dots<0?-1:name.lastIndexOf(QLatin1Char(' '),dots);
+    if(space>0){const auto own=text.left(at+space);const auto last=own+QStringLiteral(" …")+name.right(4);
+        for(const auto& line:{last+tail,last,own+tail,own})if(font.horizontalAdvance(line)<=room)return line;return font.elidedText(own,Qt::ElideRight,room);}
     return font.elidedText(head,cut?Qt::ElideNone:Qt::ElideRight,room);
 }
 class ExplorerMinerDelegate final:public QStyledItemDelegate {
@@ -312,7 +316,8 @@ class MeritScale final:public QWidget {
 public:
     explicit MeritScale(QWidget* parent=nullptr):QWidget(parent){setObjectName("pgn-explorer-merit-scale");setStyleSheet("QWidget#pgn-explorer-merit-scale{background:transparent;}");setMinimumWidth(200);setFixedHeight(74);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);}
     void present(double target,double merit,double record){
-        target_=target;merit_=merit;record_=record;QString text=QString("Difficulty %1, this Gold %2").arg(target,0,'f',2).arg(merit,0,'f',3);
+        // Without a target the scale still places this Gold: what its range had to reach is only known once it is audited.
+        target_=target;merit_=merit;record_=record;QString text=std::isfinite(target)?QString("Difficulty %1, this Gold %2").arg(target,0,'f',2).arg(merit,0,'f',3):QString("This Gold %1").arg(merit,0,'f',3);
         if(std::isfinite(record))text+=(merit>record?QString(", above the best merit known for a gap of the same length, %1"):QString(", best merit known for a gap of the same length %1")).arg(record,0,'f',2);setAccessibleName(text);
         setToolTip(std::isfinite(record)&&merit>record?"This Gold has a higher merit than every gap of the same length in the Prime Gap List":std::isfinite(record)?"Best for this gap length: the highest merit anyone has found for a gap of exactly the same length, from the public Prime Gap List. It is not the world record of all gaps.":"The best merit known for this gap length appears once the public Prime Gap List has been read");update();
     }
@@ -324,15 +329,15 @@ public:
     static constexpr int ClimbMs=1500;
 protected:
     void paintEvent(QPaintEvent*)override{
-        if(!std::isfinite(merit_)||!std::isfinite(target_))return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QFont f(font());f.setPixelSize(12);p.setFont(f);const QFontMetrics m(f);
-        const bool known=std::isfinite(record_);const double low=std::min(target_,merit_)-.8,high=std::max(known?record_:merit_+1.5,merit_)+.8;const double left=8,right=width()-8,y=height()/2.;
+        if(!std::isfinite(merit_))return;const bool asked=std::isfinite(target_);QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QFont f(font());f.setPixelSize(12);p.setFont(f);const QFontMetrics m(f);
+        const bool known=std::isfinite(record_);const double low=(asked?std::min(target_,merit_):merit_)-.8,high=std::max(known?record_:merit_+1.5,merit_)+.8;const double left=8,right=width()-8,y=height()/2.;
         const auto at=[&](double v){return left+(v-low)/(high-low)*(right-left);};
         const auto label=[&](double x,double top,const QString& text,const QColor& ink,double from){const double w=m.horizontalAdvance(text);const double lx=std::clamp(x-w/2,from,std::max(from,right-w));p.setPen(ink);p.drawText(QRectF(lx,top,w+2,16),Qt::AlignLeft|Qt::AlignVCenter,text);return lx+w;};
         p.setPen(QPen(QColor("#256573"),4,Qt::SolidLine,Qt::RoundCap));p.drawLine(QPointF(left,y),QPointF(right,y));
-        const double ms=climb_.moving()?climb_.at()*ClimbMs:ClimbMs,here=motion::between(target_,merit_,motion::eased(motion::standard(),(ms-150)/900));
-        p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(here),y));
+        const double ms=climb_.moving()?climb_.at()*ClimbMs:ClimbMs,here=!asked?merit_:motion::between(target_,merit_,motion::eased(motion::standard(),(ms-150)/900));
+        if(asked){p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(here),y));}
         const auto mark=[&](double v,const QColor& ink){p.setPen(QPen(ink,2));p.drawLine(QPointF(at(v),y-9),QPointF(at(v),y+9));};
-        mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',2),QColor("#9fc4c4"),left);
+        double end=left-14;if(asked){mark(target_,QColor("#e8fffb"));end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',2),QColor("#9fc4c4"),left);}
         if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("Best for this gap length %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
         motion::drawGlow(p,QPointF(at(here),y),24,QColor("#ffd700"),.8*motion::bump(ms,500,ClimbMs));
         p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(here),y),7,7);
