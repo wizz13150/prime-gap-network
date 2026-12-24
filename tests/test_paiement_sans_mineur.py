@@ -241,6 +241,31 @@ class NothingToClaim(unittest.TestCase):
         with patch.object(worker, "build", side_effect=slow):
             self.followed(self.fx.produce(NUMBER), "in the background, right after the report")
 
+    def staged_again(self, request):
+        """The same report once more: the answer to the first sending was lost, the chain has settled it since."""
+        path = worker.compact_report_path(self.d.p.root, request)
+        client = self.handoff.cycle.client
+        with patch.object(client, "stage_compact_report", side_effect=WorkConnectionError("settled")), \
+                patch.object(client, "settled_compact_report", return_value=dict(height=441), create=True):
+            return self.handoff.cycle._stage_owned_compact_report(
+                "aa", self.f.g.tip, self.fx.core.reports[request], path, worker.read_state(path), self.handoff)[0]
+
+    def test_a_report_settled_while_its_answer_was_lost_still_sends_its_proofs(self):
+        """Common Fable audit, 24 Dec 2026, piece C."""
+        self.they_may_follow()
+        request = self.fx.produce(NUMBER)
+        self.handoff._rosettes_handed.clear()  # nothing said that the node kept them, and it did not
+        with closing(sqlite3.connect(self.f.path)) as db, db:
+            db.execute("DELETE FROM compact_gold_rosette_early")
+        self.assertTrue(self.staged_again(request)["report_included"])
+        self.followed(request, "its answer was lost, not its proofs")
+
+    def test_proofs_that_cannot_be_queued_never_stop_an_accepted_report(self):
+        request = self.fx.produce(NUMBER)
+        with patch.object(self.handoff, "_handover_rosettes", side_effect=OSError("disk")) as queued:
+            self.assertTrue(self.staged_again(request)["report_included"])
+        queued.assert_called_once()
+
     def test_a_report_sent_again_carries_the_proofs_already_built(self):
         """Fable audit, D6: the node that took the report first may never come back."""
         request = self.fx.produce(NUMBER)

@@ -2335,6 +2335,8 @@ class LightTicketCycle:
             confirmed = self.client.settled_compact_report(parent, owned.request, owned.owner)
             if confirmed is None:
                 raise
+            if audit_handoff is not None:  # its answer was lost: its near misses may still be here
+                audit_handoff.report_left(path, state, owned, kept=False)
             return {"report_included": True, "confirmed_report": confirmed}, signature
         if audit_handoff is not None:
             audit_handoff.report_left(path, state, owned, kept=bool(rosettes and staged.get("rosettes_kept")))

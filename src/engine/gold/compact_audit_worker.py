@@ -951,12 +951,15 @@ class CompactAuditHandoff:
     def report_left(self, path, state, report, *, kept):
         """Its report is accepted. kept: the node keeps its near misses too, nothing is left to send. Else their proofs
         were late, or the node is an older one: they follow at once, in the background, not at the next look of a
-        miner that may be switched off by then."""
+        miner that may be switched off by then. The node holds the report by now: nothing here may stop what follows."""
         if kept:
             with self._files:
                 self._rosettes_handed[report.request, state.get("report_root")] = None
-        else:
+            return
+        try:
             self._handover_rosettes(path, state, report, None)
+        except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+            pass  # offered again at its audit, as before
 
     def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
         prepared = self._rosette_path(path)
