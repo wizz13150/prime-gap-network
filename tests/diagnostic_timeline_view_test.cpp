@@ -128,6 +128,16 @@ int main(int argc, char** argv)
             pgn::ui::presentDiagnosticTimeline(own.get(), timeline(slow), timelineTracks(slow, now), now);
             const auto waited = rows->item(0, 2)->text().section('\n', 1);
             need(waited == QString::fromUtf8("after open: 2 min \u00b7 times: 2"), "a wait of the window: its hour and its count, the longest is in the sentence");
+            // A duration is left out only when the sentence gives that very one, and short ones keep their tenth.
+            const auto late = [&](double slept, double by) {
+                const QJsonArray woken{at(now - 20000, "resumed_from_sleep", {{"late_s", by}, {"slept_s", slept}})};
+                pgn::ui::presentDiagnosticTimeline(own.get(), timeline(woken), timelineTracks(woken, now), now);
+                return rows->item(0, 2)->text().section('\n', 1);
+            };
+            need(late(12, 2) == "late: 2 s", "2 s is not told by 12 s");
+            need(late(7500, 300) == "late: 5 min", "5 min is not told by 2 h 5 min");
+            need(late(12, 2.7) == "late: 2.7 s", "a short duration keeps its tenth");
+            need(late(12, 12).isEmpty(), "the same duration is not said twice");
             // Many short facts: the lines beyond the height are counted.
             QJsonObject many;
             for (int n = 0; n < 60; ++n) many.insert(QStringLiteral("fact_%1").arg(n, 2, 10, QLatin1Char('0')), n);

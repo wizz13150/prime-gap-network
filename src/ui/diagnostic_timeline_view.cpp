@@ -45,6 +45,7 @@ QColor toneColor(int tone)
 QString lasted(double seconds)
 {
     const auto s = qint64(seconds);
+    if (seconds > 0 && seconds < 10) return QStringLiteral("%1 s").arg(qRound64(seconds * 10) / 10.);  // "2.7 s"
     if (s < 60) return QStringLiteral("%1 s").arg(s);
     if (s < 3600) return QStringLiteral("%1 min").arg((s + 30) / 60);
     return QStringLiteral("%1 h %2 min").arg(s / 3600).arg(s % 3600 / 60);
@@ -53,6 +54,11 @@ QString lasted(double seconds)
 bool tellsNumber(const QString& sentence, const QString& number)
 {
     return QRegularExpression(QStringLiteral("(?<![0-9.])%1(?![0-9]|[.][0-9])").arg(QRegularExpression::escape(number))).match(sentence).hasMatch();
+}
+// Whether the sentence already gives this very duration: "2 s" is not told by "12 s", nor "5 min" by "2 h 5 min".
+bool tellsTime(const QString& sentence, const QString& time)
+{
+    return QRegularExpression(QStringLiteral("(?<![0-9.]|h )%1(?![0-9a-z])").arg(QRegularExpression::escape(time))).match(sentence).hasMatch();
 }
 // The facts recorded with an event, as words: "reason publisher unverified · before that 10 min". The record itself is
 // in the tooltip and in what Ctrl+C copies.
@@ -71,12 +77,12 @@ QString readableDetail(const QString& detail, const QString& sentence)
         }
         // A delay is told in seconds: "retry in: 2.5 s", not "retry in ms: 2500".
         if (key.endsWith(QLatin1String("_ms")) && i->isDouble()) {
-            const auto seconds = QString::number(i->toDouble() / 1000, 'g', 3);
-            if (!tellsNumber(sentence, seconds)) parts << key.chopped(3).replace('_', ' ') + ": " + seconds + " s";
+            const auto time = QString::number(i->toDouble() / 1000, 'g', 3) + " s";
+            if (!tellsTime(sentence, time)) parts << key.chopped(3).replace('_', ' ') + ": " + time;
             continue;
         }
         if (key.endsWith(QLatin1String("_s")) && i->isDouble() && i->toDouble() >= 0) {
-            if (const auto time = lasted(i->toDouble()); !sentence.contains(time)) parts << key.chopped(2).replace('_', ' ') + ": " + time;
+            if (const auto time = lasted(i->toDouble()); !tellsTime(sentence, time)) parts << key.chopped(2).replace('_', ' ') + ": " + time;
             continue;
         }
         const auto name = QString(key).replace('_', ' ');

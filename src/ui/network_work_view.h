@@ -1374,6 +1374,11 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
             connect(tree->model(),&QAbstractItemModel::rowsInserted,tree,[tree,styleEvidence](const QModelIndex& parent,int first,int last){styleEvidence(tree,parent,first,last);});
         // The names grow like the values, and the second column never goes beyond the right edge of a narrow panel.
         details_->setItemDelegateForColumn(0,new EvidenceValueDelegate(details_,0));details_->header()->setMinimumSectionSize(40);
+        // Rows that grow bring the vertical bar after the columns were laid out: the values then take the width that is left.
+        connect(details_->horizontalScrollBar(),&QScrollBar::rangeChanged,details_,[this](int,int beyond){
+            auto* header=details_->header();
+            if(beyond>0)header->resizeSection(1,qMax(header->minimumSectionSize(),details_->viewport()->width()-header->sectionSize(0)));
+        },Qt::QueuedConnection);
         details_->setItemDelegateForColumn(1,new EvidenceValueDelegate(details_,1));
         new EmptyHint(details_,"Choose a ticket in the table: its range, its report, its Gold and its two audits show here.\nEsc or a second click closes it.");
         content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
