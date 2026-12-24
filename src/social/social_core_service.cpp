@@ -521,10 +521,13 @@ QMap<QString,QVector<Waiting>> waiting;
    for(const auto& room:std::as_const(p.archive))for(const auto& s:room){p.archived.insert(s.id);++(s.side?p.archiveBeside:p.archivePlain);}
    p.archiveRead=true;const auto waiting=std::move(p.archiveWaiting);p.archiveWaiting.clear();for(const auto& r:waiting)p.keep(r);
    if(shelf.refused&&!p.purgeHeld){p.purgeHeld=true;const QPointer<CoreSocialService> weak(p.owner);const auto e=p.epoch;
-    QTimer::singleShot(PurgeAgainMs,p.owner,[weak,e]{if(!weak)return;auto& again=*weak->impl_;again.purgeHeld=false;if(again.running&&again.epoch==e)again.purgeArchive();});}
+    QTimer::singleShot(PurgeAgainMs,p.owner,[weak,e]{if(!weak)return;auto& again=*weak->impl_;again.purgeHeld=false;if(again.running&&again.epoch==e){again.purgeArchive();again.trimArchive();}});}
    p.nextRecall();p.purgeArchive();
   });
  }
+ // Past the number of lines or the weight the file may reach, it is written again without its oldest part.
+ void trimArchive(){
+  if((archivePlain>ArchiveLines||archiveBeside>ArchiveSideLines||(context.historyBytes>0&&archiveSize>context.historyBytes))&&archiveRead&&!recalling&&!purgeHeld&&running)readArchive();}
  // A conversation message that was just verified: one line more in the file.
  void keep(const Record& r){
   if(archivePath.isEmpty()||!r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))return;
@@ -542,7 +545,7 @@ QMap<QString,QVector<Waiting>> waiting;
   // The limits hold at every line added, not only when Horizon starts: past the number of lines or the weight the
   // file may reach, it is written again without its oldest quarter. (Not while a page is being read back from it,
   // nor while the disk refuses: it is then tried again later, as for a removed message.)
-  if((archivePlain>ArchiveLines||archiveBeside>ArchiveSideLines||(context.historyBytes>0&&archiveSize>context.historyBytes))&&archiveRead&&!recalling&&!purgeHeld&&running)readArchive();
+  trimArchive();
  }
  // A message that leaves the memory while its channel's history is being read from the disk stays with what was
  // read back, so that the conversation has no hole.

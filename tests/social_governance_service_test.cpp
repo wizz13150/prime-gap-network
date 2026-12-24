@@ -842,7 +842,11 @@ int main(int argc,char** argv){
   for(int n=0;n<30;++n)relay.add(eventBy(relay,og,"mining",words(n),base+n));
   expect(waitFor([&]{return holds(words(29));},30000),"The first heavy messages were not written on this computer");
   for(int n=30;n<90;++n)relay.add(eventBy(relay,og,"mining",words(n),base+n));
-  expect(waitFor([&]{const auto size=QFileInfo(file).size();return holds(words(89))&&size>0&&size<=24000;},40000),"The file kept on this computer passes its limit of weight while messages arrive");
+  // The file is watched by its size alone: a program that opens it again and again keeps Windows from replacing it
+  // (the service then tries again a moment later, which this trial must not prevent).
+  const auto shown=[&](int n){const auto page=chat(service,keeper.identity,"mining");for(const auto& e:page.entries)if(e.body.startsWith(QString("weighty message %1 ").arg(n)))return true;return false;};
+  expect(waitFor([&]{return shown(89);},40000),"The last heavy messages were not read");
+  expect(waitFor([&]{QFileInfo info(file);info.refresh();return info.size()>0&&info.size()<=24000;},40000),"The file kept on this computer passes its limit of weight while messages arrive");
   waitFor([]{return false;},800);
   expect(QFileInfo(file).size()<=24000&&holds(words(89))&&holds(words(80))&&!holds(words(0))&&!holds(words(20)),"Past its limit of weight, the file does not let its oldest messages go, or loses the latest");
   const auto page=chat(service,keeper.identity,"mining");bool latest=false;for(const auto& e:page.entries)latest|=e.body.startsWith("weighty message 89 ");
