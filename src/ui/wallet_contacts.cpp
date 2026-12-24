@@ -368,13 +368,21 @@ WalletContactsPage::WalletContactsPage(AddressBook& book, QWidget* parent) : QWi
     }
     emptyBox->addWidget(faces, 0, Qt::AlignHCenter);
     auto* welcome = walletLabel("Pay people by name");
+    welcome->setObjectName("pgn-contacts-welcome");
+    welcome->setWordWrap(false);
     welcome->setStyleSheet("font:600 18px 'Segoe UI';color:#e8fffb;");
     emptyBox->addWidget(welcome, 0, Qt::AlignHCenter);
     auto* explain = walletLabel("Save an address once with a name. Then type the name in Send, and read it in History instead of a long address.\n"
                                 "Your contacts stay on this computer and serve both wallets.");
+    explain->setObjectName("pgn-contacts-explain");
     explain->setAlignment(Qt::AlignHCenter);
     explain->setFixedWidth(480);
-    emptyBox->addWidget(explain, 0, Qt::AlignHCenter);
+    // Between two stretches, so that its height is worked out for its own width and not for that of the page.
+    auto* middle = new QHBoxLayout;
+    middle->addStretch();
+    middle->addWidget(explain);
+    middle->addStretch();
+    emptyBox->addLayout(middle);
     auto* start = new QHBoxLayout;
     auto* first = new QPushButton("Add your first contact");
     first->setObjectName("pgn-contacts-first");
@@ -612,6 +620,8 @@ void WalletContactsPage::presentSuggestions()
         ++shown;
     }
     suggestions_->setVisible(shown);
+    // Nothing to say beside an empty book: its first gesture then stands in the middle of the page.
+    card_->parentWidget()->setVisible(shown || !book_.contacts().isEmpty());
 }
 void WalletContactsPage::select(const QString& address)
 {

@@ -60,6 +60,10 @@ int main(int argc, char** argv)
         picture(window, "send-first-time");
         tab(window, "Contacts");
         picture(window, "contacts-empty");
+        for (const auto* name : {"pgn-contacts-welcome", "pgn-contacts-explain"}) {
+            const auto* words = see<QLabel>(window, name);
+            need(words->height() >= (words->wordWrap() ? words->heightForWidth(words->width()) : words->sizeHint().height()) && words->width() >= (words->wordWrap() ? 480 : words->sizeHint().width()), "the words of an empty book are whole");
+        }
         clicks = keys = 0;
         click(window, "pgn-contacts-first");
         need(dialog() && !see<QPushButton>(*dialog(), "pgn-contact-save")->isEnabled(), "an empty contact cannot be saved");

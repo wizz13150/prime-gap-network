@@ -848,12 +848,13 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
     addresses_->setRowCount(rows.size());
     addresses_->setColumnHidden(3, light_); // the Mining wallet gives no sum per address; History has every payment
     int chosen = -1, proposed = -1;
+    bool theirs = false; // an address made for payments, not one of Horizon's own
     for (int at = 0; at < rows.size(); ++at) {
         const auto row = rows[at].toObject();
         const auto amount = pgn::wallet::exactAtomicField(row, "amount");
         const auto label = row.value("label").toString(), address = row.value("address").toString();
         const bool used = light_ || (amount && *amount > 0) || !row.value("txids").toArray().isEmpty();
-        const QStringList cells{label.isEmpty() ? QString("—") : label, address, used ? "Used" : "Not used yet",
+        const QStringList cells{label.isEmpty() ? QString("—") : label, address, internalLabel(label) ? "For Horizon" : used ? "Used" : "Not used yet",
                                 amount ? pgn::wallet::formatAtomicPgn(*amount) : QString("—")};
         for (int column = 0; column < cells.size(); ++column) {
             auto* item = addresses_->item(at, column);
@@ -861,10 +862,11 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
             if (item->text() != cells[column]) item->setText(cells[column]);
             item->setToolTip(plainTip(cells[column]));
             if (column == 0) item->setData(Qt::UserRole, label);
-            if (column == 2) item->setForeground(used ? QColor("#9fc4c4") : QColor("#69efc5"));
+            if (column == 2) item->setForeground(used || internalLabel(label) ? QColor("#9fc4c4") : QColor("#69efc5"));
             if (column == 3) item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
         }
         if (address == shownAddress_) chosen = at;
+        theirs = theirs || !internalLabel(label);
         if (proposed < 0 && !internalLabel(label) && (light_ || !used)) proposed = at;
     }
     if (chosen < 0 && shownAddress_.isEmpty()) chosen = proposed;
@@ -873,7 +875,8 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
         showAddress(addresses_->item(chosen, 1)->text(), addresses_->item(chosen, 0)->data(Qt::UserRole).toString(), addresses_->item(chosen, 2)->text());
     } else if (shownAddress_.isEmpty() && !rows.isEmpty()) {
         addresses_->clearSelection();
-        addressState_->setText("Every address here has been used. Create a new one, or choose one in the list.");
+        addressState_->setText(theirs ? "Every address here has been used. Create a new one, or choose one in the list."
+                                      : "Create your first address below. The ones in the list are for Horizon itself: its chat and its public name.");
     }
     presentRequests();
 }
