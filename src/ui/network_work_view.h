@@ -821,7 +821,8 @@ private:
         askWaitingRosettes(display);
         rowsWithoutHour_=withoutHour;
         table_->setRowCount(renderedRows);
-        if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString());
+        if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString(),
+            !mine_&&number.isEmpty()&&query.isEmpty()&&hiddenStages_.isEmpty()&&offset_==0);
         // Sorting again re-lays every row out: only when a row came or went or a value of the sorted column changed.
         const bool touched=tableWrites_!=writes||rowsBefore!=renderedRows;
         if(sorting){if(touched&&(sortedWrites_!=sortedWrites||rowsBefore!=renderedRows))table_->setSortingEnabled(true);

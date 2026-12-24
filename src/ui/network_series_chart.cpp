@@ -814,8 +814,9 @@ NetworkSeriesChart::Hover NetworkSeriesChart::newestInView() const
     if (!hasData()) return found;
     const auto visible = visibleView();
     // The last value placed at or before the right edge, if it is in view.
+    double edge = visible.maxTimeMs;
     const auto last = [&](std::size_t count, const auto& timeAt, const auto& usable) -> std::optional<std::size_t> {
-        std::size_t index = SeriesLowerBound(count, timeAt, std::nextafter(visible.maxTimeMs, std::numeric_limits<double>::max()));
+        std::size_t index = SeriesLowerBound(count, timeAt, std::nextafter(edge, std::numeric_limits<double>::max()));
         while (index > 0 && timeAt(index - 1) >= visible.minTimeMs)
             if (usable(--index)) return index;
         return std::nullopt;
@@ -824,6 +825,8 @@ NetworkSeriesChart::Hover NetworkSeriesChart::newestInView() const
     found.sample = last(samples_.size(), [this](std::size_t i) { return samples_[i].timeMs; }, any);
     found.block = last(blocks_.size(), [this](std::size_t i) { return blocks_[i].timeMs; },
                        [this](std::size_t i) { return blocks_[i].value == blocks_[i].value; });
+    // The banner bears the hour of the block: the power it shows is the one of that hour, not a later one.
+    if (found.block) edge = blocks_[*found.block].timeMs;
     found.reading = last(readings_.size(), [this](std::size_t i) { return readings_[i].timeMs; },
                          [this](std::size_t i) { return bool(readings_[i].rate); });
     found.timeMs = found.block ? blocks_[*found.block].timeMs : found.sample ? samples_[*found.sample].timeMs
