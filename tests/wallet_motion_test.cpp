@@ -98,7 +98,7 @@ int main(int argc, char** argv)
             until([&] { return QApplication::activeModalWidget(); }, 3000, "the review opens");
             auto* go = dynamic_cast<WalletCountdownButton*>(see(*QApplication::activeModalWidget(), "pgn-wallet-review-send"));
             need(go && go->movement().moving() && !go->isEnabled(), "the three seconds are drawn");
-            if (!checks || pictures == 0) { go->movement().hold(1500); picture(window, "8-three-seconds"); go->movement().finish(); }
+            if (pictures == 0) { go->movement().hold(1500); picture(window, "8-three-seconds"); go->movement().finish(); }
             until([&] { return go->isEnabled(); }, 5000, "Send opens after three seconds");
             click(go);
         };
@@ -160,6 +160,7 @@ int main(int argc, char** argv)
         click(window, "pgn-wallet-error-details");
         need(!visible(window, "pgn-wallet-error-text"), "closed again");
         core.sendError.clear();
+        click(window, "pgn-wallet-amount");
         confirm();
         settle(20);
         send->movement().hold(500);

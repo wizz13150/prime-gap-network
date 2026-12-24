@@ -1,7 +1,7 @@
 #pragma once
-// The gestures the Wallet pages share, drawn with ui/motion.h: a contour that closes, a check, words that take the
-// place of others, figures that roll. Nothing here decides anything: each one is told a fact, and shows it.
-#include "ui/motion.h"
+// The gestures the Wallet pages share, drawn with ui/motion.h and ui/motion_paint.h: the button that sends, a
+// label whose figures roll. Nothing here decides anything: each one is told a fact, and shows it.
+#include "ui/motion_paint.h"
 #include <QLayout>
 #include <QPainter>
 #include <QPainterPath>
@@ -23,47 +23,6 @@ inline bool& walletAmountsHidden()
 }
 namespace ink {
 inline const QColor Mint("#69efc5"), Amber("#ffad4a"), Leaving("#7fd0ff"), Text("#e8fffb"), Second("#9fc4c4"), Raised("#0a2830"), Line("#256573"), Dark("#04161b"), Gold("#ffd46b");
-}
-inline QColor withAlpha(QColor color, qreal alpha) { color.setAlphaF(float(std::clamp(alpha, 0., 1.))); return color; }
-inline qreal softly(qreal x) { x = std::clamp(x, 0., 1.); return x * x * (3 - 2 * x); }
-// A part of the line around a rounded rectangle, from the middle of its top, clockwise: 0 nothing, 1 closed.
-inline void drawContour(QPainter& p, const QRectF& r, qreal radius, qreal from, qreal to, const QColor& color, qreal width = 2)
-{
-    if (to <= from) return;
-    QPainterPath path(QPointF(r.center().x(), r.top()));
-    path.arcTo(QRectF(r.right() - 2 * radius, r.top(), 2 * radius, 2 * radius), 90, -90);
-    path.arcTo(QRectF(r.right() - 2 * radius, r.bottom() - 2 * radius, 2 * radius, 2 * radius), 0, -90);
-    path.arcTo(QRectF(r.left(), r.bottom() - 2 * radius, 2 * radius, 2 * radius), 270, -90);
-    path.arcTo(QRectF(r.left(), r.top(), 2 * radius, 2 * radius), 180, -90);
-    path.closeSubpath();
-    QPen pen(color, width, Qt::SolidLine, to - from >= 1 ? Qt::FlatCap : Qt::RoundCap);
-    if (to - from < 1) {
-        const qreal whole = path.length() / width;
-        pen.setDashPattern({whole * (to - from), whole * 2});
-        pen.setDashOffset(-whole * from);
-    }
-    p.setPen(pen);
-    p.setBrush(Qt::NoBrush);
-    p.drawPath(path);
-}
-// The check, drawn as a hand does it: 0 nothing, 1 whole.
-inline void drawCheck(QPainter& p, QPointF at, qreal size, qreal done, const QColor& color, qreal width = 1.8)
-{
-    if (done <= 0) return;
-    const QPointF a = at + QPointF(-4.4, .2) * size, b = at + QPointF(-1.4, 3.4) * size, c = at + QPointF(4.8, -3.6) * size;
-    QPainterPath path(a);
-    path.lineTo(a + (b - a) * motion::part(done, 0, .36));
-    if (done > .36) path.lineTo(b + (c - b) * motion::part(done, .36, 1));
-    p.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.setBrush(Qt::NoBrush);
-    p.drawPath(path);
-}
-// Words that take the place of others: the former go up, the new ones come from below.
-inline void drawSwap(QPainter& p, const QRectF& r, const QString& before, const QString& now, qreal done, const QColor& beforeInk, const QColor& nowInk)
-{
-    const qreal step = p.fontMetrics().height() * .75;
-    if (done < 1) { p.setPen(withAlpha(beforeInk, 1 - done * 1.6)); p.drawText(r.translated(0, -step * done), Qt::AlignCenter, before); }
-    if (done > 0) { p.setPen(withAlpha(nowInk, done >= 1 ? 1 : done * 1.6 - .6)); p.drawText(r.translated(0, step * (1 - done)), Qt::AlignCenter, now); }
 }
 
 // The button that sends tells what becomes of the payment, where the eyes already are (8A): its contour is drawn while
@@ -116,23 +75,23 @@ protected:
         const qreal turn = before_ == Step::None ? motion::standard().valueForProgress(motion::part(ms, 0, 220)) : 1, sent = step_ == Step::Sent ? motion::standard().valueForProgress(motion::part(ms, 0, 320)) : 0;
         p.setPen(QPen(motion::between(motion::between(ink::Mint, ink::Line, turn), ink::Mint, sent), 1.2));
         p.setBrush(motion::between(motion::between(ink::Mint, ink::Raised, turn), QColor("#0c3a34"), sent));
-        p.drawRoundedRect(r, 8, 8);
-        const QColor line = stopped ? ink::Amber : withAlpha(ink::Mint, 1 - sent);
-        drawContour(p, r, 8, 0, contour(), line, 2.4);
+        p.drawRoundedRect(QRectF(rect()).adjusted(.6, .6, -.6, -.6), 8, 8);
+        const QColor line = stopped ? ink::Amber : motion::faded(ink::Mint, 1 - sent);
+        motion::drawEdge(p, r, 8, 0, contour(), line, 2.4);
         QPainterPath inside;
         inside.addRoundedRect(r, 8, 8);
         p.setClipPath(inside);
         if (step_ == Step::Sending && motion_.moving()) { // one light goes with the payment, and only one
             const qreal x = r.left() + r.width() * (ms / SendingMs * 1.6 - .6);
             QLinearGradient light(x, 0, x + r.width() * .6, 0);
-            light.setColorAt(0, withAlpha(ink::Leaving, 0));
-            light.setColorAt(1, withAlpha(ink::Leaving, .4));
+            light.setColorAt(0, motion::faded(ink::Leaving, 0));
+            light.setColorAt(1, motion::faded(ink::Leaving, .4));
             p.fillRect(QRectF(x, r.top(), r.width() * .6, r.height()), light);
         }
         const qreal change = motion::standard().valueForProgress(motion::part(ms, 0, step_ == Step::Sent ? 320 : 240));
-        drawSwap(p, r.translated(9 * sent, 0), words(before_), words(step_), change, before_ == Step::None ? motion::between(ink::Dark, ink::Text, turn) : ink::Text,
+        motion::swapText(p, r.translated(9 * sent, 0), Qt::AlignCenter, words(before_), words(step_), change, before_ == Step::None ? motion::between(ink::Dark, ink::Text, turn) : ink::Text,
                  stopped ? ink::Amber : step_ == Step::Sent ? ink::Mint : ink::Text);
-        if (step_ == Step::Sent) drawCheck(p, QPointF(r.center().x() - p.fontMetrics().horizontalAdvance(words(step_)) / 2. - 8, r.center().y()), 1, motion::part(ms, 130, 490), ink::Mint, 2);
+        if (step_ == Step::Sent) motion::drawCheck(p, QPointF(r.center().x() - p.fontMetrics().horizontalAdvance(words(step_)) / 2. - 8, r.center().y()), 1, motion::part(ms, 130, 490), ink::Mint, 2);
     }
     bool event(QEvent* event) override
     {
@@ -155,7 +114,7 @@ private:
     qreal contour() const
     {
         switch (step_) {
-        case Step::Signing: return .8 * softly(motion::part(elapsed(), 120, SigningMs));
+        case Step::Signing: return .8 * motion::soft(motion::part(elapsed(), 120, SigningMs));
         case Step::Signed: return motion::between(reached_, 1, motion_.at());
         case Step::Sending: case Step::Sent: return unsigned_ ? 0 : 1;
         case Step::Refused: case Step::Unknown: return reached_;
@@ -195,7 +154,7 @@ protected:
         if (!motion_.moving() || isEnabled()) return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        drawContour(p, QRectF(rect()).adjusted(1.2, 1.2, -1.2, -1.2), 8, 0, motion_.at(), ink::Mint, 2);
+        motion::drawEdge(p, QRectF(rect()).adjusted(1.2, 1.2, -1.2, -1.2), 8, 0, motion_.at(), ink::Mint, 2);
     }
 private:
     const int ms_;
@@ -272,7 +231,7 @@ inline void drawRoll(QPainter& p, const QPixmap& before, const QPixmap& after, c
     p.save();
     p.setClipRect(area);
     if (!same) {
-        const qreal u = softly(at);
+        const qreal u = motion::soft(at);
         piece(before, 0, wide, -area.height() * u, 1 - u);
         piece(after, 0, wide, area.height() * (1 - u), u);
         p.restore();
@@ -282,7 +241,7 @@ inline void drawRoll(QPainter& p, const QPixmap& before, const QPixmap& after, c
     for (qsizetype i = 0; i < to.size(); ++i) {
         // The last figure first, as a counter does.
         const qreal late = to.size() > 1 ? .35 * qreal(to.size() - 1 - i) / qreal(to.size() - 1) : 0;
-        const qreal u = from[i].character == to[i].character ? 1 : softly((at - late) / .65);
+        const qreal u = from[i].character == to[i].character ? 1 : motion::soft((at - late) / .65);
         const qreal width = i + 1 < to.size() ? to[i + 1].x - to[i].x : wide - to[i].x;
         if (u < 1) piece(before, to[i].x, width, -area.height() * u, 1 - u);
         piece(after, to[i].x, width, area.height() * (1 - u), u);
