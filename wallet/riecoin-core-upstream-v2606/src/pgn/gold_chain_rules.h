@@ -145,9 +145,9 @@ struct GoldChainRules {
     //    sets it: every node must run that Core before the time, an older one refuses a target that is no half merit.
     int64_t hourly_tenths_from{0};
     // Which rule sets the target of the hourly chains. 0: the hour alone (gold_hourly_target.h).
-    // > 0: from this median time past of the parent on, the steady target (gold_steady_target.h, 21 Dec 2026): the
-    //    audited tickets of the last hours, checked by the Golds, at every block, by 0.1. A Core update sets it: every
-    //    node must run that Core before the time, an older one refuses the blocks.
+    // > 0: from this median time past of the parent on, the steady target (gold_steady_target.h, 24 Dec 2026): the
+    //    audited tickets of the last hour, at every block, by 0.01. A Core update sets it: every node must run that
+    //    Core before the time, an older one refuses the blocks.
     int64_t steady_target_from{0};
     // Where the search goes on (Robert and Alex, 23 Dec 2026: back to 1.48e20 without a new chain, and never into the
     // numbers from 1.51e20 up, searched by somebody else).
@@ -232,9 +232,12 @@ constexpr bool SteadyTargetActive(const GoldChainRules& rules, int64_t parent_me
 // True when a block on top of `parent_median_time` pays a gap once only, as a Gold or as a rosette. The steady target
 // moves by hundredths, during a ticket too: a gap above the target of its ticket can lie below the one of its audit,
 // where it is a rosette, and meet the target again later. Both payments have their fact, and each refuses the other.
+// Not needed once the target of its start judges every gap of a ticket (ticket_target_from): a gap is then a Gold or a
+// rosette for good.
 constexpr bool OnePaymentPerGap(const GoldChainRules& rules, int64_t parent_median_time)
 {
-    return SteadyTargetActive(rules, parent_median_time);
+    return SteadyTargetActive(rules, parent_median_time) &&
+           !(rules.ticket_target_from > 0 && parent_median_time >= rules.ticket_target_from);
 }
 
 // True when a report placed on top of `parent_median_time` is judged with the target of the start of its ticket.
@@ -283,9 +286,9 @@ inline constexpr int32_t TicketRosettesFrom551f12d3{668};
 // 18 Dec 2026 20:00 UTC (21:00 in Paris): the testers have an hour to update Beta 134. Also in
 // src/engine/gold/gold_chain_rules.py (HOURLY_TENTHS_FROM_551F12D3).
 inline constexpr int64_t HourlyTenthsFrom551f12d3{1797624000};
-// The steady target (gold_steady_target.h). 0: not decided yet, Robert chooses the rule; the chain keeps its rules bit
-// for bit. The delivery sets the time here and in src/engine/gold/gold_chain_rules.py (STEADY_TARGET_FROM_551F12D3).
-inline constexpr int64_t SteadyTargetFrom551f12d3{0};
+// The steady target (gold_steady_target.h) from 24 Dec 2026 14:00 UTC (15:00 in Paris), median time of the parent
+// (Alex, 24 Dec 2026: six Golds an hour, Robert's count). Core alone holds it: a node tells its targets to its miners.
+inline constexpr int64_t SteadyTargetFrom551f12d3{1798120800};
 // Every miner audits every miner (Alex, 20 Dec 2026), from this claim height on 551f12d3. 0: not delivered yet, the
 // chain keeps its rules bit for bit. The delivery sets the height here, ahead of the tip.
 inline constexpr int32_t FreeAuditorsFrom551f12d3{668};
