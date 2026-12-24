@@ -1,5 +1,6 @@
 #pragma once
 #include "wallet/core_console_rpc.h"
+#include "ui/wallet_motion.h"
 #include "ui/core_console_commands.h"
 #include "ui/render/chart_chip.h"
 #include "ui/wallet_style.h"
@@ -140,7 +141,24 @@ private:
 // One line of the output: a command and its outcome, a JSON member, a line of text or a note.
 class ConsoleOutputDelegate final : public QStyledItemDelegate {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    static constexpr int OutMs = 260, BackMs = 700, NextRowMs = 70, RowMs = 200, Rows = 14;
+    explicit ConsoleOutputDelegate(QAbstractItemView* view) : QStyledItemDelegate(view), view_(view), motion_(new motion::Motion(view->viewport()))
+    {
+        motion_->onStep = [this] { view_->viewport()->update(moving()); };
+        motion_->onDone = [this] { if (answered_) asked_ = QPersistentModelIndex(); };
+    }
+    // A command has left for the node: a line goes out under it, then waits, still. Its answer brings the line to its
+    // end and unfolds, a line of text after the other. All of it can be read, copied and clicked from the first moment.
+    void sent(const QModelIndex& entry) { answered_ = failed_ = false; asked_ = entry; play(OutMs); }
+    void answered(const QModelIndex& entry, bool failed)
+    {
+        if (asked_ != entry) return;
+        answered_ = true;
+        failed_ = failed;
+        play(BackMs + Rows * NextRowMs);
+        if (!motion_->moving()) asked_ = QPersistentModelIndex();
+    }
+    motion::Motion& movement() { return *motion_; }
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
         return {option.rect.width(), ConsoleLine(index.data(ConsoleKindRole).toInt()) == ConsoleLine::Entry ? 30 : 23};
@@ -152,6 +170,12 @@ public:
         else if (option.state & QStyle::State_MouseOver) painter->fillRect(option.rect, ConsoleColours::hover());
         const QRect area = option.rect.adjusted(4, 0, -8, 0);
         const auto mono = consoleMonoFont(13);
+        if (asked_.isValid()) {
+            const qreal ms = motion_->at() * (answered_ ? BackMs + Rows * NextRowMs : OutMs);
+            if (asked_ == index) drawLine(painter, QRectF(option.rect), ms);
+            else if (answered_ && motion_->moving()) // the lines of the answer, in their order on the screen
+                painter->setOpacity(motion::part(ms, 150 + std::min(Rows, order(option.rect)) * NextRowMs, 150 + std::min(Rows, order(option.rect)) * NextRowMs + RowMs));
+        }
         switch (ConsoleLine(index.data(ConsoleKindRole).toInt())) {
         case ConsoleLine::Entry: {
             const auto state = ConsoleEntryState(index.data(ConsoleStateRole).toInt());
@@ -177,6 +201,32 @@ public:
         painter->restore();
     }
 private:
+    void play(int ms) { if (walletAmountsHidden()) motion_->finish(); else motion_->play(ms, QEasingCurve::Linear); }
+    // Its place under the command; the lines above it, older, do not take part.
+    int order(const QRect& line) const
+    {
+        const auto entry = view_->visualRect(asked_);
+        return line.top() <= entry.top() ? -10 : (line.top() - entry.bottom()) / 23;
+    }
+    QRect moving() const
+    {
+        const auto entry = view_->visualRect(asked_);
+        return answered_ ? QRect(0, entry.top(), view_->viewport()->width(), view_->viewport()->height() - entry.top()) : QRect(0, entry.top(), view_->viewport()->width(), entry.height());
+    }
+    void drawLine(QPainter* p, const QRectF& row, qreal ms) const
+    {
+        constexpr qreal Waits = .32;
+        const qreal left = row.left() + 4, wide = row.width() - 12, y = row.bottom() - 1;
+        const auto line = [&](qreal from, qreal to, const QColor& color) { p->fillRect(QRectF(left + wide * from, y - 1, wide * (to - from), 2), color); };
+        if (!answered_) return line(0, Waits * motion::soft(ms / OutMs), ConsoleColours::number());
+        const qreal back = motion::soft(ms / 300);
+        line(0, Waits, motion::faded(ConsoleColours::number(), 1 - back));
+        line(Waits * (1 - back), motion::between(Waits, 1, back), motion::faded(failed_ ? ConsoleColours::warning() : ConsoleColours::accent(), (back > 0 ? 1 : 0) * (1 - motion::part(ms, 400, BackMs))));
+    }
+    QAbstractItemView* view_;
+    motion::Motion* motion_;
+    QPersistentModelIndex asked_; // the command that waits, or whose answer has just come
+    bool answered_{}, failed_{};
     static QColor valueColour(const QModelIndex& index)
     {
         if (ConsoleEntryState(index.data(ConsoleStateRole).toInt()) == ConsoleEntryState::Failed) return ConsoleColours::text();
@@ -348,7 +398,8 @@ public:
         output_->setColumnCount(1);
         output_->setIndentation(18);
         output_->setUniformRowHeights(false);
-        output_->setItemDelegate(new ConsoleOutputDelegate(output_));
+        lines_ = new ConsoleOutputDelegate(output_);
+        output_->setItemDelegate(lines_);
         output_->setMouseTracking(true);
         output_->setSelectionMode(QAbstractItemView::SingleSelection);
         output_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -633,6 +684,7 @@ private:
         entry->setText(0, method);
         for (int i = 0; i + 1 < output_->topLevelItemCount(); ++i) output_->topLevelItem(i)->setExpanded(false);
         output_->scrollToItem(entry);
+        lines_->sent(output_->indexFromItem(entry));
         ++heldLines_;
         QElapsedTimer elapsed;
         elapsed.start();
@@ -676,6 +728,7 @@ private:
         trim();
         output_->setCurrentItem(entry);
         output_->scrollToItem(entry, QAbstractItemView::PositionAtTop);
+        lines_->answered(output_->indexFromItem(entry), !result);
         refreshCopy();
         setProperty("pgn_console_held_bytes", heldBytes_);
         setProperty("pgn_console_held_lines", heldLines_);
@@ -928,6 +981,7 @@ private:
     QPushButton *execute_{}, *copy_{}, *clear_{}, *referenceToggle_{};
     std::vector<QPushButton*> quick_;
     ConsoleOutputTree* output_{};
+    ConsoleOutputDelegate* lines_{};
     QFrame* reference_{};
     qsizetype heldBytes_{};
     int heldLines_{};
