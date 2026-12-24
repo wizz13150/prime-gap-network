@@ -32,7 +32,7 @@ int main(int argc, char** argv)
     app.setFont(QFont("Segoe UI", 10));
     QTemporaryDir temp;
     QCursor::setPos(5000, 5000);
-    const auto start = QDateTime::currentDateTimeUtc().addSecs(-4000);
+    const auto start = QDateTime::currentDateTimeUtc().addSecs(-40000);
     QVector<social::Entry> said;
     const auto say = [&](const QString& who, const QString& name, const QString& text) {
         social::Entry e; e.id = QString("%1").arg(said.size() + 1, 64, 16, QChar('0')); e.authorId = who; e.author = name; e.body = text; e.bbcode = true;
@@ -113,9 +113,9 @@ int main(int argc, char** argv)
     QCursor::setPos(5000, 5000); pass(30);
 
     // Reactions.
-    said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), {}, "2", false}};
+    said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), "Robert", "2", false}};
     view.refresh(); pass(1000);
-    said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), {}, "3", true}, {QString::fromUtf8("🎉"), {}, "1", false}};
+    said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), "Robert", "3", true}, {QString::fromUtf8("🎉"), "Mart", "1", false}};
     view.refresh(); pass(20);
     check(chat->reactions() && chat->reactions()->moving(), "a reaction moved nothing");
     for (const int ms : {130, 260, 380}) { chat->reactions()->hold(ms); pass(20); shot(&view, QString("44A-%1").arg(ms)); }
@@ -123,7 +123,7 @@ int main(int argc, char** argv)
     const auto chips = shot(chat->viewport(), "44A-end");
     chat->viewport()->update(); pass(60);
     check(shot(chat->viewport()) == chips, "a reaction does not end on its plain drawing");
-    said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), {}, "4", true}, {QString::fromUtf8("🎉"), {}, "1", false}};
+    said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), "Robert", "4", true}, {QString::fromUtf8("🎉"), "Mart", "1", false}};
     view.refresh(); paints.reset(); pass(900);
     std::cout << "44A: " << paints.count << " paintings, " << paints.mean() << " ms each, height " << paints.last.boundingRect().height() << std::endl;
     paints.reset(); pass(1000);
