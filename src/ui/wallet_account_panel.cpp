@@ -952,6 +952,11 @@ QWidget* WalletAccountPanel::historyPage()
     box->addLayout(tools);
     historyEmpty_ = emptyState("pgn-wallet-history-empty");
     box->addWidget(historyEmpty_);
+    historyReceive_ = new QPushButton("Show my address");
+    historyReceive_->setObjectName("pgn-wallet-history-receive");
+    historyReceive_->hide();
+    connect(historyReceive_, &QPushButton::clicked, this, [this] { showReceivingSetup(); });
+    box->addWidget(historyReceive_, 0, Qt::AlignLeft);
     auto* row = new QHBoxLayout;
     row->setSpacing(12);
     transactions_ = walletTable({"Date · local", "Type", "Address", "Amount · " + unit_, "State"}, {3});
@@ -1305,7 +1310,8 @@ void WalletAccountPanel::presentLatest()
         line.amount->setToolTip(walletEntryState(entry));
     }
     showHint(latestEmpty_, count ? QString{} : QString("Payments and mining rewards are listed here."));
-    showHint(historyEmpty_, count ? QString{} : QString("No transactions yet. Payments you receive or send are listed here. Your address is in Receive."));
+    showHint(historyEmpty_, count ? QString{} : QString("No transactions yet. Payments you receive or send are listed here."));
+    historyReceive_->setVisible(!count);
 }
 // A page of what was found: only these lines are ever made for the table.
 void WalletAccountPanel::presentPage()

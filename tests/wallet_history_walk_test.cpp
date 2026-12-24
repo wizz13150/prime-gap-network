@@ -62,6 +62,9 @@ int main(int argc, char** argv)
         tab(window, "History");
         need(text("pgn-wallet-history-empty").contains("No transactions yet") && !see<QPushButton>(window, "pgn-wallet-history-export")->isEnabled(), "an empty history says so, and there is nothing to export");
         picture(window, "empty");
+        click(window, "pgn-wallet-history-receive");
+        need(visible(window, "pgn-wallet-copy-address"), "one click leads an empty wallet to its address");
+        tab(window, "History");
 
         // 2. Every day.
         const auto sent = [&](int i) { return QString::number(0xb00 + i, 16).rightJustified(64, '2'); };
@@ -70,6 +73,7 @@ int main(int argc, char** argv)
                         FakeCore::entry("send", -30000000000LL, otherSpelling(robert), at(1, 100), 13, sent(5)), FakeCore::entry("generate", 1714285714286LL, mine, at(20, 100), 300, sent(6)),
                         FakeCore::entry("send", -40000000000LL, otherSpelling(robert), at(45, 100), 900, sent(7))};
         read();
+        need(!visible(window, "pgn-wallet-history-receive"), "the button leaves with the first payment");
         auto* table = see<QTableWidget>(window, "pgn-wallet-transactions");
         need(table->item(0, 0)->data(HistoryDay) == "Today" && !table->item(1, 0)->data(HistoryDay).isValid() && table->item(2, 0)->data(HistoryDay) == "Yesterday", "each day has its name, once");
         need(table->item(0, 3)->data(HistoryDay) == "+2.9999984700", "and its sum, fees included");

@@ -178,6 +178,7 @@ private:
     // History
     QWidget* historyPage_{};
     QLabel *historyStatus_{}, *historyEmpty_{};
+    QPushButton* historyReceive_{}; // an empty wallet starts by its address
     WalletNotice* unanswered_{};
     qint64 unansweredShown_{};
     QButtonGroup* kinds_{};
