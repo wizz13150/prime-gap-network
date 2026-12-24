@@ -192,6 +192,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
   ask();require(held,"The list already here is not said to be here");reply(QJsonObject{{"same",true},{"requests",1},{"nodes","0"}},{});require(scene->life().tickets.size()==500,"A list that has not moved is lost");
   // The minute that is said is never less than the one that is waited.
   ask();reply(list(100,2100),{});require(text("pgn-explorer-live-story").contains("about 2 minutes"),"A wait of 110 seconds is said to be a minute");
+  {ask();auto again=list(100,1000);again["requests"]=20;reply(again,{});require(text("pgn-explorer-live-story").contains("about 2 minutes"),"A reading done twice puts the next one at 100 seconds, and the page says a minute");}
+  ask();reply(QJsonObject{{"answered",false},{"slow",true}},"unavailable");require(text("pgn-explorer-live-story").contains("answers too slowly")&&!text("pgn-explorer-live-story").contains("has not answered"),"A slow node is said to be silent");
   // One node of two gave no list: the page does not say that nobody works. A refusal is not a silence.
   {auto one=list(100,0);one["absent"]=1;one["asked"]=2;ask();reply(one,{});require(!text("pgn-explorer-live-story").contains("Nobody")&&text("pgn-explorer-live-story").contains("1 of 2 nodes gave no list"),"A missing node passes for a network without tickets");}
   ask();reply(QJsonObject{{"answered",true}},"refused");require(text("pgn-explorer-live-story").contains("Your node answers, but")&&!text("pgn-explorer-live-story").contains("has not answered"),"A refusal is said to be a silence");

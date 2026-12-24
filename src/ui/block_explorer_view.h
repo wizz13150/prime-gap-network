@@ -447,12 +447,14 @@ class BlockExplorerView final:public QWidget {
         });
     }
     // Twelve questions a minute at most, whatever the number of tickets: the time to the next reading follows the pages of this one.
-    void workPause(bool many){workTimer_.setInterval(int(std::max({std::min<qint64>((ms()-workAsked_)*10,30000),qint64(workCalls_)*WorkPollMs,qint64(many?WorkManyMs:WorkPollMs)})));}
+    // workLate_: that time, and the reading itself when it is long. It is what the page says.
+    qint64 workLate_{};
+    void workPause(bool many){const auto reading=ms()-workAsked_;const auto next=std::max({std::min<qint64>(reading*10,30000),qint64(workCalls_)*WorkPollMs,qint64(many?WorkManyMs:WorkPollMs)});workTimer_.setInterval(int(next));workLate_=next+(reading>WorkPollMs?reading:0);}
     void workSame(){workBusy_=false;workPause(work_.value("leases").toArray().size()>WorkPageRows);workAt_=QDateTime::currentSecsSinceEpoch();workPartials_=0;if(std::exchange(workKept_,false)||!workProblem_.isEmpty()){workProblem_.clear();presentWork();}}
     // missing: why the tickets are not all there; empty when they are.
     void workRead(const QJsonObject& page,const QString& error,const QString& missing){
         workBusy_=false;const bool whole=missing.isEmpty();workPause(page.value("leases").toArray().size()>WorkPageRows);
-        workProblem_=error.isEmpty()?QString():work_.isEmpty()?"The work in progress cannot be read: "+error:page.value("answered").toBool()?nodeRefuses():nodeSilent();
+        workProblem_=error.isEmpty()?QString():work_.isEmpty()?"The work in progress cannot be read: "+error:page.value("slow").toBool()?nodeSlow():page.value("answered").toBool()?nodeRefuses():nodeSilent();
         if(error.isEmpty()){
             // Another source, or one node more or less: tickets come and go, and nothing happened to them.
             if(const auto nodes=page.value("nodes").toString();nodes!=workNodes_){workNodes_=nodes;live_->forget();}
@@ -470,13 +472,14 @@ class BlockExplorerView final:public QWidget {
     // With many tickets the node is asked less often: how late a change may show.
     QString workPace()const{
         if(work_.value("leases").toArray().size()<=WorkPageRows)return {};const auto rows=work_.value("leases").toArray().size();
-        const auto late=(std::max<qint64>(WorkWholeMs,(rows/WorkPageRows+1)*WorkPollMs)+59999)/60000;   // never less than the wait itself
+        const auto late=(std::max({qint64(WorkWholeMs),qint64(rows/WorkPageRows+1)*WorkPollMs,workLate_})+59999)/60000;   // never less than the wait itself
         return QString(" With this many tickets, a change can take about %1 to show.").arg(late<=1?QString("a minute"):QString("%1 minutes").arg(late));
     }
     QString nodeSilent()const{
         if(nodeQuiet_&&nodeStarting_)return workAt_>0?"Your node is starting. What is shown is from "+workHour()+".":QString("Your node is starting. The scene starts with its first answer.");
         return workAt_>0?"The node has not answered since "+workHour()+(workBehind_?". A Gold came since: the tickets of this block appear with its next answer.":". What is shown is its last answer."):QString("The node has not answered yet. The scene starts with its first answer.");
     }
+    QString nodeSlow()const{return "Your node answers too slowly: its tickets did not come in within a minute. What is shown is from "+workHour()+".";}
     QString nodeRefuses()const{return "Your node answers, but it cannot give the tickets of this block now. What is shown is from "+workHour()+".";}
     // Some of the known nodes gave no list: their tickets are not here, and the page does not say that nobody works.
     QString workAbsent()const{const int absent=work_.value("absent").toInt(),asked=work_.value("asked").toInt();return absent>0?QString("%1 of %2 nodes gave no list").arg(absent).arg(asked):QString();}
