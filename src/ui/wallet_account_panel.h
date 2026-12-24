@@ -79,7 +79,8 @@ private:
     QHash<QString, bool> leaving_; // payments sent, and whether they waited for their block at the last reading
     // One reading of the history, page after page, after the entries of `base`. joining: it stops at the entries already
     // known, when they are deep.
-    struct HistoryReading { std::shared_ptr<const WalletHistoryRead> base; QList<QJsonArray> pages; int skip{}; bool joining{}; qsizetype count{}; };
+    struct HistoryReading { std::shared_ptr<const WalletHistoryRead> base; QList<QJsonArray> pages; int skip{}; bool joining{}; qsizetype count{}; quint64 turn{}; };
+    void startHistory(quint64 generation, HistoryReading reading); // instead of the one on its way, whose answers are not listened to any more
     void readHistory(quint64 generation, std::shared_ptr<HistoryReading> reading);
     void readOlder(int wanted);
     void historyFailed(const QString& why);
@@ -223,6 +224,7 @@ private:
     // Nothing turns for a node that is not there, and nothing turns for ever.
     NodePresence node_;
     QString nodeTrouble();
-    quint64 refreshGeneration_{}, providerGeneration_{};
+    quint64 refreshGeneration_{}, providerGeneration_{}, historyReading_{};
+    bool readingHistory_{};
 };
 }
