@@ -90,13 +90,13 @@ class ArchiveLane:
         return True
 
     def _report(self, error):
-        text = str(error)
-        if getattr(error, "filename", None):  # the name first: the end of a long path was cut
-            text = f"{Path(error.filename).name}: {error.strerror} ({Path(error.filename).parent})"
         try:
+            text = str(error)
+            if isinstance(getattr(error, "filename", None), (str, Path)):  # the name first: the end of a long path was cut
+                text = f"{Path(error.filename).name}: {error.strerror} ({Path(error.filename).parent})"
             self.notice(dict(type="notice", message="Completed-ticket cleanup deferred: " + text[:300]))
         except Exception:
-            # Presentation failure does not stop cleanup of already durable work.
+            # A failure to say it does not stop cleanup of already durable work.
             pass
 
     @staticmethod

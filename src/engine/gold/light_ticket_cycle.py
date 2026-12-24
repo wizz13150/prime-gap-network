@@ -1914,8 +1914,13 @@ class LightTicketCycle:
         return [retained[key] for key in sorted(retained)]
 
     def _note_gold(self, event, body, row, **facts):
-        """One line of the Gold journal of this PC. `row` is the gap: its size and merit are written, not its place."""
+        """One line of the Gold journal of this PC. `row` is the gap, its size and merit are written, not its place; or a
+        reading that gives several. Whatever fails here, the reading included, the publication never sees it."""
         try:
+            if callable(row):
+                for found in row():
+                    self._note_gold(event, body, found, **facts)
+                return
             journal = self.__dict__.get("_gold_journal")
             if journal is None:
                 journal = self.__dict__["_gold_journal"] = GoldJournal(self.outbox.root, "miner")
@@ -2418,8 +2423,7 @@ class LightTicketCycle:
         sealed, body = self._retained_report(ticket, root)
         if body["genesis"] != self.client.genesis or body["request_id"] != request or body["ticket"] != ticket:
             raise ValueError("Compact Gold report differs from the local ticket")
-        for found in self._legacy_gold_candidates(body):
-            self._note_gold("found", body, found)
+        self._note_gold("found", body, lambda: self._legacy_gold_candidates(body))
         placement_height = None
         if rules_for(self.client.genesis).autonomous_audits_from:
             status = self.client.status()
@@ -2618,10 +2622,11 @@ class LightTicketCycle:
         if (report["genesis"] != self.client.genesis or report["request_id"] != intent["request_id"]
                 or report["ticket"] != ticket):
             raise ValueError("Retained Gold publication differs from its ticket")
-        gold = intent.get("gold_candidate") or max(
-            report["computed"]["best"], key=lambda row: int(row["gap"]) / log(int(row["lower_prime"])), default=None)
+        def gold():
+            return [intent.get("gold_candidate") or max(
+                report["computed"]["best"], key=lambda row: int(row["gap"]) / log(int(row["lower_prime"])))]
         def note(event, **facts):
-            self._note_gold(event, report, gold, parent=intent["parent"], height=intent["height"], **facts)
+            self._note_gold(event, report, gold, parent=intent.get("parent"), height=intent.get("height"), **facts)
         note("sent")
         try:
             options = (dict(claim=intent["claim"], audit_receipts=intent["audit_receipts"])

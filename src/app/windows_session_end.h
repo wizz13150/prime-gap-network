@@ -29,10 +29,11 @@ public:
     SessionEnd(std::function<void()> begin, std::function<bool()> nodeStopped, int limitMs = SessionEndLimitMs,
                int closeMs = SessionEndCloseMs)
         : begin_(std::move(begin)), nodeStopped_(std::move(nodeStopped)), limitMs_(limitMs), closeMs_(closeMs) {}
-    // Windows says it once to every window of Horizon: the first one waits, the others have nothing to add.
-    void ended()
+    // Windows says it once to every window of Horizon: the first one waits, the others have nothing to add. True for the
+    // one that waited.
+    bool ended()
     {
-        if (started_) return;
+        if (started_) return false;
         started_ = true;
         begin_();
         QEventLoop waiting;
@@ -45,6 +46,7 @@ public:
         });
         look.start(20);
         waiting.exec();
+        return true;
     }
 
 private:
@@ -76,10 +78,11 @@ public:
             return true;
         }
         if (received->message == WM_ENDSESSION) {
-            if (received->wParam) end_.ended();
-            ShutdownBlockReasonDestroy(reinterpret_cast<HWND>(window_()));
+            // The reason stays until the wait is over: another window is told meanwhile. Then Qt says that Horizon ends.
+            const bool waited = received->wParam && end_.ended();
+            if (waited || !received->wParam) ShutdownBlockReasonDestroy(reinterpret_cast<HWND>(window_()));
             if (result) *result = 0;
-            return true;
+            return !waited;
         }
 #else
         Q_UNUSED(message);
