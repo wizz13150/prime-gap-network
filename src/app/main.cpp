@@ -103,6 +103,7 @@
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
 #include "ui/block_explorer_view.h"
+#include "ui/wallet_contacts.h"
 #include "ui/network_footer_storage.h"
 #include "wallet/core_block_source.h"
 #include "wallet/core_link_state.h"
@@ -1649,11 +1650,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
   // The Explorer names a miner as the chat does, and measures a Gold against the world records RESULTS keeps. Read only.
   explorer->minerName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& script){return weak?weak->property("pgn_miner_names").toHash().value(script).toString():QString{};};
+  // The names of the user's address book come first, and a miner is added to it from the Explorer.
+  auto& contacts=pgn::wallet::AddressBook::shared(testnetMode);explorer->contactName=[&contacts](const QString& script){return contacts.nameOf(script);};
+  explorer->onContact=[explorer,testnetMode](const QString& address,const QString& name){pgn::ui::openContactDialog(explorer,testnetMode,address,name);};
+  contacts.watch(explorer,[explorer]{explorer->contactsChanged();});
   explorer->worldRecords=[file=pgn::app::mutableDataRoot(root)+"/testnet/record-reference.json"]{
    pgn::ui::BlockExplorerView::PublicRecords list;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return list;list.readAt=QDateTime::fromString(known.observedUtc,Qt::ISODateWithMs);list.source=known.sourceUrl;
-   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(const double start=it.value().toDouble();start>2)list.merits.insert(it.key(),it.key()/std::log(start));
+   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(it.value().size()>1){list.merits.insert(it.key(),pgn::ui::rewards::detail::merit(it.key(),it.value()));list.starts.insert(it.key(),it.value());}
    return list;};
-  if(networkWork)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](auto done){if(work&&work->latestPageReader)work->latestPageReader(0,std::move(done));else done({},"the page of tickets is closed");};
+  if(networkWork)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int offset,auto done){if(work&&work->latestPageReader)work->latestPageReader(offset,std::move(done));else done({},"the page of tickets is closed");};
   if(networkWork){
    // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).
    networkWork->readRewardsBatch=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QStringList& numbers,const QStringList& requests,std::function<void(pgn::ui::NetworkWorkView::RewardsBatch)> done){

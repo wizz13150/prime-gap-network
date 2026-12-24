@@ -7,7 +7,9 @@
 #include <QFileInfo>
 #include <QThreadPool>
 #include "ui/reward_sqlite.h"
+#include <QDateTime>
 #include <QSet>
+#include <QTimeZone>
 #include <QVariant>
 #include <algorithm>
 #include <atomic>
@@ -55,16 +57,29 @@ public:
         if(!QDir().mkpath(directory))return false;
         path_=QDir(directory).filePath(genesis.left(16)+"-rewards.sqlite");
         if(attach())return true;
-        // Damaged or of another chain or format: it only repeats the chain, so it starts again empty.
-        close();for(const auto* end:{"","-wal","-shm"})QFile::remove(path_+QString::fromLatin1(end));
+        // Damaged or of another chain or format: it only repeats the chain, so it starts again empty. A file that another
+        // program holds, a full disk or a disk that errs says nothing against what the file keeps: it stays as it is.
+        const bool worthless=why_==SQLITE_CORRUPT||why_==SQLITE_NOTADB||why_==SQLITE_ERROR||why_==SQLITE_MISMATCH||why_==SQLITE_CONSTRAINT;
+        close();if(!worthless)return false;
+        for(const auto* end:{"","-wal","-shm"})QFile::remove(path_+QString::fromLatin1(end));
         return attach();
     }
+    // The last opening was refused because another program holds the file: it is worth trying again.
+    bool held()const{return !open_&&(why_==SQLITE_BUSY||why_==SQLITE_LOCKED);}
     // The same file, read beside the interface by the thread that opens it here. Nothing for a store kept in memory.
     QString file()const{return path_==":memory:"?QString{}:path_;}
     bool openToRead(const QString& file){
         close();if(file.isEmpty())return false;path_=file;
         if(sqlite3_open_v2(file.toUtf8().constData(),&db_,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
         sqlite3_busy_timeout(db_,1000);return open_=true;
+    }
+    // A store kept in memory, copied whole: another thread then reads the copy while the interface goes on.
+    QByteArray image()const{sqlite3_int64 size=0;auto* raw=open_?sqlite3_serialize(db_,"main",&size,0):nullptr;const QByteArray copy=raw?QByteArray(reinterpret_cast<const char*>(raw),qsizetype(size)):QByteArray();sqlite3_free(raw);return copy;}
+    bool openImage(const QByteArray& image){
+        close();if(image.isEmpty())return false;path_=":memory:";
+        if(sqlite3_open_v2(":memory:",&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
+        auto* raw=static_cast<unsigned char*>(sqlite3_malloc64(sqlite3_uint64(image.size())));if(!raw){close();return false;}std::copy(image.cbegin(),image.cend(),reinterpret_cast<char*>(raw));
+        if(sqlite3_deserialize(db_,"main",raw,image.size(),image.size(),SQLITE_DESERIALIZE_FREEONCLOSE|SQLITE_DESERIALIZE_READONLY)!=SQLITE_OK){close();return false;}return open_=true;
     }
     // The same file, for the thread that keeps the pages of reports: the interface never waits for that write.
     bool openToKeepReports(const QString& file){
@@ -242,7 +257,7 @@ public:
         const auto count=[&](const char* sql,std::initializer_list<QVariant> values){q.prepare(QString::fromLatin1(sql));for(const auto& v:values)q.addBindValue(v);const qint64 n=q.exec()&&q.next()?q.value(0).toLongLong():-1;q.finish();return n;};
         s.weekGolds=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<=? AND time>?",{height,time-WeekSeconds});s.weekBetter=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<? AND time>? AND merit>?",{height,time-WeekSeconds,s.merit});
         s.chainBetter=count("SELECT COUNT(*) FROM award WHERE grp=0 AND height<? AND merit>=?",{height,s.merit});s.nth=count("SELECT COUNT(DISTINCT height) FROM award WHERE grp=0 AND height<=? AND owner=?",{height,text(s.owner)});
-        q.setForwardOnly(true);q.prepare("SELECT owner FROM award WHERE grp=0 AND height<=? ORDER BY height DESC,position");q.addBindValue(height);if(q.exec())while(q.next()&&q.value(0).toString()==s.owner)++s.streak;
+        q.setForwardOnly(true);q.prepare("SELECT owner,height FROM award WHERE grp=0 AND height<=? ORDER BY height DESC,position");q.addBindValue(height);int last=-1;if(q.exec())while(q.next()&&q.value(0).toString()==s.owner){const int h=q.value(1).toInt();s.streak+=h!=last;last=h;}
         s.read=s.weekGolds>=0&&s.weekBetter>=0&&s.chainBetter>=0&&s.nth>=0;return s;
     }
     // The Gold blocks these miners found, newest first, and how many there are.
@@ -281,17 +296,23 @@ public:
         q.prepare("SELECT "+columns()+",best FROM award INDEXED BY award_merit WHERE grp=0 AND merit IS NOT NULL"+QString(since>0?" AND time>?":"")+" ORDER BY merit DESC,height LIMIT ? OFFSET ?");if(since>0)q.addBindValue(since);q.addBindValue(limit);q.addBindValue(offset);
         if(q.exec())while(q.next()){Best b;b.gold=award(q);if(!q.value(14).isNull())b.before=q.value(14).toDouble();out.append(b);}return out;
     }
+    // How many Golds of a period answer yes, all of them and not one page.
+    template<class Asks> qint64 goldsThat(Asks asks,qint64 since=0)const{
+        qint64 n=0;if(!open_)return n;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT gap,lower,merit FROM award WHERE grp=0 AND merit IS NOT NULL AND time>?");q.addBindValue(since);
+        if(q.exec())while(q.next())n+=asks(quint64(q.value(0).toLongLong()),q.value(1).toString(),q.value(2).toDouble());return n;
+    }
     // The feats of a period, from its Golds read once in chain order.
     struct Feats { qint64 golds{};int bestHeight{};double best{std::nan("")};QString streakOwner;int streak{},streakEnd{};qint64 fastest{-1},slowest{-1};int fastestHeight{},slowestHeight{};QString day;int dayGolds{},dayHeight{}; };
-    Feats feats(qint64 since,qint64 dayOffset=0)const{
+    // A day is a day of this zone, the days of 23 and 25 hours included.
+    Feats feats(qint64 since,const QTimeZone& zone=QTimeZone::utc())const{
         Feats f;if(!open_)return f;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,owner,merit FROM award WHERE grp=0 AND time>? GROUP BY height ORDER BY height");q.addBindValue(since);if(!q.exec())return f;
-        QString last;int run=0,before=0;qint64 at=0;QMap<qint64,QPair<int,int>> days;
+        QString last;int run=0,before=0;qint64 at=0,dayFrom=0,dayTo=0,dayKey=0;QMap<qint64,QPair<int,int>> days;
         while(q.next()){const int h=q.value(0).toInt();const auto time=q.value(1).toLongLong();const auto who=q.value(2).toString();++f.golds;if(!q.value(3).isNull()&&!(q.value(3).toDouble()<=f.best)){f.best=q.value(3).toDouble();f.bestHeight=h;}
             run=who==last&&h==before+1?run+1:1;last=who;if(run>f.streak){f.streak=run;f.streakOwner=who;f.streakEnd=h;}
             // A block may be dated before the one it follows: such a pair says nothing of a speed.
             if(before==h-1&&at>0&&time>at){const auto took=time-at;if(f.fastest<0||took<f.fastest){f.fastest=took;f.fastestHeight=h;}if(took>f.slowest){f.slowest=took;f.slowestHeight=h;}}before=h;at=time;
-            auto& day=days[(time+dayOffset)/86400];if(!day.first++)day.second=h;}
-        for(auto it=days.cbegin();it!=days.cend();++it)if(it->first>f.dayGolds){f.dayGolds=it->first;f.dayHeight=it->second;f.day=QDateTime::fromSecsSinceEpoch(it.key()*86400).toUTC().toString("yyyy-MM-dd");}
+            if(time<dayFrom||time>=dayTo){const auto date=QDateTime::fromSecsSinceEpoch(time,zone).date();dayFrom=date.startOfDay(zone).toSecsSinceEpoch();dayTo=date.addDays(1).startOfDay(zone).toSecsSinceEpoch();dayKey=date.toJulianDay();}auto& day=days[dayKey];if(!day.first++)day.second=h;}
+        for(auto it=days.cbegin();it!=days.cend();++it)if(it->first>f.dayGolds){f.dayGolds=it->first;f.dayHeight=it->second;f.day=QDate::fromJulianDay(it.key()).toString("yyyy-MM-dd");}
         return f;
     }
     // What two miners are compared on.
@@ -377,16 +398,17 @@ private:
             sqlite3_close_v2(db);busy->store(false);});
     }
     bool attach(){
-        const auto file=path_.toUtf8();
+        why_=SQLITE_OK;const auto file=path_.toUtf8();
         if(sqlite3_open_v2(file.constData(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){
-            error_=db_?QString::fromUtf8(sqlite3_errmsg(db_)):QString("cannot open %1").arg(path_);return false;}
+            error_=db_?QString::fromUtf8(sqlite3_errmsg(db_)):QString("cannot open %1").arg(path_);why_=db_?sqlite3_errcode(db_):SQLITE_NOMEM;return false;}
+        sqlite3_busy_timeout(db_,2000);  // the opening runs beside the interface; the writes that follow wait 250 ms
         auto db=base();SqlQuery q(db);
-        const auto failed=[&]{error_=db.error();return false;};
-        for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA wal_autocheckpoint=0","PRAGMA journal_size_limit=2097152","PRAGMA busy_timeout=250","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
+        const auto failed=[&]{error_=db.error();if(why_==SQLITE_OK)why_=sqlite3_errcode(db_);return false;};
+        for(const auto* sql:{"PRAGMA journal_mode=WAL","PRAGMA synchronous=NORMAL","PRAGMA wal_autocheckpoint=0","PRAGMA journal_size_limit=2097152","CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value) WITHOUT ROWID"})
             if(!q.exec(QString::fromLatin1(sql)))return failed();
         // Another format may hold tables of the same name: the identity is read before anything else is created.
         auto identity=meta(db,"identity");if(identity.isValid()&&identity.toString()==before_){if(!renumber(db))return failed();identity=identity_;}
-        if(identity.isValid()&&identity.toString()!=identity_){error_="another chain or format";return false;}
+        if(identity.isValid()&&identity.toString()!=identity_){error_="another chain or format";why_=SQLITE_MISMATCH;return false;}
         for(const auto* sql:{
             "CREATE TABLE IF NOT EXISTS block(height INTEGER PRIMARY KEY,hash TEXT NOT NULL,time INTEGER NOT NULL,target INTEGER NOT NULL,gold INTEGER NOT NULL,explained INTEGER NOT NULL,problem TEXT NOT NULL)",
             "CREATE INDEX IF NOT EXISTS block_unexplained ON block(height) WHERE explained=0",
@@ -408,7 +430,7 @@ private:
         if(!q.exec("CREATE INDEX IF NOT EXISTS award_record ON award(height DESC) WHERE grp=0 AND "+record()))return failed();
         if(!identity.isValid()&&!setMeta(db,"identity",identity_))return failed();
         int lines=0;if(q.exec("SELECT IFNULL(MAX(height),0) FROM summary")&&q.next())lines=q.value(0).toInt();q.finish();if(!summarise(db,lines+1))return failed();
-        return open_=true;
+        sqlite3_busy_timeout(db_,250);return open_=true;
     }
     // One transaction: the numbers of the awards, of the reports and of the rosettes still waiting, and the new format.
     bool renumber(SqlBase& db){
@@ -416,12 +438,12 @@ private:
         for(const auto* table:{"award","report"})
             done=done&&(!hasTable(db,table)||q.exec(QString("UPDATE %1 SET ticket_number=CAST(CAST(ticket_number AS INTEGER)+%2 AS TEXT) WHERE ticket_number<>''").arg(QString::fromLatin1(table),by)));
         const auto kept=meta(db,"ledger").toByteArray();
-        if(done&&!kept.isEmpty()){Ledger ledger{Policy{}};done=ledger.restore(kept);if(done){ledger.shiftTickets(MovedTickets);done=setMeta(db,"ledger",ledger.save());}}
-        if(done&&setMeta(db,"identity",identity_)&&db.commit())return true;db.rollback();return false;
+        if(done&&!kept.isEmpty()){Ledger ledger{Policy{}};done=ledger.restore(kept);if(!done)why_=SQLITE_CORRUPT;if(done){ledger.shiftTickets(MovedTickets);done=setMeta(db,"ledger",ledger.save());}}
+        if(done&&setMeta(db,"identity",identity_)&&db.commit())return true;if(why_==SQLITE_OK)why_=sqlite3_errcode(db_);db.rollback();return false;
     }
     static qint64 era(SqlBase& db){return meta(db,"era").toLongLong();}
     static bool hasTable(SqlBase& db,const char* name){SqlQuery q(db);q.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");q.addBindValue(QString::fromLatin1(name));return q.exec()&&q.next();}
-    sqlite3* db_{};QString path_,identity_,before_,error_;bool open_{},joins_{};qint64 pass_{},era_{-1};
+    sqlite3* db_{};QString path_,identity_,before_,error_;bool open_{},joins_{};int why_{};qint64 pass_{},era_{-1};
     std::shared_ptr<std::atomic_bool> tidying_{std::make_shared<std::atomic_bool>(false)};
 };
 }

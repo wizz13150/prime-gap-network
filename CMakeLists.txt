@@ -237,7 +237,9 @@ target_compile_features(pgn-throttle-badge-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-throttle-badge-test PRIVATE Qt6::Gui)
 add_test(NAME throttle-badge COMMAND pgn-throttle-badge-test)
 set_tests_properties(throttle-badge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-find_package(SQLite3 REQUIRED)
+# 3.36 is the first version with sqlite3_serialize on by default (Explorer, a store kept in memory). Shipped on Windows:
+# 3.53.4; Ubuntu 24.04: 3.45.1.
+find_package(SQLite3 3.36 REQUIRED)
 # FindSQLite3 and SDK config packages expose the same C library under two
 # target names. Preserve the SDK target when present; otherwise alias the
 # module target for CMake versions supported by this project.

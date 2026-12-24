@@ -174,7 +174,14 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      Store other;require(other.open(folder.path(),genesis,"another policy")&&!other.last(),"blocks of another policy were kept");other.close();
      QFile damaged(folder.filePath(genesis.left(16)+"-rewards.sqlite"));require(damaged.open(QIODevice::WriteOnly)&&damaged.write(QByteArray(9000,'x'))==9000,"fixture");damaged.close();
      Store repaired;require(repaired.open(folder.path(),genesis,"policy")&&!repaired.last()&&repaired.add(k1,28*65536,one.save())&&repaired.last(),"a damaged store was not replaced");
-     Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");}
+     // Another program holds the file, or the disk is full: nothing of it is lost, and the next opening finds it whole.
+     {const auto path=folder.filePath(genesis.left(16)+"-rewards.sqlite");repaired.close();
+      sqlite3* other=nullptr;require(sqlite3_open(path.toUtf8().constData(),&other)==SQLITE_OK&&sqlite3_exec(other,"PRAGMA locking_mode=EXCLUSIVE;BEGIN EXCLUSIVE",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture");
+      const auto before=QFileInfo(path).size();Store refused;require(!refused.open(folder.path(),genesis,"policy")&&refused.held()&&QFileInfo(path).size()==before&&before>0,"a file held by another program was emptied");
+      sqlite3_exec(other,"ROLLBACK",nullptr,nullptr,nullptr);sqlite3_close(other);
+      Store back;require(back.open(folder.path(),genesis,"policy")&&back.last()&&!back.held(),"the kept blocks were lost with the lock");}
+     Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");
+     Store copy;require(copy.openImage(memory.image())&&copy.totals().golds==1&&copy.file().isEmpty(),"a store in memory cannot be read by another thread");}
     // Back to 1.48e20 on the same chain (23 Dec 2026): a store kept before is renumbered in place, never read again.
     {QTemporaryDir folder;const QString genesis="551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd";
      using Store=rewards::RewardStore;rewards::Ledger one(*parsed);rewards::BlockRewards k1,k2,k3;
@@ -216,6 +223,20 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       int read=0;view.onRewardsRead=[&]{++read;};tip=36;view.followTip(tip);settle(view);
       require(coinbases==3&&read>0,"tab 02 does not read the blocks that arrive while it is open");
       view.followTip(tip);view.followTip(tip-1);settle(view);require(coinbases==3,"the same tip is read twice");}
+     // The Records page beside the public list: all the Golds are counted, not those of the page, a Gold already listed does not
+     // beat itself, and the date of the list reads the same in every country. No message of Qt about a missing place either.
+     {tip=36;opened();sqlite3* raw{};require(sqlite3_open(QDir(folder.path()).filePath(genesis.left(16)+"-rewards.sqlite").toUtf8().constData(),&raw)==SQLITE_OK,"fixture file");
+      const auto gold=[&](int n,int gap,const char* lower){const auto sql=QString("INSERT INTO award(height,position,block,time,kind,grp,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,pot,shares) VALUES(%1,%2,'%3',1700000000,0,0,100,'aa','r%2','%2',%4,'%5',%6,%1,0,0)").arg(1+n%30).arg(500+n).arg(hashOf(1+n%30)).arg(gap).arg(QString(lower)).arg(rewards::detail::merit(gap,lower),0,'g',17);require(sqlite3_exec(raw,sql.toUtf8().constData(),nullptr,nullptr,nullptr)==SQLITE_OK,"fixture Gold");};
+      gold(0,1500,"150000000000000000001");for(int n=1;n<=129;++n)gold(n,1300,"150000000000000000001");
+      static int warned;warned=0;const auto before=qInstallMessageHandler([](QtMsgType,const QMessageLogContext&,const QString& text){warned+=text.contains("QString::arg");});const QLocale was;const QDateTime read(QDate(2026,12,24),QTime(1,5));
+      for(const auto& country:{QLocale(QLocale::German,QLocale::Germany),QLocale(QLocale::French,QLocale::France)})for(const int listed:{1500,1300}){QLocale::setDefault(country);
+       BlockExplorerView view(services,nullptr,"test");view.worldRecords=[&,listed]{BlockExplorerView::PublicRecords list;list.readAt=read;for(const int gap:{1300,1500}){const QString start=gap==listed?"150000000000000000001":"150000000000000000007";list.starts.insert(gap,start);list.merits.insert(gap,rewards::detail::merit(gap,start)*(1-1e-13));}return list;};
+       view.resize(1380,900);view.show();view.wantRewards();view.presentSnapshot(emptyPage(tip));settle(view);view.findChild<QPushButton*>("pgn-explorer-mode-records")->click();auto* table=view.findChild<QTableWidget*>("pgn-explorer-records");auto* source=view.findChild<QLabel*>("pgn-explorer-records-source");
+       const auto expected=listed==1500?QString("129 Golds of this chain beat it."):QString("1 Gold of this chain beats it.");QElapsedTimer clock;clock.start();while(!source->text().contains(expected)&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,10);
+       require(table->rowCount()==100&&source->text().contains(expected),"the Golds that beat the public list are those of one page");require(source->text().contains("24 December 2026 at 01:05"),"the date of the public list changes with the country");
+       require(table->item(0,4)->text().startsWith(listed==1500?"in the list":"beats it")&&table->item(1,4)->text().startsWith(listed==1500?"beats it":"in the list"),"a Gold of the public list beats itself");}
+      QLocale::setDefault(was);qInstallMessageHandler(before);require(!warned,"a text has fewer places than values");
+      require(sqlite3_exec(raw,"DELETE FROM award WHERE position>=500",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture end");sqlite3_close(raw);}
      tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
      tip=36;require(opened()==0,"a node that caught up read everything again");}
     // What the explorer shows of a block: who won it, what it inscribed, what it settled, and who audited.
@@ -234,6 +255,9 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      require(store.ticketSettled("8").size()==1&&store.ticketSettled("8")[0].report.auditors==QStringList{"aa","aa"}&&store.ticketSettled("").isEmpty(),"the report of a ticket is not found by its number");
      const auto who=store.miners(3);require(who.size()==2&&who[0].owner=="aa"&&who[0].last100==2&&who[0].golds==2&&who[0].first==1&&who[0].last==3&&who[0].rosettes==2&&who[0].coins==250&&who[1].last1000==1,"the shares of the miners are wrong");
      const auto best=store.bestGolds(0,2);require(best.size()==2&&best[0].gold.height==1&&std::isnan(best[0].before)&&best[1].gold.height==2&&std::abs(best[1].before-28.5)<1e-9&&store.bestGolds(2,5).size()==1,"the best Golds are not in order");
+     { // 25 October 2026 lasts 25 hours in Paris: half past midnight and half past eleven at night are the same day.
+      const QTimeZone paris("Europe/Paris");require(paris.isValid(),"the time zones of this computer are missing");Store days;require(days.open({},genesis,"policy")&&days.add(block(1,1792881000LL,{award(K::Gold,"aa","1",100,1)}),28*65536,"l")&&days.add(block(2,1792967400LL,{award(K::Gold,"aa","2",100,2)}),28*65536,"l"),"fixture days");
+      const auto best=days.feats(0,paris);require(best.dayGolds==2&&best.day=="2026-10-25","the day the clocks change is cut in two");}
      require(store.heightAt(10001)==2&&store.blockLike(QString(63,'0'))==1&&store.blockLike("ffff")<0,"a block is not found by its time or by the start of its hash");
      // A file kept by an earlier version has no lines: they are made once from what it holds, and its list is read again.
      store.close();sqlite3* raw{};require(sqlite3_open(QDir(folder.path()).filePath(genesis.left(16)+"-rewards.sqlite").toUtf8().constData(),&raw)==SQLITE_OK,"fixture file");

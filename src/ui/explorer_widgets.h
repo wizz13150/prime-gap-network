@@ -73,7 +73,8 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event)override{
         // The menu key opens the menu of the cell chosen, as the right button does under the pointer.
         const bool key=event->reason()==QContextMenuEvent::Keyboard;auto* it=key?currentItem():itemAt(viewport()->mapFromGlobal(event->globalPos()));if(!it||it->text().isEmpty())return;
-        QMenu menu(this);menu.setObjectName("pgn-explorer-menu");menu.setStyleSheet(HorizonTrayMenuStyle());const auto* chosen=menu.addAction("Copy");if(onMenu)onMenu(menu,it);if(menu.exec(key?viewport()->mapToGlobal(visualItemRect(it).bottomLeft()):event->globalPos())==chosen)copy(it);
+        auto* menu=new QMenu(this);menu->setAttribute(Qt::WA_DeleteOnClose);menu->setObjectName("pgn-explorer-menu");menu->setStyleSheet(HorizonTrayMenuStyle());
+        connect(menu->addAction("Copy"),&QAction::triggered,this,[whole=copied(it)]{QApplication::clipboard()->setText(whole);});if(onMenu)onMenu(*menu,it);menu->popup(key?viewport()->mapToGlobal(visualItemRect(it).bottomLeft()):event->globalPos());
     }
     void paintEvent(QPaintEvent* event)override{
         QTableWidget::paintEvent(event);
@@ -86,7 +87,8 @@ private:
         // After this event: the link may fill this very table again.
         QMetaObject::invokeMethod(this,[this,link]{if(onLink)onLink(link);},Qt::QueuedConnection);return true;}
     // The whole address of a miner, even when the cell shows its name or cuts it.
-    static void copy(const QTableWidgetItem* it){const auto whole=it->data(ExplorerMinerRole).isValid()?it->toolTip().section('\n',0,0):it->text();QApplication::clipboard()->setText(whole);}
+    static QString copied(const QTableWidgetItem* it){return it->data(ExplorerMinerRole).isValid()?it->toolTip().section('\n',0,0):it->text();}
+    static void copy(const QTableWidgetItem* it){QApplication::clipboard()->setText(copied(it));}
     QString empty_;QVariantAnimation* light_{};int lit_{};
 };
 
@@ -136,13 +138,17 @@ public:
     explicit ExplorerLine(const QString& text={},bool figure=false,QWidget* parent=nullptr):QLabel(text,parent),figure_(figure){setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);}
 protected:
     void paintEvent(QPaintEvent* event)override{
-        const int room=contentsRect().width();if(textFormat()==Qt::RichText||fontMetrics().horizontalAdvance(text())<=room){QLabel::paintEvent(event);return;}
+        const int room=contentsRect().width();if(const auto brief=property("pgn_short").toString();!brief.isEmpty()&&fontMetrics().horizontalAdvance(text())>room){QPainter p(this);p.setFont(font());p.setPen(palette().color(foregroundRole()));p.drawText(contentsRect(),int(alignment())|Qt::TextSingleLine,fontMetrics().elidedText(brief,Qt::ElideRight,room));return;}
+        if(textFormat()==Qt::RichText||fontMetrics().horizontalAdvance(text())<=room){QLabel::paintEvent(event);return;}
         QPainter p(this);QFont f(font());if(figure_)while(f.pixelSize()>12&&QFontMetrics(f).horizontalAdvance(text())>room)f.setPixelSize(f.pixelSize()-1);
         p.setFont(f);p.setPen(palette().color(foregroundRole()));p.drawText(contentsRect(),int(alignment())|Qt::TextSingleLine,QFontMetrics(f).elidedText(text(),Qt::ElideRight,room));
     }
 private:
     bool figure_;
 };
+
+// What a line says, and what it says when the window is small: a shorter sentence, never a cut one.
+inline void explorerLine(QLabel* line,const QString& text,const QString& brief){line->setProperty("pgn_short",brief);line->setText(text);line->update();}
 
 // A fact of the chain on a card of the wallet. A card that leads somewhere opens it with one click or Enter.
 class ExplorerFact final:public QFrame {
@@ -191,8 +197,8 @@ public:
         caption_->setStyleSheet(WalletCaptionStyle());value_->setStyleSheet("font:600 14px 'Cascadia Mono','Consolas',monospace;color:#e8fffb;");sub_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");
         for(auto* line:{caption_,value_,sub_}){line->setAttribute(Qt::WA_TransparentForMouseEvents);box->addWidget(line);}
     }
-    void present(int page,const QString& caption,const QString& value,const QString& sub,const QString& tip={},const QVariantList& counts={}){
-        page_=page;caption_->setText(caption);value_->setText(value);sub_->setText(sub);counts_=counts;setToolTip(tip);value_->setToolTip(tip);
+    void present(int page,const QString& caption,const QString& value,const QString& sub,const QString& tip={},const QVariantList& counts={},const QString& brief={}){
+        page_=page;caption_->setText(caption);value_->setText(value);explorerLine(sub_,sub,brief);counts_=counts;setToolTip(tip);value_->setToolTip(tip);
         setEnabled(page>=0);setCursor(page>=0?Qt::PointingHandCursor:Qt::ArrowCursor);setAccessibleName(caption+": "+value+", "+sub);show();update();
     }
     int page()const{return page_;}

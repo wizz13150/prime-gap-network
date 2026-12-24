@@ -124,5 +124,67 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
  if(argc>1){bounded.resize(1360,800);app.processEvents();bounded.grab().save(QString::fromLocal8Bit(argv[1])+"/three-counters.png");}
  counters["gold_blocks"]=11355;bounded.presentSnapshot(counters);require(goldCount->text()=="—"&&coordinationCount->text()=="—","Invalid Gold count produced a plausible coordination count");
  counters.remove("gold_blocks");bounded.presentSnapshot(counters);require(goldCount->text()=="—"&&coordinationCount->text()=="—","Missing count was replaced by a fake zero");
+ { // A name somebody chose: no markup, nothing invisible, none of the page's own marks, never "You", never an address.
+  require(explorerName(QString::fromUtf8("  <b>Eve</b>\u202E & co  "))=="bEve/b co","A public name kept markup or an invisible direction mark");
+  require(explorerName("You").isEmpty()&&explorerName(QString::fromUtf8("Y\u043eu")).isEmpty()&&explorerName(QString::fromUtf8("\u2605 You \u2605")).isEmpty()&&explorerName("Youri")=="Youri","A public name can pass for this wallet");
+  for(const char* name:{"You (real)","(you)","Y0U","Y\u00f3u","\u03a5ou","y\u03bf\u03c5","\uff39\uff2f\uff35"})require(explorerName(QString::fromUtf8(name)).isEmpty(),"A variant of You passes for this wallet");
+  require(explorerName(QString::fromUtf8("tpgn1qw3\u2026ahqq")).isEmpty()&&explorerName("tpgn1q"+QString(38,'a')).isEmpty(),"A public name can pass for an address");
+  require(explorerName(QString(90,'a')).size()==32&&explorerName(QString::fromUtf8("Zo\u00eb \u6797"))==QString::fromUtf8("Zo\u00eb \u6797"),"A public name is not bounded, or an ordinary one is changed");
+ }
+ require(explorerCoins(1230000000000LL)=="123"&&explorerCoins(1234567890000LL)==QString::fromUtf8("\u2248 123.46"),"A rounded amount does not say so");
+ { // One way to write a number, whatever the country set on the computer. A height pasted with its thousands apart is found.
+  const QLocale was;for(const auto& country:{QLocale(QLocale::German,QLocale::Germany),QLocale(QLocale::French,QLocale::France),QLocale(QLocale::English,QLocale::UnitedStates)}){QLocale::setDefault(country);
+   require(explorerCoins(12345000000000LL)=="1,234.50"&&explorerCoins(12340000000000LL)=="1,234"&&explorerCoins(12340000000000LL,true)=="1,234.00"&&explorerCoins(12345678900000LL)==QString::fromUtf8("\u2248 1,234.57")&&explorerNumber(1234567)=="1,234,567"&&explorerAtomicAmount("12345000000000")=="1234.5 PGN","An amount changes with the country of the computer");
+   int asked=-1;BlockExplorerServices one{[](QString,auto){},[&](int h,auto){asked=h;},[](int,auto){},[](QString,QString,auto){}};BlockExplorerView field(one,nullptr,"test");field.resize(1380,900);field.show();auto top=page(100,a);top["height"]=20000;top["tip_height"]=20000;field.presentSnapshot(top);auto* typed=field.findChild<QLineEdit*>("pgn-explorer-search");
+   for(const char* text:{"12345","12,345","12.345","12 345","12\u202f345","12\u00a0345"," 12'345 "}){asked=-1;typed->setText(QString::fromUtf8(text));QMetaObject::invokeMethod(typed,"returnPressed");require(asked==12345,"A height typed with its thousands apart is not found");}
+   for(const char* text:{"1,2","12,34","2026-12-24","1.5"}){asked=-1;typed->setText(text);QMetaObject::invokeMethod(typed,"returnPressed");require(asked==-1,"Another text is taken for a height");}
+   require(explorerDay("24 dec 2026",QTimeZone::utc()).date()==QDate(2026,12,24),"A date typed in English is lost in another country");}
+  QLocale::setDefault(was);
+ }
+ { // A Gold that is itself in the public list does not beat itself, however its merit was worked out.
+  const QString mine="150000000000000000001",smaller="99999999999999999989",larger="150000000000000000007";
+  require(explorerPublicPlace(mine,28.5000001,mine,28.5)==PublicPlace::Itself&&explorerPublicPlace(mine,28.5,larger,28.5)==PublicPlace::Above&&explorerPublicPlace(mine,28.5,smaller,28.7)==PublicPlace::Below,"A Gold and the public list are not compared by their starts");
+  require(explorerPublicPlace(mine,28.5*(1+1e-12),{},28.5)==PublicPlace::Below&&explorerPublicPlace(mine,28.51,{},28.5)==PublicPlace::Above&&explorerPublicPlace(mine,28.5,{},std::nan(""))==PublicPlace::Unlisted,"Two ways to work out one merit make a record");
+ }
+ { // The tickets in progress: every page is read, an answer asked before a Gold is dropped, a long silence names both causes.
+  BlockExplorerServices none{[](QString,auto){},[](int,auto){},[](int,auto){},[](QString,QString,auto){}};BlockExplorerView live(none,nullptr,"test");live.resize(1380,900);qint64 at=1000;live.clock=[&]{return at;};
+  const auto recent=[&](int h,qint64 ago){auto shot=page(h,h%2?b:a);auto rows=shot.value("blocks").toArray();auto top=rows[0].toObject();top["time"]=QDateTime::currentSecsSinceEpoch()-ago;rows[0]=top;shot["blocks"]=rows;return shot;};
+  const auto work=[](int h,int offset,int total){QJsonArray leases;for(int i=offset;i<std::min(offset+100,total);++i)leases.append(QJsonObject{{"ticket_number",QString::number(h*1000+i)},{"miner_script","0014"+QString::number(i%7).repeated(40)},{"source","gateway_pending"},{"state","assigned"},{"started",true}});return QJsonObject{{"state",QJsonObject{{"height",h},{"active_lease_count",total},{"leases",leases}}},{"audits",QJsonArray{}}};};
+  std::vector<int> offsets;std::vector<BlockExplorerServices::Reply> asked;live.readWork=[&](int offset,auto done){offsets.push_back(offset);asked.push_back(std::move(done));};
+  live.show();live.presentSnapshot(recent(100,30));live.findChild<QPushButton*>("pgn-explorer-next")->click();require(offsets==std::vector<int>{0},"The tickets in progress were not asked");
+  const auto shown=[&]{return live.findChild<BlockLifeView*>("pgn-explorer-live-scene")->life().tickets;};
+  const auto answer=[&](const QJsonObject& value){const auto reply=asked.back();reply(value,{});};
+  answer(work(100,0,250));answer(work(100,100,250));answer(work(100,200,250));require(offsets==std::vector<int>{0,100,200}&&shown().size()==250,"Only a part of the tickets in progress is shown");
+  offsets.clear();asked.clear();live.presentSnapshot(recent(101,1000));app.processEvents();require(!asked.empty(),"A new block does not ask for its tickets");
+  live.presentSnapshot(recent(102,900));app.processEvents();const auto before=asked.size();answer(work(101,0,3));require(asked.size()>before,"An answer asked before a Gold was kept after it");answer(work(102,0,4));require(shown().size()==4&&shown().first().number.startsWith("102"),"The tickets of the block before are shown for the next one");
+  live.presentSnapshot(recent(103,9*3600));const auto age=live.findChild<QLabel*>("pgn-explorer-live-age")->text();require(age.contains("may be late")&&age.contains("nobody mines")&&!age.contains("just arrived"),"A long silence is shown as live");
+  const auto story=[&]{return live.findChild<QLabel*>("pgn-explorer-live-story")->text();};const auto ask=[&]{live.findChild<QPushButton*>("pgn-explorer-next")->click();};
+  // Five hundred tickets. The first page has not moved: one question, not five.
+  app.processEvents();if(asked.empty())ask();while(!asked.empty()){const int from=offsets.back();const auto n=asked.size();answer(work(103,from,500));if(asked.size()==n)break;}
+  require(shown().size()==500,"Five hundred tickets are not all shown");offsets.clear();asked.clear();at+=15000;ask();answer(work(103,0,500));require(offsets==std::vector<int>{0},"Every page is read again although nothing moved");
+  // The other pages are of another moment, twice: the whole reading stays once, with its hour, then what is known now shows.
+  const auto torn=[&](int total){offsets.clear();asked.clear();ask();answer(work(103,0,total));answer(work(103,100,total+1));answer(work(103,0,total));answer(work(103,100,total+1));};
+  at+=5000;torn(499);require(shown().size()==500&&story().startsWith("As read at "),"One reading cut short hides tickets, or its age");at+=5000;torn(498);require(shown().size()==100&&story().contains("Only the first 100 tickets are shown, read at ")&&story().contains("changed meanwhile"),"An old state passes for live on a busy network");
+  // The ceiling is not a change of the network.
+  offsets.clear();asked.clear();at+=30000;ask();for(int k=0;k<50;++k)answer(work(103,offsets.back(),6000));require(offsets.size()==50&&story().contains("Horizon stops there"),"The ceiling is said to be a change");
+  // Nobody looks: nothing is asked, and a reading under way stops.
+  offsets.clear();asked.clear();at+=300000;ask();live.hide();answer(work(103,0,500));require(offsets.size()==1,"A hidden page goes on asking the node");live.presentSnapshot(recent(104,1000));app.processEvents();require(offsets.size()==1&&shown().size()==5000,"A hidden page works");live.show();app.processEvents();app.processEvents();require(offsets.size()==2,"The page does not ask when it is seen again");
+  // No answer at all: said after twelve seconds, asked again after a minute.
+  answer(work(104,0,3));offsets.clear();asked.clear();ask();at+=13000;ask();require(offsets.size()==1&&story().contains("has not answered"),"Twelve seconds of silence are not said");at+=48000;ask();require(offsets.size()==2,"A lost question is never asked again");
+  // The auditor named is the one who handed in, even when it holds the second place.
+  const auto audited=[&](const char* first,const char* second,bool passed){auto page=work(104,0,1);auto state=page.value("state").toObject();auto leases=state.value("leases").toArray();auto lease=leases[0].toObject();lease["request"]=QString(64,'7');lease["report_root"]=QString(64,'8');leases[0]=lease;state["leases"]=leases;page["state"]=state;
+   page["audits"]=QJsonArray{QJsonObject{{"request_id",QString(64,'7')},{"audited",passed},{"jobs",QJsonArray{QJsonObject{{"actor","0014"+QString(40,'a')},{"state",first},{"expired",false}},QJsonObject{{"actor","0014"+QString(40,'b')},{"state",second},{"expired",false}}}}}};return page;};
+  auto* facts=live.findChild<QTableWidget*>("pgn-explorer-live-facts");answer(audited("assigned","assigned",false));ask();answer(audited("assigned","committed",false));
+  require(facts->item(0,1)->text().contains("first audit done")&&facts->item(0,2)->data(ExplorerMinerRole).toString()=="0014"+QString(40,'b'),"An audit is given to the wrong miner");ask();answer(audited("committed","committed",false));require(!story().contains("ready to be settled"),"Two audits handed in are said to be passed");ask();answer(audited("passed","passed",true));require(story().contains("ready to be settled"),"A ticket with its two audits passed is not ready");
+  // The silence is counted here, not with the hour of the computer.
+  live.presentSnapshot(recent(105,3*3600));at+=1200*1000;auto next=recent(106,3*3600-1200);live.presentSnapshot(next);ask();require(!live.findChild<QLabel*>("pgn-explorer-live-age")->text().contains("may be late"),"A clock three hours fast accuses the node");at+=2*3600*1000;live.contactsChanged();require(live.findChild<QLabel*>("pgn-explorer-live-age")->text().startsWith("no new block for 2 h"),"Two hours without a block are not said");
+ }
+ require(explorerNews(30,5,600,1)&&!explorerNews(80000,2,600,1)&&!explorerNews(7000,7200,600,1)&&!explorerNews(80000,700,650,3)&&explorerNews(10800,640,600,1)&&!explorerNews(-9000,3,600,1),"Catching up and live blocks are confused");
+ { // A burst of addresses writes the names once. The user's own word for a contact stays as typed.
+  std::vector<std::function<void()>> pending;int looked=0;BlockExplorerServices node{[](QString,auto){},[](int,auto){},[](int,auto){},[](QString,QString,auto){}};node.call=[&](QString method,QJsonArray params,auto done){if(method=="decodescript")pending.push_back([params,done]{done(QJsonObject{{"address","tpgn1q"+params[0].toString().right(8)}},QString());});};
+  BlockExplorerView burst(node,nullptr,"test");burst.resize(1380,900);burst.minerName=[&](const QString&){++looked;return QString();};burst.contactName=[](const QString& s){return s.endsWith("0001")?QString("Papa & Maman"):QString();};burst.show();burst.presentSnapshot(page(100,a));burst.readWork=[&](int,auto done){QJsonArray leases;for(int i=0;i<60;++i)leases.append(QJsonObject{{"ticket_number",QString::number(i)},{"miner_script","0014"+QString::number(i).rightJustified(40,'0')},{"source","gateway_pending"},{"state","assigned"}});done(QJsonObject{{"state",QJsonObject{{"height",100},{"active_lease_count",60},{"leases",leases}}},{"audits",QJsonArray{}}},QString());};
+  burst.findChild<QPushButton*>("pgn-explorer-next")->click();app.processEvents();require(pending.size()>=60,"The addresses of the miners at work are not asked");const auto all=std::move(pending);pending.clear();looked=0;for(const auto& one:all)one();require(looked==0,"Each address that comes in writes every name again");QElapsedTimer wait;wait.start();while(wait.elapsed()<250)app.processEvents(QEventLoop::AllEvents,20);
+  require(burst.findChild<BlockLifeView*>("pgn-explorer-live-scene")->name("0014"+QString("1").rightJustified(40,'0'))=="Papa & Maman","The name of a contact is not shown as the user typed it");
+ }
  std::cout<<"PASS explorer: latest intent wins, stable refresh/selection, exact amounts, non-skipping paging, compact/wide layout and destroyed-view callback safety\n";
 }
