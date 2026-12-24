@@ -455,7 +455,10 @@ QMap<QString,QVector<Waiting>> waiting;
   return true;
  }
  struct Shelf{QHash<QString,QVector<Stored>> rooms;qint64 size{};bool refused{};};   // refused: the file could not be written again
- static constexpr int ArchiveLines=30000,ArchiveSideLines=20000,RecallLines=200,RecalledMost=8000,RecallRounds=6,PurgeAgainMs=2000;
+ static constexpr int ArchiveLines=30000,ArchiveSideLines=20000,RecallLines=200,RecalledMost=8000,RecallRounds=6,PurgeAgainMs=2000,PurgeAgainMost=60000;
+ // purgeWait: how long before the file is tried again after Windows refused to replace it, doubled at each refusal
+ // up to a minute; trimNotBefore: no new sorting of the file before this moment, when the last one removed nothing.
+ int purgeWait{PurgeAgainMs};qint64 trimNotBefore{};
  QString archivePath;bool archiveRead{},recalling{},purgeHeld{};qint64 archiveSize{};int archivePlain{},archiveBeside{};
  QHash<QString,QVector<Stored>> archive;            // by channel, oldest first: where each message is in the file
  QSet<QString> archived;                            // the messages the file holds
@@ -520,14 +523,19 @@ QMap<QString,QVector<Waiting>> waiting;
    p.archive=std::move(shelf.rooms);p.archiveSize=shelf.size;p.archived.clear();p.archivePlain=p.archiveBeside=0;
    for(const auto& room:std::as_const(p.archive))for(const auto& s:room){p.archived.insert(s.id);++(s.side?p.archiveBeside:p.archivePlain);}
    p.archiveRead=true;const auto waiting=std::move(p.archiveWaiting);p.archiveWaiting.clear();for(const auto& r:waiting)p.keep(r);
+   // Sorted, and still over a limit (many messages of the same date): sorting again at each message received would
+   // read the whole file each time for nothing. It is tried again a minute later at the earliest.
+   if(!shelf.refused){p.purgeWait=PurgeAgainMs;p.trimNotBefore=p.overArchive()?QDateTime::currentMSecsSinceEpoch()+PurgeAgainMost:0;}
    if(shelf.refused&&!p.purgeHeld){p.purgeHeld=true;const QPointer<CoreSocialService> weak(p.owner);const auto e=p.epoch;
-    QTimer::singleShot(PurgeAgainMs,p.owner,[weak,e]{if(!weak)return;auto& again=*weak->impl_;again.purgeHeld=false;if(again.running&&again.epoch==e){again.purgeArchive();again.trimArchive();}});}
+    const int wait=p.purgeWait;p.purgeWait=qMin(wait*2,int(PurgeAgainMost));
+    QTimer::singleShot(wait,p.owner,[weak,e]{if(!weak)return;auto& again=*weak->impl_;again.purgeHeld=false;if(again.running&&again.epoch==e){again.purgeArchive();again.trimArchive();}});}
    p.nextRecall();p.purgeArchive();
   });
  }
  // Past the number of lines or the weight the file may reach, it is written again without its oldest part.
+ bool overArchive()const{return archivePlain>ArchiveLines||archiveBeside>ArchiveSideLines||(context.historyBytes>0&&archiveSize>context.historyBytes);}
  void trimArchive(){
-  if((archivePlain>ArchiveLines||archiveBeside>ArchiveSideLines||(context.historyBytes>0&&archiveSize>context.historyBytes))&&archiveRead&&!recalling&&!purgeHeld&&running)readArchive();}
+  if(overArchive()&&archiveRead&&!recalling&&!purgeHeld&&running&&QDateTime::currentMSecsSinceEpoch()>=trimNotBefore)readArchive();}
  // A conversation message that was just verified: one line more in the file.
  void keep(const Record& r){
   if(archivePath.isEmpty()||!r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))return;

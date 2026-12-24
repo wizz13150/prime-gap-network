@@ -426,14 +426,14 @@ QWidget* SocialView::makeComposer(int i){
         box->addWidget(p.draft,1);
     }
     if(i==1){auto* row=new QHBoxLayout;row->addWidget(text("Ticket / Gold reference (optional)"));p.reference=new QLineEdit;p.reference->setMaxLength(256);p.reference->setAccessibleName("Optional ticket or Gold reference");p.reference->setObjectName("pgn-social-publication-reference");row->addWidget(p.reference,1);box->addLayout(row);}
-    auto* actions=new QHBoxLayout;actions->setSpacing(4);if(i==0)actions->addLayout(chatTools,1);p.saved=text({});p.saved->setObjectName(QString("pgn-social-save-status-%1").arg(i));p.saved->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);if(i)actions->addWidget(p.saved,1);
+    auto* actions=new QHBoxLayout;actions->setSpacing(4);if(i==0){actions->addLayout(chatTools,1);chatActions_=actions;chatEditor_->installEventFilter(this);}p.saved=text({});p.saved->setObjectName(QString("pgn-social-save-status-%1").arg(i));p.saved->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);if(i)actions->addWidget(p.saved,1);
     p.counter=text({});p.counter->setObjectName(QString("pgn-social-counter-%1").arg(i));if(i==0)p.counter->setToolTip("Formatting counts toward message capacity.");actions->addWidget(p.counter);
-    p.save=new QPushButton("Save draft");p.save->setObjectName(QString("pgn-social-save-%1").arg(i));actions->addWidget(p.save);
+    p.save=new QPushButton("Save draft");p.save->setObjectName(QString("pgn-social-save-%1").arg(i));p.save->setAccessibleName("Save draft");actions->addWidget(p.save);
     auto* clear=new QPushButton("Clear");clear->setObjectName(QString("pgn-social-clear-%1").arg(i));actions->addWidget(clear);
     if(i==1||i==2){auto* preview=new QPushButton("Preview");preview->setObjectName(i==1?"pgn-social-preview-publication":"pgn-social-preview-forum");actions->addWidget(preview);connect(preview,&QPushButton::clicked,this,[this,i]{previewPublication(i);});}
     p.send=new QPushButton(i==0?"Send":i==1?"Publish":"Post topic");p.send->setObjectName(QString("pgn-social-send-%1").arg(i));p.send->setEnabled(false);actions->addWidget(p.send);box->addLayout(actions);
     if(i==0){p.save->setMinimumSize(84,30);clear->setMinimumSize(58,30);p.send->setMinimumSize(96,36);p.send->setToolTip("Enter sends · Shift+Enter starts a new line");p.draft->installEventFilter(this);p.send->setIcon(SocialIcon(SocialGlyph::Send,QColor("#f3ffff")));}
-    p.reason=text("Sending unavailable · no authenticated send service connected.");p.reason->setObjectName(QString("pgn-social-send-reason-%1").arg(i));if(i==0){p.reason->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);p.saved->setFixedWidth(150);p.saved->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred);auto* notices=new QHBoxLayout;notices->addWidget(p.reason,1);notices->addWidget(p.saved);box->addLayout(notices);}else box->addWidget(p.reason);
+    p.reason=text("Sending unavailable · no authenticated send service connected.");p.reason->setObjectName(QString("pgn-social-send-reason-%1").arg(i));if(i==0){p.reason->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);p.saved->setMinimumWidth(150);p.saved->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred);   /* as wide as its sentence, 150 at least: "Select identity and network for drafts" was cut at 150 */auto* notices=new QHBoxLayout;notices->addWidget(p.reason,1);notices->addWidget(p.saved);box->addLayout(notices);}else box->addWidget(p.reason);
     if(i==0)connect(p.send,&QPushButton::clicked,this,[this]{sendChat();});
     connect(p.save,&QPushButton::clicked,this,[this]{saveDrafts();});connect(clear,&QPushButton::clicked,this,[this,i]{
         pages_[i].draft->clear();if(!pages_[i].replyMode){if(pages_[i].title)pages_[i].title->clear();if(pages_[i].reference)pages_[i].reference->clear();}saveDrafts();
@@ -501,7 +501,7 @@ void SocialView::draftChanged(int i){
     if(i==0&&!draftKey.isEmpty()){const auto value=static_cast<SocialComposeEdit*>(p.draft)->wireSource();if(value.isEmpty())drafts_.chats.remove(draftKey);else if(drafts_.chats.contains(draftKey)||drafts_.chats.size()<16)drafts_.chats[draftKey]=value;}
     else if(reply){const auto value=p.draft->toPlainText();if(value.isEmpty()){drafts_.replies.remove(replyId_);drafts_.replyTargets.remove(replyId_);}else if(drafts_.replies.contains(replyId_)||drafts_.replies.size()<8){drafts_.replies.insert(replyId_,value);drafts_.replyTargets.insert(replyId_,replyPostId_.isEmpty()?replyId_:replyPostId_);}}
     else{auto& d=drafts_.sections[i];d.body=i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource():p.draft->toPlainText();if(p.title)d.title=p.title->text();if(p.reference)d.reference=p.reference->text();if(p.category)d.category=p.category->currentText();}
-    dirty_=true;p.counter->setText(QString("%1 / %2").arg(i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource().size():p.draft->toPlainText().size()).arg(limit));p.saved->setText("Saving locally…");autosave_.start();
+    dirty_=true;p.counter->setText(QString("%1 / %2").arg(i==0?static_cast<SocialComposeEdit*>(p.draft)->wireSource().size():p.draft->toPlainText().size()).arg(limit));p.saved->setText("Saving locally…");autosave_.start();if(i==0)fitChatActions();
     if(i==0){p.sendNotice.clear();updateChatSend();}
 }
 // ---- The drafts' file. What follows the keys (half a second after the last one) and each message read is written by
@@ -2284,7 +2284,17 @@ void SocialView::manageContext(social::AccessRequest r){
         else weak->pageState(section,"denied","Denied · "+result.reason.left(256));});
 }
 
+// The row under the message box never asks for more room than the box has: on a narrow page a long counter squeezed
+// "Save draft" and "Clear" until their letters were cut. The button then says "Save" (its tip keeps the whole name).
+void SocialView::fitChatActions(){
+    auto& p=pages_[0];if(!chatActions_||!chatEditor_||!p.save||chatEditor_->width()<=0)return;
+    const QString wide="Save draft",narrow="Save";const auto metrics=p.save->fontMetrics();
+    const int asked=chatActions_->minimumSize().width()+(p.save->text()==narrow?metrics.horizontalAdvance(wide)-metrics.horizontalAdvance(narrow):0);
+    const auto& want=asked<=chatEditor_->width()?wide:narrow;
+    if(p.save->text()!=want){p.save->setText(want);p.save->setToolTip(want==narrow?wide:QString{});}
+}
 bool SocialView::eventFilter(QObject* object,QEvent* event){
+    if(object==chatEditor_&&event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{fitChatActions();});
     if(object==pages_[0].draft&&event->type()==QEvent::InputMethod)chatPreedit_=!static_cast<QInputMethodEvent*>(event)->preeditString().isEmpty();
     if(object==pages_[0].draft&&event->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(event);if((key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&!chatPreedit_&&!(key->modifiers()&(Qt::ShiftModifier|Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))){if(pages_[0].send->isEnabled())sendChat();return true;}
         // Arrow up in an empty box: correct one's last message, as in Discord.

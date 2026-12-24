@@ -592,6 +592,16 @@ static void removalsHold(){
         const auto cut=parts(pictureOps(s,at));QVector<Event> picture;
         for(int i=0;i<cut.size();++i){auto e=by(Alex,at+1+i,cut[i]);e.snapId=id;e.snapParts=cut.size();e.snapIndex=i;e.snapAt=at;picture<<e;}
         return resolve(picture,Owners);};
+    // A removal carried by an owner's picture follows rule C too: the role taken away after the picture, the message
+    // is back; the role given again, it stays back (it left a second time before this was written).
+    {QVector<Event> log{by(Alex,10,{ops::grant(Carl,"moderator")}),by(Carl,20,{ops::removeMessage(message(7))})};
+     const auto then=resolve(log,Owners);const auto cut=parts(pictureOps(then,30));QVector<Event> after;
+     for(int i=0;i<cut.size();++i){auto e=by(Alex,31+i,cut[i]);e.snapId="carried";e.snapParts=cut.size();e.snapIndex=i;e.snapAt=30;after<<e;}
+     need(resolve(after,Owners).removed(message(7),Dave),"a moderator's removal is carried by an owner's picture");
+     after<<by(Alex,400,{ops::revoke(Carl,"moderator")});need(!resolve(after,Owners).removed(message(7),Dave),"carried by a picture, a removal falls with its author's role");
+     after<<by(Alex,500,{ops::grant(Carl,"moderator")});const auto back=resolve(after,Owners);
+     need(back.level(Carl,perm::Messages)==100&&!back.removed(message(7),Dave),"a removal carried by a picture comes back when its author's role is given again");
+     after<<by(Carl,600,{ops::removeMessage(message(7))});need(resolve(after,Owners).removed(message(7),Dave),"asked again once the role is back, the removal counts");}
     // A. Only an owner keeps a past time hidden.
     {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::past(Dave,1,30)})};
      auto s=resolve(log,Owners);

@@ -20,7 +20,7 @@
 #include <QJsonArray>
 class QLabel;class QLineEdit;class QPlainTextEdit;class QPushButton;class QTabWidget;
 class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QStackedWidget;
-class QDialog;class QMenu;
+class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
@@ -120,7 +120,7 @@ private:
     bool dirty_{},loadFailed_{},loadingDraft_{},chatPreedit_{};QString loadError_,replyId_,replyPostId_;
     int sortColumn_{3};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
-    QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QPushButton* previewChat_{};
+    QTextBrowser* chatPreview_{};QStackedWidget* chatEditor_{};QHBoxLayout* chatActions_{};QPushButton* previewChat_{};
     QVector<social::PendingMessage> pendingMessages_; // sent from here, not yet shown by the node
     QString selfName_;
     // A decision or a profile picture on its way: named in the outline of the Refresh button, as every read is.
@@ -199,7 +199,7 @@ private:
     void formatDraft(int index,QString tag);void replyToPost(QString post,QString quote={});void readThread();void reactToPost(QString post,QString reaction);social::AccessRequest postRequest(QString post,social::AccessAction action,QString reaction={})const;
     void openAccess(QString member={},QString channel={});void contextMenu(int index,const QPoint& pos,bool reading=false,QString post={});void manageContext(social::AccessRequest request);
     void draftChanged(int index);void loadEditor(int index);
-    void updateChatSend();void sendChat();
+    void updateChatSend();void sendChat();void fitChatActions();
     void openRead(int index);void openComposer(int index,bool reply=false);void back(int index);void previewPublication(int index=1);
     void showDetail(int index,bool preserveScroll=false);void filter(int index);void renderMiners();void renderList(int index);void renderChat();
     void profileAction(const QString& action,const QString& id);

@@ -797,6 +797,17 @@ inline std::array<int,6> heightsOf(const State& s,const QString& member,const QS
     return out;}
 inline State replay(const State& base,const QVector<Event>& events,const QHash<QString,QHash<QString,int>>& levels,bool keepLog,const State::Dips& steady={}){
     State s=base;s.levels=levels;s.steadyFrom=steady;s.dips.clear();
+    // Rule C for the removals an owner's picture carried: the picture knows the height each was asked from up to its
+    // own date; the lowest height its author held since counts too, so that a role taken away then given again does
+    // not make the message leave a second time.
+    if(!steady.isEmpty()){s.clock=std::numeric_limits<qint64>::min();
+        for(auto message=s.askedFrom.begin();message!=s.askedFrom.end();++message){bool fell=false;
+            for(auto asked=message->begin();asked!=message->end();++asked){
+                if(asked.value()<=0||!steady.contains(asked.key())||s.owner(asked.key()))continue;
+                const int low=qMin(asked.value(),s.steady(asked.key(),perm::Messages));
+                if(low<=0){++s.weakAsked[asked.key()];fell=true;}
+                asked.value()=low;}
+            if(fell&&!s.strongRemoval(message.key()))++s.weakDeletions;}}
     const QStringList tracked{perm::Roles,perm::Channels,perm::Ban,perm::Timeout,perm::Messages,perm::Pin};
     int place=-1;
     for(const auto& event:events){
