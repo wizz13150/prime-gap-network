@@ -47,7 +47,7 @@ int main(int argc, char** argv)
         lists.take(part("export-selection", true, false, {}, 0));
         require(lists.take(part("export-selection", false, true, {3}, 3))->missing, "A list without one of its parts passed for a whole one");
 
-        // A page out of sight for hours leaves one question of each sort, the last one, and its lists whole.
+        // A page out of sight for hours leaves one reading of each sort, the last one. Every file asked waits, and its lists whole.
         HiddenQuestions hidden;
         for (int hour = 0; hour < 1000; ++hour) {
             hidden.keep({{"event", "nulls-table"}, {"key", QString::number(hour)}});
@@ -60,12 +60,27 @@ int main(int argc, char** argv)
             hidden.keep(part("export-selection", false, true, {3}, 3));
         }
         const auto waiting = hidden.take();
-        require(waiting.size() == 6 && waiting[0].value("key") == "999" && waiting[1].value("force").toBool(), "The questions of a hidden page pile up, or the last one is lost");
-        require(waiting[3].value("key") == "published-csv", "The file asked last is not the one that waits");
-        std::optional<PageList> back;
-        for (const auto& message : waiting) if (message.contains("rows")) back = lists.take(message);
-        require(back && !back->missing && back->rows == QJsonArray{1, 2, 3}, "A list asked while hidden does not come back whole");
+        require(waiting.size() == 10 && waiting[0].value("key") == "999" && waiting[1].value("force").toBool(), "The questions of a hidden page pile up, or the last one is lost");
+        require(waiting[3].value("key") == "disclosures-csv" && waiting[7].value("key") == "published-csv", "A file asked while hidden is lost for another one");
+        QList<QJsonArray> back;
+        for (const auto& message : waiting)
+            if (message.contains("rows"))
+                if (const auto whole = lists.take(message); whole && !whole->missing) back.append(whole->rows);
+        require(back == QList<QJsonArray>{{0, 2, 3}, {1, 2, 3}}, "Two lists asked while hidden do not both come back whole");
         require(hidden.take().isEmpty(), "A question of a hidden page is asked twice");
+
+        // The memory of a hidden page has a limit: what does not fit is refused once, whole, and the rest stays.
+        using Kept = HiddenQuestions::Kept;
+        HiddenQuestions small(2000);
+        const QJsonArray big{QString(900, 'x')};
+        require(small.keep({{"event", "export"}, {"key", "disclosures-csv"}}) == Kept::Yes, "A small question is refused");
+        require(small.keep(part("export-selection", true, false, {}, 0)) == Kept::Yes && small.keep(part("export-selection", false, false, big, 2)) == Kept::Yes &&
+                    small.keep(part("export-selection", false, false, big, 2)) == Kept::Full && small.keep(part("export-selection", false, true, big, 2)) == Kept::Dropped,
+                "The memory of a hidden page has no limit, or its refusal is not said once");
+        require(small.keep({{"event", "refresh-extremes"}, {"text", QString(1990, 'x')}}) == Kept::Yes, "A full memory stops the readings of a hidden page");
+        const auto left = small.take();
+        require(left.size() == 2 && left[0].value("key") == "disclosures-csv", "A part of a refused list stays, or another question leaves with it");
+        require(small.keep(part("export-selection", true, true, big, 1)) == Kept::Yes, "A list is refused after the memory is free again");
 
         require(explorerSelect("C:\\Dupont, Marie\\gaps.csv") == "/select,\"C:\\Dupont, Marie\\gaps.csv\"", "A comma in the path would cut it for Explorer");
 

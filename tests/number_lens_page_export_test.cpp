@@ -121,7 +121,7 @@ struct Lens {
     }
     QString status() { return js("byId('export-status').hidden?'':byId('export-status').innerText").toString(); }
     QString label(const QString& selector) { return js("document.querySelector('" + selector + "').textContent").toString(); }
-    void said(const QString& start) { wait("!byId('export-status').hidden&&byId('export-status').textContent.startsWith('" + start + "')", "Not said: " + start); }
+    void said(const QString& start) { wait("!byId('export-status').hidden&&[...byId('export-status').children].some(l=>l.textContent.startsWith('" + start + "'))", "Not said: " + start); }
 
     // A picture of the page, or of the dialog in front of it.
     void shot(const QString& name, QWidget* widget = nullptr)
@@ -196,6 +196,7 @@ struct Lens {
     struct Answer {
         QString title, in, picture, file, error;
         bool accept = true, done = false;
+        QString then, thenFile;  // the title of a second dialog, right after the first
     };
     Answer* expected = nullptr;
     int unexpected = 0;
@@ -205,19 +206,20 @@ struct Lens {
         auto* dialog = box<QFileDialog>();
         if (!dialog || answering) return;
         answering = true;
-        if (!expected || expected->done) {
+        const bool second = expected && expected->done;
+        if (!expected || (second && (expected->then.isEmpty() || !expected->thenFile.isEmpty()))) {
             ++unexpected;
             dialog->reject();
         } else try {
             auto& it = *expected;
             pause(100);
-            require(dialog->windowTitle() == it.title, "The dialog says: " + dialog->windowTitle());
+            require(dialog->windowTitle() == (second ? it.then : it.title), "The dialog says: " + dialog->windowTitle());
             auto* name = dialog->findChild<QLineEdit*>();
             const QFileInfo offered(dialog->selectedFiles().value(0));
-            it.file = offered.fileName();
-            if (!it.in.isEmpty()) name->setText(QDir(it.in).filePath(it.file));
+            (second ? it.thenFile : it.file) = offered.fileName();
+            if (!it.in.isEmpty() && !second) name->setText(QDir(it.in).filePath(it.file));
             else require(offered.absolutePath() == QFileInfo(folder.path()).absoluteFilePath(), "The folder of the last file is not offered: " + offered.absolutePath());
-            if (!it.picture.isEmpty()) shot(it.picture, dialog);
+            if (!it.picture.isEmpty() && !second) shot(it.picture, dialog);
             QTimer::singleShot(400, view, [this] {  // the name exists already: the dialog asks before it replaces the file
                 if (auto* asks = box<QMessageBox>()) asks->button(QMessageBox::Yes)->click();
             });
@@ -230,13 +232,13 @@ struct Lens {
         }
         answering = false;
     }
-    QString choose(const std::function<void()>& ask, const QString& title, bool accept = true, const QString& in = {}, const QString& picture = {})
+    QString choose(const std::function<void()>& ask, const QString& title, bool accept = true, const QString& in = {}, const QString& picture = {}, const QString& then = {})
     {
-        Answer it{title, in, picture, {}, {}, accept};
+        Answer it{title, in, picture, {}, {}, accept, false, then, {}};
         expected = &it;
         ask();
         QElapsedTimer spent;
-        for (spent.start(); !it.done; pause(20)) require(spent.elapsed() < 90000, "No dialog asks where to save ; page: " + status());
+        for (spent.start(); !it.done || (it.error.isEmpty() && !then.isEmpty() && it.thenFile.isEmpty()); pause(20)) require(spent.elapsed() < 90000, "No dialog asks where to save ; page: " + status());
         for (int i = 0; i < 100 && box<QFileDialog>(); ++i) pause(20);
         expected = nullptr;
         require(it.error.isEmpty(), it.error);
@@ -504,6 +506,14 @@ void run(const QString& coinbase, const QString& reports)
     require(lens.status().startsWith("Choose where to save the file") && !lens.unexpected, "Out of sight, the page says what is not true: " + lens.status());
     file = lens.choose([&] { lens.view->show(); }, "Save " + n(gaps) + " gaps, up to block " + n(Blocks).remove(',') + " (CSV)");
     lens.said("Saved " + n(gaps) + " gaps in " + file);
+    // Two files asked before the tab is left: both are named at the return, one after the other, and each has its line.
+    lens.view->hide();
+    lens.js("document.querySelector('" + cards + "[data-export=\"firsts-csv\"]').click();document.querySelector('" + gapsCsv + "').click()");
+    lens.wait("byId('export-status').children.length===2", "Two files asked out of sight do not have a line each");
+    file = lens.choose([&] { lens.view->show(); }, "Save the exact sieve (CSV)", true, {}, {}, "Save " + n(gaps) + " gaps, up to block " + n(Blocks).remove(',') + " (CSV)");
+    lens.said("Saved " + file);
+    lens.said("Saved " + n(gaps) + " gaps in ");
+    lens.shot("two-files");
     lens.js("lensSend('spirals',{centre:'9e9'})");
     lens.wait("window.pgnSpiralsData()['9e9']?.status==='unavailable'", "An unknown centre waits for ever");
     // Two files saved: each line opens its own.
@@ -520,8 +530,14 @@ void run(const QString& coinbase, const QString& reports)
     lens.see("source-export");
     slow = 60;
     lens.click(cards + "[data-export=\"disclosures-json\"]");
-    lens.wait("/of/.test(byId('export-status').children[1].textContent)", "The progress is not shown");
+    const QString reading = "/^Reading the newest.* of /.test(byId('export-status').firstElementChild.textContent)";
+    lens.wait(reading, "The progress is not shown");
     lens.shot("reading");
+    // Another file asked meanwhile: the reading keeps its own line and its own Cancel.
+    file = lens.choose([&] { lens.click(cards + "[data-export=\"firsts-csv\"]"); }, "Save the exact sieve (CSV)");
+    lens.said("Saved " + file);
+    require(lens.js(reading).toBool(), "Another file takes the line of the one being read: " + lens.status());
+    lens.shot("reading-and-saved");
     lens.click("#export-status button");
     lens.said("Export cancelled: no file was written");
     slow = 0;
