@@ -255,6 +255,10 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       check(most <= 12000, `${id} with a long chain: ${most} shapes or lines in one picture`);
       if (process.env.PGN_LENS_TIMES) console.log(id, Math.round(performance.now() - began), "ms", drawnHere.length);
     }
+    // Any ticket of a long chain is reached by its number; one without a gap is said, and the last one stays.
+    const reach = number => { context.current = {view: ["ticket-microscope"]}; (bodies["micro-number"] ??= element()).value = number; win.pgnScienceShow("ticket-microscope"); return bodies["ticket-microscope-body"].innerHTML; };
+    check(reach("129000").includes("Ticket 129,000 ·") && bodies["micro-ticket"].innerHTML.includes('value="129000"') && !bodies["micro-number"].value, "a ticket is not reached by its number");
+    check(/Ticket 999,999 has no published gap\. Ticket 129,000 stays/.test(reach("999999")), "an unknown ticket is not said, or loses the one on screen");
     check(win.pgnScience.ticketRows() === joined && joined.length === N, "the list of tickets is built again without a new reading");
     check(joined.map(r => r.t).join() === places, "a view changes the order of the tickets for the others");
     // Exact checks finds the report of every gap in one walk: none is missing, then exactly the two taken away.
