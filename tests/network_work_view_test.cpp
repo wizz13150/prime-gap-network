@@ -243,7 +243,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
     reservedKey->click();app.processEvents();return text+" "+colour+" "+QString::number(table->rowCount());};
    need(stageOf(false)=="Reserved #9aacb4 6","a ticket not begun is grey, and its own switch hides it");
    need(stageOf(150)=="Searching #2fd6d0 7"&&stageOf(true)=="Searching #2fd6d0 7","a range being computed is turquoise");
-   need(stageOf(QJsonValue::Undefined)=="Searching #2fd6d0 7"&&stageOf(QJsonValue::Null)=="Searching #2fd6d0 7","the only open ticket of a miner is being computed");
+   need(stageOf(QJsonValue::Undefined)=="Searching #2fd6d0 7"&&stageOf(QJsonValue::Null)=="Searching #2fd6d0 7","the only open ticket of a miner is taken as being computed");
    const auto open=[](const char* request,const char* miner,int issued,int worker=-1){QJsonObject lease{{"request",request},{"state","assigned"},{"miner_script",miner},{"issued_time",issued}};if(worker>=0)lease.insert("worker",worker);return lease;};
    const auto proven=[](const QJsonArray& leases){QStringList found;for(const auto& ticket:pgn::ui::computingTickets(leases))found<<ticket.section('|',0,0);found.sort();return found.join(' ');};
    need(proven({open("b","m",200),open("a","m",100),open("c","n",150)})=="a c","the next ticket waits, whatever the order of the rows; another miner is apart");
@@ -263,12 +263,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
    {const auto two=pageOf({held(11,miner,1700000200),held(12,miner,1700000100),held(13,other,1700000150)},3);
     NetworkWorkView view([two](int,NetworkWorkView::Result done){done(two,{});},unread);view.resize(1280,800);view.show();app.processEvents();
     need(cell(view,12)->text()=="Searching"&&cell(view,13)->text()=="Searching"&&cell(view,11)->text()=="Reserved","of two tickets of a miner, the oldest is turquoise and the next one grey");
-    need(cell(view,11)->toolTip().contains("older ticket"),"the grey one says why");}
+    need(cell(view,11)->toolTip().contains("older ticket"),"the grey one says why");
+    need(cell(view,12)->toolTip()=="Its miner's oldest open ticket: most likely being computed."&&cell(view,13)->toolTip()==cell(view,12)->toolTip(),"a turquoise that is deduced says so");}
+   {auto begun=held(12,miner,1700000100);begun.insert("started",1700000130);const auto one=pageOf({begun},1);
+    NetworkWorkView view([one](int,NetworkWorkView::Result done){done(one,{});},unread);view.resize(1280,800);view.show();app.processEvents();
+    need(cell(view,12)->toolTip().startsWith("The range of this ticket is being computed."),"a start told by its miner is stated");}
    {QString running;const QString address="tpgn1qpppppppppppppppppppppppppppppppp7vnf67",mine=pgn::social::segwitV0Script(address);const auto two=pageOf({held(11,mine,1700000200),held(12,mine,1700000100),held(11,other,1700000300),held(14,other,1700000050)},4);
     NetworkWorkView view([two](int,NetworkWorkView::Result done){done(two,{});},unread);view.setMiningIdentity(QString(64,'a'),address);
     view.runningHere=[&]{return running;};view.resize(1280,800);view.show();app.processEvents();
     running=id(11);QElapsedTimer waited;waited.start();while(waited.elapsed()<1500)app.processEvents(QEventLoop::AllEvents,20);
-    int turquoise=0;auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");for(int row=0;row<table->rowCount();++row)turquoise+=table->item(row,0)->text()=="Ticket 11"&&table->item(row,4)->text()=="Searching";
+    int turquoise=0,stated=0;auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");for(int row=0;row<table->rowCount();++row){const bool here=table->item(row,0)->text()=="Ticket 11"&&table->item(row,4)->text()=="Searching";
+     turquoise+=here;stated+=here&&table->item(row,4)->toolTip().startsWith("The range of this ticket is being computed.");}
+    need(stated==1&&cell(view,14)->toolTip().contains("most likely"),"what this computer says of its own ticket is stated; another miner's ticket stays a deduction");
     need(turquoise==1,"what this computer computes is turquoise on its own row, not on another miner's row of the same range");}
    {// 260 open tickets of 130 miners: the first page has no finished ticket, and nothing on it shows that an older one is missing.
     QJsonArray work;for(int n=0;n<260;++n)work.append(held(1000+n,"0014"+QString::number(n%130).rightJustified(40,'0'),1700001000-n));

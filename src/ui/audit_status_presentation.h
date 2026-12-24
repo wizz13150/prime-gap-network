@@ -122,9 +122,10 @@ inline bool openTicket(const QJsonObject& lease){
     const auto state=lease.value("state").toString();
     return (state.isEmpty()||state=="assigned")&&!lease.contains("report_root")&&!lease.value("report_staged").toBool();
 }
-// The tickets that their miner is computing, proven by the tickets that miner holds without a report. A card holds the
-// ticket it computes and, at most, the next one, which it asks for once the first has begun: the oldest open ticket of a
-// miner is therefore always being computed, and so is its only one. With several cards the node may name the place of
+// The tickets that their miner is most likely computing, deduced from the tickets that miner holds without a report. A
+// card holds the ticket it computes and, at most, the next one, which it asks for once the first has begun: the oldest
+// open ticket of a miner is the one it computes, and so is its only one, unless that miner stopped. Nobody said so: the
+// tooltip tells it as a deduction (deducedSearchingPresentation). With several cards the node may name the place of
 // each ticket (worker: the card's number, or that number plus 32 for the next ticket): the same then holds for each card.
 // leases: every open ticket the node knows (wholeOpenList); on a part of them an older one could be missing. The same range
 // may be held by two miners: a ticket is named by its request and its miner.
@@ -151,6 +152,13 @@ inline QSet<QString> computingTickets(const QJsonArray& leases){
 inline bool wholeOpenList(const QJsonArray& leases,qint64 total){
     if(total<0)return false;
     return leases.size()>=total||std::any_of(leases.cbegin(),leases.cend(),[](const QJsonValue& lease){return !openTicket(lease.toObject());});
+}
+// Turquoise by deduction (computingTickets). When the miner or this computer says that the range has begun, the plain
+// sentence of ticketStagePresentation("assigned") stays.
+inline AuditStatusPresentation deducedSearchingPresentation(){
+    auto result=ticketStagePresentation("assigned");
+    result.tooltip="Its miner's oldest open ticket: most likely being computed.";
+    return result;
 }
 // known: the whole list of open tickets was read.
 inline AuditStatusPresentation reservedTicketPresentation(const QJsonObject& lease,bool known=true){

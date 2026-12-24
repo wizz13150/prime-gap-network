@@ -742,8 +742,10 @@ private:
             // orange there too (Alex, 17 Dec 2026).
             const bool staged=!exactSummary&&auditsGiven&&stagedReport(QJsonObject{{"audits",ownAudits},{"reports",ownReports}},lease);
             const auto railStage=staged?QStringLiteral("pending_audits"):ticketStageForTicket(summaryStage,auditState,audited,submitted);
+            // Told: by its miner through the node, or by the miner of this computer. Otherwise the turquoise is a deduction.
+            const bool toldBegun=rangeBegun(lease)||(!begunHere_.isEmpty()&&myLease(display,lease)&&(begunHere_.contains(requestKey)||begunHere_.contains(lease.value("ticket_request").toString())));
             const auto legendKey=ticketLegendKey(summaryStage,auditState,audited,submitted,staged,
-                rangeBegun(lease)||(lease.value("started")!=QJsonValue(false)&&computing_.contains(heldTicket(lease)))||(!begunHere_.isEmpty()&&myLease(display,lease)&&(begunHere_.contains(requestKey)||begunHere_.contains(lease.value("ticket_request").toString()))));
+                toldBegun||(lease.value("started")!=QJsonValue(false)&&computing_.contains(heldTicket(lease))));
             bool knownStage=false;for(const auto* stage:pgn::wallet::AtlasStates)knownStage|=railStage==QLatin1String(stage);
             if(knownStage&&lease.value("start").isString()&&lease.value("end").isString())
                 railStages.append(QJsonObject{{"request",lease.value("request")},{"ticket_number",ticketNumber},
@@ -777,6 +779,7 @@ private:
                 if(!presented&&item->toolTip()!=tip)item->setToolTip(tip);
                 if(col==4){QTableWidgetItem stage;presentAuditStatus(&stage,staged
                     ?stagedReportPresentation():legendKey=="reserved"?reservedTicketPresentation(lease,openSeen_.contains(heldTicket(lease)))
+                    :legendKey=="assigned"&&!toldBegun?deducedSearchingPresentation()
                     :ticketAuditPresentation(summaryStage,auditState,audited,submitted));
                     if(stage.text()=="Assigned audits passed")stage.setText("Passed"); // the switch above says the same
                     adoptCell(item,stage);}
