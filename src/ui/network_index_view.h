@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/light_miner_limit.h"
+#include "ui/motion_paint.h"
 
 // The network index (Beta 136): the word for the whole network beside the mode switch, and the window it opens.
 // Horizon computes nothing here: every number and the word come from the full node's /v1/network-index
@@ -8,15 +9,14 @@
 // The places are the protocol's own (up to 64 Light Miner places, 96 inbound Work places per full node), never a guessed
 // request rate; only full nodes proven in the chain over 24 hours are added up.
 
-#include <QDateTime>
 #include <QDialog>
 #include <QFontMetricsF>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QStringList>
-#include <QTimer>
 #include <QVBoxLayout>
 #include <QtGlobal>
 #include <cmath>
@@ -256,32 +256,51 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 // One picture instead of four cards of labels (Alex, 23 Dec 2026): the nodes and their connections on the left, three
 // large figures on the right, three lamps below. Teal is a node's connection, amber a Light Miner's.
 // A Light Miner holds one of the connections of its node (light_frames.py, MAX_LIGHT_PEERS): it is drawn among them.
+// A new reading moves it once (24 Dec 2026): the bars, the lamps and the connections go from the last figures to the new
+// ones, a node comes or leaves, and the requests the reading counted cross their links. Then the window is still.
 class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
-    explicit NetworkIndexView(QWidget* parent) : QWidget(parent), clock_(this)
+    explicit NetworkIndexView(QWidget* parent) : QWidget(parent)
     {
         setObjectName("pgn-network-index-picture");
         setMinimumSize(900, 600);
-        clock_.setInterval(40);
-        connect(&clock_, &QTimer::timeout, this, [this] { update(map().toAlignedRect()); });
+        change_.onDone = [this] { left_.clear(); cameFrom_.clear(); update(); };
     }
     void present(NetworkIndexPicture picture, qint64 ageMs)
     {
-        picture_ = std::move(picture);
+        // The same reading is shown again every 15 seconds, only older; a younger one is a new reading.
+        const bool reading = seen_ && ageMs >= 0 && ageMs <= age_, changed = seen_ && !same(picture_, picture);
+        if (changed) {
+            QHash<QString, QPointF> was, now;
+            const auto before = names(picture_), after = names(picture);
+            const auto beforeAt = places(picture_).at, afterAt = places(picture).at;
+            for (qsizetype i = 0; i < beforeAt.size(); ++i) was.insert(before.at(i), beforeAt.at(i));
+            for (qsizetype i = 0; i < afterAt.size(); ++i) now.insert(after.at(i), afterAt.at(i));
+            cameFrom_ = was;
+            left_.clear();
+            for (qsizetype i = 0; i < beforeAt.size(); ++i)
+                if (!now.contains(before.at(i))) left_.append({picture_.nodes.at(i), beforeAt.at(i)});
+        }
+        before_ = std::exchange(picture_, std::move(picture));
         age_ = ageMs;
+        seen_ = seen_ || picture_.live;
         setAccessibleName(QStringLiteral("Network, %1").arg(picture_.word));
         setAccessibleDescription(picture_.spoken());
-        run();
         update();
+        if (changed && picture_.live) change_.play(500, QEasingCurve::Linear);
+        else if (changed) change_.finish();
+        bool asked = false;
+        for (const auto& node : picture_.nodes) asked |= node.requests > 0;
+        if (reading && picture_.live && asked) requests_.play(RequestsMs, QEasingCurve::Linear);
+        else if (!picture_.live) requests_.finish();
     }
+    motion::Motion& requestsMotion() { return requests_; }
+    motion::Motion& changeMotion() { return change_; }
     const NetworkIndexPicture& picture() const { return picture_; }
-    bool moving() const { return clock_.isActive(); }
+    bool moving() const { return requests_.moving() || change_.moving(); }
 
 protected:
-    void showEvent(QShowEvent*) override { run(); }
-    void hideEvent(QHideEvent*) override { clock_.stop(); }
-
     void paintEvent(QPaintEvent* event) override
     {
         QPainter p(this);
@@ -302,12 +321,32 @@ private:
     static QColor soft() { return QColor("#a9c6ca"); }
     static QColor track() { return QColor("#1b4650"); }
 
-    void run()
+    static constexpr int RequestsMs = 3700;
+    static constexpr int Most = 12;
+    struct Left { NetworkIndexNode node; QPointF at; };
+    struct Places { QList<QPointF> at; double radius{}, nameWidth{}; QPointF centre; };
+
+    static bool same(const NetworkIndexPicture& a, const NetworkIndexPicture& b)
     {
-        bool traffic = false;
-        for (const auto& node : picture_.nodes) traffic |= node.requests > 0;
-        if (isVisible() && picture_.live && traffic) clock_.start(); else clock_.stop();
+        if (a.state != b.state || a.live != b.live || a.used != b.used || a.places != b.places || a.lightUsed != b.lightUsed || a.lightPlaces != b.lightPlaces ||
+            a.requests != b.requests || a.usual != b.usual || a.nodes.size() != b.nodes.size() || a.health.size() != b.health.size()) return false;
+        for (qsizetype i = 0; i < a.nodes.size(); ++i)
+            if (a.nodes[i].owner != b.nodes[i].owner || a.nodes[i].used != b.nodes[i].used || a.nodes[i].light != b.nodes[i].light) return false;
+        for (qsizetype i = 0; i < a.health.size(); ++i) if (a.health[i].level != b.health[i].level) return false;
+        return true;
     }
+    // One owner may run several nodes: the second one is another node.
+    static QStringList names(const NetworkIndexPicture& picture)
+    {
+        QStringList out;
+        QHash<QString, int> count;
+        for (const auto& node : picture.nodes) out.append(node.owner + u'#' + QString::number(count[node.owner]++));
+        return out;
+    }
+    double moved() const { return change_.moving() ? motion::eased(motion::standard(), change_.at()) : 1.; }
+    double shareOf(qint64 part, qint64 whole) const { return part < 0 || whole <= 0 ? 0. : double(part) / double(whole); }
+    double glide(double from, double to) const { return motion::between(from, to, moved()); }
+    static QColor lampColor(int level) { return level == 0 ? teal() : level == 1 ? QColor("#ffb36b") : QColor("#5f8790"); }
     QRectF map() const { return {Margin, Header, width() - 2 * Margin - Side - Gap, height() - Header - Lamps - Gap - Margin}; }
 
     static void text(QPainter& p, const QRectF& r, const QString& s, int px, const QColor& color, int flags = Qt::AlignLeft | Qt::AlignVCenter, int weight = QFont::Normal)
@@ -340,7 +379,7 @@ private:
 
     void drawHeader(QPainter& p)
     {
-        const QColor color(picture_.color);
+        const QColor color = change_.moving() ? motion::between(QColor(before_.color), QColor(picture_.color), moved()) : QColor(picture_.color);
         const QPointF lamp(Margin + 17, 46);
         QRadialGradient glow(lamp, 26);
         QColor light = color;
@@ -361,26 +400,23 @@ private:
                  age_ > 120000 ? QColor("#e8bf72") : soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
-    void drawMap(QPainter& p)
+    Places places(const NetworkIndexPicture& picture) const
     {
         const auto area = map();
-        panel(p, area);
-        text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
-        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is one connection"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
-        const auto count = qMin<qsizetype>(picture_.nodes.size(), 12);
-        if (!count) {
-            text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
-            return;
-        }
+        const auto count = qMin<qsizetype>(picture.nodes.size(), Most);
+        if (!count) return {};
         const bool rows = count > 6;  // two rows, so that no name covers another
         const double radius = count <= 4 ? 38 : count <= 6 ? 31 : 24;
-        QList<QPointF> at;
+        Places out;
+        auto& at = out.at;
         const QRectF inside(area.left(), area.top() + 36, area.width(), area.height() - 36 - 34);
         const QPointF centre = inside.center();
         const double rx = area.width() / 2 - radius - 62, ry = qMax(40.0, inside.height() / 2 - radius - 44);
-        const auto above = [&](qsizetype i) { return at.at(i).y() < centre.y() - 1; };
         const qsizetype top = (count + 1) / 2;
-        const double column = area.width() / double(top), nameWidth = rows ? column - 6 : 164;
+        const double column = area.width() / double(top);
+        out.radius = radius;
+        out.nameWidth = rows ? column - 6 : 164;
+        out.centre = centre;
         for (qsizetype i = 0; i < count; ++i) {
             if (rows) {
                 const bool first = i < top;
@@ -391,20 +427,44 @@ private:
             const double angle = (count == 1 ? -90.0 : count == 2 ? 180.0 + 180.0 * i : count == 4 ? -135.0 + 90.0 * i : -90.0 + 360.0 * i / count) * std::numbers::pi / 180;
             at.append(centre + (count == 1 ? QPointF(-rx * .6, 0) : QPointF(rx * std::cos(angle), ry * std::sin(angle))));
         }
-        // More dots on a link: more requests answered by that node in the last minute.
-        const double turn = double(QDateTime::currentMSecsSinceEpoch() % 4000) / 4000;
+        return out;
+    }
+
+    void drawMap(QPainter& p)
+    {
+        const auto area = map();
+        panel(p, area);
+        text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is one connection"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+        const auto count = qMin<qsizetype>(picture_.nodes.size(), Most);
+        if (!count) {
+            text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
+            return;
+        }
+        const auto [at, radius, nameWidth, centre] = places(picture_);
+        const auto name = names(picture_);
+        const double moves = moved();
+        QList<QPointF> drawn = at;
+        if (moves < 1) for (qsizetype i = 0; i < count; ++i) if (cameFrom_.contains(name.at(i))) drawn[i] = cameFrom_.value(name.at(i)) + (at.at(i) - cameFrom_.value(name.at(i))) * moves;
+        const auto fresh = [&](qsizetype i) { return moves < 1 && !cameFrom_.contains(name.at(i)); };
+        const auto beforeNames = moves < 1 ? names(before_) : QStringList{};
+        // More dots on a link: more requests answered by that node in the last minute. They cross once per reading.
+        const double ms = requests_.moving() ? requests_.at() * RequestsMs : -1;
         for (qsizetype i = 0; i < count; ++i) {
             const auto& node = picture_.nodes.at(i);
             p.setPen(QPen(node.counted ? QColor("#2b6470") : QColor("#24434b"), 1.4, node.counted ? Qt::SolidLine : Qt::DashLine));
-            p.drawLine(centre, at.at(i));
-            const int dots = !picture_.live || node.requests <= 0 ? 0 : qBound(1, int(std::ceil(std::log2(double(node.requests) + 1) / 1.5)), 7);
+            p.setOpacity(fresh(i) ? moves : 1.);
+            p.drawLine(centre, drawn.at(i));
+            p.setOpacity(1);
+            const int dots = ms < 0 || !picture_.live || node.requests <= 0 ? 0 : qBound(1, int(std::ceil(std::log2(double(node.requests) + 1) / 1.5)), 7);
             p.setPen(Qt::NoPen);
             for (int d = 0; d < dots; ++d) {
-                const double t = std::fmod(turn + double(d) / dots + .13 * i, 1.0);
+                const double t = (ms - 240. * d - 40. * double(i)) / 1600;
+                if (t <= 0 || t >= 1) continue;
                 QColor dot = teal();
                 dot.setAlphaF(.25 + .75 * std::sin(t * std::numbers::pi));
                 p.setBrush(dot);
-                p.drawEllipse(at.at(i) + (centre - at.at(i)) * t, 2.6, 2.6);
+                p.drawEllipse(drawn.at(i) + (centre - drawn.at(i)) * t, 2.6, 2.6);
             }
         }
         p.setPen(QPen(QColor("#3b8290"), 1.4));
@@ -412,7 +472,16 @@ private:
         p.drawEllipse(centre, 33, 33);
         text(p, {centre.x() - 33, centre.y() - 18, 66, 20}, QStringLiteral("PGN"), 15, ink(), Qt::AlignCenter, QFont::DemiBold);
         text(p, {centre.x() - 33, centre.y() + 1, 66, 16}, QStringLiteral("network"), 11, soft(), Qt::AlignCenter);
-        for (qsizetype i = 0; i < count; ++i) drawNode(p, picture_.nodes.at(i), at.at(i), radius, above(i), nameWidth);
+        for (qsizetype i = 0; i < count; ++i) {
+            const auto past = moves < 1 ? beforeNames.indexOf(name.at(i)) : -1;
+            p.setOpacity(fresh(i) ? moves : 1.);
+            drawNode(p, picture_.nodes.at(i), drawn.at(i), radius, at.at(i).y() < centre.y() - 1, nameWidth, past < 0 ? nullptr : &before_.nodes.at(past), moves);
+        }
+        for (const auto& gone : left_) {
+            p.setOpacity(1 - moves);
+            drawNode(p, gone.node, gone.at, radius, gone.at.y() < centre.y() - 1, nameWidth);
+        }
+        p.setOpacity(1);
 
         double x = area.left() + 16;
         const double y = area.bottom() - 26;
@@ -438,7 +507,7 @@ private:
     }
 
     // One segment of the ring is one connection the node can hold.
-    void drawNode(QPainter& p, const NetworkIndexNode& node, const QPointF& at, double radius, bool above, double nameWidth)
+    void drawNode(QPainter& p, const NetworkIndexNode& node, const QPointF& at, double radius, bool above, double nameWidth, const NetworkIndexNode* past = nullptr, double moves = 1)
     {
         const bool faded = !picture_.live || !node.counted;
         p.setPen(Qt::NoPen);
@@ -447,10 +516,13 @@ private:
         const int places = qBound(1, node.places, 128);
         const double step = 360.0 / places, gap = places > 1 ? qMin(4.0, step * .3) : 0;
         const QRectF ring(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius);
+        const auto segment = [faded](const NetworkIndexNode& of, int i) {
+            if (i >= of.used) return track();
+            return faded ? QColor("#5f8790") : of.full ? QColor("#ff9d77") : i < of.light ? amber() : teal();
+        };
         for (int i = 0; i < places; ++i) {
-            QColor color = i >= node.used ? track() : i < node.light ? amber() : teal();
-            if (node.full && i < node.used) color = QColor("#ff9d77");
-            if (faded && i < node.used) color = QColor("#5f8790");
+            // A connection that opened or closed since the last reading lights up or goes out.
+            const QColor color = past && moves < 1 ? motion::between(segment(*past, i), segment(node, i), moves) : segment(node, i);
             p.setPen(QPen(color, radius > 30 ? 7 : 5, Qt::SolidLine, Qt::FlatCap));
             p.setBrush(Qt::NoBrush);
             p.drawArc(ring, qRound((90 - i * step - gap / 2) * 16), qRound(-(step - gap) * 16));
@@ -479,18 +551,22 @@ private:
             return QRectF(r.left() + 16, r.bottom() - 42, r.width() - 32, 8);
         };
         auto line = figure(0, QStringLiteral("ROOM LEFT"), picture_.room(), picture_.roomDetail());
-        if (picture_.used >= 0) bar(p, line, double(picture_.places - picture_.used) / double(picture_.places), QColor(picture_.color));
+        if (picture_.used >= 0) bar(p, line, glide(before_.used < 0 ? double(picture_.places - picture_.used) / double(picture_.places) : shareOf(before_.places - before_.used, before_.places),
+                                                       double(picture_.places - picture_.used) / double(picture_.places)), motion::between(QColor(before_.color.isEmpty() ? picture_.color : before_.color), QColor(picture_.color), moved()));
         line = figure(1, QStringLiteral("REQUESTS IN THE LAST MINUTE"), picture_.requests < 0 ? QStringLiteral("—") : QStringLiteral("%L1").arg(picture_.requests), picture_.requestsDetail());
         if (picture_.requests >= 0 && picture_.usual > 0) {
             const double scale = 1.25 * double(qMax(picture_.requests, picture_.usual));
-            bar(p, line, double(picture_.requests) / scale, teal());
-            const double mark = line.left() + line.width() * double(picture_.usual) / scale;
+            const bool known = before_.requests >= 0 && before_.usual > 0;
+            const double was = known ? 1.25 * double(qMax(before_.requests, before_.usual)) : scale;
+            bar(p, line, glide(double(known ? before_.requests : picture_.requests) / was, double(picture_.requests) / scale), teal());
+            const double mark = line.left() + line.width() * glide(double(known ? before_.usual : picture_.usual) / was, double(picture_.usual) / scale);
             p.setPen(QPen(ink(), 2));
             p.drawLine(QPointF(mark, line.top() - 5), QPointF(mark, line.bottom() + 5));
             text(p, {mark - 40, line.top() - 21, 80, 15}, QStringLiteral("usual"), 11, soft(), Qt::AlignCenter);
         }
         line = figure(2, QStringLiteral("LIGHT MINERS CONNECTED"), picture_.miners(), picture_.minersDetail());
-        if (picture_.lightUsed >= 0) bar(p, line, double(picture_.lightUsed) / double(picture_.lightPlaces), amber());
+        if (picture_.lightUsed >= 0) bar(p, line, glide(before_.lightUsed < 0 ? double(picture_.lightUsed) / double(picture_.lightPlaces) : shareOf(before_.lightUsed, before_.lightPlaces),
+                                                            double(picture_.lightUsed) / double(picture_.lightPlaces)), amber());
     }
 
     void drawHealth(QPainter& p)
@@ -500,7 +576,7 @@ private:
             const QRectF r(Margin + i * (w + Gap), top, w, Lamps);
             panel(p, r);
             const auto item = picture_.health.value(i, {2, i == 0 ? QStringLiteral("Room on the nodes") : i == 1 ? QStringLiteral("Audits") : QStringLiteral("Nodes"), QStringLiteral("Not measured")});
-            const QColor color = item.level == 0 ? teal() : item.level == 1 ? QColor("#ffb36b") : QColor("#5f8790");
+            const QColor color = motion::between(lampColor(before_.health.value(i, item).level), lampColor(item.level), moved());
             const QPointF c(r.left() + 32, r.center().y());
             QColor back = color;
             back.setAlpha(38);
@@ -518,8 +594,13 @@ private:
     }
 
     NetworkIndexPicture picture_;
+    NetworkIndexPicture before_;
+    QHash<QString, QPointF> cameFrom_;
+    QList<Left> left_;
     qint64 age_{-1};
-    QTimer clock_;
+    bool seen_{};
+    motion::Motion requests_{this, [this] { return map().toAlignedRect(); }};
+    motion::Motion change_{this};
 };
 
 class NetworkIndexDialog final : public QDialog {
