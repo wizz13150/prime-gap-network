@@ -11,7 +11,8 @@ namespace pgn::ui {
 
 // The ordinary close waits before the worker is asked to stop. Use the
 // original close policy (4e636b0) on both desktop platforms. An update
-// already has its own bounded drain and persistent mining handoff.
+// already has its own bounded drain and persistent mining handoff. Windows
+// ending the session gives seconds, not the minutes this wait can take.
 class MiningAuditClose final : public QObject {
 public:
     using Read = std::function<void(std::function<void(int)>)>;
@@ -39,7 +40,10 @@ public:
 
 private:
     qulonglong epoch() const { return window_->property("pgn_worker_close_epoch").toULongLong(); }
-    bool update() const { return window_->property("pgn_update_shutdown").toBool(); }
+    bool update() const
+    {
+        return window_->property("pgn_update_shutdown").toBool() || window_->property("pgn_session_ending").toBool();
+    }
     void reset()
     {
         ++generation_;

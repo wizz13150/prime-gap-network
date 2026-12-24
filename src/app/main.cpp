@@ -39,6 +39,7 @@
 #include "app/horizon_reset_request.h"
 #include "app/windows_firewall_peer_rule.h"
 #include "app/windows_restart.h"
+#include "app/windows_session_end.h"
 #include <QDialogButtonBox>
 #include <QFrame>
 #include <algorithm>
@@ -771,6 +772,23 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  closeOwned=[&window,&app]{if(window.close())QTimer::singleShot(0,&app,&QCoreApplication::quit);};
  scopeWindow=&window;
+ // Windows ends the session. An ordinary close stops the miners, then the node: Windows may not wait that long, so here
+ // the node is asked at once, beside the rest of the close, and again if it was still starting or too busy.
+ const auto nodeStopped=std::make_shared<bool>(false);
+ const auto stopNode=std::make_shared<std::function<void()>>();
+ *stopNode=[&window,&inspectWallet,useLocalCore,nodeStopped,again=std::weak_ptr(stopNode)]{
+  if(!useLocalCore||!inspectWallet){*nodeStopped=true;return;}
+  pgn::ui::stopWalletCoreForClose(inspectWallet,[&window,nodeStopped,again](QString error){
+   if(error.isEmpty()){*nodeStopped=true;return;}
+   QTimer::singleShot(500,&window,[again]{if(const auto stop=again.lock())(*stop)();});
+  });
+ };
+ pgn::app::WindowsSessionEnd sessionEnd([&window]{return quintptr(window.winId());},{[&window,&closeOwned,stopNode]{
+  window.setProperty("pgn_session_ending",true);
+  (*stopNode)();
+  if(closeOwned)closeOwned();
+ },[nodeStopped]{return *nodeStopped;}});
+ app.installNativeEventFilter(&sessionEnd);
  window.setProperty("pgn_update_application_root",pgn::app::cleanApplicationRoot(root));
  window.setProperty("pgn_update_data_root",pgn::app::mutableDataRoot(root));
  window.setProperty("pgn_update_core_runtime_directory",pgn::wallet::coreRuntimeDirectory(root,testnetMode));
@@ -3639,7 +3657,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    catch(const std::exception& error){
     pgn::diagnostics::recordEvent("mining_opening_state_error",{{"error",QString::fromUtf8(error.what())}});}
   }
-  try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool()||pgn::app::windowsSessionEnding(),
+  try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool()||
+        window.property("pgn_session_ending").toBool()||pgn::app::windowsSessionEnding(),
        roleTransition->pending(window.property("pgn_worker_close_epoch").toULongLong()));}
   catch(const std::exception& error){
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by","closing Horizon"},{"error",QString::fromUtf8(error.what())}});
