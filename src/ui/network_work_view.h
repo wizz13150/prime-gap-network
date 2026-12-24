@@ -16,6 +16,7 @@
 #include "ui/node_presence.h"
 #include "ui/public_report_name.h"
 #include "ui/coverage_banner.h"
+#include "ui/ticket_table_motion.h"
 #include "ui/table_pager.h"
 #include "ui/ticket_atlas_view.h"
 #include "ui/ticket_table_bar.h"
@@ -216,7 +217,7 @@ private:
     bool auditRefreshPending_{},selectionDismissed_{};
     StageSwitches* stages_{};QSet<QString> hiddenStages_; // Stages switched off above the table, for this session only.
     QStringList prefetch_;bool prefetchBusy_{};quint64 prefetchGeneration_{},selectionGeneration_{};QString seekRequest_;bool revealRequested_{};
-    TicketAtlasView* atlas_{};CoverageBanner* coverage_{};
+    TicketAtlasView* atlas_{};CoverageBanner* coverage_{};TicketTableMotion* moves_{};
     QSplitter *content_{},*workspace_{};
     static constexpr int PageRows=100;
     TablePager* pager_{};QLabel* pageTotal_{};
@@ -726,6 +727,10 @@ private:
             const auto block=group(*from);auto to=from+1;while(to!=leases.end()&&group(*to)==block)++to;
             if(block>=0)std::stable_sort(from,to,[&](const QJsonObject& a,const QJsonObject& b){return hour(a)>hour(b);});
             from=to;}
+        // What moves is what changed in the same view (Alex, 24 Dec 2026).
+        QHash<QString,qint64> issuedAt;for(const auto& lease:leases)issuedAt.insert(lease.value("request").toString(),lease.value("issued_time").toInteger());
+        moves_->before(QStringList{QString::number(mine_),QString::number(offset_),query,QString::number(exactReady*2+exactSummary),QStringList(hiddenStages_.cbegin(),hiddenStages_.cend()).join(','),display.value("genesis").toString()}.join('/'),
+                       (keptPage_.isEmpty()||snapshot_!=keptPage_)&&!(provisionalPage&&provisionalPage()),std::move(issuedAt));
         int renderedRows=0,withoutHour=0;QJsonArray railStages;
         // The reports and audits of each ticket are found once for the page. Every row read them all again, five times:
         // 50 000 rows read to draw 100 (Alex, 22 Dec 2026: the window held at each drawing).
@@ -833,6 +838,7 @@ private:
         if(!selectedVisible)table_->clearSelection();
         table_->verticalScrollBar()->setValue(scroll);
         table_->setUpdatesEnabled(true);
+        moves_->after();
         searchProgress_->setActive(exactLookup&&!exactReady&&renderedRows==0);
         presentPages();
         if(exactSummary)summary_->setFacts(QString("Loading details for Ticket %1…").arg(number));
@@ -1365,6 +1371,7 @@ public:
         connect(table_->model(),&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& from,const QModelIndex& to){++tableWrites_;
             const int sorted=table_->horizontalHeader()->sortIndicatorSection();if(sorted>=from.column()&&sorted<=to.column())++sortedWrites_;});
         for(const auto signal:{&QAbstractItemModel::rowsInserted,&QAbstractItemModel::rowsRemoved})connect(table_->model(),signal,this,[this]{++tableWrites_;++sortedWrites_;});
+moves_=new TicketTableMotion(table_);moves_->coinsRead=[this](const QString& number){return ticketRewards_.contains(number);};
 searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new GapRosetteDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(24);table_->horizontalHeader()->setFixedHeight(28);table_->setItemDelegateForColumn(4,new TicketStageDelegate(table_));table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
         table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-top:0;border-bottom-left-radius:10px;border-bottom-right-radius:10px;selection-background-color:#1c525b;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView{background:#0a2a30;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-top:1px solid #17434d;border-right:1px solid #1d4b52;border-bottom:1px solid #2b6f78;padding:2px 8px;} QTableWidget#pgn-network-ticket-table QHeaderView::section:last{border-right:0;} QTableWidget#pgn-network-ticket-table::item{padding:0px 6px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#1c525b;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(0);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,22);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);
