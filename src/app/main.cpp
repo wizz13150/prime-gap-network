@@ -1628,7 +1628,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // A link's preview: the page of a link the member writes is read once, on this computer, for the listed sites only
  // (ui/social_link_page.h); the readers of the message never contact the site.
  {const QPointer<pgn::ui::SocialLinkFetcher> linkFetcher(new pgn::ui::SocialLinkFetcher(pgn::ui::linkNetwork(new QNetworkAccessManager(qApp)),pgn::ui::SocialLinkFetcher::DeadlineMs,qApp));
-  socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};}
+  socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};
+  socialServices.linkPreviewStop=[linkFetcher]{if(linkFetcher)linkFetcher->stop();};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
  // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
  // conversation and in the members column, on every computer that shares this chat identity.
