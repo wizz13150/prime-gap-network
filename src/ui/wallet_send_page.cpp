@@ -230,7 +230,7 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     connect(nameSent_, &QPushButton::clicked, this, [this] { openContactDialog(this, testnet_, sentTo_, {}, [this](const wallet::Contact&) { nameSent_->hide(); }); });
     connect(seeSent_, &QPushButton::clicked, this, [this] { if (onSee) onSee(sent_); });
     bindWalletCopy(copySent_, [this] { return sent_; });
-    bindWalletCopy(proofSent_, [this] { const auto payment = journal_.payment(sent_); return payment ? paymentProof(*payment, unit_) : sent_; });
+    bindWalletCopy(proofSent_, [this] { const auto payment = journal_.payment(sent_); return payment && !payment->guessed ? paymentProof(*payment, unit_) : sent_; });
     auto* key = new QShortcut(QKeySequence("Ctrl+Return"), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
     connect(key, &QShortcut::activated, this, [this] { review(); });
     book_.watch(this, [this] { check(); });
@@ -430,7 +430,7 @@ void WalletSendPage::presentAddress(Row& row)
         if (other == &row) break;
         if (wallet::checkAddress(other->address->text().trimmed(), testnet_).script == check.script) return say("This recipient is already above. Put the two amounts together there.", "attention");
     }
-    if (const auto waiting = waitingPayment(text); !waiting.isEmpty())
+    if (const auto waiting = waitingPayment(text, true); !waiting.isEmpty())
         return say("A payment here had no answer (" + waiting + "). Look in History first.", "attention");
     if (contact) return say("\u2713 " + contact->name + " · in your contacts", "good");
     if (const auto twin = book_.likeness(text))
@@ -702,14 +702,15 @@ QString WalletSendPage::plainError(const QString& error) const
 
 // ---- Review, signature, departure ---------------------------------------------------------------------------------
 // "12.5 tPGN, today 14:20": the latest payment to this address that had no answer, from any wallet.
-QString WalletSendPage::waitingPayment(const QString& recipient) const
+QString WalletSendPage::waitingPayment(const QString& recipient, bool covered) const
 {
     const auto script = wallet::checkAddress(recipient, testnet_).script;
     const auto waiting = journal_.unansweredTo(script);
     if (waiting.isEmpty()) return {};
     qint64 amount = 0;
     for (const auto& output : waiting.first().outputs) if (wallet::checkAddress(output.address, testnet_).script == script) amount += output.amount;
-    return formatAtomicPgn(amount, true) + " " + unit_ + ", " + walletWhen(waiting.first().at.toSecsSinceEpoch()).toLower();
+    const auto sum = formatAtomicPgn(amount, true);
+    return (covered ? shownMoney(sum) : sum) + " " + unit_ + ", " + walletWhen(waiting.first().at.toSecsSinceEpoch()).toLower();
 }
 void WalletSendPage::lostFound()
 {
@@ -896,10 +897,12 @@ void WalletSendPage::left(const QString& txid)
     const auto name = book_.nameOf(outputs.first().address);
     sent_ = txid;
     sentTo_ = outputs.size() == 1 ? outputs.first().address : QString{};
-    const auto text = "Payment sent" + (outputs.size() > 1 ? QString(" to %1 recipients").arg(outputs.size()) : name.isEmpty() ? QString{} : " to " + name) + ": " +
-        formatAtomicPgn(plan_->total() - plan_->fee, true) + " " + unit_ + ". Transaction " + txid;
+    const auto words = [this, txid, to = outputs.size() > 1 ? QString(" to %1 recipients").arg(outputs.size()) : name.isEmpty() ? QString{} : " to " + name, sum = formatAtomicPgn(plan_->total() - plan_->fee, true)] {
+        return "Payment sent" + to + ": " + shownMoney(sum) + " " + unit_ + ". Transaction " + txid;
+    };
     clearForm();
-    say(text, "note-good");
+    say(words(), "note-good");
+    sentWords_ = words;
     presentPeople();
     check();
     if (onLeft) onLeft();
@@ -938,22 +941,22 @@ void WalletSendPage::lookForLost()
             if (!weak || !weak->current(generation)) return;
             const auto& to = payment.outputs.first().address;
             const auto name = weak->book_.nameOf(to);
-            const auto what = formatAtomicPgn(payment.total(), true) + " " + weak->unit_ + " to " + (name.isEmpty() ? to : name);
-            const auto over = [&](const QString& text, const QString& action, std::function<void()> then) {
+            const auto what = [sum = formatAtomicPgn(payment.total(), true), rest = " " + weak->unit_ + " to " + (name.isEmpty() ? to : name) + (payment.outputs.size() > 1 ? QString(" and %1 more").arg(payment.outputs.size() - 1) : QString{})] { return "Your payment of " + shownMoney(sum) + rest; };
+            const auto over = [&](std::function<QString()> text, const QString& action, std::function<void()> then) {
                 if (weak->sent_.isEmpty()) weak->say({});
-                weak->lostNotice_->say(text, action, std::move(then));
+                weak->lostNotice_->say(std::move(text), action, std::move(then));
                 weak->missing_.remove(payment.id);
                 weak->presentPeople();
                 if (weak->onLeft) weak->onLeft();
             };
             if (fate == wallet::Fate::Left) {
                 weak->journal_.settle(payment.id, payment.expected);
-                over("Your payment of " + what + " did leave. It is in History.", "See it", [weak, txid = payment.expected] { if (weak && weak->onSee) weak->onSee(txid); });
+                over([what] { return what() + " did leave. It is in History."; }, "See it", [weak, txid = payment.expected] { if (weak && weak->onSee) weak->onSee(txid); });
             } else if (fate == wallet::Fate::Never) {
                 // Core answers and does not know it, after its own time limit for a payment; asked twice all the same.
                 if (++weak->missing_[payment.id] < 2) return;
                 weak->journal_.drop(payment.id);
-                over("Your payment of " + what + " did not leave. No coin was taken.", "Fill the form again", [weak, payment] { if (weak) weak->payAgain(payment); });
+                over([what] { return what() + " did not leave. No coin was taken."; }, "Fill the form again", [weak, payment] { if (weak) weak->payAgain(payment); });
             }
         });
     }
@@ -974,7 +977,7 @@ void WalletSendPage::askFate(const JournalPayment& payment, const QList<wallet::
     };
     if (!payer_.request || stage_ == Stage::Signing || stage_ == Stage::Sending) return told(wallet::Fate::Unknown, {}, "A payment is leaving just now. Look again in a moment.");
     const auto ask = [this, payment, history](wallet::FateReply answer) {
-        if (payer_.light) wallet::askMiningFate(payer_.request, journal_, payment, history, std::move(answer));
+        if (payer_.light) wallet::askMiningFate(payer_.request, journal_, payment, history, lostAfterSeconds, std::move(answer));
         else wallet::askCoreFate(payer_.request, journal_, payment, lostAfterSeconds, std::move(answer));
     };
     ask([weak, generation = generation_, told, ask](wallet::Fate fate, QString txid, QString why) {
@@ -1017,6 +1020,7 @@ void WalletSendPage::retrySaved()
 void WalletSendPage::say(const QString& text, const char* role)
 {
     setWalletRole(message_, role);
+    sentWords_ = {};
     message_->setText(text.left(600));
     message_->setToolTip({});
     message_->setVisible(!text.isEmpty());
@@ -1133,6 +1137,13 @@ void WalletSendPage::payAgain(const JournalPayment& payment)
     rows_.first()->amount->setFocus(Qt::OtherFocusReason);
     rows_.first()->amount->selectAll();
 }
-void WalletSendPage::redraw() { check(); presentPeople(); way_->redraw(); }
+void WalletSendPage::redraw()
+{
+    if (sentWords_) message_->setText(sentWords_());
+    lostNotice_->redraw();
+    check();
+    presentPeople();
+    way_->redraw();
+}
 void WalletSendPage::presentPeople() { people_->present(payer_.key); }
 }

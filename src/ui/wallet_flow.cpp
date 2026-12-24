@@ -76,6 +76,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
             if (!newest.confirmations || confirmations < newest.confirmations) newest = {confirmations, blockTime};
             if (confirmations > oldest.confirmations) oldest = {confirmations, blockTime};
         }
+        if (entry.value("abandoned").toBool()) continue; // given up in the wallet: it goes nowhere
         if (category == "immature" && confirmations > 0) {
             auto& one = blocks[confirmations];
             one.confirmations = confirmations;
@@ -97,6 +98,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
             one.to = name;
             one.address = address;
             one.color = color;
+            one.probable = entry.value("payee_probable").toBool();
             one.step = confirmations > 0 ? Step::InBlock : one.incoming || reading.seen.value(txid) ? Step::Seen : Step::Sent;
             payments.append(one);
         }
@@ -430,7 +432,7 @@ void WalletFlowView::drawPayments(QPainter& p, qint64 now, double seconds, bool 
         const int face = count > 2 ? 18 : 22;
         p.drawPixmap(QPointF(at.x() - face / 2., at.y() - face / 2.), contactBadge(one.to, one.color, face));
         // Who and how much, on the side the coin has left free.
-        const auto told = (one.incoming ? "+" + money(one.amount) : QString(QChar(0x2212)) + money(one.amount) + (one.to.isEmpty() ? QString() : "  " + one.to));
+        const auto told = (one.incoming ? "+" + money(one.amount) : QString(QChar(0x2212)) + money(one.amount) + (one.to.isEmpty() ? QString() : (one.probable ? "  probably " : "  ") + one.to));
         const bool right = at.x() < (x0 + x1) / 2;
         p.setPen(one.incoming ? Living : Bright);
         p.drawText(QRectF(right ? at.x() + 16 : x0, y - 17, right ? x1 - at.x() - 16 : at.x() - 16 - x0, 16), (right ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter,
@@ -440,7 +442,7 @@ void WalletFlowView::drawPayments(QPainter& p, qint64 now, double seconds, bool 
             : one.step == WalletFlowModel::Step::InBlock ? QString("In a block. Settled %1").arg(walletClockWords(QDateTime::currentSecsSinceEpoch() + qint64((WalletFlowModel::PaymentDepth - one.confirmations) * model_.blockSeconds())))
             : one.incoming ? QString("On its way to you. You can spend it once it is in a block.")
             : one.step == WalletFlowModel::Step::Seen ? QString("Another node has it. It waits for the next block.") : QString("Sent. Waiting for another node to take it.");
-        spots_.append({at, face / 2. + 5, one.txid, QString("%1 %2 %3\n%4").arg(money(one.amount), unit_, one.incoming ? QString("coming in") : one.to.isEmpty() ? one.address.isEmpty() ? QString() : "to " + one.address : "to " + one.to, state)});
+        spots_.append({at, face / 2. + 5, one.txid, QString("%1 %2 %3\n%4").arg(money(one.amount), unit_, one.incoming ? QString("coming in") : one.to.isEmpty() ? one.address.isEmpty() ? QString() : (one.probable ? "probably to " : "to ") + one.address : (one.probable ? "probably to " : "to ") + one.to, state)});
     }
 }
 

@@ -38,8 +38,11 @@ struct PaymentRequest {
     std::optional<qint64> amount; // empty: whatever they give
     QString note;
     QDateTime at;
+    QStringList known; // the coins that were already there when it was made (Receipt::id): they never pay it
 };
-struct Receipt { QString address; qint64 amount{}, time{}; int confirmations{}; };
+// seen: when this computer first knew of it, 0 when the wallet does not tell it; its time may be the one of a block, up
+// to two hours early.
+struct Receipt { QString address; qint64 amount{}, time{}; int confirmations{}; QString id; qint64 seen{}; };
 struct RequestState {
     qint64 received{};
     qint64 last{};   // when the latest coins of it arrived
@@ -79,6 +82,7 @@ public:
     // It left. `guessed`: the transaction was matched by its amount and its hour; the wallet did not name it.
     bool settle(qint64 id, const QString& txid, bool guessed = false);
     void drop(qint64 id);                        // the wallet refused it: nothing left
+    void writeOwed();                            // those of the two above that a held file refused; at each reading of the wallet
     QList<JournalPayment> unanswered(const QString& wallet) const;
     QList<JournalPayment> unansweredTo(const QString& script) const; // from any wallet: they may have left
     // What the wallet's own history says of its payments. A payment that had no answer and is found there left: it takes
@@ -117,6 +121,9 @@ private:
     mutable qint64 version_{-1};
     mutable QElapsedTimer tried_, busy_; // finding the file held already costs some 20 ms: once a second is enough
     QElapsedTimer held_;
+    struct Owed { qint64 id{}; QString txid; }; // no transaction: it never left
+    QList<Owed> owed_;
+    void owe(qint64 id, const QString& txid);
     const QString file_;
     sqlite3* database_{};
     bool damaged_{};

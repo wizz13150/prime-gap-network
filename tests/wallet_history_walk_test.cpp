@@ -73,6 +73,18 @@ int main(int argc, char** argv)
         need(table->item(0, 3)->data(HistoryDay) == "+2.9999984700", "and its sum, fees included");
         need(table->item(2, 3)->data(HistoryDay) == "-4.0000030600", "a reward that can't be spent yet is not in the sum");
         picture(window, "days");
+        // Two people in one transaction: Core repeats its fee on each line. And a payment given up in the wallet.
+        const auto before = core.entries;
+        auto one = FakeCore::entry("send", -10000000000LL, otherSpelling(robert), at(0, 3), 1, sent(8)), other = FakeCore::entry("send", -20000000000LL, otherSpelling(stranger), at(0, 3), 1, sent(8)), gone = FakeCore::entry("send", -40000000000LL, otherSpelling(robert), at(0, 3), 0, sent(9));
+        other.insert("vout", 1);
+        gone.insert("abandoned", true);
+        for (const auto& entry : {one, other, gone}) core.entries.prepend(entry);
+        read();
+        need(table->item(0, 3)->data(HistoryDay) == "-0.0000030600", "the fee of a payment to two people counts once, and an abandoned payment not at all");
+        const auto paper = QString::fromUtf8(walletHistoryCsv({one, other, gone}, [](const QString&) { return QString(); }, "tPGN")).split("\r\n");
+        need(paper[1].contains(",-1.0000000000,-0.0000015300,") && paper[2].contains(",-2.0000000000,,") && paper[3].contains(",,,tPGN,") && paper[3].contains("Abandoned"), "in the file too: its columns can be added");
+        core.entries = before;
+        read();
         row(0);
         click(window, "pgn-wallet-entry-note");
         type("Bread, and =the rest");
@@ -164,6 +176,18 @@ int main(int argc, char** argv)
         click(window, "pgn-wallet-hide-amounts");
         settle();
         need(!see<QLabel>(window, "pgn-wallet-balance-available")->text().contains("\u2022"), "one press shows them again");
+        core.failure = "getbalances";
+        read();
+        need(text("pgn-wallet-balance-hint").contains("Last known balance"), "a balance that could not be read again is an old one");
+        for (int i = 0; i < 2; ++i) click(window, "pgn-wallet-hide-amounts");
+        settle();
+        need(text("pgn-wallet-balance-hint").contains("Last known balance") && !panel->property("pgn_wallet_balance_known").toBool(), "covering the sums does not make it today's balance");
+        tab(window, "Send");
+        need(text("pgn-wallet-send-available").contains(QChar(0x2014)), "and nothing is prepared on it");
+        core.failure.clear();
+        read();
+        need(!text("pgn-wallet-send-available").contains(QChar(0x2014)), "until it is read again");
+        tab(window, "Balances");
         tab(window, "History");
         report("covering the sums");
 
@@ -175,6 +199,10 @@ int main(int argc, char** argv)
         auto* news = see<WalletNotice>(window, "pgn-wallet-news");
         need(news->text().startsWith("7 tPGN received") && window.findChild<QTabWidget*>()->tabText(4) == "History (1)", "coins received are told, and counted on the tab");
         picture(window, "news-received");
+        click(window, "pgn-wallet-hide-amounts");
+        need(!news->text().contains("7 tPGN") && news->text().contains("received"), "covering the sums covers the one in the news");
+        click(window, "pgn-wallet-hide-amounts");
+        need(news->text().startsWith("7 tPGN received"), "and shows it again");
         click(*news, "pgn-wallet-notice-act");
         settle();
         need(visible(window, "pgn-wallet-transactions") && window.findChild<QTabWidget*>()->tabText(4) == "History" && !visible(window, "pgn-wallet-news"), "seen once, no longer told");

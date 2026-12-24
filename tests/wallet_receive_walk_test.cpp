@@ -46,6 +46,9 @@ int main(int argc, char** argv)
         states = requestStates(two, {{mine, 12, seconds, 1}, {mine, 9, seconds + 9, 0}, {other, 90, seconds, 1}});
         need(states[1].paid && !states[1].settled && states[1].received == 21 && states[0].received == 0, "two payments make one, the second still on its way");
         need(!requestStates(two, {{mine, 90, seconds - 9000, 5}})[1].paid, "older coins pay nothing");
+        const QList<PaymentRequest> again{{3, mine, 5, {}, now, {"old:0"}}};
+        need(!requestStates(again, {{mine, 5, seconds - 3600, 3, "old:0"}})[0].received && requestStates(again, {{mine, 5, seconds - 3600, 3, "old:0"}, {mine, 5, seconds - 600, 1, "new:0"}})[0].paid, "coins that were already there pay nothing, new ones in an early block do");
+        need(!requestStates(again, {{mine, 5, seconds - 60, 0, "late:0", seconds - 60}})[0].received && !requestStates(again, {{mine, 5, seconds, -1, "gone:0"}})[0].received, "nor those this computer knew before, nor those that will never come");
 
         core.addresses = {QJsonObject{{"address", mine}, {"label", "Savings"}, {"amount", 0}, {"txids", QJsonArray{}}}};
         NetworkMetricsHub hub([](int, auto done) { done({}, "no network here"); });
@@ -55,6 +58,7 @@ int main(int argc, char** argv)
         window.show();
         window.activateWindow();
         const auto read = [&] { core.tip += "+"; panel->refreshWallet(); settle(80); };
+        core.entries = {FakeCore::entry("receive", 25000000000LL, otherSpelling(mine), QDateTime::currentSecsSinceEpoch() - 3600, 3, QString(64, '9'))}; // the very sum asked below, an hour before
         read();
 
         // 1. The first time.
@@ -71,19 +75,23 @@ int main(int argc, char** argv)
         press(Qt::Key_Return);
         settle();
         const auto copied = QApplication::clipboard()->text();
-        need(copied == paymentLinkText({mine, 25000000000LL, "Bread for Sunday"}) && cell(0, 1) == "Bread for Sunday" && cell(0, 3) == "Waiting", "one press copies the link and keeps the request");
+        need(copied == paymentLinkText({mine, 25000000000LL, "Bread for Sunday"}) && cell(0, 1) == "Bread for Sunday" && cell(0, 3) == "Waiting", "one press copies the link and keeps the request, and the same sum received an hour ago does not pay it");
         picture(window, "request-waiting");
         report("asking");
         core.entries.prepend(FakeCore::entry("receive", 10000000000LL, otherSpelling(mine), QDateTime::currentSecsSinceEpoch(), 0, QString(64, 'a')));
         read();
-        need(cell(0, 3) == "Received 1 so far", "a part of it is said");
+        need(cell(0, 3) == "1 arrived so far", "a part of it is said");
         core.entries.prepend(FakeCore::entry("receive", 15000000000LL, otherSpelling(mine), QDateTime::currentSecsSinceEpoch(), 0, QString(64, 'b')));
         read();
-        need(cell(0, 3).startsWith("On its way") && text("pgn-wallet-ask-state").contains("2.5 tPGN received for Bread for Sunday"), "the last coins arrive: it is said at once");
+        need(cell(0, 3) == "Arrived, not in a block yet" && text("pgn-wallet-ask-state").startsWith("2.5 tPGN arrived for Bread for Sunday, not in a block yet") && !text("pgn-wallet-ask-state").contains("received"), "the last coins arrive: it is said at once, and that they are not certain");
         picture(window, "request-on-its-way");
         for (int i = 0; i < 2; ++i) { auto one = core.entries[i].toObject(); one.insert("confirmations", 1); core.entries[i] = one; }
         read();
-        need(cell(0, 3).startsWith("\u2713 Received"), "and settled once in a block");
+        need(cell(0, 3).startsWith("\u2713 Received") && text("pgn-wallet-ask-state").contains("2.5 tPGN received for Bread for Sunday"), "received, once in a block");
+        QMetaObject::invokeMethod(window.findChild<QPushButton*>("pgn-wallet-hide-amounts"), "click");
+        need(!text("pgn-wallet-ask-state").contains("2.5"), "covering the sums covers this one too");
+        QMetaObject::invokeMethod(window.findChild<QPushButton*>("pgn-wallet-hide-amounts"), "click");
+        need(text("pgn-wallet-ask-state").contains("2.5 tPGN received"), "and shows it again");
         picture(window, "request-received");
 
         // 3. Clumsy hands.

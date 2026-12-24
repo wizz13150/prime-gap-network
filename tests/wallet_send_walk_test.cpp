@@ -181,11 +181,11 @@ int main(int argc, char** argv)
         // The coins chosen by hand.
         wipe("pgn-wallet-recipient");
         wipe("pgn-wallet-amount");
-        for (int i = 0; i < 3; ++i) {
-            auto coin = FakeCore::exact({{"amount", QString::number((i + 1) * 50000000000LL)}});
-            for (const auto& [key, value] : {std::pair("txid", QJsonValue(QString(64, QChar('a' + i)))), std::pair("vout", QJsonValue(i)), std::pair("address", QJsonValue(address(60 + i))), std::pair("confirmations", QJsonValue(200 + i)), std::pair("spendable", QJsonValue(true)), std::pair("safe", QJsonValue(i != 2))}) coin.insert(key, value);
-            core.coins.append(coin);
-        }
+        QByteArrayList raw; // the words of PGN Core itself: `amount` in coins, and no sum in atoms
+        for (int i = 0; i < 3; ++i)
+            raw.append(QString(R"({"txid":"%1","vout":%2,"address":"%3","scriptPubKey":"0014","amount":%4.0000000000,"confirmations":%5,"spendable":true,"solvable":true,"parent_descs":[],"safe":%6})")
+                .arg(QString(64, QChar('a' + i))).arg(i).arg(address(60 + i)).arg((i + 1) * 5).arg(200 + i).arg(i != 2 ? "true" : "false").toUtf8());
+        core.coins = FakeCore::told("listunspent", '[' + raw.join(',') + ']').toArray();
         click(window, "pgn-wallet-choose-coins");
         settle();
         need(dialog() && see<QTableWidget>(*dialog(), "pgn-wallet-coins-table")->rowCount() == 2, "the coins that can be spent, and only those");

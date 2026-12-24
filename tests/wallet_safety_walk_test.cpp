@@ -6,6 +6,7 @@
 #include "ui/network_metrics_view.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/wallet_account_panel.h"
+#include "ui/wallet_history_view.h"
 #include "ui/wallet_send_page.h"
 #include "wallet/payment_journal.h"
 #include "wallet/payment_plan.h"
@@ -206,6 +207,7 @@ int main(int argc, char** argv)
         fill(address(110), "1");
         review();
         const auto known = journal.payments("core:PGN", 50).size(), asked = journal.addresses().size();
+        const auto leaves = journal.begin({0, {}, "core:other", QDateTime::currentDateTime(), {}, {}, {{robert, 5}}}), refused = journal.begin({0, {}, "core:other", QDateTime::currentDateTime(), {}, {}, {{robert, 6}}});
         check(hold("BEGIN EXCLUSIVE"), "and holds it");
         QElapsedTimer held;
         held.start();
@@ -219,7 +221,12 @@ int main(int argc, char** argv)
         held.start();
         for (const char* page : {"History", "Contacts", "Receive", "Balances", "Send"}) { tab(window, page); panel->refreshWallet(); settle(20); }
         check(held.elapsed() < 4000, "five pages opened while the file is held (" + std::to_string(held.elapsed()) + " ms)");
+        check(!journal.settle(leaves, QString(64, '7')), "the answer of a payment can't be written either");
+        journal.drop(refused);
         check(hold("ROLLBACK"), "the file is free again");
+        journal.writeOwed();
+        check(journal.unanswered("core:other").isEmpty() && journal.payment(QString(64, '7')) && journal.payment(QString(64, '7'))->id == leaves && !journal.payment(QString(64, '7'))->guessed, "and what became of these two payments is written then, not forgotten");
+        hold("DELETE FROM payment WHERE wallet='core:other'");
         check(journal.readable() && journal.payments("core:PGN", 50).size() == known, "and read again");
         check(hold("INSERT INTO payment(txid,wallet,at) VALUES('" "77" "','core:other',1)") && journal.payments("core:other", 5).size() == 1, "what another program writes is seen");
         hold("DELETE FROM payment WHERE wallet='core:other'");
@@ -385,6 +392,11 @@ int main(int argc, char** argv)
         panel->refreshWallet();
         settle(150);
         act();
+        check(above().contains("Horizon can tell from") && journal.unanswered("mining").size() == 1, "Mining wallet: a moment after, its program may still be signing it");
+        auto* sending = static_cast<WalletSendPage*>(window.findChild<QWidget*>("pgn-wallet-send-page"));
+        const int patience = std::exchange(sending->lostAfterSeconds, 0);
+        act();
+        sending->lostAfterSeconds = patience;
         check(above().contains("never left") && journal.unanswered("mining").isEmpty(), "Mining wallet: what it keeps is older, so this one was never signed");
         panel->selectProvider(core.request(), [] { return true; }, false);
         panel->refreshWallet();
@@ -394,13 +406,13 @@ int main(int argc, char** argv)
         const auto first = memory.begin({0, {}, "mining", old, {}, {}, {{robert, 5}}}), later = memory.begin({0, {}, "mining", old.addSecs(60), {}, {}, {{robert, 5}}});
         memory.settle(later, mining.last);
         auto fate = pgn::wallet::Fate::Never;
-        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, [&](auto told, QString, QString) { fate = told; });
+        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, 0, [&](auto told, QString, QString) { fate = told; });
         check(first && fate == pgn::wallet::Fate::Unknown, "a later payment hides an older one: nothing is proved, nothing is ended");
         const auto oldest = memory.begin({0, {}, "mining", old.addDays(-20), {}, {}, {{robert, 5}}}), last = memory.begin({0, {}, "mining", old, {}, {}, {{robert, 5}}});
         memory.drop(first);
         memory.settle(later, QString(64, 'e'));
         memory.settle(last, mining.last);
-        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, [&](auto told, QString, QString) { fate = told; });
+        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, 0, [&](auto told, QString, QString) { fate = told; });
         check(oldest && fate == pgn::wallet::Fate::Unprovable, "three weeks later it can be let go, and nobody is told that it did not leave");
     });
     part("two lost payments of the same amount", [&] {
@@ -424,7 +436,7 @@ int main(int argc, char** argv)
         check(!above().contains("never left") && journal.unanswered("mining").size() == 2, "nobody is told that a payment never left, so nobody is paid twice");
         for (const auto& one : journal.unanswered("mining")) {
             auto fate = pgn::wallet::Fate::Never;
-            pgn::wallet::askMiningFate(mining.request(), journal, one, {{mining.last, {}, -50000000000LL - FakeMining::feeOf(1), QDateTime::currentSecsSinceEpoch() - 1800}}, [&](auto told, QString, QString) { fate = told; });
+            pgn::wallet::askMiningFate(mining.request(), journal, one, {{mining.last, {}, -50000000000LL - FakeMining::feeOf(1), QDateTime::currentSecsSinceEpoch() - 1800}}, 0, [&](auto told, QString, QString) { fate = told; });
             check(fate == pgn::wallet::Fate::Unknown, "neither of the two is called never left, even with a block that says half an hour earlier");
         }
         const auto waiting = journal.unanswered("mining");
@@ -433,7 +445,7 @@ int main(int argc, char** argv)
         const auto older = memory.begin({0, {}, "mining", now, {}, {}, {{robert, 5}}}), newer = memory.begin({0, {}, "mining", now, {}, {}, {{alex, 5}}});
         memory.settle(older, mining.last, true);
         auto fate = pgn::wallet::Fate::Never;
-        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, [&](auto told, QString, QString) { fate = told; });
+        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, 0, [&](auto told, QString, QString) { fate = told; });
         check(newer && fate == pgn::wallet::Fate::Unknown, "a transaction matched by likeness is no proof for another payment");
         memory.settle(newer, mining.last);
         check(memory.unanswered("mining").size() == 1 && memory.unanswered("mining").first().id == older && memory.payment(mining.last)->id == newer, "the wallet's own word takes back what was guessed");
@@ -455,6 +467,15 @@ int main(int argc, char** argv)
         settle(150);
         const auto told = static_cast<WalletNotice*>(see(window, "pgn-wallet-lost-notice"))->text();
         check(told.contains("probably left") && !told.contains("did leave") && journal.payment(QString(64, '8'))->id == alone, "a payment matched by its amount is said to have probably left, no more");
+        const auto line = [&] { auto* table = see<QTableWidget>(window, "pgn-wallet-transactions"); for (int i = 0; i < table->rowCount(); ++i) if (table->item(i, 0)->data(pgn::ui::HistoryEntry).toJsonObject().value("txid") == QString(64, '8')) { table->selectRow(i); return table->item(i, 2)->text(); } return QString(); };
+        tab(window, "History");
+        check(line().startsWith("Probably Robert") && !visible(window, "pgn-wallet-entry-proof") && see<QLabel>(window, "pgn-wallet-entry-name")->text().startsWith("Probably to"), "its recipient is said to be probable, and there is no proof to copy");
+        picture(window, "history-probable");
+        journal.settle(alone, QString(64, '8'));
+        mining.entries.append(FakeCore::entry("receive", 10000000000LL, robert, 1794060475, 90, QString(64, '6')));
+        panel->refreshWallet();
+        settle(150);
+        check(line().startsWith("Robert") && visible(window, "pgn-wallet-entry-proof"), "once the wallet names it, it is certain");
         panel->selectProvider(core.request(), [] { return true; }, false);
         panel->refreshWallet();
         settle(150);

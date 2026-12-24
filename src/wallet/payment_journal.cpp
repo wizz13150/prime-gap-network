@@ -96,12 +96,13 @@ bool PaymentJournal::reopen(bool wait)
         for (const auto* table : {"CREATE TABLE IF NOT EXISTS payment(id INTEGER PRIMARY KEY AUTOINCREMENT,txid TEXT NOT NULL DEFAULT '',wallet TEXT NOT NULL,at INTEGER NOT NULL,fee INTEGER,expected TEXT NOT NULL DEFAULT '',guessed INTEGER NOT NULL DEFAULT 0)",
                                   "CREATE TABLE IF NOT EXISTS output(payment INTEGER NOT NULL,n INTEGER NOT NULL,address TEXT NOT NULL,script TEXT NOT NULL,amount INTEGER NOT NULL,PRIMARY KEY(payment,n))",
                                   "CREATE TABLE IF NOT EXISTS note(txid TEXT PRIMARY KEY,text TEXT NOT NULL)",
-                                  "CREATE TABLE IF NOT EXISTS request(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,amount INTEGER,note TEXT NOT NULL,at INTEGER NOT NULL)",
+                                  "CREATE TABLE IF NOT EXISTS request(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,amount INTEGER,note TEXT NOT NULL,at INTEGER NOT NULL,known TEXT NOT NULL DEFAULT '')",
                                   "CREATE INDEX IF NOT EXISTS payment_txid ON payment(txid)", "CREATE INDEX IF NOT EXISTS payment_wallet ON payment(wallet,id)",
                                   "CREATE INDEX IF NOT EXISTS output_script ON output(script)"})
             good = good && q.exec(QString::fromLatin1(table));
         // A list begun by a test version, before a guess was told from an answer.
         if (good && !q.exec("SELECT guessed FROM payment LIMIT 0")) good = q.exec("ALTER TABLE payment ADD COLUMN guessed INTEGER NOT NULL DEFAULT 1");
+        if (good && !q.exec("SELECT known FROM request LIMIT 0")) good = q.exec("ALTER TABLE request ADD COLUMN known TEXT NOT NULL DEFAULT ''");
         if (good && q.exec("SELECT txid,text FROM note")) {
             while (q.next()) notes_.insert(q.value(0).toString(), q.value(1).toString());
             q.finish();
@@ -151,9 +152,20 @@ qint64 PaymentJournal::begin(const JournalPayment& payment)
     notes_.remove(QStringLiteral("payment:%1").arg(id));
     return 0;
 }
+// What became of a payment is known once: refused by a held file, it is written as soon as the file is free.
+void PaymentJournal::writeOwed()
+{
+    for (const auto& one : std::exchange(owed_, {})) if (one.txid.isEmpty()) drop(one.id); else settle(one.id, one.txid);
+}
+void PaymentJournal::owe(qint64 id, const QString& txid)
+{
+    owed_.removeIf([id](const Owed& one) { return one.id == id; });
+    owed_.append({id, txid});
+}
 bool PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
 {
-    if (!id || txid.isEmpty() || !startWriting()) return false;
+    if (!id || txid.isEmpty()) return false;
+    if (!startWriting()) { if (!guessed) owe(id, txid); return false; } // a guess is made again from the history
     bool good = true;
     SqlQuery q{SqlBase(database_)};
     if (!guessed) { // the wallet names it: whoever had taken this transaction by likeness has no answer again
@@ -171,6 +183,7 @@ bool PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
     if (good && !text.isEmpty()) good = writeNote(txid, text) && writeNote(waiting, {});
     q.finish();
     if (endWriting(good)) return true;
+    if (!guessed) owe(id, txid);
     if (!text.isEmpty()) {
         notes_.insert(waiting, text);
         if (former.isEmpty()) notes_.remove(txid); else notes_.insert(txid, former);
@@ -179,7 +192,8 @@ bool PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
 }
 void PaymentJournal::drop(qint64 id)
 {
-    if (!id || !startWriting()) return; // and a payment whose transaction the wallet named stays, whoever asks
+    if (!id) return;
+    if (!startWriting()) return owe(id, {}); // and a payment whose transaction the wallet named stays, whoever asks
     SqlQuery q{SqlBase(database_)};
     bool good = true;
     for (const auto* text : {"DELETE FROM output WHERE payment=(SELECT id FROM payment WHERE id=? AND (txid='' OR guessed=1))", "DELETE FROM payment WHERE id=? AND (txid='' OR guessed=1)"}) {
@@ -190,7 +204,9 @@ void PaymentJournal::drop(qint64 id)
     const auto waiting = QStringLiteral("payment:%1").arg(id), text = note(waiting);
     good = good && writeNote(waiting, {});
     q.finish();
-    if (!endWriting(good) && !text.isEmpty()) notes_.insert(waiting, text);
+    if (endWriting(good)) return;
+    owe(id, {});
+    if (!text.isEmpty()) notes_.insert(waiting, text);
 }
 QList<JournalPayment> PaymentJournal::read(const QString& where, const QVariantList& values, int limit) const
 {
@@ -308,12 +324,13 @@ qint64 PaymentJournal::keepRequest(const PaymentRequest& request)
 {
     if (!startWriting()) return 0;
     SqlQuery q{SqlBase(database_)};
-    q.prepare("INSERT INTO request(address,amount,note,at) VALUES(?,?,?,?)");
+    q.prepare("INSERT INTO request(address,amount,note,at,known) VALUES(?,?,?,?,?)");
     q.addBindValue(request.address);
     q.addBindValue(request.amount ? QVariant(qlonglong(*request.amount)) : QVariant{});
     const auto note = cleanContactText(request.note, NoteLength);
     q.addBindValue(note.isEmpty() ? QString("") : note);
     q.addBindValue(request.at.toSecsSinceEpoch());
+    q.addBindValue(request.known.isEmpty() ? QString("") : request.known.join(' '));
     const bool good = q.exec();
     const auto id = qint64(sqlite3_last_insert_rowid(database_));
     q.finish();
@@ -335,8 +352,8 @@ QList<PaymentRequest> PaymentJournal::requests() const
     auto* const base = copy();
     if (!base) return all;
     SqlQuery q{SqlBase(base)};
-    if (q.exec("SELECT id,address,amount,note,at FROM request ORDER BY id DESC LIMIT 1000")) while (q.next())
-        all.append({q.value(0).toLongLong(), q.value(1).toString(), q.value(2).isValid() ? std::optional(q.value(2).toLongLong()) : std::nullopt, q.value(3).toString(), QDateTime::fromSecsSinceEpoch(q.value(4).toLongLong())});
+    if (q.exec("SELECT id,address,amount,note,at,known FROM request ORDER BY id DESC LIMIT 1000")) while (q.next())
+        all.append({q.value(0).toLongLong(), q.value(1).toString(), q.value(2).isValid() ? std::optional(q.value(2).toLongLong()) : std::nullopt, q.value(3).toString(), QDateTime::fromSecsSinceEpoch(q.value(4).toLongLong()), q.value(5).toString().split(' ', Qt::SkipEmptyParts)});
     return all;
 }
 QList<RequestState> requestStates(const QList<PaymentRequest>& requests, QList<Receipt> receipts)
@@ -354,7 +371,9 @@ QList<RequestState> requestStates(const QList<PaymentRequest>& requests, QList<R
         const auto mine = script(request.address);
         state.settled = true;
         for (auto& one : receipts) {
-            if (one.amount <= 0 || one.address != mine || one.time < request.at.toSecsSinceEpoch() - 7200) continue; // the hour of a block may be two hours early
+            const auto asked = request.at.toSecsSinceEpoch();
+            if (one.amount <= 0 || one.confirmations < 0 || one.address != mine || one.time < asked - PaymentJournal::ClockGap) continue;
+            if ((one.seen && one.seen < asked) || request.known.contains(one.id)) continue; // it was there before: it answers something else
             state.received += std::exchange(one.amount, 0);
             state.last = one.time;
             state.settled = state.settled && one.confirmations > 0;

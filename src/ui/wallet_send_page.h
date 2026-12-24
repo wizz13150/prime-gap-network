@@ -91,7 +91,7 @@ private:
     void planned(std::optional<wallet::PaymentPlan> plan, const QString& error);
     QString plainError(const QString& error) const;
     void review();
-    QString waitingPayment(const QString& recipient) const;
+    QString waitingPayment(const QString& recipient, bool covered = false) const;
     void openReview();
     bool journalReady();
     void unwritten();
@@ -104,6 +104,7 @@ private:
     void failed(const QString& error);
     void lost(const QString& error);
     void say(const QString& text, const char* role = "note");
+    std::function<QString()> sentWords_; // what was sent, written again when the sums are covered or shown
     void retrySaved();
     void readLowestFee();
     void chooseCoins();

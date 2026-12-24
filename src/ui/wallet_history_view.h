@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/wallet_widgets.h"
 #include "wallet/exact_rpc_money.h"
 #include <QColor>
 #include <QDateTime>
@@ -26,8 +27,20 @@ inline WalletEntryKind walletEntryKind(const QJsonObject& row){
 }
 // A received sum carries its plus: the direction is read without the colour (bitcoin.design, activity).
 inline QString walletSignedAmount(qint64 atomic){return (atomic>0?QStringLiteral("+"):QString())+wallet::formatAtomicPgn(atomic);}
+// It moved no coin and never will: given up in the wallet, replaced by another payment, or a reward the chain left behind.
+inline bool walletEntryVoid(const QJsonObject& row){
+ return row.value("confirmations").toInteger()<0||row.value("abandoned").toBool()||row.value("category")=="orphan";
+}
+// Core repeats the whole fee of a transaction on each of its recipients: it is counted at the first one.
+inline qint64 walletFeeOnce(const QJsonObject& row,QSet<QString>& charged){
+ const auto txid=row.value("txid").toString(),fee=QStringLiteral("fee");
+ if(walletEntryVoid(row)||charged.contains(txid))return 0;
+ const auto paid=wallet::exactAtomicField(row,fee);if(paid&&!txid.isEmpty())charged.insert(txid);
+ return paid.value_or(0);
+}
 inline QString walletEntryState(const QJsonObject& row){
  const auto confirmations=row.value("confirmations").toInteger();
+ if(row.value("abandoned").toBool())return QStringLiteral("Abandoned");
  if(confirmations<0)return QStringLiteral("Conflicted");
  if(row.value("category")=="orphan")return QStringLiteral("Orphaned");
  if(confirmations==0)return QStringLiteral("Unconfirmed");
@@ -37,7 +50,7 @@ inline QString walletEntryState(const QJsonObject& row){
 // Received in the accent, still to come in amber or quiet, sent plain: never red, which is for errors.
 inline QColor walletEntryColor(const QJsonObject& row){
  const auto confirmations=row.value("confirmations").toInteger();const auto kind=walletEntryKind(row);
- if(confirmations<0||row.value("category")=="orphan")return QColor("#6f9296");
+ if(walletEntryVoid(row))return QColor("#6f9296");
  if(row.value("category")=="immature")return QColor("#9fc4c4");
  if(confirmations==0)return QColor("#ffad4a");
  return kind==WalletEntryKind::Received||kind==WalletEntryKind::Reward?QColor("#69efc5"):QColor("#e8fffb");
@@ -69,11 +82,12 @@ inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input,con
   else if(category=="generate")type="Mining reward";
   else if(category=="immature")type="Immature reward";
   else if(category=="orphan")type="Orphaned reward";
-  const auto amount=wallet::exactAtomicField(row,"amount");const auto address=row.value("address").toString(),known=nameOf&&!address.isEmpty()?nameOf(address):QString(),name=known.isEmpty()?row.value("label").toString():known,note=row.value("note").toString();
+  const auto amount=wallet::exactAtomicField(row,"amount");const auto address=row.value("address").toString(),known=nameOf&&!address.isEmpty()?nameOf(address):QString(),given=known.isEmpty()?row.value("label").toString():known,
+   name=row.value("payee_probable").toBool()?"Probably "+(given.isEmpty()?address:given):given,note=row.value("note").toString();
   // The name and what the user wrote about it; without them the address, whole. The panel beside always gives it.
   const auto label=name.isEmpty()||note.isEmpty()?name+note:name+" · "+note;
   const QStringList cells{when?instant.toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,label.isEmpty()?address:label,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
-  QString tooltip="Transaction: "+row.value("txid").toString();if(when)tooltip+="\nUTC: "+instant.toUTC().toString(Qt::ISODate);if(const auto fee=wallet::exactAtomicField(row,"fee"))tooltip+="\nFee: "+wallet::formatAtomicPgn(*fee);if(internal)tooltip+="\nCore reports the debit and credit separately; both entries are retained.";
+  QString tooltip="Transaction: "+row.value("txid").toString();if(when)tooltip+="\nUTC: "+instant.toUTC().toString(Qt::ISODate);if(const auto fee=wallet::exactAtomicField(row,"fee"))tooltip+="\nFee: "+shownMoney(wallet::formatAtomicPgn(*fee));if(internal)tooltip+="\nCore reports the debit and credit separately; both entries are retained.";
   const auto identity=output+":"+category;
   for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(HistoryWhen,when);item->setData(HistoryIdentity,identity);item->setData(HistoryKind,int(walletEntryKind(row)));item->setData(HistorySearch,QString(cells.join(' ')+' '+address+' '+row.value("txid").toString()+' '+row.value("label").toString()+' '+row.value("note").toString()).toLower());item->setData(HistoryEntry,row);}
    if(c==3){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setForeground(walletEntryColor(row));}
