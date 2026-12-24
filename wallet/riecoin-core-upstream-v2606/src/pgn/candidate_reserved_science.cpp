@@ -79,6 +79,12 @@ ProfiledScienceCheck VerifyNativeProfiledScience(const CCoinsView& view,const CB
     if(!checked.candidate)return {checked.verdict,{},checked.evidence};
     return {ReservedScienceVerdict::VerifiedCandidate,VerifiedNativeProfiledScience{science.Id(),std::move(*checked.candidate)},checked.evidence};
 }
+VerifiedNativeProfiledScience RecordedDueGold(const uint256& parent,const ChainSciencePolicy& science,
+    const NativeCandidateReservation& reservation,const uint256& work,const uint256& gap_id){
+    const VerifiedScriptWork right{{science.Chain(),work,parent},reservation.MinerScript()};
+    return {science.Id(),VerifiedNativeReservedScience{reservation,
+        VerifiedScriptScientificCandidate{VerifiedScientificEvidence{science.Chain(),work,gap_id},right}}};
+}
 FactHistoryStep PrepareNativeProfiledScienceForward(const CCoinsView& view,const CBlockIndex& parent,const CBlockIndex& proposed,
     const ChainRangePolicy& ranges,const ChainSciencePolicy& science,std::span<const VerifiedNativeProfiledScience> candidates){
     AssertLockHeld(cs_main);

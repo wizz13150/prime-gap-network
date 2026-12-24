@@ -2162,6 +2162,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         ScheduleBatchPriority();
         // Import blocks and ActivateBestChain()
         if (!rebuilt_coins) ImportBlocks(chainman, vImportFiles);
+        chainman.PayDueGolds(); // stopped just before one of them
         if (ShutdownRequested(node)) {
             // A failed or interrupted import can stop before announcing any tip.
             auto& notifications = *Assert(node.notifications);

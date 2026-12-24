@@ -6,6 +6,11 @@
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/native_compact_gold_early_scope.h>
 #include <pgn/native_compact_gold_genesis.h>
+#include <sync.h>
+
+#include <algorithm>
+#include <set>
+#include <utility>
 
 namespace pgn::core::compact_gold_audit {
 
@@ -26,12 +31,47 @@ inline bool AutonomousReportAssigned(const CCoinsView& view, const CBlockIndex& 
            VerifyAssignedGoldClaim(report, *plan, nullptr, budget.signature);
 }
 
+// The reports whose gaps this node has found again last. A miner asks for them at each new tip, then its block holds them:
+// one look is enough, a list and its place never change under the root their owner signed.
+class VerifiedPayableGaps {
+public:
+    static constexpr size_t GENERATION{4096};
+    template <typename Verify>
+    bool Check(const uint256& list, Verify&& verify)
+    {
+        {
+            LOCK(m_mutex);
+            if (m_recent.contains(list) || m_older.contains(list)) return true;
+        }
+        if (!verify()) return false;
+        LOCK(m_mutex);
+        if (m_recent.size() >= GENERATION) m_older = std::exchange(m_recent, {});
+        m_recent.insert(list);
+        return true;
+    }
+    static VerifiedPayableGaps& Instance()
+    {
+        static VerifiedPayableGaps kept;
+        return kept;
+    }
+
+private:
+    Mutex m_mutex;
+    std::set<uint256> m_recent GUARDED_BY(m_mutex), m_older GUARDED_BY(m_mutex);
+};
+
 // The payable gaps of a report: carried when the rule asks for them and only then, each one found again here.
 inline bool PayableGapsAdmitted(const GoldChainRules& rules, const RangePoolDefinition& pool, const AutonomousDeposit& deposit)
 {
     const auto& report = deposit.report;
-    return PayableGapsCarried(rules, report.lease->deadline) == deposit.gaps.has_value() &&
-           (!deposit.gaps || VerifyPayableGaps(*deposit.gaps, TicketRangeStart(pool, report.range), pool.width));
+    if (PayableGapsCarried(rules, report.lease->deadline) != deposit.gaps.has_value()) return false;
+    if (!deposit.gaps) return true;
+    const Integer start = TicketRangeStart(pool, report.range);
+    const Integer width = pool.limit ? std::min<Integer>(pool.width, *pool.limit - start) : pool.width;
+    const auto wire = EncodePayableGaps(*deposit.gaps);
+    if (!wire) return false;
+    const auto list = (HashWriter{TaggedHash("PGN/GOLD/VERIFIED-GAPS/1")} << report.range << start.str() << width.str() << *wire).GetHash();
+    return VerifiedPayableGaps::Instance().Check(list, [&] { return VerifyPayableGaps(*deposit.gaps, start, width); });
 }
 
 // A ticket without a Gold is included once on a branch, and never after its audit.

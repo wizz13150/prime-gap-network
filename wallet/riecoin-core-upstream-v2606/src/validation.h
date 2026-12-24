@@ -1307,6 +1307,9 @@ public:
      */
     bool ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool* new_block) LOCKS_EXCLUDED(cs_main);
 
+    //! Pays the Golds the chain owes on its tip (pgn/due_payments.h), one block each. Every node builds the same ones.
+    void PayDueGolds() LOCKS_EXCLUDED(cs_main);
+
     /**
      * Process incoming block headers.
      *

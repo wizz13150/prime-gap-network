@@ -14,9 +14,10 @@ class NativeScienceMonetaryPlan {
     CScript m_recipient;
     CAmount m_gross,m_winner;
     AuditSettlementPage m_audit;
+    std::optional<int32_t> m_due_height;
     NativeScienceMonetaryPlan(uint256 block,IssuanceHistoryStep forward,ChainMonetaryPolicy policy,
-        CScript recipient,CAmount gross,CAmount winner,AuditSettlementPage audit):m_block(block),m_forward(std::move(forward)),
-        m_policy(std::move(policy)),m_recipient(std::move(recipient)),m_gross(gross),m_winner(winner),m_audit(std::move(audit)){}
+        CScript recipient,CAmount gross,CAmount winner,AuditSettlementPage audit,std::optional<int32_t> due_height):m_block(block),m_forward(std::move(forward)),
+        m_policy(std::move(policy)),m_recipient(std::move(recipient)),m_gross(gross),m_winner(winner),m_audit(std::move(audit)),m_due_height(due_height){}
     friend std::optional<NativeScienceMonetaryPlan> PrepareNativeScienceMonetaryPlan(
         const CCoinsView&,const CBlockIndex&,const CBlock&,const VerifiedNativeBlockScience&,const ChainMonetaryPolicy&,const NativeAuditSettlementContext*);
 public:
@@ -25,6 +26,7 @@ public:
     const ChainMonetaryPolicy& Policy()const{return m_policy;}
     const CScript& Recipient()const{return m_recipient;}
     const AuditSettlementPage& Audit()const{return m_audit;}
+    std::optional<int32_t> DueHeight()const{return m_due_height;}
     CAmount Gross()const{return m_gross;}CAmount WinnerSubsidy()const{return m_winner;}
 };
 inline std::optional<NativeScienceMonetaryPlan> PrepareNativeScienceMonetaryPlan(
@@ -99,12 +101,29 @@ inline std::optional<NativeScienceMonetaryPlan> PrepareNativeScienceMonetaryPlan
     }
     IssuanceHistoryStep forward{IssuanceDirection::Forward,IssuanceCommit{before,after}};
     if(!forward.Valid()||after.minted-before->minted+after.promised-before->promised!=gross+exceptional)return {};
-    return NativeScienceMonetaryPlan{block.GetHash(),forward,policy,reward,gross+exceptional,split->winner+exceptional,*audit};
+    return NativeScienceMonetaryPlan{block.GetHash(),forward,policy,reward,gross+exceptional,split->winner+exceptional,*audit,science.DueHeight()};
+}
+// The one coinbase of a block that pays a due Gold: every node builds these same bytes, so nobody has to sign them.
+inline CMutableTransaction DuePaymentCoinbase(const NativeScienceMonetaryPlan& plan,const CScript& envelope){
+    CMutableTransaction coinbase;coinbase.vin.resize(1);coinbase.vin[0].prevout.SetNull();
+    coinbase.vin[0].scriptSig=CScript{}<<*plan.DueHeight()<<OP_0;
+    coinbase.vin[0].scriptWitness.stack={Bytes(32,0)};
+    coinbase.vout.emplace_back(0,envelope);
+    coinbase.vout.emplace_back(plan.WinnerSubsidy(),plan.Recipient());
+    coinbase.vout.insert(coinbase.vout.end(),plan.Audit().outputs.begin(),plan.Audit().outputs.end());
+    if(plan.Audit().receipt)coinbase.vout.emplace_back(0,*plan.Audit().receipt);
+    // Core's commitment to a block without another transaction: a null witness root and a null nonce.
+    const auto commitment=(HashWriter{}<<uint256{}<<uint256{}).GetHash();
+    Bytes output{0xaa,0x21,0xa9,0xed};output.insert(output.end(),commitment.begin(),commitment.end());
+    coinbase.vout.emplace_back(0,CScript{}<<OP_RETURN<<output);
+    return coinbase;
 }
 // actual_fees MUST come only from maintained native CheckTxInputs, never an RPC,
 // block sender or this arithmetic object. This check alone never writes coins.
 inline bool VerifyNativeScienceCoinbase(const NativeScienceMonetaryPlan& plan,const CBlock& block,CAmount actual_fees){
     if(block.GetHash()!=plan.Block()||BlockMerkleRoot(block)!=block.hashMerkleRoot||block.vtx.empty()||!block.vtx.front()||!block.vtx.front()->IsCoinBase())return false;
+    if(plan.DueHeight()&&(block.vtx.size()!=1||actual_fees!=0||block.vtx.front()->GetWitnessHash()!=
+       CTransaction{DuePaymentCoinbase(plan,block.vtx.front()->vout.front().scriptPubKey)}.GetWitnessHash()))return false;
     const auto fees=QuoteNativeWinnerFees(actual_fees,plan.Policy().Definition());
     if(!fees||*fees>PGN_MAX_SUPPLY_ATOMIC-plan.WinnerSubsidy())return false;
     return VerifyAuditSettlementOutputs(plan.Audit(),*block.vtx.front(),plan.Recipient(),plan.WinnerSubsidy()+*fees);

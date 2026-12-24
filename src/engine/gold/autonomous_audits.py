@@ -49,7 +49,8 @@ def prepare_report(curve, rules, height, lease, round_index, scientific_root, sa
     """Commit exactly 100 ordered (count, trace) samples from the completed ticket."""
     _require(rules.autonomous_audits_active(height), "Report predates autonomous audits")
     _require(round_index == 0, "Self reservation requires round zero")
-    root, points = witness.deposit(curve, lease.genesis, lease.request, samples, gaps)
+    root, points = witness.deposit(curve, lease.genesis, lease.request, samples, gaps,
+                                   lease.owner if gaps else None)
     report = GoldReport(lease.genesis, lease.request, lease.range, round_index, lease.owner,
                         root, scientific_root, lease.lease_wire())
     deposit = Deposit(report, sign(report.owner, report.challenge(report.request)), points)
