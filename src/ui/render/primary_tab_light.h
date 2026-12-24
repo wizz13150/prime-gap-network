@@ -48,6 +48,7 @@ protected:
             const auto was = count_.change(now);
             if (was && was->isValid() && now.toInt() > was->toInt()) {
                 kind_ = Kind::News;
+                if (dot_) dot_->clearMask(); // a second message while the dot still grows
                 dot_ = was->toInt() == 0 ? tab_->findChild<QLabel*>(tab_->objectName() + QStringLiteral("-notification")) : nullptr;
                 shine();
             }

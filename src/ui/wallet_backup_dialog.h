@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/wallet_protection_motion.h"
 #include "ui/wallet_widgets.h"
 #include "wallet/wallet_backup.h"
 #include <QDesktopServices>
@@ -44,6 +45,8 @@ public:
         title_->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
         title_->setFixedWidth(552);
         box->addWidget(title_);
+        picture_ = new WalletCopyPicture;
+        box->addWidget(picture_);
         facts_ = new WalletFacts(84);
         auto* name = facts_->add("Wallet", "PGN Core wallet · " + shown);
         name->setTextFormat(Qt::PlainText);
@@ -136,18 +139,20 @@ private:
         close_->setEnabled(false);
         setWalletRole(status_, "value");
         say("PGN Core is writing the copy, then Horizon checks it…", false);
+        picture_->tell(WalletCopyPicture::State::Writing);
         service_.save(wallet_, file, [self](QJsonValue value, QString failure) {
             if (!self) return;
             self->busy_ = false;
             self->close_->setEnabled(true);
             if (failure.isEmpty()) self->done(value.toObject());
-            else { self->go_->setEnabled(true); self->say(failure); }
+            else { self->go_->setEnabled(true); self->picture_->tell(WalletCopyPicture::State::Failed); self->say(failure); }
         });
     }
     void done(const QJsonObject& copy)
     {
         saved_ = copy.value("file").toString();
         title_->setText("Backup saved");
+        picture_->tell(WalletCopyPicture::State::Saved);
         facts_->hide();
         file_->setText(QDir::toNativeSeparators(saved_));
         size_->setText(QLocale(QLocale::English).formattedDataSize(copy.value("size").toInteger()));
@@ -176,6 +181,7 @@ private:
     WalletFacts *facts_{}, *result_{};
     QLabel *title_{}, *contains_{}, *mining_{}, *protection_{}, *advice_{}, *reuse_{}, *status_{}, *file_{}, *size_{};
     QPushButton *folder_{}, *close_{}, *go_{};
+    WalletCopyPicture* picture_{};
     bool busy_{};
 };
 }

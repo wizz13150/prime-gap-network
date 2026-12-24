@@ -157,6 +157,8 @@ public:
         setStyleSheet(dataPanelStyle() +
                       "QFrame#pgn-doctor-hero{background:#061b22;border:1px solid #174b56;border-radius:12px;}"
                       "QFrame[pgnDoctorGroup=\"true\"]{background:#061b22;border:1px solid #174b56;border-radius:10px;}"
+                      // The checks lie on their card: no darker square of their own.
+                      "QFrame[pgnDoctorGroup=\"true\"]>QWidget,QFrame[pgn_state]{background:transparent;}"
                       "QFrame[pgnDoctorStrip=\"true\"]{background:#0a2830;border:1px solid #174b56;border-radius:8px;}"
                       "QFrame[pgnDoctorStrip=\"true\"]:hover,QFrame[pgnDoctorStrip=\"true\"]:focus{border-color:#69efc5;}"
                       "QToolButton{background:transparent;color:#e8fffb;border:0;font-weight:600;text-align:left;padding:4px;}"

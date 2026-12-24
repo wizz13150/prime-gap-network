@@ -80,6 +80,7 @@ inline QString walletHistoryOutput(const QJsonObject& row){return row.value("txi
 // One entry, read once: what the table shows, what the search looks in and what the filters ask. It is made on any thread.
 struct WalletHistoryRow {
  QJsonObject entry;QString identity,name,script,search;qint64 when{};WalletEntryKind kind{};bool internal{};
+ QDate day{}; // of this computer; none: the time is unknown
 };
 // Date, type, address or name and note, amount, state.
 inline QStringList walletHistoryCells(const WalletHistoryRow& line){
@@ -112,9 +113,13 @@ inline std::vector<WalletHistoryRow> walletHistoryRows(const std::vector<QJsonOb
   const auto av=a.entry.value("vout").toInteger(),bv=b.entry.value("vout").toInteger();if(av!=bv)return av<bv;
   return a.entry.value("category").toString()<b.entry.value("category").toString();
  });
+ QDate day;qint64 first=0,next=0;
  for(auto& row:rows){
   const auto output=row.identity.left(row.identity.lastIndexOf(':'));
   row.internal=sends.contains(output)&&receives.contains(output);
+  // They come in order: the calendar is asked once a day, not once an entry.
+  if(row.when&&(row.when<first||row.when>=next)){day=QDateTime::fromSecsSinceEpoch(row.when).toLocalTime().date();first=day.startOfDay().toSecsSinceEpoch();next=day.addDays(1).startOfDay().toSecsSinceEpoch();}
+  if(row.when)row.day=day;
   row.search=QString(walletHistoryCells(row).join(' ')+' '+row.entry.value("address").toString()+' '+row.entry.value("txid").toString()+' '+row.entry.value("label").toString()+' '+row.entry.value("note").toString()).toLower();
  }
  return rows;

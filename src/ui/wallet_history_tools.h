@@ -16,6 +16,9 @@ namespace pgn::ui {
 // The first row of each day carries its name and the sum of what is shown for it: in its first and its amount cell.
 inline constexpr int HistoryDay = HistoryEntry + 1, HistoryDayHeight = 24, HistoryRowHeight = 32;
 
+// Set on the table when it is not in the order of the dates: no day has a name above it, and each line gives its own.
+inline constexpr char HistoryNoDays[] = "pgn_history_no_days";
+
 inline QString walletDayName(const QDate& day, const QDate& today)
 {
     if (!day.isValid()) return QStringLiteral("Date unknown");
@@ -46,39 +49,58 @@ public:
         motion_->onStep = [this] { table_->viewport()->update(moving()); };
         motion_->onDone = [this] { steps_.clear(); };
     }
-    // After each reading of the wallet: the entries that have more confirmations than before move together, once.
-    void follow(const std::vector<WalletHistoryRow>& rows)
+    // The entries that wait for confirmations, or have just had the last one: found with the lines, on their thread.
+    struct Count { int confirmations{}, most{}; };
+    using Counts = QHash<QString, Count>;
+    static Counts counting(const std::vector<WalletHistoryRow>& rows)
     {
-        QHash<QString, int> now;
-        QHash<QString, Step> steps;
-        int longest = 0;
+        Counts now;
         for (const auto& row : rows) {
             const int most = depth(row.entry), confirmations = int(row.entry.value("confirmations").toInteger());
-            if (!most || confirmations > most + 100) continue; // settled long ago: it was never waited for
-            const int before = before_ ? before_->value(row.identity, -1) : -1, there = std::min(confirmations, most);
-            if (before >= 0 && before < there) {
-                steps.insert(row.identity, {before, there});
-                longest = std::max(longest, there - before);
-            }
-            now.insert(row.identity, confirmations);
+            if (most && confirmations <= most + 100) now.insert(row.identity, {confirmations, most}); // beyond, it was never waited for
         }
-        before_ = std::move(now);
+        return now;
+    }
+    // After each reading of the wallet: the entries on screen that have more confirmations than before move together, once.
+    // Those of another page, or further down, are only written.
+    void follow(const Counts& now)
+    {
+        QHash<QString, Step> steps;
+        int longest = 0;
+        const int first = std::max(0, table_->rowAt(0)), last = table_->rowAt(table_->viewport()->height() - 1);
+        if (before_) for (int row = first; row < table_->model()->rowCount() && (last < 0 || row <= last); ++row) {
+            const auto identity = table_->model()->index(row, 0).data(HistoryIdentity).toString();
+            const auto was = before_->constFind(identity), is = now.constFind(identity);
+            if (was == before_->cend() || is == now.cend()) continue;
+            const int there = std::min(is->confirmations, is->most);
+            if (was->confirmations < 0 || was->confirmations >= there) continue;
+            steps.insert(identity, {was->confirmations, there});
+            longest = std::max(longest, there - was->confirmations);
+        }
+        before_ = now;
         motion_->finish();
         if (steps.isEmpty() || walletAmountsHidden() || !motion::Motion::possible(table_->viewport())) return;
         steps_ = std::move(steps);
-        if (moving().isEmpty()) { steps_.clear(); return; }
         length_ = (std::min(longest, Settles) - 1) * NextMs + FillMs + 400;
         motion_->play(length_, QEasingCurve::Linear);
     }
     void forget() { before_.reset(); motion_->finish(); }
     motion::Motion& movement() { return *motion_; }
+    // The table asks it for each cell of a page to find the width of its columns, and the style takes long to answer: it is
+    // asked once for a font, and the room it leaves around the words is the same for the others.
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
-        auto size = WalletMoneyDelegate::sizeHint(option, index);
-        if (index.column() != StateColumn) return size;
-        // The same for every line and every state: the columns do not move when a payment settles.
-        const QFontMetrics metrics(option.font);
-        return {std::max({size.width() + IconWide, metrics.horizontalAdvance("Confirmed \u00b7 000000") + IconWide + 20, Settles * BoxStep + metrics.horizontalAdvance("Unconfirmed") + 26}), size.height()};
+        QStyleOptionViewItem cell(option);
+        initStyleOption(&cell, index);
+        const auto wide = cell.fontMetrics.horizontalAdvance(cell.text);
+        if (around_.isEmpty() || font_ != cell.font) {
+            around_ = WalletMoneyDelegate::sizeHint(option, index) - QSize(wide - 1, 0); // a pixel for what the style rounds
+            font_ = cell.font;
+            // The same for every line and every state: the columns do not move when a payment settles.
+            stateWide_ = std::max(cell.fontMetrics.horizontalAdvance("Confirmed \u00b7 000000") + IconWide + 20, Settles * BoxStep + cell.fontMetrics.horizontalAdvance("Unconfirmed") + 26);
+        }
+        const auto size = around_ + QSize(wide, 0);
+        return index.column() == StateColumn ? QSize(std::max(size.width() + IconWide, stateWide_), size.height()) : size;
     }
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
@@ -114,7 +136,7 @@ protected:
     void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
     {
         WalletMoneyDelegate::initStyleOption(option, index);
-        if (index.column() == 0 && index.data(HistoryWhen).toLongLong() > 0) option->text = option->text.section(' ', 1);
+        if (index.column() == 0 && index.data(HistoryWhen).toLongLong() > 0 && !(option->widget && option->widget->property(HistoryNoDays).toBool())) option->text = option->text.section(' ', 1);
     }
 
 private:
@@ -190,9 +212,12 @@ private:
     }
     QTableView* table_;
     motion::Motion* motion_;
-    std::optional<QHash<QString, int>> before_; // the confirmations at the reading before
+    std::optional<Counts> before_; // the confirmations at the reading before
     QHash<QString, Step> steps_; // what moves now
     int length_{1};
+    mutable QSize around_;
+    mutable QFont font_;
+    mutable int stateWide_{};
 };
 
 // One line for each entry shown, in the order of the screen.
