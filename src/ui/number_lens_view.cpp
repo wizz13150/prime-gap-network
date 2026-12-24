@@ -23,6 +23,7 @@
 #include "science/own_reports.h"
 #include "science/published_gaps_json.h"
 #include "ui/number_lens_bridge.h"
+#include "ui/xlsx_file.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/revealed_corpus.h"
 
@@ -1043,10 +1044,31 @@ private:
     }
     QString chooseFile(const ExportPlan& plan, const QDir& folder) {
         const bool csv = plan.fileName.endsWith(".csv");
-        const auto path = QFileDialog::getSaveFileName(window(), QStringLiteral("Save %1 (%2)").arg(plan.what, csv ? "CSV" : "JSON"),
-                                                       folder.filePath(plan.fileName), csv ? QStringLiteral("CSV (*.csv)") : QStringLiteral("JSON (*.json)"));
+        const auto excel = QStringLiteral("Excel workbook (*.xlsx)");
+        QString path = folder.filePath(plan.fileName), kind;
+        for (bool again = true; again;) {
+            path = QFileDialog::getSaveFileName(window(), QStringLiteral("Save %1 (%2)").arg(plan.what, csv ? "CSV" : "JSON"), path,
+                                                csv ? QStringLiteral("CSV (*.csv);;") + excel : QStringLiteral("JSON (*.json)"), &kind);
+            // Excel chosen under a name that says otherwise: the name follows, and is asked again when it is taken.
+            again = false;
+            if (path.isEmpty() || kind != excel || workbook(path)) continue;
+            if (path.endsWith(".csv", Qt::CaseInsensitive)) path.chop(4);
+            path += ".xlsx";
+            again = QFileInfo::exists(path);
+        }
         if (!path.isEmpty()) QSettings().setValue(ExportFolder, QFileInfo(path).absolutePath());
         return path;
+    }
+
+    static bool workbook(const QString& path) { return path.endsWith(".xlsx", Qt::CaseInsensitive); }
+    // The rows of the CSV, in a workbook where Excel does not round the primes.
+    static number_lens::ExportWrite asWorkbook(const ExportPlan& plan) {
+        return [write = plan.write, sheet = QFileInfo(plan.fileName).completeBaseName()](QIODevice& out, number_lens::ExportRun& run) {
+            XlsxFile book(out, sheet);
+            const auto why = write(book, run);
+            if (why.isEmpty() && !run.stop) book.finish();
+            return why;
+        };
     }
 
     void runExport(const ExportPlan& plan, const QString& path) {
@@ -1078,7 +1100,7 @@ private:
             } else reply.insert("error", error.left(300));
             present(reply);
         });
-        watcher->setFuture(QtConcurrent::run([path, write = plan.write, run] {
+        watcher->setFuture(QtConcurrent::run([path, write = plan.fileName.endsWith(".csv") && workbook(path) ? asWorkbook(plan) : plan.write, run] {
             const auto error = number_lens::saveWhole(path, write, *run);
             if (error.isEmpty()) run->size = QFileInfo(path).size();
             return error;

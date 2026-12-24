@@ -1,9 +1,12 @@
 #include "diagnostics/zip_archive.h"
 
 #include <QDateTime>
+#include <QIODevice>
 #include <QtEndian>
 
 #include <zlib.h>
+
+#include <stdexcept>
 
 namespace pgn::diagnostics {
 namespace {
@@ -107,6 +110,114 @@ QByteArray zipArchive(const QList<ZipEntry>& entries)
     put32(out, start);
     put16(out, 0);
     return out;
+}
+
+struct ZipStream::State {
+    QIODevice& out;
+    z_stream stream{};
+    bool open = false;
+    QByteArray name, common, directory;
+    quint32 crc = 0;
+    qint64 at = 0, offset = 0, size = 0, packed = 0;
+    int entries = 0;
+
+    void put(const QByteArray& bytes)
+    {
+        out.write(bytes);
+        at += bytes.size();
+        if (at > 0xffffffffLL) throw std::runtime_error("the file would be over 4 GB");
+    }
+    void pack(const QByteArray& data, int flush)
+    {
+        stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.constData()));
+        stream.avail_in = uInt(data.size());
+        do {
+            QByteArray some(1 << 16, Qt::Uninitialized);
+            stream.next_out = reinterpret_cast<Bytef*>(some.data());
+            stream.avail_out = uInt(some.size());
+            deflate(&stream, flush);
+            some.truncate(some.size() - qsizetype(stream.avail_out));
+            packed += some.size();
+            put(some);
+        } while (!stream.avail_out);
+    }
+};
+
+ZipStream::ZipStream(QIODevice& out) : state_(new State{out}) {}
+ZipStream::~ZipStream() { if (state_->open) deflateEnd(&state_->stream); }
+
+void ZipStream::begin(const QString& name)
+{
+    auto& s = *state_;
+    s.stream = {};
+    if (deflateInit2(&s.stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) throw std::bad_alloc();
+    s.open = true;
+    s.name = name.toUtf8();
+    s.offset = s.at;
+    s.crc = 0;
+    s.size = s.packed = 0;
+    const auto now = QDateTime::currentDateTime();
+    s.common.clear();
+    put16(s.common, 20);
+    put16(s.common, utf8Names | 0x0008);  // the sizes follow the data
+    put16(s.common, deflated);
+    put16(s.common, quint16(now.time().hour() << 11 | now.time().minute() << 5 | now.time().second() / 2));
+    put16(s.common, quint16((now.date().year() - 1980) << 9 | now.date().month() << 5 | now.date().day()));
+    QByteArray head;
+    put32(head, localMark);
+    head += s.common;
+    for (int i = 0; i < 3; ++i) put32(head, 0);
+    put16(head, quint16(s.name.size()));
+    put16(head, 0);
+    s.put(head + s.name);
+}
+
+void ZipStream::write(const QByteArray& data)
+{
+    auto& s = *state_;
+    if (data.isEmpty()) return;
+    s.crc = quint32(crc32(s.crc, reinterpret_cast<const Bytef*>(data.constData()), uInt(data.size())));
+    s.size += data.size();
+    if (s.size > 0xffffffffLL) throw std::runtime_error("the file would be over 4 GB");
+    s.pack(data, Z_NO_FLUSH);
+}
+
+void ZipStream::end()
+{
+    auto& s = *state_;
+    s.pack({}, Z_FINISH);
+    deflateEnd(&s.stream);
+    s.open = false;
+    QByteArray sizes, tail;
+    put32(sizes, s.crc);
+    put32(sizes, quint32(s.packed));
+    put32(sizes, quint32(s.size));
+    put32(tail, 0x08074b50);
+    s.put(tail + sizes);
+    put32(s.directory, centralMark);
+    put16(s.directory, 20);
+    s.directory += s.common + sizes;
+    put16(s.directory, quint16(s.name.size()));
+    for (int i = 0; i < 4; ++i) put16(s.directory, 0);
+    put32(s.directory, 0);
+    put32(s.directory, quint32(s.offset));
+    s.directory += s.name;
+    ++s.entries;
+}
+
+void ZipStream::finish()
+{
+    auto& s = *state_;
+    const auto start = quint32(s.at);
+    QByteArray last = s.directory;
+    put32(last, endMark);
+    put32(last, 0);
+    put16(last, quint16(s.entries));
+    put16(last, quint16(s.entries));
+    put32(last, quint32(s.directory.size()));
+    put32(last, start);
+    put16(last, 0);
+    s.put(last);
 }
 
 QList<ZipEntry> readZipArchive(const QByteArray& archive, qint64 maximumBytes)
