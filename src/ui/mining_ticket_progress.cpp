@@ -518,8 +518,10 @@ void MiningTicketProgress::presentResourceActivity(const QString& device,const Q
  const auto previous=resourceActivity_.rows().value(device);
  resourceActivity_.observe(device,status,connected,clock_.elapsed());
  const auto current=resourceActivity_.rows().value(device);
- if(workViews_.contains(device)&&(current.connected!=previous.connected||current.enabled!=previous.enabled))update();
- ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
+ const bool changed=current.connected!=previous.connected||current.enabled!=previous.enabled;
+ if(workViews_.contains(device)&&changed)update();
+ // The sheet lies over the cards, the rail and the tables: painted for nothing, it has them all painted again.
+ ensureOverlay();if(overlay_){overlay_->synchronize();if(changed||current.moving||previous.moving)overlay_->update();}
 }
 bool MiningTicketProgress::selectWorkSource(const QString& source){
  if(source!=workSource_&&!workViews_.contains(source))return false;
