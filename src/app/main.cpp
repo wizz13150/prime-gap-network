@@ -116,6 +116,7 @@
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
+#include "ui/tab_keys.h"
 #include "ui/chain_catch_up.h"
 #include "ui/restart_node_button.h"
 #include "ui/remembered_work_page.h"
@@ -2164,6 +2165,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  auto* primaryGroup=new QButtonGroup(&window);primaryGroup->setExclusive(true);primaryGroup->addButton(pgn,0);primaryGroup->addButton(walletButton,1);primaryGroup->addButton(socialButton,2);
  QObject::connect(primaryGroup,&QButtonGroup::idClicked,major,[major,toolsButton](int id){major->setCurrentIndex(id);toolsButton->show();});
+ {auto* keys=new pgn::ui::TabKeys(&window);const auto pages=miningNavigation->findChildren<QPushButton*>();
+  for(int i=0;i<pages.size();++i)keys->add(pages[i],[pgn,tabs,i]{return pgn->isChecked()&&tabs->currentIndex()==i;},pgn);
+  for(QAbstractButton* primary:{static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)})keys->add(primary,[primary]{return primary->isChecked();});}
  pgn::ui::bindWalletStartupAttention(inspectWallet,[major,walletButton,toolsButton](QString){major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();});
   if(auto* band=social?miningPage->findChild<QLabel*>("pgn-mining-own-miners"):nullptr)
    social->setOwnMinersListener([band=QPointer<QLabel>(band)](QVector<pgn::social::Miner> own){

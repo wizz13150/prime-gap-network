@@ -122,7 +122,14 @@ public:
   // CPU score first: the PGN Mark W1 benchmark of this processor (plan step 6); then the saved measurements in
   // plain words (study of 9 Dec 2026, section 1). Every earlier page stays, after them.
   if(bench){auto* cpuScroll=new QScrollArea;cpuScroll->setObjectName("pgn-benchmark-cpu-scroll");cpuScroll->setFrameShape(QFrame::NoFrame);cpuScroll->setWidgetResizable(true);cpuScroll->setStyleSheet("QScrollArea{background:transparent;border:0}");cpuScroll->viewport()->setAutoFillBackground(false);cpuScroll->setWidget(createBenchmarkCpuPage(root_,{},{},cpuScroll));tabs_->addTab(cpuScroll,"CPU score");}  // scrolls inside the tab: the Benchmark view keeps its small minimum height
-  if(bench){overview_=table(this,{"Card","Engine","Measurements","Typical rate","Steadiness","Latest"});overview_->setObjectName("pgn-benchmark-overview");tabs_->addTab(overview_,"Overview");}
+  if(bench){overview_=table(this,{"Card","Engine","Measurements","Typical rate","Steadiness","Latest"});overview_->setObjectName("pgn-benchmark-overview");
+   auto* page=new QWidget;auto* column=new QVBoxLayout(page);column->setContentsMargins(0,0,0,0);column->setSpacing(8);
+   note_=new QFrame;note_->setObjectName("pgn-benchmark-note");note_->setStyleSheet("QFrame#pgn-benchmark-note{background:#07191f;border:1px solid #1d4a55;border-radius:8px}");auto* line=new QHBoxLayout(note_);line->setContentsMargins(16,10,16,10);line->setSpacing(18);
+   mark_=new QLabel;mark_->setObjectName("pgn-benchmark-mark");line->addWidget(mark_);auto* words=new QVBoxLayout;words->setSpacing(3);line->addLayout(words,1);
+   verdict_=new QLabel;verdict_->setObjectName("pgn-benchmark-verdict");verdict_->setTextFormat(Qt::PlainText);verdict_->setWordWrap(true);verdict_->setStyleSheet("font:600 14px 'Segoe UI';color:#e9fffb");words->addWidget(verdict_);
+   compared_=new QLabel;compared_->setObjectName("pgn-benchmark-compared");compared_->setTextFormat(Qt::PlainText);compared_->setWordWrap(true);compared_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4cb");words->addWidget(compared_);
+   note_->setToolTip("Horizon knows no measurement of cards elsewhere: this card is compared with its own earlier measurements, and with the other cards measured on this computer.");
+   column->addWidget(note_);column->addWidget(overview_,1);tabs_->addTab(page,"Overview");}
   source_=table(this,{"Property","Actual source value"});source_->setObjectName("pgn-engine-source");tabs_->addTab(source_,"Source");
   if(bench){hardware_=table(this,{"Device","SM MHz","GPU%","Memory%","Power W","Temperature°C","Raw observed UTC"});hardware_->setObjectName("pgn-benchmark-hardware");tabs_->addTab(hardware_,"Hardware");
    history_=table(this,{"Observed UTC","GPU","Searched positions","Positions/s","Tests/s","Retained gaps","Source seconds","Scope"});history_->setObjectName("pgn-benchmark-history");tabs_->addTab(history_,"Measurements");
@@ -276,13 +283,15 @@ private:
   setProperty("pgn_benchmark_saved_count",receipts_.size());
   auto overview=pgn::ui::benchmarkOverview(receipts_);
   if(overview.isEmpty())overview.append({"No measurement saved yet","Press \"Measure current run · 30 s\" while mining","0","","",""});
+  const auto note=pgn::ui::benchmarkNote(receipts_);note_->setVisible(!note.card.isEmpty());mark_->setText(note.mark);mark_->setVisible(!note.mark.isEmpty());
+  mark_->setStyleSheet(QString("font:700 30px 'Segoe UI';color:%1").arg(note.trend<0?"#ffbd69":"#69efc5"));verdict_->setText(note.card+QString::fromUtf8(" \u00b7 ")+note.verdict);compared_->setText(note.details.join('\n'));
   stableRows(overview_,overview);setProperty("pgn_benchmark_overview_rows",int(overview.size()));
  }
  void exportSelected(){QJsonObject object;if(bench_){const int selected=history_->currentRow();if(selected<0||selected>=receipts_.size()){status_->setText("Select a saved measurement to export.");return;}object=receipts_[selected].toObject();}
   else{if(latest_.runId.isEmpty()){status_->setText("No source profile available to export.");return;}object={{"schema","pgn-source-profile-v1"},{"profile",profile(latest_)},{"applied",false}};}
   const QString path=QFileDialog::getSaveFileName(this,"Export exact PGN source evidence",{},"JSON(*.json)");if(path.isEmpty())return;QString error;if(!save(path,object,error)){status_->setText("Export failed: "+error);return;}status_->setText("Export saved. Runtime and mining are unchanged.");
  }
- QString root_;bool bench_;QWidget* actions_{};QLabel* status_{};QTableWidget *overview_{},*source_{},*hardware_{},*history_{},*imported_{},*module_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};
+ QString root_;bool bench_;QWidget* actions_{};QLabel *status_{},*mark_{},*verdict_{},*compared_{};QFrame* note_{};QTableWidget *overview_{},*source_{},*hardware_{},*history_{},*imported_{},*module_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};
  FrontierTelemetrySnapshot latest_;std::optional<Sample> first_;QJsonObject hardwareSnapshot_,firstHardware_,importedProfile_;QJsonArray receipts_;
  QComboBox* moduleSelector_{};QLabel* moduleStatus_{};QString moduleNextCursor_,moduleLatestPage_,moduleLastSelection_;QHash<QString,QString> modulePending_;std::function<void(const QJsonObject&)> moduleHandler_;
 };
