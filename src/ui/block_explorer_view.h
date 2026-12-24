@@ -400,7 +400,7 @@ class BlockExplorerView final:public QWidget {
     // an audit of an older ticket changes neither that page nor the total.
     void readWorkPage(std::function<void(int,BlockExplorerServices::Reply)> read,quint64 asked,int tip,QJsonObject known,bool again=true){
         const int from=int(known.value("leases").toArray().size());const QPointer<BlockExplorerView> guard(this);++workCalls_;
-        read(from,[guard,read,asked,tip,known,again](QJsonObject page,QString error)mutable{
+        read(from,[guard,read,asked,tip,known,again,from](QJsonObject page,QString error)mutable{
             if(!guard||guard->workToken_!=asked)return;auto& v=*guard;
             if(!v.blocksOnScreen()){v.workBusy_=false;return;}   // nobody looks: the node is left alone
             // Asked before a Gold and answered after it: these are the tickets of the block before.
