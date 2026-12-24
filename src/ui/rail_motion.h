@@ -25,6 +25,8 @@ public:
         if (scope == scope_) return;
         scope_ = scope;
         steps_.clear();
+        passed_.clear();
+        answers_ = 0;
         shown_ = target_ = -1;
         cursorAt_ = -1;
     }

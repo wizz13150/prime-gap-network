@@ -21,7 +21,9 @@ public:
     {
         QHash<qint64, State> now, from;
         for (int row = 0; row < table_->rowCount(); ++row) {
-            const auto id = table_->item(row, 0)->data(IdRole).toLongLong();
+            const auto* first = table_->item(row, 0);
+            if (!first) continue;
+            const auto id = first->data(IdRole).toLongLong();
             const auto state = read(table_->model()->index(row, AmountColumn));
             if (const auto before = before_.constFind(id); before != before_.cend() && (before->part < state.part || before->block < state.block)) from.insert(id, *before);
             now.insert(id, state);
@@ -80,7 +82,7 @@ private:
     QRegion moving() const
     {
         QRegion all;
-        for (int row = 0; row < table_->rowCount(); ++row) if (from_.contains(table_->item(row, 0)->data(IdRole).toLongLong())) all += table_->visualRect(table_->model()->index(row, AmountColumn));
+        for (int row = 0; row < table_->rowCount(); ++row) if (const auto* first = table_->item(row, 0); first && from_.contains(first->data(IdRole).toLongLong())) all += table_->visualRect(table_->model()->index(row, AmountColumn));
         return all;
     }
     QTableWidget* table_;

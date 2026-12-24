@@ -239,9 +239,33 @@ int main(int argc, char** argv)
             until([&] { return said("pgn-wallet-speed-up-message").startsWith("Done"); }, 3000, "a locked wallet pays once it is opened");
             need(words.isEmpty(), "asked twice");
             close();
-            // Another wallet is chosen while the window is open.
+            // Six people in one payment: every one of them can be read before signing.
             core.locked = false;
             read();
+            tab(window, "Send");
+            for (int i = 1; i <= 6; ++i) {
+                if (i > 1) click(window, "pgn-wallet-add-recipient"); // the new line has the keys
+                else { click(window, "pgn-wallet-recipient"); press(Qt::Key_A, Qt::ControlModifier); }
+                type(address(100 + i)); press(Qt::Key_Return); type("0.1");
+            }
+            until([&] { return see<QLabel>(window, "pgn-wallet-send-fee")->text().contains("tPGN"); }, 4000, "the fee of six is known");
+            click(window, "pgn-wallet-review-payment");
+            until([&] { return dialog() && see<QPushButton>(*dialog(), "pgn-wallet-review-send")->isEnabled(); }, 6000, "the review of six");
+            click(*dialog(), "pgn-wallet-review-send");
+            settle(200);
+            const auto six = see<QLabel>(window, "pgn-wallet-send-message")->text().section(' ', -1);
+            tab(window, "History");
+            settle(150);
+            for (int i = 0; i < table->rowCount(); ++i) if (table->item(i, 0)->data(HistoryEntry).toJsonObject().value("txid") == six) table->selectRow(i);
+            settle();
+            open(); ready();
+            picture(window, "six-people");
+            const auto people = dialog()->findChildren<QLabel*>("pgn-wallet-speed-up-recipient");
+            need(people.size() == 6 && visible(*dialog(), "pgn-wallet-speed-up-people"), "six people, six addresses to read");
+            for (int i = 1; i <= 6; ++i) need(std::any_of(people.begin(), people.end(), [&](auto* one) { return one->text().remove(QChar(0x200b)) == address(100 + i); }), "the address of each");
+            need(dialog()->height() < 700, "and the window keeps its size");
+            close();
+            // Another wallet is chosen while the window is open.
             pay(stranger, "5");
             open(); ready();
             const auto last = core.sent.size();
