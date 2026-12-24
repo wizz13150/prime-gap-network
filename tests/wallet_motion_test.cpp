@@ -9,6 +9,7 @@
 #include "wallet_fake.h"
 #include "wallet_human.h"
 #include <QMainWindow>
+#include <QSettings>
 #include <QProxyStyle>
 #include <QTemporaryDir>
 using namespace human;
@@ -42,12 +43,12 @@ void cost(const char* what, QWidget* on, const std::function<bool()>& moving)
     std::cout << "COST " << what << ": " << played << " pictures in " << took << " ms, " << paints.count << " in the second after\n";
     need(paints.count == 0, std::string("at rest: ") + what);
 }
-void drawn(const char* what, QWidget* widget)
+void drawn(const char* what, QWidget* widget, const QRegion& part = {}) // part: what moves; else all of it
 {
     QImage canvas(widget->size(), QImage::Format_ARGB32_Premultiplied);
     QElapsedTimer clock;
     clock.start();
-    for (int i = 0; i < 60; ++i) widget->render(&canvas);
+    for (int i = 0; i < 60; ++i) widget->render(&canvas, {}, part);
     const double each = double(clock.nsecsElapsed()) / 60e6;
     std::cout << "DRAWN " << what << " in " << each << " ms, " << widget->width() << "x" << widget->height() << "\n";
     need(each < 4, std::string("less than 4 ms: ") + what);
@@ -369,6 +370,100 @@ int main(int argc, char** argv)
         read();
         need(!states->movement().moving(), "a settled line is calm");
         drawn("33A history", table->viewport());
+
+        // ---- 34A. What has just been earned falls on the bar of its day --------------------------------------------
+        constexpr qint64 coin = 10000000000LL;
+        auto* page = panel->earnings();
+        rewards::RewardStore store;
+        int height = 0;
+        const QString genesis(64, 'a'), file = home.path() + "/aaaaaaaaaaaaaaaa-rewards.sqlite";
+        const auto pay = [&](int daysAgo, rewards::Kind kind, qint64 coins) {
+            rewards::BlockRewards block;
+            block.height = ++height;
+            block.hash = QString::number(height, 16).rightJustified(64, '0');
+            block.time = QDateTime(QDate::currentDate().addDays(-daysAgo), QTime(0, 1)).toSecsSinceEpoch();
+            block.gold = kind == rewards::Kind::Gold;
+            rewards::Award award;
+            award.height = height;
+            award.block = block.hash;
+            award.time = block.time;
+            award.kind = kind;
+            award.coin = coins;
+            award.owner = pgn::wallet::checkAddress(mine, true).script;
+            award.request = QString::number(height);
+            block.awards.append(award);
+            need(store.add(block, 1, {}), "the store takes the block");
+        };
+        need(store.open(home.path(), genesis, "policy"), "the store of the Explorer");
+        for (int day = 12; day >= 0; --day) { pay(day, rewards::Kind::Gold, (20 + day * 7 % 30) * coin); pay(day, rewards::Kind::Audit, 6 * coin); }
+        page->source = [&] { return std::pair(file, genesis); };
+        tab(window, "Earnings");
+        const auto earned = [&] { page->refresh(); until([&] { return !page->reading(); }, 5000, "the blocks are read"); settle(30); };
+        earned();
+        auto* chart = static_cast<EarningsChart*>(see(window, "pgn-wallet-earnings-chart"));
+        auto* today = see<QLabel>(window, "pgn-wallet-earned-today");
+        need(!chart->animating() && !rollOf(today)->movement().moving(), "the first reading of the earnings moves nothing");
+        picture(window, "34-at-rest");
+        settle(1100); // the file tells its last writing to the second
+        const auto had = today->text();
+        pay(0, rewards::Kind::Gold, 38 * coin);
+        earned();
+        need(chart->animating() && today->text() != had && rollOf(today)->movement().moving(), "a new reward: its piece falls, and today's sum is there already");
+        chart->movement().hold(480);
+        rollOf(today)->movement().hold(200);
+        picture(window, "34-falls");
+        chart->movement().hold(1000);
+        rollOf(today)->movement().finish();
+        picture(window, "34-lands");
+        chart->movement().hold(1700);
+        picture(window, "34-melts");
+        drawn("34A bars", chart, chart->moving());
+        chart->movement().play(EarningsChart::LandMs, QEasingCurve::Linear);
+        cost("34A bars", chart, [&] { return chart->animating(); });
+        click(window, "pgn-wallet-earned-step-1");
+        need(!chart->animating(), "another step of time is no event");
+        click(window, "pgn-wallet-earned-step-0");
+        tab(window, "Balances");
+        settle(1100);
+        pay(0, rewards::Kind::Audit, 3 * coin);
+        earned();
+        tab(window, "Earnings");
+        need(!chart->animating(), "behind another page nothing falls, then or later");
+
+        // ---- 35A. The amount asked fills -------------------------------------------------------------------------
+        tab(window, "Receive");
+        settle(200);
+        core.entries = {};
+        panel->resetDisplayedWallet();
+        read();
+        const auto ask = [&](const char* amount, const char* why) { click(window, "pgn-wallet-ask-amount"); type(amount); click(window, "pgn-wallet-ask-note"); type(why); click(window, "pgn-wallet-copy-link"); settle(50); };
+        ask("40", "for the graphics card");
+        ask("100", "half now, half later");
+        auto* asked = see<QTableWidget>(window, "pgn-wallet-requests");
+        auto* amounts = static_cast<WalletRequestDelegate*>(asked->itemDelegate());
+        need(asked->rowCount() == 2 && !amounts->movement().moving(), "a new request is no event");
+        picture(window, "35-waiting");
+        const auto came = [&](qint64 sum, int confirmations, QChar id) { core.entries.append(FakeCore::entry("receive", sum, mine, QDateTime::currentSecsSinceEpoch() + 1, confirmations, QString(64, id))); core.tip += "+"; read(); };
+        came(40 * coin, 0, '4');
+        need(amounts->movement().moving(), "the coins are seen: it fills");
+        amounts->movement().hold(420);
+        picture(window, "35-fills");
+        amounts->movement().finish();
+        picture(window, "35-arrived");
+        core.block();
+        read();
+        need(amounts->movement().moving(), "a block has them: it turns");
+        amounts->movement().hold(350);
+        picture(window, "35-turns");
+        amounts->movement().play(1400, QEasingCurve::Linear);
+        cost("35A requests", asked->viewport(), [&] { return amounts->movement().moving(); });
+        came(50 * coin, 1, '5');
+        amounts->movement().finish();
+        picture(window, "35-in-a-block");
+        core.tip += "+";
+        read();
+        need(!amounts->movement().moving(), "the same again is no event");
+        drawn("35A requests", asked->viewport());
         // MORE
     } catch (const std::exception& fault) {
         std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";

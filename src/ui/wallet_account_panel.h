@@ -5,6 +5,7 @@
 #include "ui/wallet_earnings.h"
 #include "ui/wallet_flow.h"
 #include "ui/wallet_history_tools.h"
+#include "ui/wallet_request_motion.h"
 #include "ui/wallet_send_page.h"
 #include "ui/wallet_widgets.h"
 #include <QBoxLayout>
@@ -149,6 +150,7 @@ private:
     QTableWidget* addresses_{};
     // Coins asked to somebody, and whether they came.
     QTableWidget* requests_{};
+    WalletRequestDelegate* requestAmounts_{};
     QButtonGroup* lists_{};
     QWidget* requestTools_{};
     QLineEdit *askAmount_{}, *askNote_{};
