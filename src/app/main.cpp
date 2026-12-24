@@ -1045,7 +1045,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto chainSize=inspectWallet?inspectWallet->property("pgn_chain_size_bytes"):QVariant{};
    networkSummary->setToolTip((idleChain?idleHint:QString{})+verifiedTip+pgn::ui::chainDiskUsageLine(chainSize)+goldHint);
   };
-  auto* networkClock=new QTimer(&window);networkClock->setInterval(1000);QObject::connect(networkClock,&QTimer::timeout,&window,displayNetwork);networkClock->start();
+  auto* networkClock=new QTimer(&window);networkClock->setObjectName("pgn-network-clock");networkClock->setInterval(1000);QObject::connect(networkClock,&QTimer::timeout,&window,displayNetwork);networkClock->start();
  walletButton->setToolTip("Native PGN wallet integrated here, with verified chain identity and protected local keys.");
   walletButton->setFixedHeight(33);topBox->addWidget(walletButton);
  auto* socialButton=new QPushButton("SOCIAL\nCOMMUNITY SPACE",top);socialButton->setObjectName("pgn-primary-social-tab");socialButton->setCheckable(true);socialButton->setFixedSize(HorizonPrimaryTabWidth,33);socialButton->setCursor(Qt::PointingHandCursor);socialButton->setShortcut(QKeySequence("Alt+S"));socialButton->setToolTip("Chat and miner ranking. Alt+S opens Social.");topBox->addWidget(socialButton);
@@ -1084,7 +1084,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // the viewport itself may shrink so expanded Records never crosses footer.
   resultScroll->setMinimumHeight(0);resultScroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);miningLayout->addWidget(resultScroll,1);
   auto* records=pgn::ui::createRecordSubmissionView(root,nullptr,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
- auto* productivityTimer=new QTimer(&window);productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
+ auto* productivityTimer=new QTimer(&window);productivityTimer->setObjectName("pgn-productivity-clock");productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
  auto* bookings=new pgn::booking::BookingModel(root,&window);
  if(bookings->source().localValidation)identity->setText("PGN HORIZON · LOCAL ENGINE VALIDATION · NO NETWORK ACCEPTANCE");
  pgn::ui::bindBookingModel(canvas,bookings);
@@ -1360,7 +1360,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    roleSelector->refreshNetworkIndex=readIndex;
    const auto readWord=[roleSelector]{if(roleSelector)roleSelector->refreshNetworkWord();};
-   auto* indexTimer=new QTimer(roleSelector);indexTimer->setInterval(60000);indexTimer->setTimerType(Qt::CoarseTimer);
+   auto* indexTimer=new QTimer(roleSelector);indexTimer->setObjectName("pgn-index-clock");indexTimer->setInterval(60000);indexTimer->setTimerType(Qt::CoarseTimer);
    QObject::connect(indexTimer,&QTimer::timeout,roleSelector.data(),readWord);indexTimer->start();
    QTimer::singleShot(5000,roleSelector.data(),readWord);
   }
@@ -1471,7 +1471,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    [canvas](const QString& error){canvas->setProperty("pgn_cpu_inventory_error",error);});
  };
  QTimer::singleShot(0,&window,discoverCpus);
- auto* cpuDiscoveryTimer=new QTimer(&window);cpuDiscoveryTimer->setInterval(300000);
+ auto* cpuDiscoveryTimer=new QTimer(&window);cpuDiscoveryTimer->setObjectName("pgn-cpu-discovery");cpuDiscoveryTimer->setInterval(300000);
  QObject::connect(cpuDiscoveryTimer,&QTimer::timeout,&window,discoverCpus);cpuDiscoveryTimer->start();
  cpuFleet->onTelemetry=[canvas,pgn,ticketProgressRail,benchmark](const QString& device,const QJsonObject& inventory,const QJsonObject& status,bool connected){pgn::ui::presentBenchmarkCpuController(benchmark,device,status,connected);pgn::ui::presentCpuController(canvas,inventory,status,connected);ticketProgressRail->presentResourceActivity(device,status,connected);pgn->present(pgn::ui::miningCardStates(canvas));};
  cpuFleet->onControl=[canvas,pgn](const QString& device,const QString& request,bool applied,const QString& detail){pgn::ui::resolveDeviceControl(canvas,device,request,applied,detail);pgn->present(pgn::ui::miningCardStates(canvas));};
@@ -1630,7 +1630,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       if(usable&&gatewayStatus&&!backlog.isObject())refreshBacklog();
      });
    if(gatewayStatus){
-    auto* backlogClock=new QTimer(&window);
+    auto* backlogClock=new QTimer(&window);backlogClock->setObjectName("pgn-audit-backlog");
     backlogClock->setInterval(20000);backlogClock->setTimerType(Qt::CoarseTimer);
     QObject::connect(backlogClock,&QTimer::timeout,&window,refreshBacklog);backlogClock->start();
    }
@@ -1911,7 +1911,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(!profileSlot.isEmpty())portableProfile->readIdentity(applyIdentity);
   else pgn::ui::readWalletSocialContext(inspectWallet,{},applyIdentity);
  };
- if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);
+ if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setObjectName("pgn-social-binding");socialBindingTimer->setInterval(3000);
   // Until the node answers, the chat says what it is doing: starting, or not running (Alex, 23 Dec 2026).
   const auto tellNode=[socialWeak,inspectWallet,presence=std::make_shared<pgn::ui::NodePresence>()]{if(!socialWeak)return;
    using Node=pgn::ui::SocialView::NodeState;using Is=pgn::ui::NodePresence::Is;
@@ -2996,7 +2996,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // here would wait forever after every chain change (Robert, 17 Dec 2026).
    const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
    const auto scanInProgress=std::make_shared<bool>(false);
-   auto* hardwareTimer=new QTimer(lightWorker);
+   auto* hardwareTimer=new QTimer(lightWorker);hardwareTimer->setObjectName("pgn-card-reading");
    hardwareTimer->setInterval(5000);
    const auto closingForRestart=[alive=QPointer<QWidget>(&window),roleTransition]{
     return !alive||alive->property("pgn_closing").toBool()||alive->property("pgn_update_shutdown").toBool()||
@@ -3682,7 +3682,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     });
    };
    QObject::connect(prepareTimer,&QTimer::timeout,&window,prepareLocal);prepareTimer->start();QTimer::singleShot(0,&window,prepareLocal);
-   auto* hardwareTimer=new QTimer(&window);hardwareTimer->setInterval(5000);auto readingHardware=std::make_shared<bool>(false);
+   auto* hardwareTimer=new QTimer(&window);hardwareTimer->setObjectName("pgn-card-reading");hardwareTimer->setInterval(5000);auto readingHardware=std::make_shared<bool>(false);
    const auto readHardware=[host,readingHardware,canvas,pgn,benchmark,hardwareNotice,&window]{
     if(*readingHardware||!QFileInfo::exists(host))return;*readingHardware=true;
     pgn::engine::localRuntimeReading(&window,host,{"--hardware"},[readingHardware,canvas,pgn,benchmark,hardwareNotice](QJsonObject value,QString error){

@@ -73,28 +73,32 @@ class InterfaceWaits {
 public:
     explicit InterfaceWaits(qint64 intervalMs) : interval_(intervalMs) {}
 
-    // `awakeMs`: ClockReading::awakeMs, so that a sleeping computer is never a wait.
-    QJsonObject observe(qint64 awakeMs)
+    // `awakeMs`: ClockReading::awakeMs, so that a sleeping computer is never a wait. `during`: what the window was doing.
+    QJsonObject observe(qint64 awakeMs, const QString& during = {})
     {
         if (first_ < 0) first_ = awakeMs;
         else if (const auto wait = awakeMs - last_ - interval_; wait >= 1000) {
             if (!count_++ || wait > longest_) {
                 longest_ = wait;
                 at_ = last_ - first_;
+                during_ = during;
             }
         }
         last_ = awakeMs;
         if (!count_ || (said_ >= 0 && awakeMs - said_ < 10000)) return {};
-        const QJsonObject line{{"longest_ms", longest_}, {"times", count_}, {"after_open_s", at_ / 1000}};
+        QJsonObject line{{"longest_ms", longest_}, {"times", count_}, {"after_open_s", at_ / 1000}};
+        if (!during_.isEmpty()) line.insert("during", during_);
         said_ = awakeMs;
         count_ = 0;
         longest_ = 0;
+        during_.clear();
         return line;
     }
 
 private:
     qint64 interval_, first_ = -1, last_ = 0, said_ = -1, longest_ = 0, at_ = 0;
     int count_ = 0;
+    QString during_;
 };
 
 } // namespace pgn::diagnostics
