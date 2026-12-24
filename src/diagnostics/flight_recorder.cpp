@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <new>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #if __has_include(<cxxabi.h>)
@@ -223,9 +225,10 @@ void FlightRecorder::describePreviousSession()
 
 void FlightRecorder::run()
 {
-    describePreviousSession();
     auto retryAt = std::chrono::steady_clock::time_point{};
-    for (;;) {
+    bool described = false;
+    for (;;) try {
+        if (!std::exchange(described, true)) describePreviousSession();
         std::deque<Event> events;
         qint64 request = 0;
         bool last = false;
@@ -264,6 +267,18 @@ void FlightRecorder::run()
             const std::scoped_lock lock(mutex_);
             completed_ = std::max(completed_, request);
         }
+        written_.notify_all();
+        if (last) return;
+    } catch (const std::bad_alloc&) {
+        // No memory left on this computer: these lines are lost, the recorder goes on and nobody waits for ever.
+        bool last = false;
+        {
+            const std::scoped_lock lock(mutex_);
+            dropped_ += qint64(unwritten_.size());
+            completed_ = requested_;
+            last = stopping_;
+        }
+        unwritten_.clear();
         written_.notify_all();
         if (last) return;
     }

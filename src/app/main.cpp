@@ -1,5 +1,6 @@
 #include "ui/render/network_status_label.h"
 #include "science/record_submissions.h"
+#include "app/horizon_application.h"
 #include "app/live_gpu_sampler.h"
 #include "app/horizon_user_paths.h"
 #include "app/horizon_startup.h"
@@ -328,7 +329,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  SetCurrentProcessExplicitAppUserModelID(L"PGN.Horizon.Desktop");
 #endif
  pgn::ui::AuditAnimationView::registerLocalRenderer();
- QApplication app(argc,argv);
+ pgn::app::HorizonApplication app(argc,argv);
  // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
  pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
  app.installEventFilter(new pgn::ui::ClickFocus(&app));
