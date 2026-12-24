@@ -207,12 +207,64 @@ int main(int argc, char** argv)
             while (filler.write(QByteArray(512, 'x')) == 512 && filler.flush()) {}
             const auto error = full.save({"Second", alex, QString(300, 'n'), 0, {}});
             std::cout << "FULL DISK says: " << error.toStdString() << "\n";
-            need(!error.isEmpty() && full.contacts().size() == 1 && AddressBook(small + "/book.json", true).nameOf(robert) == "First", "a full disk loses nothing");
+            need(error.contains("disk is full") && full.contacts().size() == 1 && AddressBook(small + "/book.json", true).nameOf(robert) == "First", "a full disk loses nothing");
+            // The same by hand: the window stays, with what was typed and the reason.
+            ContactDialog typing(full, {}, {"Second", alex, QString(300, 'n'), 0, {}}, &window);
+            typing.open();
+            until([&] { return dialog(); }, 2000, "the window of a contact");
+            press(Qt::Key_Return);
+            need(dialog() && see<QLabel>(*dialog(), "pgn-contact-error")->text() == error && see<QLineEdit>(*dialog(), "pgn-contact-address")->text() == alex, "nothing typed is lost");
+            picture(window, "full-disk");
+            press(Qt::Key_Escape);
+            until([&] { return !dialog(); }, 2000, "left");
+            filler.close();
+            need(QFile::remove(small + "/filler"), "some space again");
+            const auto after = full.save({"Second", alex, {}, 0, {}});
+            need(after.isEmpty() && full.contacts().size() == 2, "it is saved: " + after.toStdString());
         } else { std::cout << "FULL DISK not tried: this walk is not complete\n"; complete = false; }
         {
             AddressBook other(book.file(), true); // a second Horizon window
             need(other.save({"Dejan", dejan, "tester", 4, {}}).isEmpty(), "saved by the other window");
             need(book.save({"Alex", alex, {}, 1, {}}).isEmpty() && book.nameOf(dejan) == "Dejan" && AddressBook(book.file(), true).contacts().size() == 4, "neither window erases the other");
+        }
+        {
+            const auto file = home.path() + "/locked/book.json";
+            AddressBook locked(file, true);
+            need(locked.save({"First", robert, {}, 0, {}}).isEmpty(), "saved");
+            need(QFile::setPermissions(file, QFileDevice::ReadOwner), "read-only");
+            if (QFileInfo(file).isWritable()) { std::cout << "READ-ONLY FILE not tried: this user may write everything\n"; complete = false; }
+            else {
+                const auto error = locked.save({"Second", alex, {}, 0, {}});
+                std::cout << "READ-ONLY FILE says: " << error.toStdString() << "\n";
+                need(error.contains("read-only") && locked.contacts().size() == 1 && AddressBook(file, true).nameOf(robert) == "First", "a refused file keeps the former book");
+                QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+                need(locked.save({"Second", alex, {}, 0, {}}).isEmpty() && locked.contacts().size() == 2, "and takes the contact once it may be written");
+            }
+            QFile block(home.path() + "/no-folder");
+            need(block.open(QIODevice::WriteOnly), "a file where the folder should be");
+            AddressBook nowhere(home.path() + "/no-folder/book.json", true);
+            const auto error = nowhere.save({"First", robert, {}, 0, {}});
+            std::cout << "NO FOLDER says: " << error.toStdString() << "\n";
+            need(!error.isEmpty() && nowhere.contacts().isEmpty(), "no folder: said, and no contact that would be gone tomorrow");
+        }
+        {
+            // One address, however it is written.
+            const auto file = home.path() + "/spellings.json";
+            AddressBook one(file, true);
+            auto cut = robert;
+            for (int i = int(cut.size()) / 4 * 4; i > 0; i -= 4) cut.insert(i, i % 8 ? " " : "\u200b\n");
+            need(one.save({"Robert", " " + cut + "\t", {}, 0, {}}).isEmpty() && one.contacts().first().address == robert, "cut by spaces, it is kept whole");
+            for (const auto& written : {robert, robert.toUpper(), otherSpelling(robert), cut}) need(one.save({"Bob", written, {}, 0, {}}).contains("it belongs to Robert"), "the same address is the same contact");
+            const auto list = one.readImport(("name,address\r\nBob," + robert.toUpper() + "\r\nAlex," + alex + "\r\nAlexander," + otherSpelling(alex) + "\r\n").toUtf8());
+            need(list.fresh.size() == 1 && list.refused.size() == 2, "nor does a list bring it twice");
+            // A file written by another hand.
+            QFile twice(file);
+            need(twice.open(QIODevice::WriteOnly) && twice.write(QJsonDocument(QJsonObject{{"schema", "PGN_ADDRESS_BOOK_V1"}, {"contacts", QJsonArray{
+                QJsonObject{{"name", "Robert"}, {"address", robert}, {"note", "leader"}}, QJsonObject{{"name", "Bob"}, {"address", robert.toUpper()}, {"note", "friend"}},
+                QJsonObject{{"name", "Alex"}, {"address", alex}}}}}).toJson()) > 0, "written");
+            twice.close();
+            AddressBook read(file, true);
+            need(read.contacts().size() == 2 && read.nameOf(robert) == "Robert" && read.find(robert)->note == "leader \u00b7 also named Bob \u00b7 friend" && read.problem().isEmpty(), "one single contact, and nothing of the other is lost");
         }
         {
             const auto file = home.path() + "/broken.json";
