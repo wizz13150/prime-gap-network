@@ -771,6 +771,7 @@ void WalletSendPage::unwritten()
 {
     failed("Horizon writes each payment down before it leaves, and could not: the disk may be full, or another program holds its list of payments.");
 }
+static const QString ChangedPayment = QStringLiteral("This payment changed. Review it again.");
 void WalletSendPage::openReview()
 {
     WalletPaymentReview::Payment payment;
@@ -788,20 +789,32 @@ void WalletSendPage::openReview()
         payment.outputs.append(line);
     }
     stage_ = Stage::Reviewing;
-    presentSummary();
-    auto* dialog = new WalletPaymentReview(payment, this);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    review_ = dialog;
-    connect(dialog, &QDialog::finished, this, [this, generation = generation_](int result) {
-        if (!current(generation)) return; // another wallet is on screen: nothing leaves
-        if (result == QDialog::Accepted) return confirmed();
+    try {
+        presentSummary();
+        auto* dialog = new WalletPaymentReview(payment, this);
+        review_ = dialog;
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &QDialog::finished, this, [this, generation = generation_, shown = plannedAsk_, fee = payment.fee](int result) {
+            if (!current(generation)) return; // another wallet is on screen: nothing leaves
+            if (result != QDialog::Accepted) {
+                stage_ = Stage::Editing;
+                return check();
+            }
+            // What leaves is what was read, or nothing.
+            if (!plan_ || !shown || plannedAsk_ != shown || plan_->fee != fee) return failed(ChangedPayment);
+            confirmed();
+        });
+        dialog->open();
+    } catch (const std::bad_alloc&) { // no memory left for the review: the form is given back, as it was
+        if (review_) { review_->disconnect(this); review_->deleteLater(); review_ = nullptr; }
         stage_ = Stage::Editing;
+        say("Your computer is short of memory: the review could not open. Nothing was sent.");
         check();
-    });
-    dialog->open();
+    }
 }
 void WalletSendPage::confirmed()
 {
+    if (!plan_) return failed(ChangedPayment);
     if (payer_.light) return sendMining(0);
     if (payer_.locked) return passphrase({});
     sign();
@@ -830,6 +843,7 @@ void WalletSendPage::passphrase(const QString& problem)
 }
 void WalletSendPage::sign()
 {
+    if (!plan_) return failed(ChangedPayment);
     leaves(); // a signature cut short does not leave the page waiting for ever either
     stage_ = Stage::Signing;
     presentSummary();
@@ -855,6 +869,7 @@ void WalletSendPage::finishInterrupted()
 {
     if (!leaving_ || (!answered_ && leavingFor_.elapsed() < unheardMs)) return;
     ++departure_; // an answer that would come after all is written down, and changes nothing on the screen
+    retry_->setEnabled(true);
     message_->hide(); // cut short while it was being shown, it would stay half shown
     if (std::ranges::any_of(journal_.unanswered(payer_.key), [this](const JournalPayment& one) { return one.id == kept_; })) return lost({});
     stage_ = Stage::Editing;
@@ -869,6 +884,7 @@ void WalletSendPage::finishInterrupted()
 }
 void WalletSendPage::sendSigned(const wallet::SignedPayment& payment)
 {
+    if (!plan_) return failed(ChangedPayment);
     leaves();
     stage_ = Stage::Sending;
     presentSummary();
@@ -893,6 +909,7 @@ void WalletSendPage::sendSigned(const wallet::SignedPayment& payment)
 }
 void WalletSendPage::sendMining(int attempt)
 {
+    if (!plan_) return failed(ChangedPayment);
     leaves();
     stage_ = Stage::Sending;
     presentSummary();
@@ -1039,10 +1056,22 @@ void WalletSendPage::askFate(const JournalPayment& payment, const QList<wallet::
 void WalletSendPage::retrySaved()
 {
     const QPointer<WalletSendPage> weak(this);
+    if (stage_ != Stage::Editing || leaving_) return;
+    // A payment is leaving, as much as when it is sent: the form is closed until its answer has been told.
+    sent_.clear();
+    sentTo_.clear();
+    say({});
+    leaves();
+    const auto lost = journal_.unanswered(payer_.key);
+    kept_ = lost.size() == 1 ? lost.first().id : -1; // with several, nothing tells which one it is
+    stage_ = Stage::Sending;
+    presentSummary();
     retry_->setEnabled(false);
-    payer_.request("retryPayment", {}, [weak, generation = generation_](QJsonValue value, QString error) {
-        if (!weak || !weak->current(generation)) return;
+    payer_.request("retryPayment", {}, [weak, generation = generation_, departed = departure_](QJsonValue value, QString error) {
+        if (!weak || !weak->current(generation) || weak->departure_ != departed) return; // the history will match it
+        weak->answered_ = true;
         weak->retry_->setEnabled(true);
+        weak->stage_ = Stage::Editing;
         if (!error.isEmpty()) weak->say(wallet::miningDeparture(value, error) == wallet::Departure::Saved ? QString("The network still doesn't answer. Your payment stays saved: try again in a moment.") : error);
         else if (const auto txid = value.toString(); !txid.isEmpty()) {
             // The saved payment is the one that had no answer, unless Horizon knows this transaction already (a second
@@ -1058,8 +1087,9 @@ void WalletSendPage::retrySaved()
             weak->clearForm();
             weak->say("Payment sent. Transaction " + txid, "note-good");
             weak->presentPeople();
-            weak->check();
         }
+        weak->leaving_ = false;
+        weak->check();
         if (weak->onLeft) weak->onLeft();
     });
 }
@@ -1162,6 +1192,10 @@ void WalletSendPage::payTo(const QString& address, std::optional<qint64> amount)
     if (amount) {
         max_ = -1;
         row->amount->setText(formatAtomicPgn(*amount, true));
+    } else if (max_ == rows_.indexOf(row)) { // the whole balance was meant for somebody else
+        max_ = -1;
+        row->amount->clear();
+        say("Max was for the former recipient: write how much to send.");
     }
     check();
     row->amount->setFocus(Qt::OtherFocusReason);

@@ -589,6 +589,66 @@ int main(int argc, char** argv)
         panel->refreshWallet();
         settle(150);
     });
+    part("Retry keeps the form closed", [&] {
+        FakeMining mining;
+        std::function<void()> late;
+        int cut = -1;
+        const auto real = mining.request();
+        panel->selectProvider([&](const QString& method, const QJsonArray& args, auto done) {
+            if (method != "retryPayment") return real(method, args, done);
+            real(method, args, [&, done](QJsonValue value, QString error) {
+                late = [&, done, value, error] { memoryLeft = cut; try { done(value, error); } catch (const std::bad_alloc&) {} memoryLeft = -1; };
+            });
+        }, [] { return true; }, true);
+        for (const int place : {-1, 1, 20, 60, 150, 300}) {
+            for (const auto& one : journal.unanswered("mining")) journal.drop(one.id);
+            mining.silent = true;
+            panel->refreshWallet();
+            settle(100);
+            send(robert, "0.2");
+            mining.silent = false;
+            panel->refreshWallet();
+            settle(100);
+            fill(alex, "0.3");
+            settle(200);
+            click(window, "pgn-wallet-retry");
+            settle();
+            const auto paid = mining.paid.size();
+            auto* button = see<QPushButton>(window, "pgn-wallet-review-payment");
+            const bool closed = !button->isEnabled() && field(window, "pgn-wallet-amount")->isReadOnly();
+            check(closed, "while Retry waits for its answer, no other payment can be reviewed");
+            if (!closed) { // what happens without that lock: the review of a payment whose plan is taken away
+                button->click();
+                settle(100);
+                late();
+                settle();
+                until([&] { return dialog() && see<QPushButton>(*dialog(), "pgn-wallet-review-send")->isEnabled(); }, 6000, "the review can be accepted");
+                click(*dialog(), "pgn-wallet-review-send");
+                settle(100);
+                check(mining.paid.size() == paid && message().contains("Review it again"), "a payment that changed under its review does not leave");
+                break;
+            }
+            cut = place;
+            late();
+            panel->refreshWallet();
+            settle(100);
+            check(mining.paid.size() == paid && field(window, "pgn-wallet-amount")->text().isEmpty() && !field(window, "pgn-wallet-amount")->isReadOnly() && (!message().isEmpty() || visible(window, "pgn-wallet-lost-notice")),
+                  "the answer cut at place " + std::to_string(place) + ": the form is empty and open again, and the payment is told [" + message().toStdString() + "]");
+        }
+        for (const auto& one : journal.unanswered("mining")) journal.drop(one.id);
+        // Max, then a contact clicked.
+        fill(alex, {});
+        click(window, "pgn-wallet-max");
+        settle(200);
+        check(!field(window, "pgn-wallet-amount")->text().isEmpty(), "Max is there");
+        click(window, "pgn-payee-0");
+        settle(100);
+        check(field(window, "pgn-wallet-amount")->text().isEmpty() && !see<QPushButton>(window, "pgn-wallet-max")->isChecked(), "a contact clicked after Max does not take the whole balance");
+        fill({}, {});
+        panel->selectProvider(core.request(), [] { return true; }, false);
+        panel->refreshWallet();
+        settle(150);
+    });
     part("Retry pressed again", [&] {
         FakeMining mining;
         mining.silent = true;
