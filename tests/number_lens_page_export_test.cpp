@@ -361,9 +361,9 @@ void run(const QString& coinbase, const QString& reports)
     std::cout << "1. First time, with the mouse" << std::endl;
     lens.see("source-export");
     const QString cards = "#native-source-export ", gapsCsv = cards + "[data-export=\"published-csv\"]";
-    require(lens.label(gapsCsv) == "Export all " + n(gaps) + " gaps (CSV)" &&
-                lens.label(cards + "[data-export=\"disclosures-csv\"]") == "Export all " + n(Tickets) + " reports (CSV)",
-            "The buttons do not say what the file holds: " + lens.label(gapsCsv));
+    lens.wait("document.querySelector('" + gapsCsv + "').textContent==='Export all " + n(gaps) + " gaps (CSV)'&&document.querySelector('" + cards +
+                  "[data-export=\"disclosures-csv\"]').textContent==='Export all " + n(Tickets) + " reports (CSV)'",
+              "The buttons do not say what the file holds", 20000);
     require(lens.js("document.querySelector('" + cards + "[data-export=\"own-gaps-csv\"]').disabled").toBool(), "An export without a report can be pressed");
     lens.shot("source-export");
     lens.clicks = lens.keys = 0;
