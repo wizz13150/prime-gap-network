@@ -11,6 +11,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -387,6 +388,8 @@ LONG WINAPI onException(EXCEPTION_POINTERS* failure)
 [[noreturn]] void onTerminate()
 {
     // What was thrown and where: the stack is still whole when nobody catches the error.
+    static std::atomic_flag entered = ATOMIC_FLAG_INIT;
+    if (entered.test_and_set()) std::abort();
     static char more[480];
     int at = 0;
     const auto add = [&at](const char* format, auto value) {
@@ -401,6 +404,7 @@ LONG WINAPI onException(EXCEPTION_POINTERS* failure)
         catch (const std::exception& error) { add(" says %.140s", error.what()); }
         catch (...) {}
     }
+    leaveMarker("unhandled C++ error", 0, nullptr, more);  // the addresses are added below, if they can be read
     void* frames[24];
     const auto count = CaptureStackBackTrace(1, DWORD(std::size(frames)), frames, nullptr);
     const auto* self = reinterpret_cast<const char*>(GetModuleHandleW(nullptr));

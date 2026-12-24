@@ -8,6 +8,8 @@
 #include <QSet>
 #include <functional>
 #include <memory>
+#include <new>
+#include <QPointer>
 #include <cmath>
 
 namespace pgn::engine {
@@ -26,8 +28,11 @@ public:
 // Finite discovery/preparation only. No work is opened by these commands.
 inline void localRuntimeQuery(QObject* owner,const QString& program,const QStringList& arguments,
                              const QJsonObject& input,std::function<void(QJsonObject,QString)> consume){
- auto* process=new LocalRuntimeQueryProcess(owner);auto* deadline=new QTimer(process);deadline->setSingleShot(true);
- auto bytes=std::make_shared<QByteArray>();auto done=std::make_shared<bool>(false);
+ // consume is always called: who asked holds a flag until then, and no memory left would keep it up for ever.
+ QPointer<LocalRuntimeQueryProcess> begun;std::shared_ptr<bool> done;
+ try{
+ auto* process=new LocalRuntimeQueryProcess(owner);begun=process;auto* deadline=new QTimer(process);deadline->setSingleShot(true);
+ auto bytes=std::make_shared<QByteArray>();done=std::make_shared<bool>(false);
  auto errors=std::make_shared<QByteArray>();
  const auto finish=[process,deadline,done,consume](QJsonObject value,const QString& error){
   if(*done)return;*done=true;deadline->stop();
@@ -57,6 +62,11 @@ inline void localRuntimeQuery(QObject* owner,const QString& program,const QStrin
   finish(document.object(),{});
  });
  process->setProgram(program);process->setArguments(arguments);deadline->start(20000);process->start();
+ }catch(const std::bad_alloc&){
+  if(done&&*done)throw; // already answered
+  if(done)*done=true;
+  delete begun.data();consume({},QStringLiteral("No memory left on this computer"));
+ }
 }
 
 inline std::optional<FrontierResourceTelemetrySnapshot> localHardwareSnapshot(const QJsonObject& packet){
