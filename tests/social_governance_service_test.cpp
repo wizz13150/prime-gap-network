@@ -456,11 +456,22 @@ int main(int argc,char** argv){
    expect(faceOf(two,b.identity,moderator).jpeg==kept&&onDisk(kept),"Taking one picture down deleted another one");
    // A Horizon that starts and reads everything again from the node does not bring it back.
    {auto late=b;late.device=QString(32,'8');late.decisionsFile=place.filePath("late/decisions.json");
-    CoreSocialService third(late,fresh.crypto(),fresh.rpc(),place.filePath("outbox-late.json"));third.start();
-    expect(waitFor([&]{const auto v=chat(third,late.identity);return v.governance&&v.governance->faceless.contains(stranger)&&faceOf(third,late.identity,moderator).jpeg==kept;}),"A Horizon that starts does not receive the pictures and the rules");
     const auto kept2=[&]{QFile f(place.filePath("late/chat-pictures.json"));return f.open(QIODevice::ReadOnly)&&f.readAll().contains(good.toBase64());};
+    // Not even for a moment (24 Dec 2026): the node gives the picture before the decision that takes it down, and
+    // the rules are computed at the end of each page only. Each time this Horizon says something changed, what it
+    // shows and what it wrote are looked at: the picture must never be there. (The page is asked for without waiting:
+    // the service answers a plain page in the same call.)
+    bool flashed=false;
+    CoreSocialService third(late,fresh.crypto(),fresh.rpc(),place.filePath("outbox-late.json"));
+    third.changed=[&]{ReadRequest request{Section::Chat,late.identity};request.limit=100;
+     third.services().read(request,[&](Snapshot s,QString){if(s.faces&&!s.faces->value(stranger).jpeg.isEmpty())flashed=true;});
+     if(kept2())flashed=true;};
+    third.start();
+    expect(waitFor([&]{const auto v=chat(third,late.identity);return v.governance&&v.governance->faceless.contains(stranger)&&faceOf(third,late.identity,moderator).jpeg==kept;}),"A Horizon that starts does not receive the pictures and the rules");
     expect(waitFor([&]{return faceOf(third,late.identity,stranger).jpeg.isEmpty()&&!kept2();}),"A Horizon that starts keeps a picture that was taken down");
     waitFor([]{return false;},400);expect(faceOf(third,late.identity,stranger).jpeg.isEmpty()&&!kept2(),"A picture that was taken down came back from the node");
+    expect(!flashed,"A picture that was taken down was shown or written for a moment on a Horizon that starts");
+    third.changed={};
     third.stop();}
    // The picture they publish afterwards is theirs to show.
    const auto next=jpegOf(drawn(faces::Side,faces::Side,200));send(stranger,faces::encode(next,"00000000000000a7"),now()+2000);
