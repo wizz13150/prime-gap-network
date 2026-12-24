@@ -102,6 +102,7 @@
 #include "ui/render/horizon_native_frame.h"
 #include "ui/render/horizon_primary_navigation.h"
 #include "ui/render/horizon_notification_dot.h"
+#include "ui/render/primary_tab_light.h"
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
 #include "ui/block_explorer_view.h"
@@ -1033,6 +1034,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   pgn->setMinimumWidth(0);pgn->setFixedWidth(need);walletButton->setFixedWidth(need);socialButton->setFixedWidth(need);
   socialNotification->move(need-socialNotification->width()-3,3);};
  sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
+ for(auto* tab:{walletButton,socialButton})new pgn::ui::PrimaryTabLight(tab);
  auto* identity=new QLabel("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");identity->setStyleSheet("color:#7dacb5;font:8px monospace;");identity->setWordWrap(true);identity->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);topBox->addWidget(identity,1);
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
