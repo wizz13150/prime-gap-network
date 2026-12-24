@@ -118,11 +118,18 @@ int main(int argc, char** argv)
             qsizetype widest = 0;
             for (const auto& line : tip.split('\n')) widest = std::max(widest, line.size());
             need(tip.count('\n') <= 26 && widest <= 110, "a tooltip is never higher or wider than a screen");
-            need(tip.contains("more line") && tip.contains("Ctrl+C"), "it says that there is more, and how to read it");
+            need(tip.contains("in the ZIP report") && tip.contains("Ctrl+C"), "it says what the record leaves out, and how to read whole the facts cut to its width");
             rows->selectRow(0);
             QKeyEvent take(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
             QApplication::sendEvent(rows, &take);
             need(QApplication::clipboard()->text().contains("fact_15") && QApplication::clipboard()->text().contains("in the ZIP report"), "the copy has all the facts, and tells those that were left out");
+            // Many short facts: the lines beyond the height are counted.
+            QJsonObject many;
+            for (int n = 0; n < 60; ++n) many.insert(QStringLiteral("fact_%1").arg(n, 2, 10, QLatin1Char('0')), n);
+            const QJsonArray high{at(now - 20000, "own_gateway", many)};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(high), timelineTracks(high, now), now);
+            const auto tall = rows->item(0, 2)->toolTip();
+            need(tall.count('\n') == 26 && tall.contains("38 more lines") && tall.contains("Ctrl+C"), "a tooltip that stops says how many lines are left, and how to read them");
         }
         auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
         need(search, "search");
