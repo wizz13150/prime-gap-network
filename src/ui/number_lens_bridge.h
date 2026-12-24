@@ -108,8 +108,9 @@ inline QString saveWhole(const QString& path, const ExportWrite& write, ExportRu
 {
     WholeFile out(path);
     const auto refused = [&out, &path] {
-        return QFile::exists(path) ? QStringLiteral("%1: close the file if another program has it open, or save under another name").arg(out.errorString())
-                                   : out.errorString();
+        auto why = out.errorString();
+        while (why.endsWith(QLatin1Char('.'))) why.chop(1);  // Windows ends its own sentences, and ours goes on
+        return QFile::exists(path) ? QStringLiteral("%1: close the file if another program has it open, or save under another name").arg(why) : why;
     };
     if (!out.open(QIODevice::WriteOnly)) return refused();
     try {

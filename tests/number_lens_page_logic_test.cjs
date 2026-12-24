@@ -317,6 +317,20 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       check(asked === 0 && seen.length < N / 40, "a small window walks through the whole chain: " + asked + " reads, " + seen.length + " points");
       const kept = seen.filter(p => p.x >= d.x[0] && p.x <= d.x[1]), all = exact();
       check(kept.length === all.length && kept.every((p, i) => p === all[i]), "a window loses points, or changes their order");
+      // The pointer looks around itself only: a zoomed window does not lay out its neighbours.
+      const {squares} = new Function("frame", "locate", cut + "return {squares};")(() => ({}), () => []), around = {w: 980, h: 390, pts};
+      squares({o: around, d, X: span(X), Y}); d.x = [50000, 50000 + N / 50 + 1];
+      const laid = squares({o: around, d, X: span(X), Y}).pts.length;
+      check(laid < all.length * 1.1, "the pointer lays out " + laid + " points for " + all.length + " in the window");
+      // Two lines of one ticket whose ends are far out of a tight window stay two lines.
+      const line = html.indexOf("const posts = "), posts = new Function("within", html.slice(line, html.indexOf("const circles = ", line)) + "return posts;")(list => list);
+      const drawn = posts([{x: 100, from: 0, to: 20010}, {x: 100, from: .1, to: 10}], Object.assign(v => v, {from: 60, to: 960}), Object.assign(v => v, {from: 0, to: 400}));
+      check(line > 0 && drawn.split("M").length === 3, "two lines are taken for one: " + drawn);
+      // The gaps may be read further than the reports: the chain is then at the block of the gaps.
+      const top = html.indexOf("function band() {"), says = {}, held = (chain, height) => { new Function("store", "live", "best", "byId", "n0", "f2", "plural", html.slice(top, html.indexOf("function startGap() {", top)) + "band();")(
+        {chain, own: {status: "loading"}}, {status: "ready", meta: {height, genesis: "a"}, rows: []}, () => null, id => says[id] ??= {}, String, String, String); return says["band-block"].textContent; };
+      const read450 = {status: "ready", gaps: [], byTicket: new Map(), meta: {height: 450, genesis: "a"}};
+      check(held(read450, 401) === "450" && held(read450, 460) === "460" && held({...read450, status: "loading"}, 401) === "401" && held({...read450, meta: {height: 450, genesis: "b"}}, 401) === "401", "the block of the chain is behind the gaps shown: " + says["band-block"].textContent);
       const frames = [], heard = {}, done = [];
       new Function("document", "requestAnimationFrame", "follow", follow)({addEventListener: (name, run) => { heard[name] = run; }}, run => frames.push(run), ev => done.push(ev));
       for (let i = 1; i < 50; i++) heard.pointermove(i);
