@@ -10,6 +10,7 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QClipboard>
@@ -91,6 +92,24 @@ int main(int argc, char** argv)
 
         // The facts are words; the exact record is in the tooltip and in the copy.
         need(table->item(1, 2)->text().endsWith("\nasked from: tray menu \u00b7 last exit (code: 1 \u00b7 crashed: no)") && !table->item(1, 2)->text().contains('{'), "readable facts, none said twice");
+        // The exit of this node's gateway, exactly as Horizon records it: words, no code left (24 Dec 2026).
+        {
+            std::unique_ptr<QWidget> own(pgn::ui::createDiagnosticTimelineView());
+            const QJsonObject exit{{"code", 1}, {"crashed", false}, {"quick_exits", 1}, {"retry_in_ms", 2500}, {"utc", "2026-12-23T23:41:56Z"}};
+            const QJsonArray record{at(now - 20000, "own_gateway", {{"own_gateway", "waiting_for_core"}, {"own_gateway_exit", exit}, {"previous_lasted_s", 29}})};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(record), timelineTracks(record, now), now);
+            auto* rows = own->findChild<QTableWidget*>("pgn-timeline-list");
+            need(rows && rows->rowCount() == 1, "the gateway event");
+            const auto told = rows->item(0, 2)->text();
+            need(!told.contains('{') && !told.contains('_') && !told.contains('"'), "no code in what the gateway event says");
+            need(told == QString::fromUtf8("This node's gateway: waiting for core\nown gateway exit (code: 1 \u00b7 crashed: no \u00b7 quick exits: 1 \u00b7 retry in: 2.5 s) \u00b7 before that: 29 s"), "the exit is told in words");
+            // A long record is told in words too, and stays a whole record.
+            const QJsonObject failed{{"failed_to_start", true}, {"reason", QString("The program did not start. ").repeated(20)}, {"quick_exits", 3}};
+            const QJsonArray wordy{at(now - 20000, "own_gateway", {{"own_gateway", "failed"}, {"own_gateway_exit", failed}})};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(wordy), timelineTracks(wordy, now), now);
+            need(rows->rowCount() == 1 && !rows->item(0, 2)->text().contains('{') && rows->item(0, 2)->text().contains("failed to start: yes"), "a long record is words too");
+            need(QJsonDocument::fromJson(rows->item(0, 2)->toolTip().section('\n', 1).toUtf8()).isObject(), "and whole in the tooltip");
+        }
         auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
         need(search, "search");
         search->setText("refused address");

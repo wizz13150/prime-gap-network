@@ -232,7 +232,10 @@ public:
   for(auto* timer:findChildren<QTimer*>())timer->stop();
   for(auto* child:findChildren<QObject*>())QObject::disconnect(child,nullptr,this,nullptr);
   for(const auto& worker:workers_)if(!worker->finished&&worker->host=="local"&&!directory_.isEmpty()){QFile cancel(directory_+"/cpu.cancel");if(cancel.open(QIODevice::WriteOnly))cancel.write("stop\n");}
-  for(auto* process:findChildren<QProcess*>())if(process->state()!=QProcess::NotRunning){process->kill();process->waitForFinished(1500);}
+  // All asked to end first, then waited for together: 1.5 s in all, not 1.5 s for each worker.
+  const auto workers=findChildren<QProcess*>();QElapsedTimer ending;ending.start();
+  for(auto* process:workers)if(process->state()!=QProcess::NotRunning)process->kill();
+  for(auto* process:workers)if(process->state()!=QProcess::NotRunning)process->waitForFinished(int(qMax<qint64>(1,1500-ending.elapsed())));
  }
  void setGpuServices(const VanityGpuServices& services){gpuServices_=services;auto label=services.label;label.remove("NVIDIA GeForce ");gpu_->setText(label+" · GPU");gpu_->setToolTip(services.label);gpu_->setChecked(true);gpu_->setEnabled(!busy_);devicePicker_->refresh();}
  bool drainForClose(std::function<void()> done){

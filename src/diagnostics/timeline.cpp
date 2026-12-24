@@ -194,6 +194,8 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::System, Tone::Watch, QStringLiteral("The computer clock jumped by %1 s").arg(d.value("by_s").toInteger())};
     if (kind == "interface_frozen")
         return {G::System, Tone::Watch, QStringLiteral("Horizon was frozen for ") + duration(d.value("for_s").toInteger())};
+    if (kind == "interface_wait")
+        return {G::System, Tone::Normal, QStringLiteral("The window took %1 s to answer").arg(double(d.value("longest_ms").toInteger()) / 1000, 0, 'f', 1)};
     if (kind == "disk_space")
         return {G::System, d.value("free_gb").toDouble() < 5 ? Tone::Watch : Tone::Normal,
                 QStringLiteral("Free space %1 GB").arg(d.value("free_gb").toDouble(), 0, 'f', 1)};
@@ -222,11 +224,37 @@ Said say(const QString& kind, const QJsonObject& d)
     return {G::System, Tone::Normal, kind};
 }
 
+// Each fact is shortened on its own: a record cut anywhere is no record any more, and the Timeline showed it as raw code.
+QJsonValue shortened(const QJsonValue& value)
+{
+    if (value.isString()) {
+        const auto text = value.toString();
+        return text.size() > 200 ? text.left(199) + QStringLiteral("…") : text;
+    }
+    if (value.isArray()) {
+        QJsonArray items;
+        for (const auto& item : value.toArray()) {
+            if (items.size() == 12) { items.append(QStringLiteral("…")); break; }
+            items.append(shortened(item));
+        }
+        return items;
+    }
+    if (!value.isObject()) return value;
+    auto facts = value.toObject();
+    for (auto i = facts.begin(); i != facts.end(); ++i) i.value() = shortened(i.value());
+    return facts;
+}
+
 QString cleanDetail(const QJsonObject& d)
 {
     if (d.isEmpty()) return {};
-    auto text = QString::fromUtf8(QJsonDocument(sharedRedactor().object(d)).toJson(QJsonDocument::Compact));
-    return text.size() > 300 ? text.left(299) + QStringLiteral("…") : text;
+    auto facts = shortened(sharedRedactor().object(d)).toObject();
+    auto text = QJsonDocument(facts).toJson(QJsonDocument::Compact);
+    while (text.size() > 4000 && !facts.isEmpty()) {
+        facts.erase(--facts.end());
+        text = QJsonDocument(facts).toJson(QJsonDocument::Compact);
+    }
+    return QString::fromUtf8(text);
 }
 
 // Which track an event belongs to: 0 Core, 1 Mining, 2 Nodes, -1 none.

@@ -115,7 +115,7 @@ sqlite3* DifficultyHistoryStore::writer(){
  if(sqlite3_open_v2(bytes.constData(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){if(db_)sqlite3_close(db_);db_=nullptr;throw std::runtime_error("Difficulty archive unavailable");}
  sqlite3_busy_timeout(db_,1000);
  try{
-  execute(db_,"PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;"
+  execute(db_,"PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;"
   "CREATE TABLE IF NOT EXISTS difficulty_headers(genesis TEXT NOT NULL,hash TEXT NOT NULL,height INTEGER NOT NULL,previous TEXT NOT NULL,difficulty TEXT NOT NULL,raw_header TEXT NOT NULL,ancestry_complete INTEGER NOT NULL DEFAULT 0,points INTEGER NOT NULL DEFAULT 0,missing INTEGER NOT NULL DEFAULT 0,minimum REAL,maximum REAL,time INTEGER,merit_q16 INTEGER,median_time INTEGER,PRIMARY KEY(genesis,hash));"
   "CREATE INDEX IF NOT EXISTS difficulty_parent ON difficulty_headers(genesis,previous,height);"
   "CREATE TABLE IF NOT EXISTS difficulty_observations(genesis TEXT NOT NULL,hash TEXT NOT NULL,pid INTEGER NOT NULL,birth TEXT NOT NULL,generation TEXT NOT NULL,observed_utc TEXT NOT NULL,raw_header TEXT NOT NULL,PRIMARY KEY(genesis,hash,pid,birth,generation,observed_utc));"
@@ -155,6 +155,10 @@ QString DifficultyHistoryStore::recordMany(const CoreEpoch& owner,const QString&
   catch(...){execute(db,"ROLLBACK");throw;}
  }catch(const std::exception& error){return QString::fromUtf8(error.what());}
  return {};
+}
+bool DifficultyHistoryStore::waitsForDisk(){
+ try{Statement level(writer(),"PRAGMA synchronous");return level.step()==SQLITE_ROW&&sqlite3_column_int(level.value,0)>1;}
+ catch(const std::exception&){return false;}
 }
 std::optional<DifficultyHeader> DifficultyHistoryStore::find(const QString& genesis,const QString& hash)const{
  if(!QFileInfo(file_).isFile())return {};

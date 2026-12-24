@@ -374,6 +374,23 @@ void clocks()
     CHECK(jumped.size() == 1 && jumped[0].first == "clock_changed" && jumped[0].second.value("by_s").toInt() == -610);
     const auto frozen = watch.observe({1030000, 690000, 95000});
     CHECK(frozen.size() == 1 && frozen[0].first == "interface_frozen");
+
+    // A window that does not answer for a second or more, long before the eight seconds above.
+    InterfaceWaits waits(500);
+    CHECK(waits.observe(1000).isEmpty());
+    CHECK(waits.observe(1500).isEmpty());
+    CHECK(waits.observe(2900).isEmpty());  // 0.9 s late: not felt as a freeze
+    const auto first = waits.observe(5400);
+    CHECK(first.value("longest_ms").toInt() == 2000 && first.value("times").toInt() == 1 && first.value("after_open_s").toInt() == 1);
+    // Two more within ten seconds: one line, the longest, once the ten seconds are over.
+    CHECK(waits.observe(7400).isEmpty());
+    CHECK(waits.observe(12000).isEmpty());
+    CHECK(waits.observe(12500).isEmpty());
+    qint64 at = 12500;
+    QJsonObject second;
+    while (second.isEmpty() && at < 30000) second = waits.observe(at += 500);
+    CHECK(at == 15500 && second.value("longest_ms").toInt() == 4100 && second.value("times").toInt() == 2);
+    while (at < 60000) CHECK(waits.observe(at += 500).isEmpty());
 }
 
 // The last sample of a real tester report (RTX 5070 Ti, Light Miner), with its

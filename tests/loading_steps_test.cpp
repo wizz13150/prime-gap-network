@@ -2,6 +2,7 @@
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
 #include "ui/empty_hint.h"
+#include "ui/fact_line.h"
 #include <QTableWidget>
 #include "ui/panel_style.h"
 #include <QApplication>
@@ -238,29 +239,88 @@ int main(int argc, char** argv)
         over->refresh();
         check(!over->isVisible(), "until they hold something");
     }
-    // The button that restarts the node is given back when the node answers, and never kept for ever.
+    // A line of facts loses whole facts where the place is short, never half of one.
+    {
+        const QString line = QString::fromUtf8("Block 874 \u00b7 23/12/2026 02:28:06 local \u00b7 Rate 30 tickets/h \u00b7 2 h average 35.1 tickets/h \u00b7 Best merit 35.86");
+        FactLine facts;
+        facts.resize(2000, 24);
+        facts.show();
+        facts.setFacts(line, QColor("#ff6474"));
+        spin(20);
+        check(facts.shownFacts().size() == 5 && facts.toolTip().isEmpty() && facts.text().contains("#ff6474"), "with room, every fact shows");
+        const QStringList all = line.split(QString::fromUtf8(" \u00b7 "));
+        bool whole = true, rateBeforeHour = false;
+        for (int width = 1200; width > 120; width -= 7) {
+            facts.resize(width, 24);
+            spin(1);
+            for (const auto& fact : facts.shownFacts()) whole = whole && all.contains(fact);
+            rateBeforeHour = rateBeforeHour || facts.shownFacts() == QStringList{all[0], all[2]};
+        }
+        check(whole, "no fact is ever cut in the middle");
+        check(rateBeforeHour, "the rate stays longer than the hour, which the axis shows too");
+        check(facts.toolTip().contains("Best merit 35.86"), "the tooltip keeps the whole line");
+        facts.resize(2000, 24);
+        spin(20);
+        check(facts.shownFacts() == all, "the facts come back with the room");
+        facts.setFacts(QString::fromUtf8("Hover the chart or a block \u00b7 Wheel to zoom"));
+        check(facts.shownFacts().size() == 2 && !facts.text().contains("<b>"), "a hint is not a block");
+        facts.setFacts("<b>No block</b> in this interval");
+        check(facts.text().contains("&lt;b&gt;"), "a name is never read as markup");
+    }
+    // The button that restarts the node: given back when the node answers, at once with the reason when it is refused,
+    // never while it starts.
     {
         QWidget node;
-        node.setProperty("pgn_core_link_state", "starting");
-        QPushButton answered, silent, orphan;
-        int one = 0, two = 0, three = 0;
-        giveBackWhenNodeAnswers(&answered, &node, [&] { ++one; }, 60000, 10);
-        spin(120);
-        check(one == 0, "a node that starts is waited for");
-        giveBackWhenNodeAnswers(&silent, &node, [&] { ++two; }, 150, 10);
+        const auto state = [&](const char* key, const char* detail = "") {
+            node.setProperty("pgn_core_link_detail", QString(detail));
+            node.setProperty("pgn_core_link_state", QString(key));
+        };
+        struct Button {
+            QPushButton owner;
+            QStringList ends, words;
+        };
+        const auto follow = [](Button& button, const QWidget* of, int limitMs) {
+            giveBackWhenNodeAnswers(&button.owner, of, [&button](const QString& why) { button.ends << why; },
+                                    [&button](const QString& words) { button.words << words; }, limitMs, 10);
+        };
+        Button answered, silent, refused, stopped, resumed, orphan;
+        state("starting");
+        follow(answered, &node, 100);
+        spin(300);
+        check(answered.ends.isEmpty(), "a node that starts is waited for, beyond the limit of silence");
+        state("warming_up");
+        spin(300);
+        check(answered.ends.isEmpty() && answered.words == QStringList{QString::fromUtf8("Node still starting…")}, "so is a node that loads its blocks, and the button says it once");
+        state("ready");
         spin(60);
-        check(two == 0, "a silent node has its time");
-        spin(250);
-        check(two == 1 && one == 0, "then the button comes back without it, once");
-        node.setProperty("pgn_core_link_state", "ready");
-        spin(120);
-        check(one == 1, "the button comes back with the node, once");
+        check(answered.ends == QStringList{QString()}, "the button comes back with the node, once, without a message");
+        state("rpc_unavailable");
+        follow(silent, &node, 200);
+        spin(60);
+        check(silent.ends.isEmpty() && silent.words == QStringList{QString::fromUtf8("Waiting for the node…")}, "a silent node has its time");
+        spin(400);
+        check(silent.ends.size() == 1 && silent.ends[0].contains("has not answered"), "then the button comes back and says why, once");
+        state("starting");
+        follow(refused, &node, 60000);
+        spin(60);
+        state("rejected", "Core executable fingerprint mismatch; not launched");
+        spin(60);
+        check(refused.ends == QStringList{"Core executable fingerprint mismatch; not launched"}, "a refusal ends the wait at once, with its reason");
+        state("stopped", "The disk is full.");
+        follow(stopped, &node, 60000);
+        spin(100);
+        check(stopped.ends == QStringList{"The disk is full."}, "so does a node that stopped");
+        giveBackWhenNodeAnswers(&resumed.owner, &node, [&](const QString& why) { resumed.ends << why; }, {}, 60000, 400);
+        spin(550);
+        state("starting");
+        spin(900);
+        check(resumed.ends.isEmpty(), "a node that Horizon starts again by itself is not told as stopped");
         auto* gone = new QWidget;
         gone->setProperty("pgn_core_link_state", "starting");
-        giveBackWhenNodeAnswers(&orphan, gone, [&] { ++three; }, 60000, 10);
+        follow(orphan, gone, 60000);
         delete gone;
         spin(60);
-        check(three == 1, "a closed wallet keeps no button");
+        check(orphan.ends == QStringList{QString()}, "a closed wallet keeps no button");
     }
     // The node of this computer: the chat and the tickets say the same thing of it.
     {
