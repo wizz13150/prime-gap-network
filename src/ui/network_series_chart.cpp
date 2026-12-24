@@ -14,6 +14,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QScopeGuard>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -489,7 +490,15 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     painter.setBrush(surface());
     painter.drawRoundedRect(area.card, 8, 8);
     const auto bands = area.bands();
+    setProperty("pgn_network_chart_info", QString{});
     if (bands.width() < 8. || area.merit.height() < 8.) return;
+    // What this frame shows: the values under the pointer, or the newest ones. The pointer itself is left as it is.
+    const bool atRest = !hover_ && drag_ == Drag::None;
+    if (atRest) {
+        const auto newest = newestInView();
+        if (newest.sample || newest.block || newest.reading) hover_ = newest;
+    }
+    const auto restore = qScopeGuard([this, atRest] { if (atRest) hover_.reset(); });
     if (!hasData()) {
         setProperty("pgn_rate_plot_bounds", QVariantList{});
         setProperty("pgn_merit_plot_bounds", QVariantList{});
@@ -526,6 +535,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         QString title;
         const auto rows = hover_ ? hoverRows(title) : std::vector<ChartBubbleRow>{};
         if (!title.isEmpty()) {
+            setProperty("pgn_network_chart_info", title);
             parts.push_back({title, QColor("#e8f4f2"), true});
             for (const auto& row : rows) {
                 if (row.label == "Exact target" || row.label == "In this pixel") continue;
@@ -795,6 +805,29 @@ NetworkSeriesChart::Hover NetworkSeriesChart::hoverAt(const Layout& area, const 
         found.sample.reset();
         found.reading.reset();
     }
+    return found;
+}
+
+NetworkSeriesChart::Hover NetworkSeriesChart::newestInView() const
+{
+    Hover found;
+    if (!hasData()) return found;
+    const auto visible = visibleView();
+    // The last value placed at or before the right edge, if it is in view.
+    const auto last = [&](std::size_t count, const auto& timeAt, const auto& usable) -> std::optional<std::size_t> {
+        std::size_t index = SeriesLowerBound(count, timeAt, std::nextafter(visible.maxTimeMs, std::numeric_limits<double>::max()));
+        while (index > 0 && timeAt(index - 1) >= visible.minTimeMs)
+            if (usable(--index)) return index;
+        return std::nullopt;
+    };
+    const auto any = [](std::size_t) { return true; };
+    found.sample = last(samples_.size(), [this](std::size_t i) { return samples_[i].timeMs; }, any);
+    found.block = last(blocks_.size(), [this](std::size_t i) { return blocks_[i].timeMs; },
+                       [this](std::size_t i) { return blocks_[i].value == blocks_[i].value; });
+    found.reading = last(readings_.size(), [this](std::size_t i) { return readings_[i].timeMs; },
+                         [this](std::size_t i) { return bool(readings_[i].rate); });
+    found.timeMs = found.block ? blocks_[*found.block].timeMs : found.sample ? samples_[*found.sample].timeMs
+                 : found.reading ? readings_[*found.reading].timeMs : visible.maxTimeMs;
     return found;
 }
 

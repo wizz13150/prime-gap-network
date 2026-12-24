@@ -356,6 +356,14 @@ int main(int argc,char** argv){
     QEvent leave(QEvent::Leave);
     QCoreApplication::sendEvent(walletChart,&leave);
     const auto shortDay=draw(walletChart);
+    // Without a pointer the newest point stays selected in the line above the chart (Alex, 24 Dec 2026).
+    auto info=[&]{return walletChart->property("pgn_network_chart_info").toString();};
+    const auto newest=info();
+    require(!newest.isEmpty()&&hoverText().isEmpty(),"The newest point is not selected without a pointer");
+    mouse(QEvent::MouseMove,QPointF(dailyPlot.left()+3.,dailyPlot.center().y()),Qt::NoButton,Qt::NoButton);draw(walletChart);
+    require(!info().isEmpty()&&info()!=newest&&!hoverText().isEmpty(),"The pointer does not replace the newest point");
+    QCoreApplication::sendEvent(walletChart,&leave);draw(walletChart);
+    require(info()==newest,"The newest point does not come back when the pointer leaves");
     auto sameObservations=dailySnapshot;
     sameObservations.insert("span_seconds",604800);
     week->click();answer(sameObservations);

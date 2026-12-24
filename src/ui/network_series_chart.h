@@ -108,6 +108,9 @@ private:
                    const std::function<double(std::size_t)>& timeAt, bool rateLabels) const;
     void paintHover(QPainter&, const Layout&, const FrontierGraphView&, const Axis& merit, const Axis& rate);
     Hover hoverAt(const Layout&, const QPointF& position) const;
+    // Without a pointer the newest point in view stays selected (Alex, 24 Dec 2026: « que par défaut, il y ait le dernier
+    // point qui soit sélectionné », as in tab 02).
+    Hover newestInView() const;
     // The exact values under the pointer, as shown in the bubble.
     std::vector<ChartBubbleRow> hoverRows(QString& title) const;
     void publishHover();
