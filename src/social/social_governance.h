@@ -38,8 +38,11 @@ namespace pgn::social::gov {
 inline const QString& channelId(){static const QString id=QStringLiteral("sys/gov-1");return id;}
 constexpr int Top=std::numeric_limits<int>::max();   // the height of an owner
 constexpr int MaxRoles=50,MaxRooms=48,MaxCategories=16,MaxOps=64,MaxPosition=1000,MaxBody=3800,MaxPins=50;
+// Removals asked by members without the right to manage messages (each one's own messages) have their own, smaller
+// room: they can neither fill the table of the moderators' removals nor push these out of an owner's picture.
+constexpr int MaxWeakDeletions=2000,MaxWeakRemovals=200,MaxRemovalWriters=8;
 constexpr int MaxEvents=6000,MaxDeletions=4000,MaxLog=400,MaxSnapshotParts=64,MaxPictureDeletions=400,MaxReactionRemovals=2000;
-constexpr int MaxPastMembers=2000,MaxPastSpans=8,MaxPicturePast=600;   // the times members were silenced before
+constexpr int MaxPastMembers=2000,MaxPastSpans=32,MaxPicturePast=600;   // the times members were silenced before
 constexpr qint64 MaxTimeoutMs=28LL*86400*1000;      // as long as Discord allows
 
 namespace perm {
@@ -171,7 +174,9 @@ inline QJsonObject removeMessage(const QString& id){return {{"t","del"},{"id",id
 // Taking one's own removal back: the message shows again unless someone else removed it too.
 inline QJsonObject restoreMessage(const QString& id){return {{"t","del-"},{"id",id}};}
 // In an owner's picture only: the removal as it was asked, with the names of those who asked.
-inline QJsonObject removedMessage(const QString& id,QStringList by){by.sort();return {{"t","del"},{"id",id},{"by",QJsonArray::fromStringList(by)}};}
+inline QJsonObject removedMessage(const QString& id,QStringList by,const QHash<QString,int>& from={}){by.sort();
+    QJsonArray heights;for(const auto& who:by)heights.append(from.value(who,-1));
+    return {{"t","del"},{"id",id},{"by",QJsonArray::fromStringList(by)},{"h",heights}};}
 // A member's profile picture is taken down: the one published until `until`; a later one shows again.
 inline QJsonObject removeFace(const QString& member,qint64 until){return {{"t","noface"},{"m",member},{"until",double(until)}};}
 inline QJsonObject allowFace(const QString& member){return {{"t","noface-"},{"m",member}};}
@@ -239,9 +244,11 @@ inline QString opError(const QJsonObject& op){
     if(type=="del"){
         if(!op["id"].isString()||!messageText(op["id"].toString()))return "Invalid message removal.";
         if(fields({"t","id"}))return {};
-        if(!fields({"t","id","by"})||!op["by"].isArray())return "Invalid message removal.";
+        if(!(fields({"t","id","by"})||fields({"t","id","by","h"}))||!op["by"].isArray()||(op.contains("h")&&!op["h"].isArray()))return "Invalid message removal.";
         const auto by=op["by"].toArray();QString last;
-        if(by.isEmpty()||by.size()>8)return "Invalid message removal.";
+        if(op.contains("h")){const auto heights=op["h"].toArray();if(heights.size()!=by.size())return "Invalid message removal.";
+            for(const auto height:heights)if(!wholeNumber(height,-1,Top))return "Invalid message removal.";}
+        if(by.isEmpty()||by.size()>2*MaxRemovalWriters)return "Invalid message removal.";
         for(const auto who:by){if(!who.isString()||!memberText(who.toString())||who.toString()<=last)return "Invalid message removal.";last=who.toString();}
         return {};
     }
@@ -296,7 +303,7 @@ inline std::optional<QJsonObject> readable(const QJsonObject& op){
         {"role",{"id","name","color","pos","perms","hoist"}},{"role-",{"id"}},{"grant",{"m","r"}},{"grant-",{"m","r"}},
         {"room",{"id","name","topic","cat","pos","rules","rs","rr"}},{"room-",{"id"}},{"cat",{"id","name","pos"}},{"cat-",{"id"}},
         {"ban",{"m","why","from"}},{"mute",{"m","from","until"}},{"free",{"m","what"}},{"past",{"m","from","until"}},
-        {"wipe",{"m","until"}},{"wipe-",{"m"}},{"del",{"id","by"}},{"del-",{"id"}},{"noface",{"m","until"}},{"noface-",{"m"}},
+        {"wipe",{"m","until"}},{"wipe-",{"m"}},{"del",{"id","by","h"}},{"del-",{"id"}},{"noface",{"m","until"}},{"noface-",{"m"}},
         {"noreact",{"id","m","e","until"}},{"oust",{"m","from"}},{"oust-",{"m"}},{"heir",{"old","until"}},{"pin",{"c","id"}},{"pin-",{"c","id"}}};
     const auto type=op.value("t").toString();const auto fields=known.constFind(type);if(fields==known.cend())return {};
     QJsonObject out{{"t",type}};for(const auto& name:*fields)if(op.contains(name))out.insert(name,op.value(name));
@@ -373,13 +380,17 @@ struct State {
     QHash<QString,QVector<Sanction>> past;
     // message -> who asked to remove it -> the height their permission acted from on that day (rule B).
     QHash<QString,QHash<QString,int>> askedFrom;
+    // How many removals each member without the right holds, and how many messages only such members asked to remove.
+    QHash<QString,int> weakAsked;int weakDeletions{};
+    bool strongRemoval(const QString& message)const{const auto from=askedFrom.constFind(message);if(from==askedFrom.cend())return false;for(const int height:*from)if(height>0)return true;return false;}
+    void lessWeak(const QString& who){const auto it=weakAsked.find(who);if(it!=weakAsked.end()&&--*it<=0)weakAsked.erase(it);}
     void remember(const QString& member,qint64 since,qint64 until){
         if(until<=since||(!past.contains(member)&&past.size()>=MaxPastMembers))return;
         auto& list=past[member];list.append({since,until,{},{}});
         std::sort(list.begin(),list.end(),[](const Sanction& a,const Sanction& b){return a.since!=b.since?a.since<b.since:a.until<b.until;});
         for(int i=0;i+1<list.size();){if(list[i+1].since<=list[i].until){list[i].until=qMax(list[i].until,list[i+1].until);list.removeAt(i+1);}else ++i;}
-        // More than a member keeps: the two oldest become one. What was written between them is hidden too; never the reverse.
-        while(list.size()>MaxPastSpans){list[0].until=list[1].until;list.removeAt(1);}
+        // More than a member keeps: the oldest leaves. Nothing written between two sanctions is ever hidden for it.
+        while(list.size()>MaxPastSpans)list.removeFirst();
     }
     bool silencedAt(const QString& member,qint64 at)const{
         if(owner(member))return false;const auto it=past.constFind(member);if(it==past.cend())return false;
@@ -615,11 +626,17 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
         if(member==actor)return "This cannot be done to yourself.";
         if(s.owner(member))return "An owner cannot be sanctioned.";
         if(qint64(op["until"].toDouble())>at+60000)return "A time not yet over cannot be kept as past.";
-        const auto asBan=need(perm::Ban,s.rank(member),"This member is not below you.");
-        return asBan.isEmpty()?asBan:need(perm::Timeout,s.rank(member),"This member is not below you.");}
+        // Owners only. Nothing takes a past time back, and it may start at any date: signed by a moderator, it would
+        // hide for ever all that a member ever wrote. A sanction itself leaves its time behind without this decision.
+        return s.owner(actor)?QString{}:QString("Only an owner keeps a past sanction's time hidden.");}
     // Judged when the message is shown: its author, or someone above its author. Only an owner's picture may say
     // who asked: anyone else speaks for themselves.
-    if(type=="del")return op.contains("by")?QString("Only an owner's picture names who removed a message."):QString{};
+    if(type=="del"){
+        if(op.contains("by"))return "Only an owner's picture names who removed a message.";
+        // Without the right to manage messages one removes one's own messages: a bounded number of them.
+        if(!s.owner(actor)&&s.heldNow(actor,perm::Messages)<=0&&!s.deletions.value(op["id"].toString()).contains(actor)&&s.weakAsked.value(actor)>=MaxWeakRemovals)
+            return "You removed many messages lately: this one cannot be removed for now.";
+        return {};}
     if(type=="del-")return {};
     if(type=="noface"||type=="noface-"){const auto member=op["m"].toString();
         if(s.owner(member))return "An owner's picture cannot be removed.";
@@ -708,18 +725,41 @@ inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
     else if(type=="noreact"){auto& until=s.reactless[State::reactionKey(op["id"].toString(),op["m"].toString(),op["e"].toString())];until=qMax(until,qint64(op["until"].toDouble()));}
     else if(type=="wipe")s.wipes.insert(op["m"].toString(),{0,qint64(op["until"].toDouble()),{},event.author});
     else if(type=="wipe-")s.wipes.remove(op["m"].toString());
-    else if(type=="del-"){auto it=s.deletions.find(op["id"].toString());if(it!=s.deletions.end()){it->removeAll(event.author);if(it->isEmpty())s.deletions.erase(it);}
-        if(auto from=s.askedFrom.find(op["id"].toString());from!=s.askedFrom.end()){from->remove(event.author);if(from->isEmpty())s.askedFrom.erase(from);}}
+    else if(type=="del-"){
+        const auto id=op["id"].toString();const auto it=s.deletions.find(id);
+        if(it!=s.deletions.end()&&it->contains(event.author)){
+            const bool strong=s.strongRemoval(id);
+            if(s.askedFrom.value(id).value(event.author,-1)<=0)s.lessWeak(event.author);
+            it->removeAll(event.author);
+            if(const auto from=s.askedFrom.find(id);from!=s.askedFrom.end()){from->remove(event.author);if(from->isEmpty())s.askedFrom.erase(from);}
+            if(it->isEmpty()){s.deletions.erase(it);if(!strong)--s.weakDeletions;}
+            else if(strong&&!s.strongRemoval(id))++s.weakDeletions;}}
     else if(type=="del"){
-        if(!s.deletions.contains(op["id"].toString())&&s.deletions.size()>=MaxDeletions)return;
-        auto& writers=s.deletions[op["id"].toString()];
-        QStringList asking{event.author};if(op.contains("by")){asking.clear();for(const auto who:op["by"].toArray())asking<<who.toString();}
-        for(const auto& who:asking)if(!writers.contains(who)&&writers.size()<8)writers<<who;
-        // The height each one asks from today (rule B): a role received later does not make this removal count.
-        auto& from=s.askedFrom[op["id"].toString()];
-        for(const auto& who:asking){if(!writers.contains(who))continue;
-            const int height=s.owner(who)?Top:s.bans.contains(who)?-1:qMax(s.everyoneHas(perm::Messages)?0:-1,s.heldNow(who,perm::Messages));
-            const auto held=from.find(who);if(held==from.end())from.insert(who,height);else *held=qMax(*held,height);}}
+        const auto id=op["id"].toString();const bool pictured=op.contains("by");
+        QStringList asking{event.author};const auto told=op["h"].toArray();
+        if(pictured){asking.clear();for(const auto who:op["by"].toArray())asking<<who.toString();}
+        for(int n=0;n<asking.size();++n){
+            const auto& who=asking[n];
+            // The height each one asks from (rule B): the one of the day they asked, so that a role received later
+            // does not make this removal count. An owner's picture carries that height as it was; read from a picture
+            // that does not say it, a removal is worth what its own author may do, nothing against anyone else.
+            const int today=s.owner(who)?Top:s.bans.contains(who)?-1:qMax(s.everyoneHas(perm::Messages)?0:-1,s.heldNow(who,perm::Messages));
+            const int height=!pictured?today:n<told.size()?qBound(-1,told[n].toInt(-1),int(Top)):-1;
+            const bool strong=height>0;   // a height of 0 removes nobody else's message
+            auto entry=s.deletions.find(id);const bool exists=entry!=s.deletions.end(),was=exists&&s.strongRemoval(id);
+            if(exists&&entry->contains(who)){
+                auto& held=s.askedFrom[id][who];
+                if(height>held){if(held<=0&&strong){s.lessWeak(who);if(!was)--s.weakDeletions;}held=height;}
+                continue;}
+            // Those who may remove other people's messages and those who only remove their own are counted apart:
+            // neither the table, nor the names kept for one message, can be filled by members without the right.
+            int same=0;if(exists){const auto from=s.askedFrom.value(id);for(const auto& writer:*entry)if((from.value(writer,-1)>0)==strong)++same;}
+            if(same>=MaxRemovalWriters)continue;
+            if(strong){if(!exists&&s.deletions.size()-s.weakDeletions>=MaxDeletions)continue;}
+            else if(s.weakAsked.value(who)>=MaxWeakRemovals||(!exists&&s.weakDeletions>=MaxWeakDeletions))continue;
+            s.deletions[id]<<who;s.askedFrom[id].insert(who,height);
+            if(!strong){++s.weakAsked[who];if(!exists)++s.weakDeletions;}
+            else if(exists&&!was)--s.weakDeletions;}}
     else if(type=="pin"){auto& list=s.pins[op["c"].toString()];if(!list.contains(op["id"].toString()))list<<op["id"].toString();}
     else if(type=="pin-"){auto it=s.pins.find(op["c"].toString());if(it!=s.pins.end()){it->removeAll(op["id"].toString());if(it->isEmpty())s.pins.erase(it);}}
 }
@@ -958,11 +998,14 @@ inline QJsonArray pictureOps(const State& s,qint64 now,int removals=MaxPictureDe
     // no longer on any relay.
     QHash<QString,qint64> when;
     for(auto it=s.regs.cbegin();it!=s.regs.cend();++it)if(it.key().startsWith("del/")&&it->present){auto& time=when[it->op["id"].toString()];time=qMax(time,it->time);}
-    QVector<QPair<qint64,QString>> gone;
-    for(auto it=s.deletions.cbegin();it!=s.deletions.cend();++it)if(!it->isEmpty()&&when.value(it.key())>now-30LL*86400*1000)gone.append({when.value(it.key()),it.key()});
-    std::sort(gone.begin(),gone.end(),[](const QPair<qint64,QString>& a,const QPair<qint64,QString>& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
+    // Those asked by someone who may remove other people's messages come first: removals that members sign for
+    // their own messages, however many, never push a moderator's out of the picture. Each name travels with the
+    // height it asked from on its day, taken as it is by whoever reads the picture.
+    struct Gone{bool strong{};qint64 time{};QString id;};QVector<Gone> gone;
+    for(auto it=s.deletions.cbegin();it!=s.deletions.cend();++it)if(!it->isEmpty()&&when.value(it.key())>now-30LL*86400*1000)gone.append({s.strongRemoval(it.key()),when.value(it.key()),it.key()});
+    std::sort(gone.begin(),gone.end(),[](const Gone& a,const Gone& b){return a.strong!=b.strong?a.strong:a.time!=b.time?a.time>b.time:a.id<b.id;});
     if(gone.size()>removals)gone.resize(qMax(0,removals));
-    for(const auto& message:gone)out.append(ops::removedMessage(message.second,s.deletions.value(message.second)));
+    for(const auto& message:gone)out.append(ops::removedMessage(message.id,s.deletions.value(message.id),s.askedFrom.value(message.id)));
     // Removed reactions: the latest ones, as many as the removed messages.
     QVector<QPair<qint64,QString>> down;
     for(auto it=s.reactless.cbegin();it!=s.reactless.cend();++it)down.append({*it,it.key()});
