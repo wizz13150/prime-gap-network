@@ -14,7 +14,7 @@
 struct FakeCore {
     using Done = std::function<void(QJsonValue, QString)>;
     QString name = "PGN", tip = "tip1", sendError, feeError, silence, failure; // silence: this method never answers; failure: it answers with an error
-    bool reachable = true, locked{}, waits{}; // waits: the answer to a payment comes when the test calls `held`
+    bool reachable = true, locked{}, unlocked{}, waits{}; // waits: the answer to a payment comes when the test calls `held`
     Done held;
     QJsonArray coins, inputs; // of listunspent; those asked by the last payment
     qint64 trusted = 128463517420194LL, pending = 0, immature = 1714285714286LL, fee = 15300;
@@ -59,7 +59,7 @@ struct FakeCore {
         if (!reachable) return done({}, "Core RPC read failed (1): Connection refused");
         if (method == "getwalletinfo") {
             QJsonObject info{{"walletname", name}, {"txcount", entries.size()}, {"private_keys_enabled", true}, {"lastprocessedblock", QJsonObject{{"hash", tip}, {"height", 900}}}};
-            if (locked) info.insert("unlocked_until", 0);
+            if (locked || unlocked) info.insert("unlocked_until", unlocked ? 9999999999LL : 0LL);
             return done(info, {});
         }
         if (method == "getbalances")

@@ -303,7 +303,8 @@ private:
 // Copies `text()` and says so on the button itself for a moment.
 inline void bindWalletCopy(QPushButton* button, std::function<QString()> text)
 {
-    QObject::connect(button, &QPushButton::clicked, button, [button, text = std::move(text)] {
+    auto* outline = new WalletOutline(button);
+    QObject::connect(button, &QPushButton::clicked, button, [button, outline, text = std::move(text)] {
         const auto value = text();
         if (value.isEmpty() || button->property("walletCopied").toBool()) return;
         QGuiApplication::clipboard()->setText(value);
@@ -311,6 +312,7 @@ inline void bindWalletCopy(QPushButton* button, std::function<QString()> text)
         button->setMinimumWidth(button->width());
         button->setProperty("walletCopied", true);
         button->setText(QStringLiteral("Copied \u2713"));
+        outline->close();
         QTimer::singleShot(1500, button, [button, name] {
             button->setProperty("walletCopied", false);
             button->setText(name);
