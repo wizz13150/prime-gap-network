@@ -89,7 +89,9 @@ private:
     // The picture is ready: it only slides into place, then the new point opens.
     void paintNews(){
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const auto area=plot();const double ms=news_.at()*NewsMs,u=motion::eased(motion::standard(),ms/SlideMs);p.drawPixmap(0,0,still_);
-        if(slide_>.5&&u<1){p.save();p.setClipRect(area.adjusted(slide_*(1-u),0,5,0));p.drawPixmap(QPointF(slide_*(1-u),0),still_);p.restore();}
+        if(slide_>.5&&u<1){p.save();p.setClipRect(area.adjusted(slide_*(1-u),0,5,0));p.drawPixmap(QPointF(slide_*(1-u),0),still_);p.restore();
+            // What has already left on the left: the plate and its lines, nothing twice.
+            const QRectF left(area.left(),area.top()-5,slide_*(1-u),area.height()+10);p.fillRect(left,QColor("#061b22"));p.setPen(QPen(QColor("#0d323a"),1));for(double v=low_;v<=high_+step_*.01;v+=step_){const double y=area.bottom()-(v-low_)/(high_-low_)*area.height();p.drawLine(QPointF(left.left(),y),QPointF(left.right(),y));}}
         const auto& last=series_.points.last();if(!std::isfinite(last.value)||ms<SlideMs*.6)return;const QColor ink(series_.shape==Shape::Dots?"#ffd700":"#69efc5");
         const QPointF at(area.right(),area.bottom()-(last.value-low_)/(high_-low_)*area.height());const double w=motion::part(ms,SlideMs*.6,NewsMs);p.setPen(QPen(motion::faded(ink,.7*(1-w)),1.4));p.setBrush(motion::faded(ink,.3*(1-w)));p.drawEllipse(at,3+w*12,3+w*12);
     }

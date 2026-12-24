@@ -285,7 +285,7 @@ void took()
     page.resize(420, 120);
     page.show();
     bool busy = false;
-    new pgn::ui::LoadingOutline(roomy, [&] { return busy ? QString("Reading") : QString(); });
+    auto* outline = new pgn::ui::LoadingOutline(roomy, [&] { return busy ? QString("Reading") : QString(); });
     new pgn::ui::LoadingOutline(tight, [&] { return busy ? QString("Reading") : QString(); });
     pass(200);
     const auto roomyAt = roomy->geometry(), tightAt = tight->geometry();
@@ -295,6 +295,13 @@ void took()
         check(tight->text() == "Refresh", "without the room, its own words only: " + tight->text());
         check(roomy->geometry() == roomyAt && tight->geometry() == tightAt, "no button changes its width");
     }
+    Quiet::on = true;
+    busy = true;
+    pass(300);
+    Paints paints(outline);
+    pass(500);
+    check(roomy->text() == "Reading" && outline->isVisible() && !paints.count, "calm, the step is written and nothing turns");
+    Quiet::on = false;
 }
 }  // namespace
 
