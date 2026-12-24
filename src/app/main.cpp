@@ -1338,11 +1338,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes||!*restartNode)return;
    (*restartNode)->setEnabled(false);(*restartNode)->setText("Restarting node…");
    pgn::ui::restartWalletCore(inspectWallet,[alive=QPointer<QWidget>(&window),restartNode,inspectWallet](QString error){
-    const auto back=[restartNode]{if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}};
-    if(!error.isEmpty()||!*restartNode){back();if(!error.isEmpty()&&alive)QMessageBox::warning(alive,"Restart node",error);return;}
-    // Launched is not back yet: the button is given back when the node answers, or after three minutes of silence.
-    (*restartNode)->setText("Waiting for the node\u2026");
-    pgn::ui::giveBackWhenNodeAnswers(*restartNode,inspectWallet,back);
+    const auto back=[alive,restartNode](const QString& why){
+     if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}
+     if(!why.isEmpty()&&alive&&!alive->property("pgn_closing").toBool())QMessageBox::warning(alive,"Restart node",why);};
+    if(!error.isEmpty()||!*restartNode){back(error);return;}
+    // Launched is not back yet: the button waits for as long as the node starts, and ends at once on a refusal.
+    (*restartNode)->setText("Node still starting\u2026");
+    pgn::ui::giveBackWhenNodeAnswers(*restartNode,inspectWallet,back,[restartNode](const QString& words){if(*restartNode)(*restartNode)->setText(words);});
    });
   });
  }

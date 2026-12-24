@@ -267,29 +267,60 @@ int main(int argc, char** argv)
         facts.setFacts("<b>No block</b> in this interval");
         check(facts.text().contains("&lt;b&gt;"), "a name is never read as markup");
     }
-    // The button that restarts the node is given back when the node answers, and never kept for ever.
+    // The button that restarts the node: given back when the node answers, at once with the reason when it is refused,
+    // never while it starts.
     {
         QWidget node;
-        node.setProperty("pgn_core_link_state", "starting");
-        QPushButton answered, silent, orphan;
-        int one = 0, two = 0, three = 0;
-        giveBackWhenNodeAnswers(&answered, &node, [&] { ++one; }, 60000, 10);
-        spin(120);
-        check(one == 0, "a node that starts is waited for");
-        giveBackWhenNodeAnswers(&silent, &node, [&] { ++two; }, 150, 10);
+        const auto state = [&](const char* key, const char* detail = "") {
+            node.setProperty("pgn_core_link_detail", QString(detail));
+            node.setProperty("pgn_core_link_state", QString(key));
+        };
+        struct Button {
+            QPushButton owner;
+            QStringList ends, words;
+        };
+        const auto follow = [](Button& button, const QWidget* of, int limitMs) {
+            giveBackWhenNodeAnswers(&button.owner, of, [&button](const QString& why) { button.ends << why; },
+                                    [&button](const QString& words) { button.words << words; }, limitMs, 10);
+        };
+        Button answered, silent, refused, stopped, resumed, orphan;
+        state("starting");
+        follow(answered, &node, 100);
+        spin(300);
+        check(answered.ends.isEmpty(), "a node that starts is waited for, beyond the limit of silence");
+        state("warming_up");
+        spin(300);
+        check(answered.ends.isEmpty() && answered.words == QStringList{QString::fromUtf8("Node still starting…")}, "so is a node that loads its blocks, and the button says it once");
+        state("ready");
         spin(60);
-        check(two == 0, "a silent node has its time");
-        spin(250);
-        check(two == 1 && one == 0, "then the button comes back without it, once");
-        node.setProperty("pgn_core_link_state", "ready");
-        spin(120);
-        check(one == 1, "the button comes back with the node, once");
+        check(answered.ends == QStringList{QString()}, "the button comes back with the node, once, without a message");
+        state("rpc_unavailable");
+        follow(silent, &node, 200);
+        spin(60);
+        check(silent.ends.isEmpty() && silent.words == QStringList{QString::fromUtf8("Waiting for the node…")}, "a silent node has its time");
+        spin(400);
+        check(silent.ends.size() == 1 && silent.ends[0].contains("has not answered"), "then the button comes back and says why, once");
+        state("starting");
+        follow(refused, &node, 60000);
+        spin(60);
+        state("rejected", "Core executable fingerprint mismatch; not launched");
+        spin(60);
+        check(refused.ends == QStringList{"Core executable fingerprint mismatch; not launched"}, "a refusal ends the wait at once, with its reason");
+        state("stopped", "The disk is full.");
+        follow(stopped, &node, 60000);
+        spin(100);
+        check(stopped.ends == QStringList{"The disk is full."}, "so does a node that stopped");
+        giveBackWhenNodeAnswers(&resumed.owner, &node, [&](const QString& why) { resumed.ends << why; }, {}, 60000, 400);
+        spin(550);
+        state("starting");
+        spin(900);
+        check(resumed.ends.isEmpty(), "a node that Horizon starts again by itself is not told as stopped");
         auto* gone = new QWidget;
         gone->setProperty("pgn_core_link_state", "starting");
-        giveBackWhenNodeAnswers(&orphan, gone, [&] { ++three; }, 60000, 10);
+        follow(orphan, gone, 60000);
         delete gone;
         spin(60);
-        check(three == 1, "a closed wallet keeps no button");
+        check(orphan.ends == QStringList{QString()}, "a closed wallet keeps no button");
     }
     // The node of this computer: the chat and the tickets say the same thing of it.
     {

@@ -7,6 +7,8 @@
 #include <QVariant>
 #include <QWidget>
 #include <functional>
+#include <memory>
+#include <utility>
 
 namespace pgn::ui {
 // What a view may say of this computer's node while it has nothing to show. An animation tells that something is coming:
@@ -51,20 +53,49 @@ private:
     qint64 quietSince_{-1};
     QElapsedTimer clock_;
 };
-// A node launched again is not back yet: "back" is called once, when it answers, or after limitMs of silence. A button is
-// never kept for ever by a node that does not come.
-inline void giveBackWhenNodeAnswers(QObject* owner, const QWidget* node, std::function<void()> back, int limitMs = 180000, int everyMs = 500)
+// A node launched again is not back yet. "back" is called once: with nothing when the node answers, with the reason as
+// soon as it is refused or stopped, or after limitMs without a sign of life. A node that starts or loads its blocks gives
+// one: it is never offered to be restarted meanwhile. "says" receives the words of the button, at each change.
+inline void giveBackWhenNodeAnswers(QObject* owner, const QWidget* node, std::function<void(const QString& why)> back,
+                                    std::function<void(const QString& words)> says = {}, int limitMs = 180000, int everyMs = 500)
 {
+    struct Wait {
+        QElapsedTimer quiet;
+        QString said;
+        bool stopped = false;
+    };
     auto* watch = new QTimer(owner);
-    QElapsedTimer since;
-    since.start();
-    QObject::connect(watch, &QTimer::timeout, watch, [=, node = QPointer<const QWidget>(node), back = std::move(back)] {
-        const bool answers = node && pgn::wallet::coreLinkState(node->property("pgn_core_link_state").toString()) == pgn::wallet::CoreLinkState::Ready;
-        if (node && !answers && since.elapsed() < limitMs) return;
-        watch->stop();
-        watch->deleteLater();
-        back();
-    });
+    auto wait = std::make_shared<Wait>();
+    wait->quiet.start();
+    const auto look = [=, node = QPointer<const QWidget>(node), back = std::move(back), says = std::move(says)] {
+        using Link = pgn::wallet::CoreLinkState;
+        const auto end = [&](const QString& why) {
+            watch->stop();
+            watch->deleteLater();
+            back(why);
+        };
+        const auto say = [&](const QString& words) {
+            if (says && wait->said != words) says(wait->said = words);
+        };
+        if (!node) return end({});
+        const auto link = pgn::wallet::coreLinkState(node->property("pgn_core_link_state").toString());
+        const auto detail = node->property("pgn_core_link_detail").toString();
+        if (link == Link::Ready) return end({});
+        if (link == Link::Rejected) return end(detail.isEmpty() ? QStringLiteral("The node was refused.") : detail);
+        if (link == Link::Stopped) {
+            // Horizon may start it again by itself in the same instant: told at the second look.
+            if (std::exchange(wait->stopped, true)) return end(detail.isEmpty() ? QStringLiteral("The node stopped.") : detail);
+            return;
+        }
+        wait->stopped = false;
+        if (link == Link::Starting || link == Link::WarmingUp) {
+            wait->quiet.restart();
+            return say(QStringLiteral("Node still starting\u2026"));
+        }
+        if (wait->quiet.elapsed() >= limitMs) return end(QStringLiteral("The node has not answered for %1 minutes. You can restart it again.").arg(qMax(1, limitMs / 60000)));
+        say(QStringLiteral("Waiting for the node\u2026"));
+    };
+    QObject::connect(watch, &QTimer::timeout, watch, look);
     watch->start(everyMs);
 }
 } // namespace pgn::ui
