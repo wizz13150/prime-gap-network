@@ -33,12 +33,12 @@
 namespace pgn::ui {
 struct BlockLife {
     // stage: the legend key of tab 02; passed: audits handed in; auditors: who handed them in; held: who holds one now
-    struct Ticket { QString number,owner,stage;int passed{};QStringList auditors,held; };
-    struct Payee { QString owner;qint64 coins{},audit{};int golds{},rosettes[3]{};bool waiting{}; };
+    struct Ticket { QString number,owner,stage;int passed{};QStringList auditors,held;bool operator==(const Ticket&)const=default; };
+    struct Payee { QString owner;qint64 coins{},audit{};int golds{},rosettes[3]{};bool waiting{};bool operator==(const Payee&)const=default; };
     int height{};QString hash;bool live{};
     QString finder,ticket;double merit{std::nan("")};
     QVector<Ticket> tickets;QVector<Payee> payees;int inscribed[3]{};
-    bool operator==(const BlockLife& o)const{return height==o.height&&hash==o.hash&&live==o.live&&tickets.size()==o.tickets.size()&&payees.size()==o.payees.size()&&finder==o.finder;}
+    bool operator==(const BlockLife& o)const{return height==o.height&&hash==o.hash&&live==o.live&&finder==o.finder&&ticket==o.ticket&&(merit==o.merit||(std::isnan(merit)&&std::isnan(o.merit)))&&std::equal(inscribed,inscribed+3,o.inscribed)&&tickets==o.tickets&&payees==o.payees;}
 };
 // One thing the node said while the view was open.
 struct LifeFact { QString text,link,owner;QColor color; };
@@ -152,7 +152,7 @@ public:
     QString auditsDone() const
     {
         int done = 0, all = 0;
-        for (const auto& t : life_.tickets) if (const int column = columnOf(t.stage); column > 0) { all += 2; done += column == 2 ? 2 : std::min(2, t.passed); }
+        for (const auto& t : life_.tickets) if (const int column = columnOf(t.stage); column > 0 && rank(t.stage) >= 0) { all += 2; done += column == 2 ? 2 : std::min(2, t.passed); }
         return all ? QString("%1 of %2 audits done").arg(done).arg(all) : QString();
     }
     int frames() const { return frames_; }
@@ -543,6 +543,18 @@ private:
         p.setBrush(color);
         p.drawEllipse(at, radius, radius);
     }
+public:
+    // What a miner did in the block, whole at any width: the words before the numbers go first (the gold rosette beside them
+    // says the same), then the letters get smaller. No number is ever cut.
+    static QString laneLine(QFont& font, const QStringList& numbers, bool finder, int room)
+    {
+        const auto fits = [&](const QString& text) { return QFontMetrics(font).horizontalAdvance(text) <= room; };
+        auto last = numbers.join(" · ");
+        if (finder) for (const auto* said : {"found the Gold", "Gold"}) if (const auto text = (QStringList{said} + numbers).join(" · "); fits(text) || numbers.isEmpty()) { last = text; break; }
+        for (int size = font.pixelSize() - 1; !fits(last) && size >= 8; --size) font.setPixelSize(size);
+        return last;
+    }
+private:
     void drawLane(QPainter& p, const LaneBox& l, int t) const
     {
         box(p, l.box, !l.owner.isEmpty() && hover_ == "m" + l.owner, QColor("#17434d"));
@@ -563,10 +575,11 @@ private:
             QStringList said;
             if (l.tickets.size()) said << QString("%1 ticket%2").arg(l.tickets.size()).arg(l.tickets.size() > 1 ? "s" : "");
             if (l.audits) said << QString("%1 audit%2").arg(l.audits).arg(l.audits > 1 ? "s" : "");
-            if (finder) said.prepend("found the Gold");
             p.setPen(QColor(finder ? "#e6cf5a" : "#9fc4c4"));
-            const double wide = in.width() - (finder ? 22 : 0);
-            p.drawText(QRectF(in.left(), in.top() + 18, wide, 17), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(said.join(" · "), Qt::ElideRight, int(wide)));
+            QFont small = p.font();
+            const auto line = laneLine(small, said, finder, int(in.width() - (finder ? 22 : 0)));
+            p.setFont(small);
+            p.drawText(QRectF(in.left(), in.top() + 18, in.width(), 17), Qt::AlignLeft | Qt::AlignVCenter, line);
             return;
         }
         if (l.tickets.isEmpty()) {

@@ -294,7 +294,6 @@ void WalletFlowView::paintEvent(QPaintEvent*)
 }
 void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool live)
 {
-    const auto today = QDateTime::currentSecsSinceEpoch();
     const double x0 = 22, x1 = leftEnd(), y = height() * .56;
     QFont title("Segoe UI"), small("Segoe UI");
     title.setPixelSize(13);
@@ -385,7 +384,7 @@ void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool l
             p.setPen(QPen(faded(color, (1 - ring) * fresh), 1.2));
             p.drawEllipse(at, radius + ring * 16, radius + ring * 16);
         }
-        spots_.append({at, radius + 4, one.txid, QString("%1 %2 · found %3\nCan be spent %4").arg(money(one.amount), unit_, walletWhen(one.time).toLower(), walletClockWords(*model_.readyAt(one, today)))});
+        spots_.append({at, radius + 4, one.txid, {}});
     }
 }
 void WalletFlowView::drawHeart(QPainter& p, qint64 now)
@@ -639,12 +638,19 @@ void WalletFlowView::mouseMoveEvent(QMouseEvent* event)
     setCursor(near ? Qt::PointingHandCursor : Qt::ArrowCursor);
     choose(near ? near->txid : QString{}, event->globalPosition().toPoint());
 }
+// Written when it is asked for: a hundred rewards can wait, and a picture has no use for their words.
+QString WalletFlowView::rewardWords(const QString& txid) const
+{
+    for (const auto& one : model_.rewards())
+        if (one.txid == txid) return QString("%1 %2 · found %3\nCan be spent %4").arg(money(one.amount), unit_, walletWhen(one.time).toLower(), walletClockWords(*model_.readyAt(one, QDateTime::currentSecsSinceEpoch())));
+    return {};
+}
 void WalletFlowView::choose(const QString& txid, const QPoint& where)
 {
     if (txid == hovered_) return;
     hovered_ = txid;
     const auto spot = std::ranges::find_if(spots_, [&](const Spot& one) { return one.txid == txid; });
-    if (!txid.isEmpty() && spot != spots_.end()) QToolTip::showText(where, spot->words, this); else QToolTip::hideText();
+    if (!txid.isEmpty() && spot != spots_.end()) QToolTip::showText(where, spot->words.isEmpty() ? rewardWords(txid) : spot->words, this); else QToolTip::hideText();
     update();
 }
 void WalletFlowView::keyPressEvent(QKeyEvent* event)

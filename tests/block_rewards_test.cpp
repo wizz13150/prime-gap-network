@@ -251,10 +251,21 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
          auto cut=cutTitlesOn(&view);if(!strcmp(page,"rewards"))cut+=cells(list,{4});if(!strcmp(page,"records"))cut+=cells(table,{5});
          if(!cut.isEmpty())std::cerr<<width<<" "<<page<<": "<<cut.toStdString()<<"\n";cutAnywhere|=!cut.isEmpty();}}
        if(listed==1500)view.resize(1380,900);require(!cutAnywhere,"a title or a value of the Explorer is cut");
+       // The lists that name who found a gap credit them as the lists of prime gaps do; a miner without a name, the network.
+       if(listed==1500)require(sqlite3_exec(raw,"INSERT OR REPLACE INTO total(owner,grp,rows,coin) VALUES('aa',0,130,13000);INSERT INTO award(height,position,block,time,kind,grp,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,pot,shares) VALUES(3,700,'',1700000000,1,1,5,'aa','n','700',0,'',NULL,0,0,0)",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture total");
+       if(listed==1500)for(const QString& chosen:{QString("Zo\u00eb \"Z\", junior"),QString()})for(const char* page:{"records","rewards"}){
+        view.minerName=[chosen](const QString& script){return script=="aa"?chosen:QString();};const auto file=folder.filePath("list.csv");view.askFile=[file](QString){return file;};QFile::remove(file);
+        view.findChild<QPushButton*>(QString("pgn-explorer-mode-")+page)->click();QApplication::processEvents();view.findChild<QPushButton*>("pgn-explorer-export")->click();clock.restart();while(!QFile::exists(file)&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,10);
+        QFile saved(file);require(saved.open(QIODevice::ReadOnly),"a list of the Explorer was not written");const auto lines=QString::fromUtf8(saved.readAll()).split("\r\n",Qt::SkipEmptyParts);const auto end=chosen.isEmpty()?QString("PGN"):QString("Zo\u00eb \"\"Z\"\", junior, PGN");
+        const auto credited=std::count_if(lines.begin(),lines.end(),[&](const QString& line){return line.endsWith(end+'"')||line.endsWith(','+end);});std::cout<<page<<": "<<lines[1].toStdString()<<"\n";
+        if(credited!=130)std::cerr<<page<<": "<<credited<<" credits, "<<lines[0].toStdString()<<" / "<<lines[1].toStdString()<<"\n";
+        require(lines[0].contains("Credit")&&credited==130,"a gap is not credited to the miner who found it");
+        if(!strcmp(page,"rewards"))require(lines.size()==132&&std::count_if(lines.begin(),lines.end(),[](const QString& line){return line.endsWith(",\"\"");})==1,"coins paid without a gap have a credit");}
+       if(listed==1500)require(sqlite3_exec(raw,"DELETE FROM award WHERE position=700",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture end");
        {QElapsedTimer cost;cost.start();for(int n=0;n<20;++n)static_cast<ExplorerTable*>(table)->fitValues();std::cout<<"columns of 100 records measured in "<<cost.nsecsElapsed()/2e7<<" ms\n";}
        if(argc>1&&listed==1500){view.grab().save(QString::fromLocal8Bit(argv[1])+"/explorer-rewards.png");view.findChild<QPushButton*>("pgn-explorer-mode-records")->click();QApplication::processEvents();view.grab().save(QString::fromLocal8Bit(argv[1])+"/explorer-records.png");}}
       QLocale::setDefault(was);qInstallMessageHandler(before);require(!warned,"a text has fewer places than values");
-      require(sqlite3_exec(raw,"DELETE FROM award WHERE position>=500",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture end");sqlite3_close(raw);}
+      require(sqlite3_exec(raw,"DELETE FROM award WHERE position>=500;DELETE FROM total WHERE owner='aa'",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture end");sqlite3_close(raw);}
      // While the chain is read for the first time, nobody is said to have found nothing.
      for(const bool breaks:{false,true}){QTemporaryDir fresh;auto slow=services;slow.rewardsDirectory=fresh.path();QVector<std::function<void()>> held;bool hold=true;
       slow.coinbase=[&](int h,auto done){if(hold)held.append([&,h,done]{if(breaks)done(QJsonObject{},"Core is unavailable");else services.coinbase(h,done);});else services.coinbase(h,done);};

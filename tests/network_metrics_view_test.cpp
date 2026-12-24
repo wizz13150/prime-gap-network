@@ -526,6 +526,8 @@ int main(int argc,char** argv){
         require(meritBounds()==unzoomed,"Double-click did not restore the whole period");
 
         // All: the chain from its first block. Difficulty is there; the node has no older search rate.
+        // The chart reads the node every five seconds: on a busy computer one of these readings came meanwhile.
+        while(!reads.empty()){reads.front().second(dailySnapshot,{});reads.pop_front();app.processEvents();}
         all->click();
         require(all->isChecked()&&!full->findChild<QPushButton*>("pgn-network-metrics-span-604800")->isChecked()&&reads.empty(),
                 "All must reuse the seven-day snapshot and stand as its own choice");
