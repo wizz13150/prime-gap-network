@@ -1,6 +1,8 @@
 #pragma once
+#include <QHeaderView>
 #include <QString>
 #include <QStyledItemDelegate>
+#include <QTreeView>
 
 namespace pgn::ui {
 // A proof: a block, a report root, a key, a script. Written in hexadecimal, 32 digits or more.
@@ -11,17 +13,44 @@ inline bool isProofValue(const QString& value)
         if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F'))) return false;
     return true;
 }
-// The values of the evidence panel. A proof keeps one line: its first and last digits, which are the ones people compare,
-// and "…" between them. The row holds it whole, for its tooltip and for Ctrl+C.
+// Never cut (Alex, 13 Dec 2026): a value goes on to the next line, and its row grows with it. A tree asks for the height
+// of a row without telling the width of its column, so every row stayed one line high and the end of a proof was lost.
+// The places where a long value may break are only painted: the row, its tooltip and Ctrl+C hold the exact value.
 class EvidenceValueDelegate final : public QStyledItemDelegate {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+    EvidenceValueDelegate(QTreeView* view, int column) : QStyledItemDelegate(view), view_(view)
     {
-        QStyledItemDelegate::initStyleOption(option, index);
-        if (!isProofValue(index.data(Qt::DisplayRole).toString())) return;
-        option->textElideMode = Qt::ElideMiddle;
-        option->features &= ~QStyleOptionViewItem::WrapText;
+        connect(view->header(), &QHeaderView::sectionResized, this, [this, column](int section) {
+            if (section == column) emit sizeHintChanged({});
+        });
     }
+    QString displayText(const QVariant& value, const QLocale& locale) const override { return breakable(QStyledItemDelegate::displayText(value, locale)); }
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        auto wide = option;
+        wide.features |= QStyleOptionViewItem::WrapText;
+        wide.rect = QRect(0, 0, qMax(40, view_->columnWidth(index.column()) - 4), 100000);  // 4: the padding of a row, and a little more
+        return QStyledItemDelegate::sizeHint(wide, index);
+    }
+    // More than sixteen characters without a space may break every eight.
+    static QString breakable(const QString& text)
+    {
+        QString shown;
+        for (qsizetype at = 0; at < text.size();) {
+            auto end = at;
+            while (end < text.size() && !text[end].isSpace()) ++end;
+            const auto run = end - at;
+            for (qsizetype n = 0; n < run; ++n) {
+                if (run > 16 && n && n % 8 == 0) shown += QChar(0x200B);
+                shown += text[at + n];
+            }
+            if (end < text.size()) shown += text[end++];
+            at = end;
+        }
+        return shown;
+    }
+
+private:
+    QTreeView* view_;
 };
 } // namespace pgn::ui
