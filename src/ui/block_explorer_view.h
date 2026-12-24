@@ -77,6 +77,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -562,7 +563,7 @@ class BlockExplorerView final:public QWidget {
             payees_->cell(row,2,{})->setData(Qt::UserRole+1,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2]});if(s.audit)coinCell(payees_,row,3,s.audit);else payees_->cell(row,3,"—",true)->setToolTip({});coinCell(payees_,row,4,s.coins);}
     }
     void presentBlock(QJsonObject block,QString error){
-        if(!error.isEmpty()){say(readable(error),true);return;}const bool wasTransaction=!selectedTransaction_.isEmpty();selectedTransaction_={};setProperty("pgn_explorer_selected_transaction",QJsonObject{});selected_=block;
+        if(!error.isEmpty()){notOpened(error);return;}notOpened_.clear();const bool wasTransaction=!selectedTransaction_.isEmpty();selectedTransaction_={};setProperty("pgn_explorer_selected_transaction",QJsonObject{});selected_=block;
         openDetail();const bool gold=block.value("proof_type")=="prime_gap";const auto height=block.value("height").toInteger();
         detailTitle_->setText(QString("Block %1").arg(height));detailIcon_->setPixmap(gold?gapRosetteIcon(MeritTier::Gold,false).pixmap(24,28):QPixmap());detailIcon_->setVisible(gold);
         const auto time=block.value("time").toInteger();
@@ -589,8 +590,20 @@ class BlockExplorerView final:public QWidget {
         if(error.startsWith("Core RPC error (-8)"))return "This chain has no block at this height yet";
         return error;
     }
+    // What was asked and did not open: one sentence says why, under the row that was clicked and at the foot of the page. It stays
+    // until the node answers, and the list goes back to the block that is really open.
+    QString wanted_,notOpened_;
+    void notOpened(const QString& error){
+        // Only what is said when no node answers. Any other reason, a missing index or an unknown height, keeps its own words.
+        static const QRegularExpression silent("^(Verified Core |Core is unavailable|Core RPC (unavailable|read failed|cookie|audit read timed out|inspection exceeded))");const bool starts=error.startsWith("Core RPC error (-28)");
+        if(!starts&&!silent.match(error).hasMatch()){say(readable(error),true);return;}
+        notOpened_=wanted_+(starts||nodeStarting_?" cannot open now: your node is starting. Try again once it is ready.":" cannot open now: your node does not answer. Try again once it is back.");say(notOpened_,true);
+        const QSignalBlocker selection(blocks_);const int row=blocks_->currentRow();const auto open=liveOpen()?QString():selected_.value("hash").toString();blocks_->clearSelection();
+        for(int i=0;i<blocks_->rowCount();++i)if(const auto* item=blocks_->item(i,5);item&&!open.isEmpty()&&item->text()==open)blocks_->selectRow(i);
+        if(row>=0&&blocks_->isVisible()&&blocks_->item(row,0)&&wanted_=="Block "+blocks_->item(row,0)->text())QToolTip::showText(blocks_->viewport()->mapToGlobal(blocks_->visualItemRect(blocks_->item(row,0)).bottomLeft()),notOpened_,blocks_);
+    }
     void presentTransaction(QJsonObject tx,QString error){
-        if(!error.isEmpty()){say(readable(error),true);return;}
+        if(!error.isEmpty()){wanted_="This transaction";notOpened(error);return;}notOpened_.clear();
         openDetail();const bool same=selectedTransaction_.value("txid")==tx.value("txid");selected_={};selectedTransaction_=tx;setProperty("pgn_explorer_selected_block",QJsonObject{});setProperty("pgn_explorer_selected_transaction",tx);
         {const QSignalBlocker selection(blocks_);blocks_->clearSelection();}
         absent_->hide();details_->show();detailTitle_->setText("Transaction");detailIcon_->hide();const auto hash=tx.value("blockhash").toString();const auto confirmations=tx.value("confirmations").toInteger();
@@ -1521,14 +1534,14 @@ public:
     void inspectHash(const QString& hash){leave();openPage(BlocksPage);openHash(hash);}
     void inspectTransaction(const QString& txid,const QString& blockHash={},int offset=0){leave();openPage(BlocksPage);openTransaction(txid,blockHash,offset);}
 private:
-    void openHash(const QString& hash){const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
+    void openHash(const QString& hash){wanted_="This block";for(int row=0;row<blocks_->rowCount();++row)if(const auto* item=blocks_->item(row,5);item&&item->text()==hash&&blocks_->item(row,0))wanted_="Block "+blocks_->item(row,0)->text();const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
     void openTransaction(const QString& txid,const QString& blockHash={},int offset=0){const auto token=++detailGeneration_;detailBusy_=true;transactionRequest(txid.trimmed().toLower(),blockHash.toLower(),token,offset);}
 public:
     void inspect(const QString& query){rowOpened_=false;
         // A shared text pasted whole: the hash it carries is what to open.
         static const QRegularExpression carried("\\b[0-9a-f]{64}\\b",QRegularExpression::CaseInsensitiveOption);const auto text=query.trimmed().size()>64&&carried.match(query).hasMatch()?carried.match(query).captured():explorerTyped(query);bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
         static const QRegularExpression ticket("^(?:#|ticket\\s*)(\\d{1,9})$",QRegularExpression::CaseInsensitiveOption);
-        if(ok&&number>=0){leave();openPage(BlocksPage);const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});return;}
+        if(ok&&number>=0){wanted_=QString("Block %1").arg(number);leave();openPage(BlocksPage);const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});return;}
         if(const auto m=ticket.match(text);m.hasMatch()){leave();showTicket(m.captured(1));return;}
         const auto hash=text.toLower();const auto token=++detailGeneration_;
         static const QRegularExpression id("^[0-9a-f]{64}$");
@@ -1540,7 +1553,7 @@ public:
                 if(!error.isEmpty()||!info.value("isvalid").toBool()){guard->say("Not a block height, date (21 Dec), ticket (#290), address, block hash or transaction ID of this chain",true);return;}
                 const auto script=info.value("scriptPubKey").toString();guard->addresses_.insert(script,info.value("address").toString(text));guard->leave();guard->showAddress(script,guard->shortMiner(script));});
             return;}
-        leave();openPage(BlocksPage);detailBusy_=true;say("Looking up block or transaction…");const QPointer<BlockExplorerView> guard(this);
+        wanted_="This block";leave();openPage(BlocksPage);detailBusy_=true;say("Looking up block or transaction…");const QPointer<BlockExplorerView> guard(this);
         services_.block(hash,[guard,token,hash](QJsonObject block,QString error){if(!guard||guard->detailGeneration_!=token)return;
             if(error.startsWith("Core RPC error (-5):")){guard->transactionRequest(hash,{},token);return;}
             guard->detailBusy_=false;guard->presentBlock(block,error);
@@ -1560,7 +1573,7 @@ public:
             if(guard->followLatest_&&value.contains("tip_height")&&value.value("height").toInt(-1)>=guard->pageTop_)guard->presentSnapshot(value);});
     }
     void presentSnapshot(QJsonObject value,QString error={}){
-        if(!error.isEmpty()){say(error,true);presentAbsence(error);nodeQuiet();return;}nodeAnswered();lookupMine();presentChain(value);
+        if(!error.isEmpty()){say(notOpened_.isEmpty()?error:notOpened_,true);presentAbsence(error);nodeQuiet();return;}notOpened_.clear();nodeAnswered();lookupMine();presentChain(value);
         // An older page is being read: a new block changes the cards above, never the page under the reader's eyes.
         if(!followLatest_&&!value.contains("tip_height")){followChain(value);return;}
         // The list shows my blocks, or those of the miners followed: it is read again once the rewards of the block are.
