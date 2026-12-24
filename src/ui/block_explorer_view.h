@@ -692,13 +692,15 @@ class BlockExplorerView final:public QWidget {
     // The blocks of my miner, or of the miners followed, in the same list as every block.
     // Every block up to the newest one is read: only then does an empty list mean that there is nothing.
     bool chainRead()const{return rw_.ledger&&!rw_.restored&&rw_.ledger->height()>=rw_.tip;}
+    // Why the blocks are not all here, for a list that would otherwise say that there is nothing; empty once they are.
+    QString unread()const{return chainRead()?QString():!rewardsAvailable()?QString("This needs a full node of this chain."):!rw_.problem.isEmpty()?rw_.problem:rw_.genesis.isEmpty()?QString("Your node has not answered yet."):QString("Reading the blocks of the chain…");}
     void listOwned(){
-        const auto owners=scopeOwners();const auto asked=++ownedAsked_;const bool whole=owners.isEmpty()||chainRead();const auto empty=!whole?!rewardsAvailable()?QString("This needs a full node of this chain."):!rw_.problem.isEmpty()?rw_.problem:QString("Reading the blocks of the chain…"):scope_==Scope::Mine?(mineScript_.isEmpty()?QString("Your mining address is not known yet.\nStart mining once: your Golds then appear here."):QString("Your miner has not found a Gold on this chain yet.\nIts rosettes are in Rewards, under My miner."))
+        const auto owners=scopeOwners();const auto asked=++ownedAsked_;const auto missing=owners.isEmpty()?QString():unread();const bool whole=missing.isEmpty();const auto empty=!whole?missing:scope_==Scope::Mine?(mineScript_.isEmpty()?QString("Your mining address is not known yet.\nStart mining once: your Golds then appear here."):QString("Your miner has not found a Gold on this chain yet.\nIts rosettes are in Rewards, under My miner."))
             :followed_.isEmpty()?QString("You follow no miner yet.\nRight-click a miner anywhere and choose Follow, or open its page and press ☆ Follow."):QString("The miners you follow have not found a Gold yet.");
         const auto show=[this,asked,empty,whole](const rewards::RewardStore::Found& f){if(asked!=ownedAsked_||scope_==Scope::Everyone)return;ownedTotal_=f.total;const auto now=QDateTime::currentSecsSinceEpoch();const auto chosen=selected_.value("hash").toString();int row=0,at=-1;
             {const QSignalBlocker quiet(blocks_);blocks_->setRowCount(int(f.blocks.size()));for(const auto& s:f.blocks){auto* h=blocks_->cell(row,0,QString::number(s.height));h->setToolTip(s.hash);h->setData(ExplorerTimeRole,s.time);blocks_->cell(row,1,explorerShortAge(s.time,now))->setToolTip(leaseDateText(s.time,leaseLocalZone()));blocks_->cell(row,4,"—",true);blocks_->cell(row,5,s.hash);lineCells(row,s);if(s.hash==chosen)at=row;++row;}
                 if(at>=0&&!liveOpen())blocks_->selectRow(at);else blocks_->clearSelection();}
-            blocks_->setEmptyText(empty);const int pages=std::max(1,(f.total+BlockPageRows-1)/BlockPageRows);blockPager_->setPages(ownedPage_,pages,f.total>0);blockPageTotal_->setText(!whole&&!f.total?QString():(f.total==1?QString("1 block"):explorerNumber(f.total)+" blocks")+(whole?"":" so far"));};
+            blocks_->setEmptyText(empty);const int pages=std::max(1,(f.total+BlockPageRows-1)/BlockPageRows);blockPager_->setPages(ownedPage_,pages,f.total>0);blockPageTotal_->setText(!whole&&!f.total?QString():!whole?explorerNumber(f.total)+" so far":f.total==1?QString("1 block"):explorerNumber(f.total)+" blocks");};
         if(owners.isEmpty()||!rewardStore_||rw_.restored){show({});return;}
         beside<rewards::RewardStore::Found>([owners,from=ownedPage_*BlockPageRows](const auto& store){return store.foundBy(owners,from,BlockPageRows);},show);
     }
@@ -862,6 +864,8 @@ class BlockExplorerView final:public QWidget {
     }
     void presentRewardsProgress(){
         if(!rw_.problem.isEmpty()&&!rw_.problemAt.isValid())rw_.problemAt.start();
+        // The lists say once why they are not complete, a reading that stopped included.
+        if(const auto missing=unread();missing!=std::exchange(unreadTold_,missing)){const bool owned=scope_!=Scope::Everyone;if(owned)listOwned();if(!missing.isEmpty()&&!rw_.problem.isEmpty()){fillPage();if(owned)say("The blocks of the chain are not all read: "+rw_.problem,true);}}
         QString text;
         if(!rewardsAvailable())text="Rewards need a full node of this chain.";
         else if(!rw_.problem.isEmpty())text="⚠ "+rw_.problem;
@@ -878,7 +882,7 @@ class BlockExplorerView final:public QWidget {
         const auto step=!reading||rewardsOnce_?QString{}:rw_.ledger&&rw_.ledger->height()>0?QString("Reading rosettes \u00b7 %1 of %2").arg(rw_.ledger->height()).arg(rw_.tip):QString("Reading rosettes\u2026");
         if(step!=rewardsStep_){rewardsStep_=step;if(onRewardsStep)onRewardsStep(step);}
     }
-    bool rewardsOnce_{},pageBusy_{};QString rewardsStep_;
+    bool rewardsOnce_{},pageBusy_{};QString rewardsStep_,unreadTold_;
     QString loadingStep()const{
         if(pageBusy_)return "Reading blocks\u2026";
         if(detailBusy_)return "Reading details\u2026";
