@@ -8,7 +8,9 @@ Real miner cycle, transport checks and SQLite. Only Core, the native proofs and 
 """
 from contextlib import closing
 import sqlite3
+from pathlib import Path
 from subprocess import TimeoutExpired
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -20,9 +22,12 @@ import compact_audit_worker as worker
 from compact_gold_rosettes import CompactGoldRosettes, rosette_entries
 import compact_gold_rosettes as store
 from horizon_core_rpc import CoreRpcError
+from light_gateway import CoreObservationError
 from light_work_client import WorkConnectionError, WorkServiceUnavailable
 from loopback_http import body_limit
+from relay_reports import EarlyRosetteKind
 from report_commitment import digest
+from ticket_intent import _id, _tagged_hash
 
 NUMBER = 1478
 START = 150_000_000_000_000_000_000 + NUMBER * 250_000_000_000_000
@@ -98,6 +103,50 @@ class NothingToClaim(unittest.TestCase):
         self.assertIsNone(self.queue.for_block(self.f.g.tip, 100000), "each one is paid once only")
         self.d.p.client.stage_rosette_claims.assert_not_called()
 
+    def test_its_node_goes_off_with_it_and_another_computer_pays(self):
+        """Robert's PC: the miner and its node stop together. The proofs must already be on another computer."""
+        request = self.fx.produce(NUMBER)
+        scope = (request, _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request))).hex(), 0, 0,
+                 self.fx.core.reports[request].scientific_root)  # native proofs are fixtures: what a real one opens
+        with TemporaryDirectory() as elsewhere, patch.object(store, "_preview_record", return_value=(scope, None)):
+            path = Path(elsewhere) / "other-node.sqlite"
+            other = CompactGoldRosettes(self.f.g, path, clock=lambda: self.f.now)
+            here = EarlyRosetteKind(self.f.g)
+            there = EarlyRosetteKind(SimpleNamespace(genesis=self.f.g.genesis,
+                                                     gold_settlement=SimpleNamespace(rosettes=other)))
+            pieces = here.pieces()
+            self.assertEqual(len(pieces), len(NEAR), "told to the neighbours in the turn after the report")
+            self.assertEqual([there.verify(piece) for piece in pieces], [None] * len(NEAR), "they wait for their report")
+            with closing(sqlite3.connect(self.f.path)) as db, closing(sqlite3.connect(path)) as copy, copy:
+                table, = db.execute("SELECT sql FROM sqlite_master WHERE name='compact_gold_reports'").fetchone()
+                copy.execute(table)
+                for row in db.execute("SELECT * FROM compact_gold_reports"):  # the report travels too (relay_reports)
+                    copy.execute(f"INSERT INTO compact_gold_reports VALUES ({','.join('?' * len(row))})", row)
+            for piece in pieces:
+                self.assertIs(there.verify(piece), True)
+                self.assertTrue(there.deliver(piece))
+                self.assertFalse(there.deliver(piece), "the same proof told twice is kept once")
+            # From here neither the miner nor its node exists: its store is gone with it.
+            with closing(sqlite3.connect(self.f.path)) as db, db:
+                db.execute("DELETE FROM compact_gold_rosette_early")
+            self.audited.add(request)
+            other.sweep(self.f.g.tip)
+            carried = [wire for _, wire in rosette_entries(other.for_block(self.f.g.tip, 100000))]
+            self.assertEqual((len(carried), len(set(carried))), (len(NEAR),) * 2, "each one, once")
+
+    def they_may_follow(self):
+        """Their own route, right behind the report: the real store takes them."""
+        def route(head, script):
+            try:
+                return self.queue.stage(dict(head_hash=head, claims=script))
+            except CoreObservationError as error:  # the gateway answers 503, and the miner tries again
+                raise WorkServiceUnavailable(str(error), http_status=503) from error
+        self.d.p.client.stage_rosette_claims = Mock(side_effect=route)
+
+    def followed(self, request, why):
+        self.handoff._handover.join(10)
+        self.assertEqual(len(self.kept(request)), len(NEAR), why)
+
     def test_they_do_not_leave_a_second_time(self):
         request = self.fx.produce(NUMBER)
         path = worker.compact_report_path(self.d.p.root, request)
@@ -107,6 +156,7 @@ class NothingToClaim(unittest.TestCase):
         self.assertIsNone(self.handoff._handover)
 
     def test_a_node_of_an_older_version_still_takes_the_report(self):
+        self.they_may_follow()
         request_of, seen = self.fx.reader._exchange, []
 
         def older(method, route, schema, payload):
@@ -118,14 +168,13 @@ class NothingToClaim(unittest.TestCase):
         self.fx.reader._exchange = older
         self.fx.reader._exchange_at = lambda endpoint, *args: older(*args)
         request = self.fx.produce(NUMBER)
-        self.assertEqual(seen[:2], [True, False])
-        self.assertFalse(self.kept(request))
-        path = worker.compact_report_path(self.d.p.root, request)
-        self.assertNotIn((request, worker.read_state(path).get("report_root")), self.handoff._rosettes_handed,
-                         "its near misses still go by their own route")
+        self.assertEqual(seen[:2], [True, False], "one report left alone, and none was refused for good")
+        self.assertIn(request, self.fx.core.reports)
+        self.followed(request, "its near misses follow at once by their own route, which it knows")
 
     def test_an_older_door_hears_the_end_of_the_lease_after_the_report_only(self):
         """Fable audit, D2: the end left at the first refusal, found no report, and the next draw waited for it."""
+        self.they_may_follow()
         request_of, order = self.fx.reader._exchange, []
 
         def older(method, route, schema, payload):
@@ -182,6 +231,16 @@ class NothingToClaim(unittest.TestCase):
             self.assertEqual(self.handoff.report_rosettes(path, worker.read_state(path), self.fx.core.reports[request]), "")
         self.assertEqual(limits, [2.0, 0.5], "within two seconds together, and tried once")
 
+    def test_slow_proofs_follow_their_report_without_another_look_of_the_miner(self):
+        """Agent PGN, 24 Dec 2026: past two seconds they waited for the next look, of a PC that may be off by then."""
+        def slow(*args, timeout=None):
+            if timeout is not None:
+                raise TimeoutExpired("native", timeout)
+            return early.native(*args, root="33" * 32)
+        self.they_may_follow()
+        with patch.object(worker, "build", side_effect=slow):
+            self.followed(self.fx.produce(NUMBER), "in the background, right after the report")
+
     def test_a_report_sent_again_carries_the_proofs_already_built(self):
         """Fable audit, D6: the node that took the report first may never come back."""
         request = self.fx.produce(NUMBER)
@@ -191,6 +250,7 @@ class NothingToClaim(unittest.TestCase):
         self.assertEqual(sorted(wire for _, wire in rosette_entries(script)), sorted(self.kept(request)))
 
     def test_no_near_miss_ever_refuses_its_report(self):
+        self.they_may_follow()
         with patch.object(store, "MAX_EARLY", 0):
             self.assertFalse(self.kept(self.fx.produce(NUMBER)), "no room: the ordinary way remains")
 

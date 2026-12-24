@@ -2336,8 +2336,8 @@ class LightTicketCycle:
             if confirmed is None:
                 raise
             return {"report_included": True, "confirmed_report": confirmed}, signature
-        if rosettes and staged.get("rosettes_kept"):
-            audit_handoff.rosettes_went(state, owned)
+        if audit_handoff is not None:
+            audit_handoff.report_left(path, state, owned, kept=bool(rosettes and staged.get("rosettes_kept")))
         late_pledge = staged.get("early_pledge")
         if pledge is None and late_pledge is not None:
             reference = epoch_lease_reference(owned.assigned_ticket)

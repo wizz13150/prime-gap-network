@@ -926,7 +926,7 @@ class CompactAuditHandoff:
         """The same script, to leave in the very request that hands the report over: a miner has nothing to send, nor
         to come back for, once its report is accepted (Alex, 24 Dec 2026). Built beside the card. Empty when there is
         nothing to pay, or when the proofs are not ready within REPORT_ROSETTES_SECONDS, tried once: the next ticket
-        waits for this report. They are then handed over at the next look, as before."""
+        waits for this report. They then follow it at once, beside the card (report_left)."""
         key = report.request, state.get("report_root")
         if self.rosette_builder is None or key in self._rosettes_unbuilt or not self._offered_early(path):
             return ""
@@ -948,10 +948,15 @@ class CompactAuditHandoff:
         raw = prepared.read_bytes()
         return self._retained_rosette_script(raw, report) if raw else ""
 
-    def rosettes_went(self, state, report):
-        """The node keeps the near misses of this report: they are not handed over a second time."""
-        with self._files:
-            self._rosettes_handed[report.request, state.get("report_root")] = None
+    def report_left(self, path, state, report, *, kept):
+        """Its report is accepted. kept: the node keeps its near misses too, nothing is left to send. Else their proofs
+        were late, or the node is an older one: they follow at once, in the background, not at the next look of a
+        miner that may be switched off by then."""
+        if kept:
+            with self._files:
+                self._rosettes_handed[report.request, state.get("report_root")] = None
+        else:
+            self._handover_rosettes(path, state, report, None)
 
     def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
         prepared = self._rosette_path(path)
