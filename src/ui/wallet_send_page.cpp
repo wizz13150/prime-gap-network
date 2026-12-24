@@ -612,7 +612,7 @@ void WalletSendPage::presentSummary()
     total_->setText(plan_ ? money(plan_->total()) : QString("—"));
     leftAfter_->setText(plan_ && whole_ ? shownMoney(formatAtomicPgn(std::max<qint64>(0, *whole_ - plan_->total()))) + " " + unit_ : QString("—"));
     static constexpr const char* names[]{"Review payment…", "Review payment…", "Signing…", "Sending…"};
-    if (stage_ != Stage::Editing) send_->setMinimumWidth(send_->width()); // the shorter words do not make it shrink
+    send_->setMinimumWidth(stage_ == Stage::Editing ? 0 : send_->width()); // the shorter words do not make it shrink
     send_->setText(names[int(stage_)]);
     // While a payment leaves, the form shows that payment and nothing else can be typed in it.
     const bool leaving = stage_ == Stage::Signing || stage_ == Stage::Sending;
