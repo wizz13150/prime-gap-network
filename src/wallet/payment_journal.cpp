@@ -30,15 +30,16 @@ void PaymentJournal::noteDamage()
     const int code = database_ ? sqlite3_errcode(database_) & 0xff : SQLITE_OK;
     if (code == SQLITE_NOTADB || code == SQLITE_CORRUPT) damaged_ = true;
 }
-sqlite3* PaymentJournal::copy() const
+sqlite3* PaymentJournal::copy(bool now) const
 {
     if (!database_ && !damaged_ && (!tried_.isValid() || tried_.elapsed() > 1000)) const_cast<PaymentJournal*>(this)->reopen(false);
-    if (!database_) return copy_;
+    if (!database_ || (!now && copy_ && stale_ && busy_.isValid() && busy_.elapsed() < 1000)) return copy_;
     const auto version = [this] { // changes when another program has written in the file
         SqlQuery q{SqlBase(database_)};
         return q.exec("PRAGMA data_version") && q.next() ? q.value(0).toLongLong() : qint64(-1);
     }();
     stale_ = version < 0;
+    if (stale_) busy_.start();
     if (stale_ || (copy_ && !changed_ && version == version_)) return copy_;
     sqlite3* fresh = nullptr;
     bool good = sqlite3_open(":memory:", &fresh) == SQLITE_OK;
@@ -46,7 +47,7 @@ sqlite3* PaymentJournal::copy() const
         good = sqlite3_backup_step(work, -1) == SQLITE_DONE;
         good = sqlite3_backup_finish(work) == SQLITE_OK && good;
     } else good = false;
-    if (!good) { sqlite3_close_v2(fresh); stale_ = true; return copy_; }
+    if (!good) { sqlite3_close_v2(fresh); stale_ = true; busy_.start(); return copy_; }
     sqlite3_close_v2(copy_);
     copy_ = fresh;
     version_ = version;
@@ -57,7 +58,7 @@ sqlite3* PaymentJournal::copy() const
 bool PaymentJournal::startWriting()
 {
     if (!database_) return false;
-    sqlite3_busy_timeout(database_, held_.isValid() && held_.elapsed() < 5000 ? 0 : 500);
+    sqlite3_busy_timeout(database_, held_.isValid() && held_.elapsed() < 5000 ? 0 : 250);
     if (sqlite3_exec(database_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK) return true;
     noteDamage();
     held_.start();
@@ -89,7 +90,7 @@ bool PaymentJournal::reopen(bool wait)
     notes_.clear();
     if (file_ != ":memory:") QDir().mkpath(QFileInfo(file_).absolutePath());
     if (sqlite3_open_v2(file_.toUtf8().constData(), &database_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK) {
-        sqlite3_busy_timeout(database_, wait ? 500 : 0);
+        sqlite3_busy_timeout(database_, wait ? 250 : 0);
         SqlQuery q{SqlBase(database_)};
         bool good = q.exec("PRAGMA synchronous=FULL"); // a payment written here is on the disk before it leaves
         for (const auto* table : {"CREATE TABLE IF NOT EXISTS payment(id INTEGER PRIMARY KEY AUTOINCREMENT,txid TEXT NOT NULL DEFAULT '',wallet TEXT NOT NULL,at INTEGER NOT NULL,fee INTEGER,expected TEXT NOT NULL DEFAULT '',guessed INTEGER NOT NULL DEFAULT 0)",

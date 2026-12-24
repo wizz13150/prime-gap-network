@@ -68,7 +68,7 @@ public:
     QString file() const { return file_; }
     bool reopen(bool wait = true);
     // Can it be read now? Another program may hold the file: the pages then go on with what was read last.
-    bool readable() const { return copy() && !stale_; }
+    bool readable() const { return copy(true) && !stale_; }
     bool damaged() const { return damaged_; } // read, and not a list of payments
     // The damaged file is kept under another name, told in the answer, and a new list starts. Only when the user asks.
     QString startAgain();
@@ -107,15 +107,15 @@ private:
     QList<JournalPayment> read(const QString& where, const QVariantList& values, int limit) const;
     void noteDamage();
     // The window never waits for a reading: it reads a copy in memory, taken again when the file has changed. A writing
-    // waits once, half a second at most, and the next ones not at all while the file is still held.
-    sqlite3* copy() const;
+    // waits once, about half a second, and the next ones not at all while the file is still held.
+    sqlite3* copy(bool now = false) const;
     bool startWriting();
     bool endWriting(bool good);
     bool writeNote(const QString& txid, const QString& text);
     mutable sqlite3* copy_{};
     mutable bool stale_{true}, changed_{true}; // stale: the file is held; changed: by a writing of ours
     mutable qint64 version_{-1};
-    mutable QElapsedTimer tried_;
+    mutable QElapsedTimer tried_, busy_; // finding the file held already costs some 20 ms: once a second is enough
     QElapsedTimer held_;
     const QString file_;
     sqlite3* database_{};
