@@ -108,7 +108,21 @@ int main(int argc, char** argv)
             const QJsonArray wordy{at(now - 20000, "own_gateway", {{"own_gateway", "failed"}, {"own_gateway_exit", failed}})};
             pgn::ui::presentDiagnosticTimeline(own.get(), timeline(wordy), timelineTracks(wordy, now), now);
             need(rows->rowCount() == 1 && !rows->item(0, 2)->text().contains('{') && rows->item(0, 2)->text().contains("failed to start: yes"), "a long record is words too");
-            need(QJsonDocument::fromJson(rows->item(0, 2)->toolTip().section('\n', 1).toUtf8()).isObject(), "and whole in the tooltip");
+            need(rows->item(0, 2)->toolTip().contains("\"failed_to_start\": true"), "its tooltip has one fact a line");
+            // A huge record: a tooltip that fits a screen, which says that something is missing and how to read it.
+            QJsonObject huge;
+            for (int n = 0; n < 60; ++n) huge.insert(QStringLiteral("fact_%1").arg(n, 2, 10, QLatin1Char('0')), QString("A long explanation of one thing. ").repeated(6));
+            const QJsonArray big{at(now - 20000, "own_gateway", huge)};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(big), timelineTracks(big, now), now);
+            const auto tip = rows->item(0, 2)->toolTip();
+            qsizetype widest = 0;
+            for (const auto& line : tip.split('\n')) widest = std::max(widest, line.size());
+            need(tip.count('\n') <= 26 && widest <= 110, "a tooltip is never higher or wider than a screen");
+            need(tip.contains("more line") && tip.contains("Ctrl+C"), "it says that there is more, and how to read it");
+            rows->selectRow(0);
+            QKeyEvent take(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+            QApplication::sendEvent(rows, &take);
+            need(QApplication::clipboard()->text().contains("fact_15") && QApplication::clipboard()->text().contains("in the ZIP report"), "the copy has all the facts, and tells those that were left out");
         }
         auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
         need(search, "search");

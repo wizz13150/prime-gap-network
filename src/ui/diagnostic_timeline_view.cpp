@@ -48,7 +48,7 @@ QString lasted(double seconds)
     if (s < 3600) return QStringLiteral("%1 min").arg((s + 30) / 60);
     return QStringLiteral("%1 h %2 min").arg(s / 3600).arg(s % 3600 / 60);
 }
-// The facts recorded with an event, as words: "reason publisher unverified · before that 10 min". The exact record stays
+// The facts recorded with an event, as words: "reason publisher unverified · before that 10 min". The record itself is
 // in the tooltip and in what Ctrl+C copies.
 QString readableDetail(const QString& detail, const QString& sentence)
 {
@@ -89,6 +89,26 @@ QString readableDetail(const QString& detail, const QString& sentence)
         if (!value.trimmed().isEmpty()) parts << name + ": " + value;
     }
     return parts.join(QStringLiteral(" \u00b7 "));
+}
+
+// The tooltip of a line: its record, one fact a line, never higher or wider than a tooltip should be. What it leaves out is
+// counted, with the way to read it.
+QString recordTip(const QString& kind, const QString& detail)
+{
+    constexpr int Lines = 24, Width = 110;
+    if (detail.isEmpty()) return kind;
+    const auto document = QJsonDocument::fromJson(detail.toUtf8());
+    const auto lines = (document.isObject() ? QString::fromUtf8(document.toJson(QJsonDocument::Indented)).trimmed() : detail).split('\n');
+    QStringList shown{kind};
+    bool wide = false;
+    for (int n = 0; n < std::min<qsizetype>(Lines, lines.size()); ++n) {
+        wide |= lines[n].size() > Width;
+        shown << (lines[n].size() > Width ? lines[n].left(Width - 1) + QString::fromUtf8("\u2026") : lines[n]);
+    }
+    const auto left = lines.size() - Lines;
+    if (left > 0) shown << QString::fromUtf8("\u2026 %1 more line%2").arg(left).arg(left > 1 ? "s" : "");
+    if (left > 0 || wide) shown << QStringLiteral("Select this line and press Ctrl+C to read all of it.");
+    return shown.join('\n');
 }
 
 // One track: a slice per value, -1 empty (Horizon was not observing).
@@ -261,7 +281,7 @@ public:
             auto words = readableDetail(e.detail, e.sentence);
             if (words.size() > 300) words = words.left(299) + QString::fromUtf8("\u2026");  // the rest is in the tooltip
             auto* what = new QTableWidgetItem(e.sentence + (words.isEmpty() ? QString{} : "\n" + words));
-            what->setToolTip(e.kind + (e.detail.isEmpty() ? QString{} : "\n" + e.detail));
+            what->setToolTip(recordTip(e.kind, e.detail));
             what->setForeground(e.tone == TimelineTone::Normal ? QColor("#e8fffb") : toneColor(int(e.tone)));
             table->setItem(row, 0, time);
             table->setItem(row, 1, group);

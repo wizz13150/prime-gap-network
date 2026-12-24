@@ -156,10 +156,6 @@ QString DifficultyHistoryStore::recordMany(const CoreEpoch& owner,const QString&
  }catch(const std::exception& error){return QString::fromUtf8(error.what());}
  return {};
 }
-bool DifficultyHistoryStore::waitsForDisk(){
- try{Statement level(writer(),"PRAGMA synchronous");return level.step()==SQLITE_ROW&&sqlite3_column_int(level.value,0)>1;}
- catch(const std::exception&){return false;}
-}
 std::optional<DifficultyHeader> DifficultyHistoryStore::find(const QString& genesis,const QString& hash)const{
  if(!QFileInfo(file_).isFile())return {};
  try{pgn::storage::ReadOnlyDatabase db(file_);return readHeader(db.db,genesis.toLower(),hash.toLower());}

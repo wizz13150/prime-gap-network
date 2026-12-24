@@ -64,9 +64,6 @@ public:
  QString activate(const ChainObservation& anchor,const QString& tipHash);
  std::optional<DifficultyHeader> find(const QString& genesis,const QString& hash)const;
  DifficultySummary summary(const QString& genesis)const;
- // Whether each write waits for the disk to confirm it. Never: it is written by the window's thread at every block, and a
- // header lost with the power is read again from the node.
- bool waitsForDisk();
 private:
  sqlite3* writer();QString file_;sqlite3* db_{};
 };
