@@ -78,7 +78,7 @@ int main(int argc, char **argv)
         REQUIRE(hover["height"].toInt() == 3 && hover["block_height"].toInt() == 3);
         REQUIRE(hover["time"].toInteger() * 1000 == medianMs && hover["block_time"].toInteger() * 1000 == headerMs);
         const auto text = chart.property("pgn_network_chart_hover_text").toString();
-        REQUIRE(text.contains("600 s to " + QLocale::c().toString(instant, "HH:mm:ss") + zone));
+        REQUIRE(text.contains("10 min to " + QLocale::c().toString(instant, "HH:mm:ss") + zone));
         REQUIRE(text.contains("UTC") == useUtc);
     }
     auto stale = std::make_shared<pgn::wallet::DifficultySeries>(*archive);

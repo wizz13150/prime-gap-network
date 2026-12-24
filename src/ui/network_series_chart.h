@@ -23,9 +23,10 @@ QString NetworkRateText(double positionsPerSecond);
 // value shows it as a dot. The pointer reads the exact value back.
 //
 // Difficulty comes from every block when the node's header archive is given
-// (setBlockDifficulty); otherwise from the Core's samples. The search rate has
-// no per-block source yet: it is drawn from the Core's samples, at most 256 per
-// period (see NetworkMetricsPoints).
+// (setBlockDifficulty); otherwise from the Core's samples. The network power is
+// what the cards at work compute (network_power.h), read at regular times: it
+// never waits for a block. The snapshot carries it as "power", a list of
+// {time, seconds since the reading before, rate or null}.
 class NetworkSeriesChart final : public QWidget {
 public:
     explicit NetworkSeriesChart(QWidget* parent = nullptr);
@@ -65,6 +66,9 @@ private:
         double timeMs{}, target{};
         double chainTimeMs{}; // the Core's median time past for this sample, kept when no block time is known
         qint64 height{-1};
+    };
+    struct Reading {
+        double timeMs{};
         std::optional<double> rate, smoothed;
         double weightedSeconds{}, averageSeconds{};
         bool rateContinues{};
@@ -80,7 +84,7 @@ private:
         QRectF bands() const { return merit.united(rate); }
     };
     struct Hover {
-        std::optional<std::size_t> sample, block;
+        std::optional<std::size_t> sample, block, reading;
         double timeMs{};
     };
     enum class Drag { None, Pan, Overview };
@@ -104,18 +108,24 @@ private:
                    const std::function<double(std::size_t)>& timeAt, bool rateLabels) const;
     void paintHover(QPainter&, const Layout&, const FrontierGraphView&, const Axis& merit, const Axis& rate);
     Hover hoverAt(const Layout&, const QPointF& position) const;
+    // Without a pointer the newest point in view stays selected (Alex, 24 Dec 2026: « que par défaut, il y ait le dernier
+    // point qui soit sélectionné », as in tab 02).
+    Hover newestInView() const;
     // The exact values under the pointer, as shown in the bubble.
     std::vector<ChartBubbleRow> hoverRows(QString& title) const;
     void publishHover();
     void clearHover();
+    void hoverAgain();
     void moveOverview(const Layout&, double x);
     void notifyZoom();
     void retime();
 
     std::vector<Sample> samples_;
+    std::vector<Reading> readings_;
     std::vector<Block> blocks_;
     std::shared_ptr<const pgn::wallet::DifficultySeries> series_;
     std::optional<Hover> hover_;
+    QPointF hoverAt_; // where the pointer is: the values under it stay on screen when a new reading arrives
     std::optional<FrontierGraphView> view_;
     std::optional<FrontierGraphView> zoomTarget_; // where a wheel zoom is gliding to
     QTimer* zoomTimer_{};

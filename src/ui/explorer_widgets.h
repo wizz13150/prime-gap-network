@@ -1,6 +1,7 @@
 #pragma once
 // The pieces of the block explorer (Alex, 23 Dec 2026): a table whose links open with one click or Enter, the tiles that
 // open the parts of a block, the scale that places a Gold between its difficulty and the best merit known for its length, and the shares.
+#include "ui/calm_motion.h"
 #include "ui/gap_rosette.h"
 #include "ui/horizon_tray.h"
 #include "ui/wallet_style.h"
@@ -48,7 +49,7 @@ public:
     std::function<void(QMenu&,QTableWidgetItem*)> onMenu;   // what else this cell can do
     // These rows just arrived at the top: a gold light crosses them once and fades. Nothing moves under the pointer.
     void arrive(int rows){
-        if(QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0||rows<=0)return;
+        if(calmMotion()||rows<=0)return;
         if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(0.);light_->setEndValue(1.);light_->setDuration(1800);connect(light_,&QVariantAnimation::valueChanged,this,[this]{viewport()->update();});}
         lit_=rows;light_->stop();light_->start();
     }
@@ -160,7 +161,7 @@ public:
     explicit ExplorerFact(QWidget* parent=nullptr):QFrame(parent){setObjectName("pgn-explorer-fact");}
     void lead(std::function<void()> open){onOpen=std::move(open);setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::TabFocus);setProperty("pgn_leads",true);}
     // A new Gold: the border turns gold, then fades back.
-    void glow(){if(QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0)return;if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(1.);light_->setEndValue(0.);light_->setDuration(2400);connect(light_,&QVariantAnimation::valueChanged,this,[this]{update();});}light_->stop();light_->start();}
+    void glow(){if(calmMotion())return;if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(1.);light_->setEndValue(0.);light_->setDuration(2400);connect(light_,&QVariantAnimation::valueChanged,this,[this]{update();});}light_->stop();light_->start();}
 protected:
     void mouseReleaseEvent(QMouseEvent* e)override{if(e->button()==Qt::LeftButton&&rect().contains(e->position().toPoint())&&onOpen)onOpen();}
     void keyPressEvent(QKeyEvent* e)override{if(onOpen&&(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter||e->key()==Qt::Key_Space))onOpen();else QFrame::keyPressEvent(e);}
@@ -232,7 +233,7 @@ protected:
         p.setPen(QPen(QColor("#256573"),4,Qt::SolidLine,Qt::RoundCap));p.drawLine(QPointF(left,y),QPointF(right,y));
         p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(merit_),y));
         const auto mark=[&](double v,const QColor& ink){p.setPen(QPen(ink,2));p.drawLine(QPointF(at(v),y-9),QPointF(at(v),y+9));};
-        mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',1),QColor("#9fc4c4"),left);
+        mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',2),QColor("#9fc4c4"),left);
         if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("Best for this gap length %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
         p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(merit_),y),7,7);
         label(at(merit_),y-31,QString("This Gold %1").arg(merit_,0,'f',2),QColor("#ffd700"),left);

@@ -146,10 +146,15 @@ public:
     // Messages waiting: every channel, except the one on screen at its latest message.
     int unreadTotal()const;
     std::function<void(int)> unreadTotalChanged;
+    // The miners of the ranking since the start of the chain, each time it is read.
+    std::function<void(qint64)> onMinersSoFar;
 private:
     int unreadTotal_{};
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
     void renderMembers();           // people of the channel and miners at work, from data already loaded
+    void nameFromChain(social::Snapshot& snapshot);   // a person the node names only by their script takes the name of their miner
+    void followMiners();            // the Chat is on screen: the ranking is read again when the chain moved, for who is mining
+    QString presenceTip_;qint64 presenceAfter_{};
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
     void loadKnownSigners();QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);

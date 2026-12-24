@@ -1,9 +1,9 @@
 #include "ui/network_series_chart.h"
+#include "ui/network_power.h"
 #include "ui/rational_formats.h"
 #include "ui/render/chart_bubble.h"
 #include "ui/render/graph_border_ticks.h"
 #include "ui/time_axis_ticks.h"
-#include "wallet/network_metrics_snapshot.h"
 #include <QDateTime>
 #include <QTimeZone>
 #include <QEvent>
@@ -14,6 +14,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QScopeGuard>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -76,7 +77,7 @@ NetworkSeriesChart::NetworkSeriesChart(QWidget* parent) : QWidget(parent)
     setMinimumHeight(190);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
-    setAccessibleName("Difficulty and network search rate over time");
+    setAccessibleName("Difficulty and network power over time");
 }
 
 void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
@@ -91,7 +92,6 @@ void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
     }
     samples_.clear();
     samples_.reserve(std::size_t(values.size()));
-    constexpr double hour = 3600.;
     for (const auto& value : values) {
         const auto source = value.toObject();
         // The genesis record is a placeholder, not an observation of mining.
@@ -102,37 +102,43 @@ void NetworkSeriesChart::setSnapshot(const QJsonObject& snapshot)
         sample.chainTimeMs = sample.timeMs;
         sample.height = source.value("height").toInteger(-1);
         sample.target = source.value("merit_target_q16").toDouble() / 65536.;
-        const auto seconds = source.value("window_seconds").toDouble();
-        const auto positions = source.value("reported_positions");
-        if (seconds > 0. && pgn::wallet::metricPositions(positions)) {
-            sample.rate = positions.toString().toDouble() / seconds;
-            // Average measured rates, not positions. Overlapping Core samples only
-            // contribute their new interval. Never interpolate across missing time.
-            sample.weightedSeconds = std::min(hour, seconds);
-            if (!samples_.empty() && samples_.back().rate) {
-                const double elapsed = (sample.chainTimeMs - samples_.back().chainTimeMs) / 1000.;
-                sample.rateContinues = elapsed > 0. && elapsed <= seconds;
-                if (sample.rateContinues) sample.weightedSeconds = std::min(hour, elapsed);
+        samples_.push_back(std::move(sample));
+    }
+    readings_.clear();
+    constexpr double hour = 3600.;
+    for (const auto& value : snapshot.value("power").toArray()) {
+        const auto source = value.toObject();
+        const double seconds = source.value("seconds").toDouble();
+        Reading reading;
+        reading.timeMs = source.value("time").toDouble() * 1000.;
+        if (seconds > 0. && source.value("rate").isDouble()) {
+            reading.rate = source.value("rate").toDouble();
+            // Overlapping readings only contribute their new interval. Never
+            // interpolate across missing time.
+            reading.weightedSeconds = std::min(hour, seconds);
+            if (!readings_.empty() && readings_.back().rate) {
+                const double elapsed = (reading.timeMs - readings_.back().timeMs) / 1000.;
+                reading.rateContinues = elapsed > 0. && elapsed <= seconds;
+                if (reading.rateContinues) reading.weightedSeconds = std::min(hour, elapsed);
             }
-            double weighted = *sample.rate * sample.weightedSeconds;
-            sample.averageSeconds = sample.weightedSeconds;
-            // At most NetworkMetricsPoints observations. Clip the oldest interval
-            // at the hour boundary before any display retiming, pan or zoom.
-            if (sample.rateContinues) {
-                for (auto it = samples_.rbegin(); it != samples_.rend() && sample.averageSeconds < hour; ++it) {
-                    const double used = std::min(it->weightedSeconds, hour - sample.averageSeconds);
+            double weighted = *reading.rate * reading.weightedSeconds;
+            reading.averageSeconds = reading.weightedSeconds;
+            // Clip the oldest interval at the hour boundary before any pan or zoom.
+            if (reading.rateContinues) {
+                for (auto it = readings_.rbegin(); it != readings_.rend() && reading.averageSeconds < hour; ++it) {
+                    const double used = std::min(it->weightedSeconds, hour - reading.averageSeconds);
                     weighted += *it->rate * used;
-                    sample.averageSeconds += used;
+                    reading.averageSeconds += used;
                     if (!it->rateContinues) break;
                 }
             }
-            sample.smoothed = weighted / sample.averageSeconds;
+            reading.smoothed = weighted / reading.averageSeconds;
         }
-        samples_.push_back(std::move(sample));
+        readings_.push_back(std::move(reading));
     }
     retime();
     if (view_ && hasData()) view_ = clampView(*view_);
-    clearHover();
+    hoverAgain();
     update();
     notifyZoom();
 }
@@ -265,6 +271,8 @@ FrontierGraphView NetworkSeriesChart::fullView() const
             last = std::max(last, blocks_.back().timeMs);
             if (wholeChain_) first = std::min(first, blocks_.front().timeMs);
         }
+        // The cards go on while no block comes.
+        if (!readings_.empty()) last = std::max(last, readings_.back().timeMs);
     } else if (!blocks_.empty()) {
         first = blocks_.front().timeMs;
         last = blocks_.back().timeMs;
@@ -345,12 +353,12 @@ std::vector<SeriesColumn> NetworkSeriesChart::meritColumns(const FrontierGraphVi
 
 std::vector<SeriesColumn> NetworkSeriesChart::rateColumns(const FrontierGraphView& view, int pixels, bool neighbours) const
 {
-    const auto xAt = [this](std::size_t index) { return samples_[index].timeMs; };
-    const auto yAt = [this](std::size_t index) { return samples_[index].rate ? *samples_[index].rate : Absent; };
-    auto columns = SeriesColumns(samples_.size(), xAt, yAt, view.minTimeMs, view.maxTimeMs, pixels);
-    if (neighbours) addNeighbours(columns, samples_.size(), xAt, yAt, view.minTimeMs, view.maxTimeMs, pixels);
-    // A long silence between two samples is a hole too, not a slope.
-    for (auto& column : columns) column.gapBefore = column.gapBefore || !samples_[column.firstIndex].rateContinues;
+    const auto xAt = [this](std::size_t index) { return readings_[index].timeMs; };
+    const auto yAt = [this](std::size_t index) { return readings_[index].rate ? *readings_[index].rate : Absent; };
+    auto columns = SeriesColumns(readings_.size(), xAt, yAt, view.minTimeMs, view.maxTimeMs, pixels);
+    if (neighbours) addNeighbours(columns, readings_.size(), xAt, yAt, view.minTimeMs, view.maxTimeMs, pixels);
+    // A long silence between two readings is a hole too, not a slope.
+    for (auto& column : columns) column.gapBefore = column.gapBefore || !readings_[column.firstIndex].rateContinues;
     return columns;
 }
 
@@ -387,8 +395,8 @@ NetworkSeriesChart::Axis NetworkSeriesChart::rateAxis(double pixels) const
 {
     // From zero, over the whole period: the scale stays put while panning.
     double rate = 0.;
-    for (const auto& sample : samples_)
-        if (sample.rate) rate = std::max(rate, *sample.rate);
+    for (const auto& reading : readings_)
+        if (reading.rate) rate = std::max(rate, *reading.rate);
     const int intervals = std::clamp(int(pixels / 26.), 2, 8);
     const double top = rate > 0. ? rate * 1.08 : 1.;
     const double step = FrontierNiceNumericStep(top / intervals);
@@ -482,7 +490,15 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     painter.setBrush(surface());
     painter.drawRoundedRect(area.card, 8, 8);
     const auto bands = area.bands();
+    setProperty("pgn_network_chart_info", QString{});
     if (bands.width() < 8. || area.merit.height() < 8.) return;
+    // What this frame shows: the values under the pointer, or the newest ones. The pointer itself is left as it is.
+    const bool atRest = !hover_ && drag_ == Drag::None;
+    if (atRest) {
+        const auto newest = newestInView();
+        if (newest.sample || newest.block || newest.reading) hover_ = newest;
+    }
+    const auto restore = qScopeGuard([this, atRest] { if (atRest) hover_.reset(); });
     if (!hasData()) {
         setProperty("pgn_rate_plot_bounds", QVariantList{});
         setProperty("pgn_merit_plot_bounds", QVariantList{});
@@ -519,15 +535,16 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         QString title;
         const auto rows = hover_ ? hoverRows(title) : std::vector<ChartBubbleRow>{};
         if (!title.isEmpty()) {
+            setProperty("pgn_network_chart_info", title);
             parts.push_back({title, QColor("#e8f4f2"), true});
             for (const auto& row : rows) {
-                if (row.label == "Exact target" || row.label == "In this pixel" || row.label == "Measured over") continue;
+                if (row.label == "Exact target" || row.label == "In this pixel") continue;
                 parts.push_back({"  ·  " + row.label + " ", quietColor(), false});
                 parts.push_back({row.value, row.color, true});
             }
         } else {
             parts.push_back({"●", rateColor(), true});
-            parts.push_back({QString(" Search rate · %1 measured   ").arg(QLocale::c().toString(qulonglong(rateShown))), quietColor(), false});
+            parts.push_back({QString(" Network power · %1 readings   ").arg(QLocale::c().toString(qulonglong(rateShown))), quietColor(), false});
             if (smooth_) {
                 parts.push_back({"━", smoothColor(), true});
                 parts.push_back({" 1 h rolling average   ", quietColor(), false});
@@ -595,22 +612,22 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     paintBand(painter, area.merit, time, merit, meritData, meritColor(), true,
               [this](std::size_t index) { return meritTime(index); }, false);
     paintBand(painter, area.rate, time, rate, rateData, rateColor(), false,
-              [this](std::size_t index) { return samples_[index].timeMs; }, true);
+              [this](std::size_t index) { return readings_[index].timeMs; }, true);
 
     qint64 measured = 0, estimated = 0;
     QPainterPath smoothed;
     bool open = false;
-    for (const auto& sample : samples_) {
-        if (!sample.rate) {
+    for (const auto& reading : readings_) {
+        if (!reading.rate) {
             open = false;
             continue;
         }
         ++measured;
-        if (!smooth_ || !sample.smoothed) continue;
+        if (!smooth_ || !reading.smoothed) continue;
         ++estimated;
-        const QPointF point(mapX(sample.timeMs),
-                            area.rate.bottom() - (*sample.smoothed - rate.low) * area.rate.height() / (rate.high - rate.low));
-        if (open && sample.rateContinues) smoothed.lineTo(point);
+        const QPointF point(mapX(reading.timeMs),
+                            area.rate.bottom() - (*reading.smoothed - rate.low) * area.rate.height() / (rate.high - rate.low));
+        if (open && reading.rateContinues) smoothed.lineTo(point);
         else smoothed.moveTo(point);
         open = true;
     }
@@ -622,14 +639,19 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         painter.drawPath(smoothed);
         painter.restore();
     }
-    if (!samples_.empty() && time.minTimeMs < samples_.front().timeMs) {
-        // Older than the Core's samples: difficulty is known block by block, the rate is not.
-        const double edge = std::min(area.rate.right(), mapX(samples_.front().timeMs));
+    const auto known = std::find_if(readings_.cbegin(), readings_.cend(), [](const Reading& reading) { return reading.rate.has_value(); });
+    if (known == readings_.cend()) {
+        painter.setPen(quietColor());
+        painter.drawText(area.rate.adjusted(8, 0, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
+                         "Network power: no reading.\nIt comes with the list of tickets.");
+    } else if (time.minTimeMs < known->timeMs) {
+        // Older than the tickets read so far: difficulty is known block by block, the power is not.
+        const double edge = std::min(area.rate.right(), mapX(known->timeMs));
         const QRectF empty(area.rate.left(), area.rate.top(), edge - area.rate.left(), area.rate.height());
         if (empty.width() > 150.) {
             painter.setPen(quietColor());
             painter.drawText(empty.adjusted(8, 0, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
-                             QString("No search rate before %1.\nThe node answers for 7 days at most.").arg(dateText(utc_, samples_.front().timeMs, "d MMM HH:mm")));
+                             QString("No reading before %1.\nTickets are read for the last 7 days.").arg(dateText(utc_, known->timeMs, "d MMM HH:mm")));
         }
     }
 
@@ -733,8 +755,8 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     geometry.insert("rate_values_in_view", qint64(rateShown));
     geometry.insert("axis_font_px", TextPx);
     geometry.insert("upper_axis", "Target difficulty (merit)");
-    geometry.insert("lower_axis", "Reported network hashrate (positions/s)");
-    geometry.insert("left_axis", "Reported network hashrate (positions/s)");
+    geometry.insert("lower_axis", "Network power (positions/s)");
+    geometry.insert("left_axis", "Network power (positions/s)");
     geometry.insert("right_axis", "Target difficulty (merit)");
     setProperty("pgn_network_chart_geometry", QJsonArray{geometry});
 
@@ -757,6 +779,11 @@ NetworkSeriesChart::Hover NetworkSeriesChart::hoverAt(const Layout& area, const 
         if (next == samples_.end() || (next != samples_.begin() && at - (next - 1)->timeMs < next->timeMs - at)) --next;
         if (inside(next->timeMs)) found.sample = std::size_t(next - samples_.begin());
     }
+    if (!readings_.empty()) {
+        auto next = std::lower_bound(readings_.begin(), readings_.end(), at, [](const Reading& point, double time) { return point.timeMs < time; });
+        if (next == readings_.end() || (next != readings_.begin() && at - (next - 1)->timeMs < next->timeMs - at)) --next;
+        if (inside(next->timeMs)) found.reading = std::size_t(next - readings_.begin());
+    }
     if (!blocks_.empty()) {
         std::size_t index = SeriesLowerBound(blocks_.size(), [this](std::size_t i) { return blocks_[i].timeMs; }, at);
         if (index == blocks_.size() || (index > 0 && at - blocks_[index - 1].timeMs < blocks_[index].timeMs - at)) --index;
@@ -774,13 +801,39 @@ NetworkSeriesChart::Hover NetworkSeriesChart::hoverAt(const Layout& area, const 
             }
         }
     }
-    if (onRail) found.sample.reset();
+    if (onRail) {
+        found.sample.reset();
+        found.reading.reset();
+    }
+    return found;
+}
+
+NetworkSeriesChart::Hover NetworkSeriesChart::newestInView() const
+{
+    Hover found;
+    if (!hasData()) return found;
+    const auto visible = visibleView();
+    // The last value placed at or before the right edge, if it is in view.
+    const auto last = [&](std::size_t count, const auto& timeAt, const auto& usable) -> std::optional<std::size_t> {
+        std::size_t index = SeriesLowerBound(count, timeAt, std::nextafter(visible.maxTimeMs, std::numeric_limits<double>::max()));
+        while (index > 0 && timeAt(index - 1) >= visible.minTimeMs)
+            if (usable(--index)) return index;
+        return std::nullopt;
+    };
+    const auto any = [](std::size_t) { return true; };
+    found.sample = last(samples_.size(), [this](std::size_t i) { return samples_[i].timeMs; }, any);
+    found.block = last(blocks_.size(), [this](std::size_t i) { return blocks_[i].timeMs; },
+                       [this](std::size_t i) { return blocks_[i].value == blocks_[i].value; });
+    found.reading = last(readings_.size(), [this](std::size_t i) { return readings_[i].timeMs; },
+                         [this](std::size_t i) { return bool(readings_[i].rate); });
+    found.timeMs = found.block ? blocks_[*found.block].timeMs : found.sample ? samples_[*found.sample].timeMs
+                 : found.reading ? readings_[*found.reading].timeMs : visible.maxTimeMs;
     return found;
 }
 
 void NetworkSeriesChart::publishHover()
 {
-    if (!hover_ || (!hover_->sample && !hover_->block)) {
+    if (!hover_ || (!hover_->sample && !hover_->block && !hover_->reading)) {
         setProperty("pgn_network_chart_hover", QJsonObject{});
         setProperty("pgn_network_chart_hover_text", QString{});
         return;
@@ -790,11 +843,14 @@ void NetworkSeriesChart::publishHover()
         const auto& sample = samples_[*hover_->sample];
         observation = sample.source;
         observation.insert("sample_index", qint64(*hover_->sample));
-        // visible_rate is always the measurement; the estimate is published beside it.
-        if (sample.rate) observation.insert("visible_rate", *sample.rate);
-        if (smooth_ && sample.smoothed) {
-            observation.insert("smoothed_rate", *sample.smoothed);
-            observation.insert("average_seconds", sample.averageSeconds);
+    }
+    if (hover_->reading) {
+        // visible_rate is always the reading; its average is published beside it.
+        const auto& reading = readings_[*hover_->reading];
+        if (reading.rate) observation.insert("visible_rate", *reading.rate);
+        if (smooth_ && reading.smoothed) {
+            observation.insert("smoothed_rate", *reading.smoothed);
+            observation.insert("average_seconds", reading.averageSeconds);
         }
     }
     if (hover_->block) {
@@ -819,7 +875,7 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
         const auto& block = blocks_[*hover_->block];
         title = QString("Block %1 · %2").arg(QLocale::c().toString(block.height),
                     dateText(utc_, block.blockTime >= 0 ? double(block.blockTime) * 1000. : block.timeMs));
-        rows.push_back({"Difficulty", exactMerit(block.meritQ16, block.value), meritColor()});
+        rows.push_back({"Difficulty", block.meritQ16 > 0 ? meritTargetText(block.meritQ16) : exactMerit(block.meritQ16, block.value), meritColor()});
         if (block.meritQ16 >= 0) rows.push_back({"Exact target", QString("%1 / 65536").arg(block.meritQ16)});
         // What else shares this pixel column, so nothing hides behind the block named above.
         for (const auto& column : meritColumns(visibleView(), std::max(1, int(layout().bands().width())), false)) {
@@ -833,25 +889,25 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
         rows.push_back({"Difficulty", meritTargetText(sample->source.value("merit_target_q16").toInteger()), meritColor()});
         rows.push_back({"Exact target", QString("%1 / 65536").arg(sample->source.value("merit_target_q16").toInteger())});
     }
+    if (hover_->reading) {
+        const auto& reading = readings_[*hover_->reading];
+        if (title.isEmpty()) title = dateText(utc_, reading.timeMs);
+        rows.push_back({"Network power", networkPowerText(reading.rate), reading.rate ? rateColor() : quietColor()});
+        if (smooth_ && reading.smoothed)
+            rows.push_back({"Average", QString("%1 over %2").arg(networkPowerText(reading.smoothed), averageSpanText(reading.averageSeconds)), smoothColor()});
+    }
     if (sample) {
+        // Audits are paid by blocks: their count over the last blocks is not a power.
         const auto window = sample->source.value("window_seconds").toInteger();
-        if (sample->rate) {
-            rows.push_back({"Measured", reportedRateText(sample->source.value("reported_positions").toString(), window), rateColor()});
-            rows.push_back({"Measured over", QString("%1 s to %2").arg(window).arg(dateText(utc_, sample->timeMs, "HH:mm:ss"))});
-            if (smooth_ && sample->smoothed)
-                rows.push_back({"Average hashrate", QString("%1 · over %2").arg(NetworkRateText(*sample->smoothed), averageSpanText(sample->averageSeconds)), smoothColor()});
-        } else {
-            rows.push_back({"Measured", "no reading", quietColor()});
-        }
         if (sample->source.value("audited_positions").isString() && window > 0)
-            rows.push_back({"Audited", reportedRateText(sample->source.value("audited_positions").toString(), window)});
+            rows.push_back({"Audited", QString("%1 over %2 to %3").arg(reportedRateText(sample->source.value("audited_positions").toString(), window), averageSpanText(double(window)), dateText(utc_, sample->timeMs, "HH:mm:ss"))});
     }
     return rows;
 }
 
 void NetworkSeriesChart::paintHover(QPainter& painter, const Layout& area, const FrontierGraphView& time, const Axis& merit, const Axis& rate)
 {
-    if (!hover_ || (!hover_->sample && !hover_->block)) return;
+    if (!hover_ || (!hover_->sample && !hover_->block && !hover_->reading)) return;
     const auto bands = area.bands();
     const auto mapX = [&](double value) { return bands.left() + (value - time.minTimeMs) * bands.width() / (time.maxTimeMs - time.minTimeMs); };
     const auto mapY = [](const QRectF& band, const Axis& axis, double value) {
@@ -879,12 +935,20 @@ void NetworkSeriesChart::paintHover(QPainter& painter, const Layout& area, const
         anchor = QPointF(mapX(sample->timeMs), mapY(area.merit, merit, sample->target));
         marker(area.merit, anchor, meritColor());
     }
-    if (sample && sample->rate) {
-        const QPointF at(mapX(sample->timeMs), mapY(area.rate, rate, *sample->rate));
+    if (const Reading* reading = hover_->reading ? &readings_[*hover_->reading] : nullptr; reading && reading->rate) {
+        const QPointF at(mapX(reading->timeMs), mapY(area.rate, rate, *reading->rate));
         marker(area.rate, at, rateColor());
         if (!hover_->block) anchor.setY((anchor.y() + at.y()) / 2.);
     }
     // The values themselves are written in the info line above the chart (no bubble over the curves).
+}
+
+void NetworkSeriesChart::hoverAgain()
+{
+    if (!hover_) return;
+    hover_ = hoverAt(layout(), hoverAt_);
+    if (!hover_->sample && !hover_->block && !hover_->reading) hover_.reset();
+    publishHover();
 }
 
 void NetworkSeriesChart::clearHover()
@@ -954,11 +1018,12 @@ void NetworkSeriesChart::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     const auto next = hoverAt(area, event->position());
-    if (!next.sample && !next.block) {
+    if (!next.sample && !next.block && !next.reading) {
         clearHover();
         return;
     }
-    if (hover_ && hover_->sample == next.sample && hover_->block == next.block) return;
+    hoverAt_ = event->position();
+    if (hover_ && hover_->sample == next.sample && hover_->block == next.block && hover_->reading == next.reading) return;
     hover_ = next;
     publishHover();
     update();

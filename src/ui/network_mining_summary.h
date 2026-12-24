@@ -21,16 +21,18 @@ inline QJsonObject networkSummaryRows(const QJsonObject& value){
     const auto seconds=value.value("window_seconds").toInteger(),target=value.value("merit_target_q16").toInteger();
     const auto positions=value.value("reported_positions").toString();
     if(seconds<30||seconds>86400||target<1||target>64*65536||!QRegularExpression("^(0|[1-9][0-9]{0,37})$").match(positions).hasMatch())return missing;
-    const QString rateText=reportedRateText(positions,seconds);
     QJsonArray rows;
     const auto add=[&](QString label,QString text){rows.append(QJsonObject{{"label",label},{"value",text}});};
-    add("Registered operators",QString::number(value.value("registered_operators").toInteger()));
-    add("Reporting miners",QString::number(value.value("reporting_operators_in_window").toInteger()));
-    add("Reported search",rateText);
+    // Nobody registers on a chain without an issuer, and the reports of a window come with its blocks: neither count says
+    // who works nor at what speed. The panel fills these rows from the list of tickets (NetworkPowerFeed).
+    add("Miners so far","—");
+    const auto reporting=value.value("reporting_operators_in_window").toInteger();
+    add("Reporting miners",reporting>0?QString::number(reporting):QString("—"));
+    add("Network power","no reading");
     add("Gold merit",meritTargetText(target));
     add("Audits available",integer(value.value("available_audits"))?QString::number(value.value("available_audits").toInteger()):QString("—"));
     return {{"available",true},{"rows",rows},{"window_seconds",seconds},{"parent",value.value("parent")},
-            {"scope","Reported search excludes audits; registrations are not online counts"}};
+            {"scope","Miners and power come from the list of tickets"}};
 }
 inline QJsonObject networkMiningSummary(const QJsonObject& packet,qint64 receivedAgeMs=0){
     const QJsonObject missing{{"available",false},{"rows",QJsonArray{}}};
@@ -78,7 +80,6 @@ inline QJsonObject networkMiningCoreSummary(const QJsonObject& metrics,const QSt
         &&exact.match(positions).hasMatch()&&(positions=="0")== (reportCount.toInteger()==0);
     if(liveCounts){
         value.insert("reporting_operators_in_window",miners);
-        // The gateway only observes local arrivals. Keep the chain rate and duration.
     }
     auto summary=networkSummaryRows(value);
     if(metrics.contains("gateway_audit_backlog") && summary.value("available")==true){
@@ -90,12 +91,12 @@ inline QJsonObject networkMiningCoreSummary(const QJsonObject& metrics,const QSt
     }
     if(gatewayObserved&&summary.value("available")==true){
         if(liveCounts){
-            summary.insert("scope","Reported search from chain reports, reporting miners from the connected gateway");
+            summary.insert("scope","Reporting miners from the connected gateway");
         }else{
             auto rows=summary.value("rows").toArray();
             rows[1]=QJsonObject{{"label","Reporting miners"},{"value","—"}};
             summary.insert("rows",rows);
-            summary.insert("scope","Reported search from chain reports, waiting for the gateway miner count");
+            summary.insert("scope","Waiting for the gateway miner count");
         }
     }
     return summary;

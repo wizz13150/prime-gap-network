@@ -34,6 +34,7 @@
 #include "social_chat_checks.h"
 #include "social_leaderboard_utc_checks.h"
 #include "social_public_names_checks.h"
+#include "social_owner_names_checks.h"
 #include "social_chat_scroll_checks.h"
 #include "social/social_numbers.h"
 #include <QClipboard>
@@ -117,6 +118,7 @@ int main(int argc,char** argv){
     test::utc::runWarmPeriods(temp.path()+"/utc-cache/drafts.json");
     test::utc::runStartupCache(temp.path()+"/ranking-startup");
     test::names::run(app,temp.path()+"/names-contract/outbox.json");
+    test::owners::run(app,temp.path()+"/owners-named");
     social::DraftStore store(temp.path()+"/store/drafts.json");social::Drafts d,loaded;
     d.sections[0].body=QString::fromUtf8("Unicode café 🌌");check(store.save(A(),d).isEmpty()&&store.load(A(),loaded).isEmpty()&&loaded.sections[0].body==d.sections[0].body,"Unicode round-trip failed");
     check(store.path(A())!=store.path(B())&&store.path(A())!=store.path(C()),"Draft identity/genesis collision");

@@ -25,13 +25,18 @@ class OneTime(unittest.TestCase):
         for genesis, row in rules.RULE_TABLE[:-1]:
             self.assertEqual(row.hourly_tenths_from, 0, genesis)
 
-    def test_the_steady_target_has_one_time(self):
+    def test_core_alone_holds_the_steady_target(self):
+        """The engine never computes a target: its node tells it. One payment per gap stays off on both sides: the
+        target of its start judges every gap of a ticket, before the steady target begins (Alex, 24 Dec 2026)."""
         source = CORE.read_text(encoding="utf-8")
-        time, = re.findall(r"SteadyTargetFrom551f12d3\{(\d+)\}", source)
-        self.assertEqual(int(time), rules.STEADY_TARGET_FROM_551F12D3)
+        steady, = re.findall(r"SteadyTargetFrom551f12d3\{(\d+)\}", source)
+        ticket, = re.findall(r"TicketTargetFrom551f12d3\{(\d+)\}", source)
+        self.assertEqual(int(steady), 1798120800)  # 24 Dec 2026 14:00 UTC
+        self.assertLess(int(ticket), int(steady))
         self.assertEqual(source.count("rules.steady_target_from = SteadyTargetFrom551f12d3"), 1)
-        self.assertEqual(rules.COLOUR_RULES.steady_target_from, rules.STEADY_TARGET_FROM_551F12D3)
-        for genesis, row in rules.RULE_TABLE[:-1]:
+        self.assertEqual(rules.STEADY_TARGET_FROM_551F12D3, 0)
+        self.assertFalse(rules.COLOUR_RULES.one_payment_per_gap(int(steady)))
+        for genesis, row in rules.RULE_TABLE:
             self.assertEqual(row.steady_target_from, 0, genesis)
 
     def test_a_gap_is_paid_once_from_the_steady_target_on(self):

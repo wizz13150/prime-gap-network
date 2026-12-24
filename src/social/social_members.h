@@ -25,6 +25,7 @@ struct MembersInput {
     QString self;
     QVector<AccessRole> roles;           // the roles shown apart, each with its height; empty: no group by role
     QHash<QString,QString> colors;       // person -> the colour of their highest coloured role
+    QHash<QString,QString> minerIds;     // mining script -> leaderboard id: the ranking saved on disk keeps no script
 };
 inline QString miningStatus(qint64 blocksAgo){
     // The height is that of the miner's last recorded work (a ticket, an audit or a Gold), not of a Gold it found:
@@ -32,12 +33,35 @@ inline QString miningStatus(qint64 blocksAgo){
     if(blocksAgo<=0)return QStringLiteral("worked in the latest block");
     return QStringLiteral("last work %1 block%2 ago").arg(blocksAgo).arg(blocksAgo==1?QString():QStringLiteral("s"));
 }
+// The rankings already read, as one list: each miner once, with their most recent work and a name when any ranking has one.
+// Alex, 24 Dec 2026: a miner paid in the last blocks read "No recent message", from a ranking of the day before.
+// Who is mining is read again when the chain moved since the last reading, or when its last block is not told.
+inline bool presenceDue(qint64 now,qint64 notBefore,const QString& tip,const QString& readAt){return now>=notBefore&&(tip.isEmpty()||tip!=readAt);}
+struct MinersKnown { QVector<Miner> miners;qint64 tip{-1}; };
+inline bool unnamedMiner(const QString& name,const QString& id){
+    const auto text=name.trimmed();return text.isEmpty()||text==id||(text.startsWith(QStringLiteral("Miner "))&&(id.isEmpty()||text.contains(id.left(8))));}
+inline void addRanking(MinersKnown& known,const QVector<Miner>& miners,qint64 height){
+    const auto heightOf=[](const Miner& miner)->qint64{if(!miner.lastActivityHeight.value)return -1;bool ok=false;const auto at=miner.lastActivityHeight.value->toLongLong(&ok);return ok?at:-1;};
+    known.tip=qMax(known.tip,height);QHash<QString,qsizetype> at;for(qsizetype i=0;i<known.miners.size();++i)at.insert(known.miners[i].id,i);
+    for(const auto& miner:miners){
+        const auto found=at.constFind(miner.id);
+        if(found==at.cend()){at.insert(miner.id,known.miners.size());known.miners.append(miner);continue;}
+        auto& kept=known.miners[*found];
+        if(heightOf(miner)>heightOf(kept))kept.lastActivityHeight=miner.lastActivityHeight;
+        if(unnamedMiner(kept.name,kept.id)&&!unnamedMiner(miner.name,miner.id))kept.name=miner.name;
+        if(kept.profileScript.isEmpty())kept.profileScript=miner.profileScript;
+        if(kept.socialMemberId.isEmpty())kept.socialMemberId=miner.socialMemberId;
+        if((!kept.publicIdentity||kept.publicIdentity->signingScripts.isEmpty())&&miner.publicIdentity)kept.publicIdentity=miner.publicIdentity;
+    }
+}
 inline QVector<MemberRow> memberRows(const MembersInput& in){
     struct Person { MemberRow row;int rolePosition{-1};QString role; };
     QHash<QString,const Miner*> byScript;
     qint64 tip=in.tip;
     const auto heightOf=[](const Miner& miner)->qint64{
         if(!miner.lastActivityHeight.value)return -1;bool ok=false;const auto height=miner.lastActivityHeight.value->toLongLong(&ok);return ok?height:-1;};
+    QHash<QString,const Miner*> byId;for(const auto& miner:in.miners)byId.insert(miner.id,&miner);
+    for(auto it=in.minerIds.cbegin();it!=in.minerIds.cend();++it)if(const auto* miner=byId.value(it.value(),nullptr))byScript.insert(it.key(),miner);
     for(const auto& miner:in.miners){
         if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)byScript.insert(script,&miner);
         if(!miner.profileScript.isEmpty())byScript.insert(miner.profileScript,&miner);
@@ -50,7 +74,9 @@ inline QVector<MemberRow> memberRows(const MembersInput& in){
     for(const auto& participant:in.participants){
         Person person;auto& row=person.row;row.id=participant.id;row.self=!in.self.isEmpty()&&participant.id==in.self;
         const auto* miner=byScript.value(participant.id,nullptr);if(miner){present.insert(miner);row.minerId=miner->id;}
-        row.name=!participant.name.isEmpty()?participant.name:miner?miner->name:QString{};
+        // The node gives the script itself for a person it has no name for: the miner's name is worth more.
+        const bool named=!participant.name.isEmpty()&&participant.name!=participant.id;
+        row.name=named?participant.name:miner&&!unnamedMiner(miner->name,miner->id)?miner->name:participant.name;
         const auto blocks=ago(miner);row.mining=blocks>=0&&blocks<=MiningNowBlocks;
         row.status=row.mining?miningStatus(blocks):row.self?QString("you"):participant.presence;row.color=in.colors.value(participant.id);
         for(const auto& role:in.roles)if(participant.roleIds.contains(role.id)&&role.position>person.rolePosition){person.rolePosition=role.position;person.role=role.name;}

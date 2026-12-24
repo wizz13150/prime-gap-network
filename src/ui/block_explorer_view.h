@@ -32,6 +32,7 @@
 #include <QTextCharFormat>
 #include "ui/explorer_life.h"
 #include "ui/kept_explorer.h"
+#include "ui/network_power.h"
 #include "ui/explorer_widgets.h"
 #include "ui/compute_lease_presentation.h"
 #include "ui/reward_store.h"
@@ -143,11 +144,6 @@ inline QIcon rewardIcon(rewards::Kind kind){
  return gapRosetteIcon(rewards::kindTier(kind),false);
 }
 
-// "≈ 3.47T pos/s": a rate rounded for reading, written as tab 02 writes it.
-inline QString explorerRate(double value){
- if(!(value>0))return QStringLiteral("—");static const char* units[]{"","K","M","G","T","P","E"};int unit=0;while(value>=999.5&&unit<6){value/=1000;++unit;}
- return QString("≈ %1%2 pos/s").arg(value,0,'f',value<10?2:value<100?1:0).arg(QString::fromLatin1(units[unit]));
-}
 // The age of a block in a column already named Age.
 inline QString explorerShortAge(qint64 seconds,qint64 now){auto text=explorerAge(seconds,now);if(text.endsWith(" ago"))text.chop(4);return text;}
 
@@ -357,9 +353,10 @@ class BlockExplorerView final:public QWidget {
         goldAgain_=[this,block,known=award!=nullptr,kept=award?*award:rewards::Award{},line,later]{showGold(block,known?&kept:nullptr,line,later);};
         goldMerit_->setText(award?QString::number(award->merit,'f',3):later);goldGap_->setText(award?QString("gap of %1").arg(award->gap):QString("gap"));goldPanel_->setToolTip(award?"Lower prime "+award->lower:QString());
         const auto row=[](const QString& name,const QString& value){return QString("<tr><td style='color:#9fc4c4;padding-right:12px'>%1</td><td style='color:#e8fffb'>%2</td></tr>").arg(name,value);};
+        const auto cards=line.time>0?cardsPower({line.time}).front():std::nullopt;
         goldFacts_->setText("<table cellspacing='0' cellpadding='1'>"+row("Found by",award?link("m"+award->owner,shortMiner(award->owner))+(award->owner==mineScript_&&!mineScript_.isEmpty()?" · You":""):later)
-            +row("Ticket",!award?later:award->ticketNumber.isEmpty()?QString("known once audited"):link("t"+award->ticketNumber,award->ticketNumber))+row("Network power",line.searched>0?explorerRate(line.power()):later)+"</table>");
-        goldFacts_->setToolTip("Network power, approximate (≈): the ranges settled in the three hours before this block, divided by those three hours.\nIt is worked out from the chain, not measured on the cards: a range settled late counts late.");if(award)resolveAddress(award->owner);
+            +row("Ticket",!award?later:award->ticketNumber.isEmpty()?QString("known once audited"):link("t"+award->ticketNumber,award->ticketNumber))+row("Network power",cards?networkPowerText(cards):line.searched>0?networkPowerText(line.power()):later)+"</table>");
+        goldFacts_->setToolTip(cards?"Network power: what the graphics cards at work computed at this block.\nThe ranges each miner started in an hour, divided by that time.":"Network power, approximate: the ranges settled in the three hours before this block, divided by those three hours.\nThe tickets of that time were not read by this computer.");if(award)resolveAddress(award->owner);
         const auto target=line.target>0?double(line.target):block.value("merit_target_q16").toDouble();scale_->present(target>0?target/65536.:std::nan(""),award?award->merit:std::nan(""),award?recordMerit(award->gap):std::nan(""));
     }
     // The block told in one or two sentences. The finder is a link, as everywhere.
@@ -875,9 +872,13 @@ class BlockExplorerView final:public QWidget {
     void showChart(){
         ExplorerChart::Series s;const auto plain=[](int digits,const QString& unit=QString()){return [digits,unit](double v){auto text=QString::number(v,'f',digits);if(digits&&text.contains('.')){while(text.endsWith('0'))text.chop(1);if(text.endsWith('.'))text.chop(1);}return text+unit;};};
         switch(metric_){case Metric::Merit:s.name="Merit";s.floorName="Difficulty";s.shape=ExplorerChart::Shape::Dots;s.fromZero=false;s.text=plain(3);break;case Metric::Pace:s.name="Time since the block before";s.shape=ExplorerChart::Shape::Bars;s.text=plain(1," min");break;
-        case Metric::Power:s.name="Network power";s.note="≈ the ranges settled in the three hours before each block, divided by those three hours";s.text=[](double v){return v>0?explorerRate(v):QString("0");};break;case Metric::Rosettes:s.name="Rosettes paid";s.shape=ExplorerChart::Shape::Bars;s.text=plain(0);break;case Metric::Coins:s.name="Coins paid";s.shape=ExplorerChart::Shape::Bars;s.text=plain(2,unit_.isEmpty()?QString():" "+unit_);break;}
+        case Metric::Power:s.name="Network power";s.note="the graphics cards at work, averaged over an hour";s.text=[](double v){return networkPowerText(v);};break;case Metric::Rosettes:s.name="Rosettes paid";s.shape=ExplorerChart::Shape::Bars;s.text=plain(0);break;case Metric::Coins:s.name="Coins paid";s.shape=ExplorerChart::Shape::Bars;s.text=plain(2,unit_.isEmpty()?QString():" "+unit_);break;}
+        std::vector<std::optional<double>> cards;
+        if(metric_==Metric::Power){std::vector<qint64> times;for(const auto& b:history_)times.push_back(b.time);cards=cardsPower(times);
+            // Blocks older than the tickets read by this computer keep what the chain tells.
+            if(std::any_of(cards.cbegin(),cards.cend(),[](const auto& v){return !v;}))s.note+=" · older blocks: the ranges settled in three hours";}
         qint64 before=0,at=0;QHash<QString,QString> names;for(const auto& b:history_){ExplorerChart::Point p;p.height=b.height;at=std::max(at,b.time);p.time=at;if(!names.contains(b.owner)){names.insert(b.owner,b.owner.isEmpty()?QString():shortMiner(b.owner));resolveAddress(b.owner);}p.who=names[b.owner];
-            switch(metric_){case Metric::Merit:p.value=b.merit;p.floor=b.target/65536.;break;case Metric::Pace:if(before)p.value=double(std::max<qint64>(0,b.time-before))/60.;break;case Metric::Power:p.value=b.power();break;
+            switch(metric_){case Metric::Merit:p.value=b.merit;p.floor=b.target/65536.;break;case Metric::Pace:if(before)p.value=double(std::max<qint64>(0,b.time-before))/60.;break;case Metric::Power:{const auto& v=cards[std::size_t(s.points.size())];p.value=v?*v:b.power();break;}
             case Metric::Rosettes:p.value=b.rosettes[0]+b.rosettes[1]+b.rosettes[2];break;case Metric::Coins:p.value=double(b.coins)/1e10;break;}before=b.time;s.points.append(p);}
         if(history_.size()<2)chart_->setEmptyText(rw_.reading?QString("Reading the blocks of the chain…"):span_?QString("Fewer than two blocks in this period. Choose a longer one."):QString("A chart needs two Gold blocks."));chart_->present(std::move(s));
     }
@@ -1295,6 +1296,10 @@ public:
     std::function<void(QVector<social::ChainGold>)> onChainGolds;
     // New rewards are read. Tab 02 then asks for the tickets it shows, and for nothing else.
     std::function<void()> onRewardsRead;
+    // The power of the cards at work at each of these times (network_power_feed.h), nothing where the tickets were not read.
+    std::function<std::vector<std::optional<double>>(const std::vector<qint64>&)> networkPower;
+    std::vector<std::optional<double>> cardsPower(const std::vector<qint64>& times)const{
+        auto out=networkPower?networkPower(times):std::vector<std::optional<double>>{};out.resize(times.size());return out;}
     std::function<QString(const QString&)> minerName;        // the public name behind a script, empty without one
     // The address book of the wallet: the name the user gave to a script, and the window that adds or edits a contact.
     std::function<QString(const QString&)> contactName;std::function<void(const QString& address,const QString& suggestedName)> onContact;
@@ -1547,7 +1552,7 @@ public:
         recordsSource_=new QLabel;recordsSource_->setTextFormat(Qt::RichText);recordsSource_->setObjectName("pgn-explorer-records-source");recordsSource_->setWordWrap(true);recordsSource_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");recordsBox->addWidget(recordsSource_);
         recordsBox->addWidget(records_,1);recordsPager_=pagerLine(recordsBox,"pgn-explorer-records-pager");recordsPager_->onPage=[this](int page){recordPage_=page;fillPage();records_->scrollToTop();};stack_->addWidget(recordsPage);
         auto* chartsPage=new QWidget;auto* chartsBox=new QVBoxLayout(chartsPage);chartsBox->setContentsMargins(0,0,0,0);chartsBox->setSpacing(8);auto* choices=new QHBoxLayout;choices->setSpacing(6);chart_=new ExplorerChart;auto* metrics=new QButtonGroup(this);auto* spans=new QButtonGroup(this);
-        for(const auto& [text,metric,tip]:{std::tuple{"Gold merit",Metric::Merit,"The merit of each Gold, above the difficulty its block asked"},std::tuple{"Time between Golds",Metric::Pace,"Minutes between each block and the one before it"},std::tuple{"Network power",Metric::Power,"Approximate (≈): the ranges settled in the three hours before each block, divided by those three hours"},std::tuple{"Rosettes paid",Metric::Rosettes,"Rosettes each block paid"},std::tuple{"Coins paid",Metric::Coins,"Every coin each block paid"}}){
+        for(const auto& [text,metric,tip]:{std::tuple{"Gold merit",Metric::Merit,"The merit of each Gold, above the difficulty its block asked"},std::tuple{"Time between Golds",Metric::Pace,"Minutes between each block and the one before it"},std::tuple{"Network power",Metric::Power,"What the graphics cards at work compute: the ranges each miner started in an hour, divided by that time"},std::tuple{"Rosettes paid",Metric::Rosettes,"Rosettes each block paid"},std::tuple{"Coins paid",Metric::Coins,"Every coin each block paid"}}){
             auto* chip=new ChartChip(text);chip->setToolTip(tip);chip->setChecked(metric==metric_);metrics->addButton(chip);metricChips_.insert(int(metric),chip);choices->addWidget(chip);connect(chip,&QPushButton::clicked,this,[this,metric]{metric_=metric;fillPage();});}
         choices->addStretch();for(const auto& [text,days]:{std::pair{"24 h",1},std::pair{"7 d",7},std::pair{"30 d",30},std::pair{"90 d",90},std::pair{"1 y",365},std::pair{"All",0}}){auto* chip=new ChartChip(text);chip->setChecked(days==0);chip->setProperty("days",days);spans->addButton(chip);choices->addWidget(chip);periods_.append(chip);connect(chip,&QPushButton::clicked,this,[this,days]{span_=qint64(days)*86400;fillPage();});}
         chartsBox->addLayout(choices);chartsBox->addWidget(chart_,1);stack_->addWidget(chartsPage);chart_->onBlock=[this](int height){follow(QString("h%1").arg(height));};{auto* foot=new QHBoxLayout;foot->setSpacing(8);foot->addWidget(status_,1);export_=new ChartChip("Export this list…",false);export_->setObjectName("pgn-explorer-export");export_->setStyleSheet(export_->styleSheet()+"QPushButton{min-height:16px;}");export_->setToolTip("Save the whole list of this page, with its filter, for a spreadsheet");connect(export_,&QPushButton::clicked,this,[this]{exportList();});foot->addWidget(export_);box->addLayout(foot);}

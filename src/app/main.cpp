@@ -120,6 +120,7 @@
 #include "ui/audit_animation_view.h"
 #include "ui/audit_explorer_view.h"
 #include "ui/network_metrics_view.h"
+#include "ui/network_power_feed.h"
 #include "ui/engine_tools_view.h"
 #include "ui/benchmark_cpu_page.h"
 #include "ui/verification_receipt_view.h"
@@ -1066,10 +1067,21 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::ui::selectNativeGraphAxis(canvas,"length");
  QWidget* community=nullptr;QTableWidget* testnetTickets=nullptr;
  pgn::ui::NetworkWorkView* networkWork=nullptr;pgn::ui::AuditAnimationView* auditAnimation=nullptr;
+ // The one power of the network, for tab 01, the graph and the Explorer (Alex, 24 Dec 2026).
+ pgn::ui::NetworkPowerFeed* networkPower=nullptr;const auto rankedMiners=std::make_shared<qint64>(-1);
  if(testnetMode){
   const auto seenWorkPage=std::make_shared<bool>(false);
   // Until this node's service answers, the Core's page is completed by the last one the service gave (Alex, 22 Dec 2026).
   const auto lastWorkPage=std::make_shared<pgn::ui::RememberedWorkPage>(pgn::app::mutableDataRoot(root)+"/runtime/last-ticket-page.json",true);
+  if(goldOnlyTestnet&&gatewayStatus){
+   networkPower=new pgn::ui::NetworkPowerFeed(installedGenesis,pgn::app::mutableDataRoot(root)+"/runtime/network-power.json",&window);
+   networkPower->readPage=[gatewayStatus](int offset,pgn::ui::NetworkPowerFeed::Reply done){
+    if(!gatewayStatus->ready())return false;
+    gatewayStatus->readWorkView("tickets",offset,pgn::ui::NetworkPowerFeed::PageRows,{},std::move(done));return true;};
+   networkPower->changed=[networkPower,rankedMiners,view=QPointer<QWidget>(miningResults)]{
+    if(view)pgn::ui::presentMiningNetworkPower(view,networkPower->now(),std::max(networkPower->minersSoFar(),*rankedMiners));};
+   networkPower->start();
+  }
   // A page of the Core of this computer, completed by the last one its service gave. Nobody else is asked.
   const auto localPage=[&inspectWallet,lastWorkPage,goldOnlyTestnet](int offset,std::function<void(QJsonObject,QString)> done){
    pgn::ui::readWalletTicketPage(inspectWallet,offset,[offset,lastWorkPage,goldOnlyTestnet,done=std::move(done)](QJsonObject page,QString error){
@@ -1079,7 +1091,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    });
   };
   const auto workReader=[localPage,&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
-                         seenWorkPage,lastWorkPage]
+                         seenWorkPage,lastWorkPage,networkPower]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume,bool newestOnly=false){
    // Said to the diagnostics: which source served the page, and why the gateway did not when it did not.
    const auto note=[shell=QPointer<QWidget>(&window)](const char* source,const QString& reason){
@@ -1101,9 +1113,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    if(workGateway&&workGateway->ready()){
     workGateway->readWorkView("tickets",offset,id.isEmpty()?100:1,id,
-      [mayReadLocal,local,note,workGateway,seenWorkPage,lastWorkPage,offset,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
+      [mayReadLocal,local,note,workGateway,seenWorkPage,lastWorkPage,networkPower,offset,page=id.isEmpty(),consume=std::move(consume)](QJsonObject view,QString error)mutable{
        if(error.isEmpty()&&page)*seenWorkPage=true;
        if(error.isEmpty()&&page&&offset==0)lastWorkPage->keep(view,QDateTime::currentSecsSinceEpoch());
+       if(error.isEmpty()&&page&&offset==0&&networkPower)networkPower->observe(view);
        const bool fallBack=!error.isEmpty()&&mayReadLocal();
        const auto detail=error.isEmpty()?QString{}:workGateway->workFailure();
        note(fallBack?"core":"gateway",detail.isEmpty()?error:error+QStringLiteral(" (")+detail+QLatin1Char(')'));
@@ -1532,6 +1545,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(lightStatus)lightStatus->readNetworkHistory(span,std::move(consume));
     else consume({},QStringLiteral("Verified network history is unavailable"));
    },&window);
+   if(networkPower)hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};
    inspectWallet=pgn::ui::createLightWalletAccountView(protectedWallet,hub,testnetMode);
    if(lightStatus){
     const auto miningHead=std::move(lightStatus->onHead);
@@ -1544,6 +1558,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    displayNetwork();
   }
   if(useLocalCore){
+   if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower)hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
     return roleSelector?roleSelector->networkLightPlaces():QString{};
    });
@@ -1646,6 +1661,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Something new for this user in the Chat: a dot in the corner of SOCIAL, gone once read (Alex, 10 Dec 2026).
  social->unreadTotalChanged=[socialButton,socialNotification](int count){
    pgn::ui::showNotification(socialButton,socialNotification,count,"Chat and miner ranking. Alt+S opens Social.",count==1?"message":"messages");};
+ if(networkPower)social->onMinersSoFar=[networkPower,rankedMiners](qint64 total){*rankedMiners=total;if(networkPower->changed)networkPower->changed();};
  *ownMiningAddress=[weak=QPointer<pgn::ui::SocialView>(social)](QString address){if(weak)weak->setOwnMiningAddress(address);};
  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)
   (*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());
@@ -1654,6 +1670,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(auto* explorer=inspectWallet?dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")):nullptr){
   *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
+  if(networkPower)explorer->networkPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};
   // The Explorer names a miner as the chat does, and measures a Gold against the world records RESULTS keeps. Read only.
   explorer->minerName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& script){return weak?weak->property("pgn_miner_names").toHash().value(script).toString():QString{};};
   // The names of the user's address book come first, and a miner is added to it from the Explorer.
