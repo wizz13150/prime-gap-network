@@ -316,15 +316,22 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         if (!claim || !batch || claim->request!=proof->request || claim->proof.scientific_root!=proof->report_root)
             return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};
         // Judged from the claim and the height alone, so a refusal says the block is bad, never that this node lacks
-        // history: a node that built such blocks with an older Core marks them and follows the network again.
-        if (!TicketRangeOpen(rules, claim->range, parent.nHeight + 1) || (rules.SelfReservation() && claim->lease &&
-                !FourCardsAllow(rules, claim->lease->deadline, claim->lease->generation[0])))
-            return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
+        // history: a node that built such blocks with an older Core marks them (ConnectTip) and follows the network again.
+        const auto rule_refuses = [&](const GoldClaim& ticket) {
+            return !TicketRangeOpen(rules, ticket.range, parent.nHeight + 1) || (rules.SelfReservation() && ticket.lease &&
+                !FourCardsAllow(rules, ticket.lease->deadline, ticket.lease->generation[0]));
+        };
+        if (rule_refuses(*claim)) return {NativeBlockScienceVerdict::RuleRefused,{},{}};
         if (autonomous) {
             // All reports must be eligible on this branch at inclusion, including
             // tickets without Gold. Share the verified lane plans across the batch.
             GoldPlanCache plans;
+            bool refused_by_rule{false};
             const auto assigned = [&](const GoldClaim& report) {
+                if (rule_refuses(report)) {
+                    refused_by_rule = true;
+                    return false;
+                }
                 if (!AutonomousReportAssigned(view, parent, history, rules, *ranges.policy, budget, plans, report))
                     return false;
                 if (report.request != claim->request) {
@@ -340,7 +347,8 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             };
             const WireBudget wire{budget.maximum_payload_bytes, budget.maximum_coinbase_outputs, budget.signature};
             if (!VerifyAutonomousDeposits(coinbase, chain, *claim, *batch, wire, assigned))
-                return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
+                return {refused_by_rule ? NativeBlockScienceVerdict::RuleRefused :
+                                          NativeBlockScienceVerdict::ScienceRejected,{},{}};
         }
         if (installs_successor && (!claim->lease || !claim->lease->epoch ||
             claim->lease->epoch->identity != leases.Policy()->epoch.identity))
