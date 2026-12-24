@@ -1577,9 +1577,8 @@ class AutonomousRounds:
         try:
             with reading(store, timeout=2) as db:
                 (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,report_id,hex(script)))
-                                         FROM (SELECT * FROM (
-                                               SELECT request_id,report_id,script FROM compact_gold_deposits
-                                               WHERE genesis=? AND deadline>? ORDER BY deadline,request_id,report_id)
+                                         FROM (SELECT request_id,report_id,script FROM compact_gold_deposits
+                                               WHERE genesis=? AND deadline>?
                                                UNION ALL SELECT * FROM (SELECT d.request_id,d.report_id,d.script
                                                FROM (SELECT DISTINCT value FROM json_each(?)) j
                                                CROSS JOIN compact_gold_deposits d
