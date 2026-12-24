@@ -22,7 +22,9 @@ static qint64 workedMs(){timespec t{};if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&
 using namespace pgn::social;
 using namespace pgn::social::gov;
 static int checks{};
-static void need(bool ok,const char* what){if(!ok){std::cerr<<"FAIL "<<what<<'\n';std::exit(1);}++checks;}
+// PGN_TEST_KEEP_GOING: every failing check is listed instead of the first one (the result is still a failure).
+static int failures=0;
+static void need(bool ok,const char* what){if(!ok){std::cerr<<"FAIL "<<what<<'\n';if(!qEnvironmentVariableIsSet("PGN_TEST_KEEP_GOING"))std::exit(1);++failures;}++checks;}
 static QString member(char c){return "0014"+QString(40,c);}
 static QString message(int n){return QString("%1").arg(n,64,16,QChar('0'));}
 static const QString Alex=member('a'),Robert=member('b'),Ben=member('c');
@@ -454,11 +456,12 @@ static void olderHorizons(){
     need(signingRequestError({genesis,Alex,address},envelope,1766400000000LL).isEmpty(),"a decision is a valid chat message for the wallet and the relays as they are");
     const auto back=decode(body["event_id"].toString(),Alex,1766400000000LL,text);
     need(back&&back->ops.size()==2&&roleOf(back->ops[0].toObject()).name==QString::fromUtf8("OG \u2605 Mersenne"),"and reads back exactly, names with any letters included");
-    // Anything this version does not understand is ignored as a whole, never half applied.
+    // A decision this version does not understand is ignored alone; what is signed beside it is read.
     const QString id=message(1);
     need(!decode(id,Alex,5,"hello"),"an ordinary message there is not a decision");
     need(!decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[{\"t\":\"crown\",\"m\":\""+Eve+"\"}],\"v\":1}"),"an unknown decision is ignored");
-    need(!decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[{\"id\":\"og\",\"t\":\"role-\"},{\"t\":\"crown\"}],\"v\":1}"),"with everything signed beside it");
+    {const auto half=decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[{\"id\":\"og\",\"t\":\"role-\"},{\"t\":\"crown\"}],\"v\":1}");
+     need(half&&half->ops.size()==1&&half->ops[0].toObject().value("t")=="role-","and what is signed beside an unknown decision is lost with it");}
     need(!decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[],\"v\":1}")&&!decode(id,Alex,5,"PGN-GOV/2\n{\"ops\":[{\"id\":\"og\",\"t\":\"role-\"}],\"v\":1}"),"an empty or other-version text is ignored");
     need(!decode(id,Alex,5,"PGN-GOV/1\n{\"v\":1, \"ops\":[{\"id\":\"og\",\"t\":\"role-\"}]}"),"a text not written canonically is ignored");
     need(decode(id,Alex,5,"PGN-GOV/1\n{\"ops\":[{\"id\":\"og\",\"t\":\"role-\"}],\"v\":1}").has_value(),"the canonical one is read");
@@ -524,7 +527,16 @@ static void rightsOnTheDay(){
     late<<by(Alex,400,{ops::revoke(Carl,"moderator")});t=resolve(late,Owners);
     need(!t.banned(Eve)&&!t.removed(message(7),Dave),"and a right taken away still takes its decisions with it");
     late<<by(Alex,500,{ops::grant(Carl,"moderator")});t=resolve(late,Owners);
-    need(t.banned(Eve)&&t.removed(message(7),Dave),"what was decided with the right counts again when the right comes back: held that day, held today");
+    need(t.level(Carl,perm::Ban)==100&&!t.banned(Eve)&&!t.removed(message(7),Dave),"a decision that fell with its author's role comes back when the role is given again");
+    late<<by(Carl,600,{ops::ban(Eve,"",600),ops::removeMessage(message(7))});t=resolve(late,Owners);
+    need(t.banned(Eve)&&t.removed(message(7),Dave),"decided again once the role is back, both count");
+    {auto steady=late;steady<<by(Alex,700,{ops::grant(Carl,"administrator")});const auto u=resolve(steady,Owners);
+     need(u.banned(Eve)&&u.removed(message(7),Dave),"a role received on top of another takes nothing from what was decided before");
+     // Moved down in one decision, administrator to moderator: what a moderator may decide stays, in either order.
+     auto moved=steady;moved<<by(Alex,800,{ops::revoke(Carl,"moderator"),ops::revoke(Carl,"administrator"),ops::grant(Carl,"moderator")});const auto v=resolve(moved,Owners);
+     need(v.level(Carl,perm::Ban)==100&&v.banned(Eve)&&v.removed(message(7),Dave),"moved from one role to another in one decision, a member loses what the new role still lets them decide");
+     auto gone=moved;gone<<by(Alex,900,{ops::revoke(Carl,"moderator")})<<by(Alex,901,{ops::grant(Carl,"moderator")});
+     need(!resolve(gone,Owners).banned(Eve),"taken away by one decision and given back by the next, a role keeps its old decisions");}
     // 3. An owner's withdrawn vote is their latest word.
     const auto yes=by(Alex,500,{ops::oust(Ben,500)}),no=by(Alex,600,{ops::unoust(Ben)}),second=by(Robert,550,{ops::oust(Ben,550)});
     const auto v=resolve({yes,no},Owners);
@@ -693,5 +705,6 @@ static void everyoneAgrees(){
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
     asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();reactions();newcomerAndCutHistory();olderHorizons();malformed();rightsOnTheDay();removalsHold();everyoneAgrees();fastEnough();
+    if(failures){std::cerr<<"FAILED chat governance: "<<failures<<" of "<<checks<<" checks\n";return 1;}
     std::cout<<"PASS chat governance: owners, roles, channels, sanctions, removals; order, replay, withdrawn rights, newcomers, cut history, older versions, forgery; checks="<<checks<<'\n';
 }

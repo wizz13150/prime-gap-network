@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QVector>
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <optional>
 
@@ -433,6 +434,19 @@ struct State {
     bool everyoneHas(const QString& permission)const{
         const auto it=roles.constFind(QStringLiteral("everyone"));
         return it!=roles.cend()&&(it->perms.contains(permission)||it->perms.contains(perm::Admin));}
+    // Rule C (24 Dec 2026): a decision that fell because its author lost the right never comes back, even when the
+    // right is given again: it stands by the LOWEST height its author held from the day it was signed to the end.
+    // dips: each change of the height a member holds for a permission, in order, while the decisions are read;
+    // steadyFrom: the same list from the reading before, known while this one judges; clock: the date being read.
+    struct Dip{qint64 time{};int height{};int decision{-1};};   // decision: which one, by its place in the reading
+    using Dips=QHash<QString,QHash<QString,QVector<Dip>>>;   // member -> permission -> the changes, in order
+    Dips dips,steadyFrom;qint64 clock{std::numeric_limits<qint64>::max()};
+    int steady(const QString& member,const QString& permission)const{
+        if(steadyFrom.isEmpty())return Top;
+        const auto mine=steadyFrom.constFind(member);if(mine==steadyFrom.cend())return Top;
+        const auto list=mine->constFind(permission);if(list==mine->cend())return Top;
+        int low=Top;for(int i=int(list->size())-1;i>=0&&(*list)[i].time>=clock;--i)low=qMin(low,(*list)[i].height);
+        return low;}
     // The height a permission acts from in the roles this member holds at this very moment, -1 without it.
     int heldNow(const QString& member,const QString& permission)const{
         int best=-1;const auto held=grants.constFind(member);if(held==grants.cend())return best;
@@ -447,7 +461,8 @@ struct State {
         if(bans.contains(member))return -1;
         int best=everyoneHas(permission)?0:-1;
         const auto it=levels.constFind(member);
-        if(it!=levels.cend())best=qMax(best,qMin(heldNow(member,permission),qMax(it->value(permission,-1),it->value(perm::Admin,-1))));
+        if(it!=levels.cend()){const int last=qMax(it->value(permission,-1),it->value(perm::Admin,-1));
+            if(last>best)best=qMax(best,qMin(qMin(heldNow(member,permission),steady(member,permission)),last));}
         return best;}
     bool has(const QString& member,const QString& permission)const{return level(member,permission)>=0;}
     // The roles a member shows, highest first.
@@ -736,14 +751,14 @@ inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
             else if(strong&&!s.strongRemoval(id))++s.weakDeletions;}}
     else if(type=="del"){
         const auto id=op["id"].toString();const bool pictured=op.contains("by");
-        QStringList asking{event.author};const auto told=op["h"].toArray();
-        if(pictured){asking.clear();for(const auto who:op["by"].toArray())asking<<who.toString();}
+        QStringList asking{event.author};QJsonArray told;
+        if(pictured){told=op["h"].toArray();asking.clear();for(const auto who:op["by"].toArray())asking<<who.toString();}
         for(int n=0;n<asking.size();++n){
             const auto& who=asking[n];
             // The height each one asks from (rule B): the one of the day they asked, so that a role received later
             // does not make this removal count. An owner's picture carries that height as it was; read from a picture
             // that does not say it, a removal is worth what its own author may do, nothing against anyone else.
-            const int today=s.owner(who)?Top:s.bans.contains(who)?-1:qMax(s.everyoneHas(perm::Messages)?0:-1,s.heldNow(who,perm::Messages));
+            const int today=s.owner(who)?Top:s.bans.contains(who)?-1:qMax(s.everyoneHas(perm::Messages)?0:-1,qMin(s.heldNow(who,perm::Messages),s.steady(who,perm::Messages)));
             const int height=!pictured?today:n<told.size()?qBound(-1,told[n].toInt(-1),int(Top)):-1;
             const bool strong=height>0;   // a height of 0 removes nobody else's message
             auto entry=s.deletions.find(id);const bool exists=entry!=s.deletions.end(),was=exists&&s.strongRemoval(id);
@@ -753,7 +768,7 @@ inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
                 continue;}
             // Those who may remove other people's messages and those who only remove their own are counted apart:
             // neither the table, nor the names kept for one message, can be filled by members without the right.
-            int same=0;if(exists){const auto from=s.askedFrom.value(id);for(const auto& writer:*entry)if((from.value(writer,-1)>0)==strong)++same;}
+            int same=0;if(exists){const auto from=s.askedFrom.constFind(id);for(const auto& writer:*entry)if(((from==s.askedFrom.cend()?-1:from->value(writer,-1))>0)==strong)++same;}
             if(same>=MaxRemovalWriters)continue;
             if(strong){if(!exists&&s.deletions.size()-s.weakDeletions>=MaxDeletions)continue;}
             else if(s.weakAsked.value(who)>=MaxWeakRemovals||(!exists&&s.weakDeletions>=MaxWeakDeletions))continue;
@@ -765,9 +780,27 @@ inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
 }
 // One pass over the decisions in order, with the rights known so far. Decisions of members whose right is not yet
 // established (or never will be) are left aside.
-inline State replay(const State& base,const QVector<Event>& events,const QHash<QString,QHash<QString,int>>& levels,bool keepLog){
-    State s=base;s.levels=levels;
+// Whose heights a decision may change (rule C): the member a role is given to or taken from, or who is banned or
+// freed, and everyone who holds a role that is edited or removed.
+inline QStringList heightsTouched(const State& s,const QJsonObject& op){
+    const auto type=op.value("t").toString();
+    if(type=="grant"||type=="grant-"||type=="ban"||(type=="free"&&op.value("what").toString()=="ban"))return {op.value("m").toString()};
+    QStringList out;
+    if(type=="role"||type=="role-"){const auto id=op.value("id").toString();for(auto it=s.grants.cbegin();it!=s.grants.cend();++it)if(it->contains(id))out<<it.key();}
+    return out;}
+inline std::array<int,6> heightsOf(const State& s,const QString& member,const QStringList& tracked){
+    std::array<int,6> out;out.fill(-1);
+    const auto held=s.grants.constFind(member);if(held==s.grants.cend()||s.bans.contains(member))return out;
+    for(const auto& id:*held){const auto role=s.roles.constFind(id);if(role==s.roles.cend())continue;
+        const bool all=role->perms.contains(perm::Admin);
+        for(int p=0;p<6;++p)if(all||role->perms.contains(tracked[p]))out[p]=qMax(out[p],role->position);}
+    return out;}
+inline State replay(const State& base,const QVector<Event>& events,const QHash<QString,QHash<QString,int>>& levels,bool keepLog,const State::Dips& steady={}){
+    State s=base;s.levels=levels;s.steadyFrom=steady;s.dips.clear();
+    const QStringList tracked{perm::Roles,perm::Channels,perm::Ban,perm::Timeout,perm::Messages,perm::Pin};
+    int place=-1;
     for(const auto& event:events){
+        s.clock=event.time;++place;
         const bool snapshot=event.snapParts>0;bool counted=false;
         for(int i=0;i<event.ops.size();++i){
             const auto op=event.ops[i].toObject();
@@ -780,12 +813,21 @@ inline State replay(const State& base,const QVector<Event>& events,const QHash<Q
             if(keepLog&&(!removal||s.level(event.author,perm::Messages)>=0)){
                 if(s.log.size()>=MaxLog)s.log.removeFirst();
                 s.log.append({event.time,event.author,no.isEmpty()?describe(s,op):describe(s,op)+QStringLiteral(" \u2014 refused: ")+no,no.isEmpty(),event.id,removal?op.value("id").toString():QString{}});}
-            if(no.isEmpty()){apply(s,event,i,op);counted=true;}
+            if(no.isEmpty()){
+                const auto touched=heightsTouched(s,op);QVector<std::array<int,6>> before;for(const auto& member:touched)before<<heightsOf(s,member,tracked);
+                apply(s,event,i,op);counted=true;
+                for(int m=0;m<touched.size();++m){const auto after=heightsOf(s,touched[m],tracked);if(after==before[m])continue;
+                    for(int p=0;p<6;++p)if(after[p]!=before[m][p]){auto& list=s.dips[touched[m]][tracked[p]];
+                        if(list.isEmpty())list.append({std::numeric_limits<qint64>::min(),before[m][p]});
+                        // One decision that takes a role away and gives another counts by where it leaves the
+                        // member, not by the moment between its two lines.
+                        if(list.last().decision==place)list.last().height=after[p];else list.append({event.time,after[p],place});}}}
         }
         // Only a decision that counted moves the clock of the chat: a date made up by someone without any right
         // (far in the future, say) delays nobody.
         if(counted){s.latest=qMax(s.latest,event.time);++s.events;}
     }
+    s.clock=std::numeric_limits<qint64>::max();
     return s;
 }
 }
@@ -905,9 +947,10 @@ inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHas
     events.erase(std::unique(events.begin(),events.end(),[](const Event& a,const Event& b){return a.id==b.id;}),events.end());
     // 2. Rights are established from the top down. With the rights known above a height, the state says who holds
     //    which permission at the next height below; nothing decided at or below a height can change that.
-    QHash<QString,QHash<QString,int>> levels;int threshold=Top;
+    QHash<QString,QHash<QString,int>> levels;int threshold=Top;State::Dips steady;
     for(int pass=0;pass<=MaxRoles+1;++pass){
-        const auto s=detail::replay(base,events,levels,false);
+        const auto s=detail::replay(base,events,levels,false,steady);
+        steady=s.dips;   // rule C: what each member held, date by date, as those above them decided it
         int next=0;
         for(auto member=s.grants.cbegin();member!=s.grants.cend();++member)for(const auto& id:*member){
             const auto role=s.roles.constFind(id);
@@ -918,7 +961,7 @@ inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHas
             for(const auto& p:role->perms){auto& held=levels[member.key()];if(held.value(p,-1)<next)held.insert(p,next);}}
         threshold=next;
     }
-    auto state=detail::replay(base,events,levels,true);state.formers=std::move(formers);
+    auto state=detail::replay(base,events,levels,true,steady);state.formers=std::move(formers);
     state.votes=std::move(votes);state.words=std::move(said);state.incomplete=partial;return state;
 }
 
