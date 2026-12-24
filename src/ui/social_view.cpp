@@ -2282,10 +2282,13 @@ void SocialView::manageContext(social::AccessRequest r){
 // "Save draft" and "Clear" until their letters were cut. The button then says "Save" (its tip keeps the whole name).
 void SocialView::fitChatActions(){
     auto& p=pages_[0];if(!chatActions_||!chatEditor_||!p.save||chatEditor_->width()<=0)return;
-    const QString wide="Save draft",narrow="Save";const auto metrics=p.save->fontMetrics();
-    const int asked=chatActions_->minimumSize().width()+(p.save->text()==narrow?metrics.horizontalAdvance(wide)-metrics.horizontalAdvance(narrow):0);
+    // The button never goes under a least width, 84 with its whole name and 50 with the short one: the room it asks
+    // for is one of these two numbers, so the answer depends on the width of the box alone and never goes back and
+    // forth (the row is measured as if the button had its whole name).
+    const QString wide="Save draft",narrow="Save";constexpr int WideLeast=84,NarrowLeast=50;
+    const int asked=chatActions_->minimumSize().width()+(p.save->text()==narrow?WideLeast-NarrowLeast:0);
     const auto& want=asked<=chatEditor_->width()?wide:narrow;
-    if(p.save->text()!=want){p.save->setText(want);p.save->setToolTip(want==narrow?wide:QString{});}
+    if(p.save->text()!=want){p.save->setText(want);p.save->setMinimumWidth(want==narrow?NarrowLeast:WideLeast);p.save->setToolTip(want==narrow?wide:QString{});}
 }
 bool SocialView::eventFilter(QObject* object,QEvent* event){
     if(object==chatEditor_&&event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{fitChatActions();});
