@@ -2163,7 +2163,7 @@ show(location.hash.slice(1));
       ", which keeps the density 1/ln x; its tail is sampled over 20,000 windows. Null models simulate as many maxima as there are ranges, with the same seed every time."];
     if (p.source === "chain")
       out.push("A near miss is published when its merit reaches the target minus 3. Each range's list is read as complete above the smallest published gap (" +
-        count(c.publication_floor) + "): for r above what its report published, the fit uses that floor. Claims arrive over several blocks, so ranges with a gap published in the last " +
+        count(c.publication_floor) + "): for r above what its report published, the fit uses that floor. The gaps of a range are published over several blocks, so ranges with a gap published in the last " +
         (c.recent_blocks || 20) + " blocks are left out.");
     out.push('References: <a href="https://arxiv.org/abs/1401.6959">Kourbatov 2014, Gumbel limit in Cramér\'s model</a> · ' +
       '<a href="https://cs.uwaterloo.ca/journals/JIS/VOL16/Kourbatov/kourbatov3.html">Kourbatov 2013</a> · ' +

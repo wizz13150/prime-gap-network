@@ -232,7 +232,7 @@ public:
                     published.append({gapIdentity(claim.lower,claim.gap),colour,report.owner,claim.gap,claim.lower,claim.request,report.ticketNumber,height});
                 }
             }
-        }catch(const std::exception& error){block.explained=false;block.problem=QString("Unreadable rosette claims: %1").arg(error.what());}
+        }catch(const std::exception& error){block.explained=false;block.problem=QString("Unreadable list of rosettes: %1").arg(error.what());}
         block.gold=true;
         const int halvings=int(golds_/policy_.era);
         const auto grant=[&](qint64 amount){return halvings>=63?qint64(0):amount>>halvings;};
@@ -270,7 +270,7 @@ public:
         // Each owner's rosettes are one payment of the block; any other payment is audit pay or unexplained.
         for(auto it=owed.cbegin();it!=owed.cend();++it){
             const auto found=std::find_if(payments.begin(),payments.end(),[&](const Output& o){return o.value==it.value()&&QString::fromLatin1(o.script.toHex())==it.key();});
-            if(found==payments.end()){block.explained=false;block.problem="Rosette payments differ from their claims";}else payments.erase(found);
+            if(found==payments.end()){block.explained=false;block.problem="The rosettes paid differ from the rosettes written";}else payments.erase(found);
         }
         for(const auto& rest:payments){Award award;award.height=height;award.block=hash;award.time=time;award.kind=Kind::Audit;award.coin=rest.value;award.owner=QString::fromLatin1(rest.script.toHex());award.claimedAt=height;block.awards.append(award);}
         pending_=published;

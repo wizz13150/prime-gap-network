@@ -14,7 +14,7 @@ namespace pgn::ui {
 // the baseline or the footer's size hint.
 // With a chain height (Alex, 24 Dec 2026, model 1B) the number is a piece of the chain: the block before, the last one
 // this node verified, and at their right the one that is only announced, dotted and blue. Verified, that one closes,
-// turns gold, and the chain moves by one place. The places never change width.
+// turns gold, and the chain moves by one place. The places never change width; the next one stays drawn, empty.
 // Far behind (13A), the numbers roll from one reading to the next instead of sliding.
 class NetworkStatusLabel final:public QLabel {
 public:
@@ -119,6 +119,12 @@ private:
             rollText(p,number,from,to,roll,ink);
             p.setOpacity(1);
         };
+        // The place of the next block, empty until one is announced: a quiet dotted outline, no number.
+        const auto next=[&](qreal slot,qreal seen){
+            if(seen<=0)return;
+            QPen pen(faded(older,.75*seen),1.1,Qt::CustomDashLine,Qt::FlatCap);pen.setDashPattern({2.5,3.5});
+            p.setPen(pen);p.setBrush(Qt::NoBrush);p.drawRoundedRect(place(slot),5,5);
+        };
         const auto name=[](qint64 height){return height>=0?QString::number(height):QString();};
         const bool ahead=now_.announced>now_.verified,wasAhead=before_.announced>before_.verified;
         p.save();
@@ -131,7 +137,9 @@ private:
             draw(1-s,name(before_.verified),name(now_.verified-1),part(ms,300,860),1,1-s,0,1);
             link(2-s,soft(part(ms,0,300)),seen);
             draw(2-s,name(wasAhead?before_.announced:now_.verified),name(now_.verified),part(ms,0,260),solid,1,shine,seen);
-            if(ahead){const auto next=soft(part(ms,600,860));link(3-s,0,next);draw(3-s,{},name(now_.announced),1,0,0,0,next);}
+            const qreal comes=soft(part(ms,600,860));
+            if(ahead){link(3-s,0,comes);draw(3-s,{},name(now_.announced),1,0,0,0,comes);}
+            else next(3-s,comes);
         }else{
             const qreal roll=moving&&change_==Change::Roll?at:1.;
             draw(0,name(before_.verified-1),name(now_.verified-1),roll,1,0,0,1);
@@ -140,8 +148,9 @@ private:
             if(ahead){
                 const qreal seen=moving&&!wasAhead?eased(enter(),part(ms,0,320)):1.;
                 link(2,0,seen);
+                next(2,1-seen);
                 draw(2,name(wasAhead?before_.announced:now_.announced),name(now_.announced),moving?at:1.,0,0,0,seen);
-            }
+            }else next(2,1);
         }
         p.restore();
         const QFontMetricsF metrics(p.font());
