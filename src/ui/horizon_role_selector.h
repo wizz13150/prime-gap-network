@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/horizon_startup_role.h"
+#include "ui/calm_motion.h"
 #include "ui/gateway_exchange_window.h"
 #include "ui/network_index_view.h"
 #include <QCheckBox>
@@ -83,7 +84,7 @@ public:
         pulse_.setKeyValueAt(.3, 1.0);
         pulse_.setEndValue(0.0);
         connect(&pulse_, &QVariantAnimation::valueChanged, this, [this]{ update(); });
-        connect(this, &QAbstractButton::pressed, this, [this]{ pulse_.start(); });
+        connect(this, &QAbstractButton::pressed, this, [this]{ if (!calmMotion()) pulse_.start(); });
     }
 
     QSize sizeHint() const override {

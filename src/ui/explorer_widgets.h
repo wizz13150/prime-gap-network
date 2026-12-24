@@ -1,6 +1,7 @@
 #pragma once
 // The pieces of the block explorer (Alex, 23 Dec 2026): a table whose links open with one click or Enter, the tiles that
 // open the parts of a block, the scale that places a Gold between its difficulty and the best merit known for its length, and the shares.
+#include "ui/calm_motion.h"
 #include "ui/gap_rosette.h"
 #include "ui/horizon_tray.h"
 #include "ui/wallet_style.h"
@@ -48,7 +49,7 @@ public:
     std::function<void(QMenu&,QTableWidgetItem*)> onMenu;   // what else this cell can do
     // These rows just arrived at the top: a gold light crosses them once and fades. Nothing moves under the pointer.
     void arrive(int rows){
-        if(QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0||rows<=0)return;
+        if(calmMotion()||rows<=0)return;
         if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(0.);light_->setEndValue(1.);light_->setDuration(1800);connect(light_,&QVariantAnimation::valueChanged,this,[this]{viewport()->update();});}
         lit_=rows;light_->stop();light_->start();
     }
@@ -160,7 +161,7 @@ public:
     explicit ExplorerFact(QWidget* parent=nullptr):QFrame(parent){setObjectName("pgn-explorer-fact");}
     void lead(std::function<void()> open){onOpen=std::move(open);setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::TabFocus);setProperty("pgn_leads",true);}
     // A new Gold: the border turns gold, then fades back.
-    void glow(){if(QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0)return;if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(1.);light_->setEndValue(0.);light_->setDuration(2400);connect(light_,&QVariantAnimation::valueChanged,this,[this]{update();});}light_->stop();light_->start();}
+    void glow(){if(calmMotion())return;if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(1.);light_->setEndValue(0.);light_->setDuration(2400);connect(light_,&QVariantAnimation::valueChanged,this,[this]{update();});}light_->stop();light_->start();}
 protected:
     void mouseReleaseEvent(QMouseEvent* e)override{if(e->button()==Qt::LeftButton&&rect().contains(e->position().toPoint())&&onOpen)onOpen();}
     void keyPressEvent(QKeyEvent* e)override{if(onOpen&&(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter||e->key()==Qt::Key_Space))onOpen();else QFrame::keyPressEvent(e);}

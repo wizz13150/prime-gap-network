@@ -5,6 +5,7 @@
 // pages (role, data, name, ready), dots to move between them, Back everywhere.
 // Nothing is written and nothing starts here: the card only collects answers
 // (app/horizon_first_run.h applies them). Closing the card counts as finished.
+#include "ui/calm_motion.h"
 #include "app/horizon_first_run.h"
 #include "ui/public_profile_store.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -473,7 +474,7 @@ public:
         for (auto* other : pages_) if (other != from && other != to) other->hide();
         to->setGeometry(rect());
         to->show();
-        const bool calm = !animations_ || !isVisible() || QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration) == 0;
+        const bool calm = !animations_ || !isVisible() || calmMotion();
         if (calm) {
             from->hide();
             return;

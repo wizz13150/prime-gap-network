@@ -7,6 +7,7 @@
 //   that the order inside one block is not recorded.
 // The still picture says everything the movement says. Nothing is drawn again once the last dot has arrived, nor while the
 // view is hidden, nor when the system asks for no animation.
+#include "ui/calm_motion.h"
 #include "ui/audit_status_presentation.h"
 #include "ui/gap_flow_motion.h"
 #include "ui/gap_rosette.h"
@@ -51,7 +52,7 @@ public:
         setObjectName("pgn-explorer-life");setMouseTracking(true);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
         frame_.setTimerType(Qt::PreciseTimer);frame_.setInterval(FrameMs);connect(&frame_,&QTimer::timeout,this,[this]{++frames_;if(!moving())frame_.stop();update();});
     }
-    static bool calm(){return QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration)==0;}
+    static bool calm(){return calmMotion();}
     // A block of the chain. play: from its first ticket to its place in the chain; otherwise its still picture.
     void present(BlockLife life,bool play){life_=std::move(life);build();flights_.clear();pulse_.clear();sealed_=-1;end_=0;describe();if(play)replay();else{replaying_=false;frame_.stop();update();}}
     void replay(){

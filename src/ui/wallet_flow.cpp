@@ -1,3 +1,4 @@
+#include "ui/calm_motion.h"
 #include "ui/wallet_flow.h"
 #include "ui/gap_flow_motion.h"
 #include "ui/wallet_contacts.h"
@@ -175,7 +176,7 @@ WalletFlowView::WalletFlowView(const QString& unit, bool paymentsOnly, QWidget* 
     describe();
 }
 QString WalletFlowView::money(qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)); }
-bool WalletFlowView::animated() { return QApplication::style()->styleHint(QStyle::SH_Widget_Animation_Duration) != 0; }
+bool WalletFlowView::animated() { return !calmMotion(); }
 void WalletFlowView::read(WalletFlowModel::Reading reading)
 {
     model_.read(reading, milliseconds_());
