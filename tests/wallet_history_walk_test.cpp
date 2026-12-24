@@ -225,14 +225,14 @@ int main(int argc, char** argv)
         read();
         core.evicted.append(QString(64, 'e'));
         read();
-        need(!news->text().contains("no longer waits"), "one answer is not enough to say that a payment is no longer held");
+        need(!news->text().contains("no longer in"), "one answer is not enough to say that a payment is no longer held");
         read();
         core.failure = "listtransactions";
         read();
-        need(!news->text().contains("no longer waits"), "nor two, while the history can't be read again: a block may hold it");
+        need(!news->text().contains("no longer in"), "nor two, while the history can't be read again: a block may hold it");
         core.failure.clear();
         read();
-        need(visible(window, "pgn-wallet-news") && news->text().contains("no longer waits at this node") && news->text().contains("don't send it twice"), "a payment the node has let go is told");
+        need(visible(window, "pgn-wallet-news") && news->text().contains(QString::fromUtf8("no longer in this node's mempool · Check History")), "a payment the node has let go is told");
         picture(window, "news-let-go");
         { auto one = core.entries[0].toObject(); one.insert("confirmations", -1); core.entries[0] = one; }
         read();

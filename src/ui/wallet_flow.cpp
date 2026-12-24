@@ -440,7 +440,7 @@ void WalletFlowView::drawPayments(QPainter& p, qint64 now, double seconds, bool 
         p.drawText(QRectF(right ? at.x() + 16 : x0, y - 17, right ? x1 - at.x() - 16 : at.x() - 16 - x0, 16), (right ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter,
                    QFontMetricsF(small).elidedText(told, Qt::ElideRight, right ? x1 - at.x() - 16 : at.x() - 16 - x0));
         if (hovered_ == one.txid) { p.setBrush(Qt::NoBrush); p.setPen(QPen(Bright, 1.4)); p.drawEllipse(at, face / 2. + 2, face / 2. + 2); }
-        const QString state = one.step == WalletFlowModel::Step::Settled ? one.incoming ? QString("Arrived. You can spend it.") : QString("Settled. It can't be undone.")
+        const QString state = one.step == WalletFlowModel::Step::Settled ? one.incoming ? QString("Arrived. You can spend it.") : QString("Settled \u00b7 %1 confirmations").arg(WalletFlowModel::PaymentDepth)
             : one.step == WalletFlowModel::Step::InBlock ? QString("In a block. Settled %1").arg(walletClockWords(QDateTime::currentSecsSinceEpoch() + qint64((WalletFlowModel::PaymentDepth - one.confirmations) * model_.blockSeconds())))
             : one.incoming ? QString("On its way to you. You can spend it once it is in a block.")
             : one.step == WalletFlowModel::Step::Seen ? QString("Another node has it. It waits for the next block.") : QString("Sent. Waiting for another node to take it.");

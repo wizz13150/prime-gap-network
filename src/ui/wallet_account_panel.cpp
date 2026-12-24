@@ -419,7 +419,7 @@ void WalletAccountPanel::askSeen()
             ++missing_[txid]; // told once
             seen_.remove(txid);
             presentFlow();
-            news_->say([this, words = paymentWords(txid)] { return "Your payment" + words() + " no longer waits at this node, which had too many or found it too old. PGN Core offers it again by itself: don't send it twice."; },
+            news_->say([this, words = paymentWords(txid)] { return "Your payment" + words() + ": no longer in this node's mempool \u00b7 Check History"; },
                        "See it", [this, txid] { news_->hide(); showTransaction(txid); });
         }
         asking_.insert(txid);

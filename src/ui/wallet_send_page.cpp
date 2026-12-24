@@ -150,7 +150,19 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     message_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     message_->hide();
     box->addWidget(message_);
+    // The words of the wallet or of PGN Core, whole, for whoever wants to read them or send them to somebody.
+    errorText_ = walletLabel({}, "quiet");
+    errorText_->setObjectName("pgn-wallet-error-text");
+    errorText_->setTextFormat(Qt::PlainText);
+    errorText_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    errorText_->hide();
+    box->addWidget(errorText_);
     auto* after = new QHBoxLayout;
+    errorDetails_ = link("Show details", "pgn-wallet-error-details");
+    errorDetails_->setCheckable(true);
+    errorDetails_->setStyleSheet("QPushButton:checked{color:#69efc5;background:transparent;}");
+    copyError_ = link("Copy details", "pgn-wallet-error-copy");
+    for (auto* button : {errorDetails_, copyError_}) { button->hide(); after->addWidget(button); }
     nameSent_ = new QPushButton("Save to contacts…");
     nameSent_->setObjectName("pgn-wallet-name-sent");
     seeSent_ = new QPushButton("See it in History");
@@ -229,6 +241,8 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     connect(retry_, &QPushButton::clicked, this, [this] { retrySaved(); });
     connect(nameSent_, &QPushButton::clicked, this, [this] { openContactDialog(this, testnet_, sentTo_, {}, [this](const wallet::Contact&) { nameSent_->hide(); }); });
     connect(seeSent_, &QPushButton::clicked, this, [this] { if (onSee) onSee(sent_); });
+    connect(errorDetails_, &QPushButton::clicked, this, [this] { presentDetails(); });
+    bindWalletCopy(copyError_, [this] { return errorText_->text(); });
     bindWalletCopy(copySent_, [this] { return sent_; });
     bindWalletCopy(proofSent_, [this] { const auto payment = journal_.payment(sent_); return payment && !payment->guessed ? paymentProof(*payment, unit_) : sent_; });
     auto* key = new QShortcut(QKeySequence("Ctrl+Return"), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
@@ -549,6 +563,7 @@ void WalletSendPage::check()
         plan_.reset();
         plannedAsk_.reset();
         planError_.clear();
+        planDetails_.clear();
         wantReview_ = false; // it was wanted for what the form said then
         ++planGeneration_;
         if (ask) planClock_.start(max_ >= 0 ? 0 : 350); else planClock_.stop();
@@ -572,13 +587,16 @@ void WalletSendPage::presentSummary()
         to_->setText((name.isEmpty() ? QString{} : strong(name) + "<br>") + walletBreakable(outputs.first().address));
     } else {
         QStringList lines;
+        // Two contacts of the same name are told apart by their address, as one without a name is.
+        const auto alone = [this](const QString& name) { return std::ranges::count(book_.contacts(), name, &wallet::Contact::name) < 2; };
         const int most = people_->isHidden() ? 3 : 6; // an address without a name takes a second line, whole
         int told = 0;
         for (const auto& output : outputs) {
             const auto name = book_.nameOf(output.address);
-            if (told && lines.size() + (name.isEmpty() ? 2 : 1) > most) break;
-            lines.append(strong(name.isEmpty() ? QString("Not in your contacts") : name.left(24)) + "&nbsp;&nbsp;" + (output.amount > 0 ? formatAtomicPgn(output.amount, true) : QString("—")));
-            if (name.isEmpty()) lines.append(walletBreakable(output.address));
+            const bool clear = !name.isEmpty() && alone(name);
+            if (told && lines.size() + (clear ? 1 : 2) > most) break;
+            lines.append(strong(name.isEmpty() ? QString("Not in your contacts") : name) + "&nbsp;&nbsp;" + (output.amount > 0 ? formatAtomicPgn(output.amount, true) : QString("—")));
+            if (!clear) lines.append(walletBreakable(output.address));
             ++told;
         }
         if (outputs.size() > told) lines.append(QString("and %1 more").arg(outputs.size() - told));
@@ -599,6 +617,7 @@ void WalletSendPage::presentSummary()
     // While a payment leaves, the form shows that payment and nothing else can be typed in it.
     const bool leaving = stage_ == Stage::Signing || stage_ == Stage::Sending;
     const bool sent = stage_ == Stage::Editing && !sent_.isEmpty();
+    presentDetails();
     send_->tell(stage_ == Stage::Signing ? WalletSendButton::Fact::Signing : stage_ == Stage::Sending ? WalletSendButton::Fact::Sending : sent ? WalletSendButton::Fact::Sent : WalletSendButton::Fact::None);
     for (auto* row : rows_) for (auto* line : {row->address, row->amount}) line->setReadOnly(leaving);
     note_->setReadOnly(leaving);
@@ -679,6 +698,7 @@ void WalletSendPage::planned(std::optional<PaymentPlan> plan, const QString& err
     if (!plan && wallet::refusal::passing(error)) return planClock_.start(1000);
     plan_ = std::move(plan);
     planError_ = plan_ ? QString{} : plainError(error);
+    planDetails_ = planError_ == error ? QString{} : error;
     if (plan_ && max_ >= 0) {
         const QScopedValueRollback guard(filling_, true);
         rows_[max_]->amount->setText(formatAtomicPgn(plan_->outputs[max_].amount, true));
@@ -706,7 +726,7 @@ QString WalletSendPage::plainError(const QString& error) const
     if (has("still reading") || has("still synchronizing")) return "The wallet is still reading the chain. Try again in a moment.";
     auto text = error;
     text.remove(QRegularExpression("^Core RPC error \\([^)]*\\): *"));
-    return text.left(240);
+    return text.size() > 240 ? text.left(239) + QChar(0x2026) : text;
 }
 
 // ---- Review, signature, departure ---------------------------------------------------------------------------------
@@ -982,6 +1002,7 @@ void WalletSendPage::failed(const QString& error)
     plannedAsk_.reset();
     plan_.reset();
     say(said + " Nothing was sent: your coins are where they were.");
+    if (said != error) sendDetails_ = error;
     leaving_ = false;
     presentPeople();
     check();
@@ -996,7 +1017,7 @@ void WalletSendPage::lost(const QString& error)
     lostNotice_->hide(); // it spoke of an earlier payment
     say(payer_.light ? "The Mining wallet stopped before it answered: the payment may still have left. Horizon watches the history and will say so here. Don't send it again before."
                      : "PGN Core didn't answer in time: the payment may have left. Horizon is looking for it and will say so here. No need to send it again.");
-    message_->setToolTip(plainTip(error));
+    sendDetails_ = error;
     leaving_ = false;
     presentPeople();
     check();
@@ -1105,12 +1126,26 @@ void WalletSendPage::say(const QString& text, const char* role)
 {
     setWalletRole(message_, role);
     sentWords_ = {};
-    message_->setText(text.left(600));
-    message_->setToolTip({});
+    message_->setText(text.size() > 600 ? text.left(599) + QChar(0x2026) : text);
+    sendDetails_ = text.size() > 600 ? text : QString{};
+    presentDetails();
     message_->setVisible(!text.isEmpty());
     const bool sent = !sent_.isEmpty() && !text.isEmpty();
     for (auto* button : {copySent_, seeSent_, proofSent_}) button->setVisible(sent);
     nameSent_->setVisible(sent && !sentTo_.isEmpty() && !book_.find(sentTo_));
+}
+
+// The details of the payment that failed, or else of the fee that could not be told.
+void WalletSendPage::presentDetails()
+{
+    const auto& details = sendDetails_.isEmpty() && message_->isHidden() ? planDetails_ : sendDetails_;
+    if (errorText_->text() != details) errorDetails_->setChecked(false);
+    errorText_->setText(details);
+    const bool open = !details.isEmpty() && errorDetails_->isChecked();
+    errorDetails_->setVisible(!details.isEmpty());
+    errorDetails_->setText(open ? "Hide details" : "Show details");
+    copyError_->setVisible(open);
+    errorText_->setVisible(open);
 }
 
 // ---- From the outside --------------------------------------------------------------------------------------------
@@ -1138,6 +1173,7 @@ void WalletSendPage::clearForm()
     plan_.reset();
     plannedAsk_.reset();
     planError_.clear();
+    planDetails_.clear();
     wantReview_ = false;
     useCoins({}); // the coins chosen belong to one payment
 }
