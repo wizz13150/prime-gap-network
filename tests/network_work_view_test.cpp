@@ -980,5 +980,18 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   proofs=QJsonArray{};refreshMine();
   need(reads>0,"My tickets still reads genuinely omitted details");
  }
+ // The state beside Refresh: whole facts from the first word on, never a sentence cut on its left.
+ for(const auto& [state,why]:{std::pair{pgn::ui::NodePresence::Is::Silent,QString{}},
+     std::pair{pgn::ui::NodePresence::Is::Absent,QString("Core stopped with code 3221225781 while it opened the blocks of this chain")}}){
+  const auto trouble=pgn::ui::NodePresence::trouble(state,why);
+  NetworkWorkView quiet([](int,NetworkWorkView::Result){},[](const QString&,NetworkWorkView::Result){});
+  quiet.initialPageReady=[](const QJsonObject&){return false;};quiet.nodeTrouble=[trouble]{return trouble;};
+  quiet.resize(1280,800);quiet.show();for(int n=0;n<6;++n)app.processEvents();
+  auto* slot=quiet.findChild<QStackedWidget*>("pgn-network-status-slot");const auto* said=slot?qobject_cast<QLabel*>(slot->currentWidget()):nullptr;
+  need(said&&said->text().startsWith("The node"),"the state of the node starts with its first word");
+  need(said->fontMetrics().horizontalAdvance(said->text())<=slot->width(),"the state of the node fits beside Refresh");
+  const auto facts=QString(trouble).replace(", ",QString::fromUtf8(" \u00b7 "));
+  need(said->text()==facts||said->toolTip().contains(facts),"what the place does not hold is in the tooltip");
+ }
  std::cout<<"PASS "<<checks<<" real NetworkWorkView checks;completepage100selections/0detailRPC,partialpageboundedprefetch/exactfallback,stable row+detail identities across advancing anchors,real audit delta,selection and transport recovery,distinct95bitbounds/sharedauditquantity,responsivecompactrows\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}

@@ -4,6 +4,7 @@
 #include <QLabel>
 #include <QResizeEvent>
 #include <QStringList>
+#include <QTextDocument>
 
 namespace pgn::ui {
 // One line of facts parted by " \u00b7 ", the block first and bold: "Block 874 \u00b7 23/12/2026 02:28 \u00b7 Rate 30 tickets/h". Where the place
@@ -16,11 +17,12 @@ public:
         setTextFormat(Qt::RichText);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     }
-    // ink: the colour of the last fact, when it has one of its own.
-    void setFacts(const QString& line, const QColor& ink = {})
+    // ink: the colour of the last fact, when it has one of its own. more: what only the tooltip tells.
+    void setFacts(const QString& line, const QColor& ink = {}, const QString& more = {})
     {
         line_ = line;
         ink_ = ink;
+        more_ = more;
         fit();
     }
     QStringList shownFacts() const { return shown_; }
@@ -59,9 +61,13 @@ private:
             text += own ? "<span style='color:" + ink_.name() + "'>" + mark() + fact + "</span>" : mark() + fact;
         }
         if (text != this->text()) setText(text);
-        setToolTip(whole && facts == all ? QString{} : line_.toHtmlEscaped());
+        QStringList tip;
+        if (!whole || facts != all) tip << line_;
+        if (!more_.isEmpty()) tip << more_;
+        const auto words = tip.join('\n');
+        setToolTip(Qt::mightBeRichText(words) ? Qt::convertFromPlainText(words) : words);
     }
-    QString line_;
+    QString line_, more_;
     QColor ink_;
     QStringList shown_;
 };

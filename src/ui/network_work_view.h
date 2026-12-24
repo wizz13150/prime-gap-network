@@ -10,6 +10,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/empty_hint.h"
+#include "ui/fact_line.h"
 #include "ui/node_presence.h"
 #include "ui/public_report_name.h"
 #include "ui/coverage_banner.h"
@@ -120,7 +121,7 @@ public:
     void setRefreshInterval(int interval){ordinaryRefreshMilliseconds_=interval;}
     std::function<void()> onAtlasProjectionChanged;
 private:
-    PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;EmptyHint* tableHint_{};QTreeWidget* details_;QLabel *status_,*summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;TicketScope* scope_{};QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
+    PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;EmptyHint* tableHint_{};QTreeWidget* details_;QLabel* status_;FactLine* summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;TicketScope* scope_{};QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
 public:
     struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
@@ -822,16 +823,16 @@ private:
         table_->setUpdatesEnabled(true);
         searchProgress_->setActive(exactLookup&&!exactReady&&renderedRows==0);
         presentPages();
-        if(exactSummary)summary_->setText(QString("Loading details for Ticket %1…").arg(number));
-        else if(exactLookup&&!exactReady)summary_->setText(QString("Looking up Ticket %1…").arg(number));
-        else if(exactReady&&!exactError_.isEmpty()){summary_->setText(QString("Ticket %1 not read").arg(number));summary_->setToolTip(exactError_);}
-        else if(mine_&&exactReady&&!renderedRows)summary_->setText("No matching own ticket");
-        else if(mine_)summary_->setText(QString("%1 mine · rows %2–%3").arg(renderedRows)
+        if(exactSummary)summary_->setFacts(QString("Loading details for Ticket %1…").arg(number));
+        else if(exactLookup&&!exactReady)summary_->setFacts(QString("Looking up Ticket %1…").arg(number));
+        else if(exactReady&&!exactError_.isEmpty()){summary_->setFacts(QString("Ticket %1 not read").arg(number),{},exactError_);}
+        else if(mine_&&exactReady&&!renderedRows)summary_->setFacts("No matching own ticket");
+        else if(mine_)summary_->setFacts(QString("%1 mine · rows %2–%3").arg(renderedRows)
             .arg(totalTickets()?offset_+1:0).arg(std::min<qint64>(qint64(offset_)+OwnWindow,totalTickets())));
-        else if(exactReady&&leases.isEmpty())summary_->setText(QString("Ticket %1 not given out").arg(number));
+        else if(exactReady&&leases.isEmpty())summary_->setFacts(QString("Ticket %1 not given out").arg(number));
         else if(partialTickets())
-            summary_->setText(QString("At least %1 tickets on the network").arg(totalTickets()));
-        else summary_->setText(hiddenStages_.isEmpty()&&query.isEmpty()?QString("%1 tickets on the network").arg(totalTickets()):QString("%1 shown · %2 tickets").arg(table_->rowCount()).arg(totalTickets()));
+            summary_->setFacts(QString("At least %1 tickets on the network").arg(totalTickets()));
+        else summary_->setFacts(hiddenStages_.isEmpty()&&query.isEmpty()?QString("%1 tickets on the network").arg(totalTickets()):QString("%1 shown · %2 tickets").arg(table_->rowCount()).arg(totalTickets()));
         tellEmpty(exactLookup&&!exactReady?QString{}: // the search line is moving
             exactReady&&!exactError_.isEmpty()?NodePresence::plain(exactError_):
             mine_&&exactReady?QString("Ticket %1 is not one of yours.\nAll tickets looks for it on the whole network.").arg(number):
@@ -1049,9 +1050,8 @@ private:
         waitingHead_=true;
         // A node that is not there is said in plain words; nothing keeps turning for it.
         const auto trouble=nodeTrouble?nodeTrouble():QString{};
-        summary_->setText(trouble.isEmpty()?QString("Waiting for the latest tickets"):
-            trouble.section(',',0,0)); // the place is short: the rest is in the tooltip
-        summary_->setToolTip((trouble.isEmpty()||snapshot_.isEmpty()?QString{}:QString("The last tickets known are shown.\n"))+trouble);
+        summary_->setFacts(trouble.isEmpty()?QString("Waiting for the latest tickets"):QString(trouble).replace(", ",QString::fromUtf8(" \u00b7 ")),{},
+            trouble.isEmpty()||snapshot_.isEmpty()?QString{}:QString("The last tickets known are shown."));
         tellEmpty(trouble.isEmpty()?QString("The tickets appear as soon as the node has the latest block."):trouble+".");
         return true;
     }
@@ -1131,7 +1131,7 @@ private:
     }
     void refresh(bool retryExact=false){
         if(busy_||waitingForHead())return;
-        if(mine_&&ownScript_.isEmpty()){summary_->setText("Mining identity unavailable");tellEmpty("Your mining identity is not known yet.\nIt comes with the first start of mining, in tab 01.");return;}
+        if(mine_&&ownScript_.isEmpty()){summary_->setFacts("Mining identity unavailable");tellEmpty("Your mining identity is not known yet.\nIt comes with the first start of mining, in tab 01.");return;}
         busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
         const int page=offset_;const auto generation=scopeGeneration_;
         const QPointer<NetworkWorkView> guard(this);
@@ -1140,8 +1140,8 @@ private:
         if(page!=guard->offset_||generation!=guard->scopeGeneration_){guard->refresh();return;}
         if(!error.isEmpty()){
             guard->exactTicketCache_.clear();guard->presentStatus(error,true);guard->firstReadFailed_=guard->blank();
-            if(guard->firstReadFailed_&&!guard->mine_)guard->summary_->setText(guard->snapshot_.isEmpty()?QString::fromUtf8("Tickets cannot be read yet \u00b7 trying again"):QString::fromUtf8("Last tickets known \u00b7 trying again"));
-            if(guard->mine_)guard->summary_->setText(guard->snapshot_.isEmpty()?"Retry My tickets":"Last view · retry");
+            if(guard->firstReadFailed_&&!guard->mine_)guard->summary_->setFacts(guard->snapshot_.isEmpty()?QString::fromUtf8("Tickets cannot be read yet \u00b7 trying again"):QString::fromUtf8("Last tickets known \u00b7 trying again"));
+            if(guard->mine_)guard->summary_->setFacts(guard->snapshot_.isEmpty()?"Retry My tickets":"Last view · retry");
             return;
         }
         guard->firstReadFailed_=false;
@@ -1221,7 +1221,7 @@ public:
         if(!snapshot_.isEmpty()||mine_||offset_!=0||page.value("leases").toArray().isEmpty())return;
         keptPage_=snapshot_=page;renderedOffset_=0;
         render();
-        summary_->setText("Last tickets known \u00b7 updating");
+        summary_->setFacts("Last tickets known \u00b7 updating");
     }
     void observeAuditRows(const QJsonArray& rows){
         if(rows==observedAuditRows_)return;
@@ -1308,7 +1308,7 @@ public:
         refreshButton->setIcon(refreshArrow(QColor("#d7fff5")));refreshButton->setIconSize({14,14});refreshButton->setFixedHeight(22);
         refreshButton->setStyleSheet("QPushButton{min-height:0;min-width:0;background:#0d3a40;border:1px solid #2b8a7c;border-radius:7px;color:#d7fff5;font:600 12px 'Segoe UI';padding:0 12px 0 9px;} QPushButton:hover{background:#12525a;} QPushButton:pressed{background:#082d31;}");
         search_->addAction(searchGlass(),QLineEdit::LeadingPosition);
-        scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new QLabel;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new FactLine;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
