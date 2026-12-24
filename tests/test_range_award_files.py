@@ -9,6 +9,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 import zipfile
 
@@ -150,6 +151,27 @@ class RangeAwardFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "payments differ"):
             files.export(self.rpc, None, self.output)
         self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_gold_and_rosettes_owed_by_the_chain_are_read_without_a_claim(self):
+        numbers = b"".join(field(number.to_bytes((number.bit_length() + 7) // 8, "big")) for number in (PRIME, 1300))
+        payload = files.DUE_GOLD + bytes(32) + numbers
+        self.rpc.blocks[1] = coinbase((0, gold(1300)), (171 * COIN, ALICE))
+        self.rpc.blocks[2] = coinbase((0, script(b"PGNPROOF-UNAPPROVED-1", payload)), (171 * COIN, BOB), (64 * COIN, ALICE))
+        owed = dict(hash1=[], hash2=[
+            dict(award="gold", request_id="2" * 64, owner=BOB, lower_prime=str(PRIME), gap="1300"),
+            dict(award="silver", request_id="1" * 64, owner=ALICE, lower_prime=str(PRIME + 2), gap="1260")])
+        original = self.rpc.call
+        self.rpc.call = lambda method, params=(): (owed[params[0]] if method == "getpgnduepayments"
+                                                   else original(method, params))
+        with patch.object(files, "rules_for", lambda chain: SimpleNamespace(payable_gaps_known=lambda at: True)):
+            files.export(self.rpc, None, self.output)
+        rows = self.query("awards_2026.sqlite", "SELECT nick,rosette,coin,gap,prime FROM award"
+                          " JOIN miner ON miner.id=miner ORDER BY award.id")
+        a, b = files.nick(ALICE), files.nick(BOB)
+        self.assertEqual(rows, [(a, files.GOLD, 171 * COIN, 1300, str(PRIME)), (b, files.GOLD, 171 * COIN, 1300, str(PRIME)),
+                                (a, files.SILVER, 64 * COIN, 1260, str(PRIME + 2))])
+        with self.assertRaises(ValueError):
+            files.gold_gap(payload + b"\0")
 
     def test_claims_of_the_last_block_wait_for_their_payment(self):
         self.rpc.blocks[2] = self.rpc.blocks[1]

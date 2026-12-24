@@ -290,6 +290,19 @@ Outcome run(PublishedGapIndex& index)
     return outcome;
 }
 
+// A block that pays a Gold the chain owed carries the report and the gap, without a proof (Core DuePaymentPayload).
+void checkDueGold()
+{
+    const auto payload = QByteArray("PGN/DUE-GOLD-PAYMENT/1", 23) + QByteArray(32, '\x11') + field(bigEndian(1000003)) + field(bigEndian(114));
+    const auto read = decodeScripts({opReturn(ProofTag, payload)});
+    require(read.status == Status::Read && read.gaps.size() == 1, "a Gold paid without a claim is not read: " + read.problem.toStdString());
+    const auto& gap = read.gaps[0];
+    require(gap.kind == PublishedGap::Kind::Gold && gap.lower == "1000003" && gap.upper == "1000117" && gap.gap == 114 &&
+            gap.request == QString("11").repeated(32), "a Gold paid without a claim is read wrong");
+    require(decodeScripts({opReturn(ProofTag, payload + '\0')}).status == Status::Unreadable, "bytes after an owed Gold are accepted");
+    require(decodeScripts({opReturn(ProofTag, payload.chopped(1))}).status == Status::Unreadable, "a cut owed Gold is accepted");
+}
+
 void checkIndex(const QVector<Fixture>& real)
 {
     const auto plain = coinbase({QByteArray("\x00\x14", 2) + QByteArray(20, 'a')});
@@ -589,6 +602,7 @@ int main(int argc, char** argv)
         require(argc > 1, "usage: pgn-published-gaps-test <folder of real block fixtures>");
         const auto real = fixtures(QString::fromLocal8Bit(argv[1]));
         checkRealBlocks(real);
+        checkDueGold();
         const auto withNearMisses = std::find_if(real.begin(), real.end(), [](const Fixture& block) {
             return !block.json.value("expected").toObject().value("near_misses").toArray().isEmpty();
         });
