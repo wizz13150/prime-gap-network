@@ -148,7 +148,7 @@ int main(int argc, char** argv)
 
         // Receive: the proposed address is unused and is not one of Horizon's own.
         auto* address = get<QLabel>(panel, "pgn-wallet-receiving-address");
-        const auto plain = [](QLabel* label) { return QString(label->text()).remove(QRegularExpression("<[^>]*>")).remove(' '); };
+        const auto plain = [](QLabel* label) { return QString(label->text()).remove(QRegularExpression("<[^>]*>")).remove(QChar(0x200b)); };
         need(plain(address) == "tpgn1qfreshaddress", "proposed address");
         need(get<QLabel>(panel, "pgn-wallet-receiving-state")->text() == QString::fromUtf8("Robert · Not used yet"), "its state");
         get<QPushButton>(panel, "pgn-wallet-create-address")->click();

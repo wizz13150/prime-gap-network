@@ -86,7 +86,7 @@ int main(int argc, char** argv)
         press(Qt::Key_Return);
         review();
         need(see<QPushButton>(*dialog(), "pgn-wallet-review-cancel")->isDefault() && !see<QPushButton>(*dialog(), "pgn-wallet-review-send")->isEnabled(), "Cancel is the default, Send waits");
-        need(plain(*dialog(), "pgn-wallet-review-recipient").remove(' ') == stranger && text(*dialog(), "pgn-wallet-review-fee") == "0.0000015300 tPGN", "the whole address and the exact fee");
+        need(plain(*dialog(), "pgn-wallet-review-recipient").remove(QChar(0x200b)) == stranger && text(*dialog(), "pgn-wallet-review-fee") == "0.0000015300 tPGN", "the whole address and the exact fee");
         picture(window, "first-time-review");
         need(core.sent.isEmpty(), "nothing has left before the review is confirmed");
         agree();

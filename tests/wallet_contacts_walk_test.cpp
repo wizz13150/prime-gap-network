@@ -99,7 +99,7 @@ int main(int argc, char** argv)
         picture(window, "send-robert-ready");
         press(Qt::Key_Return);
         until([&] { return dialog() != nullptr; }, 1000, "Enter opens the review");
-        need(text(*dialog(), "pgn-wallet-review-name") == "Robert" && QString(text(*dialog(), "pgn-wallet-review-recipient")).remove(QRegularExpression("<[^>]*>")).remove(' ') == robert,
+        need(text(*dialog(), "pgn-wallet-review-name") == "Robert" && QString(text(*dialog(), "pgn-wallet-review-recipient")).remove(QRegularExpression("<[^>]*>")).remove(QChar(0x200b)) == robert,
              "the review shows the name and the whole address");
         need(text(*dialog(), "pgn-wallet-review-warning").startsWith("First payment"), "the first payment is said");
         picture(window, "review-first-payment-robert");
