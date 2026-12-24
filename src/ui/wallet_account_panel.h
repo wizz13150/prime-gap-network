@@ -5,6 +5,7 @@
 #include "ui/wallet_flow.h"
 #include "ui/wallet_history_view.h"
 #include "ui/wallet_send_page.h"
+#include "ui/wallet_speed_up.h"
 #include "ui/wallet_widgets.h"
 #include <QBoxLayout>
 #include <QComboBox>
@@ -84,6 +85,8 @@ private:
     void readWholeHistory();
     void exportHistory();
     void saveNote();
+    void speedUp();
+    bool followReplaced();
     QJsonObject chosenEntry() const;
     std::optional<wallet::JournalPayment> chosenPayment() const;
     std::optional<wallet::JournalPayment> chosenProof() const; // the same, when it is certain
@@ -165,7 +168,9 @@ private:
     QDateEdit *from_{}, *to_{};
     QString exportTo_; // waits for the end of the reading
     QString noteOf_;   // the transaction whose note is on screen
-    QPushButton *export_{}, *payAgain_{}, *copyProof_{};
+    QPushButton *export_{}, *payAgain_{}, *copyProof_{}, *speedUp_{};
+    QPointer<QDialog> speeding_; // belongs to the wallet it was opened for
+    QString showNext_;           // a transaction to choose in the list as soon as it is read
     QTableWidget* transactions_{};
     QPushButton *older_{}, *showBlock_{}, *copyTransaction_{}, *nameEntry_{};
     QFrame* entry_{};

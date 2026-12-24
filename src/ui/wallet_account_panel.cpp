@@ -394,8 +394,9 @@ void WalletAccountPanel::letEarningsOpen()
 void WalletAccountPanel::presentFlow()
 {
     WalletFlowModel::Reading reading;
-    // Nothing older is on its way; a thousand blocks are enough to measure the time between two.
-    for (const auto& entry : entries_) if (entry.value("confirmations").toInteger() <= 1000) reading.entries.append(withPayee(entry));
+    // Nothing older is on its way; a thousand blocks are enough to measure the time between two. Of a payment that was
+    // replaced, only the version that lives is on its way.
+    for (const auto& entry : entries_) if (entry.value("confirmations").toInteger() <= 1000 && !walletEntryReplaced(entry)) reading.entries.append(withPayee(entry));
     reading.seen = seen_;
     reading.nameOf = [this](const QString& address) {
         const auto* contact = book_.find(address);
@@ -990,9 +991,13 @@ QWidget* WalletAccountPanel::historyPage()
     copyProof_ = new QPushButton("Copy proof of payment");
     copyProof_->setObjectName("pgn-wallet-entry-proof");
     copyProof_->setToolTip("The date, the amount, the address and the transaction, ready to be pasted in a message. Your note is not in it.");
-    for (auto* button : {payAgain_, copyProof_}) { button->setProperty("walletRole", "link"); button->setCursor(Qt::PointingHandCursor); after->addWidget(button); }
+    speedUp_ = new QPushButton("Speed up\u2026");
+    speedUp_->setObjectName("pgn-wallet-entry-speed-up");
+    speedUp_->setToolTip("It waits for its block. Give it a higher fee: the same payment, never a second one.");
+    for (auto* button : {speedUp_, payAgain_, copyProof_}) { button->setProperty("walletRole", "link"); button->setCursor(Qt::PointingHandCursor); if (button != speedUp_) after->addWidget(button); }
     after->addStretch();
     card->addLayout(after);
+    card->addWidget(speedUp_, 0, Qt::AlignLeft); // a line of its own: the three don't fit side by side
     copyTransaction_ = new QPushButton("Copy transaction ID");
     copyTransaction_->setObjectName("pgn-wallet-copy-transaction");
     showBlock_ = new QPushButton("Show its block in the Explorer");
@@ -1030,6 +1035,7 @@ QWidget* WalletAccountPanel::historyPage()
         tabs_->setCurrentWidget(sendPage_);
         sendPage_->payAgain(*payment);
     });
+    connect(speedUp_, &QPushButton::clicked, this, [this] { speedUp(); });
     bindWalletCopy(copyProof_, [this] { const auto payment = chosenProof(); return payment ? paymentProof(*payment, unit_) : QString{}; });
     if (!chooseExport) chooseExport = [this] {
         const auto folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
@@ -1132,8 +1138,9 @@ void WalletAccountPanel::historyDone(HistoryReading& reading, bool more)
     historyHave_ = more ? reading.skip : int(WholeHistory);
     const auto former = std::exchange(entries_, std::move(reading.entries));
     known_ = std::move(reading.known);
-    // A payment that lost its answer may be among them, new or not.
-    const bool found = matchLostPayments();
+    // A payment that lost its answer may be among them, new or not; a payment may have been replaced by a faster one.
+    const bool followed = followReplaced(), found = matchLostPayments() || followed;
+    if (followed) sendPage_->presentPeople();
     presentFlow();
     askSeen();
     presentRequests();
@@ -1202,6 +1209,7 @@ void WalletAccountPanel::showHistoryRows(std::vector<WalletHistoryRow> rows)
     presentHistoryFilter();
     presentNews();
     if (!exportTo_.isEmpty() && !historyMore_) exportHistory();
+    if (const auto txid = std::exchange(showNext_, {}); !txid.isEmpty()) showTransaction(txid);
 }
 void WalletAccountPanel::presentHistoryFilter()
 {
@@ -1341,6 +1349,54 @@ std::optional<wallet::JournalPayment> WalletAccountPanel::paymentTold(const QJso
     if (!amount || !wallet::checkAddress(address, testnet_).valid()) return {};
     return wallet::JournalPayment{0, txid, walletKey(), QDateTime::fromSecsSinceEpoch(walletHistoryTime(entry)), {}, {}, {{address, std::abs(*amount)}}, {}};
 }
+void WalletAccountPanel::speedUp()
+{
+    const auto txid = chosenEntry().value("txid").toString();
+    if (txid.isEmpty() || light_ || speeding_) return;
+    auto* dialog = new WalletSpeedUpDialog({request_, walletTitle(), unit_, testnet_, [this] { return locked_; },
+                                            [this](const QString& problem) { return sendPage_->askPassphrase(problem); }}, txid, book_, journal_, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->onLeft = [this, txid](const QString& faster) {
+        leaving_.remove(txid); // its first version does not "fail to arrive"
+        seen_.remove(txid);
+        showNext_ = faster;
+        historyRead_.clear();
+        pending_ = 0; // what was being read was read before
+        contactsPage_->present();
+        sendPage_->presentPeople();
+        refreshWallet();
+    };
+    speeding_ = dialog;
+    dialog->open();
+}
+// The line that Horizon keeps of a payment goes with the version of it that lives: the faster one, or the first one when
+// a block took it after all. Core names the payments that share their coins; the same people and the same sums make it the
+// same payment.
+bool WalletAccountPanel::followReplaced()
+{
+    QHash<QString, QList<const QJsonObject*>> sends;
+    QStringList fallen;
+    for (const auto& entry : entries_) if (entry.value("category") == "send" && walletEntryVoid(entry) && !walletEntryRivals(entry).isEmpty()) fallen.append(entry.value("txid").toString());
+    if (fallen.isEmpty()) return false;
+    for (const auto& entry : entries_) if (entry.value("category") == "send") sends[entry.value("txid").toString()].append(&entry);
+    fallen.removeDuplicates();
+    bool moved = false;
+    const auto people = [this, &sends](const QString& txid) {
+        QStringList all;
+        for (const auto* one : sends.value(txid)) all.append(wallet::checkAddress(one->value("address").toString(), testnet_).script + ':' + QString::number(wallet::exactAtomicField(*one, "amount").value_or(0)));
+        all.sort();
+        return all;
+    };
+    for (const auto& txid : fallen) for (const auto& rival : walletEntryRivals(*sends.value(txid).first())) {
+        if (!sends.contains(rival) || walletEntryVoid(*sends.value(rival).first()) || people(rival) != people(txid)) continue;
+        for (auto& entry : entries_) if (entry.value("category") == "send" && entry.value("txid") == txid) entry.insert("faster", rival);
+        leaving_.remove(txid);
+        const auto fee = wallet::exactAtomicField(*sends.value(rival).first(), "fee");
+        moved = journal_.replaced(txid, rival, fee ? std::optional(std::abs(*fee)) : std::nullopt) || moved;
+        break;
+    }
+    return moved;
+}
 void WalletAccountPanel::saveNote()
 {
     if (noteOf_.isEmpty() || entryNote_->text() == journal_.note(noteOf_)) return;
@@ -1366,6 +1422,8 @@ void WalletAccountPanel::presentEntry()
     nameEntry_->setVisible(there && !contact && wallet::checkAddress(payee, testnet_).valid());
     const auto payment = chosenPayment();
     payAgain_->setVisible(payment && !readOnly_);
+    // The Mining wallet shows a payment once it is in a block: there is nothing left to hurry then.
+    speedUp_->setVisible(!light_ && !readOnly_ && entry.value("category") == "send" && entry.value("confirmations").toInteger(-1) == 0 && !walletEntryVoid(entry));
     entryName_->setVisible(there && (contact || entry.value("payee_probable").toBool()));
     if (entryName_->isVisibleTo(entry_)) entryName_->setText((entry.value("payee_probable").toBool() ? QString("Probably to <b>%1</b>: found by its amount and its hour") : QString("To <b>%1</b>")).arg(contact ? contact->name.toHtmlEscaped() : QString("this address")));
     // A payment matched by its likeness proves nothing, unless the wallet itself names the one it paid.
@@ -1387,7 +1445,8 @@ void WalletAccountPanel::presentEntry()
     const auto style = walletMonoStyle(18, walletEntryColor(entry).name());
     if (entryAmount_->styleSheet() != style) entryAmount_->setStyleSheet(style);
     const auto confirmations = entry.value("confirmations").toInteger();
-    entryFacts_->present(entryState_, entry.value("category") == "immature"
+    entryFacts_->present(entryState_, walletEntryState(entry) == "Replaced" ? QString("Replaced by a payment with a higher fee")
+        : entry.value("category") == "immature"
         ? "It can be spent " + walletClockWords(QDateTime::currentSecsSinceEpoch() + qint64((WalletRewardConfirmations - confirmations) * flow_->model().blockSeconds()))
         : confirmations > 0 ? (confirmations == 1 ? QString("1 confirmation") : QString("%1 confirmations").arg(confirmations)) : walletEntryState(entry));
     const auto when = walletHistoryTime(entry);
@@ -1484,6 +1543,8 @@ void WalletAccountPanel::resetDisplayedWallet()
     search_->clear();
     period_->setCurrentIndex(0);
     exportTo_.clear();
+    showNext_.clear();
+    delete speeding_; // a payment of the former wallet is not signed any more; one that is leaving is still written down
     noteOf_.clear();
     kinds_->button(0)->setChecked(true);
     addresses_->setRowCount(0);

@@ -191,6 +191,23 @@ bool PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
     }
     return false;
 }
+bool PaymentJournal::replaced(const QString& former, const QString& txid, std::optional<qint64> fee)
+{
+    if (former.isEmpty() || txid.isEmpty() || former == txid || !payment(former) || payment(txid) || !startWriting()) return false;
+    SqlQuery q{SqlBase(database_)};
+    q.prepare("UPDATE payment SET txid=?,fee=COALESCE(?,fee) WHERE txid=?");
+    q.addBindValue(txid);
+    q.addBindValue(fee ? QVariant(qlonglong(*fee)) : QVariant{});
+    q.addBindValue(former);
+    bool good = q.exec();
+    const auto text = note(former);
+    const bool writes = !text.isEmpty() && note(txid).isEmpty();
+    if (good && writes) good = writeNote(txid, text);
+    q.finish();
+    if (endWriting(good)) return true;
+    if (writes) notes_.remove(txid);
+    return false;
+}
 void PaymentJournal::drop(qint64 id)
 {
     if (!id) return;
