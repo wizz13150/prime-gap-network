@@ -88,7 +88,7 @@
       bar.className = "svg-tools zoom"; bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Zoom the picture");
       bar.innerHTML = '<button type="button" data-svgz="left" aria-label="Move left">←</button><button type="button" data-svgz="right" aria-label="Move right">→</button>' +
         '<button type="button" data-svgz="up" aria-label="Move up">↑</button><button type="button" data-svgz="down" aria-label="Move down">↓</button>' +
-        '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Show all</button>' +
+        '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Show all</button><button type="button" data-enlarge aria-pressed="false">Enlarge</button>' +
         '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · double-click shows everything</span>';
       const holder = svg.closest(".viz-scroll") || svg;
       holder.before(bar);
@@ -164,6 +164,39 @@
     close.closest(".picked").remove();
   });
 
+  // ---- Any picture over the whole tab, with its own zoom, its values and its notes. Escape, the same key or another view brings it back.
+  let large = null;  // {pane, place, from}: found again when a new block draws the view again
+  const bars = pane => [...pane.querySelectorAll(".svg-tools.zoom")], frameOf = bar => bar.closest(".plate") || bar.parentElement;
+  // The key of a common chart stands on its title line; the others have it in the corner of the picture.
+  const enlargeKey = bar => bar?.querySelector("[data-enlarge]") || bar?.closest("[data-plate]")?.querySelector("[data-enlarge]"), barOf = key => key.closest(".svg-tools") || key.closest("[data-plate]").querySelector(".svg-tools.zoom");
+  const shape = () => {
+    const bar = large && !large.pane.hidden ? bars(large.pane)[large.place] : null, frame = bar && frameOf(bar);
+    for (const old of document.querySelectorAll(".lens-large")) if (old !== frame) old.classList.remove("lens-large");
+    for (const b of document.querySelectorAll('[data-enlarge][aria-pressed="true"]')) if (barOf(b) !== bar) { b.setAttribute("aria-pressed", "false"); b.textContent = "Enlarge"; }
+    document.documentElement.classList.toggle("lens-large-open", !!frame);
+    if (!frame) { large = null; return; }
+    if (frame.classList.contains("lens-large")) return;
+    const holder = bar.nextElementSibling, svg = holder.matches("svg") ? holder : holder.querySelector("svg"), key = enlargeKey(bar);
+    const [, , w, h] = svg.dataset.lensBox ? JSON.parse(svg.dataset.lensBox) : viewBoxOf(svg);
+    // A picture taller than the tab (one row under the other) never gets smaller than it was in the page.
+    frame.style.setProperty("--lens-least", svg.getBoundingClientRect().width + "px"); frame.style.setProperty("--lens-ratio", w / h); frame.classList.add("lens-large");
+    // What stands around the picture keeps its room; the picture takes the rest, and never less than a third of the tab.
+    frame.style.setProperty("--lens-around", Math.min(innerHeight * 2 / 3, frame.scrollHeight - svg.getBoundingClientRect().height) + "px");
+    key.setAttribute("aria-pressed", "true"); key.textContent = "Close";
+  };
+  const enlarge = bar => {
+    const back = large;
+    large = bar ? {pane: paneOf(bar), place: bars(paneOf(bar)).indexOf(bar), at: scrollY} : null;
+    unhot(); shape();
+    if (large) { enlargeKey(bar).focus(); return; }
+    if (!back || back.pane.hidden) return;
+    scrollTo(0, back.at); enlargeKey(bars(back.pane)[back.place])?.focus({preventScroll: true});
+  };
+  document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-enlarge]"); if (b) enlarge(b.getAttribute("aria-pressed") === "true" ? null : barOf(b)); });
+  document.addEventListener("keydown", ev => { if (ev.key === "Escape" && large) { ev.preventDefault(); ev.stopPropagation(); enlarge(null); } }, true);
+  // The keyboard stays in what is on screen.
+  document.addEventListener("focusin", ev => { const frame = document.querySelector(".lens-large"); if (frame && !frame.contains(ev.target)) frame.querySelector('[data-enlarge][aria-pressed="true"]')?.focus(); });
+
   // ---- 3. Settings kept from one opening to the next, per chain.
   const skip = /^(micro-ticket|section-gap|proof-gap|live-row|records-find|registry-bin)$/;
   const controls = pane => [...pane.querySelectorAll("select[id], input[id]")].filter(c => !skip.test(c.id) && c.type !== "search" && c.type !== "text" && c.type !== "hidden");
@@ -229,7 +262,7 @@
   };
   // ---- Follow the panes.
   const touch = queued(pane => {
-    enhance(pane); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
+    enhance(pane); if (large?.pane === pane) shape(); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
     const id = kept()?.name("x");
     if (pane.hidden || !id || pane.dataset.lensRestored === id) return;
     // Options of some lists arrive with the data: ask again on the next changes, ten times at most.
