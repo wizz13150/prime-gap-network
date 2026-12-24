@@ -195,9 +195,9 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     total_->setObjectName("pgn-wallet-send-total");
     leftAfter_ = facts_->add("Left after", "—", true);
     leftAfter_->setObjectName("pgn-wallet-send-left");
-    feeRoll_ = new WalletRoll(feeFact_);
-    totalRoll_ = new WalletRoll(total_);
-    leftRoll_ = new WalletRoll(leftAfter_);
+    feeTold_.roll = new WalletRoll(feeFact_);
+    totalTold_.roll = new WalletRoll(total_);
+    leftTold_.roll = new WalletRoll(leftAfter_);
     summaryBox->addWidget(facts_);
     auto* side = new QVBoxLayout;
     side->setSpacing(12);
@@ -612,15 +612,21 @@ void WalletSendPage::presentSummary()
     amount_->setText(sum > 0 ? money(sum) : QString("—"));
     const bool heavy = plan_ && plan_->fee > sum / 10;
     setWalletRole(feeFact_, heavy || !planError_.isEmpty() ? "attention" : "value");
-    // What the wallet has just answered turns into place; what is not known any more is only written.
-    const auto write = [this](WalletRoll* roll, QLabel* label, const QString& words) {
+    // From the figure the wallet gave before to the one it gives now: only the digits that differ turn. While it is
+    // asked, and for the first figure of a form, the words are only written.
+    const auto write = [this](Told& told, QLabel* label, const QString& words) {
+        if (!asked()) told.last.clear();
         if (label->text() == words) return;
-        if (plan_ && stage_ == Stage::Editing) roll->change([&] { label->setText(words); }, 260); else label->setText(words);
+        told.roll->movement().finish(); // a figure that no longer holds leaves at once
+        const bool turns = plan_ && stage_ == Stage::Editing && !told.last.isEmpty() && told.last != words;
+        if (turns) label->setText(told.last); // never painted: the start of the movement
+        if (turns) told.roll->change([&] { label->setText(words); }, 260); else label->setText(words);
+        if (plan_) told.last = words;
     };
-    write(feeRoll_, feeFact_, plan_ ? money(plan_->fee) + (heavy ? " · high for this amount" : "") : !planError_.isEmpty() ? planError_
+    write(feeTold_, feeFact_, plan_ ? money(plan_->fee) + (heavy ? " · high for this amount" : "") : !planError_.isEmpty() ? planError_
         : asked() ? QString("Asking the wallet…") : QString("—"));
-    write(totalRoll_, total_, plan_ ? money(plan_->total()) : QString("—"));
-    write(leftRoll_, leftAfter_, plan_ && whole_ ? shownMoney(formatAtomicPgn(std::max<qint64>(0, *whole_ - plan_->total()))) + " " + unit_ : QString("—"));
+    write(totalTold_, total_, plan_ ? money(plan_->total()) : QString("—"));
+    write(leftTold_, leftAfter_, plan_ && whole_ ? shownMoney(formatAtomicPgn(std::max<qint64>(0, *whole_ - plan_->total()))) + " " + unit_ : QString("—"));
     static constexpr const char* names[]{"Review payment…", "Review payment…", "Signing…", "Sending…"};
     send_->setMinimumWidth(stage_ == Stage::Editing ? 0 : send_->width()); // the shorter words do not make it shrink
     send_->setText(names[int(stage_)]);

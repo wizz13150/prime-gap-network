@@ -695,17 +695,16 @@ QWidget* WalletAccountPanel::receivePage()
     connect(forget, &QPushButton::clicked, this, [this] { if (const auto one = chosenRequest()) { journal_.forgetRequest(one->id); presentRequests(); } });
 
     bindWalletCopy(copyAddress_, [this] { return shownAddress_; });
-    auto* made = new WalletOutline(address_);
     connect(addresses_, &QTableWidget::currentCellChanged, this, [this](int at) {
         if (at < 0 || !addresses_->item(at, 1) || !addresses_->item(at, 2)) return;
         showAddress(addresses_->item(at, 1)->text(), addresses_->item(at, 0)->data(Qt::UserRole).toString(), addresses_->item(at, 2)->text());
     });
-    connect(generate_, &QPushButton::clicked, this, [this, made] {
+    connect(generate_, &QPushButton::clicked, this, [this] {
         generate_->setEnabled(false);
         const auto provider = providerGeneration_;
         const auto label = label_->text().trimmed();
         const QPointer<WalletAccountPanel> weak(this);
-        request_("getnewaddress", {label, "bech32"}, [weak, provider, label, made](QJsonValue value, QString error) {
+        request_("getnewaddress", {label, "bech32"}, [weak, provider, label](QJsonValue value, QString error) {
             if (!weak || weak->providerGeneration_ != provider) return;
             weak->generate_->setEnabled(true);
             if (error.isEmpty() && (!value.isString() || value.toString().isEmpty())) error = "The wallet did not return an address.";
@@ -716,7 +715,10 @@ QWidget* WalletAccountPanel::receivePage()
             }
             weak->label_->clear();
             weak->showAddress(value.toString(), label, "Not used yet");
-            made->close();
+            auto* card = weak->address_->parentWidget();
+            if (!weak->made_) weak->made_ = new WalletOutline(card);
+            if (card->layout()) card->layout()->activate(); // the place of the new words, before the outline goes round them
+            weak->made_->close(weak->address_->geometry().adjusted(-9, -5, 9, 5));
             weak->refreshWallet();
         });
     });

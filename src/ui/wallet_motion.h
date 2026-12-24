@@ -173,8 +173,9 @@ public:
         hide();
         motion_.onDone = [this] { hide(); };
     }
-    void close() { play(false); }
-    void stop() { play(true); }
+    // `on`: the part of the widget it goes round, a row for example; else all of it.
+    void close(const QRect& on = {}) { play(false, on); }
+    void stop() { play(true, {}); }
     bool wrong() const { return wrong_; }
     motion::Motion& movement() { return motion_; }
 protected:
@@ -186,12 +187,12 @@ protected:
         motion::drawEdge(p, QRectF(rect()).adjusted(1, 1, -1, -1), 8, 0, wrong_ ? 1 : motion::soft(motion::part(ms, 0, 420)), motion::faded(wrong_ ? ink::Amber : ink::Mint, wrong_ ? motion::part(ms, 0, 120) * (1 - motion::part(ms, 1000, StopMs)) : 1 - motion::part(ms, 600, CloseMs)), 2);
     }
 private:
-    void play(bool wrong)
+    void play(bool wrong, const QRect& part)
     {
         wrong_ = wrong;
         auto* on = parentWidget();
         if (walletAmountsHidden() || !motion::Motion::possible(on)) return motion_.finish();
-        setGeometry(on->rect());
+        setGeometry(part.isNull() ? on->rect() : part);
         show();
         raise();
         motion_.play(wrong ? StopMs : CloseMs, QEasingCurve::Linear);

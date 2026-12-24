@@ -92,5 +92,7 @@ private:
     QPushButton *copyMine_{};
     QString mine_;
     WalletNotice* notice_{};
+    WalletOutline* arrived_{}; // goes once round the row of a contact that has just been saved
+    void welcome(const wallet::Contact& contact);
 };
 }

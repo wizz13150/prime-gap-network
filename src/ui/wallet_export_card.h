@@ -90,7 +90,7 @@ private:
             if (parentWidget()->isVisible()) { show(); raise(); }
         } else opens_ = false;
         step_ = step;
-        motion_.play(StepMs, step == Step::Leaving ? motion::leave() : motion::enter());
+        motion_.play(walletAmountsHidden() ? 0 : StepMs, step == Step::Leaving ? motion::leave() : motion::enter());
         update();
     }
     Step step_ = Step::None;

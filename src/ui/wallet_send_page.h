@@ -142,7 +142,8 @@ private:
     std::optional<qint64> lowestFee_; // atoms for 1,000 bytes
     QTimer planClock_;
     QList<Row*> rows_;
-    WalletRoll *feeRoll_{}, *totalRoll_{}, *leftRoll_{};
+    struct Told { WalletRoll* roll{}; QString last; }; // the last figure the wallet gave for this form
+    Told feeTold_, totalTold_, leftTold_;
     QHash<QLineEdit*, QString> before_; // what an amount was before the last key
 
     WalletNotice* lostNotice_{};

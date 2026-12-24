@@ -14,6 +14,7 @@
 struct FakeCore {
     using Done = std::function<void(QJsonValue, QString)>;
     QString name = "PGN", tip = "tip1", sendError, feeError, silence, failure; // silence: this method never answers; failure: it answers with an error
+    QString made; // the next receiving address
     bool reachable = true, locked{}, unlocked{}, waits{}; // waits: the answer to a payment comes when the test calls `held`
     Done held;
     QJsonArray coins, inputs; // of listunspent; those asked by the last payment
@@ -84,6 +85,7 @@ struct FakeCore {
             for (int i = args[2].toInt(); i < std::min<int>(int(entries.size()), args[2].toInt() + args[1].toInt()); ++i) page.append(entries[i]);
             return done(page, {});
         }
+        if (method == "getnewaddress") return done(made, {});
         if (method == "signmessage") return locked && !open ? done({}, "Core RPC error (-13): Error: Please enter the wallet passphrase with walletpassphrase first.") : done("signed:" + args[0].toString().left(12) + ':' + args[1].toString(), {});
         if (method == "verifymessage") return done(args[1].toString() == "signed:" + args[0].toString().left(12) + ':' + args[2].toString(), {});
         if (method == "listunspent") return done(coins, {});
