@@ -389,6 +389,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView broad([&](int,NetworkWorkView::Result consume){consume(broadPage,{});},[&](const QString&,NetworkWorkView::Result){need(false,"wide95bit page needs no detail read");});broad.resize(640,800);broad.show();for(int n=0;n<6;++n)app.processEvents();broad.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);app.processEvents();
  auto* broadTable=broad.findChild<QTableWidget*>("pgn-network-ticket-table");const auto broadCount=pgn::ui::positionFormats(last);QString broadText;
  for(QTreeWidgetItemIterator item(broad.findChild<QTreeWidget*>());*item;++item)if((*item)->text(0)=="Positions")broadText=(*item)->text(1);
+ broadText.replace(QChar(0x00a0),QChar(0x20));  // "×" never stands alone at the end of a line
  {
   // Rosettes and their badges stay inside their row: the row above, drawn again under the pointer, wiped what stood on it (Alex, 23 Dec 2026).
   auto* column=broad.findChild<QTableWidget*>("pgn-network-ticket-table");auto* painterOf=column->itemDelegateForColumn(7);
@@ -411,7 +412,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(bool(answer),"the node is still being asked");answer(next,{});app.processEvents();need(rows->rowCount()==0,"the answer of the node replaces them");
   slow.showKept(kept);need(rows->rowCount()==0,"never shown again after an answer");
  }
- need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
+ need(broadText==broadCount.inlineText().replace(QChar(0x00a0),QChar(0x20)),"exact95bit quantity remains in evidence");
  need(broadTable->item(0,1)->text()=="0"&&broadTable->item(0,1)->toolTip().contains("[0, "+last+")"),"the range start is shown and the exact95bit interval stays in the tooltip");
  // Robert (13 Dec 2026): range starts in scientific notation, and the best Gold merit of each range.
  need(pgn::ui::ticketRangeStartText("150184500000000000000")=="1.501845e20"&&pgn::ui::ticketRangeStartText("100000000000000000000")=="1e20"&&pgn::ui::ticketRangeStartText("123456789012345")=="~1.23456789e14"&&pgn::ui::ticketRangeStartText("12345")=="12345","range starts in scientific notation");
