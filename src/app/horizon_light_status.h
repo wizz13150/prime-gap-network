@@ -301,15 +301,19 @@ public:
         for (qsizetype source = 0; source < merge->order.size(); ++source) collectWork(merge, source);
     }
 
+    // The longest a page of the whole list may take while its bytes keep coming; a silence is cut long before.
+    qint64 workTransferMs = 60000;
+
     // The whole list of the tickets in progress, merged, in one reading: each node gives its own list once, from its first
     // page to its first settled ticket. A node whose first page has not moved is asked nothing more, except once a minute,
     // because an audit of an older ticket changes neither that page nor its revision.
     //   held: the "list" number of the answer the caller still shows, 0 for none or for a list from elsewhere. {"same": true}
     //         answers only for that very list, when nothing moved.
-    //   heard: called at each page received; false ends the reading there, and the caller gets no answer.
+    //   heard: called each time something of a page comes in; false ends the reading there, and the caller gets no answer.
     // The answer also says "list" (its number), "requests" (the most asked of one node), "nodes" (who answered), "asked" and
     // "absent" (how many nodes were asked, how many gave no list) and "missing" (why a node that answered did not give all of
-    // its tickets; not there when it did). With an error, "answered" says that a node did answer, but not with a usable list.
+    // its tickets; not there when it did). With an error, "answered" says that a node did answer, but not with a usable list,
+    // and "slow" that a page was still coming in when its time ran out.
     void readWorkList(int most, qint64 held, std::function<bool()> heard, std::function<void(QJsonObject, QString)> consume)
     {
         if (!ready() || m_tip.isEmpty()) {
@@ -495,10 +499,11 @@ private:
     QString m_workListed;
     qint64 m_workList = 0;
     bool m_workAnswered = false;   // the last work page: a verified node answered, whatever it said
+    bool m_workSlow = false;       // the last work page was still coming in when its time ran out
 
     struct WorkRound
     {
-        struct Node { wallet::PublicWorkSource source; QJsonObject face; QString missing; int asked = 0; bool usable = false, kept = false, again = false, answered = false; };
+        struct Node { wallet::PublicWorkSource source; QJsonObject face; QString missing; int asked = 0; bool usable = false, kept = false, again = false, answered = false, slow = false; };
         int most = 0;
         qint64 held = 0;
         bool again = false, ended = false;
@@ -536,9 +541,10 @@ private:
             if (!error.isEmpty()) {
                 // The pages already read of this node stay; a node that gave none is left out, as in tab 02.
                 node.answered = m_workAnswered;
+                node.slow = m_workSlow;
                 node.usable = !node.source.view.isEmpty();
                 node.source.pendingPrefixOnly = node.usable;
-                if (node.usable) node.missing = QStringLiteral("your node did not give the others");
+                if (node.usable) node.missing = node.slow ? QStringLiteral("your node is too slow to give the others") : QStringLiteral("your node did not give the others");
             } else {
                 if (offset == 0) {
                     node.face = wallet::publicWorkFace(view.value("state").toObject(), view.value("audits").toArray());
@@ -572,6 +578,9 @@ private:
                 }
             }
             if (--round->waiting == 0) endWorkRound(round);
+        }, [round] {
+            // Every piece that comes in is a sign of life, not only the end of a page.
+            if (!round->ended && !round->heard()) round->ended = true;
         });
     }
 
@@ -590,12 +599,13 @@ private:
         QStringList nodes;
         QString missing;
         int requests = 0;
-        bool kept = true, answered = false;
+        bool kept = true, answered = false, slow = false;
         for (qsizetype i = 0; i < round->nodes.size(); ++i) {
             const auto& node = round->nodes.at(i);
             requests = std::max(requests, node.asked);
             if (!node.usable) {
                 answered = answered || node.answered;
+                slow = slow || node.slow;
                 m_workShelves.remove(round->order.at(i));
                 continue;
             }
@@ -613,7 +623,7 @@ private:
             m_workShelves.insert(round->order.at(i), shelf);
         }
         if (sources.isEmpty()) {
-            round->consume(QJsonObject{{"answered", answered}}, QString::fromLatin1(workUnavailable));
+            round->consume(QJsonObject{{"answered", answered}, {"slow", slow}}, QString::fromLatin1(workUnavailable));
             return;
         }
         std::sort(nodes.begin(), nodes.end());
@@ -639,7 +649,7 @@ private:
     }
 
     void readWorkPage(const QList<qsizetype>& order, const QString& kind, int offset, int limit, const QString& id,
-                      std::function<void(QJsonObject, QString)> consume)
+                      std::function<void(QJsonObject, QString)> consume, std::function<void()> progress = {})
     {
         auto request = m_request;
         auto url = request.url();
@@ -654,6 +664,7 @@ private:
                  consume = std::move(consume)](QNetworkReply& reply, bool pinned) {
             const auto unavailable = QString::fromLatin1(workUnavailable);
             // An HTTP refusal is an answer; a cut, a timeout or an unreachable address is none.
+            m_workSlow = reply.error() != QNetworkReply::NoError && reply.property("pgn_work_slow").toBool();
             m_workAnswered = pinned && reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() > 0 &&
                 (reply.error() == QNetworkReply::NoError || reply.error() >= QNetworkReply::ContentAccessDenied);
             if (!pinned || !validResponse(reply, MaxAtlasBytes) || tip != m_tip || height != m_height) {
@@ -684,7 +695,7 @@ private:
             m_workFailure.clear();
             const auto error = wallet::validatePublicWorkSnapshot(view, m_genesis, kind, offset, limit, id);
             consume(error.isEmpty() ? view : QJsonObject{}, error);
-        }, QJsonDocument(payload).toJson(QJsonDocument::Compact), order, 0);
+        }, QJsonDocument(payload).toJson(QJsonDocument::Compact), order, 0, false, std::move(progress));
     }
 
     void collectWork(const std::shared_ptr<WorkMerge>& merge, qsizetype source)
@@ -797,7 +808,8 @@ private:
     }
 
     void readAt(QNetworkRequest request, qint64 limit, std::function<void(QNetworkReply&, bool)> consume,
-                QByteArray body, QList<qsizetype> order, qsizetype attempt, bool exactWorkPeerUnavailable = false)
+                QByteArray body, QList<qsizetype> order, qsizetype attempt, bool exactWorkPeerUnavailable = false,
+                std::function<void()> progress = {})
     {
         const auto index = order.at(attempt);
         const auto& endpoint = m_endpoints.at(index);
@@ -829,19 +841,26 @@ private:
         reply->setReadBufferSize(limit + 1);
         auto* patience = new QTimer(reply);
         patience->setSingleShot(true);
+        patience->setTimerType(Qt::PreciseTimer);
         connect(patience, &QTimer::timeout, reply, [reply] { if (reply->isRunning()) reply->abort(); });
         patience->start(ReplySilentMs);
         // A page of tickets on a slow line: what is cut is a silence of three seconds, not an answer that is coming in.
+        // progress: somebody follows the bytes of this page, which may then take as long as they keep coming, a minute at most.
         if (url.path() == QStringLiteral("/v1/work-view"))
-            connect(reply, &QNetworkReply::downloadProgress, patience, [patience, waited](qint64 received, qint64) {
-                if (received > 0) patience->start(int(std::clamp<qint64>(WorkPageMs - waited.elapsed(), 0, ReplySilentMs)));
+            connect(reply, &QNetworkReply::downloadProgress, patience,
+                    [reply, patience, waited, progress, most = progress ? workTransferMs : WorkPageMs](qint64 received, qint64) {
+                if (received <= 0) return;
+                const auto left = std::clamp<qint64>(most - waited.elapsed(), 0, ReplySilentMs);
+                reply->setProperty("pgn_work_slow", left < ReplySilentMs);
+                patience->start(int(left));
+                if (progress) progress();
             });
         connect(reply, &QIODevice::readyRead, this, [reply, limit] {
             if (reply->bytesAvailable() > limit) reply->abort();
         });
         connect(reply, &QNetworkReply::finished, this, [this, reply, index, limit, request, handshakePin,
                 endpoint, consume = std::move(consume), body = std::move(body), order, attempt,
-                exactWorkPeerUnavailable, waited, host = endpoint.origin.host()]() mutable {
+                exactWorkPeerUnavailable, waited, progress, host = endpoint.origin.host()]() mutable {
             // Without the handshake signal, a changed key needs its own public verification.
             const bool pinned = handshakePin->has_value() ? **handshakePin : checkPin(*reply, endpoint, false).value_or(false);
             const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -877,7 +896,7 @@ private:
                 nameOperations.contains(QJsonDocument::fromJson(body).object().value("method").toString());
             if ((temporarilyUnavailable || missingExactWork || unsupportedName) && attempt + 1 < order.size()) {
                 const bool incomplete = exactWorkPeerUnavailable || (!requestId.isEmpty() && temporarilyUnavailable);
-                readAt(request, limit, std::move(consume), std::move(body), std::move(order), attempt + 1, incomplete);
+                readAt(request, limit, std::move(consume), std::move(body), std::move(order), attempt + 1, incomplete, std::move(progress));
             } else {
                 if (verifiedHead) m_preferred = index;
                 consume(*reply, pinned && !(missingExactWork && exactWorkPeerUnavailable));

@@ -82,7 +82,7 @@ struct Node
                     if (drip && !isStatus && !isBacklog) {
                         const auto piece = answer.size() / 5 + 1;
                         for (int k = 0; k < (cut ? 1 : 5); ++k)
-                            QTimer::singleShot(k * drip, socket, [socket, answer, piece, k] {
+                            QTimer::singleShot(k * drip, Qt::PreciseTimer, socket, [socket, answer, piece, k] {
                                 socket->write(answer.mid(k * piece, piece));
                                 if (k == 4) socket->disconnectFromHost();
                             });
@@ -177,13 +177,14 @@ public:
 
     // The whole list in one reading, as the Block Explorer asks it. stop: the reader leaves after so many pages.
     qint64 last = 0;   // the list the caller holds
+    int signs = 0;     // signs of life heard
     QJsonObject list(QString& error, bool known = false, int stop = -1)
     {
         QEventLoop loop;
         QJsonObject result;
         bool done = false;
         int heard = 0;
-        status->readWorkList(5000, known ? last : 0, [&] { if (stop >= 0 && heard >= stop) { QTimer::singleShot(300, &loop, &QEventLoop::quit); return false; } ++heard; return true; },
+        status->readWorkList(5000, known ? last : 0, [&] { if (stop >= 0 && heard >= stop) { QTimer::singleShot(300, &loop, &QEventLoop::quit); return false; } ++heard; ++signs; return true; },
                              [&](QJsonObject value, QString issue) { result = value; error = issue; done = true; loop.quit(); });
         QTimer::singleShot(15000, &loop, &QEventLoop::quit);
         if (!done) loop.exec();
@@ -339,6 +340,11 @@ int main(int argc, char** argv)
       Node a(tls); fill(a, 1, 4, 100); Horizon h({a.origin()}, certificate); QString error; QElapsedTimer t; a.drip = 1000; t.start(); auto list = h.list(error);
       check(error.isEmpty() && list.value("leases").toArray().size() >= 4 && t.elapsed() > 3500, QString("a page that takes %1 ms to come in is cut: %2").arg(t.elapsed()).arg(error));
       a.cut = true; t.restart(); list = h.list(error); check(!error.isEmpty() && !list.value("answered").toBool() && t.elapsed() < 5000, QString("a page that stops coming in is waited for %1 ms").arg(t.elapsed()));
+      // More than ten seconds with a piece every 2.6: slow, never silent. Every piece is a sign of life. Past its time, it is said to be slow.
+      a.cut = false; a.drip = 2600; h.signs = 0; t.restart(); list = h.list(error); check(error.isEmpty() && t.elapsed() > 10100, QString("a page that still comes in after ten seconds is cut at %1 ms: %2").arg(t.elapsed()).arg(error));
+      check(h.signs >= 4, QString("%1 sign(s) of life for a page in five pieces").arg(h.signs));
+      h.status->workTransferMs = 4000; a.drip = 1500; list = h.list(error); check(!error.isEmpty() && list.value("slow").toBool(), "a node too slow is taken for a silence"); h.status->workTransferMs = 60000;
+      a.drip = 1000; a.cut = true; list = h.list(error); check(!error.isEmpty() && !list.value("slow").toBool(), "a silence is taken for slowness");
       a.cut = false; a.drip = 0; a.status = 503; list = h.list(error); check(!error.isEmpty() && list.value("answered").toBool(), "a refusal is taken for a silence");
       a.status = 200; a.server.close(); list = h.list(error); check(!error.isEmpty() && !list.value("answered").toBool(), "a node that is gone is said to answer"); }
     // Alex, 20 Dec 2026: at the start Horizon knows one node. Its reservation and its signed report were two rows of the
