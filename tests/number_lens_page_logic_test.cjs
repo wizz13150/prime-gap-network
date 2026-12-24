@@ -115,7 +115,7 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   page.exportAsk(bare());
   check(page.clock.at(-1)?.after === 15000, "an export without an answer waits for ever");
   page.clock.at(-1)?.run();
-  check(/did not answer/.test(page.text()), "an export without an answer is not said");
+  check(/has not answered yet/.test(page.text()) && !/no file/i.test(page.text()), "an export without an answer is not said, or the page claims what it cannot know");
   page = open();
   page.exportAsk(bare());
   page.say({key: "published-csv", status: "naming"});
@@ -238,21 +238,32 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation: 1, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
       rows: Array.from({length: N}, (_, i) => [i + 1, i % 5 ? "near" : "gold", hash(i), String(start(i) + BigInt(1 + 2 * (i * 7919 % 400000000))), 600 + 2 * (i * 31 % 400)])});
     let long = 0;
+    // The tickets are joined to their gaps once per reading, and no view changes their order.
+    const joined = win.pgnScience.ticketRows(), places = joined.map(r => r.t).join();
+    // A screen has some thousand columns of pixels: no picture holds one shape per ticket, and no list one line per ticket.
+    const marks = text => (String(text || "").match(/<(rect|circle|path|option)\b/g) || []).length;
     for (const id of listed) {
+      for (const name of Object.keys(svgs)) delete svgs[name];
+      bodies["micro-ticket"] = undefined;
       context.current = {view: [id]}; bodies[id + "-body"] = undefined;
       const began = performance.now();
       try { win.pgnScienceShow(id); } catch (error) { check(false, `${id} with a long chain: ${error.message}`); continue; }
       const drawnHere = bodies[id + "-body"]?.innerHTML || "", wrong = /could not be drawn: ([^<]*)/.exec(drawnHere);
       check(!wrong, `${id} with a long chain: ${wrong?.[1]}`);
       if (drawnHere && !wrong) long++;
+      const most = Math.max(marks(drawnHere), marks(bodies["micro-ticket"]?.innerHTML), ...Object.values(svgs).map(svg => marks(svg?.innerHTML)));
+      check(most <= 12000, `${id} with a long chain: ${most} shapes or lines in one picture`);
       if (process.env.PGN_LENS_TIMES) console.log(id, Math.round(performance.now() - began), "ms", drawnHere.length);
     }
+    check(win.pgnScience.ticketRows() === joined && joined.length === N, "the list of tickets is built again without a new reading");
+    check(joined.map(r => r.t).join() === places, "a view changes the order of the tickets for the others");
     // Exact checks finds the report of every gap in one walk: none is missing, then exactly the two taken away.
     const checked = () => { context.current = {view: ["method"]}; win.pgnScienceShow("method"); return /([\d,]+ gaps?) comes? from a ticket whose report is not revealed yet: ([^.]*)/.exec(bodies["method-body"].innerHTML)?.slice(1).join(" · "); };
     const all = win.pgnLive.rows;
     check(checked() === undefined, "a gap is said to have no report: " + checked());
     win.pgnLive.rows = all.filter((r, i) => i !== 6 && i !== N - 1);
     check(checked() === "2 gaps · ticket 7, ticket " + win.pgnNumber.format(N), "the gaps without a report are not found: " + checked());
+    check(win.pgnScience.ticketRows().length === N - 2, "the list of tickets does not follow a new reading");
     win.pgnLive.rows = all;
     // Every report of this computer, in the view of the ceiling.
     win.pgnLensChannel({channel: "declared", status: "ready", rows: Array.from({length: N}, (_, i) => [hash(i), String(start(i)), "", String(90 + i % 60), Math.min(100, 90 + i % 60)])});

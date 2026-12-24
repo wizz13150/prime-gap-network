@@ -82,13 +82,18 @@ protected:
         refreshDisclosures();
         if (std::exchange(extremesWanted_, false)) refreshExtremes(false);
     }
-    // A page out of sight still asks: its questions wait, in their order, until the tab is back.
+    // A page out of sight still asks: its questions wait until the tab is back. A file asked just before the tab was left is
+    // answered at once, so that the page does not say that nothing came: its dialog opens at the return.
     void receive(const QJsonObject& message) {
         if (isVisible() || !shownOnce_) return handle(message);
-        if (message.contains("rows") || !hidden_.contains(message)) hidden_.append(message);
+        hidden_.keep(message);
+        const auto event = message.value("event").toString();
+        const bool file = event == "export" || event == "export-findings" || event == "export-selection";
+        if (file && (message.value("first").toBool() || !message.contains("rows")))
+            present({{"channel", "export"}, {"key", event == "export-findings" ? QStringLiteral("findings") : message.value("key").toString()}, {"status", "naming"}});
     }
     void shownAgain() {
-        for (const auto& message : std::exchange(hidden_, {})) handle(message);
+        for (const auto& message : hidden_.take()) handle(message);
         if (ready_ && (!attempted_.isValid() || attempted_.hasExpired(20000))) refresh();
         if (ready_ && (!disclosed_.isValid() || disclosed_.hasExpired(60000))) refreshDisclosures();
     }
@@ -388,17 +393,29 @@ protected:
     // The comparisons of the chain change only with its blocks and its revealed tickets. The same ones are shown again as
     // they were; they used to be computed anew at every reading.
     void analyseChain(const science::PublishedGapSnapshot& snapshot) {
-        QStringList starts;
-        for (const auto& row : snapshot_.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
-        const auto key = snapshot.tip + QLatin1Char('|') + QString::number(starts.size());
+        const auto key = snapshot.tip + QLatin1Char('|') + QString::number(snapshot_.value("rows").toArray().size());
         if (key == chainKey_) {
             for (const auto& packet : chainPackets_) present(packet);
             return;  // those still being computed arrive by themselves
         }
         chainKey_ = key;
         chainPackets_.clear();
-        analyseExtremes("chain", science::chainExtremeInput(snapshot, snapshot_.value("range_origin").toString(),
-                                                            snapshot_.value("ticket_width").toString(), starts));
+        // Sorting every published gap by ticket grows with the chain: beside the window, like the comparisons themselves.
+        prepareExtremes(QStringLiteral("chain"), [snapshot, revealed = snapshot_] {
+            QStringList starts;
+            for (const auto& row : revealed.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
+            return science::chainExtremeInput(snapshot, revealed.value("range_origin").toString(), revealed.value("ticket_width").toString(), starts);
+        });
+    }
+    void prepareExtremes(const QString& source, std::function<science::ExtremeInput()> make) {
+        if (source == QStringLiteral("own")) ownJobs_ = 1;  // no other page is read meanwhile
+        auto* ready = new QFutureWatcher<science::ExtremeInput>(this);
+        connect(ready, &QFutureWatcherBase::finished, this, [this, ready, source, key = chainKey_] {
+            ready->deleteLater();
+            if (source == QStringLiteral("chain") && key != chainKey_) return;  // a newer block is being compared
+            analyseExtremes(source, ready->future().takeResult());
+        });
+        ready->setFuture(QtConcurrent::run(std::move(make)));
     }
     void presentAnalysis(const QString& source, const QString& key, const QJsonObject& packet) {
         if (source == QStringLiteral("chain")) {
@@ -511,12 +528,14 @@ protected:
                                                "Local charts cover this page only.")
                     .arg(scan.page).arg(scan.reports.size()).arg(scan.skipped.size()));
                 for (const auto& packet : science::ownGapPackets(scan, ++owner->gapGeneration_)) owner->present(packet);
-                auto input = science::ownExtremeInput(scan);
-                if (owner->ownPaged_ && scan.reports.isEmpty())
-                    input.error = tr("This page has no readable local reports.");
+                const auto nothing = owner->ownPaged_ && scan.reports.isEmpty() ? tr("This page has no readable local reports.") : QString{};
                 scan.next.reset();  // the cursor is used once, by the next page
                 owner->ownScan_ = std::move(scan);
-                owner->analyseExtremes("own", std::move(input));
+                owner->prepareExtremes(QStringLiteral("own"), [scan = owner->ownScan_, nothing] {
+                    auto input = science::ownExtremeInput(scan);
+                    if (!nothing.isEmpty()) input.error = nothing;
+                    return input;
+                });
             });
     }
 
@@ -1061,7 +1080,7 @@ private:
     int generation_{};
     std::map<QString, int> rowTurns_;  // reports, gaps: the latest reading sent to the page
     number_lens::PageLists lists_;     // the lists of the page still arriving
-    QList<QJsonObject> hidden_;        // what the page asked while its tab was out of sight
+    number_lens::HiddenQuestions hidden_;  // what the page asked while its tab was out of sight
     std::map<QString, NullSlot> nullJobs_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
