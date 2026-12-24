@@ -466,7 +466,11 @@ StartupView MiningTicketProgress::observeStartup(){
   {"steps",steps},{"step_elapsed_s",view.visible?int(startup_.stepElapsedMs(clock_.elapsed())/1000):0}});
  if(canvas_){
   const QString step=view.visible?view.steps[view.active].label:QString{};
-  if(canvas_->property("pgn_mining_startup_step").toString()!=step){canvas_->setProperty("pgn_mining_startup_step",step);canvas_->update();}
+  // {steps done, steps}, for the outline of the card: {0, 0} when nothing starts.
+  const int done=int(std::count_if(view.steps.cbegin(),view.steps.cend(),[](const auto& one){return one.state==StartupStepState::Done;}));
+  const QPoint sides=view.visible||(done&&done==view.steps.size())?QPoint(done,int(view.steps.size())):QPoint();
+  if(canvas_->property("pgn_mining_startup_step").toString()!=step||canvas_->property("pgn_mining_startup_sides").toPoint()!=sides){
+   canvas_->setProperty("pgn_mining_startup_step",step);canvas_->setProperty("pgn_mining_startup_sides",sides);canvas_->update();}
  }
  return view;
 }
