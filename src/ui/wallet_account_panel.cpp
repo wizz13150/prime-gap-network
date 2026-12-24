@@ -292,15 +292,18 @@ void WalletAccountPanel::presentUnanswered()
 {
     const auto waiting = journal_.unanswered(walletKey());
     const auto oldest = waiting.isEmpty() ? 0 : waiting.last().id;
-    if (oldest == unansweredShown_) return;
-    unansweredShown_ = oldest;
+    const bool undecided = journal_.undecided(oldest);
+    const auto shown = 2 * oldest + undecided;
+    if (shown == unansweredShown_) return;
+    unansweredShown_ = shown;
     if (!oldest) return unanswered_->hide();
     const auto payment = waiting.last();
     const auto& to = payment.outputs.first().address;
     const auto name = book_.nameOf(to);
-    unanswered_->say(QString("%1Your payment of %2 %3 to %4, %5, had no answer: it may have left. Horizon looks for it here.")
+    unanswered_->say(QString("%1Your payment of %2 %3 to %4, %5, had no answer: it may have left. %6")
         .arg(waiting.size() > 1 ? QString("1 of %1 \u00b7 ").arg(waiting.size()) : QString{}, wallet::formatAtomicPgn(payment.total(), true), unit_, name.isEmpty() ? to : name,
-             walletWhen(payment.at.toSecsSinceEpoch()).toLower()), "This payment never left", [this, payment] { askUnanswered(payment); }, true);
+             walletWhen(payment.at.toSecsSinceEpoch()).toLower(),
+             undecided ? QString("Another one of the same amount had none either, and the list holds fewer of them: nothing tells which one left.") : QString("Horizon looks for it here.")), "This payment never left", [this, payment] { askUnanswered(payment); }, true);
 }
 void WalletAccountPanel::askUnanswered(const wallet::JournalPayment& payment)
 {
@@ -500,7 +503,7 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
             auto* item = addresses_->item(at, column);
             if (!item) addresses_->setItem(at, column, item = new QTableWidgetItem);
             if (item->text() != cells[column]) item->setText(cells[column]);
-            item->setToolTip(cells[column]);
+            item->setToolTip(plainTip(cells[column]));
             if (column == 0) item->setData(Qt::UserRole, label);
             if (column == 2) item->setForeground(used ? QColor("#9fc4c4") : QColor("#69efc5"));
             if (column == 3) item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);

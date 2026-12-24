@@ -370,7 +370,7 @@ void WalletSendPage::presentAddress(Row& row)
 {
     const auto text = row.address->text().trimmed();
     const auto check = wallet::checkAddress(text, testnet_);
-    const auto say = [this, &row](const QString& state, const char* role) { setWalletRole(row.state, role); row.state->setText(state); row.state->setToolTip(state); arrange(); };
+    const auto say = [this, &row](const QString& state, const char* role) { setWalletRole(row.state, role); row.state->setText(state); row.state->setToolTip(plainTip(state)); arrange(); };
     const auto* contact = book_.find(text);
     row.badge->setVisible(contact);
     if (contact) row.badge->setIcon(contactBadge(contact->name, contact->color, 20));
@@ -841,7 +841,7 @@ void WalletSendPage::lost(const QString& error)
     lostNotice_->hide(); // it spoke of an earlier payment
     say(payer_.light ? "The Mining wallet stopped before it answered: the payment may still have left. Horizon watches the history and will say so here. Don't send it again before."
                      : "PGN Core didn't answer in time: the payment may have left. Horizon is looking for it and will say so here. No need to send it again.");
-    message_->setToolTip(error);
+    message_->setToolTip(plainTip(error));
     presentPeople();
     check();
     if (onLeft) onLeft();
@@ -907,7 +907,7 @@ void WalletSendPage::retrySaved()
             // press). With several, only the history can tell which one it is.
             auto kept = weak->journal_.payment(txid);
             if (const auto waiting = weak->journal_.unanswered(weak->payer_.key); !kept && waiting.size() == 1) {
-                weak->journal_.settle(waiting.first().id, txid);
+                weak->journal_.settle(waiting.first().id, txid, true); // very likely, and no proof
                 kept = waiting.first();
             }
             weak->sent_ = txid;

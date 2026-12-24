@@ -2,6 +2,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <optional>
@@ -26,6 +27,7 @@ struct JournalPayment {
     QString note;
     QList<PaymentOutput> outputs;
     QString expected; // the transaction it will be if it leaves, when the wallet signed it before sending: enough to find it again
+    bool guessed{};   // its transaction was found by likeness, not told by the wallet: good to show, never a proof
     qint64 total() const { qint64 sum = 0; for (const auto& output : outputs) sum += output.amount; return sum; }
 };
 struct PaidSummary {
@@ -54,14 +56,18 @@ public:
     // Before the payment leaves. The number names it until its transaction is known; 0: it could not be written, and the
     // payment must not leave.
     qint64 begin(const JournalPayment& payment);
-    void settle(qint64 id, const QString& txid); // it left
+    // It left. `guessed`: the transaction was matched by its amount and its hour; the wallet did not name it.
+    void settle(qint64 id, const QString& txid, bool guessed = false);
     void drop(qint64 id);                        // the wallet refused it: nothing left
     QList<JournalPayment> unanswered(const QString& wallet) const;
     QList<JournalPayment> unansweredTo(const QString& script) const; // from any wallet: they may have left
     // What the wallet's own history says of its payments. A payment that had no answer and is found there left: it takes
-    // its transaction. Answers how many were found.
+    // its transaction. When several payments could be the same transaction, none takes it: nobody can tell which one left.
+    // Answers how many were found.
     struct Seen { QString txid, address; qint64 amount{}, time{}; }; // address: empty when the wallet does not tell it
     int reconcile(const QString& wallet, const QList<Seen>& history);
+    bool undecided(qint64 id) const { return undecided_.contains(id); } // one of several that could be the transaction found
+    static constexpr qint64 ClockGap = 2 * 3600; // the hour of a block is the one of another computer, up to two hours early
     QStringList addresses() const; // every address paid, or that a payment was meant for
 
     QList<JournalPayment> payments(const QString& wallet, int limit) const; // the latest first
@@ -81,5 +87,6 @@ private:
     bool damaged_{};
     mutable std::optional<QStringList> addresses_; // asked at each key: read once, until a payment comes or goes
     QHash<QString, QString> notes_;
+    QSet<qint64> undecided_;
 };
 }

@@ -522,7 +522,7 @@ void WalletContactsPage::present()
                 auto* item = table_->item(row, column);
                 if (!item) table_->setItem(row, column, item = column == PaidColumn ? new WalletWhenItem : new QTableWidgetItem);
                 if (item->text() != cells[column]) item->setText(cells[column]);
-                item->setToolTip(cells[column]);
+                item->setToolTip(plainTip(cells[column]));
                 if (column == AddressColumn) item->setFont(QFont("Cascadia Mono", 9));
                 if (column == NoteColumn || column == PaidColumn) item->setForeground(QColor("#9fc4c4"));
                 if (column == PaidColumn) item->setData(Qt::UserRole, summary.times ? summary.last.toSecsSinceEpoch() : 0);

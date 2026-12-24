@@ -39,12 +39,14 @@ bool PaymentJournal::reopen()
         sqlite3_busy_timeout(database_, 1000);
         SqlQuery q{SqlBase(database_)};
         bool good = q.exec("PRAGMA synchronous=FULL"); // a payment written here is on the disk before it leaves
-        for (const auto* table : {"CREATE TABLE IF NOT EXISTS payment(id INTEGER PRIMARY KEY AUTOINCREMENT,txid TEXT NOT NULL DEFAULT '',wallet TEXT NOT NULL,at INTEGER NOT NULL,fee INTEGER,expected TEXT NOT NULL DEFAULT '')",
+        for (const auto* table : {"CREATE TABLE IF NOT EXISTS payment(id INTEGER PRIMARY KEY AUTOINCREMENT,txid TEXT NOT NULL DEFAULT '',wallet TEXT NOT NULL,at INTEGER NOT NULL,fee INTEGER,expected TEXT NOT NULL DEFAULT '',guessed INTEGER NOT NULL DEFAULT 0)",
                                   "CREATE TABLE IF NOT EXISTS output(payment INTEGER NOT NULL,n INTEGER NOT NULL,address TEXT NOT NULL,script TEXT NOT NULL,amount INTEGER NOT NULL,PRIMARY KEY(payment,n))",
                                   "CREATE TABLE IF NOT EXISTS note(txid TEXT PRIMARY KEY,text TEXT NOT NULL)",
                                   "CREATE INDEX IF NOT EXISTS payment_txid ON payment(txid)", "CREATE INDEX IF NOT EXISTS payment_wallet ON payment(wallet,id)",
                                   "CREATE INDEX IF NOT EXISTS output_script ON output(script)"})
             good = good && q.exec(QString::fromLatin1(table));
+        // A list begun by a test version, before a guess was told from an answer.
+        if (good && !q.exec("SELECT guessed FROM payment LIMIT 0")) good = q.exec("ALTER TABLE payment ADD COLUMN guessed INTEGER NOT NULL DEFAULT 1");
         if (good && q.exec("SELECT txid,text FROM note")) {
             while (q.next()) notes_.insert(q.value(0).toString(), q.value(1).toString());
             return true;
@@ -97,12 +99,19 @@ qint64 PaymentJournal::begin(const JournalPayment& payment)
     notes_.remove(QStringLiteral("payment:%1").arg(id));
     return 0;
 }
-void PaymentJournal::settle(qint64 id, const QString& txid)
+void PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
 {
     if (!database_ || !id || txid.isEmpty()) return;
     SqlQuery q{SqlBase(database_)};
-    q.prepare("UPDATE payment SET txid=? WHERE id=?");
+    if (!guessed) { // the wallet names it: whoever had taken this transaction by likeness has no answer again
+        q.prepare("UPDATE payment SET txid='',guessed=0 WHERE txid=? AND guessed=1 AND id<>?");
+        q.addBindValue(txid);
+        q.addBindValue(qlonglong(id));
+        q.exec();
+    }
+    q.prepare("UPDATE payment SET txid=?,guessed=? WHERE id=?");
     q.addBindValue(txid);
+    q.addBindValue(guessed ? 1 : 0);
     q.addBindValue(qlonglong(id));
     q.exec();
     const auto waiting = QStringLiteral("payment:%1").arg(id), text = note(waiting);
@@ -110,10 +119,10 @@ void PaymentJournal::settle(qint64 id, const QString& txid)
 }
 void PaymentJournal::drop(qint64 id)
 {
-    if (!database_ || !id) return;
+    if (!database_ || !id) return; // and a payment whose transaction is known stays, whoever asks
     addresses_.reset();
     SqlQuery q{SqlBase(database_)};
-    for (const auto* text : {"DELETE FROM output WHERE payment=?", "DELETE FROM payment WHERE id=?"}) {
+    for (const auto* text : {"DELETE FROM output WHERE payment=(SELECT id FROM payment WHERE id=? AND txid='')", "DELETE FROM payment WHERE id=? AND txid=''"}) {
         q.prepare(QString::fromLatin1(text));
         q.addBindValue(qlonglong(id));
         q.exec();
@@ -125,7 +134,7 @@ QList<JournalPayment> PaymentJournal::read(const QString& where, const QVariantL
     QList<JournalPayment> found;
     if (!database_) return found;
     SqlQuery q{SqlBase(database_)}, outputs{SqlBase(database_)};
-    q.prepare("SELECT id,txid,wallet,at,fee,expected FROM payment WHERE " + where + " ORDER BY id DESC LIMIT ?");
+    q.prepare("SELECT id,txid,wallet,at,fee,expected,guessed FROM payment WHERE " + where + " ORDER BY id DESC LIMIT ?");
     for (const auto& value : values) q.addBindValue(value);
     q.addBindValue(limit);
     outputs.prepare("SELECT address,amount FROM output WHERE payment=? ORDER BY n");
@@ -137,6 +146,7 @@ QList<JournalPayment> PaymentJournal::read(const QString& where, const QVariantL
         payment.at = QDateTime::fromSecsSinceEpoch(q.value(3).toLongLong());
         if (q.value(4).isValid()) payment.fee = q.value(4).toLongLong();
         payment.expected = q.value(5).toString();
+        payment.guessed = q.value(6).toInt();
         payment.note = note(payment.txid.isEmpty() ? QStringLiteral("payment:%1").arg(payment.id) : payment.txid);
         outputs.bindValue(0, qlonglong(payment.id));
         if (outputs.exec()) while (outputs.next()) payment.outputs.append({outputs.value(0).toString(), outputs.value(1).toLongLong()});
@@ -156,30 +166,49 @@ int PaymentJournal::reconcile(const QString& wallet, const QList<Seen>& history)
     QHash<QString, QList<Seen>> transactions;
     for (const auto& one : history) if (!one.txid.isEmpty()) transactions[one.txid].append(one);
     const auto script = [](const QString& address) { return addressScript(address, core::PgnTestnetAddressPolicy()) + addressScript(address, core::BasePgnAddressPolicy()); };
-    int found = 0;
-    // The oldest payment takes the oldest transaction that is the same: same addresses, same amounts, not before it. The
-    // Mining wallet only knows the hour written in the block, by another computer, which may be up to two hours early:
-    // such a transaction is taken when no later one fits. A payment said lost while it left would be paid again.
-    constexpr qint64 clocks = 2 * 3600;
-    std::ranges::reverse(waiting);
-    for (const auto& lost : waiting) {
+    // The transactions each payment could be: same addresses, same amounts, not before it. The Mining wallet only knows
+    // the hour written in the block, by another computer, which may be early: such a transaction comes last.
+    struct Match { QString txid; qint64 rank{}; };
+    std::ranges::reverse(waiting); // the oldest first
+    QList<QList<Match>> could(waiting.size());
+    for (int i = 0; i < waiting.size(); ++i) {
+        const auto& lost = waiting[i];
         if (!lost.expected.isEmpty()) continue; // its transaction is known: the wallet is asked for that one
-        QString best;
-        qint64 at = 0;
         for (auto it = transactions.cbegin(); it != transactions.cend(); ++it) {
             const auto after = it->first().time - lost.at.toSecsSinceEpoch();
-            const auto rank = after >= 0 ? after : (qint64(1) << 40) - after;
-            if (after < -clocks || (!best.isEmpty() && rank >= at) || payment(it.key())) continue;
+            if (after < -ClockGap) continue;
             const bool same = it->first().address.isEmpty()
                 ? it->size() == 1 && (std::abs(it->first().amount) == lost.total() || (lost.fee && std::abs(it->first().amount) == lost.total() + *lost.fee))
                 : std::ranges::all_of(lost.outputs, [&](const PaymentOutput& output) {
                       return std::ranges::any_of(*it, [&](const Seen& seen) { return std::abs(seen.amount) == output.amount && script(seen.address) == script(output.address); });
                   });
-            if (same) { best = it.key(); at = rank; }
+            if (same && !payment(it.key())) could[i].append({it.key(), after >= 0 ? after : (qint64(1) << 40) - after});
         }
-        if (best.isEmpty()) continue;
-        settle(lost.id, best);
-        ++found;
+        std::ranges::sort(could[i], {}, &Match::rank);
+    }
+    // Payments that could be the same transaction are decided together: with fewer transactions than payments, one of them
+    // left and another did not, and a wrong choice would have somebody paid twice. They wait, and the user is told.
+    int found = 0;
+    QSet<QString> taken;
+    for (int i = 0; i < waiting.size(); ++i) {
+        undecided_.remove(waiting[i].id);
+        if (could[i].isEmpty()) continue;
+        QSet<int> together{i};
+        QSet<QString> choices;
+        for (qsizetype before = 0; before != together.size();) {
+            before = together.size();
+            for (const int one : QSet<int>(together)) for (const auto& match : could[one]) choices.insert(match.txid);
+            for (int other = 0; other < waiting.size(); ++other)
+                if (std::ranges::any_of(could[other], [&](const Match& match) { return choices.contains(match.txid); })) together.insert(other);
+        }
+        if (together.size() > choices.size()) { undecided_.insert(waiting[i].id); continue; }
+        for (const auto& match : could[i]) {
+            if (taken.contains(match.txid)) continue;
+            taken.insert(match.txid);
+            settle(waiting[i].id, match.txid, true);
+            ++found;
+            break;
+        }
     }
     return found;
 }

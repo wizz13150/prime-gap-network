@@ -1,4 +1,5 @@
 #include "ui/wallet_management_panel.h"
+#include "ui/wallet_style.h"
 #include <QCheckBox>
 #include <QDir>
 #include <QFileDialog>
@@ -205,7 +206,7 @@ void WalletManagementPanel::refresh(){
    if(row.value("displayed").toBool())uses.append("Shown in Wallet");
    if(row.value("service").toBool())uses.append("Mining and audits");
    const QStringList cells{name.isEmpty()?QString("(default wallet)"):name,row.value("loaded").toBool()?"Open":"Closed",uses.join(" · ")};
-   for(int column=0;column<3;++column){auto* item=wallets_->item(at,column);if(!item)wallets_->setItem(at,column,item=new QTableWidgetItem);if(item->text()!=cells[column])item->setText(cells[column]);item->setToolTip(cells[column]);
+   for(int column=0;column<3;++column){auto* item=wallets_->item(at,column);if(!item)wallets_->setItem(at,column,item=new QTableWidgetItem);if(item->text()!=cells[column])item->setText(cells[column]);item->setToolTip(plainTip(cells[column]));
     if(column==0)item->setData(Qt::UserRole,name);if(column==1)item->setForeground(row.value("loaded").toBool()?QColor("#69efc5"):QColor("#9fc4c4"));}
    if(had&&name==previous)chosen=at;if(name==manager_->displayWallet())displayed=at;
   }
