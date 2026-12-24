@@ -2,6 +2,7 @@
 #include "ui/wallet_style.h"
 #include "ui/loading_outline.h"
 #include "ui/peer_map_widget.h"
+#include "ui/node_presence.h"
 #include <QButtonGroup>
 #include <QDateTime>
 #include <QFrame>
@@ -167,7 +168,7 @@ public:
     ids.insert(id);
    }
   }
-  if(!error.isEmpty()){status_->setText("Refresh failed: "+error.left(240)+(haveSnapshot_?" · Showing the previous snapshot":""));setProperty("pgn_peers_stale",true);return;}
+  if(!error.isEmpty()){status_->setText("Refresh failed: "+NodePresence::plain(error).left(240)+(haveSnapshot_?" · Showing the previous snapshot":""));setProperty("pgn_peers_stale",true);return;}
   snapshot_=peers;
   const auto selected=table_->currentRow()>=0?table_->item(table_->currentRow(),0)->data(Qt::DisplayRole).toLongLong():map_->selectedPeer();
   filling_=true;table_->setSortingEnabled(false);table_->setRowCount(peers.size());

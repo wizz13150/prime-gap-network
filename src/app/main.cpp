@@ -117,6 +117,7 @@
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
+#include "ui/chain_catch_up.h"
 #include "ui/restart_node_button.h"
 #include "ui/remembered_work_page.h"
 #include "ui/audit_animation_view.h"
@@ -936,7 +937,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    walletButton->setToolTip(tooltip);
    walletButton->setProperty("pgn_core_online",online);
   };
-  const auto displayNetwork=[networkSummary,displayGoldTestnetHead,displayWalletConnection,networkObservation,testnetMode,goldOnlyTestnet,lightStatus,&inspectWallet]{
+  const auto catchUp=std::make_shared<pgn::ui::ChainCatchUp>();
+  const auto displayNetwork=[networkSummary,displayGoldTestnetHead,displayWalletConnection,networkObservation,catchUp,testnetMode,goldOnlyTestnet,lightStatus,&inspectWallet]{
+   pgn::ui::NodePresence::reading=-1;
    if(lightStatus){
     const auto height=lightStatus->height();
     const auto issue=lightStatus->issue();
@@ -977,8 +980,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return;
    }
    const auto peers=anchor->peers?QString::number(*anchor->peers):QStringLiteral("—");
-   const bool idleChain=condition==Condition::Current&&anchor->nativePeerCaughtUp&&anchor->oldTipAt(now);
-   const bool syncing=condition==Condition::Syncing;
+   const bool reading=catchUp->observe(anchor->height,anchor->tipTime.value_or(0),now.toMSecsSinceEpoch(),now.toSecsSinceEpoch());
+   const bool idleChain=!reading&&condition==Condition::Current&&anchor->nativePeerCaughtUp&&anchor->oldTipAt(now);
+   const bool syncing=condition==Condition::Syncing||(reading&&condition==Condition::Current);
+   pgn::ui::NodePresence::reading=syncing?anchor->height:-1;
    const auto state=condition==Condition::NoPeers?QStringLiteral("NO PEERS"):
      condition==Condition::PeersUnknown?QStringLiteral("PEER STATUS UNAVAILABLE"):
      condition==Condition::SyncUnknown?QStringLiteral("SYNC UNKNOWN"):
