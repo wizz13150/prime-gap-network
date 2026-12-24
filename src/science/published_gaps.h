@@ -469,13 +469,15 @@ private:
         qint32 count = 0, target = 0, gaps = 0;
         quint8 status = 0, kind = 0;
         in >> chain >> count;
-        if (in.status() != QDataStream::Ok || QString::fromLatin1(chain) != genesis || count < 0 || count > plain.size()) return {};
+        // A block and a gap take more than 80 bytes each: a count the file cannot hold reserves no memory.
+        const auto most = plain.size() / 80;
+        if (in.status() != QDataStream::Ok || QString::fromLatin1(chain) != genesis || count < 0 || count > most) return {};
         QVector<CachedBlock> blocks;
         blocks.reserve(count);
         for (int i = 0; i < count; ++i) {
             in >> hash >> target >> status >> problem >> gaps;
             if (in.status() != QDataStream::Ok || hash.size() != 64 || status > quint8(BlockScience::Status::Unreadable) ||
-                gaps < 0 || gaps > plain.size()) return {};
+                gaps < 0 || gaps > most) return {};
             CachedBlock block;
             block.hash = QString::fromLatin1(hash);
             block.targetQ16 = target;
