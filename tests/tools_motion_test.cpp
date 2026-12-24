@@ -244,6 +244,32 @@ void events()
     check(one->findChild<QLabel*>("pgn-timeline-count")->text() == "1 event", "one event is singular");
 }
 
+// ---- The thirty seconds of a measurement, and a trial of the memory search
+void seconds()
+{
+    pgn::ui::screens::SecondsTrack track(30, nullptr);
+    track.resize(900, track.height());
+    track.show();
+    track.begin();
+    pass(60);
+    Paints paints(&track);
+    track.reached(.9);
+    check(!track.done(), "a second that is not over is not filled");
+    track.reached(1.1);
+    check(track.done() == 1 && track.moving(), "a second that ends fills its box");
+    pass(20);
+    check(paints.last.boundingRect().width() < 80, "only its box is painted");
+    pass(500);
+    cost("30 seconds", paints);
+    track.reached(12.4);
+    check(track.done() == 12 && !track.moving(), "several seconds at once are drawn at once");
+    pass(40);
+    shot(&track, "28A-seconds");
+    rest("30 seconds", paints, &track);
+    track.stop();
+    check(!track.done(), "a measurement that stopped is not shown as a result");
+}
+
 // ---- How long the last reading took, on the button, when it fits
 void took()
 {
@@ -280,6 +306,7 @@ int main(int argc, char** argv)
     doctor();
     recording();
     events();
+    seconds();
     took();
     std::cout << (failed ? "FAIL" : "PASS") << std::endl;
     return failed ? 1 : 0;
