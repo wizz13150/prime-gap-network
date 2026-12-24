@@ -1,5 +1,6 @@
 #include "ui/wallet_speed_up.h"
 #include "ui/wallet_contacts.h"
+#include <QScrollArea>
 
 namespace pgn::ui {
 namespace speedup = wallet::speedup;
@@ -139,9 +140,8 @@ void WalletSpeedUpDialog::waiting(const wallet::WaitingPayment& payment)
     const auto kept = journal_.payment(txid_);
     const auto script = [this](const QString& address) { return wallet::checkAddress(address, payer_.testnet).script; };
     for (auto& output : payment_->outputs)
-        if (kept) for (const auto& one : kept->outputs) if (script(one.address) == script(output.address)) output.address = one.address;
-    const auto shown = std::min<qsizetype>(payment_->outputs.size(), 3);
-    for (qsizetype i = 0; i < shown; ++i) {
+        if (kept) if (const auto paid = script(output.address); !paid.isEmpty()) for (const auto& one : kept->outputs) if (script(one.address) == paid) output.address = one.address;
+    for (qsizetype i = 0; i < payment_->outputs.size(); ++i) {
         const auto& output = payment_->outputs[i];
         const auto name = book_.nameOf(output.address);
         if (!name.isEmpty() || payment_->outputs.size() > 1) {
@@ -155,7 +155,22 @@ void WalletSpeedUpDialog::waiting(const wallet::WaitingPayment& payment)
         address->setStyleSheet(walletMonoStyle(14));
         people_->addWidget(address);
     }
-    if (payment_->outputs.size() > shown) people_->addWidget(walletLabel(QString("and %1 more").arg(payment_->outputs.size() - shown), "quiet"));
+    // Everybody who is paid is there to be read before signing: a long list slides in its place.
+    if (auto* people = people_->parentWidget(); payment_->outputs.size() > 3 && !people_->property("slides").toBool()) {
+        people_->setProperty("slides", true);
+        auto* slide = new QScrollArea;
+        slide->setObjectName("pgn-wallet-speed-up-people");
+        slide->setAccessibleName(QString("%1 recipients").arg(payment_->outputs.size()));
+        slide->setWidgetResizable(true);
+        slide->setFrameShape(QFrame::NoFrame);
+        slide->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        slide->setStyleSheet("QScrollArea{background:transparent;border:0;}");
+        slide->setFixedHeight(190);
+        delete layout()->replaceWidget(people, slide);
+        slide->setWidget(people);
+        people->setAutoFillBackground(false);
+        slide->viewport()->setAutoFillBackground(false);
+    }
     rate_->setToolTip("It pays " + wallet::formatAtomicPgn(payment_->rate, true) + " now. The least for a replacement is " + wallet::formatAtomicPgn(payment_->lowest, true) + ".");
     clock_.start(1000);
     check();

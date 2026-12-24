@@ -33,12 +33,12 @@
 namespace pgn::ui {
 struct BlockLife {
     // stage: the legend key of tab 02; passed: audits handed in; auditors: who handed them in; held: who holds one now
-    struct Ticket { QString number,owner,stage;int passed{};QStringList auditors,held; };
-    struct Payee { QString owner;qint64 coins{},audit{};int golds{},rosettes[3]{};bool waiting{}; };
+    struct Ticket { QString number,owner,stage;int passed{};QStringList auditors,held;bool operator==(const Ticket&)const=default; };
+    struct Payee { QString owner;qint64 coins{},audit{};int golds{},rosettes[3]{};bool waiting{};bool operator==(const Payee&)const=default; };
     int height{};QString hash;bool live{};
     QString finder,ticket;double merit{std::nan("")};
     QVector<Ticket> tickets;QVector<Payee> payees;int inscribed[3]{};
-    bool operator==(const BlockLife& o)const{return height==o.height&&hash==o.hash&&live==o.live&&tickets.size()==o.tickets.size()&&payees.size()==o.payees.size()&&finder==o.finder;}
+    bool operator==(const BlockLife& o)const{return height==o.height&&hash==o.hash&&live==o.live&&finder==o.finder&&ticket==o.ticket&&(merit==o.merit||(std::isnan(merit)&&std::isnan(o.merit)))&&std::equal(inscribed,inscribed+3,o.inscribed)&&tickets==o.tickets&&payees==o.payees;}
 };
 // One thing the node said while the view was open.
 struct LifeFact { QString text,link,owner;QColor color; };
@@ -152,7 +152,7 @@ public:
     QString auditsDone() const
     {
         int done = 0, all = 0;
-        for (const auto& t : life_.tickets) if (const int column = columnOf(t.stage); column > 0) { all += 2; done += column == 2 ? 2 : std::min(2, t.passed); }
+        for (const auto& t : life_.tickets) if (const int column = columnOf(t.stage); column > 0 && rank(t.stage) >= 0) { all += 2; done += column == 2 ? 2 : std::min(2, t.passed); }
         return all ? QString("%1 of %2 audits done").arg(done).arg(all) : QString();
     }
     int frames() const { return frames_; }
