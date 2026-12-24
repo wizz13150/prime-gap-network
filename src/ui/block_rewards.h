@@ -18,6 +18,7 @@
 #include <QIODevice>
 #include <QCryptographicHash>
 #include <QHash>
+#include <array>
 #include <functional>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -279,6 +280,13 @@ public:
     int height()const{return height_;}
     QString hash()const{return hash_;}
     int pendingClaims()const{return int(pending_.size());}
+    // Of one miner or of one ticket: its Silver, Bronze and Rust written in the last Gold block, paid with the next one.
+    std::array<int,3> waiting(const QString& owner,const QString& ticket)const{
+        std::array<int,3> found{};
+        for(const auto& p:pending_)if((owner.isEmpty()||p.owner==owner)&&(ticket.isEmpty()||p.ticketNumber==ticket))
+            if(p.colour>=Kind::Silver&&p.colour<=Kind::Rust)++found[std::size_t(int(p.colour)-int(Kind::Silver))];
+        return found;
+    }
     // The rosettes the last Gold inscribed. The next Gold pays them: until then they have no coin.
     QVector<Award> inscribed()const{QVector<Award> out;for(const auto& p:pending_){Award a;a.kind=p.colour;a.owner=p.owner;a.request=p.request;a.ticketNumber=p.ticketNumber;a.gap=p.gap;a.lower=p.lower;a.merit=detail::merit(p.gap,p.lower);a.claimedAt=p.claimedAt;out.append(a);}
         std::stable_sort(out.begin(),out.end(),[](const Award& a,const Award& b){return a.kind<b.kind;});return out;}
