@@ -224,6 +224,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
   off.nodeLink(pgn::wallet::CoreLinkState::WarmingUp);off.inspect("42");asked.back().second({},"Core RPC unavailable");require(status().startsWith("Block 42 cannot open now: your node is starting."),"A node that starts is said not to answer");
   off.presentSnapshot(two);require(!status().contains("cannot open"),"The reason stays once the node is back");off.inspect("4200");asked.back().second({},"Core RPC error (-8): Block height out of range");require(status()=="This chain has no block at this height yet","An answer of the node is said to be a silence");
  }
+ { // « Mine » is open while the node is off: when it comes back, the card on the right opens the newest block without a click.
+  std::vector<std::pair<QString,BlockExplorerServices::Reply>> asked;BlockExplorerServices node{[&](QString hash,auto done){asked.push_back({hash,std::move(done)});},[](int,auto){},[](int,auto){},[](QString,QString,auto){}};
+  BlockExplorerView mine(node,nullptr,"test");mine.resize(1380,900);mine.show();mine.presentSnapshot({},"Core RPC unavailable");mine.findChild<QPushButton*>("pgn-explorer-scope-mine")->click();
+  const QString newest(64,'c');mine.presentSnapshot(page(100,newest));require(asked.size()==1&&asked[0].first==newest,"With Mine open, a node that comes back opens nothing on the right");
+  asked[0].second(block(100,newest),{});mine.presentSnapshot(page(101,QString(64,'d')));require(asked.size()==1,"With Mine open, a new block takes the place of the one being read");
+ }
  { // A name typed in the address book is text, never markup: in every label, every bubble and every link of the page.
   BlockExplorerServices node{[](QString,auto){},[](int,auto){},[](int,auto){},[](QString,QString,auto){}};BlockExplorerView named(node,nullptr,"test");named.resize(1380,900);named.contactName=[](const QString&){return QString("<b>Bob</b><img src=x>");};named.show();named.presentSnapshot(page(100,a));
   named.readWork=[&](int,auto done){done(QJsonObject{{"state",QJsonObject{{"height",100},{"active_lease_count",1},{"leases",QJsonArray{QJsonObject{{"ticket_number","7"},{"miner_script","0014"+QString(40,'a')},{"source","gateway_pending"},{"state","assigned"}}}}}},{"audits",QJsonArray{}}},QString());};named.findChild<QPushButton*>("pgn-explorer-next")->click();
