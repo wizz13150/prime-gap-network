@@ -1030,11 +1030,16 @@ QWidget* WalletAccountPanel::historyPage()
     auto* header = transactions_->horizontalHeader();
     header->setSectionsClickable(true);
     for (int i = 0; i < transactions_->columnCount(); ++i) transactions_->horizontalHeaderItem(i)->setToolTip("Sort the whole history. Click again to turn it round.");
-    connect(header, &QHeaderView::sectionClicked, this, [this, header](int column) {
+    connect(header, &QHeaderView::sectionClicked, this, [this](int column) {
         sortUp_ = column == sortColumn_ ? !sortUp_ : column == 1 || column == 2; // words from A, the rest from the latest and the largest
         sortColumn_ = column;
-        header->setSortIndicatorShown(sortColumn_ != 0 || sortUp_);
-        header->setSortIndicator(sortColumn_, sortUp_ ? Qt::AscendingOrder : Qt::DescendingOrder);
+        // An arrow of the style would cover the end of the words; the usual order needs none.
+        for (int i = 0; i < transactions_->columnCount(); ++i) {
+            auto* name = transactions_->horizontalHeaderItem(i);
+            auto words = name->text().remove(QStringLiteral(" \u2193")).remove(QStringLiteral(" \u2191"));
+            if (i == sortColumn_ && (i || sortUp_)) words += sortUp_ ? QStringLiteral(" \u2191") : QStringLiteral(" \u2193");
+            if (name->text() != words) name->setText(words);
+        }
         presentHistoryFilter();
     });
 
