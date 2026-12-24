@@ -145,6 +145,7 @@ int main(int argc, char** argv)
         REQUIRE(last.value("workload").toObject().value("sha256").toString() == table.value("sha256").toString());
         REQUIRE(QDir(root.path() + "/data/runtime/benchmarks").entryList({"cpu-w1-*.json"}).size() == 1);
         REQUIRE(run->isEnabled());
+        if (argc > 2) { QEventLoop loop; QTimer::singleShot(1200, &loop, &QEventLoop::quit); loop.exec(); page->grab().save(QString::fromLocal8Bit(argv[2])); }
     }
 
     // 4. A wrong answer (a gap the table does not have): no result, nothing saved, said plainly.
