@@ -318,11 +318,15 @@ bool WalletSendPage::followLink(Row& row, const QString& text)
     if (link->amount) {
         if (most) max_ = -1;
         row.amount->setText(formatAtomicPgn(*link->amount, true));
+    } else if (most) { // the whole balance was meant for somebody else
+        max_ = -1;
+        row.amount->clear();
     }
     if (!link->message.isEmpty() && note_->text().isEmpty()) note_->setText(wallet::cleanContactText(link->message, wallet::PaymentJournal::NoteLength));
     row.address->setText(link->address);
     if (link->amount && (most || (typed && *typed != *link->amount)))
         say("The payment link changed the amount" + (most ? QString{} : " from " + formatAtomicPgn(*typed, true)) + " to " + formatAtomicPgn(*link->amount, true) + " " + unit_ + ".");
+    else if (!link->amount && most) say("This link asks for no amount: write how much to send.");
     return true;
 }
 void WalletSendPage::dropRow(int index)
@@ -595,7 +599,7 @@ void WalletSendPage::presentSummary()
     const bool leaving = stage_ == Stage::Signing || stage_ == Stage::Sending;
     for (auto* row : rows_) for (auto* line : {row->address, row->amount}) line->setReadOnly(leaving);
     note_->setReadOnly(leaving);
-    send_->setEnabled(stage_ == Stage::Editing && asked() && planError_.isEmpty());
+    send_->setEnabled(stage_ == Stage::Editing && !leaving_ && asked() && planError_.isEmpty());
     safe_->setText(payer_.readOnly ? "This wallet is read only: it holds no key and can't pay." : "Nothing leaves before you confirm the review.");
 }
 
@@ -720,6 +724,7 @@ void WalletSendPage::lostFound()
 }
 void WalletSendPage::review()
 {
+    if (leaving_) return finishInterrupted();
     book_.refresh(); // the names of the review are those of now
     for (auto* row : rows_) resolve(*row);
     if (stage_ != Stage::Editing) return;
@@ -825,31 +830,62 @@ void WalletSendPage::passphrase(const QString& problem)
 }
 void WalletSendPage::sign()
 {
+    leaves(); // a signature cut short does not leave the page waiting for ever either
     stage_ = Stage::Signing;
     presentSummary();
     const QPointer<WalletSendPage> weak(this);
-    wallet::signCorePayment(payer_.request, *plan_, [weak, generation = generation_](wallet::SignedPayment payment, QString error) {
-        if (!weak || !weak->current(generation)) return; // signed for nothing: never sent
-        if (error.contains("walletpassphrase")) return weak->passphrase("The wallet locked itself again.");
+    wallet::signCorePayment(payer_.request, *plan_, [weak, generation = generation_, departed = departure_](wallet::SignedPayment payment, QString error) {
+        if (!weak || !weak->current(generation) || weak->departure_ != departed) return; // signed for nothing: never sent
+        weak->answered_ = true;
+        if (error.contains("walletpassphrase")) { weak->leaving_ = false; return weak->passphrase("The wallet locked itself again."); }
         if (!error.isEmpty()) return weak->failed(error);
         weak->sendSigned(payment);
     });
 }
+void WalletSendPage::leaves()
+{
+    leaving_ = true;
+    answered_ = false;
+    kept_ = 0;
+    ++departure_;
+    leavingFor_.start();
+}
+// A payment whose answer was cut short, or never came: it may have left. The form is emptied and the user is told.
+void WalletSendPage::finishInterrupted()
+{
+    if (!leaving_ || (!answered_ && leavingFor_.elapsed() < unheardMs)) return;
+    ++departure_; // an answer that would come after all is written down, and changes nothing on the screen
+    message_->hide(); // cut short while it was being shown, it would stay half shown
+    if (std::ranges::any_of(journal_.unanswered(payer_.key), [this](const JournalPayment& one) { return one.id == kept_; })) return lost({});
+    stage_ = Stage::Editing;
+    clearForm();
+    if (!kept_) say("The wallet did not sign in time. Nothing was sent: your coins are where they were.");
+    else if (sent_.isEmpty()) say("Your computer ran short of memory while this payment was leaving. Look in History before you send it again.");
+    else say("Payment sent. Transaction " + sent_, "note-good"); // the wallet had named it
+    leaving_ = false;
+    presentPeople();
+    check();
+    if (onLeft) onLeft();
+}
 void WalletSendPage::sendSigned(const wallet::SignedPayment& payment)
 {
+    leaves();
     stage_ = Stage::Sending;
     presentSummary();
     // Written before the payment leaves: whatever happens next, Horizon knows whom it was for and how to find it again.
     const auto kept = journal_.begin({0, {}, payer_.key, QDateTime::currentDateTime(), plan_->fee, note_->text().trimmed(), plan_->outputs, payment.txid});
     if (!kept) return unwritten();
+    kept_ = kept;
     const QPointer<WalletSendPage> weak(this);
-    payer_.request("sendrawtransaction", {payment.hex}, [weak, generation = generation_, kept, txid = payment.txid](QJsonValue, QString error) {
+    payer_.request("sendrawtransaction", {payment.hex}, [weak, generation = generation_, departed = departure_, kept, txid = payment.txid](QJsonValue, QString error) {
         if (!weak) return;
+        const bool here = weak->current(generation) && weak->departure_ == departed;
+        if (here) weak->answered_ = true;
         const auto departure = error.isEmpty() ? wallet::Departure::Left : wallet::coreDeparture(error);
         // The answer is kept even when another wallet is on screen by now.
         if (departure == wallet::Departure::Left) weak->journal_.settle(kept, txid);
         else if (departure == wallet::Departure::Refused) weak->journal_.drop(kept);
-        if (!weak->current(generation)) return;
+        if (!here) return;
         if (departure == wallet::Departure::Left) weak->left(txid);
         else if (departure == wallet::Departure::Refused) weak->failed(error);
         else weak->lost(error);
@@ -857,36 +893,43 @@ void WalletSendPage::sendSigned(const wallet::SignedPayment& payment)
 }
 void WalletSendPage::sendMining(int attempt)
 {
+    leaves();
     stage_ = Stage::Sending;
     presentSummary();
     const auto kept = journal_.begin({0, {}, payer_.key, QDateTime::currentDateTime(), plan_->fee, note_->text().trimmed(), plan_->outputs, {}});
     if (!kept) return unwritten();
+    kept_ = kept;
     const QPointer<WalletSendPage> weak(this);
-    payer_.request("commitPayment", {plan_->quote}, [weak, generation = generation_, kept, attempt](QJsonValue value, QString error) {
+    payer_.request("commitPayment", {plan_->quote}, [weak, generation = generation_, departed = departure_, kept, attempt](QJsonValue value, QString error) {
         if (!weak) return;
+        const bool here = weak->current(generation) && weak->departure_ == departed;
+        if (here) weak->answered_ = true;
         const auto txid = value.toString();
         const auto departure = error.isEmpty() ? wallet::Departure::Left : wallet::miningDeparture(value, error);
         if (departure == wallet::Departure::Left) weak->journal_.settle(kept, txid);
         else if (departure == wallet::Departure::Refused) weak->journal_.drop(kept);
-        if (!weak->current(generation)) return;
+        if (!here) return;
         if (error.isEmpty()) return weak->left(txid);
         if (departure == wallet::Departure::Saved) {
             weak->stage_ = Stage::Editing;
             weak->say("Your payment is signed and saved, but the network has not answered yet. Press Retry saved payment: it is the same payment, it can't leave twice.");
             weak->setSavedPayment(true);
+            weak->leaving_ = false;
             weak->presentPeople();
             return weak->check();
         }
         if (departure == wallet::Departure::Unknown) return weak->lost(error);
         // A block arrived since the review: the same payment, at the same fee, is prepared again without asking twice.
-        if ((error.contains("network changed", Qt::CaseInsensitive) || error.contains("outputs changed", Qt::CaseInsensitive)) && attempt < 2)
-            return wallet::planMiningPayment(weak->payer_.request, weak->plan_->outputs.first(), [weak, generation, attempt](std::optional<PaymentPlan> plan, QString fault) {
-                if (!weak || !weak->current(generation)) return;
+        if ((error.contains("network changed", Qt::CaseInsensitive) || error.contains("outputs changed", Qt::CaseInsensitive)) && attempt < 2) {
+            weak->answered_ = false; // nothing left: what comes next is another try
+            return wallet::planMiningPayment(weak->payer_.request, weak->plan_->outputs.first(), [weak, generation, departed, attempt](std::optional<PaymentPlan> plan, QString fault) {
+                if (!weak || !weak->current(generation) || weak->departure_ != departed) return;
                 if (!plan) return weak->failed(fault);
                 if (plan->fee > weak->plan_->fee) return weak->failed("The fee went up since your review. Review the payment again.");
                 weak->plan_ = plan;
                 weak->sendMining(attempt + 1);
             });
+        }
         weak->failed(error);
     });
 }
@@ -903,6 +946,7 @@ void WalletSendPage::left(const QString& txid)
     clearForm();
     say(words(), "note-good");
     sentWords_ = words;
+    leaving_ = false;
     presentPeople();
     check();
     if (onLeft) onLeft();
@@ -914,6 +958,7 @@ void WalletSendPage::failed(const QString& error)
     plannedAsk_.reset();
     plan_.reset();
     say(said + " Nothing was sent: your coins are where they were.");
+    leaving_ = false;
     presentPeople();
     check();
     if (onLeft) onLeft();
@@ -927,6 +972,7 @@ void WalletSendPage::lost(const QString& error)
     say(payer_.light ? "The Mining wallet stopped before it answered: the payment may still have left. Horizon watches the history and will say so here. Don't send it again before."
                      : "PGN Core didn't answer in time: the payment may have left. Horizon is looking for it and will say so here. No need to send it again.");
     message_->setToolTip(plainTip(error));
+    leaving_ = false;
     presentPeople();
     check();
     if (onLeft) onLeft();
@@ -1087,6 +1133,7 @@ void WalletSendPage::forget()
     if (picking_) picking_->reject();
     if (review_) review_->reject(); // a review belongs to the wallet it was opened for
     stage_ = Stage::Editing;
+    leaving_ = false;
     wantReview_ = false;
     planClock_.stop();
     clearForm();

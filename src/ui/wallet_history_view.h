@@ -3,6 +3,7 @@
 #include "wallet/exact_rpc_money.h"
 #include <QColor>
 #include <QDateTime>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
@@ -10,6 +11,8 @@
 #include <QScrollBar>
 #include <algorithm>
 #include <functional>
+#include <optional>
+#include <utility>
 #include <vector>
 namespace pgn::ui {
 // PGN Core exposes the three-argument label/count/skip API. In particular,
@@ -63,37 +66,91 @@ inline qint64 walletHistoryTime(const QJsonObject& row){
  return 0;
 }
 inline QString walletHistoryOutput(const QJsonObject& row){return row.value("txid").toString()+":"+QString::number(row.value("vout").toInteger(-1))+":"+row.value("address").toString();}
-// nameOf: the name the user gave to an address, shown first; the address stays readable beside it.
-inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input,const std::function<QString(const QString&)>& nameOf={}){
- std::vector<QJsonObject> rows;QSet<QString> sends,receives;
- for(const auto& value:input){if(!value.isObject())return false;const auto row=value.toObject();rows.push_back(row);const auto category=row.value("category").toString();if(!row.value("txid").toString().isEmpty()){if(category=="send")sends.insert(walletHistoryOutput(row));if(category=="receive")receives.insert(walletHistoryOutput(row));}}
+// One entry, read once: what the table shows, what the search looks in and what the filters ask. It is made on any thread.
+struct WalletHistoryRow {
+ QJsonObject entry;QString identity,name,script,search;qint64 when{};WalletEntryKind kind{};bool internal{};
+};
+// Date, type, address or name and note, amount, state.
+inline QStringList walletHistoryCells(const WalletHistoryRow& line){
+ const auto& row=line.entry;const auto category=row.value("category").toString(),address=row.value("address").toString(),note=row.value("note").toString();QString type=category;
+ if(category=="send")type=line.internal?"Self-transfer · sent":"Sent";
+ else if(category=="receive")type=line.internal?"Self-transfer · received":"Received";
+ else if(category=="generate")type="Mining reward";
+ else if(category=="immature")type="Immature reward";
+ else if(category=="orphan")type="Orphaned reward";
+ const auto amount=wallet::exactAtomicField(row,"amount");
+ // The name and what the user wrote about it; without them the address, whole. The panel beside always gives it.
+ const auto given=line.name.isEmpty()?row.value("label").toString():line.name,name=row.value("payee_probable").toBool()?"Probably "+(given.isEmpty()?address:given):given;
+ const auto label=name.isEmpty()||note.isEmpty()?name+note:name+" · "+note;
+ return {line.when?QDateTime::fromSecsSinceEpoch(line.when).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,label.isEmpty()?address:label,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
+}
+// The entries of a wallet, newest first. nameOf: the name the user gave to an address, shown first; it is asked once for
+// each address, and so is its script, since a miner receives everything on a few.
+inline std::vector<WalletHistoryRow> walletHistoryRows(const std::vector<QJsonObject>& entries,const std::function<QString(const QString&)>& nameOf={},const std::function<QString(const QString&)>& scriptOf={}){
+ std::vector<WalletHistoryRow> rows;rows.reserve(entries.size());QSet<QString> sends,receives;QHash<QString,std::pair<QString,QString>> known;
+ for(const auto& entry:entries){
+  const auto output=walletHistoryOutput(entry),category=entry.value("category").toString(),address=entry.value("address").toString();
+  if(!entry.value("txid").toString().isEmpty()){if(category=="send")sends.insert(output);if(category=="receive")receives.insert(output);}
+  if(!known.contains(address))known.insert(address,address.isEmpty()?std::pair<QString,QString>{}:std::pair<QString,QString>{nameOf?nameOf(address):QString(),scriptOf?scriptOf(address):QString()});
+  const auto who=known.value(address);
+  rows.push_back({entry,output+":"+category,who.first,who.second,{},walletHistoryTime(entry),walletEntryKind(entry),false});
+ }
  std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){
-  const auto at=walletHistoryTime(a),bt=walletHistoryTime(b);if(at!=bt)return at>bt;
-  if(a.value("txid")!=b.value("txid"))return a.value("txid").toString()<b.value("txid").toString();
-  if(a.value("vout")!=b.value("vout"))return a.value("vout").toInteger()<b.value("vout").toInteger();
-  return a.value("category").toString()<b.value("category").toString();
+  if(a.when!=b.when)return a.when>b.when;
+  const auto at=a.entry.value("txid").toString(),bt=b.entry.value("txid").toString();if(at!=bt)return at<bt;
+  const auto av=a.entry.value("vout").toInteger(),bv=b.entry.value("vout").toInteger();if(av!=bv)return av<bv;
+  return a.entry.value("category").toString()<b.entry.value("category").toString();
  });
+ for(auto& row:rows){
+  const auto output=row.identity.left(row.identity.lastIndexOf(':'));
+  row.internal=sends.contains(output)&&receives.contains(output);
+  row.search=QString(walletHistoryCells(row).join(' ')+' '+row.entry.value("address").toString()+' '+row.entry.value("txid").toString()+' '+row.entry.value("label").toString()+' '+row.entry.value("note").toString()).toLower();
+ }
+ return rows;
+}
+// Puts these rows on screen, and only these; the entry that was chosen stays chosen when it is among them.
+inline void fillWalletHistory(QTableWidget* table,const std::vector<const WalletHistoryRow*>& rows){
  const int scroll=table->verticalScrollBar()->value();QString selected;
- if(table->currentRow()>=0&&table->item(table->currentRow(),0))selected=table->item(table->currentRow(),0)->data(Qt::UserRole+1).toString();
+ if(table->currentRow()>=0&&table->item(table->currentRow(),0))selected=table->item(table->currentRow(),0)->data(HistoryIdentity).toString();
  table->setUpdatesEnabled(false);table->setRowCount(int(rows.size()));int selectedRow=-1;
- for(int i=0;i<int(rows.size());++i){const auto& row=rows[size_t(i)];const auto when=walletHistoryTime(row);const auto instant=QDateTime::fromSecsSinceEpoch(when);const auto category=row.value("category").toString();const auto output=walletHistoryOutput(row);const bool internal=sends.contains(output)&&receives.contains(output);QString type=category;
-  if(category=="send")type=internal?"Self-transfer · sent":"Sent";
-  else if(category=="receive")type=internal?"Self-transfer · received":"Received";
-  else if(category=="generate")type="Mining reward";
-  else if(category=="immature")type="Immature reward";
-  else if(category=="orphan")type="Orphaned reward";
-  const auto amount=wallet::exactAtomicField(row,"amount");const auto address=row.value("address").toString(),known=nameOf&&!address.isEmpty()?nameOf(address):QString(),given=known.isEmpty()?row.value("label").toString():known,
-   name=row.value("payee_probable").toBool()?"Probably "+(given.isEmpty()?address:given):given,note=row.value("note").toString();
-  // The name and what the user wrote about it; without them the address, whole. The panel beside always gives it.
-  const auto label=name.isEmpty()||note.isEmpty()?name+note:name+" · "+note;
-  const QStringList cells{when?instant.toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,label.isEmpty()?address:label,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
-  QString tooltip="Transaction: "+row.value("txid").toString();if(when)tooltip+="\nUTC: "+instant.toUTC().toString(Qt::ISODate);if(const auto fee=wallet::exactAtomicField(row,"fee"))tooltip+="\nFee: "+shownMoney(wallet::formatAtomicPgn(*fee));if(internal)tooltip+="\nCore reports the debit and credit separately; both entries are retained.";
-  const auto identity=output+":"+category;
-  for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(HistoryWhen,when);item->setData(HistoryIdentity,identity);item->setData(HistoryKind,int(walletEntryKind(row)));item->setData(HistorySearch,QString(cells.join(' ')+' '+address+' '+row.value("txid").toString()+' '+row.value("label").toString()+' '+row.value("note").toString()).toLower());item->setData(HistoryEntry,row);}
+ for(int i=0;i<int(rows.size());++i){const auto& line=*rows[size_t(i)];const auto& row=line.entry;const auto cells=walletHistoryCells(line);
+  QString tooltip="Transaction: "+row.value("txid").toString();if(line.when)tooltip+="\nUTC: "+QDateTime::fromSecsSinceEpoch(line.when).toUTC().toString(Qt::ISODate);if(const auto fee=wallet::exactAtomicField(row,"fee"))tooltip+="\nFee: "+shownMoney(wallet::formatAtomicPgn(*fee));if(line.internal)tooltip+="\nCore reports the debit and credit separately; both entries are retained.";
+  for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(HistoryWhen,line.when);item->setData(HistoryIdentity,line.identity);item->setData(HistoryKind,int(line.kind));item->setData(HistorySearch,line.search);item->setData(HistoryEntry,row);}
    if(c==3){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setForeground(walletEntryColor(row));}
    if(c==4)item->setForeground(row.value("confirmations").toInteger()<1?QColor("#ffad4a"):QColor("#9fc4c4"));}
-  if(identity==selected)selectedRow=i;
+  if(line.identity==selected)selectedRow=i;
  }
- if(selectedRow>=0)table->selectRow(selectedRow);table->verticalScrollBar()->setValue(scroll);table->setUpdatesEnabled(true);return true;
+ if(selectedRow>=0)table->selectRow(selectedRow);table->verticalScrollBar()->setValue(scroll);table->setUpdatesEnabled(true);
+}
+inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input,const std::function<QString(const QString&)>& nameOf={}){
+ std::vector<QJsonObject> entries;for(const auto& value:input){if(!value.isObject())return false;entries.push_back(value.toObject());}
+ const auto rows=walletHistoryRows(entries,nameOf);std::vector<const WalletHistoryRow*> all;for(const auto& row:rows)all.push_back(&row);
+ fillWalletHistory(table,all);return true;
+}
+// The Core wallet is read again at each block, and a long history does not change below its first pages: once a whole page
+// is known and deep, the entries read before are kept, and their confirmations follow from the height of their block.
+// Nothing: an older entry may still change, and must be read.
+struct WalletHistoryJoin {std::vector<QJsonObject> entries;QSet<QString> known;};
+inline QString walletHistoryIdentity(const QJsonObject& row){return walletHistoryOutput(row)+":"+row.value("category").toString();}
+inline bool walletHistoryDeep(const QJsonObject& row){return walletEntryVoid(row)||row.value("confirmations").toInteger()>WalletRewardConfirmations;}
+inline std::optional<WalletHistoryJoin> joinWalletHistory(const std::vector<QJsonObject>& fresh,const std::vector<QJsonObject>& former){
+ QHash<QString,const QJsonObject*> read;qint64 tip=0;bool same=false;
+ for(const auto& row:fresh){read.insert(walletHistoryIdentity(row),&row);if(const auto deep=row.value("confirmations").toInteger();deep>0&&row.value("blockheight").isDouble())tip=std::max(tip,row.value("blockheight").toInteger()+deep-1);}
+ WalletHistoryJoin joined{fresh,{}};joined.entries.reserve(former.size()+fresh.size());
+ for(const auto& row:former){
+  const auto identity=walletHistoryIdentity(row);
+  if(const auto again=read.constFind(identity);again!=read.cend()){
+   if(walletHistoryDeep(row)&&!walletEntryVoid(row)){if((*again)->value("blockhash")!=row.value("blockhash"))return {};same=true;}
+   continue;
+  }
+  if(!walletHistoryDeep(row))return {};
+  joined.known.insert(identity);joined.entries.push_back(row);
+  if(walletEntryVoid(row))continue;
+  if(!row.value("blockheight").isDouble())return {};
+  if(const auto deep=tip-row.value("blockheight").toInteger()+1;deep!=row.value("confirmations").toInteger())joined.entries.back().insert("confirmations",deep);
+ }
+ if(!same||!tip)return {};
+ for(auto it=read.cbegin();it!=read.cend();++it)joined.known.insert(it.key());
+ return joined;
 }
 }

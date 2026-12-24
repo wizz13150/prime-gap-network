@@ -7,6 +7,7 @@
 #include <QButtonGroup>
 #include <QLineEdit>
 #include <QPointer>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QWidget>
 #include <optional>
@@ -23,6 +24,7 @@ class WalletSendPage final : public QWidget {
 public:
     WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal& journal, const QString& unit, bool testnet, QWidget* parent = nullptr);
     ~WalletSendPage() override;
+    int unheardMs = 120000;     // far beyond the time a wallet is given to answer: nothing will come any more
     int lostAfterSeconds = 600; // a busy node can take a payment long after Horizon stopped waiting for its answer
     int askAgainMs = 5000;      // a quote that failed is asked again by itself: the node comes back, or coins arrive
     int secondLookMs = 5000;    // "it never left" is said after two answers, never one
@@ -43,6 +45,7 @@ public:
     void redraw(); // the sums are covered or shown again
     // Looks for the payments whose answer was lost; called at each reading of the wallet.
     void lookForLost();
+    void finishInterrupted();
     // What became of a payment that had no answer. Never: it is taken off the journal, and the page may fill the form again.
     void askFate(const wallet::JournalPayment& payment, const QList<wallet::PaymentJournal::Seen>& history, std::function<void(wallet::Fate, QString why)> reply);
     void lostFound(); // the history has just shown a payment that had no answer
@@ -103,6 +106,7 @@ private:
     void left(const QString& txid);
     void failed(const QString& error);
     void lost(const QString& error);
+    void leaves();
     void say(const QString& text, const char* role = "note");
     std::function<QString()> sentWords_; // what was sent, written again when the sums are covered or shown
     void retrySaved();
@@ -120,6 +124,12 @@ private:
     QList<WalletCoin> coins_;                 // chosen by hand; empty: PGN Core chooses
     quint64 generation_{}, planGeneration_{};
     Stage stage_{Stage::Editing};
+    // From the moment a payment may leave until the screen has said what became of it. An answer cut short (no memory
+    // left) must not give the form back full, nor leave the page waiting for ever.
+    bool leaving_{}, answered_{};
+    quint64 departure_{};
+    qint64 kept_{};
+    QElapsedTimer leavingFor_;
     bool filling_{}, wantReview_{}, partialMax_{};
     int max_{-1};
     std::optional<wallet::PaymentAsk> plannedAsk_;

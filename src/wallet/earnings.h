@@ -13,9 +13,9 @@
 // entries, has its whole past too. No key, no address leaves; nothing is written.
 namespace pgn::wallet {
 enum class Earned { Golds, Rosettes, Audits };
-struct EarnedHour { qint64 hour{}; std::array<qint64, 3> coins{}, rewards{}; }; // hour: the first second of it
+struct EarnedHour { qint64 hour{}; std::array<qint64, 3> coins{}, rewards{}; }; // hour: the first second of its quarter of an hour
 struct Earnings {
-    QList<EarnedHour> hours; // the oldest first; only hours that paid
+    QList<EarnedHour> hours; // the oldest first; only those that paid
     qint64 readTo{};         // the time of the last block the Explorer has read
 };
 struct EarnedSum {
@@ -42,12 +42,12 @@ inline std::optional<Earnings> readEarnings(const QString& file, const QString& 
     all.readTo = q.value(0).toLongLong();
     q.finish();
     if (scripts.isEmpty()) return all;
-    // An hour is the smallest step: every clock on earth but a few turns its day at the start of one.
-    q.prepare("SELECT time/3600,grp,SUM(coin),COUNT(*) FROM award WHERE owner IN (" + QStringList(scripts.size(), "?").join(',') + ") GROUP BY 1,2 ORDER BY 1");
+    // By quarters: every clock on earth turns its day at the start of one, even those half an hour away from the others.
+    q.prepare("SELECT time/900,grp,SUM(coin),COUNT(*) FROM award WHERE owner IN (" + QStringList(scripts.size(), "?").join(',') + ") GROUP BY 1,2 ORDER BY 1");
     for (const auto& script : scripts) q.addBindValue(script);
     if (!q.exec()) return {};
     while (q.next()) {
-        const auto hour = q.value(0).toLongLong() * 3600;
+        const auto hour = q.value(0).toLongLong() * 900;
         const auto kind = q.value(1).toInt();
         if (kind < 0 || kind > 2) continue;
         if (all.hours.isEmpty() || all.hours.last().hour != hour) all.hours.append({hour, {}, {}});

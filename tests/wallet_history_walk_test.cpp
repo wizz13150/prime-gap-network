@@ -14,6 +14,8 @@
 #include <QMainWindow>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QSet>
 using namespace human;
 using namespace pgn::ui;
 
@@ -127,16 +129,22 @@ int main(int argc, char** argv)
         const auto proof = QApplication::clipboard()->text();
         need(proof.contains(sent(1)) && proof.contains("2 tPGN") && !proof.contains("Bread"), "the proof has the payment and not the note");
 
+        tab(window, "Send"); // what is being paid stays readable: the form is emptied before the sums are covered
+        for (const char* name : {"pgn-wallet-recipient", "pgn-wallet-amount"}) { click(window, name); press(Qt::Key_A, Qt::ControlModifier); press(Qt::Key_Delete); }
+        settle(300);
+        tab(window, "History");
+        for (const char* name : {"pgn-wallet-history-status", "pgn-wallet-history-empty", "pgn-wallet-balance-hint", "pgn-wallet-ask-state", "pgn-wallet-account-status"}) need(window.findChild<QLabel*>(name)->textFormat() == Qt::PlainText, std::string("the words of a node are never read as HTML: ") + name);
+
         // 3. Clumsy, and the unexpected.
         const auto path = home.path() + "/history.csv";
         panel->chooseExport = [] { return QString(); };
         click(window, "pgn-wallet-history-export");
         panel->chooseExport = [] { return QString("/no/such/folder/history.csv"); };
         click(window, "pgn-wallet-history-export");
-        need(text("pgn-wallet-history-status").contains("could not be saved"), "a folder that does not exist is said");
+        until([&] { return text("pgn-wallet-history-status").contains("could not be saved"); }, 3000, "a folder that does not exist is said");
         panel->chooseExport = [path] { return path; };
         click(window, "pgn-wallet-history-export");
-        need(text("pgn-wallet-history-status").contains("7 entries saved"), "the table is written");
+        until([&] { return text("pgn-wallet-history-status").contains("7 entries saved"); }, 3000, "the table is written");
         QFile csv(path);
         need(csv.open(QIODevice::ReadOnly), "and is there");
         const auto lines = QString::fromUtf8(csv.readAll()).split("\r\n", Qt::SkipEmptyParts);
@@ -239,19 +247,35 @@ int main(int argc, char** argv)
 
         // 4. A great many: the search goes back to the first payment by itself.
         for (int i = 0; i < 1200; ++i) core.entries.append(FakeCore::entry(i % 3 ? "generate" : "send", i % 3 ? 100000000000LL : -500000000LL, i % 3 ? mine : otherSpelling(i == 1197 ? address(9) : stranger), at(60 + i / 6, i % 6 * 60), 1000 + i, sent(1000 + i)));
+        panel->resetDisplayedWallet(); // as Horizon opens: the searches above had asked for all of it
         read();
-        need(visible(window, "pgn-wallet-history-older"), "the first hundred are read at once");
+        need(visible(window, "pgn-wallet-history-older") && table->rowCount() == 100, "the first hundred are read at once");
+        core.failure = "listtransactions";
+        click(window, "pgn-wallet-history-older");
+        settle(60);
+        need(text("pgn-wallet-history-status").contains("could not refresh"), "a page that fails is said");
+        core.failure.clear();
+        click(window, "pgn-wallet-history-older");
+        settle(60);
+        QSet<QString> listed;
+        for (int i = 0; i < table->rowCount(); ++i) listed.insert(table->item(i, 0)->data(HistoryEntry).toJsonObject().value("txid").toString());
+        int absent = 0;
+        for (int i = 0; i < 200; ++i) absent += !listed.contains(core.entries[i].toObject().value("txid").toString());
+        need(table->rowCount() == 200 && !absent, "and asked again: no page is jumped over");
         QElapsedTimer clock;
         clock.start();
         click(window, "pgn-wallet-history-search");
         type(otherSpelling(address(9)).left(20));
         until([&] { return shown() == 1; }, 4000, "the oldest payment is found without asking for older entries");
-        std::cout << "FOUND among " << table->rowCount() << " in " << clock.elapsed() << " ms\n";
-        need(!visible(window, "pgn-wallet-history-older") && table->rowCount() == 1207, "the whole history is there");
+        std::cout << "FOUND among " << panel->property("pgn_wallet_history_rows").toInt() << " in " << clock.elapsed() << " ms\n";
+        need(!visible(window, "pgn-wallet-history-older") && panel->property("pgn_wallet_history_rows").toInt() == 1207, "the whole history is there");
         press(Qt::Key_A, Qt::ControlModifier);
         clock.restart();
         press(Qt::Key_Delete);
         std::cout << "SHOWN again in " << clock.elapsed() << " ms\n";
+        need(table->rowCount() == 500 && text("pgn-wallet-history-status").contains("1207 entries \u00b7 the first 500 are listed"), "the table takes five hundred at a time, and says so");
+        click(window, "pgn-wallet-history-older");
+        need(table->rowCount() == 1000, "and more when asked");
         for (const auto size : {QSize(960, 555), QSize(1280, 640), QSize(1920, 920)}) {
             window.resize(size);
             settle(100);
@@ -266,8 +290,58 @@ int main(int argc, char** argv)
         tab(window, "History");
         click(window, "pgn-wallet-history-export");
         until([&] { return QFile::exists(path); }, 6000, "an export takes the whole history, not its first hundred");
+        until([&] { return text("pgn-wallet-history-status").contains("1207 entries saved"); }, 6000, "it is told");
         need(csv.open(QIODevice::ReadOnly) && csv.readAll().count('\n') == 1208, "to the last line");
+        csv.close();
         report("a great many");
+
+        // 5. A thousand, ten thousand, a hundred thousand, answered later as a real node does. A clock beats in the window: how long does it stop?
+        for (const int size : {1000, 10000, 100000}) {
+        QJsonArray many;
+        for (int i = 0; i < size; ++i) { auto one = FakeCore::entry(i % 50 ? "generate" : "send", i % 50 ? 100000000000LL : -500000000LL, i % 50 ? mine : otherSpelling(stranger), at(i / 1000, i % 1000), i + 1, QString::number(i, 16).rightJustified(64, '0')); one.insert("blockheight", 200000 - i); many.append(one); }
+        core.entries = many;
+        QElapsedTimer beat;
+        qint64 longest = 0;
+        QTimer heart;
+        QObject::connect(&heart, &QTimer::timeout, &window, [&] { longest = std::max(longest, beat.restart()); });
+        const auto measure = [&](const char* what, auto act, auto done, int patience) {
+            longest = 0;
+            beat.start();
+            heart.start(5);
+            clock.restart();
+            act();
+            until(done, patience, what);
+            settle(30);
+            heart.stop();
+            std::cout << size << " ENTRIES, " << what << ": " << clock.elapsed() << " ms, window stopped " << longest << " ms at most\n";
+            need(longest < 1000, std::string("the window does not freeze: ") + what);
+        };
+        const auto rows = [&] { return panel->property("pgn_wallet_history_rows").toInt(); };
+        panel->selectProvider([&](const QString& method, const QJsonArray& args, auto done) { QTimer::singleShot(0, &window, [&core, method, args, done] { core.answer(method, args, done); }); }, [] { return true; }, false);
+        panel->resetDisplayedWallet();
+        core.tip += "+";
+        panel->refreshWallet();
+        until([&] { return rows() == 100; }, 5000, "the first page");
+        tab(window, "History");
+        click(window, "pgn-wallet-history-search");
+        measure("all of it read", [&] { type("no such word"); }, [&] { return rows() == size; }, 120000);
+        measure("the search cleared", [&] { press(Qt::Key_A, Qt::ControlModifier); press(Qt::Key_Delete); }, [&] { return table->rowCount() == 500; }, 5000);
+        measure("a search", [&] { type(many[size - 50].toObject().value("txid").toString().right(9)); }, [&] { return table->rowCount() == 1; }, 5000);
+        need(table->item(0, 4)->text().endsWith(QString::number(size - 49)), "the entry looked for");
+        core.block();
+        const auto pages = core.asked.count("listtransactions");
+        measure("a new block", [&] { panel->refreshWallet(); }, [&] { return table->rowCount() == 1 && table->item(0, 4)->text().endsWith(QString::number(size - 48)); }, 30000);
+        need(core.asked.count("listtransactions") - pages < 5 && rows() == size, "a block does not read it all again, and the oldest entry has one confirmation more");
+        press(Qt::Key_A, Qt::ControlModifier);
+        press(Qt::Key_Delete);
+        settle();
+        QFile::remove(path);
+        measure("the file", [&] { click(window, "pgn-wallet-history-export"); }, [&] { return text("pgn-wallet-history-status").contains(QString("%1 entries saved").arg(size)); }, 60000);
+        need(csv.open(QIODevice::ReadOnly) && csv.readAll().count('\n') == size + 1, "written to the last line");
+        csv.close();
+        picture(window, QString("entries-%1").arg(size));
+        }
+        panel->selectProvider(core.request(), [] { return true; }, false);
     } catch (const std::exception& fault) {
         std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";
         try { picture(window, "FAILED"); } catch (...) {}

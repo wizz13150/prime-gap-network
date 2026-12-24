@@ -17,7 +17,10 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
+#include <limits>
+#include <memory>
 
 namespace pgn::ui {
 namespace {
@@ -154,6 +157,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
 int WalletAccountPanel::pageCount() const { return tabs_->count(); }
 void WalletAccountPanel::showHint(QLabel* label, const QString& text)
 {
+    label->setTextFormat(Qt::PlainText); // the words of a node may be in it
     if (label->text() != text) label->setText(text);
     label->setVisible(!text.isEmpty());
 }
@@ -316,10 +320,14 @@ bool WalletAccountPanel::matchLostPayments()
     presentUnanswered();
     return found;
 }
-QList<wallet::PaymentJournal::Seen> WalletAccountPanel::paymentsSeen() const
+// Those that may be a payment without an answer; or all of them: that one never left is proved by an older one.
+QList<wallet::PaymentJournal::Seen> WalletAccountPanel::paymentsSeen(bool all) const
 {
     QList<wallet::PaymentJournal::Seen> seen;
-    for (const auto& entry : entries_) if (entry.value("category") == "send")
+    const auto waiting = journal_.unanswered(walletKey());
+    if (waiting.isEmpty()) return seen;
+    const auto oldest = all ? 0 : std::ranges::min(waiting, {}, &wallet::JournalPayment::at).at.toSecsSinceEpoch() - wallet::PaymentJournal::ClockGap;
+    for (const auto& entry : entries_) if (entry.value("category") == "send" && walletHistoryTime(entry) >= oldest)
         seen.append({entry.value("txid").toString(), entry.value("address").toString(), pgn::wallet::exactAtomicField(entry, "amount").value_or(0), walletHistoryTime(entry)});
     return seen;
 }
@@ -346,7 +354,7 @@ void WalletAccountPanel::presentUnanswered()
 void WalletAccountPanel::askUnanswered(const wallet::JournalPayment& payment)
 {
     unanswered_->say("Asking the wallet\u2026");
-    sendPage_->askFate(payment, paymentsSeen(), [this, payment](wallet::Fate fate, QString why) {
+    sendPage_->askFate(payment, paymentsSeen(true), [this, payment](wallet::Fate fate, QString why) {
         if (fate == wallet::Fate::Unknown) return unanswered_->say(why, "Look again", [this, payment] { askUnanswered(payment); }, true);
         if (fate == wallet::Fate::Unprovable) return unanswered_->say(why, "Stop watching it", [this, payment] {
             journal_.drop(payment.id);
@@ -385,7 +393,8 @@ void WalletAccountPanel::letEarningsOpen()
 void WalletAccountPanel::presentFlow()
 {
     WalletFlowModel::Reading reading;
-    for (const auto& entry : entries_) reading.entries.append(withPayee(entry));
+    // Nothing older is on its way; a thousand blocks are enough to measure the time between two.
+    for (const auto& entry : entries_) if (entry.value("confirmations").toInteger() <= 1000) reading.entries.append(withPayee(entry));
     reading.seen = seen_;
     reading.nameOf = [this](const QString& address) {
         const auto* contact = book_.find(address);
@@ -451,18 +460,18 @@ void WalletAccountPanel::presentNews()
     int received = 0;
     QString last, on;
     const auto looked = QSettings().value(lookedKey(walletKey())).toLongLong();
-    for (int i = 0; i < transactions_->rowCount(); ++i) {
-        const auto entry = transactions_->item(i, 0)->data(HistoryEntry).toJsonObject();
-        const auto kind = walletEntryKind(entry);
+    for (const auto& row : rows_) {
+        const auto& entry = row.entry;
+        const auto kind = row.kind;
         const auto txid = entry.value("txid").toString();
         const auto confirmations = entry.value("confirmations").toInteger();
-        const auto when = walletHistoryTime(entry);
+        const auto when = row.when;
         newest = std::max(newest, when);
         if (kind == WalletEntryKind::Sent) {
-            leaving.insert(txid, confirmations == 0 && !walletEntryVoid(entry));
+            if (confirmations == 0 && !walletEntryVoid(entry)) leaving.insert(txid, true);
             if (confirmations < 0 && leaving_.value(txid) && !fallen.contains(txid)) fallen.append(txid);
             if (confirmations > 0 && leaving_.value(txid) && !arrived.contains(txid)) arrived.append(txid);
-        } else if (kind == WalletEntryKind::Received && looked && when > looked && confirmations >= 0 && !transactions_->item(i, 1)->text().startsWith("Self")) {
+        } else if (kind == WalletEntryKind::Received && looked && when > looked && confirmations >= 0 && !row.internal) {
             if (!received++) { last = txid; on = entry.value("label").toString(); }
             sum += wallet::exactAtomicField(entry, "amount").value_or(0);
         }
@@ -485,7 +494,7 @@ void WalletAccountPanel::lookedAtHistory()
 {
     if (!historyShown_) return;
     qint64 newest = 1;
-    for (const auto& entry : entries_) newest = std::max(newest, walletHistoryTime(entry));
+    if (!rows_.empty()) newest = std::max(newest, rows_.front().when);
     QSettings settings;
     if (settings.value(lookedKey(walletKey())).toLongLong() < newest) settings.setValue(lookedKey(walletKey()), newest);
     tabs_->setTabText(tabs_->indexOf(historyPage_), "History");
@@ -497,8 +506,12 @@ void WalletAccountPanel::showTransaction(const QString& txid)
     period_->setCurrentIndex(0);
     kinds_->button(0)->click();
     tabs_->setCurrentWidget(historyPage_);
-    for (int i = 0; i < transactions_->rowCount(); ++i)
-        if (transactions_->item(i, 0)->data(HistoryEntry).toJsonObject().value("txid") == txid) { transactions_->selectRow(i); transactions_->scrollToItem(transactions_->item(i, 0)); break; }
+    const auto found = std::ranges::find_if(matches_, [&](const WalletHistoryRow* row) { return row->entry.value("txid") == txid; });
+    if (found == matches_.end()) return;
+    const int row = int(found - matches_.begin());
+    if (row >= historyLimit_) { historyLimit_ = row + HistoryRows; presentHistoryFilter(); }
+    transactions_->selectRow(row);
+    transactions_->scrollToItem(transactions_->item(row, 0));
 }
 QStringList WalletAccountPanel::unnamedPayees() const
 {
@@ -512,7 +525,9 @@ QStringList WalletAccountPanel::unnamedPayees() const
     };
     for (const auto& payment : journal_.payments(walletKey(), 50)) for (const auto& output : payment.outputs) offer(output.address);
     // Payments made before Horizon kept them, or from the console: PGN Core still knows whom they were for.
-    for (const auto& entry : entries_) if (entry.value("category") == "send") offer(entry.value("address").toString());
+    QSet<QString> seen;
+    for (const auto& entry : entries_) if (entry.value("category") == "send")
+        if (const auto address = entry.value("address").toString(); !seen.contains(address)) { seen.insert(address); offer(address); }
     return found;
 }
 void WalletAccountPanel::openWithPassphrase()
@@ -603,6 +618,7 @@ QWidget* WalletAccountPanel::receivePage()
     asking->addWidget(copyLink_);
     requestState_ = walletLabel({}, "quiet");
     requestState_->setObjectName("pgn-wallet-ask-state");
+    requestState_->setTextFormat(Qt::PlainText);
     asking->addWidget(requestState_, 1);
     box->addLayout(asking);
     column->addWidget(shown);
@@ -713,12 +729,14 @@ void WalletAccountPanel::askPayment()
     const auto amount = text.isEmpty() ? std::nullopt : wallet::parsePgnTransfer(text);
     const auto say = [this](const QString& words, const char* role) { requestWords_ = {}; setWalletRole(requestState_, role); requestState_->setText(words); };
     if (shownAddress_.isEmpty()) return say("Create an address first.", "attention");
+    // What has already arrived must be known first, or it would pay this request.
+    if (!historyShown_) return say("Horizon is still reading what this wallet has received. Ask again in a moment.", "attention");
     if (!text.isEmpty() && (!amount || *amount <= 0)) { askAmount_->setFocus(); return say("This amount is not right. Write it like 12.5.", "attention"); }
     const auto note = wallet::cleanContactText(askNote_->text(), wallet::PaymentJournal::NoteLength);
     QGuiApplication::clipboard()->setText(wallet::paymentLinkText({shownAddress_, amount, note}));
     QStringList known; // what is already on this address: the same sum received before does not pay it
     const auto script = wallet::checkAddress(shownAddress_, testnet_).script;
-    for (const auto& one : receipts()) if (one.time >= QDateTime::currentSecsSinceEpoch() - wallet::PaymentJournal::ClockGap && wallet::checkAddress(one.address, testnet_).script == script) known.append(one.id);
+    for (const auto& one : receipts(QDateTime::currentSecsSinceEpoch() - wallet::PaymentJournal::ClockGap)) if (wallet::checkAddress(one.address, testnet_).script == script) known.append(one.id);
     const auto kept = journal_.keepRequest({0, shownAddress_, amount, note, QDateTime::currentDateTime(), known});
     say(kept ? "Link copied. Horizon says here when it is paid." : "Link copied, but it could not be kept in the list.", kept ? "good" : "attention");
     askAmount_->clear();
@@ -726,10 +744,11 @@ void WalletAccountPanel::askPayment()
     lists_->button(1)->setChecked(true);
     presentRequests();
 }
-QList<wallet::Receipt> WalletAccountPanel::receipts() const
+// Those of this moment and after it.
+QList<wallet::Receipt> WalletAccountPanel::receipts(qint64 since) const
 {
     QList<wallet::Receipt> all;
-    for (const auto& entry : entries_) if (entry.value("category") == "receive" && !walletEntryVoid(entry))
+    for (const auto& entry : entries_) if (entry.value("category") == "receive" && !walletEntryVoid(entry) && walletHistoryTime(entry) >= since)
         all.append({entry.value("address").toString(), wallet::exactAtomicField(entry, "amount").value_or(0), walletHistoryTime(entry), entry.value("confirmations").toInt(),
                     entry.value("txid").toString() + ':' + QString::number(entry.value("vout").toInteger()), entry.value("timereceived").toInteger()});
     return all;
@@ -749,7 +768,9 @@ void WalletAccountPanel::presentRequests()
     own.insert(wallet::checkAddress(shownAddress_, testnet_).script);
     auto all = journal_.requests();
     all.removeIf([&](const wallet::PaymentRequest& one) { return !own.contains(wallet::checkAddress(one.address, testnet_).script); });
-    const auto states = wallet::requestStates(all, receipts());
+    qint64 oldest = std::numeric_limits<qint64>::max();
+    for (const auto& one : all) oldest = std::min(oldest, one.at.toSecsSinceEpoch() - wallet::PaymentJournal::ClockGap);
+    const auto states = wallet::requestStates(all, all.isEmpty() ? QList<wallet::Receipt>{} : receipts(oldest));
     const bool shown = lists_->checkedId() == 1;
     int waiting = 0;
     for (const auto& state : states) waiting += !state.paid;
@@ -765,7 +786,7 @@ void WalletAccountPanel::presentRequests()
     for (int i = 0; i < all.size(); ++i) {
         const auto& one = all[i];
         const auto& state = states[i];
-        const auto words = state.settled ? "\u2713 Received " + walletWhen(state.last) : state.paid ? QString("Arrived, not in a block yet")
+        const auto words = state.settled ? (state.probable ? "Probably received " : "\u2713 Received ") + walletWhen(state.last) : state.paid ? QString("Arrived, not in a block yet")
             : state.received ? shownMoney(wallet::formatAtomicPgn(state.received, true)) + " arrived so far" : QString("Waiting");
         const QStringList cells{walletWhen(one.at.toSecsSinceEpoch()), one.note.isEmpty() ? QString("\u2014") : one.note, one.amount ? wallet::formatAtomicPgn(*one.amount, true) : QString("Any"), words};
         for (int column = 0; column < cells.size(); ++column) {
@@ -775,15 +796,16 @@ void WalletAccountPanel::presentRequests()
             item->setToolTip(plainTip(column == 1 ? cells[1] : one.address));
             if (column == 0) item->setData(Qt::UserRole, qlonglong(one.id));
             if (column == 2) item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            if (column == 3) item->setForeground(state.settled ? QColor("#69efc5") : state.received ? QColor("#ffad4a") : QColor("#9fc4c4"));
+            if (column == 3) item->setForeground(state.settled && !state.probable ? QColor("#69efc5") : state.received ? QColor("#ffad4a") : QColor("#9fc4c4"));
         }
         if (chosen && chosen->id == one.id) requests_->selectRow(i);
         // Said once, at the moment it happens, and not for what was already paid when the wallet opened.
         if (const auto before = paidBefore_.constFind(one.id); before != paidBefore_.cend() && *before < state.paid + state.settled) {
-            requestWords_ = [this, sum = wallet::formatAtomicPgn(state.received, true), reason = one.note.isEmpty() ? QString{} : " for " + one.note, settled = state.settled] {
+            requestWords_ = [this, sum = wallet::formatAtomicPgn(state.received, true), reason = one.note.isEmpty() ? QString{} : " for " + one.note, settled = state.settled, probable = state.probable] {
+                if (settled && probable) return shownMoney(sum) + " " + unit_ + " probably received" + reason + ": this wallet doesn't tell when they were sent. Look at the entry in History.";
                 return settled ? "\u2713 " + shownMoney(sum) + " " + unit_ + " received" + reason + "." : shownMoney(sum) + " " + unit_ + " arrived" + reason + ", not in a block yet: wait before you count on it.";
             };
-            setWalletRole(requestState_, state.settled ? "good" : "attention");
+            setWalletRole(requestState_, state.settled && !state.probable ? "good" : "attention");
             requestState_->setText(requestWords_());
         }
         paidBefore_.insert(one.id, state.paid + state.settled);
@@ -978,6 +1000,7 @@ QWidget* WalletAccountPanel::historyPage()
     auto* foot = new QHBoxLayout;
     historyStatus_ = walletLabel("Latest wallet entries · newest first · dates in local time", "quiet");
     historyStatus_->setObjectName("pgn-wallet-history-status");
+    historyStatus_->setTextFormat(Qt::PlainText);
     foot->addWidget(historyStatus_, 1);
     older_ = new QPushButton("Show older entries");
     older_->setObjectName("pgn-wallet-history-older");
@@ -985,14 +1008,15 @@ QWidget* WalletAccountPanel::historyPage()
     foot->addWidget(older_);
     box->addLayout(foot);
 
-    connect(kinds_, &QButtonGroup::idClicked, this, [this](int) { presentHistoryFilter(); });
+    connect(kinds_, &QButtonGroup::idClicked, this, [this](int) { historyLimit_ = HistoryRows; presentHistoryFilter(); });
     transactions_->setItemDelegate(new WalletDayDelegate({3}, transactions_));
-    connect(search_, &QLineEdit::textChanged, this, [this] { presentHistoryFilter(); });
+    connect(search_, &QLineEdit::textChanged, this, [this] { historyLimit_ = HistoryRows; presentHistoryFilter(); });
     connect(period_, &QComboBox::currentIndexChanged, this, [this](int chosen) {
         for (auto* day : {from_, to_}) day->setVisible(chosen == int(HistoryPeriod::Chosen));
+        historyLimit_ = HistoryRows;
         presentHistoryFilter();
     });
-    for (auto* day : {from_, to_}) connect(day, &QDateEdit::dateChanged, this, [this] { presentHistoryFilter(); });
+    for (auto* day : {from_, to_}) connect(day, &QDateEdit::dateChanged, this, [this] { historyLimit_ = HistoryRows; presentHistoryFilter(); });
     connect(export_, &QPushButton::clicked, this, [this] { exportHistory(); });
     connect(entryNote_, &QLineEdit::editingFinished, this, [this] { saveNote(); });
     connect(payAgain_, &QPushButton::clicked, this, [this] {
@@ -1022,71 +1046,97 @@ QWidget* WalletAccountPanel::historyPage()
         if (onShowBlock && !hash.isEmpty()) onShowBlock(hash);
     });
     connect(older_, &QPushButton::clicked, this, [this] {
-        if (historyWanted_ == WholeHistory) return;
-        // The entries already read stay: only the next page is asked.
-        const int skip = historyWanted_;
-        historyWanted_ += HistoryPage;
-        older_->setEnabled(false);
-        ++pending_;
-        readHistory(refreshGeneration_, skip, entries_);
+        historyLimit_ += HistoryRows;
+        if (qsizetype(transactions_->rowCount()) < qsizetype(matches_.size())) return presentHistoryFilter();
+        if (historyWanted_ != WholeHistory) readOlder(historyWanted_ + HistoryPage);
     });
     presentEntry();
     return page;
 }
-void WalletAccountPanel::readHistory(quint64 generation, int skip, std::vector<QJsonObject> entries)
+// The entries already read stay: only what is older is asked.
+void WalletAccountPanel::readOlder(int wanted)
+{
+    historyWanted_ = wanted;
+    if (wanted == WholeHistory && pending_) { historyRead_.clear(); return; } // a reading is on its way: the next one takes it all
+    older_->setEnabled(false);
+    ++pending_;
+    readHistory(refreshGeneration_, std::make_shared<HistoryReading>(HistoryReading{entries_, known_, historyHave_, false}));
+}
+void WalletAccountPanel::historyFailed(const QString& why)
+{
+    --pending_;
+    older_->setEnabled(true);
+    exportTo_.clear();
+    historyWanted_ = std::max(int(HistoryPage), historyHave_); // the page that failed is asked again, never jumped over
+    historyRead_.clear();
+    historyStatus_->setText(why);
+}
+void WalletAccountPanel::readHistory(quint64 generation, std::shared_ptr<HistoryReading> reading)
 {
     const QPointer<WalletAccountPanel> weak(this);
-    request_("listtransactions", walletHistoryParameters(skip, HistoryPage),
-        [weak, generation, skip, entries = std::move(entries)](QJsonValue value, QString error) mutable {
+    // Core walks the list from its start at each page: larger ones when all of it is wanted, still far below the size
+    // that Horizon accepts for an answer.
+    const int count = historyWanted_ == WholeHistory ? 2 * HistoryPage : HistoryPage;
+    heard_.start();
+    request_("listtransactions", walletHistoryParameters(reading->skip, count), [weak, generation, reading, count](QJsonValue value, QString error) {
         if (!weak || weak->refreshGeneration_ != generation) return;
         if (!error.isEmpty()) {
-            --weak->pending_;
-            weak->older_->setEnabled(true);
-            weak->exportTo_.clear();
-            weak->historyStatus_->setText("History could not refresh: " + error);
+            weak->historyFailed("History could not refresh: " + error);
             if (weak->entries_.empty()) { showHint(weak->historyEmpty_, error); showHint(weak->latestEmpty_, error); }
             return;
         }
         const auto page = value.toArray();
-        bool good = value.isArray();
-        QSet<QString> known;
-        const auto identity = [](const QJsonObject& row) { return walletHistoryOutput(row) + ":" + row.value("category").toString(); };
-        // A payment that arrives between two pages moves the older ones down: a repeated entry is kept once.
-        if (skip) for (const auto& row : entries) known.insert(identity(row));
+        if (!value.isArray() || std::any_of(page.begin(), page.end(), [](const QJsonValue& entry) { return !entry.isObject(); }))
+            return weak->historyFailed("History response is invalid; the last verified entries are retained.");
+        bool settled = reading->joining && !page.isEmpty();
         for (const auto& entry : page) {
-            if (!entry.isObject()) { good = false; break; }
             const auto row = entry.toObject();
-            if (!skip || !known.contains(identity(row))) entries.push_back(row);
+            const auto identity = walletHistoryIdentity(row);
+            settled = settled && walletHistoryDeep(row) && weak->known_.contains(identity);
+            // A payment that arrives between two pages moves the older ones down: a repeated entry is kept once.
+            if (reading->skip && reading->known.contains(identity)) continue;
+            reading->known.insert(identity);
+            reading->entries.push_back(row);
         }
-        if (!good) {
-            --weak->pending_;
-            weak->older_->setEnabled(true);
-            weak->historyStatus_->setText("History response is invalid; the last verified entries are retained.");
-            return;
-        }
+        reading->skip += count;
         // The Mining wallet answers with everything it has read; Core answers page by page.
-        const bool full = !weak->light_ && page.size() >= HistoryPage;
-        if (full && skip + HistoryPage < weak->historyWanted_) {
-            if (weak->historyWanted_ == WholeHistory) weak->historyStatus_->setText(QString("Reading older entries\u2026 %1 so far").arg(entries.size()));
-            weak->readHistory(generation, skip + HistoryPage, std::move(entries));
-            return;
-        }
-        --weak->pending_;
-        weak->older_->setEnabled(true);
-        weak->historyRead_ = weak->historyKey_;
-        // A payment that lost its answer may be among them, new or not.
-        const auto former = std::exchange(weak->entries_, std::move(entries));
-        const bool found = weak->matchLostPayments();
-        weak->presentFlow();
-        weak->askSeen();
-        weak->presentRequests();
-        // The same entries again (the Mining wallet is read every five seconds): a long table is not filled anew.
-        if (!found && weak->historyShown_ && weak->historyMore_ == full && weak->entries_ == former) return;
-        weak->historyMore_ = full;
-        weak->historyShown_ = true;
-        weak->presentHistory();
-        if (!full && !weak->exportTo_.isEmpty()) weak->exportHistory();
+        const bool more = !weak->light_ && page.size() >= count;
+        const auto next = [weak, generation, reading, more] {
+            if (!more || reading->skip >= weak->historyWanted_) return weak->historyDone(*reading, more);
+            if (weak->historyWanted_ == WholeHistory && !weak->historyHave_) weak->historyStatus_->setText(QString("Reading older entries\u2026 %1 so far").arg(reading->entries.size()));
+            weak->readHistory(generation, reading);
+        };
+        if (!settled || !more) return next();
+        const auto join = [weak, generation, reading, next](std::optional<WalletHistoryJoin> joined) {
+            if (!weak || weak->refreshGeneration_ != generation) return;
+            reading->joining = false; // once is enough: if it can't be done, all of it is read
+            if (!joined) return next();
+            reading->entries = std::move(joined->entries);
+            reading->known = std::move(joined->known);
+            weak->historyDone(*reading, false);
+        };
+        if (weak->entries_.size() <= HistoryAtOnce) return join(joinWalletHistory(reading->entries, weak->entries_));
+        QtConcurrent::run([fresh = reading->entries, former = weak->entries_] { return joinWalletHistory(fresh, former); }).then(weak.data(), join);
     });
+}
+void WalletAccountPanel::historyDone(HistoryReading& reading, bool more)
+{
+    --pending_;
+    older_->setEnabled(true);
+    historyRead_ = historyKey_;
+    historyHave_ = more ? reading.skip : int(WholeHistory);
+    const auto former = std::exchange(entries_, std::move(reading.entries));
+    known_ = std::move(reading.known);
+    // A payment that lost its answer may be among them, new or not.
+    const bool found = matchLostPayments();
+    presentFlow();
+    askSeen();
+    presentRequests();
+    // The same entries again (the Mining wallet is read every five seconds): a long table is not filled anew.
+    if (!found && historyShown_ && historyMore_ == more && entries_ == former) return;
+    historyMore_ = more;
+    historyShown_ = true;
+    presentHistory();
 }
 // The Mining wallet's history says how much left, not to whom: Horizon kept it when it sent the payment.
 QJsonObject WalletAccountPanel::withPayee(QJsonObject entry) const
@@ -1100,34 +1150,53 @@ QJsonObject WalletAccountPanel::withPayee(QJsonObject entry) const
 }
 void WalletAccountPanel::presentHistory()
 {
-    QJsonArray rows;
-    for (const auto& entry : entries_) {
-        auto row = withPayee(entry);
+    if (indexing_) { indexAgain_ = true; return; }
+    auto rows = entries_;
+    for (auto& row : rows) {
+        if (row.value("category") == "send" && row.value("address").toString().isEmpty()) row = withPayee(row);
         if (const auto note = journal_.note(row.value("txid").toString()); !note.isEmpty()) row.insert("note", note);
-        rows.append(row);
     }
-    presentWalletHistory(transactions_, rows, [this](const QString& address) { return book_.nameOf(address); });
-    setProperty("pgn_wallet_history_rows", rows.size());
-    const int count = transactions_->rowCount();
+    // The names are taken with the entries: another thread never touches the contacts.
+    QHash<QString, QString> names;
+    for (const auto& contact : book_.contacts()) names.insert(wallet::checkAddress(contact.address, testnet_).script, contact.name);
+    const auto make = [rows = std::move(rows), names, testnet = testnet_] {
+        const auto script = [testnet](const QString& address) { return wallet::checkAddress(address, testnet).script; };
+        return walletHistoryRows(rows, [&](const QString& address) { const auto key = script(address); return key.isEmpty() ? QString{} : names.value(key); }, script);
+    };
+    if (entries_.size() <= HistoryAtOnce) return showHistoryRows(make());
+    indexing_ = true;
+    QtConcurrent::run([make] { return std::make_shared<std::vector<WalletHistoryRow>>(make()); }).then(this, [this, provider = providerGeneration_](std::shared_ptr<std::vector<WalletHistoryRow>> made) {
+        indexing_ = false;
+        const bool again = std::exchange(indexAgain_, false);
+        if (provider == providerGeneration_) showHistoryRows(std::move(*made));
+        if (again && historyShown_) presentHistory();
+    });
+}
+void WalletAccountPanel::showHistoryRows(std::vector<WalletHistoryRow> rows)
+{
+    matches_.clear(); // they point into the rows
+    rows_ = std::move(rows);
+    setProperty("pgn_wallet_history_rows", int(rows_.size()));
+    const int count = int(rows_.size());
     for (int i = 0; i < int(latestRows_.size()); ++i) {
         auto& line = latestRows_[size_t(i)];
         const bool there = i < count;
         for (auto* label : {line.type, line.when, line.amount}) label->setVisible(there);
         if (!there) continue;
-        const auto entry = transactions_->item(i, 0)->data(HistoryEntry).toJsonObject();
-        line.type->setText(transactions_->item(i, 1)->text());
-        line.when->setText(walletWhen(walletHistoryTime(entry)));
-        line.amount->setText(shownMoney(transactions_->item(i, 3)->text()));
+        const auto& entry = rows_[size_t(i)].entry;
+        const auto cells = walletHistoryCells(rows_[size_t(i)]);
+        line.type->setText(cells[1]);
+        line.when->setText(walletWhen(rows_[size_t(i)].when));
+        line.amount->setText(shownMoney(cells[3]));
         line.amount->setToolTip(walletEntryState(entry));
         const auto style = walletMonoStyle(13, walletEntryColor(entry).name());
         if (line.amount->styleSheet() != style) line.amount->setStyleSheet(style);
     }
     showHint(latestEmpty_, count ? QString{} : QString("Payments and mining rewards are listed here."));
     showHint(historyEmpty_, count ? QString{} : QString("No transactions yet. Payments you receive or send are listed here."));
-    older_->setVisible(historyMore_);
-    if (count && transactions_->currentRow() < 0) transactions_->selectRow(0);
     presentHistoryFilter();
     presentNews();
+    if (!exportTo_.isEmpty() && !historyMore_) exportHistory();
 }
 void WalletAccountPanel::presentHistoryFilter()
 {
@@ -1137,27 +1206,28 @@ void WalletAccountPanel::presentHistoryFilter()
     const auto script = wallet::checkAddress(search_->text(), testnet_).script;
     const auto [since, until] = walletPeriod(HistoryPeriod(period_->currentIndex()), QDate::currentDate(), from_->date(), to_->date());
     if (historyMore_ && (text.size() > 1 || since.isValid())) readWholeHistory(); // what is looked for may be older
-    int shown = 0, first = -1;
-    for (int i = 0; i < transactions_->rowCount(); ++i) {
-        const auto* item = transactions_->item(i, 0);
-        const auto day = since.isValid() ? QDateTime::fromSecsSinceEpoch(item->data(HistoryWhen).toLongLong()).toLocalTime().date() : QDate{};
-        const bool match = (kind == 0 || item->data(HistoryKind).toInt() == kind) && (!since.isValid() || (day >= since && day <= until)) &&
-                           (text.isEmpty() || item->data(HistorySearch).toString().contains(text) ||
-                            (!script.isEmpty() && wallet::checkAddress(item->data(HistoryEntry).toJsonObject().value("address").toString(), testnet_).script == script));
-        transactions_->setRowHidden(i, !match);
-        shown += match;
-        if (match && first < 0) first = i;
+    matches_.clear();
+    for (const auto& row : rows_) {
+        if (kind != 0 && int(row.kind) != kind) continue;
+        if (since.isValid()) { const auto day = QDateTime::fromSecsSinceEpoch(row.when).toLocalTime().date(); if (day < since || day > until) continue; }
+        if (text.isEmpty() || row.search.contains(text) || (!script.isEmpty() && row.script == script)) matches_.push_back(&row);
     }
-    const int count = transactions_->rowCount();
-    if (first >= 0 && (transactions_->currentRow() < 0 || transactions_->isRowHidden(transactions_->currentRow()))) transactions_->selectRow(first);
+    const auto count = qsizetype(rows_.size()), found = qsizetype(matches_.size()), shown = std::min(found, qsizetype(historyLimit_));
+    {
+        const QSignalBlocker quiet(transactions_); // the entry on screen changes once, when the table is whole
+        fillWalletHistory(transactions_, std::vector<const WalletHistoryRow*>(matches_.begin(), matches_.begin() + shown));
+        const auto* chosen = transactions_->currentRow() < 0 ? nullptr : transactions_->item(transactions_->currentRow(), 0);
+        if (shown && (!chosen || chosen->data(HistoryIdentity).toString() != chosenIdentity_)) transactions_->selectRow(0);
+    }
     const bool filtered = kind != 0 || !text.isEmpty() || since.isValid();
-    presentDays(first);
-    export_->setEnabled(shown > 0);
+    presentDays(int(shown));
+    older_->setVisible(historyMore_ || shown < found);
+    export_->setEnabled(shown > 0 && !writing_);
     if (count) {
         showHint(historyEmpty_, shown ? QString{} : QString(historyMore_
             ? "Nothing matches yet. Older entries are being read\u2026" : "Nothing matches. Clear the search, or choose All and All dates."));
-        historyStatus_->setText((filtered ? QString("%1 of %2 entries").arg(shown).arg(count) : count == 1 ? QString("1 entry") : QString("%1 entries").arg(count)) +
-            (historyMore_ ? " read so far" : "") + " · newest first · dates in local time");
+        historyStatus_->setText((filtered ? QString("%1 of %2 entries").arg(found).arg(count) : count == 1 ? QString("1 entry") : QString("%1 entries").arg(count)) +
+            (historyMore_ ? " read so far" : "") + (shown < found ? QString(" · the first %1 are listed").arg(shown) : QString{}) + " · newest first · dates in local time");
     }
     presentEntry();
 }
@@ -1165,45 +1235,41 @@ void WalletAccountPanel::presentHistoryFilter()
 void WalletAccountPanel::readWholeHistory()
 {
     if (historyWanted_ == WholeHistory || light_) return;
-    const int skip = historyWanted_;
-    historyWanted_ = WholeHistory;
-    if (pending_) { historyRead_.clear(); return; } // a reading is on its way: the next one takes it all
-    older_->setEnabled(false);
-    ++pending_;
-    readHistory(refreshGeneration_, skip, entries_);
+    readOlder(WholeHistory);
 }
-// The name of a day above its first entry, and what the entries shown add up to. Coins that are not in the balance yet, or
-// never will be, are left out of the sum.
-void WalletAccountPanel::presentDays(int firstRow)
+// The name of a day above its first entry, and what the entries found for it add up to, those not listed yet included.
+// Coins that are not in the balance yet, or never will be, are left out of the sum.
+void WalletAccountPanel::presentDays(int shown)
 {
     const auto today = QDate::currentDate();
-    QTableWidgetItem *head = nullptr, *total = nullptr;
+    QTableWidgetItem* total = nullptr;
     QDate day;
     qint64 sum = 0;
     int entries = 0;
-    QSet<QString> charged;
-    const auto close = [&] { if (head) total->setData(HistoryDay, entries > 1 ? walletSignedAmount(sum) : QString{}); };
-    for (int i = std::max(0, firstRow); i < transactions_->rowCount() && firstRow >= 0; ++i) {
-        if (transactions_->isRowHidden(i)) continue;
-        auto* first = transactions_->item(i, 0);
-        const auto entry = first->data(HistoryEntry).toJsonObject();
-        const auto when = first->data(HistoryWhen).toLongLong();
-        const auto date = when ? QDateTime::fromSecsSinceEpoch(when).toLocalTime().date() : QDate{};
-        const bool opens = !head || date != day;
+    QSet<QString> charged; // from the first entry on, always: a fee is counted once in the whole list
+    const auto close = [&] { if (total) total->setData(HistoryDay, entries > 1 ? walletSignedAmount(sum) : QString{}); };
+    for (int i = 0; i < int(matches_.size()); ++i) {
+        const auto& row = *matches_[size_t(i)];
+        const auto date = row.when ? QDateTime::fromSecsSinceEpoch(row.when).toLocalTime().date() : QDate{};
+        const bool opens = !i || date != day;
         if (opens) {
             close();
-            head = first;
+            total = nullptr;
+            if (i >= shown) break;
             total = transactions_->item(i, 3);
             day = date;
             sum = entries = 0;
         }
-        const auto words = opens ? QVariant(walletDayName(date, today)) : QVariant{};
-        if (first->data(HistoryDay) != words) first->setData(HistoryDay, words);
-        if (!opens && transactions_->item(i, 3)->data(HistoryDay).isValid()) transactions_->item(i, 3)->setData(HistoryDay, {});
-        const int height = HistoryRowHeight + (opens ? HistoryDayHeight : 0);
-        if (transactions_->rowHeight(i) != height) transactions_->setRowHeight(i, height);
-        if (!walletEntryVoid(entry) && entry.value("category") != "immature") {
-            sum += wallet::exactAtomicField(entry, "amount").value_or(0) + walletFeeOnce(entry, charged);
+        if (i < shown) {
+            auto *first = transactions_->item(i, 0), *amount = transactions_->item(i, 3);
+            const auto words = opens ? QVariant(walletDayName(date, today)) : QVariant{};
+            if (first->data(HistoryDay) != words) first->setData(HistoryDay, words);
+            if (!opens && amount->data(HistoryDay).isValid()) amount->setData(HistoryDay, {});
+            const int height = HistoryRowHeight + (opens ? HistoryDayHeight : 0);
+            if (transactions_->rowHeight(i) != height) transactions_->setRowHeight(i, height);
+        }
+        if (!walletEntryVoid(row.entry) && row.entry.value("category") != "immature") {
+            sum += wallet::exactAtomicField(row.entry, "amount").value_or(0) + walletFeeOnce(row.entry, charged);
             ++entries;
         }
     }
@@ -1211,17 +1277,35 @@ void WalletAccountPanel::presentDays(int firstRow)
 }
 void WalletAccountPanel::exportHistory()
 {
+    if (writing_) return;
     if (exportTo_.isEmpty()) exportTo_ = chooseExport();
     if (exportTo_.isEmpty()) return;
     if (historyMore_) { historyStatus_->setText("Reading older entries\u2026 then the file is written."); return readWholeHistory(); }
+    if (indexing_) return; // it is written as soon as the entries are in the table
     auto path = std::exchange(exportTo_, {});
     if (!path.contains('.')) path += ".csv";
-    QList<QJsonObject> shown;
-    for (int i = 0; i < transactions_->rowCount(); ++i)
-        if (!transactions_->isRowHidden(i)) shown.append(transactions_->item(i, 0)->data(HistoryEntry).toJsonObject());
-    const auto fault = wallet::saveWhole(path, walletHistoryCsv(shown, [this](const QString& address) { return book_.nameOf(address); }, unit_));
-    historyStatus_->setText(fault.isEmpty() ? QString("%1 entries saved in %2. Anyone who opens this file can read them.").arg(shown.size()).arg(QDir::toNativeSeparators(path))
-                                            : "The history could not be saved there. " + fault);
+    writeHistory(path);
+}
+// On another thread: a disk can be slow, and a hundred thousand lines are long to write.
+void WalletAccountPanel::writeHistory(const QString& path)
+{
+    QList<QJsonObject> found;
+    QHash<QString, QString> names;
+    found.reserve(qsizetype(matches_.size()));
+    for (const auto* row : matches_) {
+        found.append(row->entry);
+        if (!row->name.isEmpty()) names.insert(row->entry.value("address").toString(), row->name);
+    }
+    writing_ = true;
+    export_->setEnabled(false);
+    historyStatus_->setText(QString("Writing %1 entries\u2026").arg(found.size()));
+    QtConcurrent::run([path, found, names, unit = unit_] { return wallet::saveWhole(path, walletHistoryCsv(found, [&](const QString& address) { return names.value(address); }, unit)); })
+        .then(this, [this, path, count = found.size()](const QString& fault) {
+            writing_ = false;
+            export_->setEnabled(!matches_.empty());
+            historyStatus_->setText(fault.isEmpty() ? QString("%1 entries saved in %2. Anyone who opens this file can read them.").arg(count).arg(QDir::toNativeSeparators(path))
+                                                    : "The history could not be saved there. " + fault);
+        });
 }
 QJsonObject WalletAccountPanel::chosenEntry() const
 {
@@ -1265,6 +1349,7 @@ void WalletAccountPanel::presentEntry()
     const int row = transactions_->currentRow();
     const auto* item = row < 0 || transactions_->isRowHidden(row) ? nullptr : transactions_->item(row, 0);
     const auto entry = item ? item->data(HistoryEntry).toJsonObject() : QJsonObject{};
+    chosenIdentity_ = item ? item->data(HistoryIdentity).toString() : QString{};
     const bool there = !entry.isEmpty();
     entryType_->setText(there ? transactions_->item(row, 1)->text() : QString("Choose an entry"));
     entryAmount_->setVisible(there);
@@ -1366,6 +1451,11 @@ void WalletAccountPanel::resetDisplayedWallet()
     historyKey_.clear();
     historyRead_.clear();
     historyWanted_ = HistoryPage;
+    historyHave_ = 0;
+    historyLimit_ = HistoryRows;
+    known_.clear();
+    matches_.clear();
+    rows_.clear();
     unansweredShown_ = 0;
     unanswered_->hide();
     news_->hide();
@@ -1434,7 +1524,9 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     contactsPage_->present();
     journal_.writeOwed();
     sendPage_->lookForLost();
-    presentUnanswered();
+    // A held file may have refused what the history had just told: it is asked again without waiting for a block.
+    if (!historyShown_) presentUnanswered();
+    else if (matchLostPayments()) presentHistory();
 }
 void WalletAccountPanel::hideAmounts(bool hidden)
 {
@@ -1506,7 +1598,11 @@ void WalletAccountPanel::presentScripts()
 }
 void WalletAccountPanel::refreshWallet()
 {
-    if (pending_) return;
+    sendPage_->finishInterrupted();
+    // An answer cut short for want of memory is not waited for for ever.
+    if (pending_ && heard_.isValid() && heard_.elapsed() < sendPage_->unheardMs) return;
+    older_->setEnabled(true);
+    heard_.start();
     if (!ready_()) {
         // Nothing can be read: say so instead of leaving bare dashes.
         if (!property("pgn_wallet_account_observed").toBool())
@@ -1530,7 +1626,8 @@ void WalletAccountPanel::refreshWallet()
         if (weak->light_) return;
         // Core's list is read again only when a transaction or a block changed it, or when the user asks.
         if (!error.isEmpty() || (!weak->historyKey_.isEmpty() && weak->historyKey_ == weak->historyRead_)) { --weak->pending_; return; }
-        weak->readHistory(generation, 0, {});
+        // A long history read whole is not read whole again at each block.
+        weak->readHistory(generation, std::make_shared<HistoryReading>(HistoryReading{{}, {}, 0, weak->historyWanted_ == WholeHistory && weak->historyHave_ == WholeHistory && !weak->entries_.empty()}));
     });
     request_("getbalances", {}, [weak, current, unreadable](QJsonValue value, QString error) {
         if (!current()) return;
@@ -1541,7 +1638,7 @@ void WalletAccountPanel::refreshWallet()
         showHint(weak->balanceHint_, weak->balances_[0]->text().startsWith(QChar(0x2014)) ? QString("The wallet could not be read, so no balance is shown.")
                                                                                           : QString("Last known balance: the wallet could not be read just now."));
     });
-    if (light_) readHistory(generation, 0, {});
+    if (light_) readHistory(generation, std::make_shared<HistoryReading>());
     request_("listreceivedbyaddress", {0, true}, [weak, current](QJsonValue value, QString error) {
         if (!current()) return;
         --weak->pending_;

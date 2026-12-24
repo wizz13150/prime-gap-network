@@ -33,7 +33,7 @@ void PaymentJournal::noteDamage()
 sqlite3* PaymentJournal::copy(bool now) const
 {
     if (!database_ && !damaged_ && (!tried_.isValid() || tried_.elapsed() > 1000)) const_cast<PaymentJournal*>(this)->reopen(false);
-    if (!database_ || (!now && copy_ && stale_ && busy_.isValid() && busy_.elapsed() < 1000)) return copy_;
+    if (!database_ || (!now && !changed_ && copy_ && stale_ && busy_.isValid() && busy_.elapsed() < 1000)) return copy_;
     const auto version = [this] { // changes when another program has written in the file
         SqlQuery q{SqlBase(database_)};
         return q.exec("PRAGMA data_version") && q.next() ? q.value(0).toLongLong() : qint64(-1);
@@ -58,6 +58,7 @@ sqlite3* PaymentJournal::copy(bool now) const
 bool PaymentJournal::startWriting()
 {
     if (!database_) return false;
+    if (!sqlite3_get_autocommit(database_)) sqlite3_exec(database_, "ROLLBACK", nullptr, nullptr, nullptr); // a writing cut short, for want of memory
     sqlite3_busy_timeout(database_, held_.isValid() && held_.elapsed() < 5000 ? 0 : 250);
     if (sqlite3_exec(database_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK) return true;
     noteDamage();
@@ -222,11 +223,15 @@ QList<JournalPayment> PaymentJournal::read(const QString& where, const QVariantL
         JournalPayment payment;
         payment.id = q.value(0).toLongLong();
         payment.txid = q.value(1).toString();
+        // What became of it is known, though a held file refused it until now.
+        const auto owed = std::ranges::find(owed_, payment.id, &Owed::id);
+        if (owed != owed_.end() && owed->txid.isEmpty()) continue;
+        if (owed != owed_.end()) payment.txid = owed->txid;
         payment.wallet = q.value(2).toString();
         payment.at = QDateTime::fromSecsSinceEpoch(q.value(3).toLongLong());
         if (q.value(4).isValid()) payment.fee = q.value(4).toLongLong();
         payment.expected = q.value(5).toString();
-        payment.guessed = q.value(6).toInt();
+        payment.guessed = q.value(6).toInt() && owed == owed_.end();
         payment.note = note(payment.txid.isEmpty() ? QStringLiteral("payment:%1").arg(payment.id) : payment.txid);
         outputs.bindValue(0, qlonglong(payment.id));
         if (outputs.exec()) while (outputs.next()) payment.outputs.append({outputs.value(0).toString(), outputs.value(1).toLongLong()});
@@ -234,10 +239,11 @@ QList<JournalPayment> PaymentJournal::read(const QString& where, const QVariantL
     }
     return found;
 }
-QList<JournalPayment> PaymentJournal::unanswered(const QString& wallet) const { return read("wallet=? AND txid=''", {wallet}, 100); }
+static QList<JournalPayment> waiting(QList<JournalPayment> found) { found.removeIf([](const JournalPayment& one) { return !one.txid.isEmpty(); }); return found; }
+QList<JournalPayment> PaymentJournal::unanswered(const QString& wallet) const { return waiting(read("wallet=? AND txid=''", {wallet}, 100)); }
 QList<JournalPayment> PaymentJournal::unansweredTo(const QString& script) const
 {
-    return script.isEmpty() ? QList<JournalPayment>{} : read("txid='' AND id IN (SELECT payment FROM output WHERE script=?)", {script}, 100);
+    return script.isEmpty() ? QList<JournalPayment>{} : waiting(read("txid='' AND id IN (SELECT payment FROM output WHERE script=?)", {script}, 100));
 }
 int PaymentJournal::reconcile(const QString& wallet, const QList<Seen>& history)
 {
@@ -306,7 +312,8 @@ QStringList PaymentJournal::addresses() const
 QList<JournalPayment> PaymentJournal::payments(const QString& wallet, int limit) const { return read("wallet=?", {wallet}, limit); }
 std::optional<JournalPayment> PaymentJournal::payment(const QString& txid) const
 {
-    const auto found = txid.isEmpty() ? QList<JournalPayment>{} : read("txid=?", {txid}, 1);
+    const auto owed = std::ranges::find(owed_, txid, &Owed::txid);
+    const auto found = txid.isEmpty() ? QList<JournalPayment>{} : owed != owed_.end() ? read("id=?", {qlonglong(owed->id)}, 1) : read("txid=?", {txid}, 1);
     return found.isEmpty() ? std::nullopt : std::optional(found.first());
 }
 PaidSummary PaymentJournal::paid(const QString& script) const
@@ -376,6 +383,7 @@ QList<RequestState> requestStates(const QList<PaymentRequest>& requests, QList<R
             if ((one.seen && one.seen < asked) || request.known.contains(one.id)) continue; // it was there before: it answers something else
             state.received += std::exchange(one.amount, 0);
             state.last = one.time;
+            state.probable = state.probable || !one.seen;
             state.settled = state.settled && one.confirmations > 0;
             if (!request.amount || state.received >= *request.amount) { state.paid = true; break; }
         }

@@ -47,7 +47,7 @@ struct FakeCore {
     {
         QJsonObject money{{"amount", QString::number(amount)}};
         if (category == "send") money.insert("fee", "-15300");
-        return {{"category", category}, {"address", address}, {"time", time}, {"confirmations", confirmations}, {"txid", txid}, {"vout", 0},
+        return {{"category", category}, {"address", address}, {"time", time}, {"timereceived", time}, {"confirmations", confirmations}, {"txid", txid}, {"vout", 0},
                 {"blockhash", confirmations > 0 ? QString("0000a1b2c3d4e5f6").repeated(4) : QString()}, {"blockheight", 900 - confirmations}, {"_pgn_atomic", money}};
     }
     QList<std::pair<QString, qint64>> paidTo(int at) const { return drafts[sent[at][0].toString()].outputs; } // what really left

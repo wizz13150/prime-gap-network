@@ -49,6 +49,7 @@ int main(int argc, char** argv)
         const QList<PaymentRequest> again{{3, mine, 5, {}, now, {"old:0"}}};
         need(!requestStates(again, {{mine, 5, seconds - 3600, 3, "old:0"}})[0].received && requestStates(again, {{mine, 5, seconds - 3600, 3, "old:0"}, {mine, 5, seconds - 600, 1, "new:0"}})[0].paid, "coins that were already there pay nothing, new ones in an early block do");
         need(!requestStates(again, {{mine, 5, seconds - 60, 0, "late:0", seconds - 60}})[0].received && !requestStates(again, {{mine, 5, seconds, -1, "gone:0"}})[0].received, "nor those this computer knew before, nor those that will never come");
+        need(requestStates(again, {{mine, 5, seconds, 1, "new:0"}})[0].probable && !requestStates(again, {{mine, 5, seconds, 1, "new:0", seconds}})[0].probable, "a wallet that does not tell when it first saw them leaves a doubt");
 
         core.addresses = {QJsonObject{{"address", mine}, {"label", "Savings"}, {"amount", 0}, {"txids", QJsonArray{}}}};
         NetworkMetricsHub hub([](int, auto done) { done({}, "no network here"); });
@@ -166,6 +167,30 @@ int main(int argc, char** argv)
         press(Qt::Key_V, Qt::ControlModifier);
         need(text("pgn-wallet-recipient-state").contains("can't be read"), "a link this version does not understand is refused, and said");
         report("paying a link");
+        // Max was meant for somebody else; the next link asks for no amount.
+        click(window, "pgn-wallet-recipient");
+        press(Qt::Key_A, Qt::ControlModifier);
+        type(other);
+        click(window, "pgn-wallet-max");
+        settle(300);
+        need(!field("pgn-wallet-amount")->text().isEmpty(), "Max is there");
+        click(window, "pgn-wallet-recipient");
+        press(Qt::Key_A, Qt::ControlModifier);
+        QApplication::clipboard()->setText("pgn:" + mine);
+        press(Qt::Key_V, Qt::ControlModifier);
+        settle();
+        need(field("pgn-wallet-recipient")->text() == mine && field("pgn-wallet-amount")->text().isEmpty() && !see<QPushButton>(window, "pgn-wallet-max")->isChecked() && text("pgn-wallet-send-message").contains("asks for no amount"), "a link without an amount does not take the whole balance");
+        // What has arrived is not read yet: nothing can be promised.
+        core.silence = "listtransactions";
+        panel->resetDisplayedWallet();
+        read();
+        tab(window, "Receive");
+        const auto kept = PaymentJournal::shared(true).requests().size();
+        click(window, "pgn-wallet-copy-link");
+        need(PaymentJournal::shared(true).requests().size() == kept && text("pgn-wallet-ask-state").contains("still reading"), "no request is kept before the history is read");
+        core.silence.clear();
+        panel->resetDisplayedWallet();
+        read();
 
         // 5. A great many, and small windows.
         auto& journal = PaymentJournal::shared(true);

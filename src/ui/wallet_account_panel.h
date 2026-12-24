@@ -3,6 +3,7 @@
 #include "ui/wallet_core_view.h"
 #include "ui/wallet_earnings.h"
 #include "ui/wallet_flow.h"
+#include "ui/wallet_history_view.h"
 #include "ui/wallet_send_page.h"
 #include "ui/wallet_widgets.h"
 #include <QBoxLayout>
@@ -10,10 +11,12 @@
 #include <QDateEdit>
 #include <QHash>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QWidget>
 #include <functional>
@@ -49,6 +52,8 @@ public:
     // Fills the Send form; the user reviews it as any payment.
     void payTo(const QString& address, std::optional<qint64> amount = {});
     static constexpr int WholeHistory = std::numeric_limits<int>::max() / 2;
+    static constexpr int HistoryRows = 500;         // lines put in the table at a time
+    static constexpr size_t HistoryAtOnce = 2000;   // up to there the window does it itself, without being felt
     static constexpr int HistoryPage = 100; // entries asked at a time; the list itself has no limit
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -65,10 +70,17 @@ private:
     void hideAmounts(bool hidden);
     WalletNotice* news_{};
     QHash<QString, bool> leaving_; // payments sent, and whether they waited for their block at the last reading
-    void readHistory(quint64 generation, int skip, std::vector<QJsonObject> entries);
+    // One reading of the history, page after page. joining: it stops at the entries already known, when they are deep.
+    struct HistoryReading { std::vector<QJsonObject> entries; QSet<QString> known; int skip{}; bool joining{}; };
+    void readHistory(quint64 generation, std::shared_ptr<HistoryReading> reading);
+    void readOlder(int wanted);
+    void historyFailed(const QString& why);
+    void historyDone(HistoryReading& reading, bool more);
     void presentHistory();
+    void showHistoryRows(std::vector<WalletHistoryRow> rows);
     void presentHistoryFilter();
-    void presentDays(int firstRow);
+    void presentDays(int shown);
+    void writeHistory(const QString& path);
     void readWholeHistory();
     void exportHistory();
     void saveNote();
@@ -76,7 +88,7 @@ private:
     std::optional<wallet::JournalPayment> chosenPayment() const;
     std::optional<wallet::JournalPayment> chosenProof() const; // the same, when it is certain
     std::optional<wallet::JournalPayment> paymentTold(const QJsonObject& entry) const;
-    QList<wallet::Receipt> receipts() const;
+    QList<wallet::Receipt> receipts(qint64 since) const;
     void presentEntry();
     void presentAddresses(const QJsonArray&);
     void presentRequests();
@@ -89,7 +101,7 @@ private:
     bool matchLostPayments();
     void presentFlow();
     void askSeen();
-    QList<wallet::PaymentJournal::Seen> paymentsSeen() const;
+    QList<wallet::PaymentJournal::Seen> paymentsSeen(bool all = false) const;
     void presentUnanswered();
     void presentNews();
     void letEarningsOpen();
@@ -161,13 +173,21 @@ private:
     WalletFacts* entryFacts_{};
     QLabel *entryState_{}, *entryDate_{}, *entryUtc_{}, *entryLabel_{}, *entryAddress_{}, *entryFee_{}, *entryBlock_{}, *entryId_{};
     std::vector<QJsonObject> entries_;
+    QSet<QString> known_; // the identities of these entries
+    // Read once from the entries; a long history is read on another thread, and only the first rows found are in the table.
+    std::vector<WalletHistoryRow> rows_;
+    std::vector<const WalletHistoryRow*> matches_;
+    int historyLimit_{HistoryRows};
+    bool indexing_{}, indexAgain_{}, writing_{};
+    QString chosenIdentity_; // the entry on screen
     WalletFlowView* flow_{};
     QHash<QString, bool> seen_; // payments of this wallet that another node has asked for
     QSet<QString> asking_;
     QSet<QString> held_; // payments this node has held while they waited for their block
     QHash<QString, int> missing_; // readings in a row where the node no longer held a payment it had held
     QString historyKey_, historyRead_;
-    int historyWanted_{HistoryPage};
+    QElapsedTimer heard_; // since the wallet was last asked something
+    int historyWanted_{HistoryPage}, historyHave_{}; // asked for; really read, without a page missing
     bool historyMore_{}, historyShown_{};
     QTimer clock_;
     int pending_{};
