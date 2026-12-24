@@ -262,8 +262,15 @@ void checkInterrupted()
     small.rlim_cur = 1 << 20;
     setrlimit(RLIMIT_FSIZE, &small);
     const auto full = saveWhole(path, [&](QIODevice& out, ExportRun&) { some(out); return QString(); });
+    // It fills up on the very last bytes, which wait in memory until the file is closed.
+    const auto end = saveWhole(path, [&](QIODevice& out, ExportRun&) {
+        out.write(rows.left((1 << 20) - 100));
+        out.write(rows.left(200));
+        return QString();
+    });
     setrlimit(RLIMIT_FSIZE, &before);
     require(!full.isEmpty() && content(path) == "whole\r\n", "A full disk replaced the former file or passed for a success");
+    require(end.contains("disk is full") && content(path) == "whole\r\n", "The last bytes were lost and the file passed for whole");
 #endif
     // Horizon stopped dead in the middle of the rows.
     QProcess cut;

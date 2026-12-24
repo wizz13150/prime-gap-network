@@ -88,8 +88,11 @@ inline QString saveWhole(const QString& path, const ExportWrite& write, ExportRu
     } catch (const std::exception& why) {
         return QString::fromUtf8(why.what());
     }
+    // The last kilobytes wait in memory, and commit() says nothing when they do not fit: they leave before it.
+    const bool whole = out.flush();
+    if (!whole) out.cancelWriting();
     if (out.commit()) return {};  // refused after any write that failed
-    if (out.cut) return QStringLiteral("the disk is full or refuses the file: free some space, or save it elsewhere");
+    if (out.cut || !whole) return QStringLiteral("the disk is full or refuses the file: free some space, or save it elsewhere");
     return refused();
 }
 
