@@ -1460,7 +1460,8 @@ class CompactAuditHandoff:
                 idle = 1.0 if self._head_new else min(60.0, idle * 2)
                 self._head_new = False
                 with self._lookup_lock:
-                    self._take_audits = max(0, limit - len(first) - len(kept))
+                    # With those of an earlier look that ended late, still to compute.
+                    self._take_audits = max(0, limit - len(first) - len(self._extra_in_hand))
                 try:
                     for audit in self.open_audit_round(self.cycle._ready_head()):
                         if isinstance(audit, Slot) and self.autonomous.take_ahead(self, audit):
@@ -1485,8 +1486,8 @@ class CompactAuditHandoff:
         self.card_searching = False
         self._lookup_wake.set()
 
-    def extra_done(self, audit):
-        self._extra_in_hand.discard(audit_place(audit))
+    def extra_done(self, audits):
+        self._extra_in_hand.difference_update(map(audit_place, audits))
 
     def taken_ahead(self, audits):
         """These audits, the ones this miner holds first: it computes them with nothing left to ask. The others are

@@ -126,6 +126,42 @@ class TheCardKeepsLooking(unittest.TestCase):
             self.assertLess(miner.at("search 1") - miner.at("ready 1"), 0.5)
             self.assertEqual(door.done, [1, 2], "taken, so computed: nobody else can")
 
+    def test_two_audits_in_hand_never_wait_behind_a_look_under_way(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(worker, "rules_for", lambda genesis: SimpleNamespace(open_audits=True)):
+            miner = base.Miner(folder)
+            miner.progress = lambda *a: nullcontext()
+            door = Door(miner, {1: 0, 2: 0, 3: 1.5})
+            take = door.take_ahead
+
+            def slow(handoff, task):
+                taken = take(handoff, task)
+                if task.job.draw.report.identity[0] == 3:
+                    sleep(max(0, door.begun + base.SEARCH + 2 - monotonic()))
+                return taken
+            door.take_ahead = slow
+            miner.run()
+            self.assertLess(miner.at("search 1") - miner.at("ready 1"), 0.5)
+            self.assertEqual(door.done, [1, 2, 3])
+
+    def test_an_error_on_one_audit_leaves_the_others_open_to_this_card(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(worker, "rules_for", lambda genesis: SimpleNamespace(open_audits=True)):
+            miner = base.Miner(folder)
+            miner.progress = lambda *a: nullcontext()
+            door = Door(miner, {1: 0, 2: 1.5, 3: 1.5})
+            compute = miner.handoff.compute
+
+            def failing(audit, submit=None):
+                if audit.job.draw.report.identity[0] == 2:
+                    raise RuntimeError("the card failed")
+                return compute(audit, submit)
+            miner.handoff.compute = failing
+            with self.assertRaises(RuntimeError):
+                miner.run()
+            self.assertEqual(sorted(door.held), [1, 2, 3])
+            self.assertEqual(miner.handoff._extra_in_hand, set(), "filtered for ever, held closed to everybody")
+
     def test_an_ended_plan_computes_what_the_looks_had_taken(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(worker, "rules_for", lambda genesis: SimpleNamespace(open_audits=True)):

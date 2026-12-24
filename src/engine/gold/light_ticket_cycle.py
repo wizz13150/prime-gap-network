@@ -1040,7 +1040,9 @@ class LightTicketCycle:
                     options = {} if submit_audit is None else {"submit": submit_audit}
                     # Read the second audit's decision before starting the third.
                     declined = take is not None and take.result() is False
-                    if index + 1 < len(prepared) and hasattr(audit_handoff, "take_following"):
+                    take = None  # not behind a look still in an exchange: the card would wait for it on that thread
+                    if (index + 1 < len(prepared) and hasattr(audit_handoff, "take_following")
+                            and all(look.done() for look in extra_looks)):
                         take = audit_network.submit(audit_handoff.take_following, prepared[index + 1])
                     if declined or audit_handoff.compute(audit, **options) is False:
                         refused += 1
@@ -1082,12 +1084,13 @@ class LightTicketCycle:
                     if not look.done() and not wait_futures((look,), timeout=0.05).done:
                         continue
                     extra_looks.remove(look)
-                    for audit in () if look.cancelled() else look.result():
-                        ran = True
-                        try:
+                    audits = () if look.cancelled() else look.result()
+                    try:
+                        for audit in audits:
+                            ran = True
                             run_audits((audit,))
-                        finally:
-                            audit_handoff.extra_done(audit)
+                    finally:  # all of them: one left out by an error is offered again to this card
+                        audit_handoff.extra_done(audits)
                 return ran
 
             def start_next_lookup():
