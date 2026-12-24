@@ -73,6 +73,14 @@ public:
         if(sqlite3_open_v2(file.toUtf8().constData(),&db_,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nullptr)!=SQLITE_OK){close();return false;}
         sqlite3_busy_timeout(db_,1000);return open_=true;
     }
+    // The blocks kept for this chain, shown before the node answers (Alex, 24 Dec 2026): read only, nothing of the file is
+    // written, repaired or emptied. The genesis commits to its own coinbase: the chain and the format are enough to know the
+    // file, and its policy is compared when it is opened to be written.
+    bool openKept(const QString& directory,const QString& genesis){
+        if(directory.isEmpty()||genesis.size()!=64)return false;const auto file=QDir(directory).filePath(genesis.left(16)+"-rewards.sqlite");
+        if(!QFileInfo::exists(file)||!openToRead(file))return false;
+        {auto db=base();if(meta(db,"identity").toString().startsWith(genesis+":"+QString::number(Format)+":"))return true;}close();return false;
+    }
     // A store kept in memory, copied whole: another thread then reads the copy while the interface goes on.
     QByteArray image()const{sqlite3_int64 size=0;auto* raw=open_?sqlite3_serialize(db_,"main",&size,0):nullptr;const QByteArray copy=raw?QByteArray(reinterpret_cast<const char*>(raw),qsizetype(size)):QByteArray();sqlite3_free(raw);return copy;}
     bool openImage(const QByteArray& image){

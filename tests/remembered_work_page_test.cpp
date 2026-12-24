@@ -96,6 +96,16 @@ int main(int argc,char** argv){
         QThreadPool::globalInstance()->waitForDone();QCoreApplication::processEvents();check(answered,"the kept file is never said read");
         bool again=false;shared->whenRead([&]{again=true;});check(again,"a file already read is read again");
     }
+    {   // Horizon closes: the next opening shows the last page seen, not one half a minute older (Alex, 24 Dec 2026).
+        const auto last=file+".last";RememberedWorkPage closing(last,true);auto seen=page({settled(10,0)},1,chain);seen.insert("active_lease_count",5921);
+        check(closing.keep(seen,now)&&!closing.keep(seen,now+31),"a page that shows the same is not written again");QThreadPool::globalInstance()->waitForDone();
+        check(!closing.flush(),"and closing has nothing to write");
+        auto newer=seen;newer.insert("active_lease_count",5922);check(closing.keep(newer,now+35),"another count is kept too");QThreadPool::globalInstance()->waitForDone();
+        auto newest=page({settled(11,0),settled(10,0)},2,chain);newest.insert("active_lease_count",5923);closing.keep(newest,now+36);QThreadPool::globalInstance()->waitForDone();closing.flush();
+        const auto again=RememberedWorkPage(last).alone(chain,now+60);
+        check(again.value("leases").toArray().size()==2&&again.value("active_lease_count").toInt()==5923&&again.value("seen_at").toInteger()==now+36,"the last page seen, its count and its hour are not kept");
+        check(!closing.flush(),"closing writes the same page twice");
+    }
     std::cout<<(failures?"FAIL ":"PASS ")<<checks<<" checks, "<<failures<<" failures"<<std::endl;
     return failures?1:0;
 }
