@@ -1246,6 +1246,7 @@ void WalletAccountPanel::presentDays(int shown)
     QDate day;
     qint64 sum = 0;
     int entries = 0;
+    const QuietCells quiet(transactions_);
     QSet<QString> charged; // from the first entry on, always: a fee is counted once in the whole list
     const auto close = [&] { if (total) total->setData(HistoryDay, entries > 1 ? walletSignedAmount(sum) : QString{}); };
     for (int i = 0; i < int(matches_.size()); ++i) {
