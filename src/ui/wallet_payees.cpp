@@ -194,9 +194,9 @@ void PayeePanel::presentPayments()
         who->setToolTip(plainTip(first.address + (payment.note.isEmpty() ? QString{} : '\n' + payment.note)));
         who->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         latest_->addWidget(who, i, 1);
-        auto* amount = new QLabel(QString(QChar(0x2212)) + wallet::formatAtomicPgn(payment.total(), true));
+        auto* amount = new QLabel(shownMoney(QString(QChar(0x2212)) + wallet::formatAtomicPgn(payment.total(), true)));
         amount->setStyleSheet(walletMonoStyle(13));
-        amount->setToolTip(wallet::formatAtomicPgn(payment.total()) + ' ' + unit_);
+        amount->setToolTip(shownMoney(wallet::formatAtomicPgn(payment.total())) + ' ' + unit_);
         latest_->addWidget(amount, i, 2, Qt::AlignRight);
         auto* again = new QPushButton("Pay again");
         again->setObjectName(QString("pgn-pay-again-%1").arg(i));

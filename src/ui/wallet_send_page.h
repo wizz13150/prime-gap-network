@@ -1,4 +1,6 @@
 #pragma once
+#include "ui/wallet_coins.h"
+#include "ui/wallet_flow.h"
 #include "ui/wallet_payees.h"
 #include "ui/wallet_widgets.h"
 #include "wallet/payment_plan.h"
@@ -36,12 +38,15 @@ public:
     void payTo(const QString& address, std::optional<qint64> amount = {});
     void payAgain(const wallet::JournalPayment& payment);
     void presentPeople();
+    void redraw(); // the sums are covered or shown again
     // Looks for the payments whose answer was lost; called at each reading of the wallet.
     void lookForLost();
     // What became of a payment that had no answer. Never: it is taken off the journal, and the page may fill the form again.
     void askFate(const wallet::JournalPayment& payment, const QList<wallet::PaymentJournal::Seen>& history, std::function<void(wallet::Fate, QString why)> reply);
     void lostFound(); // the history has just shown a payment that had no answer
     void focusFirst();
+    // The payments on their way, followed beside the form; shown while there is one.
+    void follow(WalletFlowModel::Reading reading);
 
     std::function<void()> onLeft; // a payment left, or may have: read the wallet again
     std::function<void(const QString& txid)> onSee;
@@ -66,8 +71,10 @@ private:
     Row* addRow();
     void removeRow(int index);
     void dropRow(int index);
+    bool followLink(Row& row, const QString& text);
     void clearForm();
     void begun();
+    void presentWay();
     void arrange();
     void nameRows();
     void resolve(Row& row);
@@ -97,6 +104,8 @@ private:
     void say(const QString& text, const char* role = "note");
     void retrySaved();
     void readLowestFee();
+    void chooseCoins();
+    void useCoins(const QList<WalletCoin>& coins);
     bool current(quint64 generation) const { return generation == generation_; }
 
     wallet::AddressBook& book_;
@@ -104,7 +113,8 @@ private:
     const QString unit_;
     const bool testnet_;
     Payer payer_;
-    std::optional<qint64> available_;
+    std::optional<qint64> available_, whole_; // what this payment can take; the whole balance
+    QList<WalletCoin> coins_;                 // chosen by hand; empty: PGN Core chooses
     quint64 generation_{}, planGeneration_{};
     Stage stage_{Stage::Editing};
     bool filling_{}, wantReview_{}, partialMax_{};
@@ -121,15 +131,16 @@ private:
     QFrame *form_{}, *summary_{};
     QScrollArea* scroll_{};
     QVBoxLayout* rowsBox_{};
-    QPushButton *add_{}, *send_{}, *retry_{}, *nameSent_{}, *copySent_{}, *seeSent_{}, *proofSent_{};
+    QPushButton *add_{}, *send_{}, *retry_{}, *nameSent_{}, *copySent_{}, *seeSent_{}, *proofSent_{}, *choose_{};
     QLabel *availableText_{}, *message_{}, *feeState_{}, *safe_{};
     QLineEdit *note_{}, *fee_{};
     QWidget* feeRow_{};
     QButtonGroup* fees_{};
     WalletFacts* facts_{};
+    WalletFlowView* way_{};
     QLabel *from_{}, *to_{}, *amount_{}, *feeFact_{}, *total_{}, *leftAfter_{};
     PayeePanel* people_{};
-    QPointer<QDialog> review_;
+    QPointer<QDialog> review_, picking_;
     QString sent_, sentTo_;
     QHash<qint64, int> missing_; // how many times the wallet answered that a lost payment is unknown
 };

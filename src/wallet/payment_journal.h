@@ -30,6 +30,23 @@ struct JournalPayment {
     bool guessed{};   // its transaction was found by likeness, not told by the wallet: good to show, never a proof
     qint64 total() const { qint64 sum = 0; for (const auto& output : outputs) sum += output.amount; return sum; }
 };
+// Coins asked to somebody, and what arrived on the address since.
+struct PaymentRequest {
+    qint64 id{};
+    QString address;
+    std::optional<qint64> amount; // empty: whatever they give
+    QString note;
+    QDateTime at;
+};
+struct Receipt { QString address; qint64 amount{}, time{}; int confirmations{}; };
+struct RequestState {
+    qint64 received{};
+    qint64 last{};   // when the latest coins of it arrived
+    bool paid{};     // the whole amount is there
+    bool settled{};  // and every coin of it is in a block
+};
+// Coins count once: with several requests on one address, the oldest is paid first.
+QList<RequestState> requestStates(const QList<PaymentRequest>& requests, QList<Receipt> receipts);
 struct PaidSummary {
     int times{};
     qint64 total{};
@@ -74,6 +91,10 @@ public:
     std::optional<JournalPayment> payment(const QString& txid) const;
     // By script, so every spelling of an address counts as the same person.
     PaidSummary paid(const QString& script) const;
+
+    qint64 keepRequest(const PaymentRequest& request); // 0: it could not be written
+    void forgetRequest(qint64 id);
+    QList<PaymentRequest> requests() const; // the latest first
 
     // A note on any transaction, received or sent.
     QString note(const QString& txid) const { return notes_.value(txid); }

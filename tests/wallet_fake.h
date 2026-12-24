@@ -13,6 +13,7 @@ struct FakeCore {
     QString name = "PGN", tip = "tip1", sendError, feeError, silence; // silence: this method never answers
     bool reachable = true, locked{}, waits{}; // waits: the answer to a payment comes when the test calls `held`
     Done held;
+    QJsonArray coins, inputs; // of listunspent; those asked by the last payment
     qint64 trusted = 128463517420194LL, pending = 0, immature = 1714285714286LL, fee = 15300;
     QJsonArray entries;
     QJsonArray addresses;
@@ -55,6 +56,9 @@ struct FakeCore {
             for (int i = args[2].toInt(); i < std::min<int>(int(entries.size()), args[2].toInt() + args[1].toInt()); ++i) page.append(entries[i]);
             return done(page, {});
         }
+        if (method == "signmessage") return locked && !open ? done({}, "Core RPC error (-13): Error: Please enter the wallet passphrase with walletpassphrase first.") : done("signed:" + args[0].toString().left(12) + ':' + args[1].toString(), {});
+        if (method == "verifymessage") return done(args[1].toString() == "signed:" + args[0].toString().left(12) + ':' + args[2].toString(), {});
+        if (method == "listunspent") return done(coins, {});
         if (method == "listreceivedbyaddress") return done(addresses, {});
         if (method == "validateaddress") return done(QJsonObject{{"isvalid", true}}, {});
         if (method == "walletcreatefundedpsbt") {
@@ -71,7 +75,11 @@ struct FakeCore {
             }
             if (const auto from = options.value("subtractFeeFromOutputs").toArray(); !from.isEmpty()) draft.outputs[from.first().toInt()].second -= draft.fee;
             else sum += draft.fee;
-            if (sum > trusted) return done({}, "Core RPC error (-4): Insufficient funds");
+            inputs = args[0].toArray();
+            qint64 most = inputs.isEmpty() ? trusted : 0;
+            for (const auto& input : inputs) for (const auto& coin : coins)
+                if (coin.toObject().value("txid") == input.toObject().value("txid")) most += pgn::wallet::exactAtomicField(coin.toObject(), "amount").value_or(0);
+            if (sum > most) return done({}, "Core RPC error (-4): Insufficient funds");
             const auto id = "draft" + QString::number(0xd0000 + drafts.size(), 16);
             drafts.insert(id, draft);
             auto answer = exact({{"fee", QString::number(draft.fee)}});
@@ -118,6 +126,23 @@ struct FakeCore {
         if (method == "getmempoolentry") return done(QJsonObject{{"unbroadcast", !relayed}}, {});
         if (method == "getmempoolinfo") return done(QJsonObject{{"mempoolminfee", 0.000001}, {"minrelaytxfee", 0.000001}}, {});
         done({}, "Unexpected " + method);
+    }
+    // A block arrives: every coin has one confirmation more, and a reward is released at its 101st.
+    void block()
+    {
+        for (qsizetype i = 0; i < entries.size(); ++i) {
+            auto one = entries[i].toObject();
+            const int confirmations = one.value("confirmations").toInt() + 1;
+            one.insert("confirmations", confirmations);
+            if (one.value("category") == "immature" && confirmations >= 101) {
+                one.insert("category", "generate");
+                const auto amount = pgn::wallet::exactAtomicField(one, "amount").value_or(0);
+                trusted += amount;
+                immature -= amount;
+            }
+            entries[i] = one;
+        }
+        tip += "+";
     }
     std::function<void(const QString&, const QJsonArray&, Done)> request()
     {

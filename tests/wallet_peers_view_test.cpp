@@ -133,6 +133,34 @@ static void map(){
  late->refresh();peersReply({core(1,false)},{});delete late;workReply({1},{});
 }
 
+// Beta 145: closing or refusing the connection of the peer one has clicked.
+static void acts(){
+ using namespace pgn::ui;
+ require(WalletPeersView::peerHost("192.0.2.5:48933")=="192.0.2.5"&&WalletPeersView::peerHost("[2001:db8::1]:48933")=="2001:db8::1"&&WalletPeersView::peerHost("127.0.0.1:9000").isEmpty()&&WalletPeersView::peerHost("abc.onion:1").isEmpty(),"The host of a peer is misread");
+ QJsonArray peers{core(1,false,.005),core(2,true,.02)};auto local=core(3,true);local.insert("addr","127.0.0.1:5000");peers.append(local);
+ QStringList asked;QJsonArray banned;QString fail;
+ auto* view=new WalletPeersView([&](auto done){done(peers,{});});view->resize(1200,640);view->show();
+ auto* close=view->findChild<QPushButton*>("pgn-peers-disconnect");auto* block=view->findChild<QPushButton*>("pgn-peers-block");
+ auto* acted=view->findChild<QLabel*>("pgn-peers-acted");auto* refused=view->findChild<QLabel*>("pgn-peers-blocked");auto* table=view->findChild<QTableWidget*>("pgn-wallet-peers");
+ require(close&&block&&acted&&refused&&table&&!close->isVisible(),"A page that only shows offers to act");
+ view->setAct([&](const QString& method,const QJsonArray& params,auto done){
+  if(method=="listbanned")return done(banned,{});
+  asked.append(method+QString::fromUtf8(QJsonDocument(params).toJson(QJsonDocument::Compact)));if(!fail.isEmpty())return done({},fail);
+  if(method=="setban"){if(params[1]=="add")banned.append(QJsonObject{{"address",params[0].toString()+"/32"},{"banned_until",qint64(1900000000)}});else banned={};}
+  done(QJsonValue::Null,{});});
+ require(!close->isVisible(),"The buttons show before a peer is chosen");
+ const auto choose=[&](qint64 id){table->setCurrentCell(tableRow(table,id),0);QApplication::processEvents();};
+ choose(1);require(close->isVisible()&&block->isVisible(),"A chosen peer has no action");
+ if(qEnvironmentVariableIsSet("PGN_PEERS_PICTURE"))view->grab().save(qEnvironmentVariable("PGN_PEERS_PICTURE")+"-chosen.png");
+ choose(3);require(close->isVisible()&&!block->isVisible(),"This computer itself can be refused");
+ choose(1);close->click();require(asked.last()=="disconnectnode[\"\",1]"&&acted->text().contains("#1 is disconnected")&&!close->isVisible(),"Disconnect did not close that peer");
+ choose(1);block->click();require(asked.last()=="setban[\"192.0.2.5\",\"add\",86400]"&&refused->text().contains("192.0.2.5 until")&&refused->text().contains("Unblock"),"A refused address is not listed");
+ if(qEnvironmentVariableIsSet("PGN_PEERS_PICTURE"))view->grab().save(qEnvironmentVariable("PGN_PEERS_PICTURE")+"-blocked.png");
+ emit refused->linkActivated("192.0.2.5/32");require(asked.last()=="setban[\"192.0.2.5/32\",\"remove\"]"&&!refused->isVisible(),"Unblock left the address refused");
+ fail="Node not found in connected nodes";choose(2);close->click();require(acted->text().startsWith("Nothing changed: Node not found"),"A refusal of Core is hidden");
+ delete view;
+}
+
 int main(int argc,char** argv){
  if(!pgn::test::prepareOffscreen())return 2;QApplication app(argc,argv);
  std::function<void(QJsonArray,QString)> reply;int reads=0;
@@ -165,7 +193,7 @@ int main(int argc,char** argv){
   view->present(actual.array());require(!view->property("pgn_peers_stale").toBool()&&table->rowCount()==actual.array().size(),"Actual Core peers were rejected by the display");view->resize(1366,440);QImage image(view->size(),QImage::Format_ARGB32);image.fill(Qt::transparent);view->render(&image);require(image.save(QString::fromLocal8Bit(argv[2])),"Actual peer rendering was not saved");
  }
  view->refresh();delete view;reply({peer(9,false)},{});
- facts();map();
+ facts();map();acts();
  std::cout<<"PASS: peer sorting, exact byte counters, direction, selection, stale/error recovery, empty state, no overlapping reads, safe late reply; "
             "roles, exchanges, honest versions, map sides and distances, hover and kept detail, map-table selection, legend switches, Work list recovery, 256 peers\n";
 }

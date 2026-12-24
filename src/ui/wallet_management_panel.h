@@ -24,6 +24,8 @@ public:
  std::function<void()> onComponents;
  // Back up wallet…, for a wallet open in Core. Without it the button stays hidden.
  std::function<void(const QString& wallet)> onBackup;
+ std::function<QString()> chooseBackup;                         // the file to restore; replaced in the tests
+ std::function<QString(const QString& suggested)> nameRestored; // empty: the user gave up
  void setMiningWalletPresent(bool);
  std::function<void()> onChainBootstrap;
 protected:

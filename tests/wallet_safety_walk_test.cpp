@@ -2,6 +2,7 @@
 // told, a list of contacts that brings a trap. Played with real clicks and keys; every check is counted, and a failed one
 // does not stop the next, so an older version shows all it lacks.
 // Usage: pgn-wallet-safety-walk [folder for the pictures]
+#include "ui/loading_outline.h"
 #include "ui/network_metrics_view.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/wallet_account_panel.h"
@@ -596,6 +597,30 @@ int main(int argc, char** argv)
         QByteArray rows;
         for (int i = 0; i < 9000; ++i) rows += QByteArray("one,two,three,four,five,six,seven,eight,nine,ten,eleven,twelve") + (i == 8000 ? "," + address(5).toLatin1() : QByteArray()) + "\n";
         check(book.readImport(rows).error.contains("No address"), "an address is looked for in the first lines only");
+    });
+    part("a node that is not there", [&] {
+        QMainWindow view;
+        view.setProperty("pgn_core_link_state", "stopped");
+        bool answers = false;
+        auto* alone = new WalletAccountPanel(core.request(), [&] { return answers; }, &hub, true, false, nullptr);
+        view.setCentralWidget(alone);
+        view.resize(1280, 640);
+        view.show();
+        alone->refreshWallet();
+        settle(700); // longer than the time an outline stays at least
+        auto* turns = dynamic_cast<LoadingOutline*>(alone->findChild<QWidget*>("pgn-loading-outline"));
+        check(turns && turns->current().isEmpty(), "nothing turns for a node that is stopped");
+        check(text(view, "pgn-wallet-balance-hint").contains("The node is not running"), "and it is said");
+        picture(view, "node-stopped");
+        view.setProperty("pgn_core_link_state", "starting");
+        alone->refreshWallet();
+        settle(300);
+        check(turns && turns->current().contains("Waiting for the node") && text(view, "pgn-wallet-balance-hint").startsWith("Waiting"), "a node that starts is waited for");
+        answers = true;
+        view.setProperty("pgn_core_link_state", "ready");
+        alone->refreshWallet();
+        settle(700);
+        check(turns && turns->current().isEmpty() && text(view, "pgn-wallet-balance-hint").isEmpty(), "and the wallet comes with it");
     });
     part("one journal for each network", [&] { check(&PaymentJournal::shared(false) != &PaymentJournal::shared(true), "the two networks do not share their payments"); });
     std::cout.flush();

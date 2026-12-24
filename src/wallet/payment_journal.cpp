@@ -5,6 +5,8 @@
 #include <QFile>
 #include <algorithm>
 #include <memory>
+#include <numeric>
+#include <vector>
 
 namespace pgn::wallet {
 using ui::rewards::SqlBase;
@@ -42,6 +44,7 @@ bool PaymentJournal::reopen()
         for (const auto* table : {"CREATE TABLE IF NOT EXISTS payment(id INTEGER PRIMARY KEY AUTOINCREMENT,txid TEXT NOT NULL DEFAULT '',wallet TEXT NOT NULL,at INTEGER NOT NULL,fee INTEGER,expected TEXT NOT NULL DEFAULT '',guessed INTEGER NOT NULL DEFAULT 0)",
                                   "CREATE TABLE IF NOT EXISTS output(payment INTEGER NOT NULL,n INTEGER NOT NULL,address TEXT NOT NULL,script TEXT NOT NULL,amount INTEGER NOT NULL,PRIMARY KEY(payment,n))",
                                   "CREATE TABLE IF NOT EXISTS note(txid TEXT PRIMARY KEY,text TEXT NOT NULL)",
+                                  "CREATE TABLE IF NOT EXISTS request(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,amount INTEGER,note TEXT NOT NULL,at INTEGER NOT NULL)",
                                   "CREATE INDEX IF NOT EXISTS payment_txid ON payment(txid)", "CREATE INDEX IF NOT EXISTS payment_wallet ON payment(wallet,id)",
                                   "CREATE INDEX IF NOT EXISTS output_script ON output(script)"})
             good = good && q.exec(QString::fromLatin1(table));
@@ -237,6 +240,60 @@ PaidSummary PaymentJournal::paid(const QString& script) const
     q.addBindValue(script);
     if (q.exec() && q.next() && q.value(0).toInt()) summary = {q.value(0).toInt(), q.value(1).toLongLong(), QDateTime::fromSecsSinceEpoch(q.value(2).toLongLong())};
     return summary;
+}
+qint64 PaymentJournal::keepRequest(const PaymentRequest& request)
+{
+    if (!database_) return 0;
+    SqlQuery q{SqlBase(database_)};
+    q.prepare("INSERT INTO request(address,amount,note,at) VALUES(?,?,?,?)");
+    q.addBindValue(request.address);
+    q.addBindValue(request.amount ? QVariant(qlonglong(*request.amount)) : QVariant{});
+    const auto note = cleanContactText(request.note, NoteLength);
+    q.addBindValue(note.isEmpty() ? QString("") : note);
+    q.addBindValue(request.at.toSecsSinceEpoch());
+    return q.exec() ? qint64(sqlite3_last_insert_rowid(database_)) : 0;
+}
+void PaymentJournal::forgetRequest(qint64 id)
+{
+    if (!database_) return;
+    SqlQuery q{SqlBase(database_)};
+    q.prepare("DELETE FROM request WHERE id=?");
+    q.addBindValue(qlonglong(id));
+    q.exec();
+}
+QList<PaymentRequest> PaymentJournal::requests() const
+{
+    QList<PaymentRequest> all;
+    if (!database_) return all;
+    SqlQuery q{SqlBase(database_)};
+    if (q.exec("SELECT id,address,amount,note,at FROM request ORDER BY id DESC LIMIT 1000")) while (q.next())
+        all.append({q.value(0).toLongLong(), q.value(1).toString(), q.value(2).isValid() ? std::optional(q.value(2).toLongLong()) : std::nullopt, q.value(3).toString(), QDateTime::fromSecsSinceEpoch(q.value(4).toLongLong())});
+    return all;
+}
+QList<RequestState> requestStates(const QList<PaymentRequest>& requests, QList<Receipt> receipts)
+{
+    const auto script = [](const QString& address) { return addressScript(address, core::PgnTestnetAddressPolicy()) + addressScript(address, core::BasePgnAddressPolicy()); };
+    for (auto& one : receipts) one.address = script(one.address);
+    std::ranges::stable_sort(receipts, {}, &Receipt::time);
+    QList<RequestState> states(requests.size());
+    std::vector<qsizetype> order(size_t(requests.size()));
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::stable_sort(order, {}, [&](qsizetype i) { return requests[i].at; });
+    for (const auto i : order) {
+        const auto& request = requests[i];
+        auto& state = states[i];
+        const auto mine = script(request.address);
+        state.settled = true;
+        for (auto& one : receipts) {
+            if (one.amount <= 0 || one.address != mine || one.time < request.at.toSecsSinceEpoch() - 7200) continue; // the hour of a block may be two hours early
+            state.received += std::exchange(one.amount, 0);
+            state.last = one.time;
+            state.settled = state.settled && one.confirmations > 0;
+            if (!request.amount || state.received >= *request.amount) { state.paid = true; break; }
+        }
+        state.settled = state.settled && state.paid;
+    }
+    return states;
 }
 bool PaymentJournal::setNote(const QString& txid, const QString& typed)
 {

@@ -8,7 +8,7 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPainter>
-#include <QSaveFile>
+#include "wallet/csv_text.h"
 #include <QShortcut>
 #include <QStandardPaths>
 
@@ -523,7 +523,7 @@ void WalletContactsPage::present()
                 if (!item) table_->setItem(row, column, item = column == PaidColumn ? new WalletWhenItem : new QTableWidgetItem);
                 if (item->text() != cells[column]) item->setText(cells[column]);
                 item->setToolTip(plainTip(cells[column]));
-                if (column == AddressColumn) item->setFont(QFont("Cascadia Mono", 9));
+                if (column == AddressColumn) { QFont mono; mono.setFamilies({"Cascadia Mono", "Consolas"}); mono.setPointSize(9); item->setFont(mono); }
                 if (column == NoteColumn || column == PaidColumn) item->setForeground(QColor("#9fc4c4"));
                 if (column == PaidColumn) item->setData(Qt::UserRole, summary.times ? summary.last.toSecsSinceEpoch() : 0);
             }
@@ -580,7 +580,7 @@ void WalletContactsPage::presentChosen()
     const auto summary = paid ? paid(contact->address) : wallet::PaidSummary{};
     facts_->setText((summary.times ? QString("Paid %1 from Horizon · %2 %3 in all · last %4")
                                          .arg(summary.times == 1 ? QString("once") : QString("%1 times").arg(summary.times),
-                                              wallet::formatAtomicPgn(summary.total, true), unit_, walletWhen(summary.last.toSecsSinceEpoch()).toLower())
+                                              shownMoney(wallet::formatAtomicPgn(summary.total, true)), unit_, walletWhen(summary.last.toSecsSinceEpoch()).toLower())
                                    : QString("Not paid from Horizon yet")) + " · added " + contact->added.toLocalTime().toString("yyyy-MM-dd"));
 }
 void WalletContactsPage::presentSuggestions()
@@ -692,7 +692,7 @@ void WalletContactsPage::importFile()
         who->setReadOnly(true);
         who->setLineWrapMode(QPlainTextEdit::NoWrap);
         who->setTabChangesFocus(true);
-        who->setStyleSheet("QPlainTextEdit{background:#061b22;color:#e8fffb;border:1px solid #17434d;border-radius:7px;padding:6px;font:12px 'Cascadia Mono';}");
+        who->setStyleSheet("QPlainTextEdit{background:#061b22;color:#e8fffb;border:1px solid #17434d;border-radius:7px;padding:6px;font:12px 'Cascadia Mono','Consolas',monospace;}");
         who->setFixedHeight(std::min(fresh, 5) * 2 * 17 + 30);
         box->addWidget(who);
     }
@@ -741,10 +741,9 @@ void WalletContactsPage::exportFile()
     auto path = chooseFile(true);
     if (path.isEmpty()) return;
     if (!path.contains('.')) path += ".csv";
-    QSaveFile file(path);
-    const auto bytes = book_.exported();
-    const bool good = file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush() && file.commit();
-    notice_->say(good ? QString("%1 contacts saved in %2").arg(book_.contacts().size()).arg(QDir::toNativeSeparators(path)) + ". Anyone who opens this file can read them." : "The contacts could not be saved there. " + file.errorString(), {}, {}, !good);
+    const auto fault = wallet::saveWhole(path, book_.exported());
+    const bool good = fault.isEmpty();
+    notice_->say(good ? QString("%1 contacts saved in %2").arg(book_.contacts().size()).arg(QDir::toNativeSeparators(path)) + ". Anyone who opens this file can read them." : "The contacts could not be saved there. " + fault, {}, {}, !good);
 }
 void WalletContactsPage::menu(const QPoint& at)
 {
