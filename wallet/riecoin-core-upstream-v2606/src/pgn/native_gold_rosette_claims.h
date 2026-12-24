@@ -58,7 +58,9 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
         const auto* anchored = early ? carrier->GetAncestor(audit.jobs.front()->issued - 1) : carrier->pprev;
         if (!anchored || !anchored->phashBlock ||
             (early && anchored->GetBlockHash() != audit.report.commitment.parent)) return {};
-        const auto& report_parent = *anchored;
+        const auto* started = audit.ticket_start ? parent.GetAncestor(*audit.ticket_start) : anchored;
+        if (!started || !started->phashBlock) return {};
+        const auto& report_parent = *started;
         auto policy = policies.find(report_parent.nHeight);
         if (policy == policies.end()) {
             auto resolved = read_science_policy(report_parent);

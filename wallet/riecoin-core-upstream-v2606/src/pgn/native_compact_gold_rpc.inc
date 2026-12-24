@@ -17,6 +17,10 @@ RPCMethod getpgngoldticketplan()
             {RPCResult::Type::NUM,"audit_centiles","Search centiles per compact audit slot"},
             {RPCResult::Type::BOOL,"audit_anchor_recovery","Canonical report anchor recovery is supported"},
             {RPCResult::Type::BOOL,"gold_followups","Audited Gold follow-up settlement is active"},
+            {RPCResult::Type::ARR,"ticket_targets",true,"The target a ticket takes for all its gaps: the last row whose time is not after its start, newest first",{
+                {RPCResult::Type::OBJ,"","An accepted block",{
+                    {RPCResult::Type::NUM,"time","Its time"},
+                    {RPCResult::Type::NUM,"merit_target_q16","Target of the block on top of it /65536"}}}}},
             {RPCResult::Type::BOOL,"open_early_audit_answers",true,"Verify an eligible answer from outside the historical plan"},
             {RPCResult::Type::STR_HEX,"plan","Canonical ticket plan"},
             {RPCResult::Type::OBJ,"lease_epoch",true,"Authenticated Work handover at the selected branch",{
@@ -85,6 +89,22 @@ RPCMethod getpgngoldticketplan()
             result.pushKV("audit_anchor_recovery",true);
             result.pushKV("gold_followups",NativeGoldFollowupsActive(chain,tip,budget));
             if (OpenEarlyGoldAuditAnswers(chain,tip)) result.pushKV("open_early_audit_answers",true);
+            if (TicketTargetActive(GoldChainRulesFor(chain),tip.GetMedianTimePast())) {
+                const auto science=ReadChainSciencePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy,
+                    &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly);
+                auto target=science.policy?NativeScientificHeaderTarget(*science.policy):std::nullopt;
+                if (!target) throw JSONRPCError(RPC_MISC_ERROR,"Native Gold target is unavailable");
+                UniValue targets{UniValue::VARR};
+                for (const auto* at=&tip;at;at=at->pprev) {
+                    UniValue row{UniValue::VOBJ};
+                    row.pushKV("time",at->GetBlockTime());
+                    row.pushKV("merit_target_q16",uint64_t(*target));
+                    targets.push_back(row);
+                    if (at->GetBlockTime()<=tip.GetBlockTime()-TicketStartReach || targets.size()>=1000) break;
+                    target=at->nBits;
+                }
+                result.pushKV("ticket_targets",targets);
+            }
             result.pushKV("plan",HexStr(std::span{bytes,encoded.size()}));
             const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
             if (!ranges.policy) throw JSONRPCError(RPC_MISC_ERROR,"Native range policy is unavailable");

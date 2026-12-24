@@ -23,6 +23,7 @@ from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, 
                               validate_gold_publication_quote)
 from horizon_gold_proof import canonical_hex
 from pgn_session import atomic_bytes
+from ticket_start_target import read_ticket_targets
 from self_reservations import (AHEAD_WORKERS, CARD_PLACES, FOUR_CARDS_FROM, SKEW, WORKERS, LeaseEnd, SelfReservation,
                                four_cards, lane_request,
                                lease_end_challenge, reservation_challenge, worker_generation, workers_active)
@@ -877,6 +878,7 @@ class LightWorkClient:
         self.head_watchers = []
         self._seen_head = None
         self.gold_target_q16 = None  # the Gold target of the next block, last told by the node (compute_planned)
+        self.ticket_targets = None  # the targets of the last blocks: the one of its start judges a ticket
 
     def _reload_trust(self, used):
         """A fresh trust context when the trust file changed since it was read, else None.
@@ -1426,6 +1428,8 @@ class LightWorkClient:
         head = status.get("head_hash") if status.get("ready") is True else None
         if head is not None and type(status.get("gold_target_q16")) is int and status["gold_target_q16"] > 0:
             self.gold_target_q16 = status["gold_target_q16"]
+        if head is not None:
+            self.ticket_targets = read_ticket_targets(status.get("ticket_targets"))
         if head is None or head == self._seen_head:
             return
         self._seen_head = head

@@ -166,6 +166,13 @@ struct GoldChainRules {
     //    four places (FourCardsAllow). The nodes keep one live ticket per number, so they count the GPUs; Core refuses
     //    every other number. A Core update sets it: every node must run that Core before the time.
     int64_t four_cards_from{0};
+    // One target for all the gaps of a ticket: the one of the moment its card started (Alex, 24 Dec 2026).
+    // 0: a Gold is judged with the target of its block, a rosette with the one of its audit; a gap between the two is
+    //    never paid (13 gaps in the bench of 24 Dec 2026).
+    // > 0: a report placed by a block whose parent's median time past is at least this unix time has its Golds and its
+    //    rosettes judged with the target of its start (ticket_start_target.h), until each is paid. The header keeps the
+    //    target of its block. A Core update sets it: every node must run that Core before the time.
+    int64_t ticket_target_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -230,6 +237,12 @@ constexpr bool OnePaymentPerGap(const GoldChainRules& rules, int64_t parent_medi
     return SteadyTargetActive(rules, parent_median_time);
 }
 
+// True when a report placed on top of `parent_median_time` is judged with the target of the start of its ticket.
+constexpr bool TicketTargetActive(const GoldChainRules& rules, int64_t parent_median_time)
+{
+    return rules.ticket_target_from > 0 && parent_median_time >= rules.ticket_target_from;
+}
+
 // True when the hourly target of a block on top of `parent_median_time` is rounded to the nearest tenth.
 constexpr bool HourlyTenthsActive(const GoldChainRules& rules, int64_t parent_median_time)
 {
@@ -286,6 +299,9 @@ inline constexpr int64_t TwoHoursFrom551f12d3{1798110000};
 // Four GPUs for one identity (GoldChainRules::four_cards_from). 0: not delivered yet, the chain keeps its rules bit for
 // bit. The same time as FOUR_CARDS_FROM in src/engine/gold/self_reservations.py and in src/app/horizon_card_workers.h.
 inline constexpr int64_t FourCardsFrom551f12d3{1798110000};
+// The target of the start of a ticket judges all its gaps. 0: not delivered yet, the chain keeps its rules bit for bit.
+// The delivery sets the time here only: a node tells it to its miners (getpgngoldticketplan).
+inline constexpr int64_t TicketTargetFrom551f12d3{1798110000};
 constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
 {
     return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
@@ -328,6 +344,7 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.ticket_closed_first = TicketClosedFirst551f12d3;
     rules.ticket_closed_from = TicketClosedFrom551f12d3;
     rules.four_cards_from = FourCardsFrom551f12d3;
+    rules.ticket_target_from = TicketTargetFrom551f12d3;
     return rules;
 }()};
 
