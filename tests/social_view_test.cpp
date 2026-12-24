@@ -231,6 +231,9 @@ int main(int argc,char** argv){
     auto* sort=find<QHeaderView>(*view,"pgn-social-miner-sort-header");auto* refreshMiners=find<QPushButton>(*view,"pgn-social-refresh-3");refreshMiners->setFocus();key(refreshMiners,Qt::Key_Tab);app.processEvents();check(sort->hasFocus(),"Sort header is not reachable with Tab");key(sort,Qt::Key_Home);key(sort,Qt::Key_Right);key(sort,Qt::Key_Return);
     check(find<QLabel>(*view,"pgn-social-loaded-3")->text().contains("Sorted by Validated positions (ascending)"),"Changed sort order is not explicit");
     check(rowId(0)=="zero"&&rowId(1)=="adjacent"&&rowId(2)=="large"&&rowId(3)=="missing","Keyboard exact-volume sort failed or placed unknown first");
+    {const QFontMetrics metrics(app.font());const auto wide=[&](const char* text){return metrics.horizontalAdvance(QString::fromUtf8(text))+1;};const auto keyed=QString::fromUtf8("Rob44444uk · 10df31f4…c46dbf");
+     check(ui::SocialNameInRoom(metrics,keyed,wide("Rob44444uk · 10df31f4…c46dbf"))==keyed&&ui::SocialNameInRoom(metrics,keyed,wide("Rob44444uk …6dbf"))==QString::fromUtf8("Rob44444uk …6dbf")
+         &&ui::SocialNameInRoom(metrics,keyed,wide("Rob44444uk"))=="Rob44444uk"&&ui::SocialNameInRoom(metrics,keyed,9999,true)=="Rob44444uk"&&ui::SocialNameInRoom(metrics,QString::fromUtf8("Ben · miner"),9999,true)==QString::fromUtf8("Ben · miner"),"A miner's name is cut while its key keeps the room");}
     // Equal counters are ordered by canonical operator identity, never homonym.
     key(sort,Qt::Key_Right);key(sort,Qt::Key_Return);check(rowId(0)=="adjacent"&&rowId(1)=="large"&&rowId(2)=="zero","Counter ties are not ordered by canonical identity");
     for(int col=1;col<6;++col){check(table->item(3,col)->text()==QString::fromUtf8("—"),"Missing metric became a fabricated zero");}

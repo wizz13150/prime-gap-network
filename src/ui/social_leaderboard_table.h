@@ -75,7 +75,7 @@ public:
             body.setPixelSize(14);body.setWeight(QFont::DemiBold);p->setFont(body);p->setPen(D::color(D::Text));
             // Your own row carries a "You" badge after the name (Robert, 7 December).
             const int badgeWidth=own?28:0,badgeGap=own?6:0;
-            const auto shown=p->fontMetrics().elidedText(name,Qt::ElideRight,qMax(0,w-badgeWidth-badgeGap));
+            const auto shown=SocialNameInRoom(p->fontMetrics(),name,qMax(0,w-badgeWidth-badgeGap),true);   // its key is written just under it
             p->drawText(QRect(x,rect.top()+2,w,17),Qt::AlignVCenter,shown);
             if(own){
                 const QRect badge(x+qMin(p->fontMetrics().horizontalAdvance(shown),qMax(0,w-badgeWidth-badgeGap))+badgeGap,rect.top()+3,badgeWidth,15);
@@ -97,6 +97,8 @@ public:
                 p->setPen(leaderboardMeritColor(merit.toULongLong(),index.data(LeaderboardMeritAbove40Role).toBool()));
             if(const auto ink=index.data(LeaderboardInkRole);ink.isValid())p->setPen(ink.value<QColor>());
             const QRect textRect=award?summary.adjusted(2,0,-2,0):summary.adjusted(10,0,-14,0);
+            // Ten thousand rosettes in a narrow column: smaller figures, never a number cut in the middle.
+            if(award)while(body.pixelSize()>9&&p->fontMetrics().horizontalAdvance(index.data().toString())>textRect.width()){body.setPixelSize(body.pixelSize()-1);p->setFont(body);}
             const QString text=award?p->fontMetrics().elidedText(index.data().toString(),Qt::ElideRight,textRect.width()):index.data().toString();
             p->drawText(textRect,award?Qt::AlignCenter:Qt::AlignRight|Qt::AlignVCenter,text);
         }

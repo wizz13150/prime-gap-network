@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/social_dark.h"
+#include <QFontMetrics>
 #include <QString>
 #include <QColor>
 #include <QCryptographicHash>
@@ -14,6 +15,14 @@ inline QString SocialFingerprint(QString id){
  if(id.startsWith("0014")&&id.size()==44)id=id.mid(4);
  if(!QRegularExpression("^[0-9a-f]{8,256}$").match(id).hasMatch())id=QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(),QCryptographicHash::Sha256).toHex());
  return id;
+}
+// A name and its key, "Ben · cc9ebe52…e7c48b", in a narrow place: the name stays whole, the key keeps its end, or goes.
+inline QString SocialNameInRoom(const QFontMetrics& font,const QString& name,int room,bool keyShown=false){
+    const auto cut=name.lastIndexOf(QStringLiteral(" · "));const bool keyed=cut>0&&name.indexOf(QStringLiteral("…"),cut)>0;
+    if(!keyed)return font.elidedText(name,Qt::ElideRight,room);
+    const auto own=name.left(cut);if(keyShown)return font.elidedText(own,Qt::ElideRight,room);
+    if(font.horizontalAdvance(name)<=room)return name;
+    const auto last=own+QStringLiteral(" …")+name.right(4);return font.horizontalAdvance(last)<=room?last:font.elidedText(own,Qt::ElideRight,room);
 }
 inline QString SocialDisplayName(const QString& id,const QString& profile={}){
  const auto name=profile.trimmed();

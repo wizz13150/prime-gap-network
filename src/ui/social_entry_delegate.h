@@ -126,7 +126,7 @@ public:using QStyledItemDelegate::QStyledItemDelegate;
   else{painter->setBrush(Qt::NoBrush);painter->setPen(QPen(D::color(D::TextFaint),1.6));painter->drawEllipse(QRectF(dot).adjusted(2.8,2.8,-2.8,-2.8));}
   font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(D::roleColor(index.data(MemberColorRole).toString(),self?D::Accent:mining?D::Text:D::TextSoft));const int x=avatar.right()+10,width=qMax(20,r.right()-x-7);
   const QRect nameRect(x,r.top()+(status.isEmpty()?0:5),width,status.isEmpty()?r.height():18);
-  painter->drawText(nameRect,Qt::AlignVCenter|Qt::AlignLeft,painter->fontMetrics().elidedText(name,Qt::ElideRight,width));
+  painter->drawText(nameRect,Qt::AlignVCenter|Qt::AlignLeft,SocialNameInRoom(painter->fontMetrics(),name,width));
   if(!status.isEmpty()){font.setPixelSize(11);font.setWeight(QFont::Normal);painter->setFont(font);painter->setPen(D::color(mining?D::AccentDim:D::TextMuted));
    painter->drawText(QRect(x,r.top()+22,width,16),Qt::AlignVCenter|Qt::AlignLeft,painter->fontMetrics().elidedText(status,Qt::ElideRight,width));}
   painter->restore();
