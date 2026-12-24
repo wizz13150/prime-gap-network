@@ -16,6 +16,7 @@
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <iostream>
+#include "paints_at_rest.h"
 
 static int failures = 0;
 static void check(bool okay, const QString& label) {
@@ -124,6 +125,7 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-requetes.png"));
         view->requestsMotion().finish();
         const auto rest = dialog.grab().toImage();
+        check(PaintsAtRest::during(view, 1000) == 0, "the network window is painted at rest");
         NetworkIndexDialog fresh(nullptr);
         fresh.resize(dialog.size());
         fresh.present(fuller, 0);
@@ -288,6 +290,7 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         word->motion().finish();
         selector->setNetworkIndex(cases.value(name).toObject());
         check(!word->motion().moving(), "the same level again moves nothing: " + name);
+        if (name == "busy") check(PaintsAtRest::during(label, 1000) == 0, "the level is painted at rest");
         if (name == "fluid") check(selector->networkLightPlaces().contains("10 / 36"), "network occupancy alongside the local peers");
         check(label->text() == "Network · " + networkIndexStateName(name), "the label shows " + name);
         check(label->accessibleName() == label->text(), "the label is named for " + name);
@@ -295,6 +298,16 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()),
               "the word is never cut for " + name);
         check(label->width() == width, "the control stays put for " + name);
+        const auto drawn = label->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const double scale = drawn.devicePixelRatio();
+        const auto empty = [&](int x) { for (int y = 6; y < label->height() - 6; ++y) if (drawn.pixel(int(x * scale), int(y * scale)) != drawn.pixel(int(x * scale), int(6 * scale))) return false; return true; };
+        int air = 0;
+        while (air < 20 && empty(20 + air)) ++air;
+        check(air >= 6 && !empty(18), "six pixels between the bars and the word for " + name);
+        int right = 0;
+        while (right < 40 && empty(label->width() - 4 - right)) ++right;
+        check(right >= 3, "the word keeps clear of the border for " + name);
+        if (!captures.isEmpty()) label->grab().save(QDir(captures).filePath("barres-" + name + ".png"));
         QMouseEvent release(QEvent::MouseButtonRelease, QPointF(4, 4), label->mapToGlobal(QPointF(4, 4)), Qt::LeftButton,
                             Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(label, &release);

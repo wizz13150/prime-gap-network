@@ -9,7 +9,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <QProxyStyle>
+#include "paints_at_rest.h"
 
+// Windows "show animations": off when `on` is true.
+struct Quiet:QProxyStyle{static inline bool on=false;
+    int styleHint(StyleHint h,const QStyleOption* o,const QWidget* w,QStyleHintReturn* d)const override{return h==SH_Widget_Animation_Duration&&on?0:QProxyStyle::styleHint(h,o,w,d);}};
 static void require(bool ok,const char* what){if(!ok){std::printf("FAIL %s\n",what);std::exit(1);}}
 
 #ifdef _WIN32
@@ -44,7 +49,7 @@ static int hoverMessages(){
 #endif
 
 int main(int argc,char** argv){
-    QApplication app(argc,argv);
+    QApplication app(argc,argv);app.setStyle(new Quiet);
 #ifdef _WIN32
     if(argc>1&&!qstrcmp(argv[1],"--hover-messages"))return hoverMessages();
 #endif
@@ -163,6 +168,12 @@ int main(int argc,char** argv){
         for(int i=0;i<200;++i)live.render(&image);
         std::printf("tray card: %lld us each\n",static_cast<long long>(spent.nsecsElapsed()/200/1000));
         live.hide();live.setState(sample(978,7,2418,.06));require(still(),"hidden, the values are simply there");
+        require(PaintsAtRest::during(&live,1000)==0,"a closed card is never painted");
+        // Open, the light of the state and the end of the curve breathe, as before 46A. Without animations nothing does.
+        Quiet::on=true;live.show();
+        require(PaintsAtRest::during(&live,1000)==0,"without animations an open card is painted at rest");
+        live.setState(sample(979,7,2418,.08));require(still(),"without animations the values are simply there");
+        live.hide();Quiet::on=false;
     }
     if(QSystemTrayIcon::isSystemTrayAvailable()){tray.hideToTray();require(!window.isVisible(),"the button hides the window");tray.restore();require(window.isVisible(),"the icon brings it back");}
     else require(!tray.hideButton()->isEnabled(),"without a notification area the button cannot lose the window");
