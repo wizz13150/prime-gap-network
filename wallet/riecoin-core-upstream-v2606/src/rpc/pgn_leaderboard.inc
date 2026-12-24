@@ -117,7 +117,8 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateMa
   const bool early=report.jobs.front()&&std::ranges::all_of(report.jobs,[&](const auto& job){
     return job&&job->passed_height==gold_height&&job->issued==report.jobs.front()->issued;
   });
-  const auto policy_height=early?report.jobs.front()->issued-1:gold_height-1;
+  // The target that judged it: the one of the start of its ticket, or before that rule the one of its audit.
+  const auto policy_height=report.ticket_start?*report.ticket_start:early?report.jobs.front()->issued-1:gold_height-1;
   auto cached=policies.find(policy_height);
   if(cached==policies.end()){
    LOCK(cs_main);

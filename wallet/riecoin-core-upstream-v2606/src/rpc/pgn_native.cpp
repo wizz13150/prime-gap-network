@@ -1626,6 +1626,7 @@ RPCMethod getpgnauditstate(){
   {RPCResult::Type::STR_HEX,"certified_owner",true,"Signing script of the early report owner"},
   {RPCResult::Type::STR_HEX,"settlement_block",true,"Gold block confirming the early audit report"},
   {RPCResult::Type::NUM,"ticket_target_q16",true,"The target of the start of its ticket /65536, which judges all its gaps"},
+  {RPCResult::Type::NUM,"ticket_target_height",true,"The block that carries this target"},
   {RPCResult::Type::OBJ,"public_attribution",true,"Bounded self-declared label from the root-verified disclosed owner report; not a unique identity",{
    {RPCResult::Type::STR,"schema","PGN_PUBLIC_ATTRIBUTION_V1"},{RPCResult::Type::STR,"name","Public label; clients enforce their display policy"}}},
   {RPCResult::Type::ARR,"jobs","Assigned tasks",{{RPCResult::Type::OBJ,"","Audit",{
@@ -1670,7 +1671,10 @@ RPCMethod getpgnauditstate(){
    }
    if (report.ticket_start) {
        const auto* judged=tip.GetAncestor(*report.ticket_start+1);
-       if (judged) row.pushKV("ticket_target_q16",uint64_t(judged->nBits));
+       if (judged) {
+           row.pushKV("ticket_target_q16",uint64_t(judged->nBits));
+           row.pushKV("ticket_target_height",judged->nHeight);
+       }
    }
    if (report.compact_gold_proof && report.jobs[0] && report.jobs[1] &&
        report.jobs[0]->passed_height==report.report.height && report.jobs[1]->passed_height==report.report.height) {
