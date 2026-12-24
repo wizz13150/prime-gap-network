@@ -252,7 +252,7 @@ struct Lens {
         const auto want = "explorer.exe " + ui::number_lens::explorerSelect(QDir::toNativeSeparators(folder.filePath(file)));
         for (int i = 0; i < 100; ++i, pause(50)) {
             QFile asked(QCoreApplication::applicationDirPath() + "/explorer.exe.asked.txt");
-            if (asked.open(QIODevice::ReadOnly) && QString::fromUtf8(asked.readAll()).remove('"') == QString(want).remove('"') + "\n") return true;
+            if (asked.open(QIODevice::ReadOnly) && QString::fromUtf8(asked.readAll()).simplified() == want.simplified()) return true;  // Qt puts two spaces after the program
         }
         return false;
 #else
