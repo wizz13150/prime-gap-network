@@ -604,6 +604,8 @@ private:
     }
     void showPage(int offset){
         if(offset==offset_)return;
+        // The page kept is the first one: the others are read once the node answers.
+        if(!keptPage_.isEmpty()&&snapshot_==keptPage_){presentPages();return;}
         offset_=offset;
         presentPages();
         refresh();
@@ -842,6 +844,7 @@ private:
             summary_->setFacts(QString("At least %1 tickets on the network").arg(totalTickets()));
         else summary_->setFacts(hiddenStages_.isEmpty()&&query.isEmpty()?QString("%1 tickets on the network").arg(totalTickets()):QString("%1 shown · %2 tickets").arg(table_->rowCount()).arg(totalTickets()));
         if(stale_)tellStale();
+        else if(!keptPage_.isEmpty()&&snapshot_==keptPage_&&!mine_&&query.isEmpty()&&hiddenStages_.isEmpty())tellKept();
         tellEmpty(exactLookup&&!exactReady?QString{}: // the search line is moving
             exactReady&&!exactError_.isEmpty()?NodePresence::plain(exactError_):
             mine_&&exactReady?QString("Ticket %1 is not one of yours.\nAll tickets looks for it on the whole network.").arg(number):
@@ -1062,10 +1065,17 @@ private:
         waitingHead_=true;
         // A node that is not there is said in plain words; nothing keeps turning for it.
         const auto trouble=nodeTrouble?nodeTrouble():QString{};
+        if(trouble.isEmpty()&&!snapshot_.isEmpty()){tellKept();return true;}
         summary_->setFacts(trouble.isEmpty()?QString("Waiting for the latest tickets"):QString(trouble).replace(", ",QString::fromUtf8(" \u00b7 ")),{},
             trouble.isEmpty()||snapshot_.isEmpty()?QString{}:QString("The last tickets known are shown."));
         tellEmpty(trouble.isEmpty()?QString("The tickets appear as soon as the node has the latest block."):trouble+".");
         return true;
+    }
+    // What was on the screen before closing: the same count, and the hour it was true under the pointer (Alex, 24 Dec 2026).
+    void tellKept(){
+        const auto at=snapshot_.value("seen_at").toInteger();const bool counted=snapshot_.contains("active_lease_count")||snapshot_.contains("ticket_count_minimum");
+        summary_->setFacts((counted?QString(partialTickets()?"At least %1 tickets on the network":"%1 tickets on the network").arg(totalTickets()):QString("Last tickets known"))+QString::fromUtf8(" \u00b7 updating"),{},
+            at>0?QString("Last tickets known, as of %1.").arg(leaseDateText(at,leaseLocalZone())):QString{});
     }
     // The rows on the screen are older than the last reading: said until one succeeds. A number looked up keeps its own words.
     bool stale_{};int failedReads_{};QString staleWhy_;
@@ -1150,7 +1160,8 @@ private:
         QTimer::singleShot(0,this,[this]{refreshQueued_=false;refresh();});
     }
     void refresh(bool retryExact=false){
-        if(busy_||waitingForHead())return;
+        // The rosettes found come from a file of this computer: they need no answer of the node either.
+        if(busy_)return;if(waitingForHead()){if(!snapshot_.isEmpty())askWaitingRosettes(waitingPage_);return;}
         if(mine_&&ownScript_.isEmpty()){summary_->setFacts("Mining identity unavailable");tellEmpty("Your mining identity is not known yet.\nIt comes with the first start of mining, in tab 01.");return;}
         busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
         const int page=offset_;const auto generation=scopeGeneration_;
@@ -1246,7 +1257,7 @@ public:
         if(!snapshot_.isEmpty()||mine_||offset_!=0||page.value("leases").toArray().isEmpty())return;
         keptPage_=snapshot_=page;renderedOffset_=0;
         render();
-        summary_->setFacts("Last tickets known \u00b7 updating");
+        tellKept();
     }
     void observeAuditRows(const QJsonArray& rows){
         if(rows==observedAuditRows_)return;
