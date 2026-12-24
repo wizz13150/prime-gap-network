@@ -36,8 +36,8 @@ int main(int argc, char** argv)
         require(pageData("<html>no data</html>").isEmpty(), "Data was invented for a page without it");
         // A list of the page comes in several messages; two lists at once do not mix.
         PageLists lists;
-        const auto part = [](const char* event, bool first, bool last, const QJsonArray& rows, int count) {
-            return QJsonObject{{"event", event}, {"key", "k"}, {"first", first}, {"last", last}, {"rows", rows}, {"count", count}};
+        const auto part = [](const char* event, bool first, bool last, const QJsonArray& rows, int count, int op = 1) {
+            return QJsonObject{{"event", event}, {"key", "k"}, {"first", first}, {"last", last}, {"rows", rows}, {"count", count}, {"op", op}};
         };
         require(!lists.take(part("export-selection", true, false, {}, 0)) && !lists.take(part("surprise", true, false, {9}, 0)) &&
                     !lists.take(part("export-selection", false, false, {1, 2}, 3)),
@@ -81,6 +81,10 @@ int main(int argc, char** argv)
         const auto left = small.take();
         require(left.size() == 2 && left[0].value("key") == "disclosures-csv", "A part of a refused list stays, or another question leaves with it");
         require(small.keep(part("export-selection", true, true, big, 1)) == Kept::Yes, "A list is refused after the memory is free again");
+        // The tab is left after the first words of another list: what is refused is that one, not the one that waits already.
+        require(small.keep(part("export-selection", false, false, big, 9, 2)) == Kept::Full && small.keep(part("export-selection", false, true, big, 9, 2)) == Kept::Dropped, "A list whose first part was read already has no limit");
+        const auto older = small.take();
+        require(older.size() == 1 && older[0].value("op") == 1, "The refusal of a list takes away another one");
 
         require(explorerSelect("C:\\Dupont, Marie\\gaps.csv") == "/select,\"C:\\Dupont, Marie\\gaps.csv\"", "A comma in the path would cut it for Explorer");
 

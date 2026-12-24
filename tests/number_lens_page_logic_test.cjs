@@ -90,9 +90,10 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   };
   for (const count of [1, 60000]) {
     const picked = Array.from({length: count}, (_, i) => ({height: 1 + i, request: "ab".repeat(32), lower: 150000000000000000001n + BigInt(i), gap: 1500})), page = open();
-    page.exportList(picked, {key: "workbench-csv", height: 7});
+    page.exportList(picked, {key: "workbench-csv", height: 7, op: 77});
     const [head, got] = whole(page.sent, "export-selection", count);
     check(head.key === "workbench-csv" && head.height === 7, "a list does not say what it is, or up to which block it was read");
+    check(page.sent.every(text => JSON.parse(text).op === 77), "a part of a list does not say which request it belongs to");
     check(got.every((r, i) => r[0] === 1 + i && r[2] === String(picked[i].lower)), "the selection of " + count + " gaps is not in its order");
   }
   // The notebook and the verdicts of a long session leave the same way.
@@ -300,8 +301,8 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       check(at > 0 && follow.length > 50, "the page has no index of its points");
       let read = 0;
       const pts = Array.from({length: N}, (_, i) => { const x = i * 7919 % N, y = i * 31 % 400; return {get x() { read++; return x; }, get y() { return y; }}; });
-      const o = {w: 980, h: 390, pts}, d = {x: [0, N], y: [0, 400]}, X = v => 60 + (v - d.x[0]) / (d.x[1] - d.x[0]) * 900, Y = v => 350 - (v - d.y[0]) / (d.y[1] - d.y[0]) * 330;
-      const near = new Function("frame", "locate", cut + "return nearest;")(() => ({o, d, X, Y}), (svg, ev) => ev);
+      const o = {w: 980, h: 390, pts}, d = {x: [0, N], y: [0, 400]}, span = f => Object.assign(f, {from: 60, to: 960, lo: d.x[0], hi: d.x[1]}), X = v => 60 + (v - d.x[0]) / (d.x[1] - d.x[0]) * 900, Y = v => 350 - (v - d.y[0]) / (d.y[1] - d.y[0]) * 330;
+      const near = new Function("frame", "locate", cut + "return nearest;")(() => ({o, d, X: span(X), Y}), (svg, ev) => ev);
       const direct = (x, y) => { let found = null, far = 14 ** 2; for (const p of pts) { const e = (X(p.x) - x) ** 2 + (Y(p.y) - y) ** 2; if (e < far) { far = e; found = p; } } return found; };
       const same = () => { for (let i = 0; i < 40; i++) { const x = i * 97 % 980, y = i * 53 % 390; if (near({dataset: {}}, [x, y]) !== direct(x, y)) return false; } return true; };
       check(same(), "the point under the pointer is not the closest one");
@@ -309,6 +310,13 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       check(read === 0, "a move of the pointer reads " + read + " points again");
       d.x = [1000, 1300];
       check(same(), "after a zoom, the point under the pointer is not the closest one");
+      // A window of 2 % of the chain reads some 2 % of it, in the same order, whatever the order of the points.
+      const {within} = new Function("frame", "locate", cut + "return {within};")(() => ({}), () => []), exact = () => pts.filter(p => p.x >= d.x[0] && p.x <= d.x[1]);
+      d.x = [0, N]; within(pts, span(X)); d.x = [50000, 50000 + N / 50]; within(pts, span(X)); read = 0;
+      const seen = within(pts, span(X)), asked = read;
+      check(asked === 0 && seen.length < N / 40, "a small window walks through the whole chain: " + asked + " reads, " + seen.length + " points");
+      const kept = seen.filter(p => p.x >= d.x[0] && p.x <= d.x[1]), all = exact();
+      check(kept.length === all.length && kept.every((p, i) => p === all[i]), "a window loses points, or changes their order");
       const frames = [], heard = {}, done = [];
       new Function("document", "requestAnimationFrame", "follow", follow)({addEventListener: (name, run) => { heard[name] = run; }}, run => frames.push(run), ev => done.push(ev));
       for (let i = 1; i < 50; i++) heard.pointermove(i);

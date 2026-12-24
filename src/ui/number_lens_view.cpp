@@ -90,14 +90,13 @@ protected:
         const auto event = message.value("event").toString();
         if (isVisible() || !shownOnce_ || event == "export-cancel") return handle(message);
         const bool first = message.value("first").toBool() || !message.contains("rows");
-        if (first && number_lens::HiddenQuestions::file(event)) hiddenAsks_[event] = askOf(message);
         switch (hidden_.keep(message)) {
         case number_lens::HiddenQuestions::Kept::Yes:
-            if (first && number_lens::HiddenQuestions::file(event)) present(about(hiddenAsks_[event], "naming"));
+            if (first && number_lens::HiddenQuestions::file(event)) present(about(askOf(message), "naming"));
             break;
         case number_lens::HiddenQuestions::Kept::Full: {
             const auto much = QStringLiteral("too much already waits for this tab to be back in front. Come back to it, then try again");
-            if (number_lens::HiddenQuestions::file(event)) refuse(hiddenAsks_[event], much);
+            if (number_lens::HiddenQuestions::file(event)) refuse(askOf(message), much);  // the request of this very part
             else if (event == "surprise") present({{"channel", "surprise"}, {"status", "failed"}, {"error", much}});
             break;
         }
@@ -1126,7 +1125,6 @@ private:
     std::map<QString, int> rowTurns_;  // reports, gaps: the latest reading sent to the page
     number_lens::PageLists lists_;     // the lists of the page still arriving
     number_lens::HiddenQuestions hidden_;  // what the page asked while its tab was out of sight
-    QHash<QString, ExportAsk> hiddenAsks_;  // the file each of these lists is for
     std::map<QString, NullSlot> nullJobs_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
