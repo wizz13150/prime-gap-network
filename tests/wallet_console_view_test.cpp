@@ -149,6 +149,9 @@ int main(int argc,char** argv)try{
  method->setText("help");view->execute();
  reply("{\"result\":\"== Test ==\\nhelp\\ngetfreshcommand parameter\\nstop\\n\"}",{});
  complete->setCompletionPrefix("getfresh");require(complete->currentCompletion()=="getfreshcommand","Explicit help did not refresh the in-memory command catalogue");
+ // A node that cannot list its commands (Core 1.0.31): Horizon's own list, never "Internal bug detected".
+ method->setText("help");view->execute();reply({},"help: Internal bug detected: Unreachable code reached (non-fatal)");
+ {const auto* entry=output->topLevelItem(output->topLevelItemCount()-1);require(!entry->text(0).contains("failed"),"All commands failed on a node that cannot list them");}
 
  // Bounded output: large answers are cut for display, old ones leave, the newest stays.
  for(int i=0;i<5;++i){method->setText("getbig");view->execute();QByteArray rows="{\"result\":[";for(int r=0;r<20000;++r)rows+=(r?",":"")+QByteArray::number(r);rows+="],\"id\":\"u\"}";reply(rows,{});}

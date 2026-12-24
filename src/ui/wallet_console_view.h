@@ -647,7 +647,9 @@ private:
         setBusy(false);
         const auto meta = QString("%1 · %2 · %3 ms").arg(wallet ? "Displayed wallet" : "Node", QTime::currentTime().toString("HH:mm:ss")).arg(ms);
         entry->setData(0, ConsoleMetaRole, meta);
-        const auto result = error.isEmpty() ? consoleReplyResult(bytes) : std::nullopt;
+        auto result = error.isEmpty() ? consoleReplyResult(bytes) : std::nullopt;
+        // Core 1.0.31 answers "Unreachable code" to help alone (24 Dec 2026): the list Horizon holds stands in for it.
+        if (!result && fullHelp && error.contains("Unreachable code")) result = consoleJsonString(knownCommandsHelp());
         if (!result) {
             const auto failure = error.isEmpty() ? ConsoleFailure{"The node's answer could not be read.", {}}
                                                  : explainConsoleFailure(method, error.left(4000), names_);
@@ -677,6 +679,16 @@ private:
         refreshCopy();
         setProperty("pgn_console_held_bytes", heldBytes_);
         setProperty("pgn_console_held_lines", heldLines_);
+    }
+    QString knownCommandsHelp() const
+    {
+        QStringList pgn{"== PGN =="}, core{"", "== Core =="};
+        for (const auto& name : names_) {
+            const auto* known = consoleCommandHelp(name);
+            const auto line = known ? name + "  " + known->summary : name;
+            (known && known->pgn ? pgn : core) << line;
+        }
+        return (pgn + core).join('\n');
     }
     void refreshCatalogueFromHelp(const QByteArray& result)
     {
