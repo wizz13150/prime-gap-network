@@ -8,6 +8,7 @@
 #include "diagnostics/timeline.h"
 #include "ui/diagnostic_timeline_view.h"
 #include "diagnostics/clock_watch.h"
+#include "diagnostics/event_costs.h"
 #include "diagnostics/flight_observer.h"
 #include "diagnostics/flight_recorder.h"
 #include "diagnostics/miner_inventory.h"
@@ -25,7 +26,9 @@
 #include <QMutex>
 #include <QPointer>
 #include <QSet>
+#include <QStackedWidget>
 #include <QStorageInfo>
+#include <QTabWidget>
 
 #include <algorithm>
 #include <QClipboard>
@@ -115,8 +118,10 @@ public:
         timer->start();
         auto* answers = new QTimer(sources_.window);
         connect(answers, &QTimer::timeout, answers, [this] {
-            const auto wait = waits_.observe(diagnostics::readClocks().awakeMs);
-            if (!wait.isEmpty()) recorder_->record("interface_wait", wait);
+            auto wait = waits_.observe(diagnostics::readClocks().awakeMs, diagnostics::windowEventCosts().look());
+            if (wait.isEmpty()) return;
+            wait.insert("page", openPage());
+            recorder_->record("interface_wait", wait);
         });
         answers->start(int(answersMs));
         if (sources_.timeline) ui::setDiagnosticTimelineRefresh(sources_.timeline, [this] { runTimeline(); });
@@ -128,6 +133,17 @@ public:
 private:
     static constexpr qint64 intervalMs = 5000;
     static constexpr qint64 answersMs = 500;
+
+    // The page a wait was felt on: "Wallet", "Social", or the PGN tab by its number.
+    QString openPage() const
+    {
+        const auto* spaces = sources_.window->findChild<QStackedWidget*>("pgn-primary-workspaces");
+        if (spaces && spaces->currentIndex() == 1) return QStringLiteral("Wallet");
+        if (spaces && spaces->currentIndex() == 2) return QStringLiteral("Social");
+        for (const QWidget* at = sources_.canvas; at; at = at->parentWidget())
+            if (const auto* tabs = qobject_cast<const QTabWidget*>(at)) return QStringLiteral("PGN tab 0%1").arg(tabs->currentIndex() + 1);
+        return QStringLiteral("unknown");
+    }
 
     static void onQtMessage(QtMsgType type, const QMessageLogContext& context, const QString& text)
     {
