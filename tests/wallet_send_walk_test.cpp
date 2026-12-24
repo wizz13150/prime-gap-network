@@ -336,12 +336,15 @@ int main(int argc, char** argv)
         settle(500);
         need(!dialog(), "no review opens for a payment that was changed since");
         // The node goes away.
+        sending->askAgainMs = 300;
         core.reachable = false;
         fill("pgn-wallet-amount", "4");
         until([&] { return !enabled("pgn-wallet-review-payment"); }, 1500, "no review without a node");
         until([&] { return text(window, "pgn-wallet-send-fee").contains("doesn't answer"); }, 1500, "the absent node is said in plain words");
         picture(window, "node-away");
         core.reachable = true;
+        until([&] { return enabled("pgn-wallet-review-payment") && text(window, "pgn-wallet-send-fee").contains("tPGN"); }, 3000, "the node is back: the fee is asked again by itself");
+        need(!dialog(), "and no review opens by itself");
         fill("pgn-wallet-amount", "5");
         ready();
         report("the unexpected");

@@ -12,7 +12,7 @@
 // A PGN Core wallet made of answers: no Core, no key, no network.
 struct FakeCore {
     using Done = std::function<void(QJsonValue, QString)>;
-    QString name = "PGN", tip = "tip1", sendError, feeError, silence; // silence: this method never answers
+    QString name = "PGN", tip = "tip1", sendError, feeError, silence, failure; // silence: this method never answers; failure: it answers with an error
     bool reachable = true, locked{}, waits{}; // waits: the answer to a payment comes when the test calls `held`
     Done held;
     QJsonArray coins, inputs; // of listunspent; those asked by the last payment
@@ -48,6 +48,7 @@ struct FakeCore {
     {
         asked.append(method);
         if (method == silence) return;
+        if (method == failure) return done({}, "Core RPC read failed");
         if (!reachable) return done({}, "Core RPC read failed (1): Connection refused");
         if (method == "getwalletinfo") {
             QJsonObject info{{"walletname", name}, {"txcount", entries.size()}, {"private_keys_enabled", true}, {"lastprocessedblock", QJsonObject{{"hash", tip}, {"height", 900}}}};

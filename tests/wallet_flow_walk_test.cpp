@@ -191,7 +191,8 @@ int main(int argc, char** argv)
         tab(window, "Balances");
         settle(50);
         need(flow->interval() > 0, "and it goes on when one comes back");
-        until([&] { return flow->interval() == 83; }, 6000, "then calms down once everything is in its place");
+        instant += 10000; // the clock of this walk only goes on when told to
+        until([&] { return flow->interval() == 83; }, 2000, "then calms down once everything is in its place");
         motion->on = false;
         core.block();
         read();

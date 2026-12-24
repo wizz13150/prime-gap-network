@@ -122,7 +122,11 @@ void EarningsChart::paintEvent(QPaintEvent*)
     if (chosen_ >= 0 && chosen_ < bars_.size()) {
         const auto& bar = bars_[chosen_];
         say(barName(bar) + ": " + money(bar.sum.total()) + " " + unit_, QColor("#e8fffb"), false);
-        for (size_t kind = 0; kind < 3; ++kind) if (bar.sum.rewards[kind]) say(QString("%1 %2, %3").arg(bar.sum.rewards[kind]).arg(QString(Names[kind]).toLower(), money(bar.sum.coins[kind])), Inks[kind], true);
+        for (size_t kind = 0; kind < 3; ++kind) if (const auto count = bar.sum.rewards[kind]) {
+            auto name = QString(Names[kind]).toLower();
+            if (count == 1) name.chop(1);
+            say(QString("%1 %2, %3").arg(count).arg(name, money(bar.sum.coins[kind])), Inks[kind], true);
+        }
     } else for (size_t kind = 0; kind < 3; ++kind) say(Names[kind], Inks[kind], true);
 }
 void EarningsChart::choose(int index)
