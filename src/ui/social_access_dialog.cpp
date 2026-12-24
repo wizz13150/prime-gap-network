@@ -111,7 +111,6 @@ QTableWidget* grid(const QStringList& headers,const char* name){
     out->setShowGrid(false);out->setAlternatingRowColors(true);out->setEditTriggers(QAbstractItemView::NoEditTriggers);out->setSelectionBehavior(QAbstractItemView::SelectRows);out->setSelectionMode(QAbstractItemView::SingleSelection);out->setWordWrap(false);
     return out;}
 // What people wrote is read as text in a tooltip too, never as markup.
-QString plainTip(const QString& value){return value.isEmpty()?QString{}:"<qt>"+value.toHtmlEscaped().replace("\n","<br/>")+"</qt>";}
 void put(QTableWidget* table,int row,int column,const QString& value,const QString& tip={}){auto* item=new QTableWidgetItem(value);item->setToolTip(plainTip(tip.isEmpty()?value:tip));table->setItem(row,column,item);}
 qint64 nowMs(){return QDateTime::currentMSecsSinceEpoch();}
 QString when(qint64 ms){return QDateTime::fromMSecsSinceEpoch(ms).toString("d MMM HH:mm");}
