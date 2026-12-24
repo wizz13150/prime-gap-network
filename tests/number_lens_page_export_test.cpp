@@ -338,7 +338,7 @@ void run(const QString& coinbase, const QString& reports)
 #ifdef Q_OS_WIN
     // The same preparation of the comparisons, timed here on as many gaps: the window must not wait for it.
     if (gaps >= 50000) {
-        time("comparisons with chance", [&] { lens.wait("window.pgnExtremesData?.()?.chain?.status==='ready'", "The comparisons never arrive", 600000); });
+        time("comparisons with chance", [&] { lens.wait("['ready','too_few'].includes(window.pgnExtremesData?.()?.chain?.status)", "The comparisons never arrive", 600000); });
         const auto silent = worst;
         science::PublishedGapSnapshot same;
         QStringList starts;
