@@ -301,7 +301,7 @@ inline constexpr int64_t TwoHoursFrom551f12d3{1798110000};
 inline constexpr int64_t FourCardsFrom551f12d3{1798110000};
 // The target of the start of a ticket judges all its gaps. 0: not delivered yet, the chain keeps its rules bit for bit.
 // The delivery sets the time here only: a node tells it to its miners (getpgngoldticketplan).
-inline constexpr int64_t TicketTargetFrom551f12d3{0};
+inline constexpr int64_t TicketTargetFrom551f12d3{1798110000};
 constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
 {
     return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
