@@ -16,7 +16,6 @@
 #include <QTimer>
 
 #include <iostream>
-#include <type_traits>
 
 namespace {
 QJsonObject chain;
@@ -26,7 +25,7 @@ QJsonObject chain;
 bool starting(int& asked) { return ++asked <= 2; }
 
 // The atlas as Core answers it: the whole domain, or the range asked for.
-void atlas(const QString& start, const QString& end, pgn::ui::NumberLensReply reply) {
+void atlas(const QString& start, const QString& end, int, pgn::ui::NumberLensReply reply) {
     static int asked = 0;
     if (starting(asked)) return reply({}, "Verified Core connection and bounded atlas required");
     const auto views = chain.value("atlases").toArray();
@@ -34,12 +33,6 @@ void atlas(const QString& start, const QString& end, pgn::ui::NumberLensReply re
     for (const auto& view : views)
         if (view.toObject().value("start") == start && view.toObject().value("end") == end) return reply(view.toObject(), {});
     reply({}, "This range was not recorded");
-}
-template <typename Atlas> Atlas atlasSource() {
-    if constexpr (std::is_constructible_v<Atlas, pgn::ui::NumberLensRead>)
-        return Atlas([](pgn::ui::NumberLensReply reply) { atlas({}, {}, std::move(reply)); });
-    else
-        return Atlas([](const QString& start, const QString& end, int, pgn::ui::NumberLensReply reply) { atlas(start, end, std::move(reply)); });
 }
 }
 
@@ -56,11 +49,11 @@ int main(int argc, char** argv) {
     if (genesis.isEmpty() || blocks.isEmpty()) return 2;
 
     pgn::ui::NumberLensSources sources;
-    sources.atlas = atlasSource<decltype(sources.atlas)>();
+    sources.atlas = atlas;
     sources.fullNode = true;
     sources.genesis = genesis;
     sources.minerState = argc > 3 ? QString::fromLocal8Bit(argv[3]) : QString();
-    sources.disclosures = [genesis](pgn::ui::NumberLensReply reply) {
+    sources.disclosures = [genesis](pgn::ui::NumberLensReply reply, std::function<void(int, int)> progress) {
         static int asked = 0;
         if (starting(asked)) return reply({}, "Verified Core connection required");
         pgn::wallet::readDisclosedReports(genesis, "full_node", [](int offset, pgn::wallet::DisclosedPageReply page) {
@@ -68,7 +61,7 @@ int main(int argc, char** argv) {
             // The same joining of each ticket with its report and audits as CoreRuntime::readWorkView.
             const bool bound = pgn::wallet::bindNativeTicketRows(view, {});
             page(bound ? view : QJsonObject{}, bound ? QString() : QStringLiteral("Native ticket evidence mismatch"));
-        }, std::move(reply));
+        }, std::move(reply), std::move(progress));
     };
     sources.blocks.tip = [](std::function<void(int, QString, QString)> reply) {
         static int asked = 0;

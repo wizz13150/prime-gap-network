@@ -7,7 +7,7 @@
 namespace pgn::ui {
 // Native vector paths, painted at the requested size/DPI. No font-glyph or
 // external/raster asset dependency. Button names/tooltips carry the semantics.
-enum class SocialGlyph { Search, Refresh, Members, More, Preview, Send, Link, Quote, Code, Info, Bold, Italic, Underline, Strike };
+enum class SocialGlyph { Search, Refresh, Members, More, Preview, Send, Link, Quote, Code, Info, Bold, Italic, Underline, Strike, Reply, Pencil, React };
 class SocialIconEngine final:public QIconEngine {
     SocialGlyph glyph_;QColor ink_;
 public:
@@ -33,6 +33,10 @@ public:
         case SocialGlyph::Bold:{p->setPen(QPen(color,2.1,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));QPainterPath q;q.moveTo(6,3);q.lineTo(6,17);q.lineTo(11,17);q.cubicTo(17,17,17,10,11,10);q.lineTo(6,10);q.moveTo(6,3);q.lineTo(10.5,3);q.cubicTo(16,3,16,10,10.5,10);p->drawPath(q);break;}
         case SocialGlyph::Italic:p->drawLine(QPointF(8,3),QPointF(15,3));p->drawLine(QPointF(5,17),QPointF(12,17));p->drawLine(QPointF(12,3),QPointF(8,17));break;
         case SocialGlyph::Underline:{QPainterPath q;q.moveTo(5,3);q.lineTo(5,10);q.cubicTo(5,17,15,17,15,10);q.lineTo(15,3);p->drawPath(q);p->drawLine(QPointF(4,18),QPointF(16,18));break;}
+        case SocialGlyph::Reply:{QPainterPath q;q.moveTo(8,5);q.lineTo(3,9.5);q.lineTo(8,14);p->drawPath(q);q=QPainterPath();q.moveTo(3.4,9.5);q.lineTo(11,9.5);q.cubicTo(15.5,9.5,17,12.5,17,16);p->drawPath(q);break;}
+        case SocialGlyph::Pencil:p->drawPolygon(QPolygonF{{13.2,3},{17,6.8},{7,16.8},{3,17},{3.2,13}});p->drawLine(QPointF(11.3,4.9),QPointF(15.1,8.7));break;
+        case SocialGlyph::React:{p->drawArc(QRectF(2,4,14,14),60*16,-300*16);p->drawPoint(QPointF(6.6,9.4));p->drawPoint(QPointF(11.4,9.4));
+            QPainterPath q;q.moveTo(6,12.6);q.cubicTo(7.4,14.8,10.6,14.8,12,12.6);p->drawPath(q);p->drawLine(QPointF(16,1.6),QPointF(16,7));p->drawLine(QPointF(13.3,4.3),QPointF(18.7,4.3));break;}
         case SocialGlyph::Strike:{QPainterPath q;q.moveTo(15,5);q.cubicTo(11,0,3,3,5,8);q.cubicTo(7,11,15,9,15,14);q.cubicTo(15,19,7,19,4.5,15);p->drawPath(q);p->drawLine(QPointF(2,10),QPointF(18,10));break;}
         }
         p->restore();

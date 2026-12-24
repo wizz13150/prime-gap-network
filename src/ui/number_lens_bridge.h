@@ -1,21 +1,32 @@
 #pragma once
-#include <string>
-#include <cmath>
 
 // Host side of the Number Lens page bridge that needs no widget: the files the
 // page offers for export and the external links it may open. The embedded
 // browser refuses downloads and new windows, so the host does both itself.
 
 #include <QByteArray>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QObject>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 
+#include <atomic>
+#include <exception>
+#include <functional>
+#include <map>
+#include <memory>
 #include <optional>
+#include <thread>
+#include <utility>
 
 namespace pgn::ui::number_lens {
 
@@ -37,6 +48,99 @@ struct ExportFile {
     QString fileName, mimeType;
     QByteArray bytes;
 };
+
+// Asks the disk a question off the thread of the window. A network drive out of reach holds its caller for a minute: past
+// most milliseconds it is Silent, and its thread is left to end by itself, so that a closing Horizon does not wait either.
+enum class Place { Silent, There, Gone };
+inline void askPlace(QObject* to, std::function<bool()> there, std::function<void(Place)> then, int most = 1000)
+{
+    const auto said = std::make_shared<std::atomic<Place>>(Place::Silent);
+    std::thread([said, there = std::move(there)] { *said = there() ? Place::There : Place::Gone; }).detach();
+    auto* timer = new QTimer(to);
+    QElapsedTimer spent;
+    spent.start();
+    QObject::connect(timer, &QTimer::timeout, to, [timer, said, spent, most, then = std::move(then)] {
+        const auto place = said->load();
+        if (place == Place::Silent && !spent.hasExpired(most)) return;
+        timer->stop();
+        timer->deleteLater();
+        then(place);
+    });
+    timer->start(5);
+}
+
+// Writes a file whole or not at all: the rows go to a temporary file beside it, which takes its name only once every
+// byte is there (QSaveFile). An error, an interruption or a closed Horizon leaves the former file, or none.
+// write returns why the file cannot be whole, or nothing. Returns the same, or nothing once the file is saved.
+struct ExportRun {
+    std::atomic<qsizetype> done{0}, total{0};  // rows written, rows in all (0: not known before the end)
+    std::atomic_bool stop{false};              // asked by the user or by a closing Horizon
+    QString note;                              // what the user must know of the saved file; read once it is written
+    qint64 size = 0;                           // of the saved file; read once it is written
+    std::function<bool(qsizetype, qsizetype)> step()
+    {
+        return [this](qsizetype now, qsizetype all) { done = now; total = all; return !stop; };
+    }
+};
+using ExportWrite = std::function<QString(QIODevice&, ExportRun&)>;
+// A write that a full disk cuts short is not an error for QSaveFile (seen with Qt 6.4.2): it is one here.
+class WholeFile final : public QSaveFile {
+public:
+    using QSaveFile::QSaveFile;
+    bool cut = false;
+
+protected:
+    qint64 writeData(const char* data, qint64 size) override
+    {
+        const auto done = QSaveFile::writeData(data, size);
+        if (done != size) {
+            cut = true;
+            cancelWriting();
+        }
+        return done;
+    }
+};
+inline QString saveWhole(const QString& path, const ExportWrite& write, ExportRun& run)
+{
+    WholeFile out(path);
+    const auto refused = [&out, &path] {
+        return QFile::exists(path) ? QStringLiteral("%1: close the file if another program has it open, or save under another name").arg(out.errorString())
+                                   : out.errorString();
+    };
+    if (!out.open(QIODevice::WriteOnly)) return refused();
+    try {
+        if (const auto why = write(out, run); !why.isEmpty()) return why;
+        if (run.stop) return QStringLiteral("cancelled");
+    } catch (const std::exception& why) {
+        return QString::fromUtf8(why.what());
+    }
+    // The last kilobytes wait in memory, and commit() says nothing when they do not fit: they leave before it.
+    const bool whole = out.flush();
+    if (!whole) out.cancelWriting();
+    if (out.commit()) return {};  // refused after any write that failed
+    if (out.cut || !whole) return QStringLiteral("the disk is full or refuses the file: free some space, or save it elsewhere");
+    return refused();
+}
+
+// The bytes QJsonDocument would give for `object` holding `count` rows in its array `key`, one row in memory at a time.
+template <class Row>
+void writeJsonRows(QIODevice& out, QJsonObject object, const QString& key, qsizetype count, Row row,
+                   const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+{
+    object.insert(key, QJsonArray{});
+    const auto frame = QJsonDocument(object).toJson(QJsonDocument::Indented);
+    const auto open = "\n    \"" + key.toUtf8() + "\": [\n";
+    const auto at = frame.indexOf(open) + open.size();
+    out.write(frame.left(at));
+    for (qsizetype i = 0; i < count; ++i) {
+        if (step && !step(i, count)) return;
+        auto text = QJsonDocument(row(i)).toJson(QJsonDocument::Indented);
+        text.chop(1);
+        text.replace("\n", "\n        ");
+        out.write("        " + text + (i + 1 < count ? ",\n" : "\n"));
+    }
+    out.write(frame.mid(at));
+}
 
 inline bool exportFileName(const QString& name)
 {
@@ -72,37 +176,34 @@ inline std::optional<QUrl> pageLink(const QByteArray& html, const QString& text)
     return std::nullopt;
 }
 
-// The rows a Workbench selection exports (Alex, 21 Dec 2026): [block, report, lower prime, gap] each, checked one by
-// one because they come from the page. The upper prime and the merit are worked out here, never taken from it.
-inline std::optional<QByteArray> selectionCsv(const QJsonArray& rows, QString* error)
-{
-    static const QRegularExpression request(QStringLiteral("^[A-Za-z0-9_.:-]{1,96}$")), prime(QStringLiteral("^[1-9][0-9]{0,79}$"));
-    const auto fail = [error](const QString& why) { if (error) *error = why; return std::optional<QByteArray>{}; };
-    if (rows.isEmpty()) return fail(QStringLiteral("the selection is empty"));
-    if (rows.size() > 50000) return fail(QStringLiteral("the selection holds more than 50,000 gaps"));
-    QByteArray out("block,report,lower_prime,upper_prime,gap,merit\n");
-    for (const auto& value : rows) {
-        const auto row = value.toArray();
-        if (row.size() != 4 || !row.at(0).isDouble() || !row.at(3).isDouble()) return fail(QStringLiteral("a row of the selection is malformed"));
-        const double height = row.at(0).toDouble(), gap = row.at(3).toDouble();
-        const auto report = row.at(1).toString(), lower = row.at(2).toString();
-        if (height < 0 || height > 1e9 || height != std::floor(height) || gap < 1 || gap > 1e7 || gap != std::floor(gap) ||
-            !request.match(report).hasMatch() || !prime.match(lower).hasMatch())
-            return fail(QStringLiteral("a row of the selection is malformed"));
-        // Upper prime: decimal addition, exact at any size.
-        QByteArray upper = lower.toLatin1();
-        qint64 carry = qint64(gap);
-        for (int i = upper.size() - 1; i >= 0 && carry; --i) {
-            const qint64 digit = (upper[i] - '0') + carry;
-            upper[i] = char('0' + digit % 10);
-            carry = digit / 10;
-        }
-        if (carry) upper.prepend(QByteArray::number(carry));
-        const long double ln = std::log(std::stold(lower.toStdString()));
-        out += QByteArray::number(qint64(height)) + ',' + report.toLatin1() + ',' + lower.toLatin1() + ',' + upper + ',' +
-               QByteArray::number(qint64(gap)) + ',' + QByteArray::number(double(gap / ln), 'f', 6) + '\n';
+// A list of the page: one of its messages has a maximum size, a list has none. It comes in several, the first one saying
+// what it is, the last one how many rows it holds.
+struct PageList {
+    QJsonObject head;
+    QJsonArray rows;
+    bool missing = false;  // a part did not arrive
+};
+class PageLists {
+public:
+    std::optional<PageList> take(const QJsonObject& message)
+    {
+        auto& list = lists_[message.value("event").toString()];
+        if (message.value("first").toBool()) list = {message, {}};
+        for (const auto& row : message.value("rows").toArray()) list.rows.append(row);
+        if (!message.value("last").toBool()) return std::nullopt;
+        auto whole = std::exchange(list, {});
+        whole.missing = whole.rows.size() != message.value("count").toInteger(-1);
+        return whole;
     }
-    return out;
+
+private:
+    std::map<QString, PageList> lists_;
+};
+
+// Explorer cuts its arguments at a comma, even inside a path, unless the path is between quotes.
+inline QString explorerSelect(const QString& nativePath)
+{
+    return QStringLiteral("/select,\"%1\"").arg(nativePath);
 }
 
 }  // namespace pgn::ui::number_lens

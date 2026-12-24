@@ -272,7 +272,9 @@ private:
         } else {
             const auto peers = net.value("peers").toInt();
             add("NET-03", Group::Network, "PGN Core has peers", peers == 0 ? State::Problem : State::Ok,
-                QStringLiteral("%1 connection(s) to other computers; problem at 0.").arg(peers), here, "reconnect_seed");
+                peers == 0 ? QStringLiteral("No other computer is connected. Blocks and tickets cannot arrive until one is.")
+                : peers == 1 ? QStringLiteral("1 other computer is connected.")
+                             : QStringLiteral("%1 other computers are connected.").arg(peers), here, "reconnect_seed");
         }
         after("NET-03", {"CHN-01"});
         if (!fullNode) {

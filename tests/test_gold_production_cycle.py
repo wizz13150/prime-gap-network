@@ -18,6 +18,7 @@ import gold_publication
 from gold_chain_rules import open_audit_seed
 from horizon_core_rpc import CoreRpcError
 from light_ticket_cycle import LightTicketCycle
+from receipt_budget_contract import real_receipt_request
 from open_gold_audits import OpenGoldAuditOpening
 from relay_open_audits import OpenAuditService, open_audit_route
 from report_commitment import canonical_bytes, digest, seal_report
@@ -181,6 +182,7 @@ class ProductionCycle(unittest.TestCase):
         p.client.planned_gold_work.side_effect = self.quote
         p.client.submit_planned_gold.side_effect = self.submit
         p.client.collect_compact_receipts.return_value = (None, p.client.preferred_gateway)
+        p.client.collect_compact_receipts.side_effect = real_receipt_request
         p.client.exchange_open_audit = self.exchange
         reader = object.__new__(exp.LightWorkClient)
         reader.genesis = exp.CHAIN

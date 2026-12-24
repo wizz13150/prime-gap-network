@@ -144,6 +144,9 @@ int main(int argc,char** argv){
   wait([&]{return !view->property("pgn_vanity_validation_pending").toBool();},"Pattern check did not settle");
   require(!view->property("pgn_vanity_pattern_ready").toBool()&&!generate->isEnabled(),"A tampered generator was accepted while typing");
   require(commands().isEmpty(),"A tampered generator ran while typing");
+  // The page says why once, in its status line; the pattern field does not repeat it.
+  const auto* feedback=view->findChild<QLabel*>("pgn-vanity-pattern-feedback");
+  require(feedback&&feedback->text().isEmpty()&&status->text().contains("fingerprint"),"The same refusal is told twice");
   delete view;app.processEvents();
  }catch(const std::exception& error){std::cerr<<"FAIL "<<error.what()<<" (check "<<checks<<")\n";return 1;}
  std::cout<<"PASS "<<checks<<" generator verification checks: worker-thread hashing, reuse while typing, full re-read before a search, tampered generator refused; inert helper, no keys or wallet\n";

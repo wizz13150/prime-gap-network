@@ -34,16 +34,20 @@ int main(int argc, char** argv)
         require(!pageExport(data, "missing"), "An unknown export was accepted");
         require(!pageExport(data, "../firsts-csv"), "A malformed key was accepted");
         require(pageData("<html>no data</html>").isEmpty(), "Data was invented for a page without it");
-        // Workbench selection: the upper prime and the merit are computed by the host, every row is checked.
-        QString why;
-        const auto csv = selectionCsv(QJsonArray{QJsonArray{317, "997", "150249027458716157561", 1526}, QJsonArray{12, "108", "99999999999999999999", 2}}, &why);
-        require(csv && csv->startsWith("block,report,lower_prime,upper_prime,gap,merit\n"), "The selection file has no header");
-        require(csv->contains("317,997,150249027458716157561,150249027458716159087,1526,32.84"), "The upper prime or the merit of a gap is wrong");
-        require(csv->contains("12,108,99999999999999999999,100000000000000000001,2,"), "A carry past the first digit was lost");
-        require(!selectionCsv(QJsonArray{QJsonArray{1, "x", "-5", 2}}, &why), "A negative prime was accepted");
-        require(!selectionCsv(QJsonArray{QJsonArray{1, "a,b", "7", 2}}, &why), "A comma in a report name was accepted");
-        require(!selectionCsv(QJsonArray{QJsonArray{1.5, "a", "7", 2}}, &why), "A fractional block was accepted");
-        require(!selectionCsv(QJsonArray{}, &why), "An empty selection was written");
+        // A list of the page comes in several messages; two lists at once do not mix.
+        PageLists lists;
+        const auto part = [](const char* event, bool first, bool last, const QJsonArray& rows, int count) {
+            return QJsonObject{{"event", event}, {"key", "k"}, {"first", first}, {"last", last}, {"rows", rows}, {"count", count}};
+        };
+        require(!lists.take(part("export-selection", true, false, {}, 0)) && !lists.take(part("surprise", true, false, {9}, 0)) &&
+                    !lists.take(part("export-selection", false, false, {1, 2}, 3)),
+                "A list was taken before its end");
+        const auto list = lists.take(part("export-selection", false, true, {3}, 3));
+        require(list && !list->missing && list->rows == QJsonArray{1, 2, 3} && list->head.value("key") == "k", "A list is not whole");
+        lists.take(part("export-selection", true, false, {}, 0));
+        require(lists.take(part("export-selection", false, true, {3}, 3))->missing, "A list without one of its parts passed for a whole one");
+
+        require(explorerSelect("C:\\Dupont, Marie\\gaps.csv") == "/select,\"C:\\Dupont, Marie\\gaps.csv\"", "A comma in the path would cut it for Explorer");
 
         require(pageLink(page, "https://doi.org/10.1/x?a=1&b=2").has_value(), "A link written in the page was refused");
         require(pageLink(page, "https://arxiv.org/abs/1").has_value(), "A link written in a volume was refused");

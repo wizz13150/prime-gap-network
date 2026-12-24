@@ -150,6 +150,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   }
   need(rows&&fields&&reload&&open&&rows->rowCount()==1,"staged ticket controls");
   const auto stage=[&](){return rows->item(0,4)->text();};
+  need(!open->isEnabled()&&open->toolTip().startsWith("Choose a ticket"),"Open block says what it waits for");
   need(stage()=="Awaiting audits","a finished ticket is orange at once: its audits are available");
   for(int col:{2,3})need(rows->item(0,col)->data(Qt::UserRole+2)=="awaiting","a finished ticket's audit dots are orange: available");
   need(rows->item(0,5)->text()==pgn::ui::computeLeaseIssuedText(lease)&&
@@ -160,10 +161,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
     if(auto* item=fields->topLevelItem(i);item->text(0)==name)return item->text(1);
    return QString{};
   };
+  need(open->toolTip().contains("waits for its block"),"a report without a block says so on the button");
   need(!reads&&!open->isEnabled()&&field("Report status")=="Awaiting audits","atomic page suffices without a block");
   need(field("Report received (local)")==QDateTime::fromSecsSinceEpoch(issuedAt+75).toString("yyyy-MM-dd HH:mm:ss"),
        "display the recorded receipt time separately");
-  // The evidence panel inserts soft line breaks in long proofs.
+  // The evidence panel breaks long proofs over several lines.
   need(field("Immutable report root").remove(QChar(0x200B))==lease.value("report_root").toString(),"staged report root");
   need(field("Report confirmation").isEmpty()&&
        field("Report commitment").isEmpty()&&field("Audit verdict").isEmpty(),"no invented height, confirmation or verdict");
@@ -231,16 +233,64 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   const QStringList names{"Searching","Awaiting audits","Awaiting audits","Audits assigned","Audits 1/2 committed","Passed","Audit failed"};
   need(keys->findChildren<QPushButton*>().size()==7&&key("reserved")->text().endsWith("Reserved")&&key("assigned")->text().endsWith("Searching"),"the legend has Reserved and Searching");
   {// Alex, 23 Dec 2026: grey while the ticket is only reserved, turquoise once its range is being computed. A node that
-   // does not know says nothing: Searching, as before.
+   // does not say it leaves the proof to the tickets themselves: the only open ticket of a miner is the one it computes.
    const auto stageOf=[&](const QJsonValue& started){auto page=all;auto leases=tickets;auto lease=leases[0].toObject();
-    if(!started.isUndefined())lease.insert("started",started);leases[0]=lease;page.insert("leases",leases);
+    lease.remove("started");if(!started.isUndefined())lease.insert("started",started);leases[0]=lease;page.insert("leases",leases);
     NetworkWorkView view([page](int,NetworkWorkView::Result done){done(page,{});},[](const QString&,NetworkWorkView::Result done){done({},"Unavailable");});
     view.resize(1280,800);view.show();app.processEvents();auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
     const auto reservedKey=view.findChild<QPushButton*>("pgn-work-stage-reserved");QString text,colour;
     for(int row=0;row<table->rowCount();++row)if(table->item(row,0)->text()=="Ticket 1"){text=table->item(row,4)->text();colour=table->item(row,4)->foreground().color().name();}
     reservedKey->click();app.processEvents();return text+" "+colour+" "+QString::number(table->rowCount());};
    need(stageOf(false)=="Reserved #9aacb4 6","a ticket not begun is grey, and its own switch hides it");
-   need(stageOf(150)=="Searching #2fd6d0 7"&&stageOf(QJsonValue::Undefined)=="Searching #2fd6d0 7","a range being computed is turquoise");
+   need(stageOf(150)=="Searching #2fd6d0 7"&&stageOf(true)=="Searching #2fd6d0 7","a range being computed is turquoise");
+   need(stageOf(QJsonValue::Undefined)=="Searching #2fd6d0 7"&&stageOf(QJsonValue::Null)=="Searching #2fd6d0 7","the only open ticket of a miner is taken as being computed");
+   const auto open=[](const char* request,const char* miner,int issued,int worker=-1){QJsonObject lease{{"request",request},{"state","assigned"},{"miner_script",miner},{"issued_time",issued}};if(worker>=0)lease.insert("worker",worker);return lease;};
+   const auto proven=[](const QJsonArray& leases){QStringList found;for(const auto& ticket:pgn::ui::computingTickets(leases))found<<ticket.section('|',0,0);found.sort();return found.join(' ');};
+   need(proven({open("b","m",200),open("a","m",100),open("c","n",150)})=="a c","the next ticket waits, whatever the order of the rows; another miner is apart");
+   need(proven({open("b","m",200,0),open("a","m",100,32),open("d","m",210,1),open("c","m",190,33)})=="a c","each card named by the node computes its oldest ticket");
+   need(proven({open("a","m",100),open("b","m",100)}).isEmpty()&&proven({open("a","m",0),open("b","m",100)}).isEmpty(),"two tickets without an order prove nothing");
+   need(proven({open("a","m",0),open("b","m",100),open("c","m",50)}).isEmpty()&&proven({open("c","m",50),open("b","m",100),open("a","m",0)}).isEmpty(),"an unknown hour proves nothing, wherever its row is");
+   need(proven({open("a","m",100),open("b","m",100),open("c","m",50)})=="c"&&proven({open("c","m",50),open("b","m",100),open("a","m",100)})=="c","two equal hours do not hide an older ticket");
+   need(pgn::ui::computingTickets({open("a","m",100),open("b","n",50),open("a","n",100)})==QSet<QString>{"a|m","b|n"},"the same range held by two miners is two tickets");
+   auto reported=open("a","m",100);reported.insert("report_root",root);
+   need(proven({reported,open("b","m",200)})=="b","once the first ticket is handed in, the next one is being computed");
+   // The view itself, with real rows: the colour, the word and the tooltip of each ticket.
+   const QString other="0014"+QString(40,'b');
+   const auto held=[&](int n,const QString& owner,int issued){return QJsonObject{{"request",id(n)},{"ticket_number",QString::number(n)},{"start",QString::number(n*1000)},{"end",QString::number(n*1000+1000)},{"miner_script",owner},{"state","assigned"},{"source","gateway_pending"},{"issued_time",issued}};};
+   const auto pageOf=[&](const QJsonArray& leases,int total){QJsonObject page{{"leases",leases},{"reports",QJsonArray{}},{"audits",QJsonArray{}},{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",150}};if(total>=0)page.insert("active_lease_count",total);return page;};
+   const auto cell=[](NetworkWorkView& view,int n){auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");for(int row=0;row<table->rowCount();++row)if(table->item(row,0)->text()==QString("Ticket %1").arg(n))return table->item(row,4);return static_cast<QTableWidgetItem*>(nullptr);};
+   const auto unread=[](const QString&,NetworkWorkView::Result done){done({},"Unavailable");};
+   {const auto two=pageOf({held(11,miner,1700000200),held(12,miner,1700000100),held(13,other,1700000150)},3);
+    NetworkWorkView view([two](int,NetworkWorkView::Result done){done(two,{});},unread);view.resize(1280,800);view.show();app.processEvents();
+    need(cell(view,12)->text()=="Searching"&&cell(view,13)->text()=="Searching"&&cell(view,11)->text()=="Reserved","of two tickets of a miner, the oldest is turquoise and the next one grey");
+    need(cell(view,11)->toolTip().contains("older ticket"),"the grey one says why");
+    need(cell(view,12)->toolTip()=="Its miner's oldest open ticket: most likely being computed."&&cell(view,13)->toolTip()==cell(view,12)->toolTip(),"a turquoise that is deduced says so");}
+   {auto begun=held(12,miner,1700000100);begun.insert("started",1700000130);const auto one=pageOf({begun},1);
+    NetworkWorkView view([one](int,NetworkWorkView::Result done){done(one,{});},unread);view.resize(1280,800);view.show();app.processEvents();
+    need(cell(view,12)->toolTip().startsWith("The range of this ticket is being computed."),"a start told by its miner is stated");}
+   {QString running;const QString address="tpgn1qpppppppppppppppppppppppppppppppp7vnf67",mine=pgn::social::segwitV0Script(address);const auto two=pageOf({held(11,mine,1700000200),held(12,mine,1700000100),held(11,other,1700000300),held(14,other,1700000050)},4);
+    NetworkWorkView view([two](int,NetworkWorkView::Result done){done(two,{});},unread);view.setMiningIdentity(QString(64,'a'),address);
+    view.runningHere=[&]{return running;};view.resize(1280,800);view.show();app.processEvents();
+    running=id(11);QElapsedTimer waited;waited.start();while(waited.elapsed()<1500)app.processEvents(QEventLoop::AllEvents,20);
+    int turquoise=0,stated=0;auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");for(int row=0;row<table->rowCount();++row){const bool here=table->item(row,0)->text()=="Ticket 11"&&table->item(row,4)->text()=="Searching";
+     turquoise+=here;stated+=here&&table->item(row,4)->toolTip().startsWith("The range of this ticket is being computed.");}
+    need(stated==1&&cell(view,14)->toolTip().contains("most likely"),"what this computer says of its own ticket is stated; another miner's ticket stays a deduction");
+    need(turquoise==1,"what this computer computes is turquoise on its own row, not on another miner's row of the same range");}
+   {// 260 open tickets of 130 miners: the first page has no finished ticket, and nothing on it shows that an older one is missing.
+    QJsonArray work;for(int n=0;n<260;++n)work.append(held(1000+n,"0014"+QString::number(n%130).rightJustified(40,'0'),1700001000-n));
+    auto finished=held(2000,miner,1700000000);finished.insert("report_root",root);work.append(finished);
+    bool answer=false;int reads=0;
+    NetworkWorkView view([&](int offset,NetworkWorkView::Result done){if(offset&&!answer){done({},"late");return;}++reads;QJsonArray rows;for(int n=offset;n<std::min<int>(offset+100,int(work.size()));++n)rows.append(work[n]);done(pageOf(rows,int(work.size())),{});},unread);
+    view.resize(1280,800);view.show();app.processEvents();
+    need(cell(view,1000)->text()=="Reserved"&&cell(view,1000)->toolTip().contains("not known here"),"a part of the list tells nothing of a miner, and says so");
+    answer=true;NetworkWorkView large([&](int offset,NetworkWorkView::Result done){++reads;QJsonArray rows;for(int n=offset;n<std::min<int>(offset+100,int(work.size()));++n)rows.append(work[n]);done(pageOf(rows,int(work.size())),{});},unread);
+    large.resize(1280,800);reads=0;large.show();app.processEvents();
+    need(reads==3,"the pages of the open tickets are read once, up to the first finished one");
+    need(cell(large,1000)->text()=="Reserved"&&cell(large,1000)->toolTip().contains("older ticket"),"the next ticket of a miner stays grey on a large network");
+    static_cast<pgn::ui::TablePager*>(large.findChild<QWidget*>("pgn-work-pager"))->onPage(1);app.processEvents();
+    need(cell(large,1199)&&cell(large,1199)->text()=="Searching","and the oldest one is turquoise on its page");}
+   {const auto one=pageOf({held(11,miner,1700000200)},-1);NetworkWorkView view([one](int,NetworkWorkView::Result done){done(one,{});},unread);view.resize(1280,800);view.show();app.processEvents();
+    need(!cell(view,11)||cell(view,11)->text()=="Reserved","a node that does not count its tickets proves nothing");}
   }
   for(int n=0;n<7;++n){
    bool found=false;for(int row=0;row<7;++row)found|=rows->item(row,0)->text()==QString("Ticket %1").arg(n+1)&&rows->item(row,4)->text()==names[n];
@@ -314,6 +364,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  need(partition&&partition->text(1)==pgn::ui::positionFormats("40").inlineText()+" positions","audit partition uses common three-notation quantity");need(partition->childCount()==3&&partition->child(0)->text(1)=="["+first+", "+last+")","audit exact bounds remain selectable below compact quantity");
  // Audit slots remain compact and selected evidence retains the exact quantity.
  const auto selectedBefore=view.property("pgn_selected_ticket_evidence");
+ // The tab reads its page again by itself every five seconds: on a busy computer that reading fell inside the resizes below
+ // and was counted as theirs (24 Dec 2026). It waits here, so only a reading asked by a resize is counted.
+ view.setRefreshInterval(600000);
  auto* detailBefore=tree->topLevelItem(0);const int readsBefore=pageReads,detailsBefore=detailReads;
  need(table->columnCount()==12&&table->horizontalHeader()->visualIndex(7)==2&&table->horizontalHeader()->visualIndex(8)==3&&table->horizontalHeader()->visualIndex(11)==6&&table->horizontalHeaderItem(1)->text()=="Range start"&&table->horizontalHeaderItem(7)->text()=="Rosettes"&&table->horizontalHeaderItem(2)->text()=="Audit 1"&&table->horizontalHeaderItem(3)->text()=="Audit 2","distinct adjacent audit columns");
  for(int width:{640,900,1400,1920,640,1920}){
@@ -516,9 +569,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  }
  QPushButton* covRefresh=nullptr;for(auto* button:covered.findChildren<QPushButton*>())if(button->text()=="Refresh")covRefresh=button;
  need(covRefresh,"coverage refresh action exists");covFrame.insert("bestblockhash",QString(64,'b'));covRefresh->click();app.processEvents();
- need(covLabel->text()=="Scientific coverage unavailable","new branch never keeps stale coverage or invents zero");
+ need(covLabel->text()=="The progress of the search shows here as soon as the node gives it","new branch never keeps stale coverage or invents zero");
  covFrame.remove("scientific_coverage");covRefresh->click();app.processEvents();
- need(covLabel->text()=="Scientific coverage unavailable","older Core without optional summary keeps an honest unavailable state");
+ need(covLabel->text()=="The progress of the search shows here as soon as the node gives it","older Core without optional summary keeps an honest unavailable state");
  {
   struct Lookup{QString number;NetworkWorkView::Result callback;std::function<void(QJsonObject)> summary;};
   QVector<Lookup> lookups;int extraDetailReads=0;
@@ -932,6 +985,57 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(reads==0&&evidence().value("audits").toArray()==QJsonArray{original},"compatible audit wins over rival");
   proofs=QJsonArray{};refreshMine();
   need(reads>0,"My tickets still reads genuinely omitted details");
+ }
+ // The state beside Refresh: whole facts from the first word on, never a sentence cut on its left.
+ for(const auto& [state,why]:{std::pair{pgn::ui::NodePresence::Is::Silent,QString{}},
+     std::pair{pgn::ui::NodePresence::Is::Absent,QString("Core stopped with code 3221225781 while it opened the blocks of this chain")}}){
+  const auto trouble=pgn::ui::NodePresence::trouble(state,why);
+  NetworkWorkView quiet([](int,NetworkWorkView::Result){},[](const QString&,NetworkWorkView::Result){});
+  quiet.initialPageReady=[](const QJsonObject&){return false;};quiet.nodeTrouble=[trouble]{return trouble;};
+  quiet.resize(1280,800);quiet.show();for(int n=0;n<6;++n)app.processEvents();
+  auto* slot=quiet.findChild<QStackedWidget*>("pgn-network-status-slot");const auto* said=slot?qobject_cast<QLabel*>(slot->currentWidget()):nullptr;
+  need(said&&said->text().startsWith("The node"),"the state of the node starts with its first word");
+  need(said->fontMetrics().horizontalAdvance(said->text())<=slot->width(),"the state of the node fits beside Refresh");
+  const auto facts=QString(trouble).replace(", ",QString::fromUtf8(" \u00b7 "));
+  need(said->text()==facts||said->toolTip().contains(facts),"what the place does not hold is in the tooltip");
+ }
+ // The proofs of the right column are never cut (Alex, 13 Dec 2026): each goes on to the next line, its row grows with it,
+ // also when the column is made narrow. The tooltip and Ctrl+C give the exact value.
+ {
+  const auto id=QString(64,'1'),block=QString("1ecc474742682015").repeated(4),auditKey=QString("e20cacf2437b94cc").repeated(4);
+  const QJsonObject ticket{{"request",id},{"audit_request",auditKey},{"ticket_number","3714"},{"start","150928250000000000000"},{"end","150928500000000000000"},{"state","reported"},{"report_root",QString(64,'c')},{"miner_script","0014"+QString(40,'2')}};
+  const QJsonObject report{{"request_id",id},{"report_root",QString(64,'c')},{"block",block},{"height",874},{"commitment_height",874},{"commitment_block",block}};
+  const QJsonObject proofs{{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",874},{"active_lease_count",1},{"leases",QJsonArray{ticket}},{"reports",QJsonArray{report}},
+      {"audits",QJsonArray{QJsonObject{{"request_id",id},{"audited",true},{"jobs",QJsonArray{QJsonObject{{"slot",0},{"attempt",0},{"state","passed"},{"actor","0014"+QString(40,'4')}}}}}}}};
+  NetworkWorkView panel([&](int,NetworkWorkView::Result done){done(proofs,{});},[&](const QString&,NetworkWorkView::Result done){done(proofs,{});});
+  const auto settle=[&]{QElapsedTimer wait;wait.start();while(wait.elapsed()<200)app.processEvents(QEventLoop::AllEvents,20);};
+  panel.resize(1280,800);panel.show();settle();
+  panel.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);settle();
+  auto* fields=panel.findChild<QTreeWidget*>("pgn-network-ticket-evidence");
+  need(fields->textElideMode()==Qt::ElideNone,"no value of the evidence is shortened");
+  const auto whole=[&](const char* when){
+   int proofsSeen=0,severalLines=0;const auto metrics=fields->fontMetrics();const int width=fields->columnWidth(1)-8;
+   for(QTreeWidgetItemIterator at(fields);*at;++at){
+    const auto value=(*at)->text(1);const auto place=fields->visualItemRect(*at);if(!pgn::ui::isProofValue(value)||place.isEmpty())continue;
+    ++proofsSeen;QString shown;for(qsizetype n=0;n<value.size();n+=8){if(n)shown+=QChar(0x200B);shown+=value.mid(n,8);}
+    severalLines+=place.height()*2>metrics.height()*3;
+    need(place.height()>=metrics.boundingRect(QRect(0,0,width,100000),Qt::TextWordWrap,shown).height(),when);
+    need((*at)->toolTip(1)==value,"a proof is whole in its tooltip");
+   }
+   need(proofsSeen>=4&&severalLines>=2,when);
+  };
+  whole("every line of a proof has its room");
+  auto* sides=qobject_cast<QSplitter*>(fields->parentWidget());need(sides,"the evidence is beside the table");
+  sides->setSizes({5000,1});settle();whole("a narrow column keeps every digit");
+  int seen=0;
+  for(QTreeWidgetItemIterator at(fields);*at;++at){
+   if((*at)->text(0)=="Audit confirming block"){
+    ++seen;fields->setCurrentItem(*at,1);QKeyEvent copy(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);QApplication::sendEvent(fields,&copy);
+    need(QApplication::clipboard()->text()==block,"Ctrl+C takes the exact block");
+   }
+   if((*at)->text(0)=="Audit key"){++seen;need((*at)->text(1)==auditKey,"the audit key is kept exact");}
+  }
+  need(seen==2,"the proofs of the audit are there");
  }
  std::cout<<"PASS "<<checks<<" real NetworkWorkView checks;completepage100selections/0detailRPC,partialpageboundedprefetch/exactfallback,stable row+detail identities across advancing anchors,real audit delta,selection and transport recovery,distinct95bitbounds/sharedauditquantity,responsivecompactrows\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}

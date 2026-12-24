@@ -237,7 +237,7 @@ protected:
         p.setFont(font);p.setPen(QColor(networkDelayed?"#edc17c":"#69efc5"));
         const auto seconds=network.value("window_seconds").toInteger();
         const QString networkTitle=networkDelayed?QString("Network · last verified"):
-            !networkAvailable?QString("Network · unavailable"):QString("Network · %1 min").arg(seconds/60.);
+            !networkAvailable?QString("Network · unavailable"):seconds<3600?QString("Network · last %1 min").arg(std::max<qint64>(1,(seconds+30)/60)):QString("Network · last %1 h %2 min").arg(seconds/3600).arg(seconds%3600/60);
         p.drawText(QRectF(left,y,usable,18),Qt::AlignVCenter,p.fontMetrics().elidedText(networkTitle,Qt::ElideRight,int(usable)));region("Network",networkTitle,QRectF(left,y,usable,18),font.pixelSize());y+=18;
         if(networkDelayed)row("UTC",verifiedUtc_,18,QColor("#edc17c"));
         QJsonArray networkRegions;

@@ -1,4 +1,5 @@
 #include "ui/render/network_status_label.h"
+#include "science/record_submissions.h"
 #include "app/live_gpu_sampler.h"
 #include "app/horizon_user_paths.h"
 #include "app/horizon_startup.h"
@@ -55,6 +56,7 @@
 #include <QElapsedTimer>
 #include "ui/vanity_view.h"
 #include "ui/social_view.h"
+#include "ui/social_link_network.h"
 #include "ui/social_leaderboard_table.h"
 #include <cmath>
 #include "ui/social_access_session.h"
@@ -101,6 +103,7 @@
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
 #include "ui/block_explorer_view.h"
+#include "ui/wallet_contacts.h"
 #include "ui/network_footer_storage.h"
 #include "wallet/core_block_source.h"
 #include "wallet/core_link_state.h"
@@ -109,6 +112,7 @@
 #include "ui/component_status_strip.h"
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
+#include "ui/node_presence.h"
 #include "ui/remembered_work_page.h"
 #include "ui/audit_animation_view.h"
 #include "ui/audit_explorer_view.h"
@@ -1119,6 +1123,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // The last page known shows at once; the node's own answer then replaces it (Alex, 23 Dec 2026).
   if(goldOnlyTestnet)lastWorkPage->whenRead([lastWorkPage,installedGenesis,view=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{
    if(view)view->showKept(lastWorkPage->alone(installedGenesis,QDateTime::currentSecsSinceEpoch()));});
+  // The tickets and the chat tell the same thing of the node of this computer.
+  if(useLocalCore&&goldOnlyTestnet)networkWork->nodeTrouble=[&inspectWallet,presence=std::make_shared<pgn::ui::NodePresence>()]{
+   return inspectWallet?presence->trouble(presence->observe(inspectWallet),inspectWallet->property("pgn_core_link_detail").toString()):QString{};};
+  // Positions counted by this computer prove that the computation of its ticket has begun.
+  networkWork->runningHere=[canvas=QPointer<QObject>(canvas)]{
+   const auto frame=canvas?canvas->property("pgn_network_ticket_frame").toJsonObject():QJsonObject{};
+   const auto positions=frame.value("positions").toVariant().toString();
+   return frame.value("work_role")=="search"&&!positions.isEmpty()&&positions!="0"?frame.value("request_id").toString():QString{};};
   networkWork->latestPageReader=[workReader](int offset,auto done){workReader(offset,{},std::move(done),true);};
   if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
   else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){
@@ -1230,13 +1242,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  // Revealed reports of the current chain: Full Node reads its own Core, Light Miner the gateway.
  lensSources.fullNode=useLocalCore;
- lensSources.disclosures=[lightStatus,&inspectWallet,useLocalCore,installedGenesis](pgn::ui::NumberLensReply consume){
+ lensSources.disclosures=[lightStatus,&inspectWallet,useLocalCore,installedGenesis](pgn::ui::NumberLensReply consume,std::function<void(int,int)> progress){
   if(!useLocalCore&&!lightStatus){consume({},QStringLiteral("Revealed reports need a full node or the network gateway."));return;}
   pgn::wallet::readDisclosedReports(installedGenesis,useLocalCore?QStringLiteral("full_node"):QStringLiteral("light_gateway"),
    [lightStatus,&inspectWallet,useLocalCore](int offset,pgn::wallet::DisclosedPageReply reply){
     if(useLocalCore)pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));
     else lightStatus->readWorkView(QStringLiteral("tickets"),offset,100,{},std::move(reply));
-   },std::move(consume));
+   },std::move(consume),std::move(progress));
  };
  // Extremes per ticket: this machine's own reports in both modes; the gaps published in blocks on a full node.
  lensSources.genesis=installedGenesis;
@@ -1326,9 +1338,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(QMessageBox::question(&window,"Restart node","Restart the node of this computer?\nIt stops cleanly, then starts again. Mining pauses until it is back.",
        QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes||!*restartNode)return;
    (*restartNode)->setEnabled(false);(*restartNode)->setText("Restarting node…");
-   pgn::ui::restartWalletCore(inspectWallet,[alive=QPointer<QWidget>(&window),restartNode](QString error){
-    if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}
-    if(!error.isEmpty()&&alive)QMessageBox::warning(alive,"Restart node",error);
+   pgn::ui::restartWalletCore(inspectWallet,[alive=QPointer<QWidget>(&window),restartNode,inspectWallet](QString error){
+    const auto back=[alive,restartNode](const QString& why){
+     if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}
+     if(!why.isEmpty()&&alive&&!alive->property("pgn_closing").toBool())QMessageBox::warning(alive,"Restart node",why);};
+    if(!error.isEmpty()||!*restartNode){back(error);return;}
+    // Launched is not back yet: the button waits for as long as the node starts, and ends at once on a refusal.
+    (*restartNode)->setText("Node still starting\u2026");
+    pgn::ui::giveBackWhenNodeAnswers(*restartNode,inspectWallet,back,[restartNode](const QString& words){if(*restartNode)(*restartNode)->setText(words);});
    });
   });
  }
@@ -1601,9 +1618,20 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const QPointer<pgn::ui::SocialDisplaySession> target=*displayConnection;
   pgn::ui::requestWalletDisplayLink(inspectWallet,"validateaddress",{address},[displayConnection,target](QJsonValue value,QString error){if(!target||*displayConnection!=target)return;const auto object=value.toObject();if(error.isEmpty()&&object["isvalid"]==true)target->open(object["scriptPubKey"].toString());else target->open();});
  };
+ // Roles, channels, sanctions, removed messages: signed by the wallet like a message, judged by every Horizon.
+ socialServices.govern=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().govern(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat is not connected yet.",{}});};
  socialServices.sendChat=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().sendChat(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,pgn::social::SendOutcome::Uncertain,{},"Wallet connection changed; draft retained."});};
  const auto socialRoot=pgn::app::mutableDataRoot(root)+"/social";
+ socialServices.setFace=[socialConnection](auto request,auto done){if(*socialConnection)(*socialConnection)->services().setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat is not connected yet."});};
+ // A link's preview: the page of a link the member writes is read once, on this computer, for the listed sites only
+ // (ui/social_link_page.h); the readers of the message never contact the site.
+ {const QPointer<pgn::ui::SocialLinkFetcher> linkFetcher(new pgn::ui::SocialLinkFetcher(pgn::ui::linkNetwork(new QNetworkAccessManager(qApp)),pgn::ui::SocialLinkFetcher::DeadlineMs,qApp));
+  socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
+ // conversation and in the members column, on every computer that shares this chat identity.
+ pgn::ui::addProfileTool(toolsButton,QString::fromUtf8("Profile picture\u2026"),[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(false);});
+ pgn::ui::addProfileTool(toolsButton,"Remove profile picture",[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(true);});
  if(roleSelector)roleSelector->networkNodeName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){
   if(!weak||end.size()<8)return QString{};
   const auto names=weak->property("pgn_miner_names").toHash();
@@ -1620,6 +1648,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(auto* explorer=inspectWallet?dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")):nullptr){
   *ownMiningAddress=[social=*ownMiningAddress,weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](QString address){if(social)social(address);if(weak)weak->setMiningIdentity(address);};
   if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)explorer->setMiningIdentity(toolsButton->property("pgn_public_audit_address").toString());
+  // The Explorer names a miner as the chat does, and measures a Gold against the world records RESULTS keeps. Read only.
+  explorer->minerName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& script){return weak?weak->property("pgn_miner_names").toHash().value(script).toString():QString{};};
+  // The names of the user's address book come first, and a miner is added to it from the Explorer.
+  auto& contacts=pgn::wallet::AddressBook::shared(testnetMode);explorer->contactName=[&contacts](const QString& script){return contacts.nameOf(script);};
+  explorer->onContact=[explorer,testnetMode](const QString& address,const QString& name){pgn::ui::openContactDialog(explorer,testnetMode,address,name);};
+  contacts.watch(explorer,[explorer]{explorer->contactsChanged();});
+  explorer->worldRecords=[file=pgn::app::mutableDataRoot(root)+"/testnet/record-reference.json"]{
+   pgn::ui::BlockExplorerView::PublicRecords list;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return list;list.readAt=QDateTime::fromString(known.observedUtc,Qt::ISODateWithMs);list.source=known.sourceUrl;
+   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(it.value().size()>1){list.merits.insert(it.key(),pgn::ui::rewards::detail::merit(it.key(),it.value()));list.starts.insert(it.key(),it.value());}
+   return list;};
+  if(networkWork)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int offset,auto done){if(work&&work->latestPageReader)work->latestPageReader(offset,std::move(done));else done({},"the page of tickets is closed");};
   if(networkWork){
    // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).
    networkWork->readRewardsBatch=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QStringList& numbers,const QStringList& requests,std::function<void(pgn::ui::NetworkWorkView::RewardsBatch)> done){
@@ -1712,7 +1751,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    *socialPreparing=false;if(!socialWeak||e!=*socialEpoch||pgn::ui::walletSocialBinding(inspectWallet)!=binding||
       (portableProfile&&portableProfile->binding()!=profileSlot)||!error.isEmpty())return;
    const auto address=verified.value("address").toString(),genesis=verified.value("genesis").toString();
-   const auto script=verified.value("script").toString();pgn::social::CoreSocialContext context{{genesis,script},address,QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()),"global",testnetMode?QString("PGN Testnet"):QString("PGN Mainnet")};
+   const auto script=verified.value("script").toString();pgn::social::CoreSocialContext context{{genesis,script},address,QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()),"global",testnetMode?QString("PGN Testnet"):QString("PGN Mainnet")};context.decisionsFile=pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/chat-decisions.json";   // public, the same for every identity of this network
    pgn::social::CoreSocialCrypto crypto;
    crypto.sign=[inspectWallet,address,genesis,script,portableProfile,profileSlot](QByteArray message,auto done){
     if(!profileSlot.isEmpty()){
@@ -1817,10 +1856,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);
   // Until the node answers, the chat says what it is doing: starting, or not running (Alex, 23 Dec 2026).
-  const auto tellNode=[socialWeak,inspectWallet]{if(!socialWeak)return;
-   const auto link=inspectWallet?pgn::wallet::coreLinkState(inspectWallet->property("pgn_core_link_state").toString()):pgn::wallet::CoreLinkState::Starting;
-   const bool absent=link==pgn::wallet::CoreLinkState::Stopped||link==pgn::wallet::CoreLinkState::Rejected;
-   socialWeak->setNodeState(absent?pgn::ui::SocialView::NodeState::Absent:link==pgn::wallet::CoreLinkState::RpcUnavailable?pgn::ui::SocialView::NodeState::Silent:link==pgn::wallet::CoreLinkState::Ready?pgn::ui::SocialView::NodeState::Unknown:pgn::ui::SocialView::NodeState::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
+  const auto tellNode=[socialWeak,inspectWallet,presence=std::make_shared<pgn::ui::NodePresence>()]{if(!socialWeak)return;
+   using Node=pgn::ui::SocialView::NodeState;using Is=pgn::ui::NodePresence::Is;
+   const auto is=presence->observe(inspectWallet);
+   const bool absent=is==Is::Absent;
+   socialWeak->setNodeState(absent?Node::Absent:is==Is::Silent?Node::Silent:is==Is::Answering?Node::Unknown:Node::Starting,absent&&inspectWallet?inspectWallet->property("pgn_core_link_detail").toString():QString{});};
   tellNode();
   QObject::connect(socialBindingTimer,&QTimer::timeout,social,[syncSocial,tellNode]{(*syncSocial)();tellNode();});socialBindingTimer->start();}
  else if(goldOnlyTestnet)pgn::app::bindLightSocial(social,lightStatus,protectedWallet,root,lightState,

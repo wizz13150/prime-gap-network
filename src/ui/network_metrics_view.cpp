@@ -1,6 +1,7 @@
 #include "ui/render/chart_chip.h"
 #include "ui/render/time_zone_switch.h"
 #include "ui/network_metrics_view.h"
+#include "ui/loading_outline.h"
 #include "ui/network_metrics_caption.h"
 #include "ui/rational_formats.h"
 #include "ui/network_series_chart.h"
@@ -139,11 +140,13 @@ void NetworkMetricsHub::observeDifficultyArchive(const QString& file,const pgn::
     if(archiveReader_->isRunning()){archivePending_=std::pair{file,summary};return;}
     if(blockDifficulty_&&blockDifficulty_->genesis==summary.genesis&&blockDifficulty_->tipHash==summary.tipHash)return;
     // Off the interface thread; only the new blocks are read when the tip extends what is held.
-    archiveReader_->setFuture(QtConcurrent::run([file,summary,previous=blockDifficulty_]{
-        return pgn::wallet::readDifficultySeries(file,summary,{},previous.get());
+    archiveReader_->setFuture(QtConcurrent::run([file,summary,previous=blockDifficulty_,cancel=archiveCancel_]{
+        return pgn::wallet::readDifficultySeries(file,summary,cancel,previous.get());
     }));
 }
 NetworkMetricsHub::~NetworkMetricsHub(){
+    // Closing waits for one row of the archive at most, not for the whole chain.
+    archiveCancel_->store(true);
     if(archiveReader_)archiveReader_->waitForFinished();
 }
 namespace {
@@ -197,6 +200,17 @@ public:
         chart_->zoomChanged=[reset](bool zoomed){reset->setEnabled(zoomed);};
         row->addWidget(reset);
 
+        auto* again=new ChartChip("Refresh",false);
+        again->setObjectName("pgn-wallet-network-chart-refresh");
+        again->setToolTip("Read the hashrate and the difficulty again now.");
+        // The first reading, a period just chosen and the one asked for are told; the silent refresh is not.
+        connect(again,&QPushButton::clicked,this,[this]{asked_=true;if(hub_)hub_->refresh();});
+        new LoadingOutline(again,[this]{
+            if(!hub_||!hub_->reading()){asked_=false;return QString{};}
+            return asked_||!hub_->hasSnapshot()?QStringLiteral("Reading the graph\u2026"):QString{};
+        });
+        row->addWidget(again);
+
         layout->addLayout(row);
         layout->addWidget(chart_,1);
         syncPeriods();
@@ -212,6 +226,7 @@ private:
         return problem?"color:#ffad4a;font:12px 'Segoe UI'":"color:#9fc4c4;font:12px 'Segoe UI'";
     }
     void choose(int seconds,bool wholeChain){
+        asked_=true;
         wholeChain_=wholeChain;
         chart_->setWholeChain(wholeChain);
         chart_->resetZoom();
@@ -261,7 +276,7 @@ private:
     QJsonObject snapshot_;
     QString error_;
     std::vector<std::pair<int,QPushButton*>> buttons_;
-    bool wholeChain_{};
+    bool wholeChain_{},asked_{};
     TimeZoneSwitch* utcSwitch_{};
 };
 }

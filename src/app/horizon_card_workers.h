@@ -47,7 +47,7 @@ inline qint64 workerTicketsFrom(const QString& genesis)
 // (self_reservations.FOUR_CARDS_FROM, tests/test_quatre_cartes.py checks it). 0: not yet. The engine and the nodes count
 // the GPUs of the other computers; Horizon refuses the fifth one of this computer at once.
 inline constexpr WorkerTicketsActivation fourCardsActivations[] = {
-    {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd", 0},
+    {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd", 1798110000},
 };
 inline constexpr int identityCards = 4;
 inline bool fourCards(const QString& genesis, qint64 now)

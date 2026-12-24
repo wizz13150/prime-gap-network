@@ -13,6 +13,7 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -26,6 +27,7 @@
 #include <functional>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace pgn::wallet {
 
@@ -90,8 +92,13 @@ public:
         } else if (state.value("bestblockhash") != m_tip || blockHeight(state.value("height")) != m_height) {
             return moved();
         }
-        // Unsettled gateway rows may come and go between two pages at one tip.
-        // They are listed first, so the latest count is the one that matters.
+        // Unsettled gateway rows may come and go between two pages at one tip. They are listed first: when some of
+        // them leave, every later row moves up by as many places, so those places are read again.
+        if (const auto gone = m_total - total; gone > 0 && m_next > 0) {
+            m_next = std::max<qint64>(0, m_next - gone);
+            m_total = total;
+            return {};
+        }
         m_total = total;
         const auto index = [&view](const char* name) {
             QHash<QString, QJsonObject> result;
@@ -142,7 +149,7 @@ public:
             if (hash(report.value("report_root"))) row.insert("report_root", report.value("report_root"));
             const auto owner = script(lease.value("miner_script")) ? lease.value("miner_script") : report.value("miner_script");
             if (script(owner)) row.insert("owner", owner);
-            m_rows.append(row);
+            m_rows.append({lease.value("start").toString(), row});
         }
         m_next += leases.size();
         if (leases.isEmpty() || m_next >= m_total) {
@@ -166,11 +173,9 @@ public:
     QJsonObject snapshot(const QString& source) const
     {
         auto rows = m_rows;
-        std::sort(rows.begin(), rows.end(), [](const QJsonObject& a, const QJsonObject& b) {
-            return disclosed_detail::less(a.value("start").toString(), b.value("start").toString());
-        });
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return disclosed_detail::less(a.first, b.first); });
         QJsonArray array;
-        for (const auto& row : rows) array.append(row);
+        for (const auto& row : rows) array.append(row.second);
         QJsonObject result{{"schema", "PGN_NUMBER_LENS_DISCLOSURES_V1"}, {"source", source},
                            {"genesis", m_genesis}, {"bestblockhash", m_tip}, {"height", m_height},
                            {"listed", m_listed}, {"waiting", m_waiting}, {"disclosed", qint64(m_rows.size())},
@@ -184,19 +189,21 @@ private:
     qint64 m_height = -1, m_total = -1, m_next = 0, m_listed = 0, m_waiting = 0;
     bool m_done = false;
     QSet<QString> m_seen;
-    QList<QJsonObject> m_rows;
+    QList<std::pair<QString, QJsonObject>> m_rows;  // by exact start
     QJsonObject m_domain;
 };
 
 using DisclosedPageReply = std::function<void(QJsonObject, QString)>;
 using DisclosedPageRead = std::function<void(int offset, DisclosedPageReply)>;
 using DisclosedReply = std::function<void(QJsonObject, QString)>;
+using DisclosedProgress = std::function<void(int read, int total)>;
 
 namespace disclosed_detail {
 struct Run : std::enable_shared_from_this<Run> {
     QString genesis, source;
     DisclosedPageRead read;
     DisclosedReply done;
+    DisclosedProgress progress;
     int attempts = 3;
     std::unique_ptr<DisclosedReportCollector> collector;
 
@@ -219,6 +226,7 @@ struct Run : std::enable_shared_from_this<Run> {
         } else if (collector->complete()) {
             finish(collector->snapshot(source), {});
         } else {
+            if (progress) progress(collector->nextOffset(), int(collector->total()));
             next();
         }
     }
@@ -232,13 +240,15 @@ struct Run : std::enable_shared_from_this<Run> {
 }
 
 // Reads every page at one tip. A moving tip restarts the read, at most three times.
-inline void readDisclosedReports(const QString& genesis, const QString& source, DisclosedPageRead read, DisclosedReply done)
+inline void readDisclosedReports(const QString& genesis, const QString& source, DisclosedPageRead read, DisclosedReply done,
+                                 DisclosedProgress progress = {})
 {
     auto run = std::make_shared<disclosed_detail::Run>();
     run->genesis = genesis;
     run->source = source;
     run->read = std::move(read);
     run->done = std::move(done);
+    run->progress = std::move(progress);
     run->next();
 }
 
@@ -265,26 +275,37 @@ inline QList<QJsonObject> disclosurePackets(const QJsonObject& snapshot, int gen
     return packets;
 }
 
-// Spreadsheet export. Exact decimals stay quoted text.
-inline QByteArray disclosuresCsv(const QJsonObject& snapshot)
+// Spreadsheet export, the newest settlement first, one row at a time: no line waits in memory and there is no maximum.
+// step hears of every row and stops the file by answering false. Exact decimals stay quoted text.
+inline void writeDisclosuresCsv(const QJsonObject& snapshot, QIODevice& out,
+                                const std::function<bool(qsizetype done, qsizetype total)>& step = {})
 {
+    const auto rows = snapshot.value("rows").toArray();
+    std::vector<std::pair<qint64, qsizetype>> order;
+    order.reserve(rows.size());
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        const auto row = rows.at(i).toObject();
+        order.emplace_back(row.value("settled").toInteger(row.value("registered").toInteger()), i);
+    }
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     const auto quote = [](QString text) { return QStringLiteral("\"") + text.replace('"', QStringLiteral("\"\"")) + '"'; };
-    QStringList lines{QStringLiteral("\"Start (inclusive)\",\"End (exclusive)\",\"Ticket number\",\"Registration block\","
-                                     "\"Audit settlement block\",\"Audits\",\"Report root\",\"Request\"")};
-    for (const auto& value : snapshot.value("rows").toArray()) {
-        const auto row = value.toObject();
+    out.write("\"Start (inclusive)\",\"End (exclusive)\",\"Ticket number\",\"Registration block\","
+              "\"Audit settlement block\",\"Audits\",\"Report root\",\"Request\"\r\n");
+    qsizetype done = 0;
+    for (const auto& [height, i] : order) {
+        if (step && !step(done++, rows.size())) return;
+        const auto row = rows.at(i).toObject();
         QStringList audits;
         for (const auto& audit : row.value("audits").toArray()) audits.append(audit.toString());
         const auto settled = row.value("settled");
-        lines.append(QStringList{quote(row.value("start").toString()), quote(row.value("end").toString()),
-                                 quote(row.value("ticket_number").toString()),
-                                 quote(QString::number(row.value("registered").toInteger())),
-                                 quote(settled.isDouble() ? QString::number(settled.toInteger()) : QString()),
-                                 quote(audits.join(QStringLiteral(" / "))), quote(row.value("report_root").toString()),
-                                 quote(row.value("request").toString())}
-                         .join(','));
+        out.write((QStringList{quote(row.value("start").toString()), quote(row.value("end").toString()),
+                               quote(row.value("ticket_number").toString()),
+                               quote(QString::number(row.value("registered").toInteger())),
+                               quote(settled.isDouble() ? QString::number(settled.toInteger()) : QString()),
+                               quote(audits.join(QStringLiteral(" / "))), quote(row.value("report_root").toString()),
+                               quote(row.value("request").toString())}
+                       .join(',') + QStringLiteral("\r\n")).toUtf8());
     }
-    return (lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toUtf8();
 }
 
 }  // namespace pgn::wallet

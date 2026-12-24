@@ -10,8 +10,13 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QClipboard>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QTableWidget>
 
@@ -55,7 +60,7 @@ int main(int argc, char** argv)
         view->resize(1000, 700);
         view->show();
         auto* table = view->findChild<QTableWidget*>("pgn-timeline-list");
-        auto* empty = view->findChild<QLabel*>("pgn-timeline-empty");
+        auto* empty = view->findChild<QLabel*>("pgn-empty-hint");
         auto* filter = view->findChild<QComboBox*>("pgn-timeline-filter");
         need(table && empty && filter, "parts exist");
         for (const char* name : {"pgn-timeline-track-core", "pgn-timeline-track-mining", "pgn-timeline-track-nodes"})
@@ -63,12 +68,12 @@ int main(int argc, char** argv)
 
         const auto now = QDateTime::currentMSecsSinceEpoch();
         pgn::ui::presentDiagnosticTimeline(view.get(), {}, timelineTracks({}, now), now);
-        need(empty->isVisible() && !table->isVisible(), "empty state");
+        need(empty->isVisible() && !table->rowCount(), "empty state");
 
         const QJsonArray history{at(now - 600000, "session_start"), at(now - 590000, "heartbeat"),
                                  at(now - 500000, "node", {{"host", "b.example"}, {"ok", false}, {"http_status", 503}}),
                                  at(now - 400000, "chain_height", {{"height", 18433}}),
-                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}}),
+                                 at(now - 300000, "mining_request_refused", {{"by", "device card"}, {"reason", "no receiving address"}, {"asked_from", "tray_menu"}, {"cards", QJsonArray{}}, {"last_exit", R"({"code":1,"crashed":false,"utc":"x"})"}}),
                                  at(now - 200000, "peer_seen", {{"peer", "203.0.113.99"}}),
                                  at(now - 10000, "heartbeat")};
         pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now), now);
@@ -84,6 +89,63 @@ int main(int argc, char** argv)
         filter->setCurrentIndex(0);
         need(visibleRows(table) == 5, "all again");
         need(view->findChild<QLabel*>("pgn-timeline-count")->text() == "5 of 5 event(s)", "count");
+
+        // The facts are words; the exact record is in the tooltip and in the copy.
+        need(table->item(1, 2)->text().endsWith("\nasked from: tray menu \u00b7 last exit (code: 1 \u00b7 crashed: no)") && !table->item(1, 2)->text().contains('{'), "readable facts, none said twice");
+        // The exit of this node's gateway, exactly as Horizon records it: words, no code left (24 Dec 2026).
+        {
+            std::unique_ptr<QWidget> own(pgn::ui::createDiagnosticTimelineView());
+            const QJsonObject exit{{"code", 1}, {"crashed", false}, {"quick_exits", 1}, {"retry_in_ms", 2500}, {"utc", "2026-12-23T23:41:56Z"}};
+            const QJsonArray record{at(now - 20000, "own_gateway", {{"own_gateway", "waiting_for_core"}, {"own_gateway_exit", exit}, {"previous_lasted_s", 29}})};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(record), timelineTracks(record, now), now);
+            auto* rows = own->findChild<QTableWidget*>("pgn-timeline-list");
+            need(rows && rows->rowCount() == 1, "the gateway event");
+            const auto told = rows->item(0, 2)->text();
+            need(!told.contains('{') && !told.contains('_') && !told.contains('"'), "no code in what the gateway event says");
+            need(told == QString::fromUtf8("This node's gateway: waiting for core\nown gateway exit (code: 1 \u00b7 crashed: no \u00b7 quick exits: 1 \u00b7 retry in: 2.5 s) \u00b7 before that: 29 s"), "the exit is told in words");
+            // A long record is told in words too, and stays a whole record.
+            const QJsonObject failed{{"failed_to_start", true}, {"reason", QString("The program did not start. ").repeated(20)}, {"quick_exits", 3}};
+            const QJsonArray wordy{at(now - 20000, "own_gateway", {{"own_gateway", "failed"}, {"own_gateway_exit", failed}})};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(wordy), timelineTracks(wordy, now), now);
+            need(rows->rowCount() == 1 && !rows->item(0, 2)->text().contains('{') && rows->item(0, 2)->text().contains("failed to start: yes"), "a long record is words too");
+            need(QJsonDocument::fromJson(rows->item(0, 2)->toolTip().section('\n', 1).toUtf8()).isObject(), "and whole in the tooltip");
+        }
+        auto* search = view->findChild<QLineEdit*>("pgn-timeline-search");
+        need(search, "search");
+        search->setText("refused address");
+        need(visibleRows(table) == 1 && !table->isRowHidden(1), "every word is looked for, in the sentence and its facts");
+        search->setText("nothing like this");
+        need(visibleRows(table) == 0 && empty->isVisible() && empty->text().contains("Clear the search"), "no result says what to do");
+        search->clear();
+        need(visibleRows(table) == 5 && !empty->isVisible(), "all back");
+
+        // A click on a track: what happened at that moment; a second click, or the button, shows everything again.
+        auto* mining = view->findChild<QWidget*>("pgn-timeline-track-mining");
+        auto* moment = view->findChild<QPushButton*>("pgn-timeline-moment");
+        need(moment && !moment->isVisible(), "no moment chosen");
+        const auto press = [&](qint64 ms) {
+            const QPointF at(mining->width() * (1. - double(now - ms) / (2 * 3600 * 1000)), 8);
+            QMouseEvent event(QEvent::MouseButtonPress, at, mining->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(mining, &event);
+        };
+        press(now - 400000);
+        need(moment->isVisible() && visibleRows(table) == 2 && !table->isRowHidden(2) && !table->isRowHidden(3), "only that moment, and why the nodes are red then");
+        pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now + 1000), now + 1000);
+        need(moment->isVisible() && visibleRows(table) == 2 && !table->isRowHidden(2) && !table->isRowHidden(3), "a new reading keeps the moment, and why the nodes are red then");
+        moment->click();
+        need(!moment->isVisible() && visibleRows(table) == 5, "every moment again");
+        // No event of its own there, but the node was still red: the event that made it red is shown.
+        press(now - 5000);
+        need(visibleRows(table) == 1 && !table->isRowHidden(3), "a red slice shows why it is red");
+        moment->click();
+        press(now - 100 * 60000);
+        need(visibleRows(table) == 0 && empty->text().contains("not observing at that moment"), "a quiet moment says so");
+        press(now - 100 * 60000);
+        need(visibleRows(table) == 5, "a second click lets go");
+        table->selectRow(1);
+        QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(table, &copy);
+        need(QApplication::clipboard()->text().contains("Mining ON was refused") && QApplication::clipboard()->text().contains("no receiving address"), "Ctrl+C takes the whole line");
 
         const auto nodes = view->findChild<QWidget*>("pgn-timeline-track-nodes")->property("pgn_timeline_slices").value<QList<int>>();
         need(nodes.size() == 48 && nodes.last() == 2, "the failing node is red up to now");

@@ -245,6 +245,15 @@ class Collection(QueueCase):
         self.assertEqual(self.carried(self.collect(max_bytes=two)), requests[:2])
         self.assertEqual(self.carried(self.collect(max_bytes=one - 1)), [])
 
+    def test_the_request_of_a_gold_is_accepted_whatever_the_size_of_a_block(self):
+        # The smallest proof leaves the largest budget: 1.93 MB since the blocks of 2 MB, above the bound of one script.
+        from gold_audit_proof import publication_receipt_budget
+        budget = publication_receipt_budget("", "")
+        self.assertGreater(budget, MAX_GOLD_SCRIPT_BYTES)
+        with self.assertRaises(InvalidScope):
+            self.collect(max_bytes=budget)
+        self.assertIsNone(self.collect(max_bytes=min(budget, MAX_GOLD_SCRIPT_BYTES))["receipt"])
+
     def test_malformed_requests_are_refused(self):
         for payload in (None, {"head_hash": A2, "winner": "99" * 32},
                         {"head_hash": A2, "winner": "99" * 32, "max_bytes": 0},

@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QSet>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -198,8 +199,21 @@ public:
             }
             // The best list keeps 100 rows, largest gaps first: when its last row is still a Gold, smaller Golds are missing
             // from it and the counter alone is right (Robert, 23 Dec 2026: 100 shown, 401 found).
+            // A shorter gap can still be a Gold beside a smaller prime or under a lower target: a full list is only trusted
+            // when no gap of its last length could reach the target anywhere above the power of two under its smallest prime.
             const auto best=history.value("best").toArray();const auto last=best.isEmpty()?QJsonObject{}:best.last().toObject();
-            const bool complete=best.size()<100||last.value("merit").toString().toDouble()<last.value("target_merit").toDouble();
+            bool complete=best.size()<100;
+            if(!complete&&last.value("merit").toString().toDouble()<last.value("target_merit").toDouble()&&!stats.value("mixed_targets").toBool()){
+                double target=std::numeric_limits<double>::max(),smallest=target;
+                for(const auto& entry:best){
+                    const auto row=entry.toObject();const auto wanted=row.value("target_merit").toDouble();
+                    if(wanted>0)target=std::min(target,wanted);
+                    if(const auto prime=row.value("lower_prime").toString().toDouble();prime>1)smallest=std::min(smallest,prime);
+                }
+                const auto floor=std::floor(std::log2(smallest))*std::log(2.);
+                complete=target<std::numeric_limits<double>::max()&&smallest<std::numeric_limits<double>::max()&&
+                    last.value("gap").toInteger()<target*floor;
+            }
             if(complete&&gold.size()<=observed){
                 history.insert("distinct_gold_discoveries",QString::number(gold.size()));
                 history.insert("distinct_gold_complete",gold.size()==observed);

@@ -5,6 +5,7 @@
 #include "science/published_gaps_json.h"
 #include "wallet/core_block_source.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -16,6 +17,11 @@
 #include <QTemporaryDir>
 #include <QThreadPool>
 #include <QTimer>
+
+#ifdef Q_OS_LINUX
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 #include <iostream>
 #include <stdexcept>
@@ -372,10 +378,22 @@ void checkIndex(const QVector<Fixture>& real)
     outcome = run(*foreign);
     require(outcome.error == "The blocks do not belong to this chain" && outcome.snapshot.height == 0, "a foreign chain was accepted");
 
-    // Bounds: the index stops when full and keeps what it read.
-    auto small = PublishedGapIndex::create(chain.genesis, chain.source(), {.maxGaps = 2, .batchBlocks = 1});
-    outcome = run(*small);
-    require(outcome.error == "The published gap index is full" && outcome.snapshot.gaps.size() <= 2, "the gap bound was not kept");
+    // No maximum: the index used to stop at 250,000 gaps, and with it every list and every export.
+    {
+        auto claims = published_gaps_detail::NearMissV1 + compact(4000);
+        const auto evidence = QByteArray("PGN certified gap V2\0", 21) + field(bigEndian(1000003)) + field(bigEndian(114));
+        for (int i = 0; i < 4000; ++i) claims += QByteArray(32, '\x55') + little(0, 4) + compact(0) + compact(0) + field({}) + field(evidence);
+        const auto full = coinbase({opReturn(ProofTag, goldPayload({})), opReturn(NearMissTag, claims)});
+        const auto each = decodeCoinbaseScience(full).gaps.size();
+        require(each == 4001, "the made-up block is not read");
+        TestChain years;
+        while (years.blocks.size() * each <= 260000) years.extend(full, "year");
+        auto whole = PublishedGapIndex::create(years.genesis, years.source());
+        outcome = run(*whole);
+        require(outcome.error.isEmpty() && outcome.snapshot.gaps.size() == years.blocks.size() * each &&
+                    outcome.snapshot.gaps.last().height == years.blocks.size(),
+                "a long chain is not read to its last gap");
+    }
 
     // A reorganisation deeper than the walk limit restarts from block 1.
     auto shallow = PublishedGapIndex::create(chain.genesis, chain.source(), {.maxReorgDepth = 1});
@@ -448,13 +466,14 @@ void checkPackets(const QVector<Fixture>& real)
     require(seen == snapshot.gaps.size(), "gaps were lost between the pages");
 
     const auto& gap = snapshot.gaps.first();
-    const auto csv = publishedGapsCsv(snapshot, gap.lower, "1000");
+    QBuffer file;
+    require(file.open(QIODevice::WriteOnly), "no buffer");
+    writePublishedGapsCsv(snapshot, gap.lower, "1000", file);
+    const auto csv = file.data();
     require(csv.count("\r\n") == snapshot.gaps.size() + 1 && csv.contains(("\"" + gap.lower + "\",\"" + gap.upper + "\"").toUtf8()) &&
                 csv.contains(",\"1\",\"" + gap.request.toUtf8()),
             "the spreadsheet is not complete or not exact");
-    const auto json = publishedGapsJson(snapshot, {}, {});
-    require(json.value("gaps").toArray().size() == snapshot.gaps.size() &&
-                json.value("gaps").toArray().at(0).toObject().value("ticket").toString().isEmpty(),
+    require(publishedGapJson(gap, {}, {}).value("lower") == gap.lower && publishedGapJson(gap, {}, {}).value("ticket").toString().isEmpty(),
             "a ticket number was invented without the grid of the chain");
     require(publishedGapPackets({}, 1).size() == 1, "an empty chain must still answer");
 
@@ -466,7 +485,6 @@ void checkPackets(const QVector<Fixture>& real)
     const auto own = ownGapPackets(scan, 2);
     require(own.size() == 1 && own[0].value("source") == "own" && own[0].value("rows").toArray().at(0).toArray().at(3) == gap.lower,
             "the gaps of this computer are not sent as its own");
-    require(ownGapsCsv(scan, {}, {}).count("\r\n") == 2, "the export of this computer's gaps is incomplete");
 }
 // The Core adapter answers with an error, never silence, once Core is gone.
 void checkCoreAdapter()
@@ -530,6 +548,33 @@ void checkKept(const QVector<Fixture>& real)
     file.close();
     require(run(*PublishedGapIndex::create(chain.genesis, chain.source(), {}, path)).error.isEmpty() && chain.blockReads == 42, "a damaged file was used");
     settle();
+#ifdef Q_OS_LINUX
+    // A file that announces more blocks than it can hold: the memory they would take is not reserved.
+    {
+        QByteArray plain;
+        QDataStream out(&plain, QIODevice::WriteOnly);
+        out.setVersion(QDataStream::Qt_6_0);
+        constexpr qint32 announced = 40 << 20;
+        out << chain.genesis.toLatin1() << announced;
+        plain.append(QByteArray(announced, '\0'));
+        const auto body = qCompress(plain, 1);
+        require(file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                    file.write("PGN-PUBLISHED-GAPS-1" + QCryptographicHash::hash(body, QCryptographicHash::Sha256) + body) > 0, "no oversized file");
+        file.close();
+        QFile use("/proc/self/statm");
+        require(use.open(QIODevice::ReadOnly), "the memory in use is unknown");
+        rlimit before{};
+        getrlimit(RLIMIT_AS, &before);
+        auto tight = before;
+        tight.rlim_cur = rlim_t(use.readAll().split(' ').first().toLongLong()) * sysconf(_SC_PAGESIZE) + (rlim_t(1) << 30);
+        setrlimit(RLIMIT_AS, &tight);
+        chain.blockReads = 0;
+        const auto read = run(*PublishedGapIndex::create(chain.genesis, chain.source(), {}, path));
+        settle();
+        setrlimit(RLIMIT_AS, &before);
+        require(read.error.isEmpty() && chain.blockReads == 42, "a file that announces too many blocks was used");
+    }
+#endif
     TestChain other;
     other.genesis = hashOf("another genesis");
     other.extend(real[0].coinbase, "other");

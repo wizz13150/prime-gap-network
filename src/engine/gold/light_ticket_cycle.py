@@ -608,10 +608,13 @@ class LightTicketCycle:
                 # Absence from the current roster affects tickets only. A
                 # registered signer can still serve the live audit backlog.
                 audit = None
-                # A fifth GPU of the identity does not mine at all: no audit either while it waits for a place.
-                if (head is not None and audit_handoff is not None and not self.draining()
-                        and not isinstance(error, WorkIdentityFull)):
-                    audit = audit_handoff.try_one(stopping, head)
+                if head is not None and audit_handoff is not None and not self.draining():
+                    if isinstance(error, WorkIdentityFull):
+                        # A fifth GPU of the identity does not mine at all: no audit either while it waits for a place.
+                        # The reports it computed before are still followed.
+                        audit_handoff.follow_own_reports(stopping, head)
+                    else:
+                        audit = audit_handoff.try_one(stopping, head)
                 if audit is not None and not stopping():
                     audit_handoff.compute(audit, submit=submit_audit)
                     waiting_on = None
@@ -956,6 +959,7 @@ class LightTicketCycle:
             pending = deque()
             asides = {}
             prepared_audit = None
+            extra_looks = []  # one per ticket: the looks that go on once the card holds audits (look_during_search)
             # Autonomous audits are requested as the search starts.
             early_lookup = None
             if stopping() or self._drain_finished():
@@ -1036,7 +1040,9 @@ class LightTicketCycle:
                     options = {} if submit_audit is None else {"submit": submit_audit}
                     # Read the second audit's decision before starting the third.
                     declined = take is not None and take.result() is False
-                    if index + 1 < len(prepared) and hasattr(audit_handoff, "take_following"):
+                    take = None  # not behind a look still in an exchange: the card would wait for it on that thread
+                    if (index + 1 < len(prepared) and hasattr(audit_handoff, "take_following")
+                            and all(look.done() for look in extra_looks)):
                         take = audit_network.submit(audit_handoff.take_following, prepared[index + 1])
                     if declined or audit_handoff.compute(audit, **options) is False:
                         refused += 1
@@ -1061,10 +1067,31 @@ class LightTicketCycle:
                     if not missing or not follow_gold_plan or stopping() or self.draining():
                         break
                     missing = run_audit_round(missing)
+                found = run_extra_audits() or found
                 if (follow_gold_plan and prepared_audit is None and missing is not None
                         and not stopping() and not self.draining()):
                     start_next_lookup()
                 return found
+
+            def run_extra_audits():
+                """The audits taken during the search beyond the first ones. True when there were some. A look still
+                in an exchange as the ticket ends is not waited for: its audits run after the next ticket. One audit at a
+                time: they are all held already, and take_following would wait behind the next background lookup."""
+                ran = False
+                for look in list(extra_looks):
+                    while not look.cancel() and self.draining() and not look.done() and not stopping():
+                        sleep(0.05)  # nothing taken is left behind when the worker leaves
+                    if not look.done() and not wait_futures((look,), timeout=0.05).done:
+                        continue
+                    extra_looks.remove(look)
+                    audits = () if look.cancelled() else look.result()
+                    try:
+                        for audit in audits:
+                            ran = True
+                            run_audits((audit,))
+                    finally:  # all of them: one left out by an error is offered again to this card
+                        audit_handoff.extra_done(audits)
+                return ran
 
             def start_next_lookup():
                 nonlocal prepared_audit
@@ -1123,16 +1150,23 @@ class LightTicketCycle:
                 """Whatever ends this plan (a ticket past its hour, a new plan, an outage), the audits already taken are
                 computed first: nobody else can take them meanwhile (Astra, 20 Dec 2026). Nothing new is taken."""
                 nonlocal prepared_audit
-                if prepared_audit is None or stopping() or (error is not None and not isinstance(error, Exception)):
+                if stopping() or (error is not None and not isinstance(error, Exception)):
                     return
                 audit_take_stopped.set()
-                while not prepared_audit.done():
+                while prepared_audit is not None and not prepared_audit.done():
                     if audit_handoff.withdraw_lookup() or stopping():
-                        return
+                        prepared_audit = None
+                        break
                     sleep(0.05)
                 try:
-                    taken, prepared_audit = prepared_audit.result(), None
-                    run_audits(tuple(audit for audit in taken if audit.expires_at is None or audit.expires_at > time()))
+                    if prepared_audit is not None:
+                        taken, prepared_audit = prepared_audit.result(), None
+                        run_audits(tuple(audit for audit in taken
+                                         if audit.expires_at is None or audit.expires_at > time()))
+                    while extra_looks and not stopping():
+                        run_extra_audits()
+                        if extra_looks:
+                            sleep(0.05)  # audit_take_stopped ends the look under way
                 except Exception:
                     if error is None:
                         raise  # else the first error stays the one the caller sees
@@ -1166,6 +1200,8 @@ class LightTicketCycle:
                 if audit_handoff:
                     if follow_gold_plan and not audited:
                         run_prepared_audits()
+                    elif follow_gold_plan:
+                        run_extra_audits()
                     audited = False
                     if prepared_audit is None and not self.draining():
                         prepared_audit = prefetch_audits()
@@ -1295,6 +1331,15 @@ class LightTicketCycle:
                 if (follow_gold_plan and prepared_audit is not None and not self.draining()
                         and getattr(audit_handoff, "autonomous", None) is not None):
                     early_lookup = audit_handoff.request_lookup()
+
+                    def look_on(first=prepared_audit, searched=searched):
+                        if not first.done() or first.exception() is not None or not first.result():
+                            return ()
+                        return audit_handoff.look_during_search(lambda: searched.is_set() or audit_stopping(),
+                                                                first.result(), AUDIT_SLOTS_PER_TICKET)
+
+                    # Behind the lookup above, on the same thread: it begins once that one holds audits.
+                    extra_looks.append(audit_network.submit(look_on))
                 with prefetch, self._watch_ticket(None if saved.is_file() else piece, saved):
                     if local_rounds:
                         self._work_route_root.mkdir(parents=True, exist_ok=True)
@@ -1308,9 +1353,13 @@ class LightTicketCycle:
                             self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else self._full_hour())
                     try:
                         try:
+                            if extra_looks:
+                                audit_handoff.card_searching = True
                             work, root = self.compute_planned(assignment, run_job, start_closing_check)
                         finally:
                             searched.set()
+                            if extra_looks:
+                                audit_handoff.search_over()
                     except (TicketTaken, TicketHourOver) as error:
                         with self._drain_gate:
                             self._owed.pop(key, None)  # taken by another miner or its hour over: owed no more
@@ -2461,7 +2510,8 @@ class LightTicketCycle:
             raise ValueError("Signed Gold proof exceeds the transport budget")
         audit_receipts = None
         if audit_handoff is not None:
-            available = publication_receipt_budget(proof, claim)
+            # One script carries the receipts: never ask for more than the relay may answer.
+            available = min(publication_receipt_budget(proof, claim), MAX_GOLD_SCRIPT_BYTES)
             if available:
                 audit_receipts = audit_handoff.collect_batch(parent,owned.request,available)
         intent = dict(genesis=self.client.genesis, actor=self.script, parent=parent, request_id=owned.request,

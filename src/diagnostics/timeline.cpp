@@ -135,7 +135,10 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::Chain, Tone::Watch, QStringLiteral("The chain has not moved for %1 min (height %2)")
                                            .arg(d.value("for_min").toInteger()).arg(number(d.value("height").toInteger()))};
     if (kind == "core") {
-        auto s = QStringLiteral("PGN Core: ") + (text(d, "core_state").isEmpty() ? QStringLiteral("state changed") : text(d, "core_state"));
+        const auto state = text(d, "core_state");
+        auto s = state == "ready" ? QStringLiteral("PGN Core answers") : state == "rpc_unavailable" ? QStringLiteral("PGN Core does not answer for now")
+               : state == "starting" || state == "warming_up" ? QStringLiteral("PGN Core is starting") : state == "stopped" ? QStringLiteral("PGN Core stopped")
+               : QStringLiteral("PGN Core: ") + (state.isEmpty() ? QStringLiteral("state changed") : QString(state).replace('_', ' '));
         if (d.contains("peers")) s += QStringLiteral(" · %1 connection(s)").arg(d.value("peers").toInt());
         if (d.value("initial_block_download").toBool() || d.value("synchronizing").toBool()) s += QStringLiteral(" · catching up");
         return {G::Chain, bad(text(d, "core_state")) || (d.contains("peers") && d.value("peers").toInt() == 0) ? Tone::Watch : Tone::Normal, s};
@@ -165,7 +168,7 @@ Said say(const QString& kind, const QJsonObject& d)
     }
     if (kind == "own_gateway")
         return {G::Network, bad(text(d, "own_gateway")) ? Tone::Watch : Tone::Normal,
-                with(QStringLiteral("This node's gateway: ") + text(d, "own_gateway"), text(d, "own_gateway_exit"))};
+                QStringLiteral("This node's gateway: ") + text(d, "own_gateway").replace('_', ' ')};
 
     if (kind == "software_versions") {
         QStringList versions;
@@ -174,9 +177,13 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::Updater, Tone::Normal, QStringLiteral("Versions: ") + versions.join(", ")};
     }
     if (kind == "update") {
+        if (const auto action = text(d, "action"), event = text(d, "event"); !action.isEmpty() && !event.isEmpty()) {
+            const auto s = with(QStringLiteral("Update %1: %2").arg(QString(action).replace('_', ' '), QString(event).replace('_', ' ')), text(d, "reason").replace('_', ' '));
+            return {G::Updater, bad(s) ? Tone::Watch : Tone::Normal, s};
+        }
         QStringList parts;
         for (auto item = d.begin(); item != d.end() && parts.size() < 3; ++item)
-            if (!item.value().isObject() && !item.value().isArray() && item.key() != "previous_lasted_s")
+            if (!item.value().isObject() && !item.value().isArray() && item.key() != "previous_lasted_s" && item.key() != "observed_utc")
                 parts << item.key() + ": " + item.value().toVariant().toString();
         return {G::Updater, bad(parts.join(' ')) ? Tone::Watch : Tone::Normal, QStringLiteral("Updater · ") + parts.join(", ")};
     }
@@ -187,6 +194,8 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::System, Tone::Watch, QStringLiteral("The computer clock jumped by %1 s").arg(d.value("by_s").toInteger())};
     if (kind == "interface_frozen")
         return {G::System, Tone::Watch, QStringLiteral("Horizon was frozen for ") + duration(d.value("for_s").toInteger())};
+    if (kind == "interface_wait")
+        return {G::System, Tone::Normal, QStringLiteral("The window took %1 s to answer").arg(double(d.value("longest_ms").toInteger()) / 1000, 0, 'f', 1)};
     if (kind == "disk_space")
         return {G::System, d.value("free_gb").toDouble() < 5 ? Tone::Watch : Tone::Normal,
                 QStringLiteral("Free space %1 GB").arg(d.value("free_gb").toDouble(), 0, 'f', 1)};
@@ -215,11 +224,37 @@ Said say(const QString& kind, const QJsonObject& d)
     return {G::System, Tone::Normal, kind};
 }
 
+// Each fact is shortened on its own: a record cut anywhere is no record any more, and the Timeline showed it as raw code.
+QJsonValue shortened(const QJsonValue& value)
+{
+    if (value.isString()) {
+        const auto text = value.toString();
+        return text.size() > 200 ? text.left(199) + QStringLiteral("…") : text;
+    }
+    if (value.isArray()) {
+        QJsonArray items;
+        for (const auto& item : value.toArray()) {
+            if (items.size() == 12) { items.append(QStringLiteral("…")); break; }
+            items.append(shortened(item));
+        }
+        return items;
+    }
+    if (!value.isObject()) return value;
+    auto facts = value.toObject();
+    for (auto i = facts.begin(); i != facts.end(); ++i) i.value() = shortened(i.value());
+    return facts;
+}
+
 QString cleanDetail(const QJsonObject& d)
 {
     if (d.isEmpty()) return {};
-    auto text = QString::fromUtf8(QJsonDocument(sharedRedactor().object(d)).toJson(QJsonDocument::Compact));
-    return text.size() > 300 ? text.left(299) + QStringLiteral("…") : text;
+    auto facts = shortened(sharedRedactor().object(d)).toObject();
+    auto text = QJsonDocument(facts).toJson(QJsonDocument::Compact);
+    while (text.size() > 4000 && !facts.isEmpty()) {
+        facts.erase(--facts.end());
+        text = QJsonDocument(facts).toJson(QJsonDocument::Compact);
+    }
+    return QString::fromUtf8(text);
 }
 
 // Which track an event belongs to: 0 Core, 1 Mining, 2 Nodes, -1 none.

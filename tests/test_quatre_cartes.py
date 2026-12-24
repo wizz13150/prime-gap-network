@@ -522,6 +522,7 @@ class TheFifthCardWaits(unittest.TestCase):
         self.assertEqual(said, [FULL_TEXT])
         handoff.try_one.assert_not_called()
         handoff.compute.assert_not_called()
+        self.assertEqual(handoff.follow_own_reports.call_count, 7)  # its earlier Golds are still followed
 
 
 class Delivery(unittest.TestCase):

@@ -1,5 +1,7 @@
 #include "app/horizon_user_paths.h"
 #include "ui/engine_tools_view.h"
+#include "ui/loading_outline.h"
+#include "ui/empty_hint.h"
 #include "ui/benchmark_cpu_page.h"
 #include "ui/benchmark_overview.h"
 #include "ui/memory_benchmark_view.h"
@@ -90,6 +92,7 @@ QJsonObject profile(const FrontierTelemetrySnapshot& v){return {{"engine",v.engi
  {"version",v.engineVersion},{"gpu_uuid",v.gpuUuid},{"gpu_name",v.gpuName},{"start",v.domainStart},{"end",v.domainEnd},
  {"number_bits",v.numberBits?QJsonValue(*v.numberBits):QJsonValue()},{"engine_artifact_sha256",v.artifactSha256},
  {"source_observed_utc",v.observedUtc.toUTC().toString(Qt::ISODateWithMs)}};}
+constexpr auto NotMining="Mining is not running on this computer. Start it in tab 01, then come back to measure 30 seconds of it.";
 class Tools final:public QWidget {
 public:
  Tools(QString root,bool bench,QWidget* parent):QWidget(parent),root_(std::move(root)),bench_(bench){
@@ -98,13 +101,13 @@ public:
   auto* title=new QLabel(bench?"BENCHMARK · THIS COMPUTER":"ENGINE CONFIGURATION · CURRENT SOURCE");title->setStyleSheet("font:700 18px 'Segoe UI';color:#e9fffb");box->addWidget(title);
   auto* notice=new QLabel(bench?"CPU score measures this processor on a fixed test workload, the same for every computer. The other pages keep 30-second measurements of the running GPU source; mining is not restarted. Nothing here is sent to the network.":
    "These settings identify the actual running source. Import/export is a local profile operation: it does not change CUDA, clocks, a reservation or a running job.");notice->setWordWrap(true);box->addWidget(notice);
-  status_=new QLabel("Waiting for authoritative source counters");status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);box->addWidget(status_);
-  auto* actions=new QHBoxLayout;box->addLayout(actions);
+  status_=new QLabel(bench?NotMining:"Waiting for the running engine",this);status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);if(!bench)box->addWidget(status_);
+  actions_=new QWidget(this);auto* actions=new QHBoxLayout(actions_);actions->setContentsMargins(0,0,0,0);if(!bench)box->addWidget(actions_);
   if(bench){
-   measure_=new QPushButton("Measure current run · 30 s");measure_->setObjectName("pgn-benchmark-measure");measure_->setEnabled(false);actions->addWidget(measure_);
+   measure_=new QPushButton("Measure current run · 30 s");measure_->setObjectName("pgn-benchmark-measure");measure_->setEnabled(false);measure_->setToolTip("Reads the counters of the running GPU for 30 seconds. Mining goes on.");actions->addWidget(measure_);
    cancel_=new QPushButton("Cancel measurement");cancel_->setObjectName("pgn-benchmark-cancel");cancel_->setEnabled(false);actions->addWidget(cancel_);
    connect(measure_,&QPushButton::clicked,this,[this]{begin();});connect(cancel_,&QPushButton::clicked,this,[this]{finishError("Measurement cancelled. Mining is unchanged.");});
-   auto* refresh=new QPushButton("Reload saved measurements");refresh->setObjectName("pgn-benchmark-refresh");actions->addWidget(refresh);connect(refresh,&QPushButton::clicked,this,[this]{history();});
+   auto* refresh=new QPushButton("Reload saved measurements");refresh->setObjectName("pgn-benchmark-refresh");actions->addWidget(refresh);connect(refresh,&QPushButton::clicked,this,[this]{history();});new LoadingOutline(refresh,[]{return QString{};});  // read at once: the click alone is answered
   }else{
    auto* load=new QPushButton("Import profile…");load->setObjectName("pgn-engine-import");actions->addWidget(load);
    connect(load,&QPushButton::clicked,this,[this]{auto path=QFileDialog::getOpenFileName(this,"Import PGN source profile",{},"PGN profile(*.json)");if(!path.isEmpty())import(path);});
@@ -125,11 +128,18 @@ public:
    history_=table(this,{"Observed UTC","GPU","Searched positions","Positions/s","Tests/s","Retained gaps","Source seconds","Scope"});history_->setObjectName("pgn-benchmark-history");tabs_->addTab(history_,"Measurements");
    memory_=createMemoryBenchmarkView(root_,this);tabs_->addTab(memory_,"Memory search");
    box->addWidget(HorizonCoinNavigation(tabs_,{{"00 CPU SCORE","PGN MARK W1"},{"01 OVERVIEW","IN PLAIN WORDS"},{"02 SOURCE","RUN + PARAMETERS"},{"03 HARDWARE","RAW DRIVER"},{"04 MEASUREMENTS","LOCAL EVIDENCE"},{"05 MEMORY SEARCH","CONTROLLED NATIVE WORK"}},this));history();
+   new EmptyHint(source_,"The running GPU describes itself here: engine, version, range. It appears as soon as mining starts.");
+   new EmptyHint(hardware_,"No graphics card is read yet. Its clocks, power and temperature appear here as soon as the driver answers.");
+   new EmptyHint(history_,"No measurement yet. While mining runs, press Measure current run: 30 seconds later its result stays here.");
+   // The four buttons measure the running GPU: the two pages with a measure of their own do not show them.
+   const auto own=[this]{const bool shown=tabs_->currentIndex()!=0&&tabs_->currentWidget()!=memory_;actions_->setVisible(shown);status_->setVisible(shown);};
+   connect(tabs_,&QTabWidget::currentChanged,this,own);own();
   }else{imported_=table(this,{"Property","Imported local profile"});imported_->setObjectName("pgn-engine-imported-profile");tabs_->addTab(imported_,"Imported profile");
    module_=table(this,{"Property","Module declaration / observation"});module_->setObjectName("pgn-engine-module-capabilities");tabs_->addTab(module_,"Module capabilities");
    stableRows(module_,{{"status","No module capabilities received"},{"applied","No application evidence received"}});
    auto* catalogue=new QHBoxLayout;moduleSelector_=new QComboBox;moduleSelector_->setObjectName("pgn-engine-module-selector");moduleSelector_->setMinimumContentsLength(18);catalogue->addWidget(moduleSelector_,1);
    auto* reload=new QPushButton("Reload module catalogue");reload->setObjectName("pgn-engine-module-reload");catalogue->addWidget(reload);
+   new LoadingOutline(reload,[this]{return modulePending_.values().contains("module_list")?QStringLiteral("Reading the catalogue\u2026"):QString{};});
    auto* more=new QPushButton("Next page");more->setObjectName("pgn-engine-module-next-page");more->setEnabled(false);catalogue->addWidget(more);
    box->addLayout(catalogue);auto* moduleActions=new QHBoxLayout;
    auto* request=new QPushButton("Request for next job");request->setObjectName("pgn-engine-module-select");moduleActions->addWidget(request);
@@ -145,19 +155,21 @@ public:
    });
    box->addWidget(HorizonCoinNavigation(tabs_,{{"01 CURRENT","ACTUAL ENGINE"},{"02 IMPORTED","LOCAL PROFILE ONLY"},{"03 MODULE","DECLARED CAPABILITIES"}},this));}
   box->addWidget(tabs_,1);
-  timeout_=new QTimer(this);timeout_->setSingleShot(true);connect(timeout_,&QTimer::timeout,this,[this]{finishError("No complete30-second source interval arrived within45s. No performance result saved; mining is unchanged.");});
+  // Under the page they act on, so that the tabs never move from one page to the next.
+  if(bench){box->addWidget(status_);box->addWidget(actions_);}
+  timeout_=new QTimer(this);timeout_->setSingleShot(true);connect(timeout_,&QTimer::timeout,this,[this]{finishError("30 full seconds could not be measured: mining paused or stopped meanwhile. Nothing was saved.");});
  }
  void device(const FrontierTelemetrySnapshot& v){
   if(memory_)presentMemoryBenchmarkSource(memory_,v);
   latest_=v;const auto p=profile(v);QList<QStringList> profileRows;for(auto i=p.begin();i!=p.end();++i)profileRows.append({i.key(),profileText(i.key(),p)});stableRows(source_,profileRows);
   setProperty("pgn_engine_actual_run",v.runId);setProperty("pgn_engine_profile",p);
-  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(next?"Actual source counters available · mining is unchanged":"Waiting for fresh authoritative source counters");return;}
+  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?"Mining is running: a measurement takes 30 seconds and does not stop it.":v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
   if(!next)return;
   if(next->run!=first_->run||next->device!=first_->device||next->start!=first_->start||next->end!=first_->end||next->clock!=first_->clock||next->engine!=first_->engine||next->version!=first_->version||next->profile!=first_->profile||next->artifact!=first_->artifact){finishError("The source identity, engine artifact or range changed during measurement. No result saved; measure the new run separately.");return;}
   if(next->ns<first_->ns){finishError("Source clock reset. No result saved.");return;}
   if(next->ns<=first_->ns)return;
   if(next->positions<first_->positions||next->tests<first_->tests||next->retained<first_->retained){finishError("Source counter reset. No result saved.");return;}
-  const auto elapsed=next->ns-first_->ns;status_->setText(QString("Measuring %1 ·%2/30 source seconds · mining unchanged").arg(v.gpuName).arg(double(elapsed)/1e9,0,'f',1));
+  const auto elapsed=next->ns-first_->ns;status_->setText(QString("Measuring %1 · %2 of 30 seconds · mining goes on").arg(v.gpuName).arg(double(elapsed)/1e9,0,'f',1));
   if(elapsed<30000000000ULL)return;
   const double seconds=double(elapsed)/1e9;const auto positions=next->positions-first_->positions,tests=next->tests-first_->tests,retained=next->retained-first_->retained;
   QJsonObject receipt{{"schema","pgn-source-window-benchmark-v1"},{"observed_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
@@ -166,7 +178,7 @@ public:
    {"hardware_begin",firstHardware_},{"hardware_end",hardwareSnapshot_},{"scope","LOCAL_CURRENT_RUN_SOURCE_WINDOW"},{"controlled_comparison",false},{"network_published",false},{"cpu_mining",false}};
   const QString directory=pgn::app::mutableDataRoot(root_)+"/runtime/benchmarks";QString error;
   if(!QDir().mkpath(directory)||!save(directory+"/"+QUuid::createUuid().toString(QUuid::WithoutBraces)+".json",receipt,error)){finishError("Measurement was complete but could not be saved: "+error);return;}
-  first_.reset();timeout_->stop();cancel_->setEnabled(false);measure_->setEnabled(true);setProperty("pgn_benchmark_last_receipt",receipt);status_->setText(QString("Saved actual%1s source interval ·%2 positions/s · local only, not published").arg(seconds,0,'f',3).arg(double(positions)/seconds,0,'g',8));history();tabs_->setCurrentWidget(history_);
+  first_.reset();timeout_->stop();cancel_->setEnabled(false);measure_->setEnabled(true);setProperty("pgn_benchmark_last_receipt",receipt);status_->setText(QString("Saved: %2 positions/s over %1 s. Kept on this computer only.").arg(seconds,0,'f',3).arg(double(positions)/seconds,0,'g',8));history();tabs_->setCurrentWidget(history_);
  }
  void resources(const FrontierResourceTelemetrySnapshot& v){if(!bench_)return;QJsonArray devices;QList<QStringList> hardwareRows;
   for(const auto& d:v.devices){hardwareRows.append({d.name,optionalText(d.smClockMhz),optionalText(d.utilizationPercent),optionalText(d.memoryUtilizationPercent),optionalText(d.powerWatts),optionalText(d.temperatureC),v.observedUtc.toUTC().toString(Qt::ISODateWithMs)});
@@ -257,7 +269,7 @@ private:
   QTimer::singleShot(5000,this,[this,id]{if(!modulePending_.take(id).isEmpty())moduleStatus_->setText("Module request outcome unconfirmed · "+id+" · reload or inspect its receipt before retrying. Current source unchanged.");});
   moduleStatus_->setText("Module request pending · "+id+" · current source unchanged");moduleHandler_(command);
  }
- void begin(){const auto s=counter(latest_);if(!s){status_->setText("No fresh authoritative counters: measurement not started.");return;}setProperty("pgn_benchmark_error",QVariant());first_=s;firstHardware_=hardwareSnapshot_;measure_->setEnabled(false);cancel_->setEnabled(true);timeout_->start(45000);status_->setText("Measuring a30-second source interval. The GPU keeps its current job.");}
+ void begin(){const auto s=counter(latest_);if(!s){status_->setText("Mining does not give its counters yet: the measurement did not start. Try again in a few seconds.");return;}setProperty("pgn_benchmark_error",QVariant());first_=s;firstHardware_=hardwareSnapshot_;measure_->setEnabled(false);cancel_->setEnabled(true);timeout_->start(45000);status_->setText("Measuring for 30 seconds. The GPU keeps its current job.");}
  void finishError(const QString& error){first_.reset();timeout_->stop();if(bench_){cancel_->setEnabled(false);measure_->setEnabled(bool(counter(latest_)));}status_->setText(error);setProperty("pgn_benchmark_error",error);}
  void history(){if(!bench_)return;history_->setRowCount(0);receipts_={};QDir directory(pgn::app::mutableDataRoot(root_)+"/runtime/benchmarks");const auto files=directory.entryInfoList({"*.json"},QDir::Files,QDir::Time);
   for(int n=0;n<std::min(int(files.size()),200);++n){QString error;const auto r=readSmall(files[n].absoluteFilePath(),error);if(r.value("schema")!="pgn-source-window-benchmark-v1")continue;receipts_.append(r);row(history_,{jsonText(r.value("observed_utc")),jsonText(r.value("profile").toObject().value("gpu_name")),positionText(positionFormats(r.value("positions").toString())),jsonText(r.value("positions_per_second")),jsonText(r.value("tests_per_second")),jsonText(r.value("retained_gaps")),jsonText(r.value("source_seconds")),"Local current-run window · not public"});}
@@ -270,7 +282,7 @@ private:
   else{if(latest_.runId.isEmpty()){status_->setText("No source profile available to export.");return;}object={{"schema","pgn-source-profile-v1"},{"profile",profile(latest_)},{"applied",false}};}
   const QString path=QFileDialog::getSaveFileName(this,"Export exact PGN source evidence",{},"JSON(*.json)");if(path.isEmpty())return;QString error;if(!save(path,object,error)){status_->setText("Export failed: "+error);return;}status_->setText("Export saved. Runtime and mining are unchanged.");
  }
- QString root_;bool bench_;QLabel* status_{};QTableWidget *overview_{},*source_{},*hardware_{},*history_{},*imported_{},*module_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};
+ QString root_;bool bench_;QWidget* actions_{};QLabel* status_{};QTableWidget *overview_{},*source_{},*hardware_{},*history_{},*imported_{},*module_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};
  FrontierTelemetrySnapshot latest_;std::optional<Sample> first_;QJsonObject hardwareSnapshot_,firstHardware_,importedProfile_;QJsonArray receipts_;
  QComboBox* moduleSelector_{};QLabel* moduleStatus_{};QString moduleNextCursor_,moduleLatestPage_,moduleLastSelection_;QHash<QString,QString> modulePending_;std::function<void(const QJsonObject&)> moduleHandler_;
 };

@@ -1,5 +1,6 @@
 #include "ui/audit_animation_view.h"
 #include "ui/audit_activity_presentation.h"
+#include "ui/fact_line.h"
 #include "ui/render/chart_chip.h"
 #include "ui/render/pill_switch.h"
 #include "ui/render/time_zone_switch.h"
@@ -41,7 +42,7 @@ void AuditAnimationView::registerLocalRenderer(){
 struct AuditAnimationView::Impl{
  TicketSeriesReader series;
  // The tab opens on the graph (Alex, 16 Dec 2026: "le graphe par défaut"); the wallet's switch shows the animation.
- PillSwitch* animation{};QWidget* graphBar{};QLabel* title{};QLabel* graphInfo{};QButtonGroup* periods{};TimeZoneSwitch* zone{};
+ PillSwitch* animation{};QWidget* graphBar{};QLabel* title{};FactLine* graphInfo{};QButtonGroup* periods{};TimeZoneSwitch* zone{};
  bool graphShown()const{return animation&&!animation->isChecked();}
  void showGraph(){
   series.publish({{"action","show"}});
@@ -91,13 +92,10 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
   }
   if(command.value("action")=="graph_info"){
    // A miner's name is part of it: shown as text, never as markup.
-   const auto said=command.value("text").toString().left(300);const auto cut=said.indexOf(QStringLiteral(" \u00b7 "));
    if(impl_->graphInfo){
+    const auto said=command.value("text").toString().left(300);
     // A best merit named at the end of the line wears the colour the page was given for it (Alex, 22 Dec 2026).
-    const QColor ink(command.value("ink").toString());const auto best=said.lastIndexOf(QStringLiteral(" \u00b7 Best merit "));
-    const bool block=said.startsWith("Block ")&&cut>0;const qsizetype from=block?cut:0;
-    const auto tail=best>=from&&ink.isValid()?said.mid(from,best-from).toHtmlEscaped()+"<span style='color:"+ink.name()+"'>"+said.mid(best).toHtmlEscaped()+"</span>":said.mid(from).toHtmlEscaped();
-    impl_->graphInfo->setText(block?"<b>"+said.left(cut).toHtmlEscaped()+"</b>"+tail:tail);
+    impl_->graphInfo->setFacts(said,said.contains(QStringLiteral(" \u00b7 Best merit "))?QColor(command.value("ink").toString()):QColor{});
     impl_->arrangeLine(*this);
    }
    return;
@@ -146,8 +144,8 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  };
  auto& d=*impl_;
  auto* line=static_cast<QHBoxLayout*>(layout()->itemAt(0)->widget()->layout());
- d.graphInfo=new QLabel(this);d.graphInfo->setObjectName("pgn-audit-graph-info");d.graphInfo->setTextFormat(Qt::RichText);
- d.graphInfo->setStyleSheet("color:#e8f4f2;font:13px 'Segoe UI';");d.graphInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);line->addWidget(d.graphInfo,1);
+ d.graphInfo=new FactLine(this);d.graphInfo->setObjectName("pgn-audit-graph-info");
+ d.graphInfo->setStyleSheet("color:#e8f4f2;font:13px 'Segoe UI';");line->addWidget(d.graphInfo,1);
  // The graph's legend, periods and time zone sit on the switch's line, with the wallet chart's own buttons
  // (Alex, 16 Dec 2026: "au même niveau que le bouton d'animation").
  d.graphBar=new QWidget(this);
@@ -316,7 +314,7 @@ void AuditAnimationView::refresh(){
    d.fastReplies=0;
    d.timer.setInterval(std::max(auditPollMs,interval-1000));
   }
-  if(!error.isEmpty()){d.status->setText((d.last.isEmpty()?QStringLiteral("Waiting for the node\u2019s audit activity \u00b7 "):QStringLiteral("Audit activity unavailable \u00b7 "))+error);guard->setProperty("pgn_audit_animation_error",error);d.arrangeLine(*guard);return;}
+  if(!error.isEmpty()){d.status->setText(d.last.isEmpty()?QStringLiteral("Waiting for the node\u2019s audit activity"):QStringLiteral("Last activity known \u00b7 the node answers late, trying again"));d.status->setToolTip(error);guard->setProperty("pgn_audit_animation_error",error);d.arrangeLine(*guard);return;}
   d.reset=false;d.last=view;const auto state=view.value("state").toObject();d.height=state.value("height").toInteger();d.hash=state.value("bestblockhash").toString();
   if(d.graphShown())d.series.observe(d.hash,int(d.height));
   const auto rows=auditAnimationRows(view);

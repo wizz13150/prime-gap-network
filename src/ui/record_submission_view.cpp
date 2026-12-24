@@ -36,7 +36,7 @@ class RecordSubmissionView final:public QWidget {
     QString root_,referenceFile_;QPlainTextEdit* text_;QLabel* status_;QPushButton *copy_,*refresh_;QToolButton* expand_;
     QFutureWatcher<science::RecordSubmissions> work_;QTimer timer_;
     std::shared_ptr<std::atomic_bool> cancelled_=std::make_shared<std::atomic_bool>(false);
-    bool again_{},ticketMode_{},ticketDataKnown_{},manualBusy_{},published_{},eligibilityPublished_{};
+    bool again_{},ticketMode_{},ticketDataKnown_{},manualBusy_{},referenceAsked_{},published_{},eligibilityPublished_{};
     QJsonArray lastEligibility_;QVector<science::SubmissionRecord> pairs_;QByteArray pairsHash_,candidateHash_;
     QString referenceNotice_;std::function<void(const QJsonArray&)> eligibility_;
     static constexpr qint64 CandidateByteLimit=1024*1024;
@@ -105,10 +105,11 @@ public:
         referenceFile_=pgn::app::mutableDataRoot(root_)+"/testnet/record-reference.json";QDir().mkpath(QFileInfo(referenceFile_).absolutePath());
         if(!QFile::exists(referenceFile_)){const auto legacyBundled=root_+"/data/reference/prime-gap-records.json";QFile bundled(QFile::exists(legacyBundled)?legacyBundled:QCoreApplication::applicationDirPath()+"/data/reference/prime-gap-records.json");if(bundled.open(QIODevice::ReadOnly)&&bundled.size()<=4*1024*1024){QSaveFile copy(referenceFile_);const auto bytes=bundled.readAll();if(copy.open(QIODevice::WriteOnly)&&copy.write(bytes)==bytes.size())copy.commit();}}
         auto* reference=new science::RecordReferenceRefresh(referenceFile_,this);
-        reference->onChanged=[this](bool ok,const QString& message){referenceNotice_=ok?QString{}:message;setProperty("pgn_record_reference_update_error",referenceNotice_);if(ok)setProperty("pgn_record_reference_checked_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));refresh();};
+        reference->onChanged=[this](bool ok,const QString& message){referenceAsked_=false;referenceNotice_=ok?QString{}:message;setProperty("pgn_record_reference_update_error",referenceNotice_);if(ok)setProperty("pgn_record_reference_checked_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));refresh();};
         refresh_->setToolTip("Check the official prime-gap list now. Automatic reference updates run hourly; a failed download retains the last valid reference.");
-        new LoadingOutline(refresh_,[this]{return manualBusy_?QStringLiteral("Checking records\u2026"):QString{};});
-        connect(refresh_,&QPushButton::clicked,this,[this,reference]{refresh(true);reference->refresh(true);});
+        // The official list is downloaded after the first check: the button says so until its answer is here too.
+        new LoadingOutline(refresh_,[this]{return manualBusy_?QStringLiteral("Checking records\u2026"):referenceAsked_?QStringLiteral("Reading the official list\u2026"):QString{};});
+        connect(refresh_,&QPushButton::clicked,this,[this,reference]{referenceAsked_=true;refresh(true);reference->refresh(true);});
         connect(copy_,&QPushButton::clicked,this,[this]{if(!text_->toPlainText().isEmpty())QApplication::clipboard()->setText(text_->toPlainText());});
         connect(&work_,&QFutureWatcher<science::RecordSubmissions>::finished,this,[this]{
             const auto result=work_.result();published_=true;

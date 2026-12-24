@@ -226,12 +226,12 @@ HOURLY_TENTHS_FROM_551F12D3 = 1797624000
 # Core SteadyTargetFrom551f12d3: the same time. 0: not decided yet, nothing changes. The delivery sets both.
 STEADY_TARGET_FROM_551F12D3 = 0
 # Core TimedPriorAnchorFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
-TIMED_PRIOR_ANCHOR_FROM_551F12D3 = 0
+TIMED_PRIOR_ANCHOR_FROM_551F12D3 = 967
 # Core TicketMoveFrom551f12d3 and the three constants after it: the same values.
 TICKET_MOVE_FROM_551F12D3 = 5000
 TICKET_MOVE_BACK_551F12D3 = 8000
 TICKET_CLOSED_FIRST_551F12D3 = 4000
-TICKET_CLOSED_FROM_551F12D3 = 943
+TICKET_CLOSED_FROM_551F12D3 = 967
 # Core ColourGoldRules (Alex, 17 Dec 2026): the audits of a finished ticket at once, from block 1.
 COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor_from=1,
                        prior_anchor_reach=PRIOR_ANCHOR_REACH, ticket_rosettes_from=TICKET_ROSETTES_FROM_551F12D3,
@@ -272,7 +272,7 @@ RULE_TABLE = (
 # moves it. Two hours (Alex, 23 Dec 2026) for what starts at this signed time or later, one hour for what started
 # before. 0: not delivered yet, one hour for all. Core TwoHoursFrom551f12d3 and ticket_lease.h (Horizon): the same time.
 ONE_HOUR, TWO_HOURS = 3600, 7200
-TWO_HOURS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
+TWO_HOURS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1798110000}
 
 
 def reserved_seconds(genesis, start):

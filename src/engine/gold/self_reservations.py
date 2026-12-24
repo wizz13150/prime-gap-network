@@ -69,7 +69,7 @@ AHEAD_WORKERS = WORKERS // 2
 # The four GPUs of an identity: the signed issue time from which a piece must name a place below CARD_PLACES. Same time
 # as FourCardsFrom551f12d3 (Core gold_chain_rules.h) and fourCardsActivations (horizon_card_workers.h). 0: not yet.
 CARD_PLACES = 4
-FOUR_CARDS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
+FOUR_CARDS_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1798110000}
 
 
 def four_cards(genesis, issued):
