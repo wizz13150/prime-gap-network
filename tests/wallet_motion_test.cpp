@@ -52,6 +52,11 @@ void drawn(const char* what, QWidget* widget)
     std::cout << "DRAWN " << what << " in " << each << " ms, " << widget->width() << "x" << widget->height() << "\n";
     need(each < 4, std::string("less than 4 ms: ") + what);
 }
+WalletRoll* rollOf(QWidget* label)
+{
+    for (auto* child : label->children()) if (auto* roll = dynamic_cast<WalletRoll*>(child)) return roll;
+    throw std::runtime_error("no figures that roll here");
+}
 QImage still(QWidget* widget)
 {
     QImage image(widget->size(), QImage::Format_ARGB32_Premultiplied);
@@ -248,6 +253,7 @@ int main(int argc, char** argv)
         click(window, "pgn-wallet-hide-amounts");
         core.block();
         read();
+        settle(150); // the image that was due
         need(flow->interval() == 0, "covered: no clock");
         { const auto first = still(flow); instant += 300; need(first == still(flow), "covered: the picture is still"); }
         picture(window, "9-covered");
@@ -266,6 +272,103 @@ int main(int argc, char** argv)
         core.block();
         read();
         cost("9A one more block", flow, [&] { return flow->interval() > 0; });
+
+        // ---- 31A. The balance rolls, and says why -----------------------------------------------------------------
+        flow->setClock([&] { return instant; });
+        auto* balance = see<QLabel>(window, "pgn-wallet-balance-available");
+        auto* cause = static_cast<WalletBalanceCause*>(window.findChild<QWidget*>("pgn-wallet-balance-cause"));
+        auto* roll = rollOf(balance);
+        const auto plain = [&] { return balance->accessibleName(); };
+        core.entries = {};
+        core.immature = 0;
+        reward(100, 388571400000LL);
+        panel->resetDisplayedWallet();
+        read();
+        need(!roll->movement().moving() && !cause->isVisible(), "the first reading of a balance is no event");
+        const auto former = plain();
+        const auto matured = core.entries[0].toObject().value("blockheight").toInteger();
+        core.block();
+        read();
+        need(plain() != former && roll->movement().moving(), "the new sum is there at once, and its figures roll");
+        need(cause->isVisible() && cause->words() == QString("reward matured \u00b7 block %1").arg(matured), "with its reason");
+        roll->movement().hold(300);
+        cause->movement().finish();
+        picture(window, "31-rolls");
+        roll->movement().play(620, QEasingCurve::Linear);
+        cost("31A figures", balance, [&] { return roll->movement().moving(); });
+        picture(window, "31-reason");
+        drawn("31A balance", balance);
+        settle(6200);
+        need(!cause->isVisible(), "after six seconds the reason has gone");
+        // A payment to somebody: said with their name; two things at once: counted.
+        core.trusted -= 25000015300LL; // with its fee
+        core.entries.prepend(FakeCore::entry("send", -25000000000LL, robert, now, 0, QString(64, 'e')));
+        core.tip += "+";
+        read();
+        need(cause->isVisible() && cause->words() == "payment sent to Robert", "a payment is said with the name of the contact");
+        core.trusted += 80000000000LL;
+        for (const auto* id : {"f", "9"}) core.entries.prepend(FakeCore::entry("receive", 40000000000LL, mine, now, 1, QString(id).repeated(64)));
+        core.tip += "+";
+        read();
+        need(cause->words() == "2 payments received", "two at once are one movement");
+        core.trusted += 777;
+        core.tip += "+";
+        read();
+        need(cause->isVisible() && cause->words().isEmpty(), "what the entries do not explain is not explained");
+        roll->movement().finish();
+        core.trusted += 777;
+        click(window, "pgn-wallet-hide-amounts");
+        core.tip += "+";
+        read();
+        need(!roll->movement().moving() && !cause->isVisible(), "covered, nothing moves and nothing is said");
+        click(window, "pgn-wallet-hide-amounts");
+        need(!roll->movement().moving(), "uncovering is no event");
+
+        // ---- 33A. The six small blocks; 32A. The ring of a reward, in History --------------------------------------
+        core.entries = {};
+        core.immature = 0;
+        reward(63, 85714000000LL);
+        core.entries.append(FakeCore::entry("receive", 400000000000LL, mine, now - 60, 0, QString(64, 'a')));
+        core.entries.append(FakeCore::entry("send", -125000000000LL, robert, now - 120, 2, QString(64, 'b')));
+        core.entries.append(FakeCore::entry("receive", 32500000000LL, mine, now - 9000, 14, QString(64, 'd')));
+        panel->resetDisplayedWallet();
+        read();
+        const auto history = [&] { for (auto* bar : window.findChildren<QTabBar*>()) for (int i = 0; i < bar->count(); ++i) if (bar->isVisible() && bar->tabText(i).startsWith("History")) return clickAt(bar, bar->tabRect(i).center()); };
+        history(); // its name counts what arrived
+        settle(300);
+        auto* table = see<QTableWidget>(window, "pgn-wallet-transactions");
+        auto* states = static_cast<WalletDayDelegate*>(table->itemDelegate());
+        const int wide = table->columnWidth(4);
+        need(!states->movement().moving(), "the first reading of the history moves nothing");
+        picture(window, "33-at-rest");
+        core.block();
+        read();
+        need(states->movement().moving() && table->item(0, 4)->text() == "Confirmed \u00b7 1", "one block: one movement for all the lines");
+        states->movement().hold(200);
+        picture(window, "33-one-block");
+        core.block(); core.block(); core.block();
+        read();
+        states->movement().hold(560);
+        picture(window, "33-three-more");
+        states->movement().play(1720, QEasingCurve::Linear);
+        cost("33A lines", table->viewport(), [&] { return states->movement().moving(); });
+        picture(window, "33-after");
+        need(table->columnWidth(4) == wide, "the columns do not move when a payment settles");
+        core.block(); core.block();
+        read();
+        states->movement().finish();
+        need(table->item(0, 4)->text() == "Confirmed \u00b7 6" && table->columnWidth(4) == wide, "settled");
+        core.block();
+        read();
+        need(states->movement().moving(), "the reward goes on");
+        states->movement().finish();
+        core.entries = {core.entries[1]};
+        core.tip += "+";
+        read();
+        core.block();
+        read();
+        need(!states->movement().moving(), "a settled line is calm");
+        drawn("33A history", table->viewport());
         // MORE
     } catch (const std::exception& fault) {
         std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";
