@@ -278,9 +278,10 @@ int main(int argc, char** argv)
         struct Button {
             QPushButton owner;
             QStringList ends, words;
+            bool failed = false;
         };
         const auto follow = [](Button& button, const QWidget* of, int limitMs) {
-            giveBackWhenNodeAnswers(&button.owner, of, [&button](const QString& why) { button.ends << why; },
+            giveBackWhenNodeAnswers(&button.owner, of, [&button](const QString& why, bool failed) { button.ends << why; button.failed = failed; },
                                     [&button](const QString& words) { button.words << words; }, limitMs, 10);
         };
         Button answered, silent, refused, stopped, resumed, orphan;
@@ -293,7 +294,7 @@ int main(int argc, char** argv)
         check(answered.ends.isEmpty() && answered.words == QStringList{QString::fromUtf8("Node still starting…")}, "so is a node that loads its blocks, and the button says it once");
         state("ready");
         spin(60);
-        check(answered.ends == QStringList{QString()}, "the button comes back with the node, once, without a message");
+        check(answered.ends == QStringList{QString()} && !answered.failed, "the button comes back with the node, once, without a message");
         state("rpc_unavailable");
         follow(silent, &node, 200);
         spin(60);
@@ -305,16 +306,23 @@ int main(int argc, char** argv)
         spin(60);
         state("rejected", "Core executable fingerprint mismatch; not launched");
         spin(60);
-        check(refused.ends == QStringList{"Core executable fingerprint mismatch; not launched"}, "a refusal ends the wait at once, with its reason");
+        check(refused.failed && refused.ends == QStringList{"Core executable fingerprint mismatch; not launched"}, "a refusal ends the wait at once, with its reason");
         state("stopped", "The disk is full.");
         follow(stopped, &node, 60000);
         spin(100);
         check(stopped.ends == QStringList{"The disk is full."}, "so does a node that stopped");
-        giveBackWhenNodeAnswers(&resumed.owner, &node, [&](const QString& why) { resumed.ends << why; }, {}, 60000, 400);
+        giveBackWhenNodeAnswers(&resumed.owner, &node, [&](const QString& why, bool) { resumed.ends << why; }, {}, 60000, 400);
         spin(550);
         state("starting");
         spin(900);
         check(resumed.ends.isEmpty(), "a node that Horizon starts again by itself is not told as stopped");
+        // A node that says "starting" for ever never keeps the button for ever.
+        Button endless;
+        giveBackWhenNodeAnswers(&endless.owner, &node, [&](const QString& why, bool failed) { endless.ends << why; endless.failed = failed; }, {}, 60000, 10, 400);
+        spin(150);
+        check(endless.ends.isEmpty(), "a slow start has its time");
+        spin(450);
+        check(endless.ends.size() == 1 && !endless.failed && endless.ends[0].contains("has been starting for"), "then the button comes back and says for how long");
         auto* gone = new QWidget;
         gone->setProperty("pgn_core_link_state", "starting");
         follow(orphan, gone, 60000);

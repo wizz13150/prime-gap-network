@@ -55,24 +55,27 @@ private:
 };
 // A node launched again is not back yet. "back" is called once: with nothing when the node answers, with the reason as
 // soon as it is refused or stopped, or after limitMs without a sign of life. A node that starts or loads its blocks gives
-// one: it is never offered to be restarted meanwhile. "says" receives the words of the button, at each change.
-inline void giveBackWhenNodeAnswers(QObject* owner, const QWidget* node, std::function<void(const QString& why)> back,
-                                    std::function<void(const QString& words)> says = {}, int limitMs = 180000, int everyMs = 500)
+// one, but never holds the button for ever: after longestMs it comes back in any case, and says for how long the node has
+// been starting; that is not a failure. "says" receives the words of the button, at each change.
+inline void giveBackWhenNodeAnswers(QObject* owner, const QWidget* node, std::function<void(const QString& why, bool failed)> back,
+                                    std::function<void(const QString& words)> says = {}, int limitMs = 180000, int everyMs = 500,
+                                    int longestMs = 600000)
 {
     struct Wait {
-        QElapsedTimer quiet;
+        QElapsedTimer quiet, whole;  // whole: never started again
         QString said;
         bool stopped = false;
     };
     auto* watch = new QTimer(owner);
     auto wait = std::make_shared<Wait>();
     wait->quiet.start();
+    wait->whole.start();
     const auto look = [=, node = QPointer<const QWidget>(node), back = std::move(back), says = std::move(says)] {
         using Link = pgn::wallet::CoreLinkState;
-        const auto end = [&](const QString& why) {
+        const auto end = [&](const QString& why, bool failed = true) {
             watch->stop();
             watch->deleteLater();
-            back(why);
+            back(why, failed && !why.isEmpty());
         };
         const auto say = [&](const QString& words) {
             if (says && wait->said != words) says(wait->said = words);
@@ -90,6 +93,8 @@ inline void giveBackWhenNodeAnswers(QObject* owner, const QWidget* node, std::fu
         wait->stopped = false;
         if (link == Link::Starting || link == Link::WarmingUp) {
             wait->quiet.restart();
+            if (const auto passed = wait->whole.elapsed(); passed >= longestMs)
+                return end(QStringLiteral("The node has been starting for %1 minutes and goes on by itself. Restart it only if nothing moves.").arg(qMax<qint64>(1, passed / 60000)), false);
             return say(QStringLiteral("Node still starting\u2026"));
         }
         if (wait->quiet.elapsed() >= limitMs) return end(QStringLiteral("The node has not answered for %1 minutes. You can restart it again.").arg(qMax(1, limitMs / 60000)));

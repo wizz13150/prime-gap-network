@@ -113,6 +113,7 @@
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
+#include "ui/restart_node_button.h"
 #include "ui/remembered_work_page.h"
 #include "ui/audit_animation_view.h"
 #include "ui/audit_explorer_view.h"
@@ -1337,16 +1338,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(!inspectWallet||!*restartNode||window.property("pgn_closing").toBool())return;
    if(QMessageBox::question(&window,"Restart node","Restart the node of this computer?\nIt stops cleanly, then starts again. Mining pauses until it is back.",
        QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes||!*restartNode)return;
-   (*restartNode)->setEnabled(false);(*restartNode)->setText("Restarting node…");
+   (*restartNode)->setEnabled(false);(*restartNode)->setToolTip({});(*restartNode)->setText("Restarting node…");
    pgn::ui::restartWalletCore(inspectWallet,[alive=QPointer<QWidget>(&window),restartNode,inspectWallet](QString error){
-    const auto back=[alive,restartNode](const QString& why){
-     if(*restartNode){(*restartNode)->setText("Restart node");(*restartNode)->setEnabled(true);}
-     if(!why.isEmpty()&&alive&&!alive->property("pgn_closing").toBool())QMessageBox::warning(alive,"Restart node",why);};
-    if(!error.isEmpty()||!*restartNode){back(error);return;}
-    // Launched is not back yet: the button waits for as long as the node starts, and ends at once on a refusal.
-    (*restartNode)->setText("Node still starting\u2026");
-    pgn::ui::giveBackWhenNodeAnswers(*restartNode,inspectWallet,back,[restartNode](const QString& words){if(*restartNode)(*restartNode)->setText(words);});
-   });
+    pgn::ui::followRestartedNode(*restartNode,alive,inspectWallet,error);});
   });
  }
  addTool("Scientific archive · exact source records",lensArchive);
