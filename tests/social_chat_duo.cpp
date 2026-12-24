@@ -39,6 +39,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <ctime>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -48,6 +49,18 @@ namespace {
 using T=ui::SocialMessageDelegate;
 QString signature(const QByteArray& b){return QString::fromLatin1(QCryptographicHash::hash(b,QCryptographicHash::Sha256).toBase64());}
 QString digest(const QByteArray& b){return QString::fromLatin1(QCryptographicHash::hash(b,QCryptographicHash::Sha256).toHex());}
+// How long the pages' own thread works in a row without coming back to its events: for that long, the window does not
+// answer. A timer due every 5 ms notes, each time it fires, the processor time that thread used since it last fired (the
+// clock would also count the moments when a busy computer gives the processor to another program).
+#ifdef Q_OS_LINUX
+qint64 threadWorkUs(){timespec t{};clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return qint64(t.tv_sec)*1000000+t.tv_nsec/1000;}
+#else
+qint64 threadWorkUs(){return 0;}
+#endif
+struct Beat { qint64 last{},worst{},ever{};int everStep{};
+    void tick(){const qint64 now=threadWorkUs();worst=qMax(worst,now-last);last=now;}
+    qint64 read(int step){tick();const qint64 ms=worst/1000;if(ms>ever){ever=ms;everStep=step;}return ms;}
+    void again(){last=threadWorkUs();worst=0;} };
 void pump(int ms){QElapsedTimer clock;clock.start();do{QCoreApplication::processEvents();QThread::msleep(4);}while(clock.elapsed()<ms);}
 bool until(const std::function<bool()>& done,int ms=12000){QElapsedTimer clock;clock.start();while(!done()&&clock.elapsed()<ms){QCoreApplication::processEvents();QThread::msleep(4);}return done();}
 QString member(char c){return "0014"+QString(40,c);}
@@ -156,11 +169,11 @@ int main(int argc,char** argv){
  relay.add(eventBy(relay,member('d'),"global","Nice one! Audited already?",start+120000));
  Person ann=make(annId,"Ann",'1'),bob=make(bobId,"Bob",'2');
  if(!ann.list||!bob.list||!ann.box||!bob.box){std::fprintf(stderr,"FAILED: a chat page has no list or no box\n");return 1;}
- int step=0;
+ int step=0;Beat beat;QTimer pulse;pulse.setTimerType(Qt::PreciseTimer);QObject::connect(&pulse,&QTimer::timeout,&pulse,[&beat]{beat.tick();});beat.again();pulse.start(5);
  // Enter in the box: the message's id once the node holds it; empty when it never left.
  const auto sendFrom=[&](const Person& who)->QString{const int before=relay.count(false,false);pressKey(who.box,Qt::Key_Return);if(!until([&]{return relay.count(false,false)>before;},10000))return {};return relay.lastMessage();};
  const auto shot=[&](const QString& file,const QString& said){
-  pump(120);const int gapWide=12,top=26;QImage whole(ann.view->width()+bob.view->width()+gapWide,qMax(ann.view->height(),bob.view->height())+top,QImage::Format_RGB32);whole.fill(QColor("#0b0f14"));QPainter painter(&whole);
+  pump(120);const qint64 busy=beat.read(step+1);const int gapWide=12,top=26;QImage whole(ann.view->width()+bob.view->width()+gapWide,qMax(ann.view->height(),bob.view->height())+top,QImage::Format_RGB32);whole.fill(QColor("#0b0f14"));QPainter painter(&whole);
   int left=0;for(const Person* one:{&ann,&bob}){
    painter.setPen(QColor("#9fb3c8"));QFont face("Segoe UI");face.setPixelSize(14);face.setBold(true);painter.setFont(face);painter.drawText(QRect(left+8,0,one->view->width()-16,top),Qt::AlignVCenter|Qt::AlignLeft,one->name+(one->script==annId?QString::fromUtf8("  \u00b7  owner"):QString::fromUtf8("  \u00b7  member")));
    painter.drawPixmap(left,top,one->view->grab());
@@ -169,8 +182,8 @@ int main(int argc,char** argv){
    for(auto* each:one->view->findChildren<QDialog*>())if(each->isVisible()){const QPixmap picture=each->grab();painter.drawPixmap(left+(one->view->width()-picture.width())/2,top+qMax(0,(one->view->height()-picture.height())/2),picture);}
    left+=one->view->width()+gapWide;}
   painter.end();const QString path=QString("%1/duo-%2-%3.png").arg(out).arg(++step,2,10,QChar('0')).arg(file);whole.save(path);
-  std::printf("STEP %02d %s | %s | status Ann: \"%s\" | status Bob: \"%s\" | node: %d messages, %d decisions, %d beside, %d receipts (%d of them for what is beside)\n",step,qPrintable(file),qPrintable(said),
-   qPrintable(ann.status?ann.status->text():QString{}),qPrintable(bob.status?bob.status->text():QString{}),relay.count(false,false),relay.decisions(),relay.count(true,false),relay.count(false,true)+relay.count(true,true),relay.count(true,true));std::fflush(stdout);};
+  std::printf("STEP %02d %s | %s | longest the pages worked in a row, unable to answer, since the last step: %lld ms | status Ann: \"%s\" | status Bob: \"%s\" | node: %d messages, %d decisions, %d beside, %d receipts (%d of them for what is beside)\n",step,qPrintable(file),qPrintable(said),static_cast<long long>(busy),
+   qPrintable(ann.status?ann.status->text():QString{}),qPrintable(bob.status?bob.status->text():QString{}),relay.count(false,false),relay.decisions(),relay.count(true,false),relay.count(false,true)+relay.count(true,true),relay.count(true,true));std::fflush(stdout);beat.again();};
  const auto fail=[&](const char* why){shot("failed",why);std::fprintf(stderr,"FAILED: %s\n",why);std::fflush(stderr);};
  if(!until([&]{return ann.shows(gap)&&bob.shows(gap);},20000)){fail("the conversation never showed on both pages");return 1;}
  shot("start","Both pages show the evening's conversation");
@@ -300,7 +313,7 @@ int main(int argc,char** argv){
   const QString carried=preview::encode(told);const qint64 at=QDateTime::currentMSecsSinceEpoch();QString last;
   for(int n=0;n<40;++n){const QString who="0014"+QString("%1").arg(n+1,40,16,QChar('0'));const auto said=eventBy(relay,who,"global",QString("Video %1: %2").arg(n+1).arg(video),at+n*2);relay.add(said);relay.add(eventBy(relay,who,side,carried,at+n*2+1,{idOf(said)}));last=idOf(said);}
   clock.restart();const bool shown=until([&]{return ann.shows(last)&&!ann.list->previewRectOf(last).isEmpty()&&bob.shows(last)&&!bob.list->previewRectOf(last).isEmpty();},30000);const qint64 took=clock.elapsed();
-  QElapsedTimer paint;paint.start();for(int n=0;n<10;++n){ann.list->verticalScrollBar()->setValue(ann.list->verticalScrollBar()->maximum()*n/9);ann.view->grab();}const qint64 painted=paint.elapsed();ann.bring(last);bob.bring(last);
+  qint64 painted=0;for(int n=0;n<10;++n){ann.list->verticalScrollBar()->setValue(ann.list->verticalScrollBar()->maximum()*n/9);QElapsedTimer paint;paint.start();ann.view->grab();painted+=paint.elapsed();pump(1);}   // one drawing at a time: ten in a row would be the trial's own doing, not the page'sann.bring(last);bob.bring(last);
   shot("link-many",QString("Forty messages with a card each: both pages show them %1 ms later (%2); drawing Ann's whole page ten times while going through them took %3 ms").arg(took).arg(shown?"complete":"INCOMPLETE").arg(painted));
   // Crossing: Ann reacts to a message that carries a card, then Bob removes his own first message: its card leaves with it.
   ann.bring(last);moveTo(ann.list->viewport(),ann.rowPoint(last));pump(100);clickAt(ann.list->viewport(),ann.list->toolRectOf(last,T::ToolReact).center());pump(200);
@@ -433,6 +446,7 @@ int main(int argc,char** argv){
   ann.view->resize(1500,940);bob.view->resize(720,480);pump(600);
   shot("sizes-swapped",QString("The pages swap sizes while the empty channel is shown. Large page: %1. Small page: %2").arg(fits(ann)).arg(fits(bob)));
  }
+ std::printf("LONGEST %lld ms: the longest the two pages worked in a row without answering, in the whole trial (before step %d)\n",static_cast<long long>(beat.ever),beat.everStep);
  std::printf("DONE %d steps; the node holds %d messages, %d decisions, %d signed messages beside the channels, %d receipts of which %d for what is beside\n",step,relay.count(false,false),relay.decisions(),relay.count(true,false),relay.count(false,true)+relay.count(true,true),relay.count(true,true));
  ann.service->stop();bob.service->stop();delete ann.view;delete bob.view;delete ann.service;delete bob.service;return 0;
 }
