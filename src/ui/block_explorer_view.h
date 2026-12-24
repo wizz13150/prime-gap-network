@@ -922,7 +922,7 @@ class BlockExplorerView final:public QWidget {
         else if(rw_.tip<1)text="No Gold block yet: no coin has been paid.";
         else if(rw_.ledger&&rw_.ledger->height()<rw_.tip)text=QString("Reading rewards · block %1 of %2").arg(rw_.ledger->height()).arg(rw_.tip);
         else if(rw_.ledger){const int unexplained=rewardStore_->unexplained();
-            text=QString("Every Gold block from 1 to %1 read · %2 · rosettes claimed by the last Gold are paid by the next one (%3 waiting)").arg(rw_.tip).arg(unexplained?QString("%1 blocks not fully explained").arg(unexplained):QString("every coin explained")).arg(rw_.ledger->pendingClaims());}
+            text=QString("Every Gold block from 1 to %1 read · %2 · the rosettes written in the last Gold block are paid with the next one (%3 waiting)").arg(rw_.tip).arg(unexplained?QString("%1 blocks not fully explained").arg(unexplained):QString("every coin explained")).arg(rw_.ledger->pendingClaims());}
         rewardsProgress_->setText(text);
         if(rw_.ledger&&rw_.ledger->height()>0){const int waiting=rw_.ledger->pendingClaims();explorerLine(rosetteNote_,waiting==1?QString("1 rosette waits for the next Gold"):QString("%1 rosettes wait for the next Gold").arg(waiting),waiting==1?QString("1 rosette waits"):QString("%1 rosettes wait").arg(waiting));}
         // The first reading of the chain is named in the buttons of the explorer and of tab 02; a new block is read in silence.
