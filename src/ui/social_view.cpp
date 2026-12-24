@@ -595,7 +595,7 @@ void SocialView::setIdentity(social::Identity identity){
     if(identity==identity_)return;flushReactions();if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);   // the reactions still waiting leave under the name that made them
     SocialFaces::shared().set({},{});SocialFaces::shared().setSelf(identity_.subject);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();reactionsToSend_.clear();reactTimer_.stop();reactSince_=0;pages_[0].canReact=false;pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
     legacyDraftChannel_.clear();legacyAutoOnly_=false;channelTitle_->setProperty("channelId",QString{});
-    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();rules_.reset();people_.clear();if(accessDialog_)delete accessDialog_;
+    static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});link_.reset();linkDropped_.clear();linkJobs_.clear();showLink();channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();rules_.reset();people_.clear();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.away=p.forward=p.cameForward=p.rejoin=false;if(p.newer){static_cast<SocialChatList*>(p.list)->setAway(false);p.newer->hide();}p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
         if(p.list){QSignalBlocker block(p.list);p.list->clear();}if(p.detail)p.detail->clear();if(p.ranking)p.ranking->setRowCount(0);if(p.journey)p.journey->setCurrentIndex(0);}
@@ -1696,7 +1696,7 @@ void SocialView::showLink(){
     const auto& told=*link_->found;linkWait_->hide();
     const QImage image=told.jpeg.isEmpty()?QImage{}:QImage::fromData(told.jpeg,"JPEG");linkPicture_->setVisible(!image.isNull());
     if(!image.isNull())linkPicture_->setPixmap(QPixmap::fromImage(image.scaled(linkPicture_->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
-    linkLabel_->setText((told.site.isEmpty()?site:told.site)+QString::fromUtf8("  \u00b7  ")+told.title);
+    linkLabel_->setText(social::preview::shownSite(told)+QString::fromUtf8("  \u00b7  ")+told.title);
     linkLabel_->setToolTip(safeTip(told.title+(told.description.isEmpty()?QString{}:QChar('\n')+told.description)+QChar('\n')+told.url));linkBar_->show();
 }
 void SocialView::setLinkPreviews(bool on){
@@ -1826,7 +1826,9 @@ void SocialView::sendChat(){
 void SocialView::selectChannel(){
     auto* item=channels_->currentItem();if(!item)return;const QString chosen=item->data(Qt::UserRole).toString();if(chosen.isEmpty()||chosen==channel_)return;
     if(dirty_)saveDrafts();static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();replyToMessage({});channel_=chosen;auto& p=pages_[0];p.canReact=false;p.canSend=p.sending=false;p.sendNotice.clear();++p.generation;p.loaded=p.busy=false;p.entries.clear();p.list->clear();p.nextCursor.clear();p.away=p.forward=p.cameForward=p.rejoin=false;showAway();members_->clear();memberRows_.clear();chatParticipants_.reset();memberCount_->setText("Participants loading…");
-    p.chatHistoryGeneration.clear();channelTitle_->setProperty("channelId",chosen);channelTitle_->setText(item->text());loadEditor(0);renderChat();showSavedChat();read(0);
+    p.chatHistoryGeneration.clear();channelTitle_->setProperty("channelId",chosen);channelTitle_->setText(item->text());loadEditor(0);
+    // The preview shown above the box was for the draft of the channel just left: this channel's own draft is read anew.
+    link_.reset();linkDropped_.clear();showLink();linkTimer_.start();renderChat();showSavedChat();read(0);
 }
 void SocialView::openAccess(QString member,QString channel){
     if(auto* open=dynamic_cast<SocialAccessDialog*>(accessDialog_.data())){

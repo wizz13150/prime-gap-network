@@ -348,6 +348,16 @@ static void view(const QString& path){
       QMouseEvent down(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&down);
       QMouseEvent released(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&released);settle();
       list->linkActivated=usual;check(opened==told.url,"A click on a link's card does not open its link");
+      // The card's picture: a small JPEG as a Horizon makes them is shown; one made large to weigh on every reader's
+      // memory is not read at all, and many cards never keep more than a few pictures in memory.
+      {const auto* cards=static_cast<const T*>(list->itemDelegate());
+       const auto jpegOf=[](int w,int h){QImage image(w,h,QImage::Format_RGB32);image.fill(Qt::darkCyan);QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);image.save(&buffer,"JPEG",40);return bytes;};
+       auto small=told;small.id="small";small.jpeg=jpegOf(160,90);auto huge=told;huge.id="huge";huge.jpeg=jpegOf(640,640).left(social::preview::MaxJpeg);auto wide=told;wide.id="wide";wide.jpeg=jpegOf(336,96);
+       auto broken=told;broken.id="broken";broken.jpeg=QByteArray("\xff\xd8\xff")+QByteArray(500,'x');
+       check(small.jpeg.size()<=social::preview::MaxJpeg&&!cards->picture(small).isNull()&&cards->picture(small).width()==160,"A card does not show the small picture a Horizon makes");
+       check(cards->picture(huge).isNull()&&cards->picture(wide).isNull()&&cards->picture(broken).isNull(),"A card reads a picture larger than a Horizon makes, or bytes that are no picture");
+       for(int n=0;n<2000;++n){auto each=small;each.id=QString::number(n);if(cards->picture(each).isNull()){check(false,"One of many cards lost its picture");break;}}
+       check(!cards->picture(small).isNull(),"After many cards a picture is no longer shown");}
       records[10].preview.reset();social.refresh();settle(80);check(list->previewRectOf(target).isEmpty()&&rowHigh()==plain,"A card stays when its message no longer has one");}
      // Arrow up in the empty box.
      auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");QString lastMine,lastText;for(const auto& e:records)if(e.authorId=="a"){lastMine=e.id;lastText=e.body;}
@@ -686,7 +696,7 @@ static void linkFlow(const QString& path){
     services.read=[&](social::ReadRequest request,social::Services::Reply reply){
         social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";s.observedUtc=QDateTime::currentDateTimeUtc();
         if(request.section!=social::Section::Chat){reply({},"Synthetic fixture has no leaderboard.");return;}
-        s.channel="global";s.channels=QVector<social::Channel>{{"global","Global",{}}};s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');s.entries=records;reply(s,{});};
+        s.channel=request.channel.isEmpty()?QString("global"):request.channel;s.channels=QVector<social::Channel>{{"global","Global",{}},{"mining","Mining",{}}};s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');if(s.channel=="global")s.entries=records;reply(s,{});};
     ui::SocialView social(path,services);social.resize(1366,900);social.show();social.setIdentity(me);settle(80);
     auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");auto* send=social.findChild<QPushButton*>("pgn-social-send-0");
     auto* bar=social.findChild<QWidget*>("pgn-social-link-bar");auto* words=social.findChild<QLabel*>("pgn-social-link-text");auto* wait=social.findChild<QPushButton*>("pgn-social-link-wait");auto* drop=social.findChild<QPushButton*>("pgn-social-link-drop");
@@ -724,6 +734,14 @@ static void linkFlow(const QString& path){
      auto* menu=social.findChild<QMenu*>("pgn-social-draft-menu");QAction* choice=nullptr;if(menu)for(auto* action:menu->actions())if(action->objectName()=="pgn-social-link-previews")choice=action;
      check(menu&&choice&&choice->isCheckable()&&choice->isChecked()&&menu->actions().size()>3,"The message box's menu does not hold the choice about link previews, or lost its usual entries");
      choice->trigger();check(!social.linkPreviews(),"The menu's choice does not turn link previews off");menu->close();settle(80);social.setLinkPreviews(true);}
+    // Another channel: the preview above the box was for the words left behind; it comes back with them.
+    {auto* rail=social.findChild<QListWidget*>("pgn-social-chat-channels");check(rail,"The chat has no rail of channels");
+     const auto go=[&](const QString& id){if(!rail)return false;for(int r=0;r<rail->count();++r)if(rail->item(r)->data(Qt::UserRole).toString()==id){rail->setCurrentItem(rail->item(r));emit rail->itemClicked(rail->item(r));settle(80);return true;}return false;};
+     box->setPlainText("Switch "+link);settle(1100);const int known=int(asked.size());told(found);settle();check(bar->isVisible()&&words->text().contains("A record prime gap"),"A link written before changing channel is not prepared");
+     check(go("mining")&&box->toPlainText().isEmpty()&&!bar->isVisible(),"The preview of a link written in another channel stays above the box");
+     settle(1100);check(!bar->isVisible()&&asked.size()==known,"A page is asked for a channel whose box is empty");
+     check(go("global")&&box->toPlainText().contains(link),"The words left in a channel are not found again");settle(1100);
+     check(asked.size()==known+1&&bar->isVisible(),"Back in the channel, the link left there is not prepared again");told(found);settle();}
     box->clear();settle(60);
 }
 int main(int argc,char** argv){

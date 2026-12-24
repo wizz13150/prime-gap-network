@@ -50,10 +50,12 @@ inline QString unescaped(QString text){
 // The Open Graph words of a page (ogp.me): og:title, og:description, og:site_name, og:image; without them, the
 // page's own title and description. Only the head of the page is looked at.
 inline Told read(const QByteArray& html,const QUrl& page){
-    const QString text=QString::fromUtf8(html.left(1600000));Told out;
+    // Only the head is searched: the words for a preview stand there, and the body of a page is never matched.
+    QByteArray head=html.left(1600000);{qsizetype end=head.indexOf("</head>");if(end<0)end=head.indexOf("</HEAD>");if(end>=0)head.truncate(end);}
+    const QString text=QString::fromUtf8(head);Told out;
     static const QRegularExpression meta(QStringLiteral("<meta\\s+([^>]{1,4000})>"),QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression pair(QStringLiteral("([a-zA-Z:_-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))"));
-    static const QRegularExpression heading(QStringLiteral("<title[^>]*>([^<]{1,1000})</title>"),QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression heading(QStringLiteral("<title[^>]{0,200}>([^<]{1,1000})</title>"),QRegularExpression::CaseInsensitiveOption);
     QString plainTitle,plainDescription;int seen=0;
     for(auto it=meta.globalMatch(text);it.hasNext()&&seen<600;++seen){const QString inside=it.next().captured(1);QString key,value;
         for(auto each=pair.globalMatch(inside);each.hasNext();){const auto found=each.next();const QString name=found.captured(1).toLower();
@@ -76,10 +78,13 @@ inline Told read(const QByteArray& html,const QUrl& page){
 }
 // The small picture that travels with a preview: the page's image reduced to fit 160 x 90, a JPEG of at most
 // preview::MaxJpeg bytes. Empty when the bytes are no picture or when no small enough JPEG can be made of it.
+// Only the four kinds of picture pages use (JPEG, PNG, WebP, GIF), told by the bytes themselves, and none of more
+// than 16 million points: no other reader of pictures is handed bytes that come from a site.
 inline QByteArray small(const QByteArray& bytes){
     if(bytes.isEmpty()||bytes.size()>4*1024*1024)return {};
-    QBuffer in;in.setData(bytes);in.open(QIODevice::ReadOnly);QImageReader reader(&in);reader.setAutoTransform(true);
-    const QSize size=reader.size();if(!size.isValid()||size.width()<16||size.height()<16||size.width()>8000||size.height()>8000)return {};
+    QBuffer in;in.setData(bytes);in.open(QIODevice::ReadOnly);QImageReader reader(&in);reader.setDecideFormatFromContent(true);reader.setAutoTransform(true);
+    {const QByteArray kind=reader.format().toLower();if(kind!="jpeg"&&kind!="jpg"&&kind!="png"&&kind!="webp"&&kind!="gif")return {};}
+    const QSize size=reader.size();if(!size.isValid()||size.width()<16||size.height()<16||size.width()>8000||size.height()>8000||qint64(size.width())*size.height()>16000000)return {};
     reader.setScaledSize(size.scaled(320,180,Qt::KeepAspectRatio).expandedTo(QSize(1,1)));   // read reduced: a large picture never fills the memory
     QImage image=reader.read();if(image.isNull())return {};
     // Plain colours on a white ground, and nothing else: a picture's colour profile and notes would travel with it

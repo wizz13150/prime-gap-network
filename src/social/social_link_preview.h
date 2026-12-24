@@ -15,25 +15,43 @@ constexpr int MaxUrl=600,MaxTitle=140,MaxDescription=280,MaxSite=60;
 constexpr int MaxJpeg=2400;      // the picture's bytes: the whole preview fits in one message of 4000 characters
 constexpr int MaxText=4000;
 
-// Plain words on one line: no control character, no character that reorders the text, spaces folded, cut to `most`.
+// Plain words on one line: no control character, no character that is not seen or that reorders the text (all of
+// Unicode's "control" and "format" characters, but the two joiners emoji and some scripts are written with), no
+// half of a character, spaces folded, cut to `most`.
 inline QString plain(const QString& text,int most){
     QString out;out.reserve(text.size());bool space=false;
-    for(const auto ch:text){const auto c=ch.unicode();
-        if(c<=0x20||c==0x7f||c==0xa0||c==0x200b||c==0xfeff||(c>=0x2028&&c<=0x202e)||(c>=0x2066&&c<=0x2069)){space=!out.isEmpty();continue;}
+    for(qsizetype i=0;i<text.size();++i){
+        char32_t c=text.at(i).unicode();int units=1;
+        if(text.at(i).isHighSurrogate()&&i+1<text.size()&&text.at(i+1).isLowSurrogate()){c=QChar::surrogateToUcs4(text.at(i),text.at(i+1));units=2;}
+        const auto kind=QChar::category(c);
+        const bool unseen=c<=0x20||c==0x7f||c==0xa0||kind==QChar::Other_Control||kind==QChar::Other_Surrogate||kind==QChar::Separator_Line||kind==QChar::Separator_Paragraph
+            ||(kind==QChar::Other_Format&&c!=0x200c&&c!=0x200d);
+        if(unseen){space=!out.isEmpty();continue;}
         if(space){out+=QChar(' ');space=false;}
-        out+=ch;}
+        out+=text.mid(i,units);i+=units-1;}
     if(out.size()>most){out.truncate(qMax(0,most-1));if(!out.isEmpty()&&out.back().isHighSurrogate())out.chop(1);while(out.endsWith(QChar(' ')))out.chop(1);out+=QChar(0x2026);}
     return out;
 }
-// A link a preview may be made for: https, a host name, the usual port, no name or password in it.
+// A link a preview may be made for: https, a host name, the usual port, no name or password in it, and written in
+// plain ASCII only (a name in another alphabet is then in its "xn--" form: a letter that only looks like a Latin one
+// cannot pass for it, and nothing unseen hides in the address).
 inline bool linkAllowed(const QString& url){
     if(url.size()>MaxUrl||!url.startsWith(QLatin1String("https://")))return false;
-    for(const auto ch:url){const auto c=ch.unicode();if(c<=0x20||c==0x7f||c=='['||c==']'||c=='"'||c=='<'||c=='>'||c=='\\')return false;}
+    for(const auto ch:url){const auto c=ch.unicode();if(c<=0x20||c>=0x7f||c=='['||c==']'||c=='"'||c=='<'||c=='>'||c=='\\')return false;}
     const QUrl parsed(url,QUrl::StrictMode);
     return parsed.isValid()&&parsed.scheme()==QLatin1String("https")&&!parsed.host().isEmpty()&&parsed.host().contains(QChar('.'))&&parsed.userInfo().isEmpty()&&parsed.port(443)==443;
 }
-// The site a link leads to, as readers know it: "www.youtube.com" is "youtube.com".
-inline QString host(const QString& url){auto name=QUrl(url).host().toLower();if(name.startsWith(QLatin1String("www.")))name.remove(0,4);return name;}
+// The site a link leads to, as readers know it: "www.youtube.com" is "youtube.com". Always the name the link really
+// leads to, in ASCII: this is what a card shows as its site, never words the sender chose.
+inline QString host(const QString& url){auto name=QString::fromLatin1(QUrl::toAce(QUrl(url).host())).toLower();if(name.startsWith(QLatin1String("www.")))name.remove(0,4);return name;}
+// The site a card names. A sender's own words for it ("YouTube") are shown only when their letters are found in the
+// name the link really leads to; anything else ("PayPal" on a link to another site) shows that real name instead.
+inline QString shownSite(const LinkPreview& p){
+    const QString real=host(p.url);
+    const auto letters=[](const QString& text){QString out;for(const auto ch:text)if(ch.unicode()<0x7f&&ch.isLetterOrNumber())out+=ch.toLower();else if(ch.unicode()>=0x7f)return QString{};return out;};
+    const QString said=letters(p.site);
+    return said.size()>=3&&letters(real).contains(said)?p.site:real;
+}
 // The message that carries a preview: the mark, then base64 of one line of JSON, a line feed and the picture's bytes.
 // Empty when the preview cannot be sent (link not allowed, no title).
 inline QString encode(LinkPreview p){
@@ -60,14 +78,32 @@ inline std::optional<LinkPreview> decode(const QString& text){
     if(cut>=0){p.jpeg=bytes.mid(cut+1);if(p.jpeg.isEmpty()||p.jpeg.size()>MaxJpeg||!p.jpeg.startsWith("\xff\xd8\xff"))return std::nullopt;}
     return p;
 }
-// The links of a text, cut as the conversation shows them (SocialMessageDelegate::decorate): to the next space,
-// bracket or quote, without the punctuation that ends a sentence.
+// Where the addresses of a text stand (http and https), each as a start and a length. The one cutter: what the
+// conversation underlines, what a click opens and what a preview speaks for are the same letters. An address runs to
+// the next space, angle or square bracket or quote; a closing parenthesis belongs to it only when it closes one opened
+// inside it ("https://en.wikipedia.org/wiki/Gap_(mathematics)" is whole, "(see https://oeis.org/A005250)" stops before
+// the parenthesis); the punctuation that ends a sentence is left out.
+inline QVector<QPair<qsizetype,qsizetype>> linkSpans(const QString& body,int most=200){
+    QVector<QPair<qsizetype,qsizetype>> out;qsizetype at=0;
+    while(out.size()<most){
+        const qsizetype secure=body.indexOf(QLatin1String("https://"),at),open=body.indexOf(QLatin1String("http://"),at);
+        const qsizetype from=secure<0?open:open<0?secure:qMin(secure,open);if(from<0)break;
+        qsizetype end=from;int depth=0;
+        for(;end<body.size();++end){const QChar c=body.at(end);
+            if(c.isSpace()||c==QChar('<')||c==QChar('>')||c==QChar('[')||c==QChar(']')||c==QChar('"'))break;
+            if(c==QChar('('))++depth;else if(c==QChar(')')){if(depth==0)break;--depth;}}
+        qsizetype length=end-from;
+        for(bool again=true;again&&length>0;){again=false;const QChar last=body.at(from+length-1);
+            if(QStringLiteral(".,;:!?'").contains(last)){--length;again=true;}
+            else if(last==QChar('(')){--length;again=true;}}   // an opening one left open at the end is the sentence's
+        const qsizetype head=body.at(from+4)==QChar('s')?8:7;
+        if(length>head)out.append({from,length});
+        at=qMax(end,from+head);}
+    return out;
+}
+// The https links of a text, in the order they stand.
 inline QStringList links(const QString& body){
-    QStringList out;
-    for(qsizetype at=body.indexOf(QLatin1String("https://"));at>=0&&out.size()<20;at=body.indexOf(QLatin1String("https://"),at+1)){
-        qsizetype end=at;while(end<body.size()&&!body.at(end).isSpace()&&!QStringLiteral("<>[]()\"").contains(body.at(end)))++end;
-        QString url=body.mid(at,end-at);while(!url.isEmpty()&&QStringLiteral(".,;:!?'").contains(url.back()))url.chop(1);
-        if(!url.isEmpty())out<<url;at=end-1;}
+    QStringList out;for(const auto& span:linkSpans(body)){if(out.size()>=20)break;const QString url=body.mid(span.first,span.second);if(url.startsWith(QLatin1String("https://")))out<<url;}
     return out;
 }
 // Whether a message's text shows this link: a preview never speaks for a link its message does not show.

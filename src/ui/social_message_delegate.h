@@ -51,7 +51,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     mutable int built_{};
     mutable bool probed_{};
     QString highlight_;   // the searched words, marked in every body that contains them
-    mutable QHash<QString,QPixmap> pictures_;   // the pictures of the link cards already read, by the message that carries them
+    mutable QCache<QString,QPixmap> pictures_{8192};   // the pictures of the link cards already read, by the message that carries them; 8 MB together at most (the cost is in kilobytes)
     QPoint pointer_{-1,-1};bool canEdit_{},canReact_{};   // where the pointer is in the list; whether one's own messages can be corrected now; whether the reader may react here
     static QFont face(int pixels,QFont::Weight weight=QFont::Normal){QFont f("Segoe UI");f.setPixelSize(pixels);f.setWeight(weight);return f;}
     int listWidth(const QStyleOptionViewItem& option)const{
@@ -77,16 +77,15 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     // Web addresses become links that can be clicked, and "@name" stands out.
     // Done on the laid-out text, so the stored message is never rewritten.
     static void decorate(QTextDocument& document){
-        static const QRegularExpression address(R"re(https?://[^\s<>\[\]()"]+)re");
         static const QRegularExpression mention(R"((?<![\w@/])@[\p{L}\p{N}_.\-]{2,32})",QRegularExpression::UseUnicodePropertiesOption);
         const QString text=document.toPlainText();
         const auto mark=[&](int start,int length,const QTextCharFormat& format){QTextCursor cursor(&document);cursor.setPosition(start);cursor.setPosition(start+length,QTextCursor::KeepAnchor);cursor.mergeCharFormat(format);};
-        for(auto found=address.globalMatch(text);found.hasNext();){
-            const auto match=found.next();QString url=match.captured();
-            while(!url.isEmpty()&&QStringLiteral(".,;:!?'").contains(url.back()))url.chop(1);
+        // The addresses, cut by the one cutter (social_link_preview.h): what is underlined here is what a preview speaks for.
+        for(const auto& span:social::preview::linkSpans(text)){
+            const QString url=text.mid(span.first,span.second);
             if(!social::bbcode::webUrl(url))continue;
             QTextCharFormat link;link.setAnchor(true);link.setAnchorHref(url);link.setForeground(SocialDark::color(SocialDark::Link));link.setFontUnderline(true);
-            mark(match.capturedStart(),url.size(),link);
+            mark(int(span.first),int(span.second),link);
         }
         for(auto found=mention.globalMatch(text);found.hasNext();){
             const auto match=found.next();QTextCharFormat name;name.setForeground(SocialDark::color(SocialDark::Accent));name.setFontWeight(QFont::DemiBold);
@@ -235,14 +234,16 @@ public:
     QRect previewRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
         namespace M=SocialMessageMetrics;const auto message=row(index);const auto f=frame(message,option.rect.width());if(!f.preview)return {};
         return {option.rect.left()+M::TextLeft,option.rect.top()+f.preview,qMin(bodyWidth(option.rect.width()),int(M::PreviewWide)),M::PreviewHigh};}
-    // The picture of a card: a small JPEG, read once. One that is not a small JPEG is not shown.
+    // The picture of a card: a small JPEG as a sender's Horizon makes them (160 x 90 at most; twice that is let in),
+    // read once and kept no larger than it is drawn. Anything else is not read at all: a picture written to weigh
+    // on the reader's memory or time shows nothing, and that too is remembered, so it is looked at once.
     QPixmap picture(const social::LinkPreview& told)const{
         if(told.jpeg.isEmpty())return {};
-        if(const auto known=pictures_.constFind(told.id);known!=pictures_.cend())return *known;
+        if(const auto* known=pictures_.object(told.id))return *known;
         QPixmap out;{QBuffer buffer;buffer.setData(told.jpeg);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"jpeg");const QSize size=reader.size();
-            if(size.isValid()&&size.width()>=16&&size.height()>=16&&size.width()<=640&&size.height()<=640){const QImage image=reader.read();if(!image.isNull())out=QPixmap::fromImage(image);}}
-        if(pictures_.size()>300)pictures_.clear();
-        pictures_.insert(told.id,out);return out;}
+            if(told.jpeg.size()<=social::preview::MaxJpeg&&size.isValid()&&size.width()>=16&&size.height()>=16&&size.width()<=320&&size.height()<=180){const QImage image=reader.read();
+                if(!image.isNull())out=QPixmap::fromImage(image.width()>208||image.height()>136?image.scaled(208,136,Qt::KeepAspectRatio,Qt::SmoothTransformation):image);}}
+        pictures_.insert(told.id,new QPixmap(out),1+out.width()*out.height()*4/1024);return out;}
     // Words on two lines at most, the second one cut with an ellipsis.
     static void twoLines(QPainter& painter,const QRect& area,const QString& text,const QFont& font){
         painter.setFont(font);const QFontMetrics metrics(font);const int high=area.height()/2;
@@ -401,7 +402,7 @@ public:
                 const QSize size=image.size().scaled(box.size(),Qt::KeepAspectRatio);const QRect at(box.right()-size.width()+1,box.center().y()-size.height()/2,size.width(),size.height());
                 QPainterPath round;round.addRoundedRect(QRectF(at),4,4);painter->save();painter->setClipPath(round);painter->setRenderHint(QPainter::SmoothPixmapTransform);painter->drawPixmap(at,image);painter->restore();right=at.left()-10;}
             const int left=card.left()+14,wide=qMax(40,right-left);int line=card.top()+8;
-            painter->setFont(face(11));painter->setPen(D::color(D::TextMuted));painter->drawText(QRect(left,line,wide,14),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(face(11)).elidedText(told.site.isEmpty()?social::preview::host(told.url):told.site,Qt::ElideRight,wide));line+=16;
+            painter->setFont(face(11));painter->setPen(D::color(D::TextMuted));painter->drawText(QRect(left,line,wide,14),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(face(11)).elidedText(social::preview::shownSite(told),Qt::ElideRight,wide));line+=16;
             painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::AccentDim));painter->drawText(QRect(left,line,wide,18),Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(face(14,QFont::DemiBold)).elidedText(told.title,Qt::ElideRight,wide));line+=20;
             if(!told.description.isEmpty()){painter->setPen(D::color(D::TextSoft));twoLines(*painter,QRect(left,line,wide,32),told.description,face(12));}
             painter->setBrush(Qt::NoBrush);}
