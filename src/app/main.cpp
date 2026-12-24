@@ -3628,7 +3628,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::ui::bindEngineModuleActions(engineConfiguration,[&bridge](const QJsonObject& command){bridge.moduleAction(command);});
  // A normal close ends the user's mining request, as a Stop does: the next launch
  // stays stopped. An update or a mode change keeps it (their restart resumes the
- // same choices); a crash, a power cut or a killed process never reaches this point.
+ // same choices), and so does the end of the Windows session; a crash, a power cut or a killed process never reaches this point.
  new pgn::ui::MiningCloseRequestWatch(&window,[&window,&captureMiningUpdate,installedGenesis,roleTransition,data=pgn::app::mutableDataRoot(root)]{
   {QSettings settings;pgn::app::rememberMiningAtClose(settings,QFileInfo::exists(pgn::update::miningRequestedPath(data)));}
   // Alex 20 Dec 2026 (Robert): "every opening" on, a normal close keeps the devices mining now (none: nothing kept).
@@ -3639,7 +3639,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    catch(const std::exception& error){
     pgn::diagnostics::recordEvent("mining_opening_state_error",{{"error",QString::fromUtf8(error.what())}});}
   }
-  try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool(),
+  try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool()||pgn::app::windowsSessionEnding(),
        roleTransition->pending(window.property("pgn_worker_close_epoch").toULongLong()));}
   catch(const std::exception& error){
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by","closing Horizon"},{"error",QString::fromUtf8(error.what())}});

@@ -50,8 +50,8 @@ inline QJsonArray interruptedMiningRequest(const QString& data,const QString& ge
 }
 
 // A close request of the window. A normal close ends the request like a Stop (the
-// close stops the owned mining); an update or a mode change keeps it, since its
-// restart resumes the same choices.
+// close stops the owned mining); an update, the end of the Windows session or a mode
+// change keeps it: the next opening resumes the same choices.
 inline void miningCloseRequested(const QString& data,bool updateShutdown,bool modeChange){
  if(!updateShutdown&&!modeChange)clearMiningRequested(data);
 }

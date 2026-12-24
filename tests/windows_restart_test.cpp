@@ -23,6 +23,7 @@ int main()
     check(options({"C:/bench"}).isEmpty(), "a launch on a developer's folder never comes back");
     check(options({"--a=\"b"}).isEmpty() && options({"--a=b\\"}).isEmpty(), "nothing Windows could read otherwise");
     check(options({"--a=" + QString(1100, 'x')}).isEmpty(), "nothing longer than Windows takes");
+    check(!windowsSessionEnding(), "an ordinary close is not the end of the Windows session");
 #ifdef _WIN32
     check(openAgainAfterWindowsRestart({"x", "--home=C:/My folder"}), "Windows takes the request");
     std::array<wchar_t, WindowsRestartLimit> kept{};

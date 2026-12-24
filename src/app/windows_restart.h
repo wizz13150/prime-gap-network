@@ -45,4 +45,15 @@ inline bool openAgainAfterWindowsRestart(const QStringList& arguments)
     return false;
 #endif
 }
+
+// Windows closes everything now (restart, shutdown, sign-out): the user stopped nothing, so the mining they asked for is
+// kept for the next opening, as after a power cut.
+inline bool windowsSessionEnding()
+{
+#ifdef _WIN32
+    return GetSystemMetrics(SM_SHUTTINGDOWN) != 0;
+#else
+    return false;
+#endif
+}
 } // namespace pgn::app
