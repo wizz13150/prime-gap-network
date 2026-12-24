@@ -1565,7 +1565,11 @@ class AutonomousRounds:
 
         One row holds them all: sqlite3 gives the interpreter away at each row, and takes it back only after the
         threads that compute. 315 deposits took 2 ms alone and 1.8 s beside four such threads, 0.06 s in one row; at
-        each new block a node read them for seconds while its Light Miners waited (bench zero-doublon68, 22 Dec 2026)."""
+        each new block a node read them for seconds while its Light Miners waited (bench zero-doublon68, 22 Dec 2026).
+
+        A report past its hour is found by its request, never by walking every report past its hour: this is read
+        each second, and nothing ever leaves that table. With 3,734 of them it took 1.1 to 1.6 s of processor each
+        time, more than half a core for good on a node that does not even mine (ALEX, 24 Dec 2026)."""
         store = getattr(getattr(self.service.gateway, "gold_settlement", None), "database", None)
         if store in (None, ":memory:"):
             return []
@@ -1573,12 +1577,17 @@ class AutonomousRounds:
         try:
             with closing(sqlite3.connect(str(store), timeout=2)) as db:
                 (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,report_id,hex(script)))
-                                         FROM (SELECT * FROM compact_gold_deposits WHERE genesis=? AND deadline>?
-                                               UNION ALL SELECT * FROM compact_gold_deposits WHERE genesis=?
-                                               AND request_id IN (SELECT value FROM json_each(?)) AND deadline<=?)
+                                         FROM (SELECT * FROM (
+                                               SELECT request_id,report_id,script FROM compact_gold_deposits
+                                               WHERE genesis=? AND deadline>? ORDER BY deadline,request_id,report_id)
+                                               UNION ALL SELECT * FROM (SELECT d.request_id,d.report_id,d.script
+                                               FROM (SELECT DISTINCT value FROM json_each(?)) j
+                                               CROSS JOIN compact_gold_deposits d
+                                               WHERE d.genesis=? AND d.request_id=j.value AND +d.deadline<=?
+                                               ORDER BY d.deadline,d.request_id,d.report_id))
                                          WHERE typeof(script)='blob'""",
-                                      (self.service.genesis, now, self.service.genesis,
-                                       json.dumps(list(self.audited_reports() or ())), now))
+                                      (self.service.genesis, now, json.dumps(list(self.audited_reports() or ())),
+                                       self.service.genesis, now))
             return [(request, report, bytes.fromhex(script)) for request, report, script in json.loads(rows)]
         except sqlite3.Error:
             return None
