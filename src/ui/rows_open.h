@@ -26,7 +26,7 @@ public:
         setStyleSheet("background:transparent;border:0;");
         hide();
         motion_.onStep = [this] { step(); };
-        motion_.onDone = [this] { hide(); before_ = after_ = {}; };
+        motion_.onDone = [this] { hide(); cover(false); before_ = after_ = {}; };
     }
     // Before the table is filled with other lines.
     void before(const Key& key)
@@ -66,6 +66,7 @@ public:
         setGeometry(table_->viewport()->rect());
         raise();
         show();
+        cover(!still_);
         motion_.play(All, QEasingCurve::Linear);
     }
     bool moving() const { return motion_.moving(); }
@@ -78,7 +79,7 @@ protected:
         QPainter p(this);
         const qreal time = motion_.at() * All;
         static const auto curve = motion::standard();
-        if (!still_ && time < Shown) {
+        if (covers_) {
             const qreal down = motion::eased(curve, motion::part(time, 0, Move));
             const auto cut = [&p](const QPixmap& from, const QRect& part, const QRect& at) {
                 const qreal r = from.devicePixelRatio();
@@ -105,10 +106,13 @@ private:
     enum Kind { Stays, Arrives, Leaves };
     struct Line { QRect now, before; Kind kind{}; QColor ground; };
     QRect place(int row) const { return {0, table_->rowViewportPosition(row), table_->viewport()->width(), table_->rowHeight(row)}; }
+    // While the pictures cover everything, the table under them is not painted again.
+    void cover(bool on) { covers_ = on; setAttribute(Qt::WA_OpaquePaintEvent, on); }
     void step()
     {
         if (pace_.skip(motion_)) return;
-        if (!motion_.moving() || (!still_ && motion_.at() * All < Shown + 60)) { update(); return; }
+        if (covers_ && motion_.at() * All >= Shown) { cover(false); update(); return; }
+        if (!motion_.moving() || covers_) { update(); return; }
         QRegion lit;
         for (const auto& one : fresh_) lit += place(one.row);
         update(lit);
@@ -120,6 +124,6 @@ private:
     QPixmap before_, after_;
     QVector<Line> lines_;
     QVector<Fresh> fresh_;
-    bool still_{};
+    bool still_{}, covers_{};
 };
 }  // namespace pgn::ui
