@@ -28,6 +28,7 @@ struct WalletHistoryRead {
     bool same{};         // nothing changed since the reading before
     // What the other pages ask of it, looked for once.
     std::vector<QJsonObject> flow;       // the coins on their way, and the two blocks that give the pace of the chain
+    std::vector<QJsonObject> recent;     // what may still change the balance
     QStringList waiting;                 // payments out of any block
     QHash<QString, qint64> sent;         // the confirmations of each payment
     QList<wallet::PaymentJournal::Seen> payments;
@@ -89,6 +90,7 @@ inline std::shared_ptr<const WalletHistoryRead> readWalletHistory(const std::sha
     for (const auto& entry : read.entries) {
         const auto confirmations = entry.value("confirmations").toInteger();
         const auto category = entry.value("category").toString(), txid = entry.value("txid").toString(), address = entry.value("address").toString();
+        if (confirmations <= 2 * WalletRewardConfirmations) read.recent.push_back(entry);
         // Of a payment that was replaced, only the version that lives is on its way.
         if (confirmations <= WalletRewardConfirmations && !walletEntryReplaced(entry)) read.flow.push_back(entry);
         else if (confirmations <= 1000 && !walletEntryReplaced(entry) && (!pace || confirmations > pace->value("confirmations").toInteger())) pace = &entry;
@@ -109,6 +111,7 @@ inline std::shared_ptr<const WalletHistoryRead> readWalletHistory(const std::sha
 struct WalletHistoryList {
     std::shared_ptr<const WalletHistoryRead> read;
     std::vector<WalletHistoryRow> rows; // newest first
+    WalletDayDelegate::Counts counting{}; // those that wait for confirmations
 };
 // What is asked of the whole list. column: -1, by date.
 struct WalletHistoryQuery {
@@ -152,7 +155,9 @@ inline std::shared_ptr<const WalletHistoryList> listWalletHistory(const std::sha
             }
         if (const auto note = words.notes.value(txid); !note.isEmpty()) entry.insert("note", note);
     }
-    return freedElsewhere(WalletHistoryList{read, walletHistoryRows(entries, [&](const QString& address) { const auto key = script(address); return key.isEmpty() ? QString{} : names.value(key); }, script)});
+    WalletHistoryList list{read, walletHistoryRows(entries, [&](const QString& address) { const auto key = script(address); return key.isEmpty() ? QString{} : names.value(key); }, script)};
+    list.counting = WalletDayDelegate::counting(list.rows);
+    return freedElsewhere(std::move(list));
 }
 inline std::shared_ptr<const WalletHistoryFound> findWalletHistory(const std::shared_ptr<const WalletHistoryList>& list, const WalletHistoryQuery& query, const QString& sought)
 {

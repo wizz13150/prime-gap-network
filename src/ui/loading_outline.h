@@ -1,7 +1,9 @@
 #pragma once
+#include "ui/calm_motion.h"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QLayout>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
@@ -56,7 +58,7 @@ public:
             if (step.isEmpty() && !pressed) { tell({}); return; }
         }
         // Read and answered before it could be seen: the outline alone, around the button's own words.
-        if (step.isEmpty() && pressed && shown_.isEmpty()) { answered_ = true; tookMs_ = 0; step = button_->text().isEmpty() ? QStringLiteral("Refreshed") : button_->text(); }
+        if (step.isEmpty() && pressed && shown_.isEmpty()) { answered_ = true; tookMs_ = 0; step = button_->text().isEmpty() ? QStringLiteral("Refreshed") : words(); }
         if (step == shown_) {
             if (!step.isEmpty() && !answered_ && moved_.hasExpired(StalledMs)) { finish(); stalled_ = step; tell(QStringLiteral("No answer for %1 minutes. Press to try again.").arg(std::max(1, StalledMs / 60000))); }
             return;
@@ -67,13 +69,14 @@ public:
             if (since_.isValid() && since_.elapsed() < ShownAtLeastMs) return;
             const auto took = answered_ ? -1 : tookMs_;
             finish();
+            say(took);
             if (took >= 0) tell(QStringLiteral("Last reading: %1 s").arg(took / 1000., 0, 'f', took < 10000 ? 1 : 0));
             button_->setProperty("pgn_loading_last_ms", took >= 0 ? QVariant(took) : QVariant{});
             return;
         }
         if (!answered_) tookMs_ = -1;
         if (shown_.isEmpty()) {
-            text_ = button_->text();
+            text_ = words();
             // The line added below by an earlier reading is not the button's own tooltip.
             tip_ = button_->toolTip() == told_ && !told_.isEmpty() ? base_ : button_->toolTip();
             minimum_ = button_->minimumWidth();
@@ -93,7 +96,7 @@ public:
         setGeometry(button_->rect());
         raise();
         show();
-        frame_.start();
+        turn();
         update();
     }
 
@@ -101,7 +104,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (watched == button_) {
-            if (event->type() == QEvent::Show) { poll_.start(); if (!shown_.isEmpty()) { moved_.start(); frame_.start(); } }  // nobody watched it while hidden
+            if (event->type() == QEvent::Show) { poll_.start(); if (!shown_.isEmpty()) { moved_.start(); turn(); } }  // nobody watched it while hidden
             else if (event->type() == QEvent::Hide) { poll_.stop(); frame_.stop(); }
             else if (event->type() == QEvent::Resize) setGeometry(button_->rect());
         }
@@ -111,7 +114,8 @@ protected:
     {
         // Same amber, same breath and same moving light as a starting card of tab 01.
         const auto now = QDateTime::currentMSecsSinceEpoch();
-        const double pulse = .5 + .5 * std::sin(double(now % 1400) / 1400. * 2. * 3.14159265358979323846);
+        const bool calm = calmMotion();
+        const double pulse = calm ? .8 : .5 + .5 * std::sin(double(now % 1400) / 1400. * 2. * 3.14159265358979323846);
         const auto amber = [](int alpha) { QColor color("#ffbd69"); color.setAlpha(alpha); return color; };
         const QRectF box = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
         const double radius = std::min(8., box.height() / 2);
@@ -127,6 +131,7 @@ protected:
         }
         painter.setPen(QPen(amber(qRound(70 + 110 * pulse)), 1.6));
         painter.drawPath(outline);
+        if (calm) return;  // the step is written and framed: nothing has to turn
         const double length = outline.length(), tail = std::min(70., length * .25);
         const double head = double(now % 1600) / 1600.;
         // From the tail to the head in opaque tones: translucent pieces would show every joint as a bead.
@@ -142,6 +147,7 @@ protected:
     }
 
 private:
+    void turn() { if (!calmMotion()) frame_.start(); }
     // The outline takes the place of the button's own frame, whose corners are not as round and would show around it.
     void clearButton()
     {
@@ -168,6 +174,24 @@ private:
         }
         button_->setToolTip(tip_);
     }
+    // The button's own words, without the time this class added after them.
+    QString words() const { return !said_.isEmpty() && button_->text() == said_ ? own_ : button_->text(); }
+    // "Refresh · 1.4 s", only when the room is there already: the button and its neighbours keep their place.
+    void say(qint64 took)
+    {
+        auto* rows = button_->parentWidget() ? button_->parentWidget()->layout() : nullptr;
+        if (took < 0 || text_.isEmpty() || !rows || !button_->isVisible()) return;
+        rows->activate();
+        const auto before = button_->geometry();
+        own_ = text_;
+        said_ = QString::fromUtf8("%1 · %2 s").arg(own_).arg(took / 1000., 0, 'f', took < 10000 ? 1 : 0);
+        button_->setText(said_);
+        rows->activate();
+        if (button_->geometry() == before && button_->sizeHint().width() <= before.width()) return;
+        button_->setText(own_);
+        said_.clear();
+        rows->activate();
+    }
     // One more line under the button's own tooltip.
     void tell(const QString& line)
     {
@@ -181,7 +205,7 @@ private:
     Step step_;
     QTimer poll_, frame_;
     QElapsedTimer since_, moved_;
-    QString shown_, text_, tip_, sheet_, stalled_, base_, told_;
+    QString shown_, text_, tip_, sheet_, stalled_, base_, told_, said_, own_;
     qint64 tookMs_{-1};
     bool clicked_{}, answered_{};
     int minimum_{};

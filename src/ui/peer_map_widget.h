@@ -8,6 +8,17 @@
 // connections around the computer, and the radial node maps of block explorers.
 // Everything comes from Core's getpeerinfo and getpgnworkpeers; nothing is guessed. A peer announces its Core
 // build, not its Horizon version: the detail says so instead of inventing one.
+//
+// Movement (Alex, 24 Dec 2026, models 5A, 6A and 7A). Every five seconds two readings are compared:
+//  - the bytes that were exchanged leave as packets, one per kind and direction, from the side that sent them. Their
+//    order inside the five seconds is not known, so they leave together, and the line at the bottom gives the true total;
+//  - a peer that is new connects from the edge, on the side that opened the connection; one that is gone lets go;
+//  - a new block: each peer gets its check when a reading shows that it has the block too. Its road is not known. A block
+//    is seen coming in only from a peer whose last_block says that it handed one over, and going out only to a peer that
+//    was sent block data.
+// The first reading, a reading after a pause, and another run of Core compare with nothing, so nothing moves.
+
+#include "ui/motion_paint.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -19,6 +30,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QSet>
 #include <QStringList>
 #include <QTimeZone>
@@ -30,6 +42,8 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace pgn::ui {
@@ -198,6 +212,7 @@ struct PeerFacts {
     qint64 connectedAt{}, sent{}, received{};
     std::optional<double> pingMs, bestPingMs;
     qint64 protocol{-1}, commonBlock{-1}, announcedHeight{-1};
+    qint64 lastBlockAt{}, blockBytesSent{}; // when this peer last handed over a new block; block data sent to it
     bool syncing{};
     bool workNegotiated{}, workKnown{}; // workKnown: getpgnworkpeers was read
     qint64 workSent{};
@@ -234,6 +249,7 @@ inline PeerFacts peerFacts(const QJsonObject& p, const QSet<qint64>* workPeers)
     if (p.value("synced_blocks").isDouble()) f.commonBlock = p.value("synced_blocks").toInteger(-1);
     if (p.value("pgn_announced_height").isDouble()) f.announcedHeight = p.value("pgn_announced_height").toInteger(-1);
     f.syncing = p.value("pgn_syncing").toBool();
+    f.lastBlockAt = qMax<qint64>(0, p.value("last_block").toInteger(0));
     // "/PGN-Core:2026.11.23.34/" → PGN-Core, 2026.11.23.34. Comments in brackets are left out of the name.
     auto agent = f.subversion.section(u'/', 1, 1);
     f.clientName = agent.section(u':', 0, 0).section(u'(', 0, 0).trimmed().left(64);
@@ -248,6 +264,8 @@ inline PeerFacts peerFacts(const QJsonObject& p, const QSet<qint64>* workPeers)
     add(f.sentBy, p.value("bytessent_per_msg"));
     add(f.receivedBy, p.value("bytesrecv_per_msg"));
     f.workSent = qMax<qint64>(0, p.value("bytessent_per_msg").toObject().value("pgnwork").toInteger(0));
+    for (const auto* message : {"block", "cmpctblock", "blocktxn"})
+        f.blockBytesSent = peerAddBytes(f.blockBytesSent, qMax<qint64>(0, p.value("bytessent_per_msg").toObject().value(QLatin1String(message)).toInteger(0)));
     f.workKnown = workPeers != nullptr;
     f.workNegotiated = workPeers ? workPeers->contains(f.id) : f.workSent > 0;
     if (f.clientName == QStringLiteral("PGN Light Miner")) f.role = PeerRole::LightMiner;
@@ -294,21 +312,39 @@ public:
         setFocusPolicy(Qt::StrongFocus);
         setMinimumSize(420, 320);
         setAccessibleName(QStringLiteral("Map of connected peers"));
+        read_.onStep = [this] { update(moving()); };
+        read_.onDone = [this] { scene_ = {}; sceneShown_.clear(); };
+        glide_.onDone = [this] { settle(); followLayout(); emitFocus(); };
     }
     // Called with the peer to describe (hovered first, then selected), or -1 for the summary.
     std::function<void(qint64)> onFocusChanged;
     std::function<void(qint64)> onSelected;
 
-    void setPeers(std::vector<PeerFacts> peers, qint64 now)
+    // `reading`: these facts were just read from Core, five seconds after the ones before. Without it (another clock,
+    // the Work list alone) the same reading is drawn again.
+    void setPeers(std::vector<PeerFacts> peers, qint64 now, bool reading = false)
     {
-        peers_ = std::move(peers);
-        now_ = now;
+        QHash<qint64, QPointF> drawnAt;
+        for (const auto& placed : placed_) drawnAt.insert(peers_[placed.index].id, drawn(placed));
+        glide_.finish();
+        const auto was = std::exchange(peers_, std::move(peers));
+        const auto before = std::exchange(now_, now);
+        const int moves = reading ? compare(was, before, drawnAt) : 0;
         const auto known = [&](qint64 id) { return std::any_of(peers_.begin(), peers_.end(), [&](const auto& p) { return p.id == id; }); };
         if (selected_ >= 0 && !known(selected_)) selected_ = -1;
         relayout();
+        if (reading) {
+            glideFrom(drawnAt);
+            read_.play(moves, QEasingCurve::Linear);
+        }
         followLayout();
         emitFocus();
+        releaseGlide();
     }
+    // One reading is one movement (in milliseconds, linear); the peers that make room have their own.
+    motion::Motion& readingMotion() { return read_; }
+    motion::Motion& glideMotion() { return glide_; }
+    int movingPackets() const { return int(packets_.size()); }
     void setHiddenRoles(const QSet<int>& hidden)
     {
         hidden_ = hidden;
@@ -333,7 +369,7 @@ public:
     QPointF peerCenter(qint64 id) const
     {
         const auto* placed = placedFor(id);
-        return placed ? placed->at : QPointF{};
+        return placed ? drawn(*placed) : QPointF{};
     }
     QPointF mapCenter() const { return center_; }
 
@@ -352,6 +388,7 @@ protected:
             hovered_ = id;
             update();
             emitFocus();
+            releaseGlide();
         }
         QWidget::mouseMoveEvent(event);
     }
@@ -362,6 +399,7 @@ protected:
             hovered_ = -1;
             update();
             emitFocus();
+            releaseGlide();
         }
         QWidget::leaveEvent(event);
     }
@@ -398,6 +436,26 @@ protected:
     {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        const double ms = read_.moving() ? read_.at() * readMs_ : 1e9;
+        if (showLabels_ || !read_.moving()) return drawMap(p, ms);
+        // A crowd: the map is drawn once for the whole movement, and the packets run over that picture.
+        const QString shown = QStringLiteral("%1 %2 %3 %4 %5x%6 %7").arg(layouts_).arg(hovered_).arg(selected_).arg(hasFocus()).arg(width()).arg(height()).arg(devicePixelRatioF());
+        if (shown != sceneShown_) {
+            scene_ = QPixmap(size() * devicePixelRatioF());
+            scene_.setDevicePixelRatio(devicePixelRatioF());
+            scene_.fill(Qt::transparent);
+            QPainter once(&scene_);
+            once.setRenderHint(QPainter::Antialiasing);
+            drawMap(once, 1e9);
+            sceneShown_ = shown;
+        }
+        p.drawPixmap(0, 0, scene_);
+        drawPackets(p, ms);
+    }
+
+private:
+    void drawMap(QPainter& p, double ms)
+    {
         const QColor quiet(0x6f, 0x92, 0x96), secondary(0x9f, 0xc4, 0xc4), line(0x17, 0x43, 0x4d), mint(0x69, 0xef, 0xc5);
         const QFont small = peerUiFont(11);
         QFont caption = peerUiFont(11, true);
@@ -409,8 +467,21 @@ protected:
         p.setFont(caption);
         p.setPen(secondary);
         const QRectF top(14, 10, width() - 28, 16);
-        p.drawText(top, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("INBOUND · %1").arg(inbound));
-        p.drawText(top, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("OUTBOUND · %1").arg(outbound));
+        const double counted = motion::part(ms, 0, 360);
+        if (counted < 1 && (inbound != inboundBefore_ || outbound != outboundBefore_)) {
+            const auto count = [&](bool right, const QString& name, int from, int to) {
+                const QFontMetricsF metrics(p.font());
+                const double x = right ? top.right() - metrics.horizontalAdvance(name + QString::number(to)) : top.left();
+                p.setPen(secondary);
+                p.drawText(QRectF(x, top.top(), top.width(), top.height()), Qt::AlignLeft | Qt::AlignVCenter, name);
+                motion::rollText(p, QRectF(x + metrics.horizontalAdvance(name), top.top(), 40, top.height()), QString::number(from), QString::number(to), counted, secondary);
+            };
+            count(false, QStringLiteral("INBOUND · "), inboundBefore_, inbound);
+            count(true, QStringLiteral("OUTBOUND · "), outboundBefore_, outbound);
+        } else {
+            p.drawText(top, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("INBOUND · %1").arg(inbound));
+            p.drawText(top, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("OUTBOUND · %1").arg(outbound));
+        }
         p.setFont(small);
         p.setPen(quiet);
         const QRectF under(14, 27, width() - 28, 14);
@@ -440,44 +511,29 @@ protected:
         for (const auto& placed : placed_) {
             const auto& peer = peers_[placed.index];
             const bool dim = focus >= 0 && peer.id != focus;
-            const QPointF direction = unit(placed.at - center_);
-            const QPointF from = center_ + direction * (CoreRadius + 2), to = placed.at - direction * (placed.radius + 1);
-            const double width = linkWidth(peer.exchanged()) * (showLabels_ ? 1. : .55);
-            if (peer.exchanged() <= 0) {
-                p.setPen(QPen(withAlpha(quiet, dim ? 70 : 160), 1, Qt::DashLine));
-                p.drawLine(from, to);
-            } else {
-                // The link is a bar along its length: each kind of exchange takes its share of the bytes.
-                double start = 0;
-                for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) {
-                    const auto bytes = peerAddBytes(peer.sentBy[kind], peer.receivedBy[kind]);
-                    if (bytes <= 0) continue;
-                    const double share = double(bytes) / double(qMax<qint64>(1, totalByKind(peer)));
-                    QPen pen(withAlpha(QColor(QString::fromLatin1(PeerExchangeKindList[kind].color)), dim ? 70 : 230), width);
-                    pen.setCapStyle(Qt::FlatCap);
-                    p.setPen(pen);
-                    p.drawLine(from + (to - from) * start, from + (to - from) * (start + share));
-                    start += share;
-                }
-            }
-            if (!showLabels_) continue; // A crowded map: the side already tells the direction.
-            // A chevron in the middle: away from this node when it connected, towards it when the peer did.
-            const QPointF middle = from + (to - from) * 0.5;
-            const QPointF along = peer.inbound ? -direction : direction, across(-along.y(), along.x());
-            const double half = 3.5 + width / 2;
-            QPainterPath chevron;
-            chevron.moveTo(middle - along * 3 + across * half);
-            chevron.lineTo(middle + along * 3);
-            chevron.lineTo(middle - along * 3 - across * half);
-            p.setPen(QPen(withAlpha(QColor(0x04, 0x16, 0x1b), dim ? 90 : 255), 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            p.setBrush(Qt::NoBrush);
-            p.drawPath(chevron);
-            p.setPen(QPen(withAlpha(secondary, dim ? 80 : 240), 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            p.drawPath(chevron);
+            // Under its packets a link steps back; at rest it is what it was.
+            const double behind = carrying_.contains(peer.id) ? 1 - .6 * motion::part(ms, 0, 200) * (1 - motion::part(ms, readMs_ - 300, readMs_)) : 1.;
+            if (ms < ArrivalMs && arrived_.contains(peer.id)) drawHandshake(p, peer, drawn(placed), placed.radius, dim, ms);
+            else drawLink(p, peer, drawn(placed), placed.radius, dim, behind);
         }
+        for (const auto& gone : gone_) {
+            if (ms >= 520) break;
+            const double u = motion::soft(ms / 520);  // it breaks in the middle and each end goes home
+            drawLink(p, gone.peer, gone.at, gone.radius, false, 1 - u, .5 * (1 - u), .5 + .5 * u);
+        }
+        const double received = drawPackets(p, ms);
 
         // This node.
-        p.setPen(QPen(mint, 2));
+        double handshake = 0; // when the first message of a new peer reaches this node
+        if (ms < ArrivalMs)
+            for (const auto& peer : peers_)
+                if (arrived_.contains(peer.id)) handshake = std::max(handshake, .7 * motion::bump(ms, peer.inbound ? 1580 : 2030, peer.inbound ? 2000 : 2450));
+        const double block = blockArrived_ >= 0 ? motion::bump(ms, blockArrived_, blockArrived_ + 900) : 0;
+        const double lit = std::max({received * .6, handshake, block});
+        const QColor blockBlue = blockColor();
+        const QColor light = block > 0 ? blockBlue : mint;
+        motion::drawGlow(p, center_, CoreRadius + 30, light, lit * .7);
+        p.setPen(QPen(motion::between(mint, light, block), 2 + lit));
         p.setBrush(QColor(0x0a, 0x28, 0x30));
         p.drawEllipse(center_, CoreRadius, CoreRadius);
         p.setFont(peerUiFont(12, true));
@@ -495,11 +551,22 @@ protected:
         for (const auto& placed : placed_) {
             const auto& peer = peers_[placed.index];
             const bool focused = peer.id == focus, dim = focus >= 0 && !focused, chosen = peer.id == selected_;
-            const auto r = placed.radius + (focused ? 2.5 : 0);
+            const bool arriving = ms < ArrivalMs && arrived_.contains(peer.id);
+            double pulse = 0;
+            for (const auto& packet : packets_)
+                if (packet.peer == peer.id) pulse = std::max(pulse, packet.in ? motion::bump(ms, packet.from - 120, packet.from + 260)
+                                                                              : motion::bump(ms, packet.from + PacketMs - 100, packet.from + PacketMs + 280));
+            const auto r = (placed.radius + (focused ? 2.5 : 0)) * (1 + .16 * pulse);
+            QPointF at = drawn(placed);
+            if (arriving) {
+                const double come = motion::eased(motion::standard(), motion::part(ms, 0, 900));
+                at += QPointF(peer.inbound ? -120 : 120, 14) * (1 - come);
+                p.setOpacity(motion::part(ms, 0, 400));
+            }
             // The ring of time connected: a full ring is 24 hours or more.
             const double age = double(qMax<qint64>(0, now_ - peer.connectedAt));
             const double turn = std::min(1., age / 86400.);
-            const QRectF ring(placed.at.x() - r - 4, placed.at.y() - r - 4, 2 * (r + 4), 2 * (r + 4));
+            const QRectF ring(at.x() - r - 4, at.y() - r - 4, 2 * (r + 4), 2 * (r + 4));
             p.setBrush(Qt::NoBrush);
             p.setPen(QPen(withAlpha(line, dim ? 120 : 255), 2));
             p.drawEllipse(ring);
@@ -507,17 +574,67 @@ protected:
                 p.setPen(QPen(withAlpha(secondary, dim ? 90 : 230), 2, Qt::SolidLine, Qt::FlatCap));
                 p.drawArc(ring, 90 * 16, -int(std::lround(turn * 360 * 16)));
             }
-            drawPeer(p, peer.role, placed.at, r, dim, focused || chosen);
+            if (arriving && ms < FormMs + 420) {
+                // Empty until the handshake is over, then it takes its shape.
+                p.setPen(QPen(peerRoleColor(peer.role), 2));
+                p.setBrush(QColor(0x06, 0x1b, 0x22));
+                p.drawEllipse(at, r, r);
+                p.setOpacity(motion::part(ms, FormMs, FormMs + 420));
+                drawPeer(p, peer.role, at, r, dim, focused || chosen);
+                p.setOpacity(motion::part(ms, 0, 400));
+            } else drawPeer(p, peer.role, at, r, dim, focused || chosen);
+            if (arriving && ms > FormMs) {
+                const double wave = motion::part(ms, FormMs, ArrivalMs);
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(motion::faded(peerRoleColor(peer.role), .7 * (1 - wave)), 1.5));
+                p.drawEllipse(at, r + 4 + wave * 16, r + 4 + wave * 16);
+            }
             if (showLabels_ || focused || chosen) {
                 p.setFont(small);
                 p.setPen(dim ? withAlpha(secondary, 110) : (focused ? QColor(0xe8, 0xff, 0xfb) : secondary));
                 const auto text = QStringLiteral("#%1 · %2").arg(peer.id).arg(peer.pingMs ? peerLatencyText(*peer.pingMs) : QStringLiteral("—"));
                 const double gap = r + 8;
-                const QRectF box = peer.inbound ? QRectF(placed.at.x() - gap - 110, placed.at.y() - 8, 110, 16)
-                                                : QRectF(placed.at.x() + gap, placed.at.y() - 8, 110, 16);
+                const QRectF box = peer.inbound ? QRectF(at.x() - gap - 110, at.y() - 8, 110, 16)
+                                                : QRectF(at.x() + gap, at.y() - 8, 110, 16);
                 p.drawText(box, (peer.inbound ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter, text);
             }
+            p.setOpacity(1);
+            if (const double shown = checkShown(peer.id, ms); shown > 0) {
+                // This peer has the block too: read from Core, not guessed.
+                const double side = peer.inbound ? -1 : 1, opacity = dim ? .45 : 1.;
+                const QPointF mark = at + (showLabels_ ? QPointF(side * 24, 17) : QPointF(side * (r + 11), 0));
+                motion::drawCheck(p, mark, .85, shown, motion::faded(blockBlue, opacity));
+                if (showLabels_) {
+                    p.setFont(small);
+                    p.setPen(motion::faded(blockBlue, shown * opacity));
+                    p.drawText(QRectF(peer.inbound ? mark.x() - 90 : mark.x() + 10, mark.y() - 8, 80, 16),
+                               (peer.inbound ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter, QString::number(block_));
+                }
+            }
         }
+        for (const auto& gone : gone_) {
+            if (ms >= DepartureMs) break;
+            const double u = motion::part(ms, 200, 700), left = u * (1 - motion::soft(motion::part(ms, 1800, DepartureMs)));
+            const double side = gone.peer.inbound ? -1 : 1;
+            const QPointF at = gone.at + QPointF(side * 10 * u, 0);
+            p.setOpacity(1 - u);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(line, 2));
+            p.drawEllipse(at, gone.radius + 4, gone.radius + 4);
+            drawPeer(p, gone.peer.role, at, gone.radius, false, false);
+            p.setOpacity(left);
+            QPen empty(quiet, 1.3, Qt::CustomDashLine);
+            empty.setDashPattern({2, 3});
+            p.setPen(empty);
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(gone.at + QPointF(side * 10, 0), 12, 12);
+            p.setFont(small);
+            p.setPen(secondary);
+            const auto text = QStringLiteral("#%1 left · connected %2").arg(gone.peer.id).arg(peerDurationText(gone.lasted));
+            p.drawText(QRectF(std::clamp(gone.at.x() + side * 10 - 110, 4., std::max(4., width() - 224.)), gone.at.y() + 16, 220, 16), Qt::AlignCenter, text);
+            p.setOpacity(1);
+        }
+        drawTotals(p, small);
         if (hasFocus() && selected_ < 0 && !placed_.empty()) {
             p.setPen(QPen(withAlpha(mint, 120), 1, Qt::DotLine));
             p.setBrush(Qt::NoBrush);
@@ -525,14 +642,302 @@ protected:
         }
     }
 
-private:
     static constexpr double CoreRadius = 30;
     static constexpr double Pi = 3.14159265358979323846;
     struct Placed {
         size_t index;
         QPointF at;
         double radius;
+        QPointF from; // where it was drawn before the peers around it changed
     };
+
+    static constexpr int PacketMs = 900, CubeMs = 800, ArrivalMs = 3500, FormMs = 2600, DepartureMs = 2500, GlideMs = 900, GlideAfterDepartureMs = 800;
+    static constexpr size_t MostPackets = 40; // the heaviest ones: a crowded map stays light, and the total stays true
+    struct Packet { qint64 peer; size_t kind; bool in; qint64 bytes; int from; };
+    struct Cube { qint64 peer; bool in; int from; };
+    struct Gone { PeerFacts peer; QPointF at; double radius; qint64 lasted; };
+
+    // ---- What changed between two readings ----
+    // How long the movement lasts; 0 when nothing moves.
+    int compare(const std::vector<PeerFacts>& was, qint64 before, const QHash<qint64, QPointF>& drawnAt)
+    {
+        packets_.clear(); cubes_.clear(); gone_.clear(); arrived_.clear(); carrying_.clear(); newChecks_.clear();
+        blockArrived_ = -1;
+        inboundBefore_ = outboundBefore_ = 0;
+        for (const auto& placed : placed_) (was[placed.index].inbound ? inboundBefore_ : outboundBefore_)++;
+        QHash<qint64, const PeerFacts*> old;
+        for (const auto& peer : was) old.insert(peer.id, &peer);
+        // The same number after a restart of Core is another connection.
+        const auto same = [&](const PeerFacts& peer) {
+            const auto* found = old.value(peer.id);
+            return found && found->connectedAt == peer.connectedAt ? found : nullptr;
+        };
+        const auto kept = std::count_if(peers_.begin(), peers_.end(), [&](const auto& peer) { return same(peer) != nullptr; });
+        const auto pause = now_ - before;
+        const bool comparable = haveReading_ && pause >= 0 && pause <= 30 && (kept > 0 || was.empty() || peers_.empty());
+        const bool first = !std::exchange(haveReading_, true) || (kept == 0 && !was.empty());
+        received_ = sent_ = 0;
+        elapsed_ = first ? -1 : pause;
+        for (const auto& peer : peers_)
+            if (const auto* past = same(peer)) {
+                received_ = peerAddBytes(received_, qMax<qint64>(0, peer.received - past->received));
+                sent_ = peerAddBytes(sent_, qMax<qint64>(0, peer.sent - past->sent));
+            }
+        qint64 height = -1;
+        for (const auto& peer : peers_) height = std::max(height, peer.commonBlock);
+        const bool newBlock = comparable && commonHeight_ >= 0 && height > commonHeight_;
+        commonHeight_ = height;
+        if (!comparable) { block_ = -1; return 0; }
+
+        int end = 0;
+        QSet<qint64> hasBefore;
+        if (newBlock) block_ = height;
+        else if (block_ >= 0 && (height != block_ || now_ - checkedAt_ > 60)) block_ = -1;
+        else if (block_ >= 0) for (const auto& peer : was) if (peer.commonBlock >= block_) hasBefore.insert(peer.id);
+        // More than 20 peers on a side: they take their place at once, as before; only the packets move.
+        const auto inbound = std::count_if(peers_.begin(), peers_.end(), [](const auto& peer) { return peer.inbound; });
+        const bool crowd = std::max<qint64>(inbound, qint64(peers_.size()) - inbound) > 20;
+        QSet<qint64> given, handed;
+        if (block_ >= 0) {
+            if (newBlock) {
+                for (const auto& peer : peers_) if (const auto* past = same(peer); past && peer.lastBlockAt > past->lastBlockAt) {
+                    cubes_.push_back({peer.id, true, 0});
+                    given.insert(peer.id);
+                }
+                blockArrived_ = given.isEmpty() ? 0 : CubeMs - 50;
+                end = blockArrived_ + 900;
+            }
+            int turn = 0;
+            for (const auto& peer : peers_) {
+                if (peer.commonBlock < block_ || hasBefore.contains(peer.id)) continue;
+                const auto* past = same(peer);
+                const bool fromHere = past && !given.contains(peer.id) && peer.blockBytesSent > past->blockBytesSent;
+                const int leaves = (newBlock ? blockArrived_ + 250 : 0) + std::min(turn, 6) * 120;
+                if (fromHere) { cubes_.push_back({peer.id, false, leaves}); handed.insert(peer.id); }
+                newChecks_.insert(peer.id, given.contains(peer.id) ? 0 : leaves + (fromHere ? CubeMs - 100 : 0));
+                end = std::max(end, newChecks_.value(peer.id) + 300);
+                checkedAt_ = now_;
+                ++turn;
+            }
+        }
+        for (const auto& peer : peers_) {
+            const auto* past = same(peer);
+            if (!past) {
+                if (!crowd) { arrived_.insert(peer.id); end = std::max(end, int(ArrivalMs)); }
+                continue;
+            }
+            for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) {
+                const auto in = peer.receivedBy[kind] - past->receivedBy[kind], out = peer.sentBy[kind] - past->sentBy[kind];
+                if (in > 0 && !(kind == 1 && given.contains(peer.id))) packets_.push_back({peer.id, kind, true, in, 0});
+                if (out > 0 && !(kind == 1 && handed.contains(peer.id))) packets_.push_back({peer.id, kind, false, out, 0});
+            }
+        }
+        if (packets_.size() > MostPackets) {
+            std::nth_element(packets_.begin(), packets_.begin() + MostPackets, packets_.end(), [](const auto& a, const auto& b) { return a.bytes > b.bytes; });
+            packets_.resize(MostPackets);
+        }
+        const double step = packets_.size() > 1 ? std::min(150., 900. / double(packets_.size() - 1)) : 0;
+        for (size_t i = 0; i < packets_.size(); ++i) {
+            packets_[i].from = int(step * double(i));
+            carrying_.insert(packets_[i].peer);
+            end = std::max(end, packets_[i].from + PacketMs + 320);
+        }
+        QSet<qint64> now;
+        for (const auto& peer : peers_) if (same(peer)) now.insert(peer.id);
+        for (const auto& peer : was)
+            if (!crowd && !now.contains(peer.id) && drawnAt.contains(peer.id)) {
+                gone_.push_back({peer, drawnAt.value(peer.id), nodeRadius_, now_ - peer.connectedAt});
+                end = std::max(end, int(DepartureMs));
+            }
+        readMs_ = std::max(1, end);
+        return end;
+    }
+    // Only what moves is painted again: the links that carry something, this node, and the ends of the new checks.
+    QRegion moving() const
+    {
+        QRegion region(QRectF(center_.x() - CoreRadius - 32, center_.y() - CoreRadius - 32, 2 * CoreRadius + 64, 2 * CoreRadius + 64).toAlignedRect());
+        const auto add = [&](QPointF at, double around) {
+            region += QRectF(center_, at).normalized().adjusted(-around, -around, around, around).toAlignedRect();
+        };
+        for (const auto& placed : placed_) {
+            const auto id = peers_[placed.index].id;
+            if (arrived_.contains(id)) { add(drawn(placed), 40); region += QRectF(drawn(placed).x() - 260, drawn(placed).y() - 40, 520, 84).toAlignedRect(); }
+            else if (carrying_.contains(id) || newChecks_.contains(id)) { add(drawn(placed), 30); region += QRectF(drawn(placed).x() - 120, drawn(placed).y() - 12, 240, 40).toAlignedRect(); }
+        }
+        for (const auto& cube : cubes_) if (const auto* placed = placedFor(cube.peer)) add(drawn(*placed), 30);
+        for (const auto& gone : gone_) { add(gone.at, 40); region += QRectF(gone.at.x() - 240, gone.at.y() - 30, 480, 70).toAlignedRect(); }
+        if (inboundBefore_ + outboundBefore_ != int(placed_.size()) || !gone_.empty() || !arrived_.isEmpty()) region += QRect(0, 6, width(), 24);
+        return region & rect();
+    }
+    void glideFrom(const QHash<qint64, QPointF>& drawnAt)
+    {
+        bool moves = false;
+        for (auto& placed : placed_) {
+            const auto id = peers_[placed.index].id;
+            if (arrived_.contains(id) || !drawnAt.contains(id)) continue;
+            placed.from = drawnAt.value(id);
+            moves |= std::hypot(placed.from.x() - placed.at.x(), placed.from.y() - placed.at.y()) > .5;
+        }
+        glideDelay_ = gone_.empty() ? 0 : GlideAfterDepartureMs;
+        waiting_ = false;
+        if (!moves || !showLabels_ || !motion::Motion::possible(this)) { settle(); return; }
+        // A peer never slides away from under the mouse: the others wait with it until the mouse leaves it.
+        if (hovered_ >= 0 && drawnAt.contains(hovered_)) { waiting_ = true; return; }
+        glide_.play(glideDelay_ + GlideMs, QEasingCurve::Linear);
+    }
+    void releaseGlide()
+    {
+        if (!waiting_ || hovered_ >= 0) return;
+        waiting_ = false;
+        glideDelay_ = 0;
+        glide_.play(GlideMs, QEasingCurve::Linear);
+    }
+    void settle() { waiting_ = false; for (auto& placed : placed_) placed.from = placed.at; }
+    QPointF drawn(const Placed& placed) const
+    {
+        if (waiting_) return placed.from;
+        if (!glide_.moving()) return placed.at;
+        const double ms = glide_.at() * (glideDelay_ + GlideMs);
+        return placed.from + (placed.at - placed.from) * motion::eased(motion::standard(), motion::part(ms, glideDelay_, glideDelay_ + GlideMs));
+    }
+    double checkShown(qint64 id, double ms) const
+    {
+        if (block_ < 0) return 0;
+        if (const auto at = newChecks_.constFind(id); at != newChecks_.constEnd()) return motion::part(ms, *at, *at + 300);
+        const auto peer = std::find_if(peers_.begin(), peers_.end(), [id](const auto& p) { return p.id == id; });
+        return peer != peers_.end() && peer->commonBlock >= block_ ? 1. : 0.;
+    }
+
+    // ---- Drawing ----
+    std::pair<QPointF, QPointF> linkEnds(QPointF at, double radius) const
+    {
+        const QPointF direction = unit(at - center_);
+        return {center_ + direction * (CoreRadius + 2), at - direction * (radius + 1)};
+    }
+    // The link between two shares of its length (a link that breaks keeps its two ends).
+    void drawLink(QPainter& p, const PeerFacts& peer, QPointF at, double radius, bool dim, double opacity = 1, double until = 1, double again = 1) const
+    {
+        const QColor quiet(0x6f, 0x92, 0x96), secondary(0x9f, 0xc4, 0xc4);
+        const auto [from, to] = linkEnds(at, radius);
+        const QPointF direction = unit(at - center_);
+        const double width = linkWidth(peer.exchanged()) * (showLabels_ ? 1. : .55);
+        p.setOpacity(opacity);
+        const auto piece = [&, from = from, to = to](double start, double end) {
+            if (start < std::min(end, until)) p.drawLine(from + (to - from) * start, from + (to - from) * std::min(end, until));
+            if (std::max(start, again) < end) p.drawLine(from + (to - from) * std::max(start, again), from + (to - from) * end);
+        };
+        if (peer.exchanged() <= 0) {
+            p.setPen(QPen(withAlpha(quiet, dim ? 70 : 160), 1, Qt::DashLine));
+            piece(0, 1);
+        } else {
+            // The link is a bar along its length: each kind of exchange takes its share of the bytes.
+            double start = 0;
+            for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) {
+                const auto bytes = peerAddBytes(peer.sentBy[kind], peer.receivedBy[kind]);
+                if (bytes <= 0) continue;
+                const double share = double(bytes) / double(qMax<qint64>(1, totalByKind(peer)));
+                QPen pen(withAlpha(QColor(QString::fromLatin1(PeerExchangeKindList[kind].color)), dim ? 70 : 230), width);
+                pen.setCapStyle(Qt::FlatCap);
+                p.setPen(pen);
+                piece(start, start + share);
+                start += share;
+            }
+        }
+        if (showLabels_ && until >= 1) { // A crowded map: the side already tells the direction.
+            // A chevron in the middle: away from this node when it connected, towards it when the peer did.
+            const QPointF middle = from + (to - from) * 0.5;
+            const QPointF along = peer.inbound ? -direction : direction, across(-along.y(), along.x());
+            const double half = 3.5 + width / 2;
+            QPainterPath chevron;
+            chevron.moveTo(middle - along * 3 + across * half);
+            chevron.lineTo(middle + along * 3);
+            chevron.lineTo(middle - along * 3 - across * half);
+            p.setPen(QPen(withAlpha(QColor(0x04, 0x16, 0x1b), dim ? 90 : 255), 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(chevron);
+            p.setPen(QPen(withAlpha(secondary, dim ? 80 : 240), 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPath(chevron);
+        }
+        p.setOpacity(1);
+    }
+    // A new connection: the side that opened it draws a dotted line to the other, one round trip, then the real link.
+    void drawHandshake(QPainter& p, const PeerFacts& peer, QPointF at, double radius, bool dim, double ms) const
+    {
+        const double pulled = motion::eased(motion::standard(), motion::part(ms, 650, 1130)), done = motion::soft(motion::part(ms, 2200, FormMs));
+        if (done > 0) drawLink(p, peer, at, radius, dim, done);
+        const auto [from, to] = linkEnds(at, radius);
+        const QPointF opener = peer.inbound ? to : from, other = peer.inbound ? from : to;
+        QPen pen(withAlpha(QColor(0x6f, 0x92, 0x96), int(230 * (1 - done))), 1.2, Qt::CustomDashLine);
+        pen.setDashPattern({2.5, 2.5});
+        p.setPen(pen);
+        if (pulled > 0 && done < 1) p.drawLine(opener, opener + (other - opener) * pulled);
+        for (const auto& [starts, a, b] : {std::tuple{1200., opener, other}, std::tuple{1650., other, opener}}) {
+            const double u = (ms - starts) / 420;
+            if (u <= 0 || u >= 1) continue;
+            const QPointF spot = a + (b - a) * motion::soft(u);
+            motion::drawGlow(p, spot, 12, QColor(0x9f, 0xc4, 0xc4), .8);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0xe8, 0xff, 0xfb));
+            p.drawEllipse(spot, 3.2, 3.2);
+        }
+    }
+    static QColor blockColor() { return QColor("#6ea8ff"); }
+    // The packets and the blocks on their way; says how much this node lights up when one reaches it (0 to 1).
+    double drawPackets(QPainter& p, double ms) const
+    {
+        double received = 0;
+        for (const auto& packet : packets_) {
+            const double u = (ms - packet.from) / PacketMs;
+            const auto* placed = placedFor(packet.peer);
+            if (packet.in) received = std::max(received, motion::bump(ms, packet.from + PacketMs - 100, packet.from + PacketMs + 320));
+            if (u <= 0 || u >= 1 || !placed) continue;
+            const auto [from, to] = linkEnds(drawn(*placed), placed->radius);
+            const double head = motion::soft(u), weight = std::log10(double(packet.bytes));
+            const double length = std::clamp(.05 + weight / 24, .06, .32), tail = std::max(0., head - length);
+            const auto along = [&](double x) { return packet.in ? to + (from - to) * x : from + (to - from) * x; };
+            const double edge = std::min(1., std::min(u, 1 - u) * 8), width = std::clamp(weight * 1.15, 3., 7.) * (showLabels_ ? 1. : .6);
+            const QColor color(QString::fromLatin1(PeerExchangeKindList[packet.kind].color));
+            motion::drawGlow(p, along(head), width * 2.6, color, .55 * edge);
+            p.setPen(QPen(motion::faded(color, .95 * edge), width, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(along(tail), along(head));
+        }
+        const QColor blockBlue = blockColor();
+        for (const auto& cube : cubes_) {
+            const double u = (ms - cube.from) / CubeMs;
+            const auto* placed = placedFor(cube.peer);
+            if (u <= 0 || u >= 1 || !placed) continue;
+            const auto [from, to] = linkEnds(drawn(*placed), placed->radius);
+            const QPointF at = cube.in ? to + (from - to) * motion::soft(u) : from + (to - from) * motion::soft(u);
+            const double side = cube.in ? 16 : 12;
+            motion::drawGlow(p, at, side * 1.7, blockBlue, .7);
+            p.setPen(QPen(blockBlue, 1.5));
+            p.setBrush(QColor("#0f2f4e"));
+            p.drawRoundedRect(QRectF(at.x() - side / 2, at.y() - side / 2, side, side), 4, 4);
+        }
+        return received;
+    }
+    // What the last two readings say, in figures: right at once, and still there when everything is at rest.
+    void drawTotals(QPainter& p, const QFont& small) const
+    {
+        const QColor quiet(0x6f, 0x92, 0x96), secondary(0x9f, 0xc4, 0xc4);
+        p.setFont(small);
+        const auto line = [&](int above, const QColor& leftColor, const QString& left, const QColor& rightColor, const QString& right) {
+            const QRectF box(14, height() - above, width() - 28, 16);
+            p.setPen(leftColor);
+            p.drawText(box, Qt::AlignLeft | Qt::AlignVCenter, left);
+            p.setPen(rightColor);
+            p.drawText(box, Qt::AlignRight | Qt::AlignVCenter, right);
+        };
+        if (elapsed_ >= 0)
+            line(20, quiet, elapsed_ > 0 ? QStringLiteral("Since the last reading, %1 ago").arg(peerDurationText(elapsed_)) : QStringLiteral("Since the last reading"),
+                 secondary, QStringLiteral("↓ %1   ↑ %2").arg(peerBytesText(received_), peerBytesText(sent_)));
+        if (block_ < 0) return;
+        int have = 0, known = 0;
+        for (const auto& peer : peers_)
+            if (peer.commonBlock >= 0) { ++known; have += peer.commonBlock >= block_; }
+        line(38, QColor(0xe8, 0xff, 0xfb), QStringLiteral("Block %1").arg(block_), secondary,
+             QStringLiteral("%1 of %2 peer%3 %4 it").arg(have).arg(known).arg(known == 1 ? "" : "s", known == 1 ? "has" : "have"));
+    }
 
     static QColor withAlpha(QColor color, int alpha)
     {
@@ -571,7 +976,8 @@ private:
         qint64 best = -1;
         double nearest = 1e9;
         for (const auto& placed : placed_) {
-            const double distance = std::hypot(at.x() - placed.at.x(), at.y() - placed.at.y());
+            const auto spot = drawn(placed);
+            const double distance = std::hypot(at.x() - spot.x(), at.y() - spot.y());
             if (distance <= std::max(placed.radius + 5, 10.) && distance < nearest) {
                 nearest = distance;
                 best = peers_[placed.index].id;
@@ -606,6 +1012,9 @@ private:
 
     void relayout()
     {
+        waiting_ = false;
+        glide_.finish();
+        ++layouts_;
         placed_.clear();
         focusDirty_ = true;
         center_ = QPointF(width() / 2., 44 + (height() - 44) / 2.);
@@ -626,7 +1035,7 @@ private:
             });
             crowd = std::max(crowd, side.size());
         }
-        const double nodeRadius = crowd <= 16 ? 8. : crowd <= 48 ? 6. : 4.;
+        const double nodeRadius = nodeRadius_ = crowd <= 16 ? 8. : crowd <= 48 ? 6. : 4.;
         showLabels_ = crowd <= 20;
         for (int s = 0; s < 2; ++s) {
             const auto& side = sides[s];
@@ -638,7 +1047,8 @@ private:
                 const double angle = s == 0 ? centre - offset : centre + offset;
                 const double r = peer.pingMs ? radiusFor(*peer.pingMs) : outer_;
                 anyUnmeasured_ |= !peer.pingMs.has_value();
-                placed_.push_back({side[k], center_ + QPointF(std::cos(angle), std::sin(angle)) * r, nodeRadius});
+                const QPointF at = center_ + QPointF(std::cos(angle), std::sin(angle)) * r;
+                placed_.push_back({side[k], at, nodeRadius, at});
             }
         }
         update();
@@ -679,6 +1089,21 @@ private:
     qint64 now_{}, hovered_{-1}, selected_{-1}, lastFocus_{-2};
     std::optional<QPointF> mouse_;
     bool showLabels_{true}, anyUnmeasured_{}, focusDirty_{true};
+
+    // The last two readings, compared.
+    std::vector<Packet> packets_;
+    std::vector<Cube> cubes_;
+    std::vector<Gone> gone_;
+    QSet<qint64> arrived_, carrying_;
+    QHash<qint64, int> newChecks_; // peer -> when its check is drawn, in this movement
+    qint64 received_{}, sent_{}, elapsed_{-1}, commonHeight_{-1}, block_{-1}, checkedAt_{};
+    int blockArrived_{-1}, inboundBefore_{}, outboundBefore_{}, readMs_{1}, glideDelay_{};
+    double nodeRadius_{8};
+    bool haveReading_{}, waiting_{};
+    quint64 layouts_{};
+    QPixmap scene_;
+    QString sceneShown_;
+    motion::Motion read_{this}, glide_{this};
 };
 
 // ---- What a peer exchanges, one bar per kind ------------------------------------------------------------------------

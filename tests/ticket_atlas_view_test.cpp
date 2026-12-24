@@ -128,6 +128,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
         need(last()>=505&&last()<=560,"the bar ends at the newest ticket of the search under way");
         view.setTableStages(rows(720),genesis);need(last()>=720&&last()<=800,"the bar follows a newer ticket at once");
         view.setTableStages(rows(505),genesis);need(last()>=505&&last()<=560,"a bar far wider than its tickets closes in again");
+        view.setTableStages(rows(300),genesis,false);need(last()>=505&&last()<=560,"a filter or another page does not hide the tickets of the others");
         view.setTableStages({},{});view.setSettledFrom(std::nullopt);view.focusActive();
     }
     settle(400);

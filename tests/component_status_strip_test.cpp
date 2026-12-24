@@ -11,6 +11,7 @@
 #include <QTableWidget>
 #include <QThread>
 #include <iostream>
+#include "paints_at_rest.h"
 int main(int argc,char** argv){
  QApplication app(argc,argv);pgn::ui::ComponentVersionsContext context;context.fetchOnOpen=false;
  if(argc>=3&&QString::fromLocal8Bit(argv[1])=="--profile-rebind"){
@@ -124,8 +125,38 @@ int main(int argc,char** argv){
   if(!status->rect().contains(updates->geometry()))return 3;
   if(status->geometry().right()>=window.width()||network->width()<180)return 4;
  }
+ // Model 12A: the light turns only while a check runs, the words swap, and the button fills with real bytes.
+ auto* button=static_cast<pgn::ui::UpdateButton*>(updates);
+ const QString shots=argc>1?QString::fromLocal8Bit(argv[1]):QString();
+ const auto shoot=[&](const char* name){if(shots.isEmpty())return;QDir().mkpath(shots);QImage image(updates->size()*3,QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(3);image.fill(QColor("#071820"));updates->render(&image);image.save(shots+"/"+name+".png");};
+ const auto settle=[&]{button->swapMotion().finish();button->fillMotion().finish();app.processEvents();};
+ updates->setFocusPolicy(Qt::NoFocus);updates->clearFocus();
+ settle();if(button->lightMotion().moving())return 19;
+ status->presentUpdateChecking();if(!button->lightMotion().moving()||!button->swapMotion().moving()||updates->text()!="Updates · checking")return 20;
+ button->swapMotion().hold(90);button->lightMotion().hold(300);shoot("maj-verification-1");button->swapMotion().finish();button->lightMotion().hold(760);shoot("maj-verification-2");
+ status->presentPublished(signedCatalog);if(button->lightMotion().moving()||!button->swapMotion().moving())return 21;
+ settle();const auto rest=updates->grab().toImage();
+ if(PaintsAtRest::during(updates,1000)!=0)return 31;
+ status->presentPublished(signedCatalog);if(button->swapMotion().moving())return 22;
+ auto older=signedCatalog;auto rows=older.value("components").toArray();auto first=rows[0].toObject();first.insert("version","2026.12.30.1");rows[0]=first;older.insert("components",rows);
+ status->presentPublished(older);button->swapMotion().hold(200);shoot("maj-disponible");settle();shoot("maj-disponible-fin");
  updates->click();app.processEvents();
- if(!status->findChild<QDialog*>("pgn-component-versions"))return 18;
+ auto* dialog=status->findChild<pgn::ui::ComponentVersionsDialog*>("pgn-component-versions");
+ if(!dialog)return 18;
+ const auto bytes=[&](const char* stage,double done,double total){dialog->presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage",stage},{"component",""},{"completed",done},{"total",total}});app.processEvents();};
+ bytes("download",4820000,48200000);const int wide=updates->width();if(updates->text()!="Updates · 4.8 of 48.2 MB")return 23;
+ settle();if(qAbs(button->shownPart()-.1)>.001)return 24;
+ bytes("download",28920000,48200000);if(updates->text()!="Updates · 28.9 of 48.2 MB"||!button->fillMotion().moving())return 25;
+ button->fillMotion().hold(70);if(button->shownPart()<=.1||button->shownPart()>=.6)return 26;shoot("maj-octets");settle();
+ bytes("download",48200000,48200000);settle();if(updates->width()!=wide)return 27;
+ {QImage image(updates->size(),QImage::Format_ARGB32_Premultiplied);QElapsedTimer clock;clock.start();for(int i=0;i<300;++i)updates->render(&image);std::cout<<"updates button: "<<clock.nsecsElapsed()/300/1000<<" us each\n";}
+ auto* install=dialog->findChild<QPushButton*>("pgn-components-install");
+ dialog->setProperty("pgn_update_progress",QVariant{});install->show();install->setEnabled(true);app.processEvents();
+ if(updates->text()!="Updates · ready to install")return 28;
+ button->swapMotion().hold(200);shoot("maj-pret");settle();shoot("maj-pret-fin");
+ if(PaintsAtRest::during(updates,1000)!=0)return 32;
+ install->hide();app.processEvents();if(updates->text()!="Updates · 1 available")return 29;
+ status->presentPublished(signedCatalog);settle();if(updates->grab().toImage()!=rest)return 30;
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));window.resize(1280,60);app.processEvents();if(!window.grab().save(QString::fromLocal8Bit(argv[1])+"/component-footer.png"))return 5;}
  std::cout<<"PASS: single update button, four installed versions, same component dialog, checked/outdated/error states and 800/1280/1920 layout.\n";
 }

@@ -1,6 +1,7 @@
 #include "ui/calm_motion.h"
 #include "ui/wallet_flow.h"
 #include "ui/gap_flow_motion.h"
+#include "ui/motion_paint.h"
 #include "ui/wallet_contacts.h"
 #include "ui/wallet_widgets.h"
 #include "wallet/exact_rpc_money.h"
@@ -30,14 +31,15 @@ double along(double from, double to, qint64 movedAt, qint64 now, int duration)
 {
     return from + (to - from) * ease(double(now - movedAt) / duration);
 }
+constexpr int LeftMs = 2100; // "-12.5" above the balance
 double stepPlace(WalletFlowModel::Step step) { return std::array{.12, .40, .68, 1.}[std::size_t(step)]; }
 }
 
 // ---- The facts -----------------------------------------------------------------------------------------------------
 double WalletFlowModel::Reward::place(qint64 now) const { return along(from, to, movedAt, now, isNew ? EnterMs : MoveMs); }
-double WalletFlowModel::Payment::place(qint64 now) const { return along(from, place_, movedAt, now, MoveMs); }
+double WalletFlowModel::Payment::place(qint64 now) const { return along(from, place_, movedAt, now, incoming ? MoveMs : StepMs); }
 void WalletFlowModel::forget() { *this = {}; }
-bool WalletFlowModel::waitingPayment() const { return std::ranges::any_of(payments_, [](const Payment& one) { return one.step != Step::Settled; }); }
+bool WalletFlowModel::waitingPayment() const { return std::ranges::any_of(payments_, [](const Payment& one) { return one.incoming ? one.step != Step::Settled : one.step < Step::InBlock; }); }
 qint64 WalletFlowModel::ripening() const { qint64 sum = 0; for (const auto& one : rewards_) sum += one.amount; return sum; }
 std::optional<qint64> WalletFlowModel::readyAt(const Reward& reward, qint64 nowSeconds) const
 {
@@ -54,7 +56,8 @@ bool WalletFlowModel::moving(qint64 now) const
     const auto fresh = [now](qint64 at, int duration) { return at >= 0 && now - at < duration; };
     if (fresh(blockAt_, BlockMs) || (arrival_ && fresh(arrival_->at, ArrivalMs))) return true;
     for (const auto& one : rewards_) if (one.from != one.to && fresh(one.movedAt, one.isNew ? EnterMs : MoveMs)) return true;
-    for (const auto& one : payments_) if (one.from != one.place_ && fresh(one.movedAt, MoveMs)) return true;
+    for (const auto& one : payments_) if ((one.from != one.place_ && fresh(one.movedAt, MoveMs)) || (!one.incoming && fresh(one.toldAt, ToldMs))) return true;
+    for (const auto& one : ripe_) if (fresh(one.at, RipeMs)) return true;
     return false;
 }
 void WalletFlowModel::read(const Reading& reading, qint64 now)
@@ -92,6 +95,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
             one.out = entry.value("vout").toInt();
             one.incoming = category == "receive";
             one.confirmations = confirmations;
+            one.height = confirmations > 0 ? entry.value("blockheight").toInteger() : 0;
             one.amount = std::abs(amount);
             one.time = time;
             // Of a payment received, the wallet knows the address it arrived on, and not who sent it.
@@ -109,7 +113,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
     for (const auto& before : payments_) {
         if (std::ranges::any_of(payments, [&](const Payment& one) { return one.is(before); })) continue;
         if (confirmed.value(before.txid) < (before.incoming ? 1 : PaymentDepth) || payments.size() == MostPayments) continue;
-        if (before.step == Step::Settled && now - before.movedAt > ArrivalMs) continue;
+        if (before.step == Step::Settled && now - before.toldAt > ArrivalMs) continue;
         auto one = before;
         one.confirmations = confirmed.value(before.txid);
         if (before.incoming && before.step != Step::Settled) landed += one.amount;
@@ -139,17 +143,28 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
         rewards.append(one);
     }
     // A reward that ripened between two readings has just entered the balance.
+    ripe_.removeIf([now](const Ripe& one) { return now - one.at >= RipeMs; });
+    bool ripened = false;
     for (const auto& old : rewards_)
-        if (std::ranges::any_of(reading.entries, [&](const QJsonObject& entry) { return entry.value("txid") == old.txid && entry.value("category") == "generate"; })) landed += old.amount;
+        if (std::ranges::any_of(reading.entries, [&](const QJsonObject& entry) { return entry.value("txid") == old.txid && entry.value("category") == "generate"; })) {
+            landed += old.amount;
+            ripe_.append({old, now});
+            ripened = true;
+        }
     for (auto& one : payments) {
         const auto before = std::ranges::find_if(payments_, [&](const Payment& old) { return old.is(one); });
-        // In a block, it goes on to the end with each block that covers it.
-        one.place_ = one.step == Step::InBlock ? std::lerp(stepPlace(Step::InBlock), 1., double(one.confirmations - 1) / (PaymentDepth - 1)) : stepPlace(one.step);
+        // Sent, it stays in its block, and the blocks that cover it come one by one after it.
+        one.place_ = one.incoming ? stepPlace(one.step) : stepPlace(std::min(one.step, Step::InBlock));
         const bool same = before != payments_.end() && before->place_ == one.place_;
         one.from = same ? before->from : before != payments_.end() ? before->place(now) : known_ ? 0 : one.place_;
-        one.movedAt = same ? before->movedAt : now;
+        one.isNew = before != payments_.end() ? before->isNew && before->step == one.step : known_;
+        one.movedAt = same ? before->movedAt : one.isNew && !one.incoming ? now + SignMs : now;
+        const bool told = before == payments_.end() ? known_ : before->step != one.step || before->confirmations != one.confirmations;
+        one.toldAt = told ? now : before != payments_.end() ? before->toldAt : -1;
+        one.was = told ? before != payments_.end() ? before->step : Step::Sent : before != payments_.end() ? before->was : one.step;
+        one.confirmedBefore = told ? before != payments_.end() ? before->confirmations : 0 : before != payments_.end() ? before->confirmedBefore : one.confirmations;
     }
-    if (landed > 0) arrival_ = Arrival{landed, now};
+    if (landed > 0) arrival_ = Arrival{landed, ripened ? now + RipeMs - 200 : now}; // the coin is on its way there
     else if (arrival_ && now - arrival_->at > ArrivalMs) arrival_.reset();
     if (block) blockAt_ = now;
     confirmations_ = std::move(confirmed);
@@ -176,7 +191,7 @@ WalletFlowView::WalletFlowView(const QString& unit, bool paymentsOnly, QWidget* 
     describe();
 }
 QString WalletFlowView::money(qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)); }
-bool WalletFlowView::animated() { return !calmMotion(); }
+bool WalletFlowView::animated() { return !calmMotion() && !walletAmountsHidden(); }
 void WalletFlowView::read(WalletFlowModel::Reading reading)
 {
     model_.read(reading, milliseconds_());
@@ -261,8 +276,8 @@ void WalletFlowView::paintEvent(QPaintEvent*)
     p.setPen(QPen(hasFocus() ? Living : QColor("#17434d"), 1));
     p.setBrush(QColor("#061b22"));
     p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 8, 8);
-    const auto now = milliseconds_();
     const bool live = animated();
+    const auto now = milliseconds_() + (live ? 0 : 3'600'000); // nothing moves: everything is at its end already
     const double seconds = live ? now / 1000. : 0;
     if (!paymentsOnly_) drawRewards(p, now, seconds, live);
     drawPayments(p, now, seconds, live);
@@ -275,6 +290,7 @@ void WalletFlowView::paintEvent(QPaintEvent*)
         p.fillRect(QRectF(x - 110, 2, 116, height() - 4), wave);
     }
     drawHeart(p, now);
+    if (!paymentsOnly_) drawRipe(p, now);
 }
 void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool live)
 {
@@ -313,6 +329,18 @@ void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool l
     }
     double largest = 1;
     for (const auto& one : model_.rewards()) largest = std::max(largest, double(one.amount));
+    // The rewards have the ring of their 101 blocks where there is the room for it; the next one to ripen always has it.
+    QSet<QString> ringed, counted;
+    QList<const WalletFlowModel::Reward*> way;
+    for (const auto& one : model_.rewards()) way.append(&one);
+    std::ranges::sort(way, std::greater{}, &WalletFlowModel::Reward::to);
+    double last = 1e9;
+    for (qsizetype i = 0; i < way.size(); ++i) {
+        const double x = std::lerp(x0, x1, way[i]->to), next = i + 1 < way.size() ? std::lerp(x0, x1, way[i + 1]->to) : -1e9;
+        if (!i || (last - x > 26 && x - next > 26)) ringed.insert(way[i]->txid);
+        if (last - x > 66 && x - next > 66 && x > x0 + 28) counted.insert(way[i]->txid);
+        last = x;
+    }
     for (const auto& one : model_.rewards()) {
         const double u = one.place(now), seed = flowSeed(std::uint32_t(qHash(one.txid)));
         const double radius = 3.2 + 4.3 * std::sqrt(double(one.amount) / largest);
@@ -328,6 +356,21 @@ void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool l
                 p.setPen(QPen(faded(color, .5 * (1 - done)), radius * .9, Qt::SolidLine, Qt::RoundCap));
                 p.drawLine(QPointF(std::lerp(x0, x1, std::max(one.from, u - .03)), at.y()), at);
             }
+        }
+        // Its ring closes with the blocks: one stroke for each, and the coin is free when it is whole.
+        if (ringed.contains(one.txid)) {
+            const QRectF ring(at.x() - radius - 4, at.y() - radius - 4, 2 * radius + 8, 2 * radius + 8);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor("#0d323a"), 2));
+            p.drawEllipse(ring);
+            p.setPen(QPen(faded(color, .95), 2, Qt::SolidLine, Qt::FlatCap));
+            p.drawArc(ring, 90 * 16, -int(std::lround(u * 360 * 16)));
+            const double turn = u * 2 * std::numbers::pi, moved = double(now - one.movedAt) / WalletFlowModel::MoveMs;
+            if (counted.contains(one.txid)) {
+                p.setPen(Quiet);
+                p.drawText(QRectF(std::min(at.x() - 40, x1 - 80), y - 36, 80, 16), Qt::AlignCenter, QString("%1 of %2").arg(one.confirmations).arg(WalletFlowModel::RewardDepth));
+            }
+            if (live && one.from != one.to && moved < 1) motion::drawGlow(p, at + QPointF(std::sin(turn), -std::cos(turn)) * (radius + 4), 9, Living, std::sin(std::numbers::pi * moved));
         }
         const double halo = radius * (3.1 + fresh * 2.5);
         p.setOpacity(hovered_ == one.txid ? 1 : .55 + .45 * fresh);
@@ -349,7 +392,11 @@ void WalletFlowView::drawHeart(QPainter& p, qint64 now)
 {
     const QPointF at(heart(), height() * .56);
     const auto arrival = model_.arrival();
-    const double age = arrival ? double(now - arrival->at) : 1e9, pulse = age < 1600 ? std::sin(std::numbers::pi * age / 1600) : 0;
+    // A payment that has just left is told where it comes from, as an arrival is.
+    const WalletFlowModel::Payment* gone = nullptr;
+    for (const auto& one : model_.payments()) if (one.isNew && !one.incoming && one.toldAt >= 0 && now - one.toldAt < LeftMs) gone = &one;
+    const double age = arrival ? double(now - arrival->at) : 1e9, leftFor = gone ? double(now - gone->toldAt) : 1e9;
+    const double pulse = age >= 0 && age < 1600 ? std::sin(std::numbers::pi * age / 1600) : .5 * motion::bump(leftFor, 300, 1200);
     const double glow = 44 + pulse * 26;
     p.setOpacity(.5 + .5 * pulse);
     p.drawImage(QRectF(at.x() - glow, at.y() - glow, glow * 2, glow * 2), light(Living));
@@ -368,7 +415,14 @@ void WalletFlowView::drawHeart(QPainter& p, qint64 now)
     p.setFont(small);
     p.setPen(Quiet);
     p.drawText(QRectF(at.x() - 60, at.y() + 30, 120, 18), Qt::AlignHCenter | Qt::AlignVCenter, "Your balance");
-    if (arrival && age < WalletFlowModel::ArrivalMs) {
+    if (gone && !(arrival && age < WalletFlowModel::ArrivalMs)) {
+        small.setWeight(QFont::DemiBold);
+        small.setPixelSize(14);
+        p.setFont(small);
+        p.setPen(faded(Leaving, 1.4 * motion::bump(leftFor, 200, LeftMs)));
+        p.drawText(QRectF(at.x() - 110, at.y() - 34 - 14 * ease(leftFor / 900), 220, 20), Qt::AlignHCenter | Qt::AlignVCenter, QString(QChar(0x2212)) + money(gone->amount));
+    }
+    if (arrival && age >= 0 && age < WalletFlowModel::ArrivalMs) {
         small.setWeight(QFont::DemiBold);
         small.setPixelSize(14);
         p.setFont(small);
@@ -417,7 +471,9 @@ void WalletFlowView::drawPayments(QPainter& p, qint64 now, double seconds, bool 
         p.drawLine(QPointF(x0, y), QPointF(x1, y));
         p.setPen(QPen(faded(color, .75), 2, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(QPointF(place(0), y), QPointF(place(u), y));
-        const bool waits = one.step != WalletFlowModel::Step::Settled;
+        const bool waits = one.incoming ? one.step != WalletFlowModel::Step::Settled : one.step < WalletFlowModel::Step::InBlock;
+        const Track track{x0, x1, y, count == 1 ? 32. : std::clamp(gap - 3., 21., 28.), count == 1};
+        if (!one.incoming) drawTrack(p, one, track, now);
         QPointF at(place(u), y);
         if (live && waits) {
             at.ry() += flowNoise(seed, seconds * .6) * 3;
@@ -433,18 +489,141 @@ void WalletFlowView::drawPayments(QPainter& p, qint64 now, double seconds, bool 
         p.drawImage(QRectF(at.x() - 22, at.y() - 22, 44, 44), light(color));
         const int face = count > 2 ? 18 : 22;
         p.drawPixmap(QPointF(at.x() - face / 2., at.y() - face / 2.), contactBadge(one.to, one.color, face));
+        // Signed: a ring around it, drawn when it has just left and kept to its end.
+        if (!one.incoming) {
+            const double signedPart = one.isNew ? motion::part(double(now - one.toldAt), 0, WalletFlowModel::SignMs) : 1;
+            const QRectF ring(at.x() - face / 2. - 3, at.y() - face / 2. - 3, face + 6, face + 6);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(faded(Living, .75), 1.6, Qt::SolidLine, Qt::RoundCap));
+            p.drawArc(ring, 90 * 16, -int(std::lround(ease(signedPart) * 360 * 16)));
+        }
         // Who and how much, on the side the coin has left free.
         const auto told = (one.incoming ? "+" + money(one.amount) : QString(QChar(0x2212)) + money(one.amount) + (one.to.isEmpty() ? QString() : (one.probable ? "  probably " : "  ") + one.to));
         const bool right = at.x() < (x0 + x1) / 2;
         p.setPen(one.incoming ? Living : Bright);
-        p.drawText(QRectF(right ? at.x() + 16 : x0, y - 17, right ? x1 - at.x() - 16 : at.x() - 16 - x0, 16), (right ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter,
-                   QFontMetricsF(small).elidedText(told, Qt::ElideRight, right ? x1 - at.x() - 16 : at.x() - 16 - x0));
+        const double room = right ? (one.incoming ? x1 : std::lerp(x0, x1, stepPlace(WalletFlowModel::Step::InBlock)) + track.side / 2) - at.x() - 16 : at.x() - 16 - x0; // short of the blocks to come
+        p.drawText(QRectF(right ? at.x() + 16 : x0, y - 17, room, 16), (right ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter, QFontMetricsF(small).elidedText(told, Qt::ElideRight, room));
         if (hovered_ == one.txid) { p.setBrush(Qt::NoBrush); p.setPen(QPen(Bright, 1.4)); p.drawEllipse(at, face / 2. + 2, face / 2. + 2); }
-        const QString state = one.step == WalletFlowModel::Step::Settled ? one.incoming ? QString("Arrived. You can spend it.") : QString("Settled. It can't be undone.")
+        const QString state = one.step == WalletFlowModel::Step::Settled ? one.incoming ? QString("Arrived. You can spend it.") : QString("Settled \u00b7 %1 confirmations").arg(WalletFlowModel::PaymentDepth)
             : one.step == WalletFlowModel::Step::InBlock ? QString("In a block. Settled %1").arg(walletClockWords(QDateTime::currentSecsSinceEpoch() + qint64((WalletFlowModel::PaymentDepth - one.confirmations) * model_.blockSeconds())))
             : one.incoming ? QString("On its way to you. You can spend it once it is in a block.")
             : one.step == WalletFlowModel::Step::Seen ? QString("Another node has it. It waits for the next block.") : QString("Sent. Waiting for another node to take it.");
         spots_.append({at, face / 2. + 5, one.txid, QString("%1 %2 %3\n%4").arg(money(one.amount), unit_, one.incoming ? QString("coming in") : one.to.isEmpty() ? one.address.isEmpty() ? QString() : (one.probable ? "probably to " : "to ") + one.address : (one.probable ? "probably to " : "to ") + one.to, state)});
+    }
+}
+
+// A reward that ripens: its ring closes, it lights, and it goes to the balance.
+void WalletFlowView::drawRipe(QPainter& p, qint64 now)
+{
+    const double x0 = 22, x1 = leftEnd(), y = height() * .56;
+    for (const auto& one : model_.ripe()) {
+        const double t = double(now - one.at);
+        if (t < 0 || t >= WalletFlowModel::RipeMs) continue;
+        const double closed = std::lerp(one.reward.to, 1., ease(t / 380)), lit = ease((t - 300) / 250), go = ease((t - 560) / 850), radius = 7.5 + 2.5 * lit;
+        const QPointF at(std::lerp(std::lerp(x0, x1, one.reward.to), heart(), go), y - std::sin(std::numbers::pi * go) * 20);
+        const double seen = 1 - ease((t - 1340) / 160);
+        motion::drawGlow(p, at, 34, Gold, .75 * lit * seen);
+        const QRectF ring(at.x() - radius - 4, at.y() - radius - 4, 2 * radius + 8, 2 * radius + 8);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(faded(Living, seen), 2.4, Qt::SolidLine, Qt::FlatCap));
+        p.drawArc(ring, 90 * 16, -int(std::lround(closed * 360 * 16)));
+        p.setPen(QPen(faded(Bright, .8 * seen), .8));
+        p.setBrush(faded(Gold, seen));
+        p.drawEllipse(at, radius, radius);
+    }
+}
+void WalletFlowView::drawTrack(QPainter& p, const WalletFlowModel::Payment& one, const Track& track, qint64 now)
+{
+    using Step = WalletFlowModel::Step;
+    const auto x = [&](Step step) { return std::lerp(track.x0, track.x1, stepPlace(step)); };
+    const double y = track.y, told = one.toldAt < 0 ? 1e9 : double(now - one.toldAt);
+    const auto since = [&](Step step) { return one.step == step && one.was != step ? told : 1e9; }; // how long ago it got there; long ago when it was there already
+    QFont small("Segoe UI");
+    small.setPixelSize(12);
+    // Another node: it lights when it has asked for the payment.
+    if (one.step >= Step::Seen) {
+        const double t = since(Step::Seen), lit = motion::part(t, 1000, 1300);
+        const double size = track.alone ? 5.5 : 3.6;
+        const QPointF coin(x(Step::Seen), y), node = coin + (track.alone ? QPointF(26, 21) : QPointF(19, 9));
+        p.setPen(QPen(faded(Leaving, .55 * lit), 1.3));
+        p.drawLine(coin + (node - coin) * .5, node);
+        if (t > 560 && t < 1040) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(Leaving);
+            p.drawEllipse(coin + (node - coin) * motion::soft((t - 560) / 460), 2.6, 2.6);
+        }
+        p.setPen(QPen(motion::between(QColor("#256573"), Bright, lit), 1.3));
+        p.setBrush(motion::between(QColor("#0a2830"), Bright, lit));
+        p.drawEllipse(node, size, size);
+        if (const double wave = motion::part(t, 1040, 1800); wave > 0 && wave < 1) {
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(faded(Bright, .6 * (1 - wave)), 1.3));
+            p.drawEllipse(node, size + wave * 13, size + wave * 13);
+        }
+        if (track.alone) {
+            p.setFont(small);
+            p.setPen(faded(Quiet, lit));
+            p.drawText(QRectF(node.x() + 11, node.y() - 9, 110, 18), Qt::AlignLeft | Qt::AlignVCenter, "another node");
+        }
+    }
+    // Its block closes around it. The first block counts for one confirmation, five others follow.
+    const double t = since(Step::InBlock), side = track.side, here = one.step >= Step::InBlock ? motion::part(t, 200, 500) : 0, closed = motion::part(t, 640, 1060);
+    const double end = x(Step::Settled), start = x(Step::InBlock) + side / 2 + 6, pitch = (end - 16 - start) / 5, wide = std::clamp(pitch - 5, 3., 26.), tall = std::min(wide * .82, side * .6);
+    const int confirmations = std::clamp(one.confirmations, 0, WalletFlowModel::PaymentDepth);
+    const bool grown = one.confirmations > one.confirmedBefore;
+    if (here > 0) {
+        const QRectF block(x(Step::InBlock) - side / 2, y - side / 2, side, side);
+        p.setPen(closed > 0 ? QPen(Qt::NoPen) : QPen(faded(QColor("#3fb89a"), .9 * here), 1.3, Qt::DashLine));
+        p.setBrush(faded(motion::between(QColor("#0a2830"), QColor("#1b1c0c"), closed), .95 * here));
+        p.drawRoundedRect(block, 6, 6);
+        motion::drawEdge(p, block, 6, 0, motion::soft(closed), Gold, 1.8);
+        p.setFont(small);
+        if (track.alone && one.height > 0) {
+            p.setPen(faded(motion::between(Living, Gold, closed), here));
+            p.drawText(QRectF(block.center().x() - 50, block.top() - 18, 100, 16), Qt::AlignCenter, QString::number(one.height));
+        }
+    }
+    int fresh = 0;
+    double settledFrom = -1;
+    for (int i = 0; i < 5; ++i) {
+        const QRectF box(start + i * pitch + (pitch - wide) / 2, y - tall / 2, wide, tall);
+        if (i + 2 > confirmations) {
+            p.setPen(QPen(faded(Quiet, .38), 1, Qt::DotLine));
+            p.setBrush(QColor("#061b22"));
+            p.drawRoundedRect(box, 3, 3);
+            continue;
+        }
+        const bool now_ = grown && i + 2 > one.confirmedBefore;
+        const double from = (one.was < Step::InBlock ? 1100 : 0) + (now_ ? fresh++ : 0) * WalletFlowModel::NextBlockMs, age = now_ ? told - from : 1e9;
+        const double u = motion::part(age, 0, 300), shine = 1 - motion::part(age, 0, 1000);
+        settledFrom = age - 300;
+        p.setPen(QPen(faded(Living, u), 2));
+        p.drawLine(QPointF(box.left() - (pitch - wide), y), QPointF(box.left() - (pitch - wide) * (1 - u), y));
+        p.setPen(QPen(faded(motion::between(Living, Gold, shine), std::max(u, .2)), 1.2 + shine));
+        p.setBrush(QColor("#0a2830"));
+        p.drawRoundedRect(box, 3, 3);
+        if (shine > 0 && u > 0) motion::drawGlow(p, box.center(), 20, Gold, shine * .5);
+    }
+    // The end of the way: an empty circle, then the check.
+    const double done = one.step == Step::Settled ? motion::part(settledFrom, 0, 450) : 0;
+    p.setPen(QPen(motion::between(QColor("#256573"), Living, done), 1.5));
+    p.setBrush(done > 0 ? motion::between(QColor("#061b22"), QColor("#0f4138"), done) : QColor("#061b22"));
+    p.drawEllipse(QPointF(end, y), 9, 9);
+    motion::drawCheck(p, QPointF(end, y), .9, done, Living, 2);
+    if (const double wave = motion::part(settledFrom, 100, 950); one.step == Step::Settled && wave > 0 && wave < 1) {
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(faded(Living, .7 * (1 - wave)), 1.8));
+        p.drawEllipse(QPointF(end, y), 9 + wave * 15, 9 + wave * 15);
+    }
+    if (here > 0) {
+        const bool settled = one.step == Step::Settled;
+        const auto words = settled ? QString("Settled \u00b7 %1 confirmations").arg(WalletFlowModel::PaymentDepth) : QString("%1 of %2 confirmations").arg(confirmations).arg(WalletFlowModel::PaymentDepth);
+        const double left = track.alone ? x(Step::InBlock) + 26 : start; // the height of the block has the rest of this line
+        const QRectF line(left, y - side / 2 - 2 - 16 * track.alone, end + 14 - left, 16);
+        const QFontMetricsF metrics(small);
+        p.setFont(small);
+        p.setPen(faded(settled ? Living : Quiet, here));
+        p.drawText(track.alone ? line : line.translated(0, -2), Qt::AlignRight | Qt::AlignVCenter, metrics.horizontalAdvance(words) <= line.width() ? words : settled ? QString("Settled \u00b7 6") : QString("%1 of %2").arg(confirmations).arg(WalletFlowModel::PaymentDepth));
     }
 }
 

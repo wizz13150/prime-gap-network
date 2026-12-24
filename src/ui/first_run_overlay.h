@@ -5,6 +5,7 @@
 // pages (role, data, name, ready), dots to move between them, Back everywhere.
 // Nothing is written and nothing starts here: the card only collects answers
 // (app/horizon_first_run.h applies them). Closing the card counts as finished.
+#include "ui/render/launch_thread.h"
 #include "ui/calm_motion.h"
 #include "app/horizon_first_run.h"
 #include "ui/public_profile_store.h"
@@ -635,6 +636,14 @@ public:
     // The steps of the real start, shown while the main window is being built.
     void setLaunchStep(const QString& text)
     {
+        // Horizon passes its steps here once the choices are written; what could not be written is in the notice.
+        using State = LaunchThread::State;
+        if (launchThread_->steps().value(0).state == State::Running) {
+            const bool noted = !launchNotice_->text().isEmpty();
+            launchThread_->set(0, noted ? State::Noted : State::Done, noted ? QStringLiteral("See the note below") : QStringLiteral("Saved"));
+        }
+        const bool ready = text == QStringLiteral("Interface ready");
+        launchThread_->set(1, ready ? State::Done : State::Running, ready ? QStringLiteral("Ready") : QStringLiteral("Opening…"));
         launchDetail_->setText(text);
         launchDetail_->repaint();
     }
@@ -775,7 +784,7 @@ private:
     QLabel* launchTitle_{};
     QLabel* launchDetail_{};
     QLabel* launchNotice_{};
-    QVBoxLayout* launchSteps_{};
+    LaunchThread* launchThread_{};
 
     static QStringList pageTitles()
     {
@@ -1157,9 +1166,8 @@ private:
         launchDetail_->setObjectName("pgn-first-run-launch-detail");
         box->addWidget(launchDetail_);
         box->addSpacing(8);
-        launchSteps_ = new QVBoxLayout;
-        launchSteps_->setSpacing(6);
-        box->addLayout(launchSteps_);
+        launchThread_ = new LaunchThread(view);
+        box->addWidget(launchThread_);
         launchNotice_ = first_run::label({}, "warn", view);
         launchNotice_->setObjectName("pgn-first-run-launch-notice");
         launchNotice_->hide();
@@ -1177,12 +1185,18 @@ private:
                             : unchanged ? *context_.current : app::firstRunDefaults();
         const bool fullNode = chosen.role == app::HorizonRole::FullNode;
         launchTitle_->setText(QStringLiteral("Starting your %1").arg(app::horizonRoleLabel(chosen.role)));
-        QStringList steps{unchanged ? QStringLiteral("Your choices are unchanged") : QStringLiteral("Choices saved"),
-                          fullNode ? QStringLiteral("Starting the node and the first sync") : QStringLiteral("Creating your wallet")};
+        // A step to come is never checked here: it says Pending, and what it will do.
+        using State = LaunchThread::State;
+        QList<LaunchThread::Step> steps{
+            unchanged ? LaunchThread::Step{QStringLiteral("Your choices"), QStringLiteral("Unchanged"), State::Done}
+                      : LaunchThread::Step{QStringLiteral("Your choices"), QStringLiteral("Saving…"), State::Running},
+            {QStringLiteral("Horizon"), QStringLiteral("Pending")},
+            fullNode ? LaunchThread::Step{QStringLiteral("Your node"), QStringLiteral("Pending · it starts, then syncs the chain")}
+                     : LaunchThread::Step{QStringLiteral("Your wallet"), QStringLiteral("Pending · Horizon creates it if there is none")}};
         if (chosen.publishName && !(context_.current && context_.current->publishName && context_.current->name == chosen.name))
-            steps.append(QStringLiteral("Publishing your name when the network is ready"));
-        if (!unchanged) steps.append(chosen.autoMine ? QStringLiteral("Mining starts by itself") : QStringLiteral("Mining waits for you"));
-        for (const auto& step : steps) launchSteps_->addWidget(first_run::label(QStringLiteral("✓  ") + step, "good", this));
+            steps.append({QStringLiteral("Your name"), QStringLiteral("Pending · published when the network is ready")});
+        if (!unchanged) steps.append({QStringLiteral("Mining"), chosen.autoMine ? QStringLiteral("Pending · it starts by itself") : QStringLiteral("Waits for you")});
+        launchThread_->setSteps(std::move(steps));
         step_->setText(QStringLiteral("PGN HORIZON"));
         footer_->hide();
         close_->hide();

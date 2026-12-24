@@ -59,6 +59,7 @@ public:
     {
         std::stable_sort(starts_.begin(), starts_.end(), [](const auto& a, const auto& b) { return a.issued < b.issued; });
         now = std::max(now, starts_.last().issued);
+        for (const auto& start : starts_) finished_.push_back(finished_.back() + start.finished);
         qsizetype first = 0;
         for (qsizetype i = 0; i < starts_.size(); ++i) {
             const bool newest = i + 1 == starts_.size();
@@ -103,8 +104,7 @@ private:
         Stretch out{first, last, last, 0, 0, false};
         std::vector<qint64> waits;
         qint64 longest = LateSeconds;
-        bool finished = false;
-        for (qsizetype i = first; i <= last; ++i) finished = finished || starts_[i].finished;
+        const bool finished = finished_[last + 1] > finished_[first];
         // The newest hour is enough to know a usual wait.
         for (qsizetype i = last; i > first && (waits.empty() || starts_[last].issued - starts_[i].issued < AverageSeconds); --i) {
             waits.push_back(starts_[i].issued - starts_[i - 1].issued);
@@ -136,6 +136,7 @@ private:
     }
 
     QVector<RangeStart> starts_;
+    std::vector<qsizetype> finished_{0};  // how many ranges were finished before each start
     std::vector<Stretch> stretches_;
 };
 }

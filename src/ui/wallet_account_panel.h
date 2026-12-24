@@ -1,10 +1,13 @@
 #pragma once
 #include "ui/node_presence.h"
+#include "ui/wallet_balance_motion.h"
 #include "ui/wallet_core_view.h"
 #include "ui/wallet_earnings.h"
 #include "ui/wallet_flow.h"
-#include "ui/wallet_history_index.h"
 #include "ui/table_pager.h"
+#include "ui/wallet_history_index.h"
+#include "ui/wallet_history_tools.h"
+#include "ui/wallet_request_motion.h"
 #include "ui/wallet_send_page.h"
 #include "ui/wallet_speed_up.h"
 #include "ui/wallet_widgets.h"
@@ -135,13 +138,16 @@ private:
     QTabWidget* tabs_{};
     // Balances
     QLabel* balances_[3]{};
+    WalletRoll* rolls_[3]{};
+    std::optional<qint64> drawn_[3]; // the sums on screen; none before the first reading
+    WalletBalanceCause* cause_{};
     QLabel *balanceHint_{}, *pendingCaption_{}, *confirmedOnly_{}, *latestEmpty_{};
     QPushButton *hide_{}, *earned_{};
     WalletEarningsPage* earnings_{};
     void presentScripts();
     std::optional<QJsonObject> sums_; // as last read
     QFrame* latest_{};
-    struct LatestRow { QLabel *type{}, *when{}, *amount{}; };
+    struct LatestRow { QLabel *type{}, *when{}, *amount{}; QList<WalletRoll*> rolls; QString identity; };
     std::vector<LatestRow> latestRows_;
     WalletSendPage* sendPage_{};
     QString walletName_;
@@ -155,6 +161,7 @@ private:
     QTableWidget* addresses_{};
     // Coins asked to somebody, and whether they came.
     QTableWidget* requests_{};
+    WalletRequestDelegate* requestAmounts_{};
     QButtonGroup* lists_{};
     QWidget* requestTools_{};
     QLineEdit *askAmount_{}, *askNote_{};
@@ -179,6 +186,7 @@ private:
     QPointer<QDialog> speeding_; // belongs to the wallet it was opened for
     QString showNext_;           // a transaction to choose in the list as soon as it is read
     QTableWidget* transactions_{};
+    WalletDayDelegate* states_{};
     QPushButton *older_{}, *showBlock_{}, *copyTransaction_{}, *nameEntry_{};
     QFrame* entry_{};
     QLabel *entryType_{}, *entryAmount_{}, *entryName_{};

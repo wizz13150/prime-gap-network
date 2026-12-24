@@ -113,7 +113,7 @@ int main(int argc,char** argv){
  }
 #ifdef PGN_CORE_ACCOUNT
  const auto dialog=[](QWidget* window,const QString& name){window->show();settle(200);window->grab().save(QDir(target).filePath(name+".png"));window->hide();};
- {pgn::ui::WalletPaymentReview review({QString::fromUtf8("PGN Core wallet · PGN"),address(1),"tPGN",2505000000000LL,15300,true,"Dejan"},nullptr);dialog(&review,"dialog-review-wait");settle(3300);dialog(&review,"dialog-review");}
+ {pgn::ui::WalletPaymentReview review({QString::fromUtf8("PGN Core wallet · PGN"),"tPGN",{{address(1),2505000000000LL,"Dejan",{},true,{},{}}},15300,{}},nullptr);dialog(&review,"dialog-review-wait");settle(3300);dialog(&review,"dialog-review");}
  for(const bool encrypted:{false,true}){
   pgn::ui::WalletBackupService service;service.chain="test";service.miningWallet=true;
   service.read=[encrypted](const QString& name,auto done){QJsonObject info{{"walletname",name},{"private_keys_enabled",true}};if(encrypted)info.insert("unlocked_until",0);done(info,QString());};

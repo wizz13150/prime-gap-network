@@ -3,6 +3,7 @@
 #include "social/social_timeline.h"
 #include "social/social_link_preview.h"
 #include "ui/gap_rosette.h"
+#include "ui/motion_paint.h"
 #include "ui/social_dark.h"
 #include "ui/social_emoji.h"
 #include "ui/social_miner_profile_panel.h"
@@ -46,12 +47,27 @@ constexpr int CardHeight=62;
 constexpr int ReplyLine=20;       // "answering …" above the name of a reply
 }
 class SocialMessageDelegate final:public QStyledItemDelegate {
+public:
+    // A reaction that changed at the last reading (Alex, 24 Dec 2026, choice 44A): the reader's own one is pressed and
+    // settles, somebody else's only appears, and the count rolls. The cells are already in their final place.
+    struct ReactionMove{QString message,emoji,before;bool fresh{},pressed{},wasMine{};};
+private:
     struct Layout { std::unique_ptr<QTextDocument> body;int height{}; };
     mutable QCache<QPair<quint64,int>,Layout> cache_{1200};
     mutable int built_{};
     mutable bool probed_{};
     QString highlight_;   // the searched words, marked in every body that contains them
     mutable QCache<QString,QPixmap> pictures_{8192};   // the pictures of the link cards already read, by the message that carries them; 8 MB together at most (the cost is in kilobytes)
+    QVector<ReactionMove> moved_;double movedMs_{};double glow_{1};
+    const ReactionMove* moveOf(const QString& message,const QString& emoji)const{
+        for(const auto& m:moved_)if(m.emoji==emoji&&m.message==message)return &m;
+        return nullptr;}
+    // The size of the emoji of a reaction the reader just chose: down, up, then at rest.
+    static double pressedSize(double ms,bool fresh){
+        using motion::soft;
+        if(ms<160)return motion::between(fresh?.3:1,.8,soft(ms/160));
+        if(ms<420)return motion::between(.8,1.25,soft((ms-160)/260));
+        return motion::between(1.25,1,soft(motion::part(ms,420,660)));}
     QPoint pointer_{-1,-1};bool canEdit_{},canReact_{};   // where the pointer is in the list; whether one's own messages can be corrected now; whether the reader may react here
     static QFont face(int pixels,QFont::Weight weight=QFont::Normal){QFont f("Segoe UI");f.setPixelSize(pixels);f.setWeight(weight);return f;}
     int listWidth(const QStyleOptionViewItem& option)const{
@@ -115,6 +131,11 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     }
 public:
     explicit SocialMessageDelegate(QObject* parent):QStyledItemDelegate(parent){}
+    static constexpr int ReactionMs=700;
+    void setMoved(QVector<ReactionMove> moved){moved_=std::move(moved);movedMs_=0;}
+    void setMovedAt(double ms){movedMs_=ms;if(ms>=ReactionMs)moved_.clear();}
+    bool movedNow()const{return !moved_.isEmpty();}
+    void setGlow(double strength){glow_=strength;}
     // The words being searched for; false when they did not change.
     bool setHighlight(const QString& words){if(words==highlight_)return false;highlight_=words;return true;}
     // Text layouts built so far: a refresh that changes nothing builds none.
@@ -267,6 +288,23 @@ public:
         const auto shown=reactionsShown(message);const auto cells=chips(shown,option.rect.width());
         for(int n=0;n<shown.size();++n)if(shown[n].id==emoji)return cells[n].translated(option.rect.left()+SocialMessageMetrics::TextLeft,option.rect.top()+f.reactions);
         return {};}
+    // The cell of a reaction while it changes.
+    void paintMoved(QPainter* painter,const QRect& cell,const social::Reaction& r,const ReactionMove& move,bool on)const{
+        namespace D=SocialDark;namespace M=SocialMessageMetrics;using motion::between;const QString count=r.count.value_or("1");
+        painter->save();if(move.fresh&&!move.pressed)painter->setOpacity(motion::part(movedMs_,0,300));
+        const double mine=r.selected==move.wasMine?double(r.selected):r.selected?motion::part(movedMs_,160,310):1-motion::part(movedMs_,0,150);
+        painter->setPen(QPen(between(D::color(on?D::BorderStrong:D::Border),D::color(D::AccentDim),mine),1));
+        painter->setBrush(between(D::color(on?D::Raised:D::Surface),D::color(D::AccentDeep),mine));painter->drawRoundedRect(QRectF(cell).adjusted(.5,.5,-.5,-.5),8,8);
+        const QRect picture(cell.left()+8,cell.top()+(M::ChipHigh-M::ChipEmoji)/2,M::ChipEmoji+2,M::ChipEmoji);
+        {const double size=move.pressed?pressedSize(movedMs_,move.fresh):1;const QPointF centre=QRectF(picture).center();
+         painter->save();painter->setRenderHint(QPainter::SmoothPixmapTransform);painter->translate(centre);painter->scale(size,size);painter->translate(-centre);
+         SocialEmojiDrawLine(*painter,picture,r.id,M::ChipEmoji);painter->restore();}
+        painter->setFont(face(12,QFont::DemiBold));painter->setPen(between(D::color(D::TextSoft),D::color(D::Text),mine));
+        const double turn=move.fresh?1:move.pressed?motion::part(movedMs_,200,500):motion::part(movedMs_,0,300);
+        const QRectF room(cell.left()+8+M::ChipEmoji+5,cell.top(),painter->fontMetrics().horizontalAdvance(count),cell.height());
+        if(turn>=1)painter->drawText(QRectF(room.topLeft(),QSizeF(cell.width()-8-M::ChipEmoji-5-4,cell.height())),Qt::AlignLeft|Qt::AlignVCenter,count);
+        else motion::rollText(*painter,room,move.before,count,turn,painter->pen().color());
+        painter->restore();}
     // The reaction under a point of the row: its emoji, and through `tip` who chose it.
     QString reactionAt(const QStyleOptionViewItem& option,const QModelIndex& index,const QPoint& point,QString* tip=nullptr)const{
         const auto message=row(index);if(message.kind!=social::TimelineRow::Kind::Message||message.reactions.isEmpty())return {};
@@ -322,7 +360,7 @@ public:
         const QRect content(r.left(),r.top()+f.head+(message.groupStart?M::GroupTop-4:0),r.width(),r.bottom()-(r.top()+f.head)-(message.groupStart?M::GroupTop-4:0)+1);
         if(message.mentionsMe){painter->fillRect(content,D::color(D::MentionFill));painter->fillRect(QRect(content.left(),content.top(),2,content.height()),D::color(D::MentionEdge));}
         // A message reached from a search result glows for a moment, then reads like the others (Discord's jump).
-        else if(index.data(JumpedRole).toBool()){painter->fillRect(content,D::color(D::Accent,26));painter->fillRect(QRect(content.left(),content.top(),2,content.height()),D::color(D::Accent));}
+        else if(index.data(JumpedRole).toBool()){painter->fillRect(content,D::color(D::Accent,qRound(26*glow_)));painter->fillRect(QRect(content.left(),content.top(),2,content.height()),D::color(D::Accent,qRound(255*glow_)));}
         else if(selected)painter->fillRect(content,D::color(D::Surface));
         else if(hover)painter->fillRect(content,D::color(D::Hover));
         if(message.dayStart){
@@ -408,6 +446,7 @@ public:
             painter->setBrush(Qt::NoBrush);}
         if(f.reactions){const auto shown=reactionsShown(message);const auto cells=chips(shown,r.width());
             for(int n=0;n<shown.size();++n){const QRect cell=cells[n].translated(r.left()+M::TextLeft,r.top()+f.reactions);const bool mine=shown[n].selected,on=cell.contains(pointer_);
+                if(const auto* move=moveOf(message.id,shown[n].id)){paintMoved(painter,cell,shown[n],*move,on);continue;}
                 painter->setPen(QPen(D::color(mine?D::AccentDim:on?D::BorderStrong:D::Border),1));painter->setBrush(D::color(mine?D::AccentDeep:on?D::Raised:D::Surface));painter->drawRoundedRect(QRectF(cell).adjusted(.5,.5,-.5,-.5),8,8);
                 SocialEmojiDrawLine(*painter,QRect(cell.left()+8,cell.top()+(M::ChipHigh-M::ChipEmoji)/2,M::ChipEmoji+2,M::ChipEmoji),shown[n].id,M::ChipEmoji);
                 painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(mine?D::Text:D::TextSoft));

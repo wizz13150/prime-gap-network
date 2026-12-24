@@ -252,13 +252,13 @@
     charts[id] = {h: 300, w: WIDE, pts: [], ...o}; charts[id].h = Math.round(charts[id].h * (o.w && o.w < WIDE ? 1.25 : 1.3));
     if (charts[id].pts.some(p => p.gap && mine(p.gap)) && o.keys) charts[id].keys = [...o.keys, [C.mine, "Found on this computer, ringed"]];
     restoreZoom(id);
-    return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '</div><div class="svg-tools zoom" role="group" aria-label="Zoom the chart">' +
+    return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '<button type="button" data-enlarge aria-pressed="false">Enlarge</button></div><div class="svg-tools zoom" role="group" aria-label="Zoom the chart">' +
       '<button type="button" data-zoom="left" aria-label="Move left">←</button><button type="button" data-zoom="right" aria-label="Move right">→</button>' +
       '<button type="button" data-zoom="up" aria-label="Move up">↑</button><button type="button" data-zoom="down" aria-label="Move down">↓</button>' +
       '<button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="all">Show all</button>' +
       '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · Shift + drag zooms into a box · double-click shows everything</span></div>' +
       '<div class="range" data-range="' + id + '" role="group" aria-label="Choose the window shown"><span class="axis-name">' + esc(o.xl) + '</span>' + field("x0", "from") + field("x1", "to") +
-      '<span class="axis-name">' + esc(o.yl) + '</span>' + field("y0", "from") + field("y1", "to") + '<button type="button" data-range-apply>Show this window</button><span class="count" aria-live="polite"></span></div>' +
+      '<span class="axis-name">' + esc(o.yl) + '</span>' + field("y0", "from") + field("y1", "to") + '<button type="button" data-range-apply>Show this window</button><span class="count" aria-live="polite"></span><p class="range-error" role="alert" hidden></p></div>' +
       '<div class="viz-scroll medium"><svg data-chart="' + id + '" tabindex="0" viewBox="0 0 ' + charts[id].w + " " + charts[id].h + '" role="img" aria-label="' + esc(o.title) + '. Arrow keys move, plus and minus zoom, zero shows everything."></svg></div>' +
       '<div class="plate-foot">' + (charts[id].keys ? keys(charts[id].keys) : "") + '<p class="readout" aria-hidden="true"></p><p class="tip" hidden></p><p class="chance-note" hidden></p><div class="detail" hidden></div>' +
       '<p class="meta hint">Click a point for its detail. The window is kept for your next visit.</p></div></section>';
@@ -312,7 +312,7 @@
     // The window bar always says what the window is, in the units of the axes.
     const bar = head.querySelector(".range");
     if (bar) {
-      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = shown(name, v, o, d); }
+      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = input.written = shown(name, v, o, d); }
       const inside = o.pts.reduce((n, p) => n + (p.x >= d.x[0] && p.x <= d.x[1] && p.y >= d.y[0] && p.y <= d.y[1] ? 1 : 0), 0);
       bar.querySelector(".count").textContent = o.pts.length ? n0(inside) + " of " + n0(o.pts.length) + " points in this window" + (whole ? "" : " · zoomed") : "";
     }
@@ -380,7 +380,11 @@
     touched(id); paint(id);
   }
   const reset = id => { delete zooms[id]; touched(id); paint(id); };
-  const number = text => { const v = Number(String(text).replace(/[,\s  ]/g, "")); return String(text).trim() && Number.isFinite(v) ? v : null; };
+  // 1.5e20, 1,5e20, 1.5 × 10^20 and 10^20 say the same as the number in full.
+  const number = text => {
+    const s = String(text).replace(/\s/g, "").replace(/(?:^|[x×*·])10\^\+?(?=\d)/i, m => (m[0] === "1" ? "1" : "") + "e").replace(/^(\d),(?!\d{3}e)(?=\d+e)/i, "$1.").replace(/,/g, ""), v = Number(s);
+    return s && Number.isFinite(v) ? v : null;
+  };
   // Values the reader can read: the lower end rounded down and the upper end up, to two or three figures of the window.
   const shown = (name, v, o, d) => {
     const x = name[0] === "x", log = x ? o.xlog : o.ylog, up = name[1] === "1";
@@ -395,8 +399,26 @@
   function apply(id) {
     const bar = document.querySelector('[data-range="' + id + '"]'), {d, o} = frame(id);
     if (!bar) return;
-    const read = (name, was) => { const v = number(bar.querySelector('[name="' + name + '"]').value); return v === null ? was : (name[0] === "x" ? o.xlog : o.ylog) ? Math.log10(Math.max(v, 1e-9)) : v; };
-    view(id, [read("x0", d.x[0]), read("x1", d.x[1])], [read("y0", d.y[0]), read("y1", d.y[1])]);
+    const log = name => name[0] === "x" ? o.xlog : o.ylog, box = name => bar.querySelector('[name="' + name + '"]'), wrong = bar.querySelector(".range-error");
+    // A window that cannot be shown is refused with its reason, and the picture stays as it is.
+    const refuse = (names, why) => { for (const name of names) box(name).setAttribute?.("aria-invalid", "true"); if (wrong) { wrong.textContent = why; wrong.hidden = false; } box(names[0]).focus?.(); };
+    for (const name of ["x0", "x1", "y0", "y1"]) box(name).removeAttribute?.("aria-invalid");
+    if (wrong) wrong.hidden = true;
+    const want = {};
+    for (const name of ["x0", "x1", "y0", "y1"]) {
+      const text = String(box(name).value).trim(), v = number(text), axis = name[0] === "x" ? o.xl : o.yl;
+      if (text && v === null) return refuse([name], axis + ": “" + text.slice(0, 40) + "” is not a number. Write it in full or as 1.5e20.");
+      if (v !== null && log(name) && v <= 0) return refuse([name], axis + ": this scale starts above zero.");
+      // A box left as the page wrote it keeps the exact end of the window: the text is rounded, the window is not.
+      const now = d[name[0]][name[1]];
+      want[name] = v === null || text === box(name).written ? now : log(name) ? Math.log10(v) : v;
+    }
+    for (const axis of ["x", "y"]) {
+      const a = want[axis + "0"], b = want[axis + "1"], full = o[axis], name = axis === "x" ? o.xl : o.yl, end = i => shown(axis + i, full[i], o, {x: o.x, y: o.y});
+      if (a >= b) return refuse([axis + "0", axis + "1"], name + ": the first value must be below the second one.");
+      if (b <= full[0] || a >= full[1]) return refuse([axis + "0", axis + "1"], name + ": nothing to show there. This chart goes from " + end(0) + " to " + end(1) + ".");
+    }
+    view(id, [want.x0, want.x1], [want.y0, want.y1]);
   }
   // For the lessons: what the window is, and a way to set it.
   window.pgnLensChart = {
@@ -491,7 +513,40 @@
   const Most = 20000, shownGaps = s => s.gaps.length > Most ? [...s.gaps].sort((a, b) => b.merit - a.merit).slice(0, Most) : s.gaps;
   const cut = s => s.gaps.length > Most ? meta("The " + n0(Most) + " highest merits of " + n0(s.gaps.length) + " gaps are drawn; the figures use all of them.") : "";
   const gapRow = (g, rank) => '<tr data-lower="' + g.lower + '" tabindex="0" class="' + [window.pgnLensPin?.lower === g.lower ? "pin-row" : "", g.gold ? "gold-row" : "", mine(g) ? "mine-row" : ""].join(" ").trim() + '"><td>' + rank + "</td><td>" + code(g.lower) + "</td><td>" + code(g.q) + "</td><td>" + n0(g.gap) + "</td><td>" + f2(g.merit) + "</td><td>" + (g.ticket ? n0(g.ticket) : "—") + "</td><td>" + (g.own ? "—" : n0(g.height)) + "</td><td>" + (g.own ? "Yours" : g.gold ? "Gold" : "Near miss") + "</td></tr>";
-  const table = (heads, rows, name) => '<div class="table-scroll" tabindex="0" aria-label="' + esc(name) + '"><table><thead><tr>' + heads.map(h => '<th scope="col">' + h + "</th>").join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+  // With line, rows are the items themselves and line(item, place) writes one: only what is near the screen is written.
+  const table = (heads, rows, name, line) => {
+    const key = line && rows.length > Lines ? lists.push([rows, line]) : 0, first = key ? "" : (line ? rows.map(line) : rows).join("");
+    return '<div class="table-scroll" tabindex="0" aria-label="' + esc(name) + '"><table><thead><tr>' + heads.map(h => '<th scope="col">' + h + "</th>").join("") + "</tr></thead><tbody" + (key ? ' data-list="' + (key - 1) + '"' : "") + ">" + first + "</tbody></table></div>";
+  };
+  // A list of any length: blocks of a hundred lines, written when they come near the screen; the others keep their exact
+  // height, empty. The scroll bar, the End key and the order are those of the whole list.
+  const Lines = 100, lists = [];
+  function fillList(first, items, line) {
+    const table = first.closest("table"), heads = [...table.querySelectorAll("thead th")], blocks = [];
+    const size = i => Math.min(Lines, items.length - i * Lines);
+    const write = i => {
+      const b = blocks[i]; b.innerHTML = items.slice(i * Lines, (i + 1) * Lines).map((x, j) => line(x, i * Lines + j)).join(""); b.written = true;
+      if (items.length > Lines) for (const h of heads) { const w = h.offsetWidth; if (w > (parseFloat(h.style.minWidth) || 0)) h.style.minWidth = w + "px"; }  // no column moves while reading
+    };
+    const empty = (i, height) => { blocks[i].innerHTML = '<tr aria-hidden="true"><td colspan="' + heads.length + '" style="height:' + height + 'px;padding:0;border:0"></td></tr>'; blocks[i].written = false; };
+    first.watch?.disconnect(); first.watch = null;
+    for (const old of table.querySelectorAll("tbody.next-lines")) old.remove();
+    for (const h of heads) h.style.minWidth = "";
+    blocks.push(first); write(0);
+    if (items.length <= Lines) return;
+    const tall = first.offsetHeight / size(0) || 28, all = document.createDocumentFragment();
+    for (let i = 1; i * Lines < items.length; i++) { blocks.push(document.createElement("tbody")); blocks[i].className = "next-lines"; empty(i, tall * size(i)); all.append(blocks[i]); }
+    table.append(all);
+    blocks.forEach((b, i) => { b.place = i; });
+    const watch = first.watch = new IntersectionObserver(seen => {
+      if (!table.isConnected) { watch.disconnect(); return; }
+      for (const {target: b, isIntersecting: near, boundingClientRect: box} of seen)
+        if (near && !b.written) write(b.place);
+        else if (!near && b.written && box.height && !b.contains(document.activeElement)) empty(b.place, box.height);
+    }, {rootMargin: "1500px 0px", scrollMargin: "1500px 0px"});
+    for (const b of blocks) watch.observe(b);
+  }
+  window.pgnLensList = fillList;  // the Workbench lists its gaps the same way
   const GapHeads = ["#", "Lower prime p", "Next prime q", "Gap", "Merit", "Ticket", "Block", "Published as"];
 
   // Chance model of one ticket (Cramér): its N primes each start a gap of merit ≥ m with probability e^-m, so the best merit M
@@ -612,7 +667,7 @@
           note: () => { const b = cb; return (model ? "Chance for a listed ticket (it holds a Gold gap; about " + (100 * b.share).toFixed(1) + " % of its " + sciN(primesIn(t, g)) + " primes searched): the best merit has median " + f2(b.mid) + "; 90 % of listed tickets lie between " : "Chance (Cramér model): the best merit among the " + sciN(primesIn(t, g)) + " primes of a range has median " + f2(b.mid) + "; 90 % of ranges lie between ") + f2(b.low) + " and " + f2(b.high) + " (pink band). This range's best merit is " + f2(top) + "."; }}, keys: [[C.data, "Near miss"], [C.gold, "Gold gap"]],
         xf: v => v >= 1e12 ? (v / 1e12).toFixed(0) + " T" : v >= 1e9 ? (v / 1e9).toFixed(1) + " G" : n0(Math.round(v)), draw: (X, Y, d) => pts.map(p => '<path d="M' + X(p.x).toFixed(1) + " " + Y(d.y[0]).toFixed(1) + "V" + Y(p.y).toFixed(1) + '" stroke="' + (p.gap.gold ? C.gold : C.data) + '" stroke-width="' + Math.max(1.4, X(p.x + p.gap.gap) - X(p.x)).toFixed(1) + '"/>').join("") + dots(pts.filter(p => !p.gap.gold), X, Y, 3, C.data) + dots(pts.filter(p => p.gap.gold), X, Y, 4.5, C.gold)}) +
       '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + spot(start) + " → " + spot(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
-      table(GapHeads, gaps.map((x, i) => gapRow(x, i + 1)), "Gaps of this range");
+      table(GapHeads, gaps, "Gaps of this range", (x, i) => gapRow(x, n0(i + 1)));
   }};
 
   views["fixture-records"] = {needs: "gaps", draw(s) {
@@ -948,7 +1003,10 @@
     if (view.needs === "gaps" && s.source === "own") for (const [from, to] of own) html = html.replaceAll(from, to);
     for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-csv"],#native-' + id + ' .tools [data-export="own-gaps-csv"]')) if (id !== "provenance") b.dataset.export = ui.src === "own" ? "own-gaps-csv" : "published-csv";
     for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-json"]')) b.hidden = ui.src === "own";
+    for (const old of body.querySelectorAll("tbody[data-list]")) old.watch?.disconnect();
     body.innerHTML = html; body.dataset.state = missing ? "waiting" : "drawn";
+    for (const list of body.querySelectorAll("tbody[data-list]")) fillList(list, ...lists[list.dataset.list]);
+    lists.length = 0;
     let say = null; if (!missing) try { say = wanted || verdicts[id]?.(s) || fromLine(body); } catch (error) { console.error(error); } wanted = null; banner(id, say);
     for (const svg of body.querySelectorAll("svg[data-chart]")) paint(svg.dataset.chart);
   }

@@ -1,5 +1,6 @@
 #include "ui/diagnostic_capture_view.h"
 #include "ui/loading_outline.h"
+#include "ui/screen_motion.h"
 #include "diagnostics/zip_archive.h"
 #include <QtEndian>
 #include <QWidget>
@@ -78,7 +79,7 @@ bool validCaptureStream(const QByteArray& data){
 }
 class DiagnosticCaptureView final:public QWidget {
  QString exporter_;std::function<QJsonObject()> sample_;QTimer timer_;QJsonArray samples_;qsizetype bytes_{};bool exporting_{},confirming_{};
- QLabel *status_{},*description_{};QPushButton *start_{},*stop_{},*save_{};
+ QLabel *status_{},*description_{};screens::SampleTrack* track_{};QPushButton *start_{},*stop_{},*save_{};
  DiagnosticReportBuilder report_;
  QLabel* storageStatus_{};QPushButton *inspectStorage_{},*cleanStorage_{};DiagnosticStorageRequest storageRequest_;bool storageBusy_{};quint64 storageGeneration_{};
  std::function<QJsonObject()> context_;
@@ -156,7 +157,9 @@ class DiagnosticCaptureView final:public QWidget {
  void progress(){state(QString("Recording · %1 samples · %2 KiB / 2048 KiB").arg(samples_.size()).arg((bytes_+1023)/1024));}
  void capture(){
   if(!timer_.isActive())return;
+  const auto before=bytes_;
   if(!appendSample(samples_,bytes_)){stop();state("Capture capacity reached · save the retained recording");return;}
+  track_->add(bytes_-before);
   progress();
  }
  void startRecording(){
@@ -176,7 +179,7 @@ class DiagnosticCaptureView final:public QWidget {
   if(!appendSample(next,bytes)){state("Cannot start recording · first sample exceeds the limit");return;}
   samples_=std::move(next);bytes_=bytes;setProperty("pgn_capture_saved",QVariant{});
   start_->setEnabled(false);stop_->setEnabled(true);save_->setEnabled(bool(report_));
-  timer_.start();progress();
+  track_->clear();track_->add(bytes_);timer_.start();progress();
  }
  void stop(){timer_.stop();start_->setEnabled(!exporting_);stop_->setEnabled(false);save_->setEnabled(!exporting_&&(report_||!samples_.isEmpty()));state(QString("Stopped · %1 samples retained in memory").arg(samples_.size()));}
 public:
@@ -191,7 +194,7 @@ public:
     "QPushButton:hover{background:#f8dba2;border-color:#fff3d6;}QPushButton:pressed{background:#d2a655;border-color:#d2a655;}");start_->setCursor(Qt::PointingHandCursor);
   start_->setToolTip("Start a new recording. Confirm before replacing retained samples.");stop_->setEnabled(false);save_->setEnabled(false);
   actions->addWidget(start_);actions->addWidget(stop_);actions->addWidget(save_);actions->addStretch();box->addLayout(actions);
-  status_=new QLabel(this);status_->setObjectName("pgn-diagnostics-status");status_->setWordWrap(true);status_->setStyleSheet("font-size:13px;color:#91dfbb;padding:14px;background:#071e26;border:1px solid #28515b;border-radius:8px;");box->addWidget(status_);state("No recording · no diagnostic file has been created");
+  status_=new QLabel(this);status_->setObjectName("pgn-diagnostics-status");status_->setWordWrap(true);status_->setStyleSheet("font-size:13px;color:#91dfbb;padding:14px;background:#071e26;border:1px solid #28515b;border-radius:8px;");box->addWidget(status_);track_=new screens::SampleTrack(this);box->addWidget(track_);state("No recording · no diagnostic file has been created");
   auto* maintenance=new QFrame(this);maintenance->setObjectName("pgn-diagnostics-storage");auto* storageBox=new QVBoxLayout(maintenance);storageBox->setContentsMargins(14,12,14,12);storageBox->setSpacing(10);
   auto* storageTitle=new QLabel("Storage cleanup",maintenance);storageTitle->setStyleSheet("font-size:15px;font-weight:600;");storageBox->addWidget(storageTitle);
   auto* storageDescription=new QLabel("Inspect and remove downloaded update files and unused program copies. Wallets, mining results and trusted update history are preserved.",maintenance);storageDescription->setWordWrap(true);storageBox->addWidget(storageDescription);
