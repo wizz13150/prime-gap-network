@@ -1590,7 +1590,10 @@ public:
         // An older page is being read: a new block changes the cards above, never the page under the reader's eyes.
         if(!followLatest_&&!value.contains("tip_height")){followChain(value);return;}
         // The list shows my blocks, or those of the miners followed: it is read again once the rewards of the block are.
-        if(scope_!=Scope::Everyone){snapshot_=value;if(std::exchange(openNewest_,false))everyone_->click();else followChain(value);return;}
+        if(scope_!=Scope::Everyone){snapshot_=value;if(std::exchange(openNewest_,false))everyone_->click();else{followChain(value);
+            // The node just came back: the card on the right opens the newest block, it does not wait for a click.
+            const auto newest=value.value("blocks").toArray().first().toObject().value("hash").toString();
+            if(!absent_->isHidden()&&!newest.isEmpty()&&selected_.isEmpty()&&selectedTransaction_.isEmpty()&&!detailBusy_)openHash(newest);}return;}
         // Read further down, the list waits: the card above says how many blocks are new, and the top of the list brings them.
         if(followLatest_&&!value.contains("tip_height")&&blocks_->isVisible()&&blocks_->verticalScrollBar()->value()>0&&value.value("height").toInt()>pageTop_&&!snapshot_.isEmpty()){listHeld_=true;followChain(value);return;}
         auto rows=value.value("blocks").toArray();if(rows.size()>25){say("Block page exceeds its verified bound",true);return;}
