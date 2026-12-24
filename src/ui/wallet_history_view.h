@@ -108,18 +108,29 @@ inline std::vector<WalletHistoryRow> walletHistoryRows(const std::vector<QJsonOb
  }
  return rows;
 }
+// The cells written while it lives are told to the table once, at the end: told one by one, each of them makes it measure
+// its columns again, and ten thousand entries stopped the window for minutes.
+class QuietCells {
+public:
+ explicit QuietCells(QTableWidget* table):model_(table->model()),was_(model_->blockSignals(true)){}
+ ~QuietCells(){model_->blockSignals(was_);if(!was_&&model_->rowCount()&&model_->columnCount())emit model_->dataChanged(model_->index(0,0),model_->index(model_->rowCount()-1,model_->columnCount()-1));}
+ QuietCells(const QuietCells&)=delete;QuietCells& operator=(const QuietCells&)=delete;
+private:
+ QAbstractItemModel* model_;bool was_;
+};
 // Puts these rows on screen, and only these; the entry that was chosen stays chosen when it is among them.
 inline void fillWalletHistory(QTableWidget* table,const std::vector<const WalletHistoryRow*>& rows){
  const int scroll=table->verticalScrollBar()->value();QString selected;
  if(table->currentRow()>=0&&table->item(table->currentRow(),0))selected=table->item(table->currentRow(),0)->data(HistoryIdentity).toString();
  table->setUpdatesEnabled(false);table->setRowCount(int(rows.size()));int selectedRow=-1;
+ {const QuietCells quiet(table);
  for(int i=0;i<int(rows.size());++i){const auto& line=*rows[size_t(i)];const auto& row=line.entry;const auto cells=walletHistoryCells(line);
   QString tooltip="Transaction: "+row.value("txid").toString();if(line.when)tooltip+="\nUTC: "+QDateTime::fromSecsSinceEpoch(line.when).toUTC().toString(Qt::ISODate);if(const auto fee=wallet::exactAtomicField(row,"fee"))tooltip+="\nFee: "+shownMoney(wallet::formatAtomicPgn(*fee));if(line.internal)tooltip+="\nCore reports the debit and credit separately; both entries are retained.";
   for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(HistoryWhen,line.when);item->setData(HistoryIdentity,line.identity);item->setData(HistoryKind,int(line.kind));item->setData(HistorySearch,line.search);item->setData(HistoryEntry,row);}
    if(c==3){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setForeground(walletEntryColor(row));}
    if(c==4)item->setForeground(row.value("confirmations").toInteger()<1?QColor("#ffad4a"):QColor("#9fc4c4"));}
   if(line.identity==selected)selectedRow=i;
- }
+ }}
  if(selectedRow>=0)table->selectRow(selectedRow);table->verticalScrollBar()->setValue(scroll);table->setUpdatesEnabled(true);
 }
 inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input,const std::function<QString(const QString&)>& nameOf={}){

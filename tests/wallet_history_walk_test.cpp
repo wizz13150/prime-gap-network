@@ -326,6 +326,12 @@ int main(int argc, char** argv)
         click(window, "pgn-wallet-history-search");
         measure("all of it read", [&] { type("no such word"); }, [&] { return rows() == size; }, 120000);
         measure("the search cleared", [&] { press(Qt::Key_A, Qt::ControlModifier); press(Qt::Key_Delete); }, [&] { return table->rowCount() == 500; }, 5000);
+        measure("only what was sent", [&] { click(window, "pgn-wallet-history-kind-2"); }, [&] { return text("pgn-wallet-history-status").startsWith(QString("%1 of ").arg(size / 50)); }, 5000);
+        measure("all kinds again", [&] { click(window, "pgn-wallet-history-kind-0"); }, [&] { return table->rowCount() == 500; }, 5000);
+        auto* period = see<QComboBox>(window, "pgn-wallet-history-period");
+        measure("the last days only", [&] { period->setCurrentIndex(int(HistoryPeriod::Week)); }, [&] { return text("pgn-wallet-history-status").contains(" of "); }, 5000);
+        measure("all dates again", [&] { period->setCurrentIndex(int(HistoryPeriod::All)); }, [&] { return !text("pgn-wallet-history-status").contains(" of "); }, 5000);
+        click(window, "pgn-wallet-history-search");
         measure("a search", [&] { type(many[size - 50].toObject().value("txid").toString().right(9)); }, [&] { return table->rowCount() == 1; }, 5000);
         need(table->item(0, 4)->text().endsWith(QString::number(size - 49)), "the entry looked for");
         core.block();
