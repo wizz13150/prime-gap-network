@@ -3306,8 +3306,12 @@ bool Chainstate::ConnectTip(
                     if(checked.verdict==NativeBlockScienceVerdict::NativeHistoryHeld||
                        checked.verdict==NativeBlockScienceVerdict::BudgetExceeded)
                         return state.Error(strprintf("pgn-native-science-verification-held (%d)",int(checked.verdict)));
-                    return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,"pgn-native-science-proof-invalid",
+                    state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,"pgn-native-science-proof-invalid",
                         strprintf("whole native proof verdict %d",int(checked.verdict)));
+                    // The caller marks only what follows the last block it tried: without this mark the same block
+                    // comes back for ever. Not for the other verdicts, which can also come from a passing local failure.
+                    if(checked.verdict==NativeBlockScienceVerdict::RuleRefused)InvalidBlockFound(pindexNew,state);
+                    return false;
                 }
                 reconstructed_science=std::move(checked.candidate);
                 scientific_candidate=&*reconstructed_science;
