@@ -198,7 +198,8 @@ QMap<QString,QVector<Waiting>> waiting;
  void maybeVotes(){
   if(!ready||voting||resolving||decisionsDirty||!decisionsRead||pendingSaved()||outboxBad||voteTime==0||voteRecords<1200)return;
   QJsonArray again;const auto now=QDateTime::currentMSecsSinceEpoch();
-  for(const auto& vote:governance->votes)if(vote.by==context.identity.subject)again.append(gov::ops::oust(vote.target,vote.from));
+  // A withdrawn vote is signed again too: it must stay the latest word wherever the older vote is still read.
+  for(const auto& word:governance->words)if(word.by==context.identity.subject)again.append(word.standing?gov::ops::oust(word.target,word.from):gov::ops::unoust(word.target));
   voteRecords=0;if(again.isEmpty())return;
   voting=true;const QPointer<CoreSocialService> weak(owner);
   publish({again},0,QUuid::createUuid().toString(QUuid::WithoutBraces),{},0,0,qMax(now,governance->latest+1),[weak](bool,QString){if(weak)weak->impl_->voting=false;});
@@ -218,6 +219,9 @@ QMap<QString,QVector<Waiting>> waiting;
    const auto codes=names.codesOfMiners(context.identity,{miner});
    if(!codes)return;                       // the registry cannot say now
    for(const auto& code:*codes){next.insert(code);groups.insert(code,miner);}}
+  seek.wanted=false;ownersAre(std::move(next),std::move(groups));
+ }
+ void ownersAre(QSet<QString> next,QHash<QString,QString> groups){
   if(groups.isEmpty()||(next==owners&&groups==ownerGroups))return;
   owners=std::move(next);ownerGroups=std::move(groups);if(owner->diagnostic)owner->diagnostic(QString("Chat owners: %1 codes named by the chain").arg(owners.size()));
   saveDecisions();resolveDecisions();
@@ -241,7 +245,9 @@ QMap<QString,QVector<Waiting>> waiting;
   // Votes about an owner are the exception: no single owner's picture speaks for the others, so the votes standing
   // now are kept whatever their age (a handful at most: one word of each owner about each other owner).
   QSet<QString> standing;qint64 firstVote=0;
-  for(const auto& vote:state->votes){standing.insert(vote.event);if(vote.by==context.identity.subject&&(firstVote==0||vote.time<firstVote))firstVote=vote.time;}
+  // The latest word of each owner about each other owner, a withdrawn vote included: were the withdrawal forgotten,
+  // the older vote, received again from a relay or a file, would count once more.
+  for(const auto& word:state->words){standing.insert(word.event);if(word.by==context.identity.subject&&(firstVote==0||word.time<firstVote))firstVote=word.time;}
   if(firstVote!=voteTime){voteTime=firstVote;voteRecords=0;}
   qint64 seen=0;
   for(auto it=rulings.begin();it!=rulings.end();){
@@ -405,9 +411,14 @@ QMap<QString,QVector<Waiting>> waiting;
   if(!pictureDue){pictureDue=now+qint64(QRandomGenerator::global()->bounded(5,600))*1000;return;}   // the owners do not all answer at once
   if(now<pictureDue)return;
   pictureDue=0;picturing=true;
-  aside([state=governance,now]{
+  // The picture holds the chat exactly as it was at its date: computed from what was decided until then, and nothing
+  // decided since. What came after is read after it by everyone, once, in its own place.
+  aside([known=knownRulings(),owners=owners,groups=ownerGroups,at]{
+   QVector<gov::Event> until;until.reserve(known.size());
+   for(const auto& e:known)if(e.snapParts>0?e.snapAt<=at:e.time<=at)until.append(e);
+   const auto then=gov::resolve(until,owners,groups);
    QVector<QJsonArray> pieces;
-   for(int removals=gov::MaxPictureDeletions;;removals/=2){pieces=gov::parts(gov::pictureOps(*state,now,removals));if(pieces.size()<=gov::MaxSnapshotParts||removals==0)break;}
+   for(int removals=gov::MaxPictureDeletions;;removals/=2){pieces=gov::parts(gov::pictureOps(then,at,removals));if(pieces.size()<=gov::MaxSnapshotParts||removals==0)break;}
    return pieces;
   },[now,at,state=governance](Impl& p,QVector<QJsonArray> pieces,bool current){
    if(!current||p.governance!=state){p.picturing=false;return;}
@@ -429,10 +440,23 @@ QMap<QString,QVector<Waiting>> waiting;
  // computer, one line each, and read back from there when a channel has no more to show from memory. The disk is
  // read and written by the worker, never by the interface, and what comes back from it is checked by the wallet
  // like what comes from the relay. What a moderator removed is erased from the file as well. ----
- struct Stored{qint64 time{};QString id,author;qint64 offset{};int length{};bool side{};};   // side: a reaction or a preview, kept with its channel
+ struct Stored{qint64 time{};QString id,author;qint64 offset{};int length{};bool side{};   // side: a reaction or a preview, kept with its channel
+  QString about;};   // a correction or a preview: the message it is about, so that it leaves the file with that message
+ // The message a line is about, when it is a correction or a preview of a link.
+ static QString aboutOf(const QJsonObject& body){
+  const auto text=QString::fromUtf8(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1()));
+  return text.startsWith(chatEditMark())||text.startsWith(chatPreviewMark())?body.value("parents").toArray().first().toString():QString{};
+ }
+ // Does this line hold nothing but reactions to messages that are being erased?
+ static bool reactionsOnlyTo(const QJsonObject& body,const QSet<QString>& gone){
+  const auto marks=chatReactions(QString::fromUtf8(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1())));
+  if(marks.isEmpty())return false;
+  for(const auto& mark:marks)if(!gone.contains(mark.message))return false;
+  return true;
+ }
  struct Shelf{QHash<QString,QVector<Stored>> rooms;qint64 size{};bool refused{};};   // refused: the file could not be written again
  static constexpr int ArchiveLines=30000,ArchiveSideLines=20000,RecallLines=200,RecalledMost=8000,RecallRounds=6,PurgeAgainMs=2000;
- QString archivePath;bool archiveRead{},recalling{},purgeHeld{};qint64 archiveSize{};
+ QString archivePath;bool archiveRead{},recalling{},purgeHeld{};qint64 archiveSize{};int archivePlain{},archiveBeside{};
  QHash<QString,QVector<Stored>> archive;            // by channel, oldest first: where each message is in the file
  QSet<QString> archived;                            // the messages the file holds
  QVector<Record> archiveWaiting;                    // verified before the file was read
@@ -442,7 +466,7 @@ QMap<QString,QVector<Waiting>> waiting;
  static bool before(const Stored& a,const Stored& b){return a.time!=b.time?a.time<b.time:a.id<b.id;}
  // Reads the whole file once, on the worker. `drop`: messages to erase from it. A file with a line cut short, a
  // message twice, something to erase or too many lines is written again without them (its oldest quarter leaves).
- static Shelf shelve(const QString& file,const QString& genesis,const QSet<QString>& drop){
+ static Shelf shelve(const QString& file,const QString& genesis,const QSet<QString>& drop,qint64 most){
   Shelf out;QFile f(file);if(!f.open(QIODevice::ReadOnly))return out;
   struct Line{Stored s;QString room;};QVector<Line> lines,erased;QSet<QString> seen;bool again=false;qint64 at=0;
   while(!f.atEnd()){
@@ -452,9 +476,10 @@ QMap<QString,QVector<Waiting>> waiting;
    const auto id=body.value("event_id").toString(),written=body.value("channel").toString(),room=roomOf(written);const bool side=beside(written);
    if(!message.startsWith("PGN/SOCIAL/EVENT/1\n")||id.size()!=64||room.isEmpty()||room.size()>256||room.startsWith("sys/")||body.value("genesis").toString()!=genesis
       ||row.value("s").toString().isEmpty()||seen.contains(id)){again=true;continue;}
-   seen.insert(id);
-   if(drop.contains(id)){again=true;erased.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size()),side},room});continue;}
-   lines.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size()),side},room});
+   seen.insert(id);const auto about=aboutOf(body);
+   // With a message leave its corrections, its preview, and the reactions that speak of nothing else.
+   if(drop.contains(id)||(!about.isEmpty()&&drop.contains(about))||(side&&!drop.isEmpty()&&reactionsOnlyTo(body,drop))){again=true;erased.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size()),side,about},room});continue;}
+   lines.append({{body.value("created_ms").toInteger(),id,body.value("sender_script").toString(),offset,int(bytes.size()),side,about},room});
   }
   // Messages and what travels beside them are counted apart: reactions never push a message out of the file. What
   // was said about messages that left the file leaves with them.
@@ -465,6 +490,14 @@ QMap<QString,QVector<Waiting>> waiting;
     if(beyond.size()>ArchiveSideLines){std::sort(beyond.begin(),beyond.end());sideFrom=qMax(sideFrom,beyond[beyond.size()-ArchiveSideLines*3/4]);}
     QVector<Line> kept;for(const auto& line:lines)if(line.s.time>=(line.s.side?sideFrom:from))kept.append(line);lines=std::move(kept);again=true;
    }}
+  // The same in weight: beyond what the file may weigh, the oldest lines leave until a quarter of it is free.
+  {qint64 weight=0;for(const auto& line:lines)weight+=line.s.length;
+   if(most>0&&weight>most){
+    QVector<QPair<qint64,int>> byAge;byAge.reserve(lines.size());for(int i=0;i<lines.size();++i)byAge.append({lines[i].s.time,i});
+    std::sort(byAge.begin(),byAge.end());QSet<int> leaving;
+    for(const auto& one:byAge){if(weight<=most/4*3)break;weight-=lines[one.second].s.length;leaving.insert(one.second);}
+    QVector<Line> kept;kept.reserve(lines.size()-leaving.size());for(int i=0;i<lines.size();++i)if(!leaving.contains(i))kept.append(lines[i]);
+    lines=std::move(kept);again=true;}}
   out.size=at;
   if(again){
    QSaveFile fresh(file);bool written=fresh.open(QIODevice::WriteOnly);qint64 next=0;QVector<Line> moved=lines;
@@ -482,10 +515,10 @@ QMap<QString,QVector<Waiting>> waiting;
  void readArchive(QSet<QString> drop={}){
   if(archivePath.isEmpty())return;
   archiveRead=false;
-  aside([file=archivePath,genesis=context.identity.genesis,drop=std::move(drop)]{return shelve(file,genesis,drop);},[](Impl& p,Shelf shelf,bool current){
+  aside([file=archivePath,genesis=context.identity.genesis,drop=std::move(drop),most=context.historyBytes]{return shelve(file,genesis,drop,most);},[](Impl& p,Shelf shelf,bool current){
    if(!current)return;
-   p.archive=std::move(shelf.rooms);p.archiveSize=shelf.size;p.archived.clear();
-   for(const auto& room:std::as_const(p.archive))for(const auto& s:room)p.archived.insert(s.id);
+   p.archive=std::move(shelf.rooms);p.archiveSize=shelf.size;p.archived.clear();p.archivePlain=p.archiveBeside=0;
+   for(const auto& room:std::as_const(p.archive))for(const auto& s:room){p.archived.insert(s.id);++(s.side?p.archiveBeside:p.archivePlain);}
    p.archiveRead=true;const auto waiting=std::move(p.archiveWaiting);p.archiveWaiting.clear();for(const auto& r:waiting)p.keep(r);
    if(shelf.refused&&!p.purgeHeld){p.purgeHeld=true;const QPointer<CoreSocialService> weak(p.owner);const auto e=p.epoch;
     QTimer::singleShot(PurgeAgainMs,p.owner,[weak,e]{if(!weak)return;auto& again=*weak->impl_;again.purgeHeld=false;if(again.running&&again.epoch==e)again.purgeArchive();});}
@@ -500,11 +533,16 @@ QMap<QString,QVector<Waiting>> waiting;
   if(!archiveRead){if(archiveWaiting.size()<2*VisibleRecords)archiveWaiting.append(r);return;}
   if(archived.contains(id))return;
   const auto author=v.value("sender_script").toString();const auto time=v.value("created_ms").toInteger();
-  if(governance->removed(id,author)||governance->wiped(author,time))return;   // it would be erased at once
+  const auto about=aboutOf(v);
+  if(governance->removed(id,author)||governance->wiped(author,time)||(!about.isEmpty()&&governance->removed(about,author)))return;   // it would be erased at once
   const QByteArray line=QJsonDocument(QJsonObject{{"m",QString::fromUtf8(r.message)},{"s",r.signature}}).toJson(QJsonDocument::Compact)+'\n';
-  const Stored s{time,id,author,archiveSize,int(line.size()),beside(written)};archiveSize+=line.size();archived.insert(id);
-  auto& shelf=archive[room];shelf.insert(std::lower_bound(shelf.begin(),shelf.end(),s,before),s);
+  const Stored s{time,id,author,archiveSize,int(line.size()),beside(written),about};archiveSize+=line.size();archived.insert(id);
+  auto& shelf=archive[room];shelf.insert(std::lower_bound(shelf.begin(),shelf.end(),s,before),s);++(s.side?archiveBeside:archivePlain);
   worker.start([file=archivePath,line]{QDir().mkpath(QFileInfo(file).absolutePath());QFile f(file);if(f.open(QIODevice::WriteOnly|QIODevice::Append))f.write(line);});
+  // The limits hold at every line added, not only when Horizon starts: past the number of lines or the weight the
+  // file may reach, it is written again without its oldest quarter. (Not while a page is being read back from it,
+  // nor while the disk refuses: it is then tried again later, as for a removed message.)
+  if((archivePlain>ArchiveLines||archiveBeside>ArchiveSideLines||(context.historyBytes>0&&archiveSize>context.historyBytes))&&archiveRead&&!recalling&&!purgeHeld&&running)readArchive();
  }
  // A message that leaves the memory while its channel's history is being read from the disk stays with what was
  // read back, so that the conversation has no hole.
@@ -577,7 +615,8 @@ QMap<QString,QVector<Waiting>> waiting;
  void purgeArchive(){
   if(archivePath.isEmpty()||!archiveRead||recalling||purgeHeld||!decisionsRead||pendingSaved())return;
   QSet<QString> drop;const auto& rules=*governance;
-  for(const auto& room:std::as_const(archive))for(const auto& s:room)if(rules.removed(s.id,s.author)||rules.wiped(s.author,s.time))drop.insert(s.id);
+  // A correction holds the whole text of the message it corrects: it is erased with it, like the message's preview.
+  for(const auto& room:std::as_const(archive))for(const auto& s:room)if(rules.removed(s.id,s.author)||rules.wiped(s.author,s.time)||(!s.about.isEmpty()&&rules.removed(s.about,s.author)))drop.insert(s.id);
   if(drop.isEmpty())return;
   for(auto it=recalled.begin();it!=recalled.end();)if(drop.contains(it->object.value("event_id").toString()))it=recalled.erase(it);else ++it;
   readArchive(std::move(drop));
@@ -594,10 +633,60 @@ QMap<QString,QVector<Waiting>> waiting;
    return;}
   done(std::move(out),{});
  }
+ // ---- Searching the history kept on this computer (external audit, 24 Dec 2026: the search box found only the
+ // messages on screen). The lines of the channel are read by the worker, latest first, never by the interface. What
+ // the rules hide is left out before its line is even read, and once more when the answer is given, in case a
+ // message was removed meanwhile. A corrected message is searched by its latest text, as it is shown: going from the
+ // latest line to the oldest, a correction is always met before the message it corrects. ----
+ struct Found{Stored s;QString excerpt;};
+ struct Search{QVector<Found> hits;bool more{},unread{};};
+ // What is shown of a found message: one line of 160 characters at most, around the words found.
+ static QString excerptOf(const QString& text,const QString& words){
+  const auto flat=text.simplified();if(flat.size()<=160)return flat;
+  const int at=qMax(0,int(flat.indexOf(words,0,Qt::CaseInsensitive)));const int from=qBound(0,at-60,int(flat.size())-158);
+  auto cut=flat.mid(from,158);
+  if(!cut.isEmpty()&&cut.front().isLowSurrogate())cut.remove(0,1);if(!cut.isEmpty()&&cut.back().isHighSurrogate())cut.chop(1);
+  return (from>0?QString::fromUtf8("\u2026"):QString{})+cut+(from+158<flat.size()?QString::fromUtf8("\u2026"):QString{});
+ }
+ void search(ChatSearchRequest request,std::function<void(ChatSearchResult)> done){
+  const auto refuse=[&done](const QString& why){ChatSearchResult out;out.error=why;done(std::move(out));};
+  if(!running||archivePath.isEmpty()){refuse("The history is not kept on this computer yet.");return;}
+  if(!archiveRead){refuse("The history on this computer is still being read.");return;}
+  const auto words=request.text.trimmed();if(words.isEmpty()){done({});return;}
+  const auto room=channelOf(request.channel);const int limit=qBound(1,request.limit,50);
+  aside([file=archivePath,shelf=archive.value(room),rules=governance,room,words,limit]{
+   Search out;QFile f(file);if(!f.open(QIODevice::ReadOnly)){out.unread=!shelf.isEmpty();return out;}
+   QHash<QString,QPair<QString,QString>> corrected;   // message -> who corrected it, and its latest text
+   for(int i=int(shelf.size())-1;i>=0;--i){
+    const auto& s=shelf[i];if(s.side||!rules->shows(s.id,s.author,room,s.time)||!f.seek(s.offset))continue;
+    const auto body=fields(QJsonDocument::fromJson(f.read(s.length)).object().value("m").toString().toUtf8());
+    if(body.value("event_id").toString()!=s.id)continue;   // the line is the one expected, or it is left out
+    auto text=QString::fromUtf8(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1()));
+    const auto parents=body.value("parents").toArray();
+    if(!parents.isEmpty()&&text.startsWith(chatEditMark())){
+     const auto target=parents.first().toString();const auto latest=text.mid(chatEditMark().size()).trimmed();
+     if(!latest.isEmpty()&&!corrected.contains(target))corrected.insert(target,{s.author,latest});
+     continue;}
+    if(const auto fixed=corrected.constFind(s.id);fixed!=corrected.cend()&&fixed->first==s.author)text=fixed->second;
+    if(!text.contains(words,Qt::CaseInsensitive))continue;
+    if(out.hits.size()>=limit){out.more=true;break;}
+    out.hits.append({s,excerptOf(text,words)});}
+   return out;
+  },[room,done=std::move(done)](Impl& p,Search found,bool current){
+   ChatSearchResult out;
+   if(!current){out.error="The chat connection changed. Search again.";done(std::move(out));return;}
+   if(found.unread){out.error="The history kept on this computer could not be read.";done(std::move(out));return;}
+   for(const auto& hit:std::as_const(found.hits)){const auto& s=hit.s;
+    if(!p.governance->shows(s.id,s.author,room,s.time))continue;
+    out.hits.append({s.id,s.author,p.displayName(s.author),QDateTime::fromMSecsSinceEpoch(s.time,Qt::UTC),hit.excerpt});}
+   out.more=found.more;done(std::move(out));
+  });
+ }
  void changed(){if(owner->changed)owner->changed();}
  bool namesFailed(QString reason,bool transient=false){const auto previous=names.revision();
   if(transient)names.abandonRefresh();else names.clear();
   nameReading=false;nextNames=nameClock.elapsed()+5000;
+  if(!transient&&!context.ownerMiners.isEmpty())seek.wanted=true;   // the registry cannot name the owners: they are looked for directly
   if(nameError!=reason){nameError=std::move(reason);if(owner->diagnostic)owner->diagnostic("Public names: "+nameError);}return previous!=names.revision();}
  void namePage(QString cursor,quint64 lookup){
   if(!running||!nameReading||lookup!=nameLookup||!owner->leaderboard)return;
@@ -621,8 +710,45 @@ QMap<QString,QVector<Waiting>> waiting;
   });
  }
  void pollNames(){
+  if(running&&ready&&!seek.reading&&owner->leaderboard&&nameClock.isValid()&&seek.wanted&&nameClock.elapsed()>=seek.next){
+   seek=OwnerSeek{};seek.reading=true;seek.wanted=true;seek.lookup=++nameLookup;seekOwners({},seek.lookup);}
   if(!running||!ready||nameReading||!owner->leaderboard||!nameClock.isValid()||nameClock.elapsed()<nextNames)return;
   nameReading=true;names.begin(context.identity);namePage({},++nameLookup);
+ }
+ // The owners are looked for by the identity written in Horizon, whatever the size of the ranking. The registry of
+ // public names reads 500 miners at most, for the names shown on the screen; were the owners found only there, a
+ // network of more miners would leave the chat with the owners of the last good day, a renewed or stolen code
+ // included. So, whenever that registry cannot say, the ranking is read to its end for the three owners alone:
+ // nothing is kept of the other miners but the codes they sign with, to refuse a code that two miners claim.
+ struct OwnerSeek{bool reading{},wanted{};quint64 lookup{};qint64 next{};int pages{};decltype(Snapshot{}.leaderboardPeriod) anchor;
+  QHash<QString,QString> groups;QSet<QString> found,others,twice;};
+ OwnerSeek seek;
+ static constexpr int OwnerSeekPages=400;   // 40,000 miners
+ void seekOwners(QString cursor,quint64 lookup){
+  if(!running||!seek.reading||lookup!=seek.lookup||!owner->leaderboard)return;
+  const ReadRequest request{Section::Miners,context.identity,Window::AllTime,std::move(cursor),100};
+  const QPointer<CoreSocialService> weak(owner);const auto e=epoch;const auto completed=std::make_shared<bool>(false);
+  owner->leaderboard(request,[weak,e,lookup,request,completed](Snapshot page,QString failure){
+   if(!weak||!weak->impl_->running||weak->impl_->epoch!=e||!weak->impl_->seek.reading||weak->impl_->seek.lookup!=lookup||*completed)return;*completed=true;
+   auto& p=*weak->impl_;auto& s=p.seek;
+   // The ranking cannot be read, or moved between two pages: what is known stays, and it is read again shortly.
+   if(!failure.isEmpty()||!validate(page,request).isEmpty()||!page.leaderboardPeriod||(s.anchor&&s.anchor!=page.leaderboardPeriod)||++s.pages>OwnerSeekPages){s.reading=false;s.next=p.nameClock.elapsed()+30000;return;}
+   s.anchor=page.leaderboardPeriod;
+   for(const auto& miner:page.miners){
+    if(!miner.publicIdentity||!miner.publicIdentity->aliasesComplete){s.reading=false;s.next=p.nameClock.elapsed()+30000;return;}
+    const auto& scripts=miner.publicIdentity->signingScripts;QString written;
+    for(const auto& script:scripts)if(p.context.ownerMiners.contains(script)){written=script;break;}
+    for(const auto& script:scripts){if(s.others.contains(script))s.twice.insert(script);s.others.insert(script);}
+    if(written.isEmpty())continue;
+    if(s.found.contains(written)){s.twice.insert(written);continue;}
+    s.found.insert(written);for(const auto& script:scripts)s.groups.insert(script,written);}
+   if(!page.nextCursor.isEmpty()){const auto next=page.nextCursor;QTimer::singleShot(0,weak,[weak,e,lookup,next]{if(weak&&weak->impl_->running&&weak->impl_->epoch==e)weak->impl_->seekOwners(next,lookup);});return;}
+   // The whole ranking was read. A code that two miners claim speaks for nobody.
+   s.reading=false;s.wanted=false;s.next=p.nameClock.elapsed()+600000;auto next=p.context.owners;QHash<QString,QString> groups;
+   for(auto it=s.groups.cbegin();it!=s.groups.cend();++it)if(!s.twice.contains(it.key())&&!s.twice.contains(it.value())){next.insert(it.key());groups.insert(it.key(),it.value());}
+   s.groups.clear();s.others.clear();s.twice.clear();
+   p.ownersAre(std::move(next),std::move(groups));
+  });
  }
  QString displayName(const QString& script)const{const auto resolved=names.display(context.identity,script);return resolved.isEmpty()?script:resolved;}
  void report(QString e){if(error==e)return;error=std::move(e);if(owner->diagnostic)owner->diagnostic(error);changed();}
@@ -905,7 +1031,7 @@ QMap<QString,QVector<Waiting>> waiting;
     const auto& v=r.object;const auto target=v.value("parents").toArray().first().toString(),who=v.value("sender_script").toString(),id=v.value("event_id").toString();
     const auto text=textOf(r).mid(chatEditMark().size()).trimmed();const auto time=v.value("created_ms").toInteger();
     if(authorOf.value(target)==who&&!text.isEmpty()){auto& edit=edits[target];if(edit.id.isEmpty()||time>edit.time||(time==edit.time&&id>edit.id))edit={time,id,text};continue;}
-    if(everyone.value(target)==who)continue;          // its message was removed or is hidden
+    if(everyone.value(target)==who||rules.removed(target,who))continue;   // its message was removed or is hidden (removed: even when this computer no longer holds it)
     if(!everyone.contains(target))unfolded.insert(id); // its message is older than what this node holds
     kept.append(r);}
    visible=std::move(kept);}
@@ -968,6 +1094,7 @@ void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=fal
 Services CoreSocialService::services(){Services out;const QPointer<CoreSocialService> weak(this);
  out.read=[weak](ReadRequest request,Services::Reply done){if(!weak){done({},"Social connection closed.");return;}auto& p=*weak->impl_;if(request.identity!=p.context.identity||request.limit<1||request.limit>100){done({},"Social identity or page mismatch.");return;}if(request.section==Section::Miners){if(weak->leaderboard)weak->leaderboard(request,std::move(done));else done({},"Authenticated per-miner counters are not available yet.");return;}if(request.section!=Section::Chat){done({},"This section is deferred.");return;}if(!p.ready){done({},p.error.isEmpty()?QString("Connecting to the native Social relay…"):p.error);return;}p.page(std::move(request),std::move(done));};
  out.setFace=[weak](FaceRequest request,std::function<void(FaceResult)> done){if(weak)weak->impl_->setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed."});};
+ out.searchChat=[weak](ChatSearchRequest request,std::function<void(ChatSearchResult)> done){if(weak)weak->impl_->search(std::move(request),std::move(done));else{ChatSearchResult closed;closed.error="The chat connection closed.";done(std::move(closed));}};
  out.govern=[weak](GovernRequest request,std::function<void(GovernResult)> done){if(weak)weak->impl_->govern(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed.",{}});};
  out.sendChat=[weak](SendRequest request,std::function<void(SendResult)> done){if(weak)weak->impl_->send(std::move(request),std::move(done));else done({request.identity,request.channel,request.requestId,SendOutcome::Uncertain,{},"Social connection closed; draft preserved."});};return out;
 }

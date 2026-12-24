@@ -218,6 +218,13 @@ struct FaceResult{Identity identity;QString requestId;bool accepted{};QString re
 // preview: nothing is signed or sent; the answer says whether it would be accepted and what could not be kept.
 struct GovernRequest {Identity identity;QString requestId;QJsonArray decisions;bool preview{};};
 struct GovernResult {Identity identity;QString requestId;bool accepted{};QString reason;QStringList lost;};
+// A search in the whole history of a channel kept on this computer, not only in the messages on screen: the messages
+// whose text holds `text`, whatever its case, latest first. limit: 50 at most. excerpt: 160 characters at most, around
+// the words found. more: older messages may match too. error: why nothing was searched (the history is still being
+// read, say); the page may ask again.
+struct ChatSearchRequest {QString channel,text;int limit{50};};
+struct ChatSearchHit {QString id,authorId,author;QDateTime createdUtc;QString excerpt;};
+struct ChatSearchResult {QVector<ChatSearchHit> hits;bool more{};QString error;};
 struct LeaderboardPeriod {
     QString anchor;qint64 height{-1};std::optional<qint64> utcStart;qint64 total{-1};QString profileRevision;
     bool operator==(const LeaderboardPeriod&)const=default;
@@ -277,8 +284,9 @@ struct Services {
     std::function<void(ThreadRequest,std::function<void(ThreadSnapshot,QString)>)> readThread;
     // The member's own profile picture: chosen from a file, or removed. Signed and sent like a message.
     std::function<void(FaceRequest,std::function<void(FaceResult)>)> setFace;
-    // The preview of a link the member is writing: its page is read once, on this computer, only for the sites
-    // Horizon lists. Answers once, always: the preview, or nothing when there is none to show.
+    // The preview of a link the member has just sent: its page is read once, on this computer, only for the sites
+    // Horizon lists. Answers once, always: the preview, or nothing when there is none to show. Never called for a
+    // link that is only being written: the site would see the member's address for a message that may never leave.
     std::function<void(QString,std::function<void(std::optional<LinkPreview>)>)> linkPreview;
     // requestId is stable across retries of this operation, including lost replies.
     // The adapter/service must enforce idempotence. No optimistic message insertion.
@@ -288,6 +296,12 @@ struct Services {
     std::function<void(GovernRequest,std::function<void(GovernResult)>)> govern;
     // Public display consent only; never grants roles or proves a human identity.
     std::function<void(Identity,QStringList)> publicNameLink;
+    // Chat: finds messages in the history kept on this computer. Answers once; the disk is never read on the
+    // interface's thread. What the rules hide is never answered.
+    std::function<void(ChatSearchRequest,std::function<void(ChatSearchResult)>)> searchChat;
+    // Gives up every preview still being prepared (previews turned off, the chat closed): the pages being asked are
+    // cut at once, and nothing of them is sent. Last here so that nothing written before it moves.
+    std::function<void()> linkPreviewStop;
 };
 inline bool current(const QDateTime& t,const QDateTime& now) {
     return t.isValid()&&t<=now.addSecs(60)&&t>=now.addSecs(-300);

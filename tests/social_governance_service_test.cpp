@@ -12,6 +12,7 @@
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QThread>
@@ -349,6 +350,31 @@ int main(int argc,char** argv){
    expect(asks(service,mineNow,{gov::ops::heir(owner,now())}).accepted&&govern(service,mineNow,{gov::ops::heir(owner,now())}).accepted,"An owner cannot say which code was theirs");
    expect(waitFor([&]{const auto g=chat(service,mineNow).governance;return g->roles.contains("og")&&!g->owner(owner);}),"What the old code had decided is not taken over by the new one");
    service.stop();
+  }
+  // More miners in the ranking than the registry of names reads (500): the owners are found all the same, by the
+  // identity written in Horizon, and a code that two miners claim speaks for neither.
+  {
+   QTemporaryDir room;expect(room.isValid(),"No folder for the crowded ranking");
+   auto crowded=mined;crowded.decisionsFile=room.filePath("decisions.json");int pagesAsked=0;bool claimedTwice=false;
+   const auto wide=[&](ReadRequest request,Services::Reply done){
+    ++pagesAsked;const int total=620,first=request.cursor.toInt(),last=qMin(total,first+qMax(1,request.limit));
+    Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="Trial registry";s.observedUtc=QDateTime::currentDateTimeUtc();
+    const Provenance from{request.identity.genesis,"Trial registry",QDateTime::currentDateTimeUtc(),true};
+    for(int i=first;i<last;++i){Miner m;m.id=QString("%1").arg(i+16,64,16,QChar('0'));m.name=QString("Miner %1").arg(i);
+     PublicIdentity p;p.operatorId=m.id;p.displayName="Somebody";p.aliasesComplete=true;p.provenance=from;
+     p.signingScripts=i==580?QStringList{anchor,owner}:i==610&&claimedTwice?QStringList{owner}:QStringList{"0014"+QString("%1").arg(i+16,40,16,QChar('0'))};
+     m.publicIdentity=p;s.miners.append(m);}
+    if(last<total)s.nextCursor=QString::number(last);
+    LeaderboardPeriod period;period.anchor=QString(64,'c');period.height=10;period.total=total;s.leaderboardPeriod=period;done(s,{});};
+   {Node other;CoreSocialService service(crowded,other.crypto(),other.rpc(),room.filePath("outbox.json"));service.leaderboard=wide;service.start();
+    expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(owner)&&v.governance->ownerOf(owner)==anchor;},40000),"With more miners than the registry of names reads, the owners written in Horizon are not found");
+    expect(pagesAsked>=7&&!chat(service,me).governance->owner(stranger)&&!chat(service,me).governance->owner("0014"+QString("%1").arg(16,40,16,QChar('0'))),"The owners of a crowded ranking are not exactly the codes of the miner written in Horizon");
+    service.stop();}
+   claimedTwice=true;QTemporaryDir second;expect(second.isValid(),"No second folder for the crowded ranking");crowded.decisionsFile=second.filePath("decisions.json");
+   {Node other;CoreSocialService service(crowded,other.crypto(),other.rpc(),second.filePath("outbox.json"));service.leaderboard=wide;service.start();
+    expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(anchor);},40000),"The owner miner of a crowded ranking is not found when one of its codes is disputed");
+    expect(!chat(service,me).governance->owner(owner),"A chat code that two miners claim speaks for an owner");
+    service.stop();}
   }
  }
  // ---- Profile pictures: chosen from a file, signed, carried by the node, kept on disk, read back from there. ----
@@ -719,5 +745,103 @@ int main(int argc,char** argv){
   service.stop();
  }
  Q_UNUSED(late);
+ // ---- The search goes through the whole history kept on this computer, not only through the messages on screen:
+ // latest first, whatever the case, in one channel, fifty at most, and never what the rules hide. ----
+ {
+  QTemporaryDir place;expect(place.isValid(),"No temporary folder for the search");
+  const QString file=place.filePath("chat/chat-history.jsonl");
+  const auto kept=[&file]{QFile f(file);return f.open(QIODevice::ReadOnly)?int(f.readAll().count('\n')):0;};
+  CoreSocialContext keeper{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};keeper.owners={owner};keeper.ownerMiners.clear();keeper.decisionsFile=place.filePath("chat/decisions.json");
+  Node relay;CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+  expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open for the search");
+  expect(bool(service.services().searchChat),"The service offers no search of the history kept on this computer");
+  // The service says so while it reads its file, or writes it again: the search is then asked again, as the page does.
+  const auto search=[&](const QString& channel,const QString& text,int limit=50){
+   ChatSearchResult out;
+   for(int tries=0;tries<200;++tries){
+    auto got=std::make_shared<ChatSearchResult>();auto answered=std::make_shared<int>(0);
+    service.services().searchChat({channel,text,limit},[got,answered](ChatSearchResult result){*got=std::move(result);++*answered;});
+    expect(waitFor([answered]{return *answered>0;},8000)&&*answered==1,"A search is not answered, or is answered twice");
+    out=*got;if(out.error.isEmpty())break;waitFor([]{return false;},50);}
+   return out;};
+  const auto base=now()-600000;QStringList fillers;
+  const auto needle=eventBy(relay,og,"mining","The Twin Prime gap of block 7",base),plain=eventBy(relay,og,"mining","nothing to see",base+1),elsewhere=eventBy(relay,og,"global","twin prime, in another channel",base+2);
+  const auto slip=eventBy(relay,og,"mining","a tpyo here",base+3);
+  relay.add(needle);relay.add(plain);relay.add(elsewhere);relay.add(slip);
+  relay.add(eventBy(relay,og,"mining",chatEditMark()+"a corrected twin prime",base+4,{idOf(slip)}));
+  for(int i=0;i<60;++i){const auto m=eventBy(relay,stranger,"mining",QString("filler twin prime %1").arg(i),base+100+i);fillers<<idOf(m);relay.add(m);}
+  expect(waitFor([&]{return kept()==65;},30000),"The messages to search were not written on this computer");
+  auto found=search("mining","twin prime");
+  expect(found.error.isEmpty()&&found.hits.size()==50&&found.more,"A search does not stop at fifty messages, or does not say that older ones may match");
+  expect(found.hits.first().id==fillers[59]&&found.hits.first().authorId==stranger&&!found.hits.first().author.isEmpty()&&found.hits.first().excerpt=="filler twin prime 59"
+      &&found.hits.first().createdUtc.toMSecsSinceEpoch()==base+159&&found.hits.last().id==fillers[10],"The messages found are not the latest ones first, with their author, their date and their text");
+  found=search("mining","TWIN PRIME GAP");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(needle)&&found.hits[0].authorId==og&&found.hits[0].excerpt=="The Twin Prime gap of block 7"&&!found.more,"An old message is not found whatever the case of the words, or is found with others");
+  found=search("mining","filler",3);
+  expect(found.hits.size()==3&&found.more&&found.hits[0].id==fillers[59]&&found.hits[2].id==fillers[57],"A search does not stop at the number of messages asked");
+  found=search("mining","filler twin prime 5");
+  expect(found.hits.size()==11&&!found.more,"A search that reached the first message of the channel says that more may match");
+  found=search("global","twin prime");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(elsewhere),"A search leaves its channel, or misses the message of another one");
+  // A corrected message is found by what it says now, under the message itself; a correction is never a result.
+  found=search("mining","corrected twin");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(slip)&&found.hits[0].excerpt=="a corrected twin prime","A corrected message is not found by its latest text");
+  expect(search("mining","tpyo").hits.isEmpty(),"A corrected message is still found by words it no longer shows");
+  expect(search("mining","   ").hits.isEmpty()&&search("mining","no such words anywhere").hits.isEmpty(),"A search with nothing to find found something");
+  // What an owner removed is never found again; the others still are.
+  expect(govern(service,keeper.identity,{gov::ops::removeMessage(idOf(needle))}).accepted,"An owner cannot remove a message kept on this computer");
+  expect(waitFor([&]{return search("mining","twin prime gap").hits.isEmpty();},20000),"A removed message is still found by the search");
+  found=search("mining","nothing to see");expect(found.hits.size()==1&&found.hits[0].id==idOf(plain),"Removing one message hid another one from the search");
+  service.stop();
+ }
+ // ---- A removed message takes its correction with it, on the screen and in the file kept on this computer, and
+ // the correction never comes back alone: it holds the whole corrected text of the message. ----
+ {
+  QTemporaryDir place;expect(place.isValid(),"No temporary folder for the removed correction");
+  const QString file=place.filePath("chat/chat-history.jsonl");
+  const auto holds=[&file](const QString& words){QFile f(file);return f.open(QIODevice::ReadOnly)&&f.readAll().contains(words.toUtf8().toBase64());};
+  CoreSocialContext keeper{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};keeper.owners={owner};keeper.ownerMiners.clear();keeper.decisionsFile=place.filePath("chat/decisions.json");
+  const auto base=QDateTime::currentMSecsSinceEpoch()-600000;const QString corrected=chatEditMark()+"my corrected secret words";
+  Node relay;
+  const auto first=eventBy(relay,og,"mining","my first words",base),fix=eventBy(relay,og,"mining",corrected,base+1,{idOf(first)}),other=eventBy(relay,og,"mining","still here",base+2);
+  {CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+   expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open for the removed correction");
+   relay.add(first);relay.add(fix);relay.add(other);
+   expect(waitFor([&]{return holds("my first words")&&holds(corrected)&&holds("still here");},30000),"A message and its correction were not written on this computer");
+   expect(govern(service,keeper.identity,{gov::ops::removeMessage(idOf(first))}).accepted,"An owner cannot remove a corrected message");
+   expect(waitFor([&]{return !holds("my first words")&&!holds(corrected)&&holds("still here");},20000),"The correction of a removed message stays in the file kept on this computer, with the whole text of the message");
+   service.stop();}
+  // Another day: the relay has forgotten the message itself and still hands out its correction.
+  Node later;later.add(fix);later.add(other);
+  CoreSocialService again(keeper,later.crypto(),later.rpc(),place.filePath("outbox-2.json"));again.start();
+  expect(waitFor([&]{return shown(chat(again,keeper.identity,"mining"),idOf(other));},20000),"The chat did not read the relay again");
+  const auto alone=[&]{const auto page=chat(again,keeper.identity,"mining");for(const auto& e:page.entries)if(e.id==idOf(fix)||e.body.contains("corrected secret"))return true;return false;};
+  expect(waitFor([&]{return !alone();},20000),"The correction of a removed message shows alone once this computer no longer holds the message");
+  waitFor([]{return false;},1500);
+  expect(!alone(),"The correction of a removed message came back on the screen a moment later");
+  expect(waitFor([&]{return !holds(corrected);},20000),"The correction of a removed message is written again on this computer when a relay hands it out");
+  again.stop();
+ }
+ // ---- The file kept on this computer never passes its limit: the limit holds at every message added, in weight
+ // too, and it is the oldest messages that leave. ----
+ {
+  QTemporaryDir place;expect(place.isValid(),"No temporary folder for the weight of the history");
+  const QString file=place.filePath("chat/chat-history.jsonl");
+  const auto holds=[&file](const QString& words){QFile f(file);return f.open(QIODevice::ReadOnly)&&f.readAll().contains(words.toUtf8().toBase64());};
+  CoreSocialContext keeper{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};keeper.owners={owner};keeper.ownerMiners.clear();keeper.decisionsFile=place.filePath("chat/decisions.json");
+  keeper.historyBytes=24000;
+  Node relay;CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+  expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open for the weight of the history");
+  const auto base=QDateTime::currentMSecsSinceEpoch()-600000;const auto words=[](int n){return QString("weighty message %1 ").arg(n)+QString(300,'x');};
+  for(int n=0;n<30;++n)relay.add(eventBy(relay,og,"mining",words(n),base+n));
+  expect(waitFor([&]{return holds(words(29));},30000),"The first heavy messages were not written on this computer");
+  for(int n=30;n<90;++n)relay.add(eventBy(relay,og,"mining",words(n),base+n));
+  expect(waitFor([&]{const auto size=QFileInfo(file).size();return holds(words(89))&&size>0&&size<=24000;},40000),"The file kept on this computer passes its limit of weight while messages arrive");
+  waitFor([]{return false;},800);
+  expect(QFileInfo(file).size()<=24000&&holds(words(89))&&holds(words(80))&&!holds(words(0))&&!holds(words(20)),"Past its limit of weight, the file does not let its oldest messages go, or loses the latest");
+  const auto page=chat(service,keeper.identity,"mining");bool latest=false;for(const auto& e:page.entries)latest|=e.body.startsWith("weighty message 89 ");
+  expect(latest,"The latest message is no longer shown once the file has let its oldest messages go");
+  service.stop();
+ }
  std::printf("social governance service: %d checks passed\n",checks);return 0;
 }
