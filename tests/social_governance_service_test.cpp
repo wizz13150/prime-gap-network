@@ -479,6 +479,20 @@ int main(int argc,char** argv){
    // A banned member has no picture any more, on any disk.
    expect(govern(one,a.identity,{gov::ops::ban(stranger,"trial",now())}).accepted,"An owner cannot ban");
    expect(waitFor([&]{return faceOf(two,b.identity,stranger).jpeg.isEmpty()&&!onDisk(next);}),"A banned member's picture stays in memory or on the disk");
+   // A member changes picture while a decision of the same page is still to be judged: the picture already shown
+   // stays until the new one is judged. Never an empty moment between the two (24 Dec 2026). Each time this Horizon
+   // says something changed, what it shows for this member is looked at.
+   {const auto newer=jpegOf(drawn(faces::Side,faces::Side,160));bool blank=false,other=false;
+    two.changed=[&]{ReadRequest request{Section::Chat,b.identity};request.limit=100;
+     two.services().read(request,[&](Snapshot s,QString){if(!s.faces)return;const auto face=s.faces->value(moderator).jpeg;
+      if(face.isEmpty())blank=true;else if(face!=kept&&face!=newer)other=true;});};
+    send(moderator,faces::encode(newer,"00000000000000a8"),now()+3000);
+    fresh.add(decisionBy(fresh,owner,{gov::ops::role({"shade","Shade","#808080",10,{},false})},now()));
+    expect(waitFor([&]{return faceOf(two,b.identity,moderator).jpeg==newer;}),"A member's new picture is not shown");
+    two.changed={};
+    expect(!blank,"Between a member's two pictures there was a moment without any");
+    expect(!other,"Between a member's two pictures another one was shown");
+    expect(waitFor([&]{return onDisk(newer)&&!onDisk(kept);}),"The new picture did not take the place of the older one on the disk");}
    one.stop();two.stop();
   }
   // Restart on a node that has forgotten everything: the pictures come from this computer's disk.

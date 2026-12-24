@@ -80,12 +80,21 @@ QMap<QString,QVector<Waiting>> waiting;
  // A picture received from the node is neither shown nor written on the disk before the rules that may take it down
  // are known: the node is read from the oldest message on, fifty at a time, and the rules are computed again at the
  // end of each page only, so a picture arrived before the decision that removes it (a Horizon that starts, a new
- // computer). It waits here until nothing is left to read and every decision read has been judged.
- QSet<QString> facesHeld;bool behind{true};   // behind: the node said it has more pages to give
+ // computer). It waits here, apart, until nothing is left to read and every decision read has been judged.
+ // Meanwhile the member's last judged picture stays as it is, shown and on the disk: there is never an empty moment
+ // between two pictures, and only a decision takes the older one away (purgeFaces, at each computation of the rules).
+ struct WaitingFace{qint64 time{};QByteArray jpeg;QString id;};
+ QHash<QString,WaitingFace> facesWaiting;bool behind{true};   // behind: the node said it has more pages to give
  bool settled()const{return !reading&&!behind&&!decisionsDirty&&!resolving&&!resolveAgain&&decisionsRead&&!pendingSaved();}
+ // Every waiting picture is judged with the rules now known: it takes the place of the older one, or, taken down,
+ // only its date is kept (so that it is never fetched again) and its bytes are forgotten.
  void settleFaces(){
-  if(facesHeld.isEmpty()||!settled())return;
-  purgeFaces();facesHeld.clear();facesChanged();
+  if(facesWaiting.isEmpty()||!settled())return;
+  const auto waiting=std::move(facesWaiting);facesWaiting.clear();
+  for(auto it=waiting.cbegin();it!=waiting.cend();++it){
+   const auto known=faces.constFind(it.key());if(known!=faces.cend()&&known->time>=it->time)continue;
+   faces.insert(it.key(),{it->time,governance->faceShown(it.key(),it->time)?it->jpeg:QByteArray{}});faceIds.insert(it.key(),it->id);}
+  purgeFaces();facesChanged();
  }
  // Messages read since my own picture was published: what tells when it is about to leave the relays.
  int faceRecords{},faceResend{900};
@@ -94,7 +103,7 @@ QMap<QString,QVector<Waiting>> waiting;
  void facesChanged(bool save=true){
   while(faces.size()>MaxFaces){auto oldest=faces.end();for(auto it=faces.begin();it!=faces.end();++it)if(it.key()!=context.identity.subject&&(oldest==faces.end()||it->time<oldest->time))oldest=it;
    if(oldest==faces.end())break;faceIds.remove(oldest.key());faces.erase(oldest);}
-  auto shown=std::make_shared<QHash<QString,Face>>();for(auto it=faces.cbegin();it!=faces.cend();++it)if(!it->jpeg.isEmpty()&&!facesHeld.contains(it.key()))shown->insert(it.key(),*it);
+  auto shown=std::make_shared<QHash<QString,Face>>();for(auto it=faces.cbegin();it!=faces.cend();++it)if(!it->jpeg.isEmpty())shown->insert(it.key(),*it);
   facesShown=std::move(shown);changed();if(save)saveFaces();
  }
  // A picture a moderator took down, or a banned member's, is not only hidden: its bytes are deleted from this
@@ -111,9 +120,11 @@ QMap<QString,QVector<Waiting>> waiting;
   const auto part=faces::decode(QString::fromUtf8(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1())));
   if(!part||!gov::memberText(who))return;
   if(part->count>0&&!governance->faceShown(who,time))return;   // taken down, or banned: not even kept in pieces
-  const auto known=faces.constFind(who);
+  const auto known=faces.constFind(who);const auto waits=facesWaiting.constFind(who);
   if(faceIds.value(who)==part->id||(known!=faces.cend()&&known->time>=time))return;   // held already, or older than what is held
-  if(part->count==0){if(who==context.identity.subject)faceRecords=0;faces.insert(who,{time,{}});faceIds.insert(who,part->id);facesHeld.remove(who);facesChanged();return;}
+  if(waits!=facesWaiting.cend()&&(waits->id==part->id||waits->time>=time))return;      // the same, for the one that waits
+  // "No picture any more", said by the member: nothing to wait for, hiding is always allowed.
+  if(part->count==0){if(who==context.identity.subject)faceRecords=0;faces.insert(who,{time,{}});faceIds.insert(who,part->id);facesWaiting.remove(who);facesChanged();return;}
   const auto key=who+"/"+part->id;
   if(!faceParts.contains(key)&&faceParts.size()>=MaxFaceParts){auto oldest=faceParts.begin();for(auto it=faceParts.begin();it!=faceParts.end();++it)if(it->time<oldest->time)oldest=it;faceParts.erase(oldest);}
   auto& held=faceParts[key];if(held.count==0)held.count=part->count;
@@ -127,15 +138,19 @@ QMap<QString,QVector<Waiting>> waiting;
    if(!current||bytes.isEmpty()||!p.governance->faceShown(who,when))return;const auto known=p.faces.constFind(who);
    if(known!=p.faces.cend()&&known->time>=when)return;
    if(who==p.context.identity.subject)p.faceRecords=0;   // mine, from another computer of this identity or sent again
-   p.faces.insert(who,{when,bytes});p.faceIds.insert(who,id);
-   if(p.settled())p.facesHeld.remove(who);else p.facesHeld.insert(who);   // shown once the rules are known: settleFaces
-   p.facesChanged();});
+   if(!p.settled()){   // judged once the rules are known (settleFaces); what is shown and written does not move
+    const auto waits=p.facesWaiting.constFind(who);
+    if(waits!=p.facesWaiting.cend()?waits->time>=when:p.facesWaiting.size()>=MaxFaces)return;
+    p.facesWaiting.insert(who,{when,bytes,id});return;}
+   p.settleFaces();   // whatever still waited is judged first, in its order
+   if(const auto now=p.faces.constFind(who);now!=p.faces.cend()&&now->time>=when)return;
+   p.faces.insert(who,{when,bytes});p.faceIds.insert(who,id);p.facesChanged();});
  }
  void saveFaces(){
   if(facesPath.isEmpty()||!facesRead)return;   // never write over a file that was not read yet
-  worker.start([file=facesPath,genesis=context.identity.genesis,all=faces,ids=faceIds,held=facesHeld]{
-   // A picture that still waits for the rules is not written: taken down, it must never have been on this disk.
-   QJsonArray list;for(auto it=all.cbegin();it!=all.cend();++it)if(!held.contains(it.key()))list.append(QJsonObject{{"m",it.key()},{"t",double(it->time)},{"id",ids.value(it.key())},{"d",QString::fromLatin1(it->jpeg.toBase64())}});
+  // (A picture that still waits for the rules is not in this table: taken down, it is never written on this disk.)
+  worker.start([file=facesPath,genesis=context.identity.genesis,all=faces,ids=faceIds]{
+   QJsonArray list;for(auto it=all.cbegin();it!=all.cend();++it)list.append(QJsonObject{{"m",it.key()},{"t",double(it->time)},{"id",ids.value(it.key())},{"d",QString::fromLatin1(it->jpeg.toBase64())}});
    const auto bytes=QJsonDocument(QJsonObject{{"schema",1},{"genesis",genesis},{"pictures",list}}).toJson(QJsonDocument::Compact);
    QDir().mkpath(QFileInfo(file).absolutePath());QSaveFile f(file);if(f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size())f.commit();
   });
@@ -1115,7 +1130,7 @@ QMap<QString,QVector<Waiting>> waiting;
 CoreSocialService::CoreSocialService(CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString path,QObject* parent):QObject(parent),impl_(std::make_unique<Impl>(this,std::move(c),std::move(k),std::move(r),std::move(path))){}
 CoreSocialService::~CoreSocialService(){stop();}
 const Identity& CoreSocialService::identity()const{return impl_->context.identity;}
-void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.behind=true;p.facesHeld.clear();p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.recalling=false;p.recallQueue.clear();p.recallThen=nullptr;p.recalled.clear();p.recalledDownTo.clear();p.archiveWaiting.clear();p.readArchive();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.outboxRead=false;p.unsaved.clear();p.starting.clear();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;
+void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.behind=true;p.facesWaiting.clear();p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.recalling=false;p.recallQueue.clear();p.recallThen=nullptr;p.recalled.clear();p.recalledDownTo.clear();p.archiveWaiting.clear();p.readArchive();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.outboxRead=false;p.unsaved.clear();p.starting.clear();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;
  // The pending messages are read by the worker; the chat starts reading the node once they are known.
  p.loadThen([weak,e](Impl& p){p.checkSaved(p.operations.keys(),0,[weak,e]{if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.clock.start();p.poll();p.retry();p.pollNames();});});}
 void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=false;++p.epoch;p.clock.stop();
