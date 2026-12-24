@@ -48,6 +48,22 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) { n++; try { new Function(m[1]); } catch (error) { check(false, "script block " + n + " does not parse: " + error.message); } }
   check(n >= 20, "only " + n + " script blocks");
 }
+// The notebook and the board of verdicts: what cannot be sent or did not arrive whole is said, never passed over.
+{
+  const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
+  const at = html.indexOf('"pgn-lens-findings:"'), from = html.lastIndexOf("<script>", at) + 8, parts = {}, said = [], sent = [];
+  const get = id => parts[id] ??= {dataset: {}, innerHTML: "", hidden: id !== "native-surprise-board", querySelectorAll: () => [], addEventListener(name, run) { this[name] = run; }};
+  const page = {pgnNumber: win.pgnNumber, pgnLensChannel: () => true, addEventListener() {}};
+  const shelf = {getItem: () => JSON.stringify(["short", "x".repeat(40000)].map((note, i) => ({view: "ticket-map", title: "Finding " + i, note})))};
+  new Function("window", "document", "localStorage", "exportAsk", "exportStatus", "sendList", html.slice(from, html.indexOf("</script>", at)))(
+    page, {getElementById: get, addEventListener() {}}, shelf, () => {}, text => said.push(text), (event, rows) => sent.push([event, rows.length]));
+  page.pgnLensChannel({channel: "host", genesis: "ab".repeat(32)});
+  get("notes-export").click();
+  check(!sent.length && /^Finding 2, “Finding 1”, is too long.*Shorten its note/.test(said[0]), "a finding too long is not named: " + said[0] + " " + sent);
+  page.pgnLensChannel({channel: "merits", source: "chain", status: "ready", stats: {run: {p: .5, worlds: 99}}});  // one verdict to correct
+  page.pgnLensChannel({channel: "surprise", status: "failed", error: "a part of the list did not reach Horizon: try again"});
+  check(/not corrected together/.test(get("board-banner").textContent), "verdicts that did not all arrive wait without a word: " + get("board-banner").textContent);
+}
 // The door to Horizon and the line of the files, as the page writes them, on a bare line and a clock moved by hand.
 {
   const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
@@ -59,9 +75,9 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   };
   const open = () => {
     const sent = [], clock = [], line = bare(), channels = {};
-    const door = new Function("lensHost", "byId", "document", "window", "setTimeout", "clearTimeout", "lensChannels",
+    const door = new Function("current", "lensHost", "byId", "document", "window", "setTimeout", "clearTimeout", "lensChannels",
       piece("const lensSend = ", "const lensChannels") + piece("let exportFrom = ", "// From the button that asked") + piece("function sendList(", "// The embedded browser opens no window") +
-      "return {lensSend, exportAsk, sendList, exportList};")({postMessage: text => sent.push(text)}, () => line, {createElement: bare, activeElement: null},
+      "return {lensSend, exportAsk, sendList, exportList};")({view: ["residue-maps", "Residue maps"]}, {postMessage: text => sent.push(text)}, () => line, {createElement: bare, activeElement: null},
       {pgnNumber: new Intl.NumberFormat("en-US")}, (run, after) => clock.push({run, after}), at => { if (at) clock[at - 1] = null; }, channels);
     return {...door, sent, clock, line, say: packet => channels.export({channel: "export", ...packet}), text: () => line.children[0]?.textContent, press: n => line.children[3].children[n].listeners.click()};
   };
@@ -89,7 +105,11 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   }
   // A message past the maximum is said and does not count as sent.
   let page = open();
-  check(page.lensSend("any", {text: "x".repeat(40000)}) === false && !page.sent.length && /too long/.test(page.text()), "a message too long is lost in silence");
+  check(page.lensSend("any", {text: "x".repeat(40000)}) === false && !page.sent.length && /^“Residue maps” asked .* 40,0\d\d characters, and 32,768 fit.*try again/.test(page.text()), "a message too long is lost in silence, or not explained: " + page.text());
+  // The notebook says how many findings were saved.
+  page = open();
+  page.say({key: "findings", status: "saved", file: "f.json", folder: "C:\\Files", rows: 12, saved: 0});
+  check(/^Saved 12 findings in f\.json/.test(page.text()), "the notebook does not say what it saved: " + page.text());
   // An export that Horizon does not answer ends, and one that it answers does not.
   page = open();
   page.exportAsk(bare());
@@ -117,7 +137,10 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   check(/200,000/.test(box.innerHTML) && /Comparing with chance/.test(box.innerHTML), "the delays of a long chain are not drawn: " + String(box.innerHTML).slice(0, 200));
   live.delayNull = {key: JSON.parse(sent[0] || "{}").key, blocks: 3, drift: {}, clustering: {}};
   wide.pgnLiveViews();
-  check(/Too few registration blocks/.test(box.innerHTML), "a chain too short waits for a comparison that will not come");
+  check(/Only 3 registration blocks so far; 8 are needed/.test(box.innerHTML), "a chain too short waits for a comparison that will not come");
+  live.delayNull.blocks = 60;
+  wide.pgnLiveViews();
+  check(!/8 are needed/.test(box.innerHTML) && /average delay is the same/.test(box.innerHTML), "sixty blocks are said to be too few");
   box.dataset.view = "matrix";
   wide.pgnLiveViews();
   check(/Bands × block spans/.test(box.innerHTML), "the matrix of a long chain is not drawn: " + String(box.innerHTML).slice(0, 200));

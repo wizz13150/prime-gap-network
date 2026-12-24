@@ -437,7 +437,10 @@ const lensHost = window.chrome?.webview;
 // False when nothing left. Horizon takes messages of 32,768 characters at most: a longer one is said, never lost in silence.
 const lensSend = (event, extra = {}) => {
   const text = JSON.stringify({event, ...extra});
-  if (text.length > 32768) { exportStatus("This request is too long for Horizon and was not sent.", "missing", [["close", "Close"]]); return false; }
+  if (text.length > 32768) {
+    exportStatus("“" + (current?.view[1] || "This view") + "” asked Horizon for too much at once: " + window.pgnNumber.format(text.length) + " characters, and 32,768 fit. Nothing was sent. Choose a smaller part of the data, then try again.", "missing", [["close", "Close"]]);
+    return false;
+  }
   lensHost?.postMessage(text);
   return Boolean(lensHost);
 };
@@ -492,7 +495,7 @@ function exportAsk(from) {
 }
 lensChannels.export = packet => {
   const saved = {saved: packet.saved}, n = window.pgnNumber, done = Number(packet.done) || 0, total = Number(packet.total) || 0, rows = Number(packet.rows) || 0, key = String(packet.key || "");
-  const unit = key.startsWith("disclosures-") ? "report" : "gap", count = v => n.format(v) + " " + unit + (v === 1 ? "" : "s"), close = ["close", "Close"], cancel = [["export-cancel", "Cancel"]];
+  const unit = key.startsWith("disclosures-") ? "report" : key === "findings" ? "finding" : "gap", count = v => n.format(v) + " " + unit + (v === 1 ? "" : "s"), close = ["close", "Close"], cancel = [["export-cancel", "Cancel"]];
   const dot = text => String(text).trim().replace(/\.$/, "") + ".", error = String(packet.error || "the file could not be written");
   if (packet.status === "naming") exportStatus("Choose where to save the file…");
   else if (packet.status === "reading") exportStatus("Reading the newest blocks before the file is written", "live", cancel, done, total, unit === "gap" ? "blocks" : "reports");
@@ -1692,7 +1695,8 @@ show(location.hash.slice(1));
       fmt.format(delayChance.blocks) + " registration blocks counts once, by the mean of log(1 + delay) of its reports. 999 random orders of these values over the same heights (fixed seed); " +
       "blue boxes hold 95% of them." + (drift.floor || clustering.floor ? " \u2265 or \u2264 means no random order went as far, the true distance may be larger." : "")) :
       values.length && values.every(v => v === values[0]) ? note("Every delay is the same: there is nothing to compare with chance.") :
-      delayChance ? note("Too few registration blocks to compare with chance yet: " + fmt.format(delayChance.blocks) + ", and 8 are needed.") :
+      delayChance?.blocks < 8 ? note("Only " + delayChance.blocks + " registration block" + (delayChance.blocks === 1 ? "" : "s") + " so far; 8 are needed to compare with chance.") :
+      delayChance ? note("The average delay is the same in every registration block: there is nothing to compare with chance.") :
       live.delayAsked === delayKey ? note("Comparing with chance: Horizon is shuffling the block delays.") : "";
     return tokens([[fmt.format(values.length), "Settled reports"], [fmt.format(median(values)), "Median delay (blocks)"],
       [fmt.format(quantile(values, 0.9)), "9 in 10 within (blocks)"], [fmt.format(window.pgnMost(values, 0)), "Longest delay (blocks)"],
@@ -2879,6 +2883,7 @@ show(location.hash.slice(1));
   function drawBoard() {
     const all = [...looks.values()];
     if (!all.length) { el.boardBody.innerHTML = ""; return say(el.boardBanner, "missing", "No verdict yet: open views that compare data with chance (Extremes per range, Rhythms, Gap after gap, Spirals, Map of ranges…), then come back."); }
+    if (board?.status === "failed") { el.boardBody.innerHTML = ""; return say(el.boardBanner, "missing", "The verdicts were not corrected together: " + board.error + ". Press “Recompute the board”."); }
     if (!board || board.status !== "ready") { el.boardBody.innerHTML = ""; return say(el.boardBanner, "live", "Correcting " + all.length + " verdicts together…"); }
     say(el.boardBanner, "live", board.count + " verdicts computed in this session, corrected together by Holm\u2019s method in Horizon.");
     const rows = list(board.looks).slice().sort((a, b) => Math.abs(b.adjusted_sigmas ?? 0) - Math.abs(a.adjusted_sigmas ?? 0) || a.p - b.p);
@@ -2920,6 +2925,8 @@ show(location.hash.slice(1));
   el.notesExport.addEventListener("click", () => {
     if (!notes.length) return say(el.notesBanner, "missing", "Nothing to export yet.");
     exportAsk(el.notesExport);
+    const long = notes.findIndex(n => JSON.stringify(n).length > 32000);  // more than one message to Horizon holds
+    if (long >= 0) return exportStatus("Finding " + (long + 1) + ", “" + String(notes[long].title || notes[long].view).slice(0, 80) + "”, is too long to be saved. Shorten its note, then export again.", "missing", [["close", "Close"]]);
     sendList("export-findings", notes);
   });
 
@@ -3197,6 +3204,7 @@ show(location.hash.slice(1));
   window.pgnSpiralsData = () => data;
 
   function ask() {
+    if (!pick.centre.value) pick.centre.selectedIndex = 0;  // a kept choice that is no longer offered
     const c = pick.centre.value;
     if (!data[c]) {
       data[c] = {status: "loading", centre: c};

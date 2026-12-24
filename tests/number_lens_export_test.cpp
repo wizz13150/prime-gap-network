@@ -184,7 +184,7 @@ void checkGaps()
     listed = chain;
     require(!science::keepListedGaps(listed, one(row(moved))), "A gap that left the chain was written");
     moved = chain.gaps[7];
-    moved.request = "-1+cmd";  // a spreadsheet would run it
+    moved.request = "-1+cmd";  // a guard: a spreadsheet would run it, and only names Horizon holds are written
     require(!science::keepListedGaps(listed, one(row(moved))), "A name invented by the page was written");
 }
 
@@ -214,20 +214,17 @@ void checkOwnGaps(const QString& fixtures)
     const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun&) { return science::writeOwnGapsCsv(state.path(), chain, {}, {}, out); });
     require(kept > 0 && csv.count("\r\n") == 1 + reports * kept, "Only a page of this computer's reports was written");
     for (int i = 1; i <= reports; ++i) require(csv.count("\"" + hex(i).toLatin1() + "\"") == kept, "A report is missing or written twice");
-    // The page on screen, filtered: only its chosen lines.
+    // The page on screen, filtered or chosen in the Workbench: only its lines, with the values of the report.
     const auto scan = science::readOwnReports(state.path(), chain);
     const auto& shown = scan.reports.first();
-    QBuffer listed;
-    listed.open(QIODevice::WriteOnly);
-    require(science::writeListedOwnGapsCsv(scan, one(QJsonArray{0, shown.request, shown.best.first().lower, 2, 0}), {}, {}, listed).isEmpty() &&
-                listed.data().count("\r\n") == 2 && listed.data().contains(shown.best.first().upper.toLatin1()),
-            "A filtered list of this computer's gaps is not written as it is shown");
-    require(!science::writeListedOwnGapsCsv(scan, one(QJsonArray{0, shown.request, "4", 2, 0}), {}, {}, listed).isEmpty(), "A gap of no report was written");
-    // The same list in the Workbench: the values are those of the report.
     auto mine = science::ownGapSnapshot(scan);
+    require(mine.height == -1, "Reports that are not on the chain were given a block");
     require(science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, shown.best.last().lower, qint64(shown.best.last().gap), 0})) &&
                 mine.gaps.size() == 1 && mine.gaps[0].upper == shown.best.last().upper,
             "A gap of this computer is not found again");
+    const auto listed = written([&](QIODevice& out, ui::number_lens::ExportRun& run) { science::writeListedOwnGapsCsv(mine.gaps, {}, {}, out, run.step()); return QString(); });
+    require(listed.count("\r\n") == 2 && listed.startsWith(csv.left(csv.indexOf("\r\n"))) && csv.contains(listed.mid(listed.indexOf("\r\n") + 2)),
+            "A filtered list of this computer's gaps does not have the lines of the whole file");
     mine = science::ownGapSnapshot(scan);
     require(!science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, "7", 4, 0})), "A gap of no report entered the Workbench file");
     const std::atomic_bool stop{true};

@@ -162,12 +162,15 @@ inline bool keepListedGaps(PublishedGapSnapshot& snapshot, const QJsonArray& row
     return true;
 }
 
-// The page of this computer's reports on screen, to find a list of it again the same way. Block -1: not on the chain yet.
+// The page of this computer's reports on screen, to find a list of it again the same way. Block -1: not on the chain yet;
+// the height is the last block of its reports.
 inline PublishedGapSnapshot ownGapSnapshot(const OwnReportScan& scan)
 {
     PublishedGapSnapshot out;
+    out.height = -1;
     for (const auto& report : scan.reports)
         for (const auto& kept : report.best) {
+            out.height = std::max(out.height, report.chainHeight);
             PublishedGap gap;
             gap.kind = PublishedGap::Kind::NearMiss;
             gap.height = report.chainHeight;
@@ -198,30 +201,18 @@ inline QJsonObject selectedGapJson(const PublishedGap& gap)
             {"upper_prime", gap.upper}, {"gap", qint64(gap.gap)}, {"merit", gapMerit(gap)}};
 }
 
-// The same for the page of this computer's reports on screen: each line is found again in its report.
-inline QString writeListedOwnGapsCsv(const OwnReportScan& scan, const QJsonArray& rows, const QString& origin, const QString& width,
-                                     QIODevice& out, const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+// A list of this computer's gaps, with the columns of the file of all of them.
+inline void writeListedOwnGapsCsv(const QVector<PublishedGap>& gaps, const QString& origin, const QString& width, QIODevice& out,
+                                  const std::function<bool(qsizetype done, qsizetype total)>& step = {})
 {
     using namespace published_gaps_detail;
-    QHash<QString, QStringList> lines;
-    for (const auto& report : scan.reports)
-        for (const auto& kept : report.best) {
-            PublishedGap gap;
-            gap.lower = kept.lower;
-            gap.gap = kept.gap;
-            lines.insert(report.request + ' ' + kept.lower, {kept.lower, kept.upper, QString::number(kept.gap), QString::number(gapMerit(gap), 'f', 4),
-                                                             ticketNumber(kept.lower, origin, width), report.request});
-        }
     const auto line = [&out](const QStringList& cells) { out.write((csvLine(cells) + QStringLiteral("\r\n")).toUtf8()); };
     line({"Lower prime", "Next prime", "Gap", "Merit", "Ticket number", "Request"});
-    for (qsizetype i = 0; i < rows.size(); ++i) {
-        if (step && !step(i, rows.size())) return QStringLiteral("cancelled");
-        const auto row = rows.at(i).toArray();
-        const auto found = lines.constFind(row.at(1).toString() + ' ' + row.at(2).toString());
-        if (found == lines.cend()) return QStringLiteral("the reports on screen changed: export the list again");
-        line(*found);
+    for (qsizetype i = 0; i < gaps.size(); ++i) {
+        if (step && !step(i, gaps.size())) return;
+        const auto& gap = gaps.at(i);
+        line({gap.lower, gap.upper, QString::number(gap.gap), QString::number(gapMerit(gap), 'f', 4), ticketNumber(gap.lower, origin, width), gap.request});
     }
-    return {};
 }
 
 // Every report of this computer, page after page; the screen shows one page. Returns why the file is not whole, or nothing.
