@@ -569,7 +569,7 @@ void WalletSendPage::presentSummary()
     if (outputs.isEmpty()) to_->setText("—");
     else if (rows_.size() == 1) {
         const auto name = book_.nameOf(outputs.first().address);
-        to_->setText((name.isEmpty() ? QString{} : strong(name) + "<br>") + walletAddressHtml(outputs.first().address));
+        to_->setText((name.isEmpty() ? QString{} : strong(name) + "<br>") + walletBreakable(outputs.first().address));
     } else {
         QStringList lines;
         const int most = people_->isHidden() ? 3 : 6; // an address without a name takes a second line, whole
@@ -578,7 +578,7 @@ void WalletSendPage::presentSummary()
             const auto name = book_.nameOf(output.address);
             if (told && lines.size() + (name.isEmpty() ? 2 : 1) > most) break;
             lines.append(strong(name.isEmpty() ? QString("Not in your contacts") : name.left(24)) + "&nbsp;&nbsp;" + (output.amount > 0 ? formatAtomicPgn(output.amount, true) : QString("—")));
-            if (name.isEmpty()) lines.append(walletAddressHtml(output.address));
+            if (name.isEmpty()) lines.append(walletBreakable(output.address));
             ++told;
         }
         if (outputs.size() > told) lines.append(QString("and %1 more").arg(outputs.size() - told));

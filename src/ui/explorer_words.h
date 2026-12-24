@@ -52,7 +52,7 @@ inline const QVector<ExplorerWord>& explorerWords(){
         {"Rosette pot","Coins set aside by the Gold blocks for the rosettes. All the rosettes of a colour in one block share the pot of that colour equally."},
         {"Audit pot","Coins set aside for the audits, paid every week."},
         {"Network power","Numbers searched per second by everybody, approximate (≈): the ranges settled in the last three hours, divided by those three hours. A range settled late counts late."},
-        {"World record","The best merit known for a gap of exactly this length, from the public list Horizon keeps."},
+        {"Best for this length","The highest merit anyone has found for a gap of exactly this length, from the public Prime Gap List. It is not the world record of all gaps."},
         {"Block hash","The fingerprint of a block. Two blocks never have the same one: it is what to compare or to share."}};
     return words;
 }

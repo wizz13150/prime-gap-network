@@ -566,7 +566,7 @@ QWidget* WalletAccountPanel::receivePage()
     box->setContentsMargins(18, 16, 18, 16);
     box->setSpacing(8);
     box->addWidget(walletLabel("Your receiving address", "title"));
-    address_ = walletLabel({});
+    address_ = new WalletCodeLabel;
     address_->setObjectName("pgn-wallet-receiving-address");
     address_->setAccessibleName("Receiving address");
     address_->setStyleSheet(walletMonoStyle(17));
@@ -820,7 +820,7 @@ void WalletAccountPanel::presentRequests()
 void WalletAccountPanel::showAddress(const QString& address, const QString& label, const QString& state)
 {
     shownAddress_ = address;
-    address_->setText(address.isEmpty() ? QString("—") : walletAddressHtml(address));
+    address_->setText(address.isEmpty() ? QString("—") : walletBreakable(address));
     setWalletRole(addressState_, "quiet");
     addressState_->setText(address.isEmpty() ? QString("Create an address to be paid.")
         : light_ ? QString("This wallet has one address: your mining rewards and payments arrive on it.")
@@ -1394,12 +1394,12 @@ void WalletAccountPanel::presentEntry()
     entryFacts_->present(entryDate_, when ? walletWhen(when) : QString{});
     entryFacts_->present(entryUtc_, when ? QDateTime::fromSecsSinceEpoch(when).toUTC().toString("yyyy-MM-dd HH:mm:ss") : QString{});
     entryFacts_->present(entryLabel_, entry.value("label").toString());
-    entryFacts_->present(entryAddress_, walletAddressHtml(entry.value("address").toString()));
+    entryFacts_->present(entryAddress_, walletBreakable(entry.value("address").toString()));
     const auto fee = pgn::wallet::exactAtomicField(entry, "fee");
     entryFacts_->present(entryFee_, fee ? shownMoney(pgn::wallet::formatAtomicPgn(*fee < 0 ? -*fee : *fee)) : QString{});
     const auto height = entry.value("blockheight");
     entryFacts_->present(entryBlock_, height.isDouble() ? QString::number(height.toInteger()) : QString{});
-    entryFacts_->present(entryId_, walletAddressHtml(entry.value("txid").toString()));
+    entryFacts_->present(entryId_, walletBreakable(entry.value("txid").toString()));
 }
 
 // ---- The wallet on screen ----------------------------------------------------------------------------------------

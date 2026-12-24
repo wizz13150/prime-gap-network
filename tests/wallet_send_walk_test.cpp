@@ -81,7 +81,7 @@ int main(int argc, char** argv)
         need(plain(window, "pgn-wallet-send-fee") == "0.0000015300 tPGN" && plain(window, "pgn-wallet-send-total") == "12.5000015300 tPGN", "the exact fee and total, before the review");
         click(window, "pgn-wallet-send-note");
         type("Christmas");
-        need(!text(window, "pgn-wallet-send-to").contains(QChar(0x2026)) && plain(window, "pgn-wallet-send-to").remove(' ').contains(stranger), "the address is shown whole");
+        need(!text(window, "pgn-wallet-send-to").contains(QChar(0x2026)) && plain(window, "pgn-wallet-send-to").remove(QChar(0x200b)).contains(stranger), "the address is shown whole, in one piece");
         picture(window, "first-time-ready");
         press(Qt::Key_Return);
         review();

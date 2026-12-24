@@ -1,6 +1,11 @@
 #pragma once
 #include "ui/wallet_style.h"
 #include "wallet/exact_rpc_money.h"
+#include <QTextDocumentFragment>
+#include <QMouseEvent>
+#include <QMenu>
+#include <QKeyEvent>
+#include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCoreApplication>
@@ -59,23 +64,48 @@ private:
     const QSet<int> money_;
 };
 
-// Groups of four, every other one quieter, so two addresses can be compared piece by piece
-// (bitcoin.design/guide/glossary/address). Copies always take the plain address, never this text.
-inline QString walletAddressHtml(const QString& address)
-{
-    QString html;
-    for (qsizetype at = 0; at < address.size(); at += 4)
-        html += QStringLiteral("<span style='color:%1'>%2</span> ")
-                    .arg((at / 4) % 2 ? QStringLiteral("#8fb9ba") : QStringLiteral("#e8fffb"), address.mid(at, 4).toHtmlEscaped());
-    return html.trimmed();
-}
-// An address is always shown whole (Alex, 24 Dec 2026): where the line is too short for it, it goes on below.
+// An address is written in one piece, whole and in one colour (Alex, 24 Dec 2026). Where the line is too short it goes on
+// below, at a break without width: nothing shows between two characters.
 inline QString walletBreakable(const QString& address)
 {
     QString text;
     for (qsizetype at = 0; at < address.size(); at += 4) text += (at ? QString(QChar(0x200b)) : QString{}) + address.mid(at, 4);
     return text;
 }
+// A label whose copies leave these breaks out: what is pasted is the address itself.
+class WalletCodeLabel final : public QLabel {
+public:
+    explicit WalletCodeLabel(const QString& text = {}) : QLabel(text)
+    {
+        setWordWrap(true);
+        setTextInteractionFlags(Qt::TextSelectableByMouse);
+        setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(this, &QWidget::customContextMenuRequested, this, [this](const QPoint& at) {
+            QMenu menu(this);
+            QObject::connect(menu.addAction("Copy"), &QAction::triggered, this, [this] { copy(QClipboard::Clipboard); });
+            menu.exec(mapToGlobal(at));
+        });
+    }
+    // The chosen part, or all of it when nothing is chosen
+    void copy(QClipboard::Mode mode)
+    {
+        auto chosen = selectedText();
+        if (chosen.isEmpty()) chosen = QTextDocumentFragment::fromHtml(text()).toPlainText();
+        QGuiApplication::clipboard()->setText(chosen.remove(QChar(0x200b)), mode);
+    }
+protected:
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (!event->matches(QKeySequence::Copy) || !hasSelectedText()) return QLabel::keyPressEvent(event);
+        copy(QClipboard::Clipboard);
+        event->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        QLabel::mouseReleaseEvent(event);
+        if (hasSelectedText() && QGuiApplication::clipboard()->supportsSelection()) copy(QClipboard::Selection);
+    }
+};
 // The whole coins large with their thousands apart, the ten decimals smaller: the size of a sum is read at a glance
 // (bitcoin.design/guide/designing-products/units-and-symbols).
 inline QString walletAmountHtml(qint64 atomic, const QString& unit, int large, int small)
@@ -255,7 +285,8 @@ public:
         const int row = grid_->rowCount();
         auto* name = walletLabel(caption);
         name->setWordWrap(false);
-        auto* text = walletLabel(value, "value");
+        auto* text = mono ? new WalletCodeLabel(value) : walletLabel(value, "value");
+        text->setProperty("walletRole", "value");
         text->setTextInteractionFlags(Qt::TextSelectableByMouse);
         text->setAccessibleName(caption);
         if (mono) text->setStyleSheet(walletMonoStyle(13));
@@ -364,7 +395,7 @@ public:
                 }
                 list->addLayout(contact);
             }
-            auto* address = walletLabel(walletAddressHtml(output.address), "value");
+            auto* address = new WalletCodeLabel(walletBreakable(output.address));
             address->setObjectName("pgn-wallet-review-recipient");
             address->setAccessibleName("To");
             address->setTextInteractionFlags(Qt::TextSelectableByMouse);

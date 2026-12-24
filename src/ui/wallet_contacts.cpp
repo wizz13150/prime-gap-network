@@ -298,7 +298,7 @@ WalletContactsPage::WalletContactsPage(AddressBook& book, QWidget* parent) : QWi
     myWallet_->setTextFormat(Qt::PlainText);
     myWallet_->setWordWrap(false);
     mine->addWidget(myWallet_);
-    myAddress_ = walletLabel({});
+    myAddress_ = new WalletCodeLabel;
     myAddress_->setObjectName("pgn-contacts-my-address");
     myAddress_->setStyleSheet(walletMonoStyle(13));
     myAddress_->setAccessibleName("Your own address");
@@ -410,7 +410,7 @@ WalletContactsPage::WalletContactsPage(AddressBook& book, QWidget* parent) : QWi
     name_->setStyleSheet("font:600 17px 'Segoe UI';color:#e8fffb;");
     who->addWidget(name_, 1);
     cardBox->addLayout(who);
-    address_ = walletLabel({});
+    address_ = new WalletCodeLabel;
     address_->setObjectName("pgn-contact-shown-address");
     address_->setStyleSheet(walletMonoStyle(14));
     address_->setAccessibleName("Address of the contact");
@@ -496,7 +496,7 @@ void WalletContactsPage::presentMe(const QString& wallet, const QString& address
 {
     mine_ = address;
     myWallet_->setText("You · " + wallet);
-    myAddress_->setText(walletAddressHtml(address));
+    myAddress_->setText(walletBreakable(address));
     me_->setVisible(!address.isEmpty());
 }
 const Contact* WalletContactsPage::chosen() const
@@ -574,7 +574,7 @@ void WalletContactsPage::presentChosen()
     if (!contact) return;
     badge_->setPixmap(contactBadge(contact->name, contact->color, 48));
     name_->setText(contact->name);
-    address_->setText(walletAddressHtml(contact->address));
+    address_->setText(walletBreakable(contact->address));
     note_->setText(contact->note);
     note_->setVisible(!contact->note.isEmpty());
     const auto summary = paid ? paid(contact->address) : wallet::PaidSummary{};
@@ -593,8 +593,7 @@ void WalletContactsPage::presentSuggestions()
         line->setProperty("walletPlain", true);
         auto* row = new QHBoxLayout(line);
         row->setContentsMargins(0, 0, 0, 0);
-        auto* text = new QLabel(walletBreakable(address));
-        text->setWordWrap(true);
+        auto* text = new WalletCodeLabel(walletBreakable(address));
         text->setStyleSheet(walletMonoStyle(12));
         text->setToolTip(address);
         row->addWidget(text, 1);

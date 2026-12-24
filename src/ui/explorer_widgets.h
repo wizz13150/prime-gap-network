@@ -1,6 +1,6 @@
 #pragma once
 // The pieces of the block explorer (Alex, 23 Dec 2026): a table whose links open with one click or Enter, the tiles that
-// open the parts of a block, the scale that places a Gold between its difficulty and the world record, and the shares.
+// open the parts of a block, the scale that places a Gold between its difficulty and the best merit known for its length, and the shares.
 #include "ui/gap_rosette.h"
 #include "ui/horizon_tray.h"
 #include "ui/wallet_style.h"
@@ -219,8 +219,8 @@ public:
     explicit MeritScale(QWidget* parent=nullptr):QWidget(parent){setObjectName("pgn-explorer-merit-scale");setStyleSheet("QWidget#pgn-explorer-merit-scale{background:transparent;}");setMinimumWidth(200);setFixedHeight(74);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);}
     void present(double target,double merit,double record){
         target_=target;merit_=merit;record_=record;QString text=QString("Difficulty %1, this Gold %2").arg(target,0,'f',2).arg(merit,0,'f',3);
-        if(std::isfinite(record))text+=(merit>record?QString(", above the best merit of the public list for this gap, %1"):QString(", world record for this gap %1")).arg(record,0,'f',2);setAccessibleName(text);
-        setToolTip(std::isfinite(record)&&merit>record?"This Gold has a higher merit than the best one of the public list for a gap of the same length":std::isfinite(record)?"From the merit this block asked to the best merit known in the world for a gap of the same length":"The world record of this gap length appears once the public list has been read");update();
+        if(std::isfinite(record))text+=(merit>record?QString(", above the best merit known for a gap of the same length, %1"):QString(", best merit known for a gap of the same length %1")).arg(record,0,'f',2);setAccessibleName(text);
+        setToolTip(std::isfinite(record)&&merit>record?"This Gold has a higher merit than every gap of the same length in the Prime Gap List":std::isfinite(record)?"Best for this gap length: the highest merit anyone has found for a gap of exactly the same length, from the public Prime Gap List. It is not the world record of all gaps.":"The best merit known for this gap length appears once the public Prime Gap List has been read");update();
     }
     double target()const{return target_;}double merit()const{return merit_;}double record()const{return record_;}
 protected:
@@ -233,7 +233,7 @@ protected:
         p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(merit_),y));
         const auto mark=[&](double v,const QColor& ink){p.setPen(QPen(ink,2));p.drawLine(QPointF(at(v),y-9),QPointF(at(v),y+9));};
         mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',1),QColor("#9fc4c4"),left);
-        if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString(merit_>record_?"Best of the public list %1":"World record %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
+        if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("Best for this gap length %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
         p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(merit_),y),7,7);
         label(at(merit_),y-31,QString("This Gold %1").arg(merit_,0,'f',2),QColor("#ffd700"),left);
     }
