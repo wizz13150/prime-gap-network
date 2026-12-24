@@ -1,7 +1,14 @@
 """Bind a planned scientific claim to the miner's own report before signing."""
 
+from collections import OrderedDict
 from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
 import struct
+from threading import Lock
+from time import gmtime, strftime
 
 from horizon_gold_proof import assemble, build, canonical_hex, compact, push
 from ticket_intent import _id, scoped_audit_challenge
@@ -10,6 +17,67 @@ from ticket_intent import _id, scoped_audit_challenge
 MAX_PROOF_HEX = 512 * 1024
 SCIENCE_BLOCK = b"PGN/SCIENCE-BLOCK/1\0"
 AUDITED_GOLD_BLOCK = b"PGN/SCIENCE-BLOCK/2\0"
+
+
+class GoldJournal:
+    """What became of each Gold of this PC, one short line a step: found, sent, accepted or refused, and why.
+    The miner writes one beside its reports, the node one beside its Gold database. Here and not in a file of its
+    own: the engine package leaves a new module out without a word.
+    A Gold is retried every second: the same step with the same reason is written once. Never a prime, a proof, a
+    signature or a key. Two files at most, the current one and the one before it. It never stops a publication."""
+
+    FILE, PREVIOUS = "gold-journal.jsonl", "gold-journal-previous.jsonl"
+    MAX_BYTES, REMEMBERED = 256 * 1024, 1024
+
+    def __init__(self, folder, by):
+        self.path, self.by = Path(folder) / self.FILE, by
+        self._lock, self._written = Lock(), None
+
+    @staticmethod
+    def reason(error):
+        """The error and what caused it, on one line, without a user's folder, a long number or a long hexadecimal."""
+        parts = []
+        while error is not None and len(parts) < 4:
+            text = " ".join(str(error).split()) or type(error).__name__
+            if text not in parts:
+                parts.append(text)
+            error = getattr(error, "__cause__", None)
+        text = re.sub(r"(?i)([a-z]:[\\/]+users[\\/]+|/home/)[^\\/\s]+", r"\1~", ": ".join(parts))
+        text = re.sub(r"[0-9A-Fa-f]{17,}", lambda found: found[0][:8] + "...", text)
+        return "".join(c if c.isprintable() else "?" for c in text)[:200]
+
+    @staticmethod
+    def _step(line):
+        return tuple(line.get(key) for key in ("event", "request", "gap", "parent", "reason"))
+
+    def note(self, event, request, *, reason=None, **facts):
+        try:
+            line = {"utc": strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()), "by": self.by, "event": event, "request": request}
+            line.update((key, value) for key, value in facts.items() if value is not None)
+            if reason is not None:
+                line["reason"] = self.reason(reason)
+            step = self._step(line)
+            data = json.dumps(line, separators=(",", ":")).encode("ascii") + b"\n"
+            with self._lock:
+                if self._written is None:
+                    self._written = OrderedDict()
+                    if self.path.is_file():  # what was written before a restart
+                        for old in self.path.read_bytes()[-2 * self.MAX_BYTES:].splitlines()[-self.REMEMBERED:]:
+                            try:
+                                self._written[self._step(json.loads(old))] = None
+                            except (ValueError, AttributeError, TypeError):
+                                pass
+                if step in self._written:
+                    return
+                if self.path.is_file() and self.path.stat().st_size + len(data) > self.MAX_BYTES:
+                    os.replace(self.path, self.path.with_name(self.PREVIOUS))
+                with self.path.open("ab") as stream:
+                    stream.write(data)
+                self._written[step] = None
+                while len(self._written) > self.REMEMBERED:
+                    self._written.popitem(last=False)
+        except Exception:  # a full disk or a file held open: the Gold itself comes first
+            return
 
 
 def validate_gold_publication_quote(quote):
