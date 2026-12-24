@@ -963,9 +963,11 @@ private:
                     field("Ticket",lease.value("ticket_number").toString());
                     if(coordinates.valid){
                         field("Owned interval","["+first+", "+last+")");
-                        field("Positions",positionFormats(pgn::booking::subtractUnsigned(coordinates.end.exact,coordinates.start.exact)).inlineText());
-                        field("Start · scientific / binary",coordinates.start.decimal+" · "+coordinates.start.binary);
-                        field("End · scientific / binary",coordinates.end.decimal+" · "+coordinates.end.binary);
+                        // A narrow panel never leaves "≈" or "×" alone at the end of a line.
+                        const auto whole=[](QString text){return text.replace(QStringLiteral("≈ "),QStringLiteral("≈\u00a0")).replace(QStringLiteral(" × "),QStringLiteral("\u00a0×\u00a0"));};
+                        field("Positions",whole(positionFormats(pgn::booking::subtractUnsigned(coordinates.end.exact,coordinates.start.exact)).inlineText()));
+                        field("Start · scientific / binary",whole(coordinates.start.decimal+" · "+coordinates.start.binary));
+                        field("End · scientific / binary",whole(coordinates.end.decimal+" · "+coordinates.end.binary));
                     }else field("Owned interval","Unavailable");
                     {const auto issued=guard->issuedFor(lease,reports.isEmpty()?QJsonObject{}:reports.first().toObject(),false);
                      auto* item=field(issued.heading,issued.text);
@@ -1008,8 +1010,9 @@ private:
             const auto audits=value.value("audits").toArray();if(audits.isEmpty())field("Audits",staged?"No audit recorded":"Waiting for a committed report");else{const auto audit=audits.first().toObject();presentAuditStatus(field("Audit verdict",{}),auditReportPresentation(audit));const auto jobs=audit.value("jobs").toArray();if(jobs.isEmpty())field("Audit allocation","No auditor assigned");for(const auto& item:jobs){const auto job=item.toObject();auto* parent=field(QString("Audit %1 · attempt %2").arg(job.value("slot").toInt()+1).arg(job.value("attempt").toInt()+1),job.value("state").toString());presentAuditStatus(parent,auditStatusPresentation(job.value("state").toString()));new QTreeWidgetItem(parent,{"Auditor",job.value("actor").toString()});const auto leaseLine=auditAssignmentLeaseLine(job);new QTreeWidgetItem(parent,{leaseLine.first,leaseLine.second});for(const auto& r:job.value("ranges").toArray()){const auto range=r.toObject();positionRangeItem(parent,QString("Partition %1").arg(range.value("index").toInt()),range.value("start").toString(),range.value("end").toString(),true);}parent->setExpanded(true);}}
             {QString number,status;for(int i=0;i<guard->evidenceDraft_->topLevelItemCount();++i){auto* row=guard->evidenceDraft_->topLevelItem(i);if(row->text(0)=="Ticket")number=row->text(1);else if(row->text(0)=="Report status")status=row->text(1);}
              // The panel's title says what it is about (Alex, mockup v3.2): "Ticket 667 · Settled".
-             const QStringList labels{number.isEmpty()?QStringLiteral("Evidence"):"Ticket "+number,status.isEmpty()?QStringLiteral("Value"):status};
-             if(guard->details_->headerItem()->text(0)!=labels[0]||guard->details_->headerItem()->text(1)!=labels[1])guard->details_->setHeaderLabels(labels);}
+             const QStringList labels{number.isEmpty()?QStringLiteral("Evidence"):"Ticket "+number,status.isEmpty()?QStringLiteral("Value"):status.section(QStringLiteral(" · "),0,0)};
+             if(guard->details_->headerItem()->text(0)!=labels[0]||guard->details_->headerItem()->text(1)!=labels[1])guard->details_->setHeaderLabels(labels);
+             guard->details_->headerItem()->setToolTip(1,status);}
             guard->details_->setUpdatesEnabled(false);adoptEvidence(guard->details_->invisibleRootItem(),guard->evidenceDraft_->invisibleRootItem());guard->evidenceDraft_->clear();
             guard->details_->verticalScrollBar()->setValue(scroll);guard->details_->setUpdatesEnabled(true);guard->presentStatus(QString("Evidence verified at ledger record %1 · %2").arg(value.value("height").toInteger()).arg(value.value("bestblockhash").toString().left(12)));
         };
