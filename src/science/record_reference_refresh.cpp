@@ -86,6 +86,7 @@ QJsonObject parseRecordReferenceSql(const QByteArray& bytes,const QString& utc){
 class RecordReferenceRefresh::Impl {
 public:
     RecordReferenceRefresh* owner;QString file;QNetworkAccessManager network;QTimer timer;QElapsedTimer attempt;
+    QDateTime checked;   // when the saved list was read from the source: a minute later its date alone is asked, not its megabytes
     QNetworkReply* reply{};QByteArray body,etag;QFutureWatcher<QJsonObject> parser;bool tooLarge{};
     Impl(RecordReferenceRefresh* o,QString f):owner(o),file(std::move(f)){
         QObject::connect(&timer,&QTimer::timeout,owner,[this]{owner->refresh();});timer.setInterval(60000);timer.start();
@@ -99,6 +100,7 @@ public:
         if(data.value("known_gaps").toInteger()<1000){report(false,"Reference update incomplete; saved reference retained");return;}
         data.insert("http_etag",QString::fromLatin1(etag));QSaveFile out(file);const auto encoded=QJsonDocument(data).toJson(QJsonDocument::Compact);
         if(!out.open(QIODevice::WriteOnly)||out.write(encoded)!=encoded.size()||!out.commit()){report(false,"Reference update could not be saved: "+out.errorString()+"; previous reference retained");return;}
+        checked=QDateTime::fromString(data.value("retrieved_utc").toString(),Qt::ISODateWithMs);
         report(true,"Official reference checked "+data.value("retrieved_utc").toString());
     }
 };
@@ -106,9 +108,10 @@ RecordReferenceRefresh::RecordReferenceRefresh(QString file,QObject* parent):QOb
 RecordReferenceRefresh::~RecordReferenceRefresh()=default;
 void RecordReferenceRefresh::refresh(bool force){
     auto& s=*impl_;if(s.reply||s.parser.isRunning())return;
-    const auto ref=readRecordReference(s.file);const auto when=QDateTime::fromString(ref.observedUtc,Qt::ISODateWithMs);
-    if(!force&&ref.valid()&&when.secsTo(QDateTime::currentDateTimeUtc())<3600)return;
+    if(!force&&s.checked.isValid()&&s.checked.secsTo(QDateTime::currentDateTimeUtc())<3600)return;
     if(!force&&s.attempt.isValid()&&s.attempt.elapsed()<15*60000)return;
+    const auto ref=readRecordReference(s.file);const auto when=QDateTime::fromString(ref.observedUtc,Qt::ISODateWithMs);if(ref.valid())s.checked=when;
+    if(!force&&ref.valid()&&when.secsTo(QDateTime::currentDateTimeUtc())<3600)return;
     s.attempt.start();s.body.clear();s.tooLarge=false;
     QNetworkRequest request{QUrl(sourceUrl)};request.setTransferTimeout(30000);request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);request.setRawHeader("User-Agent","PGN-Horizon record reference");
     if(ref.valid()){QFile old(s.file);if(old.open(QIODevice::ReadOnly)&&old.size()<=4*1024*1024){const auto object=QJsonDocument::fromJson(old.readAll()).object();s.etag=object.value("http_etag").toString().toLatin1();if(!s.etag.isEmpty())request.setRawHeader("If-None-Match",s.etag);}}

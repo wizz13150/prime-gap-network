@@ -1,4 +1,5 @@
 #pragma once
+#include <QPixmap>
 #include <QTimer>
 #include "ui/motion_marks.h"
 #include "ui/render/graph_view.h"
@@ -135,7 +136,14 @@ private:
     Shown before_;
     motion::Motion arrival_{this};
     motion::Pace pace_;
-    double reach_{1.e9};  // where the curves end while the new piece is being drawn
+    // Drawing the graph is too long for thirty times a second. A movement draws it three times in all, on pictures, and
+    // then only moves and uncovers them: as it was, without what is new, and as it is.
+    enum class Layer { Whole, WithoutNew, Before };
+    void paintChart(QPainter& painter, Layer layer);
+    void paintArrival(QPainter& painter, const QRegion& region);
+    QRect arrivalPart(double since) const;
+    QPixmap whole_, withoutNew_, asBefore_;
+    double curvesEnd_{1.e9};  // where the curves stop in the picture without what is new
     QPointF hoverAt_; // where the pointer is: the values under it stay on screen when a new reading arrives
     std::optional<FrontierGraphView> view_;
     std::optional<FrontierGraphView> zoomTarget_; // where a wheel zoom is gliding to

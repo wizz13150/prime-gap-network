@@ -268,7 +268,7 @@ private:
   presentActs(at->address);
   const auto& f=*at;const auto t=now();
   detailTitle_->setText(QString("PEER #%1 · %2").arg(f.id).arg(f.inbound?"INBOUND":"OUTBOUND"));
-  detailValue_->setText(peerRoleName(f.role));detailValue_->setStyleSheet(QString("QLabel{font:600 20px 'Segoe UI';color:%1;}").arg(peerRoleColor(f.role).name()));
+  detailValue_->setText(peerRoleName(f.role));tintDetail(peerRoleColor(f.role).name());
   detailSentence_->setText(peerRoleSentence(f.role));
   QString rows=row("Direction",f.inbound?"Inbound: it connected to this node":"Outbound: this node connected to it")+row("Connection",peerConnectionText(f))
    +row("Address",f.network.isEmpty()?f.address:f.address+" · "+f.network)
@@ -287,9 +287,13 @@ private:
   detailHint_->setText(map_->selectedPeer()==f.id?"Kept selected · click it again, or press Esc, for the summary":"Click to keep this peer · arrow keys go from peer to peer");
   setProperty("pgn_peers_detail",f.id);
  }
+ // Setting a style again, even the same one, measures the whole page again: only when the colour changes.
+ void tintDetail(const QString& color){
+  const auto style=QString("QLabel{font:600 20px 'Segoe UI';color:%1;}").arg(color);if(detailValue_->styleSheet()!=style)detailValue_->setStyleSheet(style);
+ }
  void presentSummary(){
   detailTitle_->setText("AROUND THIS NODE");
-  detailValue_->setText(facts_.size()==1?QString("1 peer"):QString("%1 peers").arg(facts_.size()));detailValue_->setStyleSheet("QLabel{font:600 20px 'Segoe UI';color:#e8fffb;}");
+  detailValue_->setText(facts_.size()==1?QString("1 peer"):QString("%1 peers").arg(facts_.size()));tintDetail("#e8fffb");
   int inbound=0,inboundWork=0,light=0;QHash<int,int> roles;QMap<QString,int> clients;std::vector<double> pings;PeerExchangeBytes received{},sent{};
   for(const auto& f:facts_){
    inbound+=f.inbound;inboundWork+=f.inbound&&(f.workNegotiated||f.role==PeerRole::LightMiner);light+=f.role==PeerRole::LightMiner;++roles[int(f.role)];++clients[peerClientText(f)];

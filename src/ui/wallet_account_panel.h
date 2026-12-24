@@ -3,10 +3,12 @@
 #include "ui/wallet_balance_motion.h"
 #include "ui/wallet_core_view.h"
 #include "ui/wallet_earnings.h"
+#include "ui/wallet_export_card.h"
 #include "ui/wallet_flow.h"
 #include "ui/table_pager.h"
 #include "ui/wallet_history_index.h"
 #include "ui/wallet_history_tools.h"
+#include "ui/wallet_protection_motion.h"
 #include "ui/wallet_request_motion.h"
 #include "ui/wallet_send_page.h"
 #include "ui/wallet_speed_up.h"
@@ -77,7 +79,8 @@ private:
     QHash<QString, bool> leaving_; // payments sent, and whether they waited for their block at the last reading
     // One reading of the history, page after page, after the entries of `base`. joining: it stops at the entries already
     // known, when they are deep.
-    struct HistoryReading { std::shared_ptr<const WalletHistoryRead> base; QList<QJsonArray> pages; int skip{}; bool joining{}; qsizetype count{}; };
+    struct HistoryReading { std::shared_ptr<const WalletHistoryRead> base; QList<QJsonArray> pages; int skip{}; bool joining{}; qsizetype count{}; quint64 turn{}; };
+    void startHistory(quint64 generation, HistoryReading reading); // instead of the one on its way, whose answers are not listened to any more
     void readHistory(quint64 generation, std::shared_ptr<HistoryReading> reading);
     void readOlder(int wanted);
     void historyFailed(const QString& why);
@@ -133,7 +136,8 @@ private:
     wallet::PaymentJournal& journal_;
     bool light_{}, miningPresent_{};
     // Which wallet this is.
-    QLabel *title_{}, *account_{}, *about_{}, *protection_{}, *count_{};
+    QLabel *title_{}, *account_{}, *about_{}, *count_{};
+    WalletLockChip* protection_{};
     QPushButton *refresh_{}, *unlock_{}, *lock_{}, *backup_{};
     QTabWidget* tabs_{};
     // Balances
@@ -198,6 +202,7 @@ private:
     std::shared_ptr<const WalletHistoryFound> found_;
     quint64 historyTurn_{}, foundTurn_{}, listTurn_{}, listMade_{};
     bool working_{}, writing_{};
+    WalletExportCard* exported_{};
     TablePager* pager_{};
     int page_{}, sortColumn_{};
     bool sortUp_{};
@@ -219,6 +224,7 @@ private:
     // Nothing turns for a node that is not there, and nothing turns for ever.
     NodePresence node_;
     QString nodeTrouble();
-    quint64 refreshGeneration_{}, providerGeneration_{};
+    quint64 refreshGeneration_{}, providerGeneration_{}, historyReading_{};
+    bool readingHistory_{};
 };
 }

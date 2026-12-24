@@ -13,6 +13,10 @@ static int failed=0;
 static void check(bool ok,const char* what){if(!ok){++failed;std::cout<<"FAIL "<<what<<std::endl;}}
 struct Quiet:QProxyStyle{static inline bool on=false;
  int styleHint(StyleHint h,const QStyleOption* o,const QWidget* w,QStyleHintReturn* d)const override{return h==SH_Widget_Animation_Duration?(on?0:200):QProxyStyle::styleHint(h,o,w,d);}};
+// What a screen would hold: only the areas that are asked to be painted are painted.
+struct Screen:QObject{QWidget* map;QImage image;explicit Screen(QWidget* m):map(m){}bool eventFilter(QObject*,QEvent* e)override{if(e->type()!=QEvent::Paint||drawing)return false;drawing=true;
+  for(const auto& r:static_cast<QPaintEvent*>(e)->region()){QPainter p(&image);p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(r,QColor("#04161b"));p.end();map->render(&image,r.topLeft(),r,QWidget::DrawChildren);}drawing=false;return false;}bool drawing{};};
+static int farthest(const QImage& a,const QImage& b){int most=0;for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){const auto s=a.pixel(x,y),t=b.pixel(x,y);most=std::max({most,std::abs(qRed(s)-qRed(t)),std::abs(qGreen(s)-qGreen(t)),std::abs(qBlue(s)-qBlue(t))});}return most;}
 struct Paints:QObject{int count{};QRegion area;bool eventFilter(QObject*,QEvent* e)override{if(e->type()==QEvent::Paint){++count;area=static_cast<QPaintEvent*>(e)->region();}return false;}};
 static QImage picture(QWidget& w,int scale=1){QImage image(w.size()*scale,QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(scale);image.fill(QColor("#04161b"));w.render(&image,{},{},QWidget::DrawChildren);return image;}
 constexpr qint64 T0=1766580000;
@@ -61,10 +65,18 @@ int main(int argc,char** argv)
  Paints paints;map.installEventFilter(&paints);
  change(3,[](auto& p){more(p,true,"*other*",9000);});read();pass(60);
  const auto box=map.rect();check(paints.area.boundingRect().width()<box.width()*.75,"one packet painted the whole map");
- pass(1500);const int moved=paints.count;paints.count=0;pass(1000);check(paints.count==0,"painted at rest");
+ pass(1500);const int moved=paints.count;check(moved<=38,"more than 24 images a second");paints.count=0;pass(1000);check(paints.count==0,"painted at rest");
  for(int i:{0,1,2,3,4,5})change(i,[](auto& p){more(p,true,"*other*",9000);more(p,false,"pgnwork",9000);});
  read();map.readingMotion().hold(700);{QImage image(map.size(),QImage::Format_ARGB32_Premultiplied);QElapsedTimer t;t.start();for(int i=0;i<200;++i)map.render(&image);std::cout<<"packets: "<<moved<<" paints, "<<t.nsecsElapsed()/200/1000<<" us each"<<std::endl;}
  map.readingMotion().finish();
+
+ // Small areas only, and yet the screen holds the same image as a map drawn whole, during the movement and after it.
+ // (Up to 6 of 255: a translucent line rounds its colour once more on its way through a picture.)
+ for(int i:{0,1,2,3,4,5})change(i,[](auto& p){more(p,true,"*other*",9000);more(p,false,"pgnwork",9000);});
+ {read();pass(20);Screen screen(&map);screen.image=picture(map);map.installEventFilter(&screen);int most=0;
+  for(int ms=60;ms<map.readingMs();ms+=84){map.readingMotion().hold(ms);pass(12);screen.drawing=true;const auto whole=picture(map);screen.drawing=false;const int far=farthest(screen.image,whole);most=std::max(most,far);if(far>6&&!folder.isEmpty()){screen.image.save(folder+"/trace-ecran.png");whole.save(folder+"/trace-entier.png");}}
+  map.readingMotion().finish();pass(30);screen.drawing=true;const auto still=picture(map);const int left=farthest(screen.image,still);if(!folder.isEmpty()){screen.image.save(folder+"/fin-ecran.png");still.save(folder+"/fin-entier.png");}std::cout<<"small areas: farthest colour "<<most<<" during, "<<left<<" after"<<std::endl;
+  check(most<=6&&left<=6,"a packet leaves a trace");map.removeEventFilter(&screen);}
 
  // 6A: a peer arrives, another one leaves; the others make room, except under the mouse.
  rows.append(peer(15,true,true,.065,2,900,0,976));

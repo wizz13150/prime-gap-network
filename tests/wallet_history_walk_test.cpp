@@ -348,7 +348,7 @@ int main(int argc, char** argv)
             settle(30);
             heart.stop();
             std::cout << size << " ENTRIES, " << what << ": " << clock.elapsed() << " ms, window stopped " << longest << " ms at most\n";
-            need(longest < 1000, std::string("the window does not freeze: ") + what);
+            need(longest < 100, std::string("the window does not freeze: ") + what); // 15 to 35 ms are measured, half of it to draw the window
         };
         const auto rows = [&] { return panel->property("pgn_wallet_history_rows").toInt(); };
         panel->selectProvider([&](const QString& method, const QJsonArray& args, auto done) { QTimer::singleShot(0, &window, [&core, method, args, done] { core.answer(method, args, done); }); }, [] { return true; }, false);
