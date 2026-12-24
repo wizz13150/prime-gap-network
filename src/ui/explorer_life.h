@@ -18,6 +18,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QStyle>
+#include <QTextDocument>
 #include <QTimer>
 #include <QToolTip>
 #include <QVector>

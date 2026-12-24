@@ -52,6 +52,7 @@ struct Node
     qint64 height = 85;
     int status = 200;
     int pages = 0;
+    bool grows = false;   // one more ticket at each page asked
     QSslServer server;
 
     Node(const QSslConfiguration& tls)
@@ -111,6 +112,7 @@ struct Node
     {
         ++pages;
         if (query.value("head_hash") != tip) { status = 409; return {}; }
+        if (grows) rows.append(confirmedRow(5000 + pages));
         const auto request = query.value("request_id").toString();
         const int offset = query.value("offset").toInt(), limit = query.value("limit").toInt();
         QList<Row> page;
@@ -158,6 +160,21 @@ public:
         QTimer::singleShot(15000, &loop, &QEventLoop::quit);
         if (!done) loop.exec();
         if (!done) error = "timeout";
+        return result;
+    }
+
+    // The whole list in one reading, as the Block Explorer asks it. stop: the reader leaves after so many pages.
+    QJsonObject list(QString& error, bool known = false, int stop = -1)
+    {
+        QEventLoop loop;
+        QJsonObject result;
+        bool done = false;
+        int heard = 0;
+        status->readWorkList(5000, known, [&] { if (stop >= 0 && heard >= stop) { QTimer::singleShot(300, &loop, &QEventLoop::quit); return false; } ++heard; return true; },
+                             [&](QJsonObject value, QString issue) { result = value; error = issue; done = true; loop.quit(); });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        if (!done) loop.exec();
+        if (!done) error = "no answer";
         return result;
     }
 
@@ -274,6 +291,32 @@ int main(int argc, char** argv)
       const auto view = h.read(0, id, error);
       check(error.isEmpty() && view.value("leases").toArray().size() == 1, "exact ticket held by the second node"); }
     { Node a(tls); fill(a, 1, 4, 100); Horizon h({a.origin()}, certificate); complete("single node", h, {&a}); }
+    // 500 tickets in progress. The HTTP requests that reach a node, for one look at the whole list.
+    for (const int count : {1, 2}) {
+      Node a(tls), b(tls); const auto name = QString("whole list, %1 node(s)").arg(count);
+      fill(a, 1, 500, 90000); for (auto& row : a.rows) if (row.lease.value("source") == "gateway_pending") row.lease.insert("state", "assigned"); b.rows = a.rows;
+      Horizon h(count == 1 ? QList<QUrl>{a.origin()} : QList<QUrl>{a.origin(), b.origin()}, certificate); QString error;
+      const auto asked = [&] { const int most = std::max(a.pages, b.pages); a.pages = b.pages = 0; return most; };
+      asked(); for (int offset = 0; offset <= 500; offset += 100) h.read(offset, {}, error); const int page = asked();
+      auto list = h.list(error); const int first = asked(); QSet<QString> seen; for (const auto& value : list.value("leases").toArray()) if (value.toObject().value("source") == "gateway_pending") seen.insert(value.toObject().value("request").toString());
+      std::printf("      %d node(s), requests for one look: %d page by page, %d in one list\n", count, page, first);
+      check(error.isEmpty() && seen.size() == 500 && !list.contains("missing"), name + QString(": %1 of 500 tickets %2").arg(seen.size()).arg(error));
+      check(first == 6 && list.value("requests").toInt() == 6, name + QString(": %1 requests to a node instead of 6").arg(first));
+      list = h.list(error, true); check(asked() == 1 && list.value("same").toBool() && !list.contains("leases"), name + ": nothing moved, one request");
+      list = h.list(error); check(asked() == 1 && !list.contains("same") && list.value("leases").toArray().size() >= 500, name + ": a reader without the list gets it for one request");
+      // The hours and the previews of a row may change at each answer: that is not a movement.
+      for (auto* node : {&a, &b}) { node->rows[3].lease.insert("remaining_seconds", 12); node->rows[3].report.insert("observed", 7); }
+      list = h.list(error, true); check(asked() == 1 && list.value("same").toBool(), name + ": a clock in the page is taken for a movement");
+      a.rows[3].lease.insert("state", "audits_passed"); list = h.list(error, true);
+      const int moved = a.pages, still = b.pages; asked(); check(moved == 6 && still == (count == 2 ? 1 : 0) && !list.value("same").toBool(), name + QString(": a ticket moved on one node, %1 and %2 requests").arg(moved).arg(still));
+      Horizon other(count == 1 ? QList<QUrl>{a.origin()} : QList<QUrl>{a.origin(), b.origin()}, certificate);
+      list = other.list(error, false, 2); check(asked() <= 3 && error == "no answer", name + ": nobody looks any more, the reading goes on"); error.clear(); }
+    { // The list changes at each page: read again once, then what is known is given with the reason.
+      Node a(tls); fill(a, 1, 250, 90000); Horizon h({a.origin()}, certificate); QString error; a.grows = true; const auto list = h.list(error);
+      check(error.isEmpty() && list.value("missing").toString().contains("changed") && list.value("leases").toArray().size() == 100 && a.pages == 4, QString("a list that moves at each page: %1 tickets, %2 requests, %3").arg(list.value("leases").toArray().size()).arg(a.pages).arg(list.value("missing").toString())); }
+    { // One node of two does not answer: its tickets are missing, and the reader knows that the nodes are not the same.
+      Node a(tls), b(tls); fill(a, 1, 4, 100); fill(b, 2, 4, 100); Horizon h({a.origin(), b.origin()}, certificate); QString error; const auto both = h.list(error).value("nodes"); b.server.close(); const auto one = h.list(error, true);
+      check(error.isEmpty() && both == "0,1" && one.value("nodes") == "0" && !one.value("same").toBool(), "the reader is not told that a node left"); }
     // Alex, 20 Dec 2026: at the start Horizon knows one node. Its reservation and its signed report were two rows of the
     // same ticket (1657 and 1790, grey and orange), in the order of their hours.
     for (const int nodes : {1, 2}) {
