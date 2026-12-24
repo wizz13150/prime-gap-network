@@ -142,6 +142,7 @@ class MiningResultsView final:public QWidget {
     bool direct_{};QJsonObject directPacket_,presentedDirect_,retainedHistory_;QMap<quint32,qint64> cumulative_;
     QFutureWatcher<ResultsTurn> work_;std::shared_ptr<std::atomic_bool> cancel_;
     science::MiningResults latest_;
+    void fitHeaders(){if(bestHeader_&&recentHeader_){const int required=std::max(16,legend_->heightForWidth(std::max(1,legend_->width())));if(bestHeader_->minimumHeight()!=required||recentHeader_->minimumHeight()!=required){bestHeader_->setFixedHeight(required);recentHeader_->setFixedHeight(required);}}}
     void fitStatistics(){
         int height=0;bool overflow=false;
         for(auto* table:{gapStatistics_,meritStatistics_}){
@@ -334,7 +335,7 @@ class MiningResultsView final:public QWidget {
     }
     void present(const ResultsTurn& turn){
         latest_=turn.data;
-        if(bestHeader_&&recentHeader_){const int required=std::max(16,legend_->heightForWidth(std::max(1,legend_->width())));if(bestHeader_->minimumHeight()!=required||recentHeader_->minimumHeight()!=required){bestHeader_->setFixedHeight(required);recentHeader_->setFixedHeight(required);}}
+        fitHeaders();
         if(!latest_.error.isEmpty()){state_->show();state_->setText("Results unavailable · "+latest_.error);state_->setStyleSheet("color:#ffad4a");setProperty("pgn_results_error",latest_.error);return;}
         state_->hide();fill(best_,latest_.best);fill(recent_,latest_.recent);
         presentStatisticsScope();
@@ -403,7 +404,7 @@ public:
     }
     ~MiningResultsView()override{if(cancel_)cancel_->store(true);}
     bool eventFilter(QObject* watched,QEvent* event)override{
-        if((watched==best_->viewport()||watched==recent_->viewport())&&event->type()==QEvent::Resize&&!fittingQueued_){fittingQueued_=true;QTimer::singleShot(0,this,[this]{fittingQueued_=false;const int count=std::clamp(std::min(best_->viewport()->height(),recent_->viewport()->height())/26,3,100);const bool changed=count!=fittedRows_;fittedRows_=count;setProperty("pgn_results_fitted_rows",count);if(changed)refresh();if(!changed||latest_.best.isEmpty()){fill(best_,latest_.best);fill(recent_,latest_.recent);}});} // empty lists too use their whole width
+        if((watched==best_->viewport()||watched==recent_->viewport())&&event->type()==QEvent::Resize&&!fittingQueued_){fittingQueued_=true;QTimer::singleShot(0,this,[this]{fittingQueued_=false;fitHeaders();const int count=std::clamp(std::min(best_->viewport()->height(),recent_->viewport()->height())/26,3,100);const bool changed=count!=fittedRows_;fittedRows_=count;setProperty("pgn_results_fitted_rows",count);if(changed)refresh();if(!changed||latest_.best.isEmpty()){fill(best_,latest_.best);fill(recent_,latest_.recent);}});} // empty lists too use their whole width
 
         if((watched==gapStatistics_->viewport()||watched==meritStatistics_->viewport())&&event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{fitStatistics();});
         return QWidget::eventFilter(watched,event);

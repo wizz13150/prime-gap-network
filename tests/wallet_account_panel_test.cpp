@@ -153,6 +153,11 @@ int main(int argc, char** argv)
         need(get<QLabel>(panel, "pgn-wallet-receiving-state")->text() == QString::fromUtf8("Robert · Not used yet"), "its state");
         const auto* list = get<QTableWidget>(panel, "pgn-wallet-addresses");
         need(list->item(0, 2)->text() == "For Horizon" && list->item(1, 2)->text() == "Used", "a name the user chose is never taken for one of Horizon's");
+        auto* chosen = get<QLineEdit>(panel, "pgn-wallet-address-label");
+        chosen->setText("Horizon Social");
+        get<QPushButton>(panel, "pgn-wallet-create-address")->click();
+        need(plain(address) != "tpgn1qbrandnewaddress", "a name that Horizon keeps for itself is refused");
+        chosen->clear();
         get<QPushButton>(panel, "pgn-wallet-create-address")->click();
         need(plain(address) == "tpgn1qbrandnewaddress", "new address shown at once");
 

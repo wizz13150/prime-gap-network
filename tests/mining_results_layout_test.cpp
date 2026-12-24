@@ -90,7 +90,7 @@ int main(int argc,char** argv){
                 const auto visible=view->property("pgn_visible_best").toJsonObject().value("rows").toArray();need(visible.size()==count,"visible Best contract differs from drawn rows");
                 bool foundLegend=false;
                 for(auto* label:view->findChildren<QLabel*>())if(label->text().contains("Gold&nbsp;≈")){
-                    foundLegend=true;const auto bottom=label->mapTo(view.get(),QPoint(0,label->height())).y();need(bottom<=best->mapTo(view.get(),QPoint(0,0)).y(),"legend consumes a footer row below Best");
+                    foundLegend=true;need(label->height()>=label->heightForWidth(label->width()),"the colours of Best are cut");const auto bottom=label->mapTo(view.get(),QPoint(0,label->height())).y();need(bottom<=best->mapTo(view.get(),QPoint(0,0)).y(),"legend consumes a footer row below Best");
                 }
                 need(foundLegend,"missing inline Best legend");
                 need(best->mapTo(view.get(),QPoint(0,0)).y()==recent->mapTo(view.get(),QPoint(0,0)).y(),"Best and Recent start at different heights");

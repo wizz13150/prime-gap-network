@@ -701,9 +701,15 @@ QWidget* WalletAccountPanel::receivePage()
         showAddress(addresses_->item(at, 1)->text(), addresses_->item(at, 0)->data(Qt::UserRole).toString(), addresses_->item(at, 2)->text());
     });
     connect(generate_, &QPushButton::clicked, this, [this] {
+        const auto label = label_->text().trimmed();
+        if (internalLabel(label)) { // the node finds its own addresses by these two names
+            setWalletRole(addressState_, "attention");
+            addressState_->setText("Horizon uses this name for itself. Choose another label.");
+            label_->setFocus();
+            return;
+        }
         generate_->setEnabled(false);
         const auto provider = providerGeneration_;
-        const auto label = label_->text().trimmed();
         const QPointer<WalletAccountPanel> weak(this);
         request_("getnewaddress", {label, "bech32"}, [weak, provider, label](QJsonValue value, QString error) {
             if (!weak || weak->providerGeneration_ != provider) return;
