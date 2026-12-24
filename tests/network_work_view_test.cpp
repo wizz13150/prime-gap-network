@@ -360,6 +360,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  auto* preciseTree=precise.findChild<QTreeWidget*>();QString startText,endText;QTreeWidgetItem* partition=nullptr;
  for(QTreeWidgetItemIterator item(preciseTree);*item;++item){if((*item)->text(0)=="Start · scientific / binary")startText=(*item)->text(1);if((*item)->text(0)=="End · scientific / binary")endText=(*item)->text(1);if((*item)->text(0)=="Partition 0")partition=*item;}
  const auto coordinates=pgn::ui::positionRangeFormats(first,last);
+ for(auto* text:{&startText,&endText})text->replace(QChar(0x00a0),QChar(' '));  // "≈" and "×" never stand alone at the end of a line
  need(startText.contains(coordinates.start.decimal)&&endText.contains(coordinates.end.decimal)&&startText!=endText,"close95bit scientific bounds remain visibly distinct");
  need(partition&&partition->text(1)==pgn::ui::positionFormats("40").inlineText()+" positions","audit partition uses common three-notation quantity");need(partition->childCount()==3&&partition->child(0)->text(1)=="["+first+", "+last+")","audit exact bounds remain selectable below compact quantity");
  // Audit slots remain compact and selected evidence retains the exact quantity.
