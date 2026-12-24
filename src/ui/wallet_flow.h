@@ -39,11 +39,17 @@ public:
         // One transaction may bring several coins, or pay several people: each has its own way.
         bool is(const Payment& other) const { return txid == other.txid && incoming == other.incoming && out == other.out && address == other.address; }
         bool incoming{}, probable{}; // probable: Horizon matched the recipient by the amount and the hour
-        Step step{Step::Sent};
+        Step step{Step::Sent}, was{Step::Sent}; // was, and confirmedBefore: at the reading before
+        int confirmedBefore{};
+        qint64 height{}; // of its block, when the wallet tells it
         double from{}, place_{};
         qint64 movedAt{};
+        // When the last fact about it was read; -1: not since the opening. isNew: it has just left the wallet.
+        qint64 toldAt = -1;
+        bool isNew{};
         double place(qint64 now) const;
     };
+    struct Ripe { Reward reward; qint64 at{}; }; // a reward that has just reached its 101st confirmation
     struct Arrival { qint64 amount{}, at{}; };
     struct Reading {
         QList<QJsonObject> entries; // as in the History, newest first
@@ -57,6 +63,7 @@ public:
 
     const QList<Reward>& rewards() const { return rewards_; }
     const QList<Payment>& payments() const { return payments_; }
+    const QList<Ripe>& ripe() const { return ripe_; }
     int morePayments() const { return more_; }
     qint64 ripening() const;
     double blockSeconds() const { return blockSeconds_; } // measured between the blocks of this wallet
@@ -67,15 +74,18 @@ public:
     bool known() const { return known_; }
     // Something changes place now: the picture must be drawn at each frame.
     bool moving(qint64 now) const;
-    // Something waits: the picture is alive, and slower.
+    // Something waits: the picture is alive, and slower. A payment in its block is held by it, and still.
     bool waiting() const { return !rewards_.isEmpty() || waitingPayment(); }
 
     static constexpr int MoveMs = 1500, BlockMs = 1400, ArrivalMs = 9000, EnterMs = 1800;
+    // A payment: its signature closes a ring, it goes one step; what it meets there takes the rest of the time.
+    static constexpr int SignMs = 550, StepMs = 650, ToldMs = 3400, NextBlockMs = 160, RipeMs = 1500;
 
 private:
     bool waitingPayment() const;
     QList<Reward> rewards_;
     QList<Payment> payments_;
+    QList<Ripe> ripe_;
     std::optional<Arrival> arrival_;
     double blockSeconds_ = DefaultBlockSeconds;
     qint64 blockAt_ = -1;
@@ -93,7 +103,7 @@ public:
     void redraw() { describe(); update(); }
     void setSums(std::optional<qint64> available, std::optional<qint64> ripening); // as the wallet counts them
     std::function<void(const QString& txid)> onSee; // the entry of the coin that was clicked
-    static bool animated(); // the setting of the system, as everywhere in Horizon
+    static bool animated(); // the setting of the system, as everywhere in Horizon; and never while the sums are covered
     int frames() const { return frames_; }
     int interval() const { return clock_.isActive() ? clock_.interval() : 0; }
     const WalletFlowModel& model() const { return model_; }
@@ -124,6 +134,10 @@ private:
     void drawRewards(QPainter&, qint64 now, double seconds, bool live);
     void drawHeart(QPainter&, qint64 now);
     void drawPayments(QPainter&, qint64 now, double seconds, bool live);
+    void drawRipe(QPainter&, qint64 now);
+    // What a payment sent has met: another node, its block, the five that cover it, the end.
+    struct Track { double x0, x1, y, side; bool alone; };
+    void drawTrack(QPainter&, const WalletFlowModel::Payment&, const Track&, qint64 now);
     const QImage& light(const QColor& color);
 
     const QString unit_;

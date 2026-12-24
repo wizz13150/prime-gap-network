@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/wallet_motion.h"
 #include "ui/wallet_style.h"
 #include "wallet/exact_rpc_money.h"
 #include <QTextDocumentFragment>
@@ -36,13 +37,6 @@
 // The small pieces the Wallet pages share: cards, notes, an address one can compare, an amount one can read.
 namespace pgn::ui {
 
-// Somebody looks over the shoulder: one press covers every sum of the wallet, and the choice stays until it is undone.
-// What the user types or reviews in Send stays in clear: nobody can approve a sum that is not seen.
-inline bool& walletAmountsHidden()
-{
-    static bool hidden = QSettings().value("wallet/hide_amounts", false).toBool();
-    return hidden;
-}
 inline QString shownMoney(const QString& text) { return walletAmountsHidden() ? QStringLiteral("\u2022\u2022\u2022\u2022") : text; }
 // The cells keep their sums, for the search and the export; only the screen is covered.
 class WalletMoneyDelegate : public QStyledItemDelegate {
@@ -461,7 +455,7 @@ public:
         auto* cancel = new QPushButton("Cancel");
         cancel->setObjectName("pgn-wallet-review-cancel");
         cancel->setDefault(true);
-        send_ = new QPushButton;
+        send_ = new WalletCountdownButton(DelaySeconds * 1000);
         send_->setObjectName("pgn-wallet-review-send");
         send_->setProperty("pgn_primary", true);
         send_->setAutoDefault(false);
