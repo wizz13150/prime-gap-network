@@ -88,7 +88,7 @@ int main(int argc, char** argv)
         need(visibleRows(table) == 1 && !table->isRowHidden(2), "chain only");
         filter->setCurrentIndex(0);
         need(visibleRows(table) == 5, "all again");
-        need(view->findChild<QLabel*>("pgn-timeline-count")->text() == "5 of 5 event(s)", "count");
+        need(view->findChild<QLabel*>("pgn-timeline-count")->text() == "5 events", "count");
 
         // The facts are words; the exact record is in the tooltip and in the copy.
         need(table->item(1, 2)->text().endsWith("\nasked from: tray menu \u00b7 last exit (code: 1 \u00b7 crashed: no)") && !table->item(1, 2)->text().contains('{'), "readable facts, none said twice");

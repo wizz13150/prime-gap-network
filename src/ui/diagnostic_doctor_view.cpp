@@ -1,6 +1,7 @@
 #include "ui/diagnostic_doctor_view.h"
 #include "ui/loading_outline.h"
 #include "ui/diagnostic_doctor_model.h"
+#include "ui/motion_paint.h"
 #include "ui/panel_style.h"
 
 #include <QDateTime>
@@ -44,7 +45,18 @@ QString groupKey(CheckGroup g)
 // The ring of counts: one arc per state, in the order OK, to watch, problem, waiting, not measured.
 class Ring final : public QWidget {
 public:
-    explicit Ring(QWidget* parent) : QWidget(parent) { setFixedSize(96, 96); }
+    explicit Ring(QWidget* parent) : QWidget(parent), fill_(this) { setFixedSize(96, 96); }
+    // The checks run: the last result is dimmed, it is no longer the answer. Nothing turns in the ring.
+    void running(bool on) { if (running_ != on) { running_ = on; update(); } }
+    // The result just came: the ring fills check by check, what is wrong comes last.
+    static constexpr int CheckMs = 45, LastMs = 350, ArcMs = 260;
+    int fillMs() const
+    {
+        const int n = counts.ok + counts.watch + counts.problem + counts.waiting + counts.notMeasured;
+        return std::min(n * CheckMs, 1500) + LastMs + ArcMs;
+    }
+    void fill() { fill_.play(fillMs(), QEasingCurve::Linear); }
+    motion::Motion& filling() { return fill_; }
     void set(const pgn::diagnostics::CheckCounts& n, const QString& centre)
     {
         counts = n;
@@ -66,14 +78,24 @@ protected:
         p.setPen(QPen(QColor("#174b56"), 9));
         p.drawEllipse(box);
         if (total) {
-            int start = 90 * 16;
-            for (const auto& part : parts) {
+            int start = 90 * 16, before = 0;
+            const int bad = counts.watch + counts.problem;
+            const double ms = fill_.at() * fillMs(), pace = double(fillMs() - LastMs - ArcMs) / total;
+            p.setOpacity(running_ ? .35 : 1);
+            for (int k = 0; k < parts.size(); ++k) {
+                const auto& part = parts[k];
                 if (!part.first) continue;
                 const int span = -int(360.0 * 16 * part.first / total);
-                p.setPen(QPen(part.second, 9, Qt::SolidLine, Qt::FlatCap));
-                p.drawArc(box, start, span);
+                // Its turn: what is fine first, then what is not.
+                const bool wrong = k == 1 || k == 2;
+                const int turn = wrong ? total - bad + (k == 2 ? counts.watch : 0) : before;
+                const double from = turn * pace + (wrong ? LastMs : 0), u = fill_.moving() ? motion::part(ms, from, from + part.first * pace + ArcMs) : 1;
+                if (!wrong) before += part.first;
+                p.setPen(QPen(part.second, wrong ? 9 + 3 * motion::bump(u, 0, 1) : 9, Qt::SolidLine, Qt::FlatCap));
+                if (u > 0) p.drawArc(box, start, u < 1 ? int(span * u) : span);
                 start += span;
             }
+            p.setOpacity(1);
         }
         p.setPen(QColor("#e8fffb"));
         QFont f = font();
@@ -86,6 +108,8 @@ protected:
 private:
     pgn::diagnostics::CheckCounts counts;
     QString text;
+    bool running_{};
+    motion::Motion fill_;
 };
 
 // A card of the strip answers a click and the keyboard like a button.
@@ -97,8 +121,19 @@ public:
         setFocusPolicy(Qt::TabFocus);
     }
     std::function<void()> onClick;
+    // Every check of the group is fine: a check mark, drawn at its turn when a result just came.
+    void setFine(bool fine) { if (fine_ != fine) { fine_ = fine; update(); } }
+    void turn(double u) { if (u != drawn_) { drawn_ = u; update(QRect(width() - 26, 0, 26, 26)); } }
 
 protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QFrame::paintEvent(event);
+        if (!fine_ || drawn_ <= 0) return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        motion::drawCheck(p, QPointF(width() - 14, 13), .8, drawn_, QColor("#69efc5"));
+    }
     void mouseReleaseEvent(QMouseEvent* event) override
     {
         if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()) && onClick) onClick();
@@ -108,6 +143,10 @@ protected:
         if ((event->key() == Qt::Key_Space || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && onClick) onClick();
         else QFrame::keyPressEvent(event);
     }
+
+private:
+    bool fine_{};
+    double drawn_{1};
 };
 
 class Doctor final : public QWidget {
@@ -166,7 +205,9 @@ public:
         heroBox->addLayout(words, 1);
         box->addWidget(hero);
         connect(primary, &QPushButton::clicked, this, [this] { act(primaryAction); });
-        connect(run, &QPushButton::clicked, this, [this] { if (runAgain) runAgain(); });
+        connect(run, &QPushButton::clicked, this, [this] { asked = true; if (runAgain) runAgain(); });
+        ring->filling().onStep = [this] { ring->update(); turnCards(); };
+        ring->filling().onDone = [this] { ring->update(); turnCards(); };
         // Horizon runs the checks in another thread, and says here while it does.
         new LoadingOutline(run, [this] { return property("pgn_reading").toBool() ? QStringLiteral("Running checks\u2026") : QString{}; });
         connect(copy, &QPushButton::clicked, this, [this] { if (copyReport) copyReport(); });
@@ -190,6 +231,7 @@ public:
             l->addWidget(name);
             l->addWidget(value);
             stripValues.insert(g, value);
+            cards.insert(g, cell);
             strip->addWidget(cell, 1);
         }
         box->addLayout(strip);
@@ -239,6 +281,11 @@ public:
 
     void present(const QList<Check>& list, const QString& role, qint64 checkedAt)
     {
+        // A result the reader asked for, or one that is not the same as before: only this is an event.
+        const auto counted = countChecks(checks);
+        const auto countedNow = countChecks(list);
+        const bool other = counted.ok != countedNow.ok || counted.watch != countedNow.watch || counted.problem != countedNow.problem || counted.waiting != countedNow.waiting || counted.notMeasured != countedNow.notMeasured;
+        const bool news = !checks.isEmpty() && !list.isEmpty() && checkedAt != lastCheckedAt && (std::exchange(asked, false) || other);
         checks = list;
         lastRole = role;
         lastCheckedAt = checkedAt;
@@ -274,21 +321,35 @@ public:
                 trouble |= c.state == CheckState::Problem || c.state == CheckState::Watch || c.state == CheckState::Waiting;
                 body->layout()->addWidget(row(c));
             }
+            cards[g]->setFine(all > 0 && ok == all);
             heads[g]->setText(QStringLiteral("%1   %2").arg(pgn::diagnostics::checkGroupName(g), doctorGroupSummary(list, g)));
             // Open where something is not right, unless the reader chose otherwise.
             const bool open = chosen.contains(g) ? chosen.value(g) : trouble || all == 0;
             heads[g]->setChecked(open);
             body->setVisible(open);
-            Q_UNUSED(ok);
         }
         painting = false;
+        if (news) ring->fill();
     }
 
     QMap<QString, std::function<void()>> actions;
     std::function<void()> runAgain, copyReport;
     QLabel* notice{};
 
+protected:
+    bool event(QEvent* event) override
+    {
+        if (event->type() == QEvent::DynamicPropertyChange && static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "pgn_reading") ring->running(property("pgn_reading").toBool() && asked);
+        return QWidget::event(event);
+    }
+
 private:
+    // The groups are checked one after the other, while the ring fills.
+    void turnCards()
+    {
+        const auto& fill = ring->filling();
+        for (int i = 0; i < groups.size(); ++i) cards[groups[i]]->turn(motion::part(fill.at(), (i + 1.) / (groups.size() + 3), (i + 2.5) / (groups.size() + 3)));
+    }
     // From a card of the strip to its checks, opened.
     void show(CheckGroup g)
     {
@@ -370,6 +431,8 @@ private:
     QPushButton *primary{}, *run{}, *copy{};
     QString primaryAction;
     QMap<CheckGroup, QLabel*> stripValues;
+    QMap<CheckGroup, StripCard*> cards;
+    bool asked{};
     QMap<CheckGroup, QToolButton*> heads;
     QMap<CheckGroup, QWidget*> bodies;
     QMap<CheckGroup, bool> chosen;

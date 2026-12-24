@@ -1,6 +1,7 @@
 #include "ui/wallet_earnings.h"
+#include "ui/gap_rosette.h"
+#include "ui/motion_paint.h"
 #include "ui/render/chart_chip.h"
-#include "ui/wallet_flow.h"
 #include "ui/wallet_widgets.h"
 #include <QFileInfo>
 #include <QKeyEvent>
@@ -14,7 +15,6 @@ namespace pgn::ui {
 namespace {
 const std::array<QColor, 3> Inks{QColor("#ffd46b"), QColor("#b79cff"), QColor("#69efc5")};
 const std::array<const char*, 3> Names{"Golds", "Rosettes", "Audits"};
-constexpr int GrowMs = 500;
 QString money(qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)); }
 QString barName(const wallet::EarnedBar& bar)
 {
@@ -30,39 +30,47 @@ double niceStep(double most)
 }
 }
 
-EarningsChart::EarningsChart(const QString& unit, QWidget* parent) : QWidget(parent), unit_(unit)
+EarningsChart::EarningsChart(const QString& unit, QWidget* parent) : QWidget(parent), unit_(unit), motion_(this)
 {
     setObjectName("pgn-wallet-earnings-chart");
     setMouseTracking(true);
     setFocusPolicy(Qt::TabFocus);
     setAccessibleName("Coins earned over time");
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    clock_.setInterval(33);
-    connect(&clock_, &QTimer::timeout, this, [this] {
-        if (QDateTime::currentMSecsSinceEpoch() - startedAt_ >= GrowMs || !isVisible()) clock_.stop();
-        update();
-    });
+    // Only the bars that receive something are painted again while it falls.
+    motion_.onStep = [this] { update(falling()); };
+    motion_.onDone = [this] { before_.clear(); update(); };
 }
 void EarningsChart::present(QList<wallet::EarnedBar> bars)
 {
-    before_.clear();
-    bool grown = false;
     const bool same = bars.size() == bars_.size() && !bars.isEmpty() && bars.first().from == bars_.first().from;
-    for (qsizetype i = 0; i < bars.size(); ++i) {
-        before_.append(same ? bars_[i].sum.total() : bars[i].sum.total());
-        grown |= before_.last() < bars[i].sum.total();
+    bool other = !same, grown = false;
+    QList<wallet::EarnedSum> before;
+    for (qsizetype i = 0; same && i < bars.size(); ++i) {
+        before.append(bars_[i].sum);
+        other |= bars_[i].sum.coins != bars[i].sum.coins;
+        grown |= bars_[i].sum.total() < bars[i].sum.total();
     }
+    if (other || walletAmountsHidden()) motion_.finish(); // the same bars again do not stop what falls
     if (!same) chosen_ = -1;
     bars_ = std::move(bars);
-    startedAt_ = QDateTime::currentMSecsSinceEpoch();
-    if (grown && isVisible() && WalletFlowView::animated()) clock_.start();
+    if (grown && !walletAmountsHidden() && motion::Motion::possible(this)) { before_ = std::move(before); motion_.play(LandMs, QEasingCurve::Linear); }
     QStringList words;
     for (const auto& bar : bars_) if (bar.sum.total()) words.append(barName(bar) + ": " + money(bar.sum.total()) + " " + unit_);
     setAccessibleDescription(words.join(". "));
     update();
 }
 QRectF EarningsChart::area() const { return QRectF(rect()).adjusted(64, 34, -16, -28); }
-void EarningsChart::paintEvent(QPaintEvent*)
+QRegion EarningsChart::falling() const
+{
+    const auto place = area();
+    const double wide = place.width() / std::max<double>(1, double(bars_.size()));
+    QRegion part;
+    for (qsizetype i = 0; i < before_.size(); ++i)
+        if (before_[i].total() < bars_[i].sum.total()) part += QRectF(place.left() + wide * double(i) - 14, place.top() - 4, wide + 28, place.height() + 5).toAlignedRect();
+    return part;
+}
+void EarningsChart::paintEvent(QPaintEvent* event)
 {
     ++frames_;
     QPainter p(this);
@@ -90,20 +98,49 @@ void EarningsChart::paintEvent(QPaintEvent*)
         p.drawText(QRectF(4, y(i * step) - 9, place.left() - 12, 18), Qt::AlignRight | Qt::AlignVCenter, shownMoney(QLocale(QLocale::English).toString(i * step, 'g', 6)));
     }
     const double wide = place.width() / double(bars_.size()), body = std::clamp(wide * .72, 2., 46.);
-    const double done = clock_.isActive() ? std::clamp(double(QDateTime::currentMSecsSinceEpoch() - startedAt_) / GrowMs, 0., 1.) : 1, eased = done * done * (3 - 2 * done);
+    // One sum on a bar, from the bottom; `base`: what is under it already.
+    const auto pile = [&](double x, double base, const std::array<qint64, 3>& coins, double lift) {
+        for (size_t kind = 0; kind < 3; ++kind) {
+            const double part = double(coins[kind]) / coin;
+            if (part <= 0) continue;
+            // Two pixels between the parts, so that they are told apart without their colour.
+            p.fillRect(QRectF(x - body / 2, y(base + part) - lift, body, std::max(1., y(base) - y(base + part) - (base > 0 ? 1.5 : 0))), Inks[kind]);
+            base += part;
+        }
+    };
     const int every = std::max(1, int(std::ceil(62 / wide)));
     for (qsizetype i = 0; i < bars_.size(); ++i) {
         const auto& bar = bars_[i];
-        const double x = place.left() + wide * (double(i) + .5), shown = std::lerp(double(before_[i]), double(bar.sum.total()), eased) / std::max<double>(1, double(bar.sum.total()));
+        if (place.left() + wide * (double(i) + 1) + 40 < event->rect().left() || place.left() + wide * double(i) - 40 > event->rect().right()) continue;
+        const double x = place.left() + wide * (double(i) + .5);
         if (i == chosen_) p.fillRect(QRectF(x - wide / 2, place.top(), wide, place.height()), QColor("#0a2830"));
-        double base = 0;
-        for (size_t kind = 0; kind < 3; ++kind) {
-            const double part = double(bar.sum.coins[kind]) / coin * shown;
-            if (part <= 0) continue;
-            // Two pixels between the parts, so that they are told apart without their colour.
-            p.fillRect(QRectF(x - body / 2, y(base + part), body, std::max(1., y(base) - y(base + part) - (base > 0 ? 1.5 : 0))), Inks[kind]);
-            base += part;
-        }
+        if (motion_.moving() && i < before_.size() && before_[i].total() < bar.sum.total()) {
+            // What has just been earned falls in its colour on what was there, and melts into the bar.
+            const double at = motion_.at() * LandMs, melted = motion::soft(motion::part(at, MeltsAt, LandMs));
+            const auto& old = before_[i];
+            std::array<qint64, 3> added{};
+            for (size_t kind = 0; kind < 3; ++kind) added[kind] = std::max<qint64>(0, bar.sum.coins[kind] - old.coins[kind]);
+            const double base = double(old.total()) / coin, high = y(base) - y(base + double(added[0] + added[1] + added[2]) / coin);
+            const double lift = (y(base) - place.top() + 4) * (1 - motion::soft(motion::part(at, 0, FallMs)));
+            p.save();
+            p.setClipRect(QRectF(x - wide / 2 - 14, place.top() - 4, wide + 28, place.height() + 5), Qt::IntersectClip);
+            pile(x, 0, old.coins, 0);
+            pile(x, base, added, lift);
+            if (added[0] && body >= 14) {
+                const int side = 16;
+                p.setOpacity(1 - melted);
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor("#04161b")); // a gold rosette on a gold bar would not be seen
+                p.drawEllipse(QPointF(x, y(base) - lift - high / 2), 10.5, 10.5);
+                gapRosetteIcon(MeritTier::Gold, false).paint(&p, QRect(int(x) - side / 2, int(y(base) - lift - high / 2) - side / 2, side, side));
+            }
+            p.setOpacity(melted);
+            pile(x, 0, bar.sum.coins, 0);
+            p.setOpacity(1);
+            motion::drawGlow(p, QPointF(x, y(base)), std::min(24., wide / 2 + 14), added[0] ? Inks[0] : added[1] ? Inks[1] : Inks[2], motion::bump(at, FallMs - 50, FallMs + 750));
+            p.restore();
+        } else
+            pile(x, 0, bar.sum.coins, 0);
         if ((bars_.size() - 1 - i) % every == 0) {
             p.setPen(QColor("#7fa3a7"));
             const auto text = bar.from.day() == 1 && bar.from.daysTo(bar.to) != 6 && bar.from != bar.to ? QLocale(QLocale::English).toString(bar.from, "MMM") : QLocale(QLocale::English).toString(bar.from, "d MMM");
@@ -147,7 +184,7 @@ void EarningsChart::mousePressEvent(QMouseEvent* event)
     if (event->button() == Qt::LeftButton && chosen_ >= 0 && onSee) onSee(bars_[chosen_].from, bars_[chosen_].to);
 }
 void EarningsChart::leaveEvent(QEvent* event) { QWidget::leaveEvent(event); if (!hasFocus()) choose(-1); }
-void EarningsChart::hideEvent(QHideEvent* event) { QWidget::hideEvent(event); clock_.stop(); }
+void EarningsChart::hideEvent(QHideEvent* event) { QWidget::hideEvent(event); motion_.finish(); }
 void EarningsChart::focusInEvent(QFocusEvent* event) { QWidget::focusInEvent(event); if (chosen_ < 0) choose(int(bars_.size()) - 1); update(); }
 void EarningsChart::focusOutEvent(QFocusEvent* event) { QWidget::focusOutEvent(event); choose(-1); update(); }
 void EarningsChart::keyPressEvent(QKeyEvent* event)
@@ -186,6 +223,7 @@ WalletEarningsPage::WalletEarningsPage(const QString& unit, QWidget* parent) : Q
         sums_[i]->setObjectName(QString("pgn-wallet-earned-%1").arg(keys[i]));
         sums_[i]->setStyleSheet(walletMonoStyle(18));
         inside->addWidget(sums_[i]);
+        rolls_[i] = new WalletRoll(sums_[i]);
         counts_[i] = walletLabel({}, "quiet");
         counts_[i]->setWordWrap(false);
         inside->addWidget(counts_[i]);
@@ -265,7 +303,10 @@ void WalletEarningsPage::present()
     for (size_t i = 0; i < 4; ++i) {
         sums[i] = wallet::earnedSince(all_, since[i]);
         const auto rewards = sums[i].rewards[0] + sums[i].rewards[1] + sums[i].rewards[2];
-        sums_[i]->setText(known_ ? money(sums[i].total()) : QString(QChar(0x2014)));
+        const auto words = known_ ? money(sums[i].total()) : QString(QChar(0x2014));
+        const auto write = [&] { sums_[i]->setText(words); };
+        const auto before = std::exchange(drawn_[i], known_ ? std::optional(sums[i].total()) : std::nullopt);
+        if (known_ && before && *before != sums[i].total()) rolls_[i]->change(write, 460); else write();
         sums_[i]->setToolTip(known_ ? shownMoney(wallet::formatAtomicPgn(sums[i].total())) + " " + unit_ : QString{});
         counts_[i]->setText(!known_ ? QString{} : rewards == 1 ? QString("1 reward") : QString("%1 rewards").arg(rewards));
     }

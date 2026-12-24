@@ -30,9 +30,19 @@ inline WalletEntryKind walletEntryKind(const QJsonObject& row){
 }
 // A received sum carries its plus: the direction is read without the colour (bitcoin.design, activity).
 inline QString walletSignedAmount(qint64 atomic){return (atomic>0?QStringLiteral("+"):QString())+wallet::formatAtomicPgn(atomic);}
+// Replaced while it waited: another version of it, or another payment, holds its coins at this node. It may still be the
+// one that arrives, so it is not deep.
+inline bool walletEntryReplaced(const QJsonObject& row){
+ return row.value("confirmations").toInteger()==0&&(!row.value("mempoolconflicts").toArray().isEmpty()||!row.value("replaced_by_txid").toString().isEmpty());
+}
 // It moved no coin and never will: given up in the wallet, replaced by another payment, or a reward the chain left behind.
 inline bool walletEntryVoid(const QJsonObject& row){
- return row.value("confirmations").toInteger()<0||row.value("abandoned").toBool()||row.value("category")=="orphan";
+ return row.value("confirmations").toInteger()<0||row.value("abandoned").toBool()||row.value("category")=="orphan"||walletEntryReplaced(row);
+}
+// The other payments this one shares its coins with, as Core names them.
+inline QStringList walletEntryRivals(const QJsonObject& row){
+ QStringList all;for(const auto* key:{"walletconflicts","mempoolconflicts"})for(const auto& one:row.value(key).toArray())if(!all.contains(one.toString()))all.append(one.toString());
+ return all;
 }
 // Core repeats the whole fee of a transaction on each of its recipients: it is counted at the first one.
 inline qint64 walletFeeOnce(const QJsonObject& row,QSet<QString>& charged){
@@ -44,6 +54,7 @@ inline qint64 walletFeeOnce(const QJsonObject& row,QSet<QString>& charged){
 inline QString walletEntryState(const QJsonObject& row){
  const auto confirmations=row.value("confirmations").toInteger();
  if(row.value("abandoned").toBool())return QStringLiteral("Abandoned");
+ if(walletEntryReplaced(row)||row.contains("faster"))return QStringLiteral("Replaced");
  if(confirmations<0)return QStringLiteral("Conflicted");
  if(row.value("category")=="orphan")return QStringLiteral("Orphaned");
  if(confirmations==0)return QStringLiteral("Unconfirmed");
@@ -143,7 +154,7 @@ inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input,con
 // Nothing: an older entry may still change, and must be read.
 struct WalletHistoryJoin {std::vector<QJsonObject> entries;QSet<QString> known;};
 inline QString walletHistoryIdentity(const QJsonObject& row){return walletHistoryOutput(row)+":"+row.value("category").toString();}
-inline bool walletHistoryDeep(const QJsonObject& row){return walletEntryVoid(row)||row.value("confirmations").toInteger()>WalletRewardConfirmations;}
+inline bool walletHistoryDeep(const QJsonObject& row){return (walletEntryVoid(row)&&!walletEntryReplaced(row))||row.value("confirmations").toInteger()>WalletRewardConfirmations;}
 inline std::optional<WalletHistoryJoin> joinWalletHistory(const std::vector<QJsonObject>& fresh,const std::vector<QJsonObject>& former){
  QHash<QString,const QJsonObject*> read;qint64 tip=0;bool same=false;
  for(const auto& row:fresh){read.insert(walletHistoryIdentity(row),&row);if(const auto deep=row.value("confirmations").toInteger();deep>0&&row.value("blockheight").isDouble())tip=std::max(tip,row.value("blockheight").toInteger()+deep-1);}

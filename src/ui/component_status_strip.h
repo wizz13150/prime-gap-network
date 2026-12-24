@@ -1,11 +1,13 @@
 #pragma once
 #include "ui/component_versions_dialog.h"
+#include "ui/render/update_button.h"
 #include "update/component_update_service.h"
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
 #include <QFileInfo>
 #include <QPointer>
+#include <QPushButton>
 #include <QToolButton>
 #include <QStyle>
 #include <QTimer>
@@ -23,9 +25,10 @@ public:
   :QWidget(parent),context_(std::move(context)){
   setObjectName("pgn-component-status-strip");
   auto* layout=new QHBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(3);
-  updates_=new QToolButton(this);updates_->setObjectName("pgn-component-update-status");updates_->setText("Updates · not checked");updates_->setAccessibleName("Software updates and installed versions");updates_->setCursor(Qt::PointingHandCursor);layout->addWidget(updates_);
+  updates_=new UpdateButton(this);updates_->setObjectName("pgn-component-update-status");updates_->setText("Updates · not checked");updates_->setAccessibleName("Software updates and installed versions");updates_->setCursor(Qt::PointingHandCursor);layout->addWidget(updates_);
   connect(updates_,&QToolButton::clicked,this,[this]{openComponents();});
-  setStyleSheet("QToolButton{font-family:'Segoe UI';font-size:12px;color:#a6c1c8;background:#0c2028;border:1px solid #20414d;border-radius:5px;padding:4px 7px;}QToolButton:hover{color:#efffff;border-color:#46cbb5;background:#12323a;}QToolButton:focus{border-color:#f1c572;}QToolButton[state=current]{color:#9de1d1;}QToolButton[state=unidentified],QToolButton[state=update],QToolButton[state=stale],QToolButton[state=unknown],QToolButton[state=ahead]{color:#edc17c;}");
+  setStyleSheet("QToolButton{font-family:'Segoe UI';font-size:12px;color:#a6c1c8;background:#0c2028;border:1px solid #20414d;border-radius:5px;padding:4px 7px;}QToolButton:hover{color:#efffff;border-color:#46cbb5;background:#12323a;}QToolButton:focus{border-color:#f1c572;}QToolButton[state=current]{color:#9de1d1;}QToolButton[state=unidentified],QToolButton[state=update],QToolButton[state=stale],QToolButton[state=unknown],QToolButton[state=ahead]{color:#edc17c;}"
+   "QToolButton[state=download]{color:#e8fffb;}QToolButton[state=ready]{color:#69efc5;}QToolButton[state=update]:!hover:!focus{border-color:#ffad4a;}QToolButton[state=ready]:!hover:!focus{border-color:#69efc5;}");
   refreshTooltip();
   profileIdentity_=componentProfileIdentity(context_);refreshLocal();
   if(!context_.coreProfilePath.isEmpty()){
@@ -165,14 +168,52 @@ public:
   const QPointer<ComponentStatusStrip> guard(this);
   dialog_->onPublishedCatalog=[guard](const QJsonObject& value){if(guard)guard->presentPublished(value);};
   dialog_->onPublishedFailure=[guard](const QString& error){if(guard)guard->presentUpdateFailure(error);};
+  dialog_->installEventFilter(this);
+  if(auto* install=dialog_->findChild<QPushButton*>("pgn-components-install"))install->installEventFilter(this);
   connect(dialog_,&QObject::destroyed,this,[this]{QTimer::singleShot(0,this,[this]{
+   followDialog();
    refreshLocal();
    if(context_.fetchOnOpen&&!remoteFresh_&&lastFailure_.isEmpty())checkSignedUpdates();
    else scheduleRetry();
   });});
   dialog_->show();
  }
+protected:
+ // The dialog already publishes the bytes its download received, and shows its install button once they are verified.
+ bool eventFilter(QObject* watched,QEvent* event)override{
+  const auto type=event->type();
+  const bool news=type==QEvent::DynamicPropertyChange?static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName()=="pgn_update_progress"
+   :watched!=dialog_&&(type==QEvent::ShowToParent||type==QEvent::HideToParent||type==QEvent::EnabledChange);
+  // Several of these come together at the end of a download: they are read once, after the last one.
+  if(news&&!following_){following_=true;QTimer::singleShot(0,this,[this]{following_=false;followDialog();});}
+  return QWidget::eventFilter(watched,event);
+ }
 private:
+ void followDialog(){
+  QString label,state,widest;double received=-1;
+  if(dialog_){
+   const auto progress=dialog_->property("pgn_update_progress").toJsonObject();
+   const auto stage=progress.value("stage").toString();
+   const auto done=progress.value("completed").toDouble(),total=progress.value("total").toDouble();
+   const auto* install=dialog_->findChild<QPushButton*>("pgn-components-install");
+   if(stage=="download"&&total>0){
+    const auto words=[total](double bytes){return QString("Updates · %1 of %2 MB").arg(bytes/1000000.,0,'f',1).arg(total/1000000.,0,'f',1);};
+    label=words(done);state="download";received=done/total;
+    // Wide enough for the last figure from the start: the footer does not move while the bytes arrive.
+    widest=words(total);
+   }else if(stage=="verify"||stage=="prepare"){label="Updates · verifying";state="download";received=1;}
+   else if(stage=="drain"||stage=="startup"){label="Updates · installing";state="download";received=1;}
+   else if(install&&!install->isHidden()&&install->isEnabledTo(dialog_)){label="Updates · ready to install";state="ready";received=1;}
+  }
+  dialogLabel_=label;dialogState_=state;received_=received;
+  showStatus();
+  const auto metrics=updates_->fontMetrics();
+  updates_->setMinimumWidth(widest.isEmpty()?0:updates_->sizeHint().width()-metrics.horizontalAdvance(label)+metrics.horizontalAdvance(widest));
+ }
+ void showStatus(){
+  if(dialogLabel_.isEmpty())updates_->say(label_,state_);
+  else updates_->say(dialogLabel_,dialogState_,received_);
+ }
  static const QStringList& componentIds(){
   static const QStringList ids{"ui","core","gpu","cpu"};
   return ids;
@@ -195,10 +236,8 @@ private:
   updates_->setToolTip(lines.join('\n'));
  }
  void presentUpdateStatus(const QString& label,const char* state,const QString& detail={}){
-  updates_->setText(label);
-  updates_->setProperty("state",state);
-  updates_->style()->unpolish(updates_);
-  updates_->style()->polish(updates_);
+  label_=label;state_=QString::fromLatin1(state);
+  showStatus();
   updateDetail_=detail;
   refreshTooltip();
  }
@@ -216,8 +255,9 @@ private:
   if(retry_&&!dialog_&&!retry_->isActive()&&transient&&retryAttempt_<3)
    retry_->start(delays[retryAttempt_++]);
  }
- ComponentVersionsContext context_;QToolButton* updates_{};QPointer<ComponentVersionsDialog> dialog_;
+ ComponentVersionsContext context_;UpdateButton* updates_{};QPointer<ComponentVersionsDialog> dialog_;
  pgn::update::ComponentUpdateService* updateService_{};QTimer* retry_{};int retryAttempt_{};QString lastFailure_,updateDetail_;
+ QString label_="Updates · not checked",state_,dialogLabel_,dialogState_;double received_{-1};bool following_{};
  bool remoteFresh_{},localBusy_{},localAgain_{},preparingCheck_{};QByteArray profileIdentity_;QPair<qint64,qint64> profileStamp_{-2,-2};quint64 profileRevision_{};
 };
 }

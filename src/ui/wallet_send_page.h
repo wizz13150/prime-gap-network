@@ -108,6 +108,7 @@ private:
     void lost(const QString& error);
     void leaves();
     void say(const QString& text, const char* role = "note");
+    void presentDetails();
     std::function<QString()> sentWords_; // what was sent, written again when the sums are covered or shown
     void retrySaved();
     void readLowestFee();
@@ -134,7 +135,7 @@ private:
     int max_{-1};
     std::optional<wallet::PaymentAsk> plannedAsk_;
     std::optional<wallet::PaymentPlan> plan_;
-    QString planError_;
+    QString planError_, planDetails_, sendDetails_; // in our words; as the wallet said it
     std::optional<qint64> lowestFee_; // atoms for 1,000 bytes
     QTimer planClock_;
     QList<Row*> rows_;
@@ -144,8 +145,9 @@ private:
     QFrame *form_{}, *summary_{};
     QScrollArea* scroll_{};
     QVBoxLayout* rowsBox_{};
-    QPushButton *add_{}, *send_{}, *retry_{}, *nameSent_{}, *copySent_{}, *seeSent_{}, *proofSent_{}, *choose_{};
-    QLabel *availableText_{}, *message_{}, *feeState_{}, *safe_{};
+    WalletSendButton* send_{};
+    QPushButton *add_{}, *retry_{}, *nameSent_{}, *copySent_{}, *seeSent_{}, *proofSent_{}, *choose_{}, *errorDetails_{}, *copyError_{};
+    QLabel *availableText_{}, *message_{}, *feeState_{}, *safe_{}, *errorText_{};
     QLineEdit *note_{}, *fee_{};
     QWidget* feeRow_{};
     QButtonGroup* fees_{};

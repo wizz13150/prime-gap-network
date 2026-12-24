@@ -117,6 +117,16 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         if(style==='years')return day+'/'+part('FullYear');
         return style==='hours'?hm:day+' '+hm;
     }
+    // A new block arrives (Alex, 24 Dec 2026, choice 25A): time slides one step to the left, the new piece of the
+    // curves is drawn at the right edge, then the dot of the block opens. The line above the chart names it at once.
+    const Slide=600, Piece=[300,800], Opens=[800,1150], Rings=[800,1600];
+    let arrival=null;
+    const part=(at,[a,b])=>Math.max(0,Math.min(1,(at-a)/(b-a))), soft=u=>u*u*(3-2*u);
+    function arrives(known,oldLast,before) {
+        const calm=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        arrival=known&&last>oldLast&&last<=to&&!dragging&&!host.hidden&&!document.hidden&&!calm?
+            {since:performance.now(),known,oldLast,before,painted:-Infinity}:null;
+    }
     function repaint(){
         if(!frame&&!host.hidden)frame=requestAnimationFrame(draw);
     }
@@ -150,7 +160,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         }
         focusBlock();
         switch(m.action) {
-        case 'show': host.hidden=false;told='';message='Waiting for the verified chain…';break;
+        case 'show': arrival=null;host.hidden=false;told='';message='Waiting for the verified chain…';break;
         case 'hide': host.hidden=true;hover=dragging=null;return;
         // The period and time-zone buttons are the wallet's, on the tab's line.
         case 'period': preset(m.seconds);return;
@@ -160,13 +170,19 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         case 'cached': complete();return;
         case 'blocks':
             try {
-                if(series.append(m)){winners.clear();complete();return;}
+                const known=message?0:series.points.length, oldLast=last, before=[from,to];
+                if(series.append(m)){
+                    winners.clear();complete();
+                    arrives(m.extend?known:0,oldLast,before);
+                    return;
+                }
                 message='Reading confirmed blocks · '+(m.offset+m.blocks.length)+' received';
             } catch { message='Incomplete ticket history'; }
             break;
         }
         repaint();
     }
+    const view=()=>[from,to];
     // Alex 19 Dec 2026: the graph uses the whole width, like the scene below it; only the rate labels keep room.
     const left=40, right=6;
     function draw() {
@@ -178,7 +194,17 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         ctx.setTransform(ratio,0,0,ratio,0,0);
         ctx.clearRect(0,0,w,h);
         if(message||w<left+right+25||h<50){say(message||hint);return;}
-        const pts=series.points, start=lower(pts,from), end=lower(pts,Math.floor(to)+1);
+        const age=arrival?performance.now()-arrival.since:Infinity;
+        if(age>=Rings[1])arrival=null;
+        else {
+            // Thirty images a second are enough.
+            frame=requestAnimationFrame(draw);
+            if(age-arrival.painted<30)return;
+            arrival.painted=age;
+        }
+        const slid=soft(part(age,[0,Slide])), pts=series.points;
+        const [from,to]=arrival?arrival.before.map((t,i)=>t+(view()[i]-t)*slid):view();
+        const start=lower(pts,from), end=lower(pts,Math.floor(view()[1])+1);
         const rail=h-20, bottom=rail-12, top=8, width=w-left-right, duration=to-from;
         const x=t=>left+width*(t-from)/duration;
         let max=0;
@@ -212,6 +238,11 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             // a time label never goes under it.
             ctx.fillText(label,Math.max(left+half,Math.min(w-36-half,x(t))),h-2);
         }
+        // The curves up to the end of the piece being drawn.
+        const drawn=soft(part(age,Piece)), edge=arrival?x(arrival.oldLast)+(x(last)-x(arrival.oldLast))*drawn:w;
+        const opened=soft(part(age,Opens)), fresh=p=>!!arrival&&p.height>arrival.known;
+        ctx.save();
+        if(arrival){ctx.beginPath();ctx.rect(0,0,edge+1,h);ctx.clip();}
         const curve=(name,color,weight)=>{
             ctx.beginPath();ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.lineJoin='round';
             for(let i=start;i<end;i++){
@@ -226,16 +257,25 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             const p=pts[i],px=x(p.time);
             if(px-lastDot<3)continue;
             dot(px,y(p.rate),1.6,'#5fd3a8');
-            dot(px,rail,2.6,'#ffd700');// The app's Gold: a block is a Gold's (Alex, 22 Dec 2026), never the grey of a ticket being searched (Robert).
+            if(!fresh(p))dot(px,rail,2.6,'#ffd700');// The app's Gold: a block is a Gold's (Alex, 22 Dec 2026), never the grey of a ticket being searched (Robert).
             lastDot=px;
         }
         // The records over the ordinary blocks, each one drawn whatever its neighbours.
         if(records.size)for(let i=start;i<end;i++){
             const record=records.get(pts[i].height);
-            if(record)dot(x(pts[i].time),rail,3.2,record.color);
+            if(record&&!fresh(pts[i]))dot(x(pts[i].time),rail,3.2,record.color);
         }
         curve('average','#06161b',4.5);
         curve('average','#fff',2.2);
+        ctx.restore();
+        if(arrival&&opened>0)for(let i=start;i<end;i++)if(fresh(pts[i])){
+            const px=x(pts[i].time), color=records.get(pts[i].height)?.color??'#ffd700', ring=part(age,Rings);
+            dot(px,rail,(records.has(pts[i].height)?3.2:2.6)*opened,color);
+            ctx.globalAlpha=.7*(1-ring);
+            ctx.strokeStyle=color;ctx.lineWidth=1.4;
+            ctx.beginPath();ctx.arc(px,rail,4+ring*12,0,2*Math.PI);ctx.stroke();
+            ctx.globalAlpha=1;
+        }
         if(end===start+1)dot(x(pts[start].time),y(pts[start].average),2.2,'#fff');
         if(start===end||dragging){focusBlock();say(start===end?'No block in this interval':hint);return;}
         // Alex 20 Dec 2026: away from the chart, the newest point of the view is shown instead of nothing.
@@ -246,8 +286,10 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             if(index>start&&t-pts[index-1].time<pts[index].time-t)index--;
         }
         const p=pts[index],px=x(p.time),onRail=!!hover&&Math.abs(hover.y-rail)<10;
-        line(px,top,px,rail+5,'#8aa7ab');
-        dot(px,y(p.rate),3,'#5fd3a8');dot(px,y(p.average),3,'#fff');
+        if(drawn===1||!arrival||hover){
+            line(px,top,px,rail+5,'#8aa7ab');
+            dot(px,y(p.rate),3,'#5fd3a8');dot(px,y(p.average),3,'#fff');
+        }
         focusBlock(onRail?p.height:0);
         if(onRail)dot(px,rail,4.5,'white');
         const record=records.get(p.height);

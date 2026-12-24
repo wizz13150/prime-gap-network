@@ -94,7 +94,7 @@ int main(int argc, char** argv)
         settle();
         need(table->item(0, 2)->text().startsWith("Robert \u00b7 Bread"), "the note is in the list beside the name");
         click(window, "pgn-wallet-entry-note");
-        type(" again");
+        press(Qt::Key_End); type(" again");
         row(1);
         settle();
         need(pgn::wallet::PaymentJournal::shared(true).note(sent(1)) == "Bread, and =the rest again" && field("pgn-wallet-entry-note")->text().isEmpty() && table->item(0, 2)->text().contains("the rest again"), "leaving the line keeps the note, in the table too, and the next entry has its own");
@@ -225,14 +225,14 @@ int main(int argc, char** argv)
         read();
         core.evicted.append(QString(64, 'e'));
         read();
-        need(!news->text().contains("no longer waits"), "one answer is not enough to say that a payment is no longer held");
+        need(!news->text().contains("waiting list"), "one answer is not enough to say that a payment is no longer held");
         read();
         core.failure = "listtransactions";
         read();
-        need(!news->text().contains("no longer waits"), "nor two, while the history can't be read again: a block may hold it");
+        need(!news->text().contains("waiting list"), "nor two, while the history can't be read again: a block may hold it");
         core.failure.clear();
         read();
-        need(visible(window, "pgn-wallet-news") && news->text().contains("no longer waits at this node") && news->text().contains("don't send it twice"), "a payment the node has let go is told");
+        need(visible(window, "pgn-wallet-news") && news->text().contains("left this node's waiting list") && news->text().contains("don't send it again"), "a payment the node has let go is told");
         picture(window, "news-let-go");
         { auto one = core.entries[0].toObject(); one.insert("confirmations", -1); core.entries[0] = one; }
         read();

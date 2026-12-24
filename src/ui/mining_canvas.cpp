@@ -1,3 +1,4 @@
+#include "ui/card_motion.h"
 #include "ui/render/card_metric_caption.h"
 #include <QMenu>
 #include "telemetry.h"
@@ -1116,9 +1117,18 @@ public:
     }
 
 protected:
-    void paintEvent(QPaintEvent*) override
+    void paintEvent(QPaintEvent* event) override
     {
         QElapsedTimer paintClock; paintClock.start();
+        if(m_slides.only(event->region())){
+            // Only arcs slide: their squares alone are painted again (14A), not the cards.
+            QPainter arcs(this);
+            arcs.setRenderHint(QPainter::Antialiasing, true);
+            arcs.setRenderHint(QPainter::TextAntialiasing, true);
+            m_slides.paint(arcs,HorizonDeviceVisuals::canvasBrush(QRectF(0,0,width(),height())));
+            setProperty("pgn_arc_paint_ns",paintClock.nsecsElapsed());
+            return;
+        }
         if(property("pgn_values_audit_enabled").toBool())setProperty("pgn_values_audit_rects",QJsonArray{});
         m_uiTooltipHits.clear();
         QPainter painter(this);
@@ -1135,7 +1145,11 @@ protected:
             setProperty("pgn_paint_ns",paintClock.nsecsElapsed());return;
         }
         if(property("pgn_compact_mining").toBool()){
+            const auto sides=property("pgn_mining_startup_sides").toPoint();
+            m_startupOutline.observe(sides);m_slides.starting(pgn::ui::StartupOutline::starting(sides));
+            m_slides.begin();
             drawDashboard(painter);drawUiTooltip(painter);
+            m_slides.settle();
             setProperty("pgn_paint_ns",paintClock.nsecsElapsed());return;
         }
         drawFieldTexture(painter);
@@ -2739,9 +2753,14 @@ private:
                    const QString& value,
                    const QString& label,
                    qreal labelWidth = 0.0,
-                   const QColor& valueColor = QColor{})
+                   const QColor& valueColor = QColor{},
+                   const QString& slideKey = QString{},
+                   bool measured = false)
     {
-        
+        // 14A: the arc joins its new measurement; the figure is the new one at once.
+        if(!slideKey.isEmpty()&&property("pgn_compact_mining").toBool())
+            fraction=m_slides.show({slideKey+":"+label,value,label,center,radius,labelWidth,color,valueColor,measured,m_pgnBookingModel!=nullptr,
+                                    m_cardGround,painter.opacity(),m_deviceStripRect},std::clamp(fraction,0.,1.));
         const bool geometryAudit=property("pgn_card_layout_audit").toBool()||property("pgn_card_geometry_enabled").toBool();
         QRectF labelBounds;
         const auto valueRectangle=HorizonDeviceVisuals::gauge(painter,center,radius,fraction,color,value,label,labelWidth,4.,7,false,valueColor,geometryAudit?&labelBounds:nullptr,m_pgnBookingModel!=nullptr);
@@ -4382,12 +4401,15 @@ private:
     // pgn_mining_startup_step), the GPU card being launched breathes in amber, a light runs along its top
     // edge and a tab names the step. Presentation only: no meter, rate or zero is touched.
     void drawStartupHalo(QPainter& painter, const QRectF& pod, const QString& deviceKind,
-                         const QString& stableDeviceId)
+                         const QString& stableDeviceId, const QColor& color)
     {
         const QString step = property("pgn_mining_startup_step").toString();
-        if (step.isEmpty() || deviceKind == QLatin1String("CPU")) return;
+        if (deviceKind == QLatin1String("CPU")) return;
         const QString managed = property("pgn_managed_source_device").toString();
         if (!managed.isEmpty() && managed.compare(stableDeviceId, Qt::CaseInsensitive) != 0) return;
+        // 15A: its outline closes, one part for each step that ends.
+        m_startupOutline.paint(painter, pod, color);
+        if (step.isEmpty()) return;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         const double pulse = 0.5 + 0.5 * std::sin(double(now % 1400) / 1400.0 * 2.0 * 3.14159265358979323846);
         const QColor amber(QStringLiteral("#ffbd69"));
@@ -4437,7 +4459,7 @@ private:
         QLinearGradient glass(pod.topLeft(), pod.bottomRight());
         glass.setColorAt(0.0, liveMiner ? QColor(6, 47, 43, 255) : QColor(4, 31, 34, 255));
         glass.setColorAt(1.0, QColor(2, 10, 21, 255));
-        painter.setBrush(glass);
+        painter.setBrush(m_cardGround=glass);
         painter.setPen(QPen(Alpha(color, liveMiner ? 210 : 115), liveMiner ? 1.6 : 1.0));
         painter.drawRoundedRect(pod, 17, 17);
         if (deviceHasFreshGapPulse(stableDeviceId, QDateTime::currentMSecsSinceEpoch())) {
@@ -4448,7 +4470,7 @@ private:
             painter.setPen(QPen(Alpha(color, pulseAlpha), 5.0));
             painter.drawRoundedRect(pod.adjusted(-2, -2, 2, 2), 19, 19);
         }
-        drawStartupHalo(painter, pod, deviceKind, stableDeviceId);
+        drawStartupHalo(painter, pod, deviceKind, stableDeviceId, color);
 
         const QRectF expandButton(pod.right() - 27, pod.top() + 7, 17, 17);
         painter.setBrush(QColor(4, 24, 31, 235));
@@ -4666,7 +4688,7 @@ private:
                 pod.left(), pod.width(), index, meters.size(), bands.centerY,bands.radius);
             drawGauge(painter, QPointF(gauge.centerX,bands.centerY), gauge.radius,
                       (property("pgn_compact_mining").toBool()||deviceKind=="CPU")&&(meter.label.compare("pos/s",Qt::CaseInsensitive)==0||meter.label=="tests/s"||meter.label=="gaps/s"||meter.label=="gaps/Gpos")?rateGaugeFraction(lane,stableDeviceId,meter.label,meter.value):meter.value&&meter.scale>0?*meter.value/meter.scale:0.,
-                      meter.color, meter.text, meter.label, gauge.meterWidth - 4.0);
+                      meter.color, meter.text, meter.label, gauge.meterWidth - 4.0, QColor{}, stableDeviceId, meter.value.has_value());
             QString explanation;
             if(meter.label == QLatin1String("pos/s")) explanation=QStringLiteral("Numeric positions advanced per second: delta of the range cursor divided by the exact adjacent source interval. Sieving and jumps discard most integers; this is not the number of primality tests.");
             else if(meter.label == QLatin1String("tests/s")) explanation=QStringLiteral("GPU base-2 probable-prime tests executed per second, measured from the producer counter. Only selected candidates are tested; repeated tests count as work. Not an exact primality certificate, and not numeric positions/s.");
@@ -4714,13 +4736,14 @@ private:
             (lane.raw.value(QStringLiteral("pgn_process_running")).toBool(false) || positiveRate || lane.producerStatus.compare(QStringLiteral("running"),
                                                           Qt::CaseInsensitive) == 0);
         HorizonDeviceVisuals::frame(painter,pod,color,active);
+        m_cardGround=HorizonDeviceVisuals::glass(pod,active);
         if (deviceHasFreshGapPulse(stableDeviceId, QDateTime::currentMSecsSinceEpoch())) {
             const int pulseAlpha = 150;
             painter.setBrush(Qt::NoBrush);
             painter.setPen(QPen(Alpha(color, pulseAlpha), 5.0));
             painter.drawRoundedRect(pod.adjusted(-2, -2, 2, 2), 19, 19);
         }
-        drawStartupHalo(painter, pod, deviceKind, stableDeviceId);
+        drawStartupHalo(painter, pod, deviceKind, stableDeviceId, color);
         painter.setPen(QPen(Alpha(color, active ? 235 : 105), active ? 3 : 1,
                             Qt::SolidLine, Qt::RoundCap));
         painter.drawLine(QPointF(pod.left() + 18, pod.top() + 1.5),
@@ -5099,7 +5122,7 @@ private:
             const QPointF center(gauge.centerX,bands.centerY);
             drawGauge(painter, center, gauge.radius,
                       (property("pgn_compact_mining").toBool()||deviceKind=="CPU")&&(meter.label.compare("pos/s",Qt::CaseInsensitive)==0||meter.label=="tests/s"||meter.label=="gaps/s"||meter.label=="gaps/Gpos")?rateGaugeFraction(lane,stableDeviceId,meter.label,meter.value):meter.value&&meter.scale>0?*meter.value/meter.scale:0.,
-                      meter.accent, meter.text, meter.label, gauge.meterWidth - 4.0);
+                      meter.accent, meter.text, meter.label, gauge.meterWidth - 4.0, QColor{}, stableDeviceId, meter.value.has_value());
             const bool filteredGap = meter.label==QLatin1String("gaps/s")||meter.label==QLatin1String("gaps/Gpos");
             QString metricState = (!active && keepLastPgnSample && i >= 4)
                 ? (filteredGap ? QStringLiteral("STALE · LAST DISPLAY SAMPLE · see AGE; not current throughput")
@@ -5374,7 +5397,7 @@ private:
         const auto sum = property("pgn_network_ticket_frame").isValid()?pgn::ui::summarizeLiveCardRates(minerLanes(),m_pgnFinishedRuns):m_pgnTotalRateWindow.observe(minerLanes(),m_pgnFinishedRuns);
         const QColor accent = HorizonDeviceVisuals::totalCardAccent();
         painter.save();
-        painter.setBrush(QColor(3, 28, 34));
+        painter.setBrush(m_cardGround=QColor(3, 28, 34));
         painter.setPen(QPen(accent, 2));
         painter.drawRoundedRect(pod.adjusted(1, 1, -1, -1), 14, 14);
         const bool expanded=!m_collapsedDevices.value("@total",true);const QRectF expand(pod.right()-27,pod.top()+7,17,17);painter.setBrush(QColor(4,24,31));painter.setPen(QPen(accent,1));painter.drawRoundedRect(expand,7,7);painter.setFont(Font(9,QFont::DemiBold,true));painter.drawText(expand,Qt::AlignCenter,expanded?"−":"+");m_deviceCollapseHits.append({"@total",expand.adjusted(-5,-5,5,5)});setProperty("pgn_total_expanded",expanded);setProperty("pgn_total_expand_rectangle",expand);
@@ -5413,7 +5436,7 @@ private:
             const QString caption = pgn::ui::compactCardMetricCaption(values[i]);
             drawGauge(painter, QPointF(geometry.centerX,bands.centerY), geometry.radius,
                       rateGaugeFraction("@total:"+labels[i],sum.displayClockIdentity,sum.sourceTimeNs,values[i]),
-                      accent, caption, labels[i], geometry.meterWidth - 4.0, accent);
+                      accent, caption, labels[i], geometry.meterWidth - 4.0, accent, "@total", values[i].has_value());
         }
         painter.setFont(Font(7,QFont::Normal,true));painter.setPen(accent);
         if(expanded){std::optional<double> watts,temp;double gpuRate=0;bool hasRate=false;if(resourceSampleFresh())for(const auto& device:m_resourceTelemetry.devices)if(device.kind=="GPU"){if(device.powerWatts)watts=watts.value_or(0)+*device.powerWatts;if(device.temperatureC)temp=std::max(temp.value_or(0),*device.temperatureC);}for(const auto& card:cards)if(card.kind=="GPU"&&minerLaneLive(card.snapshot)&&card.snapshot.e2ePositionsPerSecond){gpuRate+=*card.snapshot.e2ePositionsPerSecond;hasRate=true;}const auto efficiency=watts&&*watts>0&&hasRate?std::optional<double>(gpuRate/ *watts/1e9):std::nullopt;painter.drawText(QRectF(pod.left()+12,pod.top()+126,pod.width()-24,12),Qt::AlignLeft,QString("GPU power %1 W · Max %2 °C").arg(watts?QString::number(*watts,'f',0):QString("—"),temp?QString::number(*temp,'f',0):QString("—")));painter.drawText(QRectF(pod.left()+12,pod.top()+140,pod.width()-24,12),Qt::AlignLeft,QString("GPU efficiency %1 Gpos/J").arg(efficiency?QString::number(*efficiency,'f',2):QString("—")));setProperty("pgn_total_gpu_watts",watts?QVariant(*watts):QVariant{});setProperty("pgn_total_gpu_efficiency",efficiency?QVariant(*efficiency):QVariant{});}
@@ -7281,6 +7304,7 @@ private:
     bool m_graphDataBatchNeedsSort{false};
     QHash<QString, qint64> m_legacyRunStartedUtcMs;
     qint64 m_lastLegacyRunStartedUtcMs{-1};
+    pgn::ui::GaugeSlides m_slides{this};pgn::ui::StartupOutline m_startupOutline{this};QBrush m_cardGround;
     QHash<QString,pgn::ui::RateGaugeScale> m_rateGaugeScales;QHash<QString,QString> m_rateGaugeEpochs;QVector<QPair<QString,QRectF>> m_totalGroupHits,m_totalDrainHits;
     QHash<QString, double> m_devicePositionRatePeaks;
     QHash<QString, double> m_devicePairRatePeaks;
