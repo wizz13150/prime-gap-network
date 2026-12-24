@@ -56,12 +56,12 @@ int main(int argc,char** argv){
  auto* mark=bench->findChild<QLabel*>("pgn-benchmark-mark");auto* verdict=bench->findChild<QLabel*>("pgn-benchmark-verdict");auto* pages=bench->findChild<QTabWidget*>("pgn-engine-tools-tabs");
  if(!mark->isHidden()||!verdict->text().contains("First measurement"))return 93;
  const auto shot=[&](const char* name){pages->setCurrentIndex(1);app.processEvents();if(argc>1)bench->grab().save(QString::fromLocal8Bit(argv[1])+"/"+name);};shot("benchmark-note-1.png");
- const QString saved=root.path()+"/runtime/benchmarks/";
+ const QString folder=root.path()+"/data/runtime/benchmarks/";
  for(int n=1;n<=4;++n){auto earlier=receipt;auto who=earlier["profile"].toObject();if(n==4){who["gpu_uuid"]="other-gpu";who["gpu_name"]="RTX3090";}earlier["profile"]=who;earlier["positions_per_second"]=n==4?400.:160.;earlier["observed_utc"]=QString("2026-12-0%1T10:00:00.000Z").arg(n);
-  QFile file(saved+QString("earlier-%1.json").arg(n));if(!file.open(QIODevice::WriteOnly))return 94;file.write(QJsonDocument(earlier).toJson());file.close();}
+  QFile file(folder+QString("earlier-%1.json").arg(n));if(!file.open(QIODevice::WriteOnly))return 94;file.write(QJsonDocument(earlier).toJson());file.close();}
  bench->findChild<QPushButton*>("pgn-benchmark-refresh")->click();shot("benchmark-note-4.png");
  if(mark->isHidden()||mark->text()!="1250"||!verdict->text().endsWith("25.0 % faster than usual")||!bench->findChild<QLabel*>("pgn-benchmark-compared")->text().contains("0.50 times the speed of the RTX3090"))return 95;
- for(int n=1;n<=4;++n)QFile::remove(saved+QString("earlier-%1.json").arg(n));bench->findChild<QPushButton*>("pgn-benchmark-refresh")->click();
+ for(int n=1;n<=4;++n)QFile::remove(folder+QString("earlier-%1.json").arg(n));bench->findChild<QPushButton*>("pgn-benchmark-refresh")->click();
 
  measure->click();source.runId="changed-run";source.raw["pgn_source_time_ns"]="62000000000";pgn::ui::presentEngineTools(bench.get(),source);
  if(bench->property("pgn_benchmark_saved_count").toInt()!=1||!bench->property("pgn_benchmark_error").toString().contains("identity"))return 7;
