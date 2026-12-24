@@ -195,7 +195,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
   {ask();auto again=list(100,1000);again["requests"]=20;reply(again,{});require(text("pgn-explorer-live-story").contains("about 2 minutes"),"A reading done twice puts the next one at 100 seconds, and the page says a minute");}
   ask();reply(QJsonObject{{"answered",false},{"slow",true}},"unavailable");require(text("pgn-explorer-live-story").contains("answers too slowly")&&!text("pgn-explorer-live-story").contains("has not answered"),"A slow node is said to be silent");
   // One node of two gave no list: the page does not say that nobody works. A refusal is not a silence.
-  {auto one=list(100,0);one["absent"]=1;one["asked"]=2;ask();reply(one,{});require(!text("pgn-explorer-live-story").contains("Nobody")&&text("pgn-explorer-live-story").contains("1 of 2 nodes gave no list"),"A missing node passes for a network without tickets");}
+  {auto one=list(100,0);one["absent"]=1;one["asked"]=2;ask();reply(one,{});require(!text("pgn-explorer-live-story").contains("Nobody")&&text("pgn-explorer-live-story").contains("1 of 2 nodes gave no list"),"A missing node passes for a network without tickets");require(!text("pgn-explorer-live-story").contains("rosette"),"Rosettes that were not read are said to be none");}
   ask();reply(QJsonObject{{"answered",true}},"refused");require(text("pgn-explorer-live-story").contains("Your node answers, but")&&!text("pgn-explorer-live-story").contains("has not answered"),"A refusal is said to be a silence");
   ask();reply(list(100,500),{});
   // The relay leaves, the Core of this computer gives its own list, the relay comes back: that list has no number there.
@@ -204,8 +204,8 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
   ask();const auto slow=calls;for(int k=0;k<8;++k){pass(10);require(heard(),"A slow reading is given up");ask();require(calls==slow&&!text("pgn-explorer-live-story").contains("has not answered"),"A slow node is said to be silent");}
   pass(13);ask();require(calls==slow&&text("pgn-explorer-live-story").contains("has not answered"),"A node that stops in the middle is not said to be silent");heard();require(!text("pgn-explorer-live-story").contains("has not answered"),"A node that goes on is still said to be silent");pass(61);ask();require(calls==slow+1,"A lost reading is never asked again");
   reply(list(100,3),{});require(!text("pgn-explorer-live-story").contains("a change can take"),"A short list is said to be slow");
-  // One node less: its tickets leave, nothing happened to them.
-  auto* facts=live.findChild<QTableWidget*>("pgn-explorer-live-facts");const int told=facts->rowCount();ask();reply(list(100,2,"1"),{});ask();reply(list(100,3,"0"),{});require(facts->rowCount()==told,"A node that comes back is told as new tickets");
+  // One node less: its tickets leave, nothing happened to them. The list keeps 200 lines at most: the newest one tells, not their number.
+  auto* facts=live.findChild<QTableWidget*>("pgn-explorer-live-facts");const auto newest=[&]{return QString::number(facts->rowCount())+(facts->rowCount()?facts->item(0,1)->text():QString());};const auto told=newest();ask();reply(list(100,2,"1"),{});ask();reply(list(100,3,"0"),{});require(newest()==told,"A node that comes back is told as new tickets");
   // The computer slept eight hours: the inner clock of Linux did not, the hour did.
   live.presentSnapshot(recent(101,10));pass(300);hour+=8*3600;live.contactsChanged();require(text("pgn-explorer-live-age").startsWith("no new block for 8 h"),"A night asleep is five minutes");
   // The node stops while blocks are on screen: both lines say it, in orange, with the last sign of life. A short pause is not told.
