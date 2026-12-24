@@ -298,6 +298,9 @@ protected:
         for(auto&& item:rows){auto entry=item.toObject();const auto label=entry.value("label").toString();
             if(label=="Network power")entry.insert("value",networkPowerText(networkPower_));
             // Never fewer miners since the beginning than now.
+            // A block's metrics carry the difficulty that block had to reach. A range that starts now gets the next one.
+            else if(label=="Gold merit"&&hasGoldReading&&!coreDelayed_&&networkTipKnown_&&networkGoldState_.value("bestblockhash")==networkTipHash_
+                    &&networkGoldState_.value("merit_target_q16").toInteger(-1)>0)entry.insert("value",meritTargetText(networkGoldState_.value("merit_target_q16").toInteger()));
             else if(label=="Miners so far"&&minersSoFar_>=0)entry.insert("value",QString::number(std::max({minersSoFar_,active,qint64(0)})));
             else continue;
             item=entry;}

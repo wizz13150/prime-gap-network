@@ -127,7 +127,7 @@ class MiningResultsView final:public QWidget {
     QStringList sessionRequests_,sessionRuns_;quint32 minimum_{};std::optional<double> target_;
     // Alex 19 Dec 2026: tab 01 lives without a GPU. The network's Gold target (Core tip, merit_target_q16) colours
     // the merit tiers while no ticket brings its own target; a ticket's target always wins.
-    std::optional<double> networkTarget_;bool ticketTargetKnown_{};
+    std::optional<double> networkTarget_;QString nextTargetTip_;bool ticketTargetKnown_{};
     MiningSessionSummary* sessionSummary_;QLabel *heading_,*detail_,*state_,*legend_;
     QString scopeKey()const{return QStringLiteral("ticket");}
     QString scopeLabel()const{return QStringLiteral("Selected ticket");}
@@ -444,7 +444,11 @@ public:
         sessionSummary_->presentNetworkMetrics(metrics,genesis);
         const auto points=metrics.value("points").toArray();
         if(points.isEmpty()||metrics.value("genesis")!=genesis)return;
-        const auto q16=points.last().toObject().value("merit_target_q16").toDouble(-1);
+        // The next range's difficulty, once read at this very tip, wins over the one the last block had to reach.
+        if(nextTargetTip_.isEmpty()||metrics.value("bestblockhash")!=nextTargetTip_)takeNetworkTarget(points.last().toObject().value("merit_target_q16"));
+    }
+    void takeNetworkTarget(const QJsonValue& value){
+        const auto q16=value.toDouble(-1);
         if(!(q16>=65536&&q16<=64.*65536&&std::floor(q16)==q16))return;
         const auto target=q16/65536.;if(networkTarget_&&*networkTarget_==target)return;networkTarget_=target;
         if(!ticketTargetKnown_)showNetworkTarget();
@@ -456,7 +460,11 @@ public:
         refresh();
     }
     void networkTicketCounts(qint64 total,qint64 confirmed){sessionSummary_->presentNetworkTicketCounts(total,confirmed);}
-    void networkGoldState(const QJsonObject& state){sessionSummary_->presentNetworkGoldState(state);}
+    void networkGoldState(const QJsonObject& state){
+        sessionSummary_->presentNetworkGoldState(state);
+        if(state.value("merit_target_q16").toDouble(-1)<65536)return;
+        nextTargetTip_=state.value("bestblockhash").toString();takeNetworkTarget(state.value("merit_target_q16"));
+    }
     void networkPower(std::optional<double> power,qint64 minersSoFar){sessionSummary_->presentNetworkPower(power,minersSoFar);}
     void observeNetworkTip(const QString& genesis,const QString& hash,qint64 height){sessionSummary_->observeNetworkTip(genesis,hash,height);}
     void recordEligibility(const QJsonArray& pairs){QSet<QString> keys;for(const auto& value:pairs){const auto pair=value.toObject();keys.insert(pair.value("lower_prime").toString()+":"+QString::number(pair.value("gap").toInt()));}if(keys==eligibleRecords_)return;eligibleRecords_=std::move(keys);fill(best_,latest_.best);fill(recent_,latest_.recent);}

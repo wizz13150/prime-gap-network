@@ -173,6 +173,13 @@ int main(int argc,char** argv){
     view.presentNetworkMetrics(core,genesis);render();
     const auto previous=view.property("pgn_network_summary").toJsonObject().value("rows");
     require(!view.property("pgn_network_summary_delayed").toBool());
+    // Alex, 24 Dec 2026: the difficulty that counts is the one read when a range starts, so the next one, never the last block's.
+    {const auto merit=[&]{for(const auto& item:view.property("pgn_network_summary_regions").toJsonArray()){const auto row=item.toObject();if(row.value("label")=="Gold merit")return row.value("text").toString();}return QString{};};
+     require(merit()=="29.0");
+     QJsonObject next{{"height",1},{"gold_blocks",1},{"genesis",genesis},{"bestblockhash",hashA},{"merit_target_q16",1856635}};
+     view.presentNetworkGoldState(next);render();require(merit()=="28.33");
+     next.insert("bestblockhash",hashB);view.presentNetworkGoldState(next);render();require(merit()=="29.0");
+     next.remove("merit_target_q16");next.insert("bestblockhash",hashA);view.presentNetworkGoldState(next);render();require(merit()=="29.0");}
     view.observeNetworkTip(genesis,hashB,2);render();
     require(view.property("pgn_network_summary_delayed").toBool()&&
         view.property("pgn_network_summary").toJsonObject().value("rows")==previous);
