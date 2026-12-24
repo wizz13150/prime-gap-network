@@ -148,6 +148,13 @@ public:
     bool replaying() const { return film_.moving(); }
     const BlockLife& life() const { return life_; }
     void setEmptyText(const QString& text) { empty_ = text; update(); }
+    // Two audits for each range handed in: a ticket that is ready had both.
+    QString auditsDone() const
+    {
+        int done = 0, all = 0;
+        for (const auto& t : life_.tickets) if (const int column = columnOf(t.stage); column > 0) { all += 2; done += column == 2 ? 2 : std::min(2, t.passed); }
+        return all ? QString("%1 of %2 audits done").arg(done).arg(all) : QString();
+    }
     int frames() const { return frames_; }
     qint64 paintNs() const { return paintNs_; }
     // The instant shown, from 0 to Whole. A test, or the hand of the reader, stops on one.
@@ -502,7 +509,7 @@ private:
     // The same ticket, from a picture kept until the layout changes: hundreds of them cost nothing to lay down.
     void stamp(QPainter& p, const QRectF& r, const QString& number, const QColor& color, bool first, bool second, bool hollow, bool lit)
     {
-        const auto key = QString("%1|%2|%3%4%5%6").arg(r.width() < 40 ? QString() : number).arg(color.rgba()).arg(first).arg(second).arg(hollow).arg(lit);
+        const auto key = std::pair(r.width() < 40 ? QString() : number, quint64(color.rgba()) << 4 | quint64(first) << 3 | quint64(second) << 2 | quint64(hollow) << 1 | quint64(lit));
         auto& kept = stamps_[key];
         const double sharp = devicePixelRatioF();
         if (kept.isNull() || kept.devicePixelRatio() != sharp) {
@@ -513,7 +520,7 @@ private:
             g.setRenderHint(QPainter::Antialiasing);
             drawTicket(g, QRectF(QPointF(), r.size()), number, color, first, second, hollow, lit);
         }
-        p.drawPixmap(r.topLeft(), kept);
+        if (r.width() < 40) p.drawPixmap(r.topLeft().toPoint(), kept); else p.drawPixmap(r.topLeft(), kept);
     }
     static void rosette(QPainter& p, MeritTier tier, QPointF at, double size)
     {
@@ -766,10 +773,8 @@ private:
         const auto title = QString("Block %1").arg(life_.height);
         p.drawText(QRectF(in.left(), in.top(), in.width(), 22), Qt::AlignLeft | Qt::AlignVCenter, title);
         const double x = in.left() + p.fontMetrics().horizontalAdvance(title) + 12;
-        int done = 0;
-        for (const auto& t : life_.tickets) if (columnOf(t.stage) == 1) done += t.passed;
         p.setFont(ChartTextFont(12));
-        const auto audits = columns_[1].count ? QString("%1 of %2 audits done").arg(done).arg(columns_[1].count * 2) : QString();
+        const auto audits = auditsDone();
         const double right = audits.isEmpty() ? 0 : p.fontMetrics().horizontalAdvance(audits) + 14;
         const bool both = in.right() - x - right > p.fontMetrics().horizontalAdvance("being built · waits for its Gold");
         p.setPen(QColor("#69efc5"));
@@ -949,7 +954,7 @@ private:
     // What was painted once
     QPixmap ground_;
     QString groundFor_;
-    QHash<QString, QPixmap> stamps_;
+    QHash<std::pair<QString, quint64>, QPixmap> stamps_;
     int frames_{};
     qint64 paintNs_{};
 };
