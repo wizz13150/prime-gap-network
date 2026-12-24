@@ -11,6 +11,7 @@
 #include "wallet/payment_plan.h"
 #include "wallet_fake.h"
 #include "wallet_human.h"
+#include <QElapsedTimer>
 #include <QCheckBox>
 #include <QDir>
 #include <QFile>
@@ -204,11 +205,24 @@ int main(int argc, char** argv)
         const auto before = core.sent.size();
         fill(address(110), "1");
         review();
+        const auto known = journal.payments("core:PGN", 50).size(), asked = journal.addresses().size();
         check(hold("BEGIN EXCLUSIVE"), "and holds it");
+        QElapsedTimer held;
+        held.start();
+        check(known > 0 && journal.payments("core:PGN", 50).size() == known && journal.addresses().size() == asked && !journal.readable(), "what was read last stays");
+        check(held.elapsed() < 100, "and no reading waits (" + std::to_string(held.elapsed()) + " ms)");
+        held.start();
         click(*dialog(), "pgn-wallet-review-send");
+        check(held.elapsed() < 1500, "a payment waits once, briefly (" + std::to_string(held.elapsed()) + " ms)");
         settle(1500);
         check(core.sent.size() == before && message().contains("could not") && message().contains("Nothing was sent"), "PGN Core: a payment that cannot be written down does not leave, and it is said");
+        held.start();
+        for (const char* page : {"History", "Contacts", "Receive", "Balances", "Send"}) { tab(window, page); panel->refreshWallet(); settle(20); }
+        check(held.elapsed() < 2500, "five pages opened while the file is held (" + std::to_string(held.elapsed()) + " ms)");
         check(hold("ROLLBACK"), "the file is free again");
+        check(journal.readable() && journal.payments("core:PGN", 50).size() == known, "and read again");
+        check(hold("INSERT INTO payment(txid,wallet,at) VALUES('" "77" "','core:other',1)") && journal.payments("core:other", 5).size() == 1, "what another program writes is seen");
+        hold("DELETE FROM payment WHERE wallet='core:other'");
         check(field(window, "pgn-wallet-recipient")->text() == address(110), "the form is kept");
         picture(window, "not-written-not-sent");
         FakeMining mining;

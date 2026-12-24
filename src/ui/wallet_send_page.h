@@ -24,6 +24,7 @@ public:
     WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal& journal, const QString& unit, bool testnet, QWidget* parent = nullptr);
     ~WalletSendPage() override;
     int lostAfterSeconds = 600; // a busy node can take a payment long after Horizon stopped waiting for its answer
+    int askAgainMs = 5000;      // a quote that failed is asked again by itself: the node comes back, or coins arrive
     int secondLookMs = 5000;    // "it never left" is said after two answers, never one
     struct Payer {
         wallet::WalletRequest request;

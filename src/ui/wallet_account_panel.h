@@ -88,6 +88,7 @@ private:
     QList<wallet::PaymentJournal::Seen> paymentsSeen() const;
     void presentUnanswered();
     void presentNews();
+    void letEarningsOpen();
     std::pair<QString, QString> paymentWords(const QString& txid) const;
     void lookedAtHistory();
     void askUnanswered(const wallet::JournalPayment& payment);

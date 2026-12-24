@@ -4,6 +4,7 @@
 #include "wallet/csv_text.h"
 #include <QDate>
 #include <QPainter>
+#include <QTableView>
 #include <optional>
 #include <utility>
 
@@ -48,7 +49,15 @@ public:
             font.setWeight(QFont::DemiBold);
             painter->setFont(font);
             painter->setPen(index.column() == 0 ? QColor("#e8fffb") : QColor("#9fc4c4"));
-            if (const auto day = index.data(HistoryDay).toString(), words = index.column() == 0 || day.isEmpty() ? day : shownMoney(day); !words.isEmpty())
+            // The name of a day may be longer than the first column: the next two go on with it.
+            const auto* table = qobject_cast<const QTableView*>(option.widget);
+            if (index.column() < 3 && table) {
+                painter->save();
+                painter->setClipRect(strip.adjusted(0, 0, 1, 0), Qt::IntersectClip);
+                painter->setPen(QColor("#e8fffb"));
+                painter->drawText(QRect(table->columnViewportPosition(0) + 8, strip.top(), 600, strip.height()), Qt::AlignLeft | Qt::AlignVCenter, index.siblingAtColumn(0).data(HistoryDay).toString());
+                painter->restore();
+            } else if (const auto day = index.data(HistoryDay).toString(), words = index.column() == 0 || day.isEmpty() ? day : shownMoney(day); !words.isEmpty())
                 painter->drawText(strip.adjusted(8, 0, -8, 0), (index.column() == 0 ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter, words);
             cell.rect.setTop(strip.bottom() + 1);
         }

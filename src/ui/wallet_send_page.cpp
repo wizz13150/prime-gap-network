@@ -676,6 +676,7 @@ void WalletSendPage::planned(std::optional<PaymentPlan> plan, const QString& err
     }
     const bool go = std::exchange(wantReview_, false);
     check();
+    if (!plan_ && asked() && !planClock_.isActive()) planClock_.start(payer_.light ? 3 * askAgainMs : askAgainMs); // the Mining wallet works longer for each answer
     if (go && plan_) openReview();
 }
 QString WalletSendPage::plainError(const QString& error) const
@@ -741,7 +742,8 @@ void WalletSendPage::review()
 // Without its line in the journal, a payment whose answer is lost could be paid a second time without a word.
 bool WalletSendPage::journalReady()
 {
-    if ((journal_.ready() && !journal_.damaged()) || (!journal_.damaged() && journal_.reopen())) return true;
+    // Readable too: the review warns about a payment to the same person that had no answer.
+    if (!journal_.damaged() && (journal_.ready() || journal_.reopen()) && journal_.readable()) return true;
     if (!journal_.damaged()) {
         say("Horizon writes each payment down before it leaves, and can't open its list of payments just now. Another program may hold it, or the disk is full. Nothing was sent.");
         return false;

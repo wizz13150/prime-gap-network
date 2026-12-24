@@ -118,6 +118,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     tabs_->addTab(historyPage(), "History");
     earnings_ = new WalletEarningsPage(unit_);
     earnings_->onSummary = [this](const QString& text) { earned_->setText(text); earned_->setVisible(!text.isEmpty()); };
+    letEarningsOpen();
     tabs_->addTab(earnings_, "Earnings");
     box->addWidget(tabs_, 1);
 
@@ -363,6 +364,20 @@ void WalletAccountPanel::askUnanswered(const wallet::JournalPayment& payment)
         });
     });
 }
+// A bar of Earnings opens the History on its days. The Mining wallet's own history has no rewards to show.
+void WalletAccountPanel::letEarningsOpen()
+{
+    if (light_) earnings_->setSee({});
+    else earnings_->setSee([this](QDate from, QDate to) {
+        search_->clear();
+        kinds_->button(int(WalletEntryKind::Reward))->setChecked(true);
+        from_->setDate(from);
+        to_->setDate(to);
+        period_->setCurrentIndex(int(HistoryPeriod::Chosen));
+        presentHistoryFilter();
+        tabs_->setCurrentWidget(historyPage_);
+    });
+}
 // The coins on their way, from the entries just read: nothing in the picture is made up.
 void WalletAccountPanel::presentFlow()
 {
@@ -386,19 +401,24 @@ void WalletAccountPanel::askSeen()
         const auto txid = entry.value("txid").toString();
         if (entry.value("category") != "send" || entry.value("confirmations").toInt() != 0 || asking_.contains(txid)) continue;
         if (++asked > WalletFlowModel::MostPayments) return;
+        // Missing twice, and the history read since still shows it out of any block.
+        if (missing_.value(txid) == 2) {
+            ++missing_[txid]; // told once
+            seen_.remove(txid);
+            presentFlow();
+            const auto [what, to] = paymentWords(txid);
+            news_->say("Your payment" + what + to + " no longer waits at this node, which had too many or found it too old. PGN Core offers it again by itself: don't send it twice.",
+                       "See it", [this, txid] { news_->hide(); showTransaction(txid); });
+        }
         asking_.insert(txid);
         const QPointer<WalletAccountPanel> weak(this);
         const auto provider = providerGeneration_;
         request_("getmempoolentry", {txid}, [weak, provider, txid](QJsonValue value, QString error) {
             if (!weak || weak->providerGeneration_ != provider) return;
             weak->asking_.remove(txid);
-            if (wallet::coreErrorCode(error) == -5) { // twice: it may have entered a block between two questions
-                if (!weak->held_.contains(txid) || ++weak->missing_[txid] != 2) return;
-                weak->seen_.remove(txid);
-                weak->presentFlow();
-                const auto [what, to] = weak->paymentWords(txid);
-                return weak->news_->say("Your payment" + what + to + " no longer waits at this node, which had too many or found it too old. PGN Core offers it again by itself: don't send it twice.",
-                                        "See it", [weak, txid] { if (!weak) return; weak->news_->hide(); weak->showTransaction(txid); });
+            if (wallet::coreErrorCode(error) == -5) { // or it has just entered a block: the next reading tells
+                if (weak->held_.contains(txid)) ++weak->missing_[txid];
+                return;
             }
             if (error.isEmpty()) { weak->held_.insert(txid); weak->missing_.remove(txid); }
             const auto left = value.toObject().value("unbroadcast");
@@ -848,6 +868,7 @@ QWidget* WalletAccountPanel::historyPage()
     period_ = new QComboBox;
     period_->setObjectName("pgn-wallet-history-period");
     period_->setAccessibleName("Dates shown");
+    period_->setStyleSheet("QComboBox,QComboBox QAbstractItemView{font:13px 'Segoe UI';}"); // without it, a tiny fixed font
     period_->addItems({"All dates", "Today", "Last 7 days", "Last 30 days", "This year", "Choose dates\u2026"});
     tools->addSpacing(6);
     tools->addWidget(period_);
@@ -856,6 +877,7 @@ QWidget* WalletAccountPanel::historyPage()
         (*day)->setObjectName(day == &from_ ? "pgn-wallet-history-from" : "pgn-wallet-history-to");
         (*day)->setAccessibleName(day == &from_ ? "First day" : "Last day");
         (*day)->setCalendarPopup(true);
+        (*day)->setStyleSheet("QDateEdit{font:13px 'Segoe UI';}");
         (*day)->setDisplayFormat("yyyy-MM-dd");
         (*day)->hide();
         tools->addWidget(*day);
@@ -1234,7 +1256,8 @@ void WalletAccountPanel::presentEntry()
     // The note of the entry one leaves is kept, and a note being typed is never replaced by a refresh of the list.
     entryNote_->setVisible(there);
     if (const auto txid = entry.value("txid").toString(); txid != noteOf_) {
-        if (!noteOf_.isEmpty() && entryNote_->hasFocus() && entryNote_->text() != journal_.note(noteOf_)) journal_.setNote(noteOf_, entryNote_->text());
+        if (!noteOf_.isEmpty() && entryNote_->hasFocus() && entryNote_->text() != journal_.note(noteOf_) && journal_.setNote(noteOf_, entryNote_->text()))
+            QTimer::singleShot(0, this, [this] { presentHistory(); }); // its line, and the table taken away, show the new note
         noteOf_ = txid;
         entryNote_->setText(journal_.note(txid));
     } else if (!entryNote_->hasFocus()) entryNote_->setText(journal_.note(txid));
@@ -1310,16 +1333,7 @@ void WalletAccountPanel::resetDisplayedWallet()
     sums_.reset();
     earnings_->setScripts({});
     // The Mining wallet's own history stops at its latest entries: its bars lead nowhere, and do not pretend to.
-    if (light_) earnings_->setSee({});
-    else earnings_->setSee([this](QDate from, QDate to) {
-        search_->clear();
-        kinds_->button(int(WalletEntryKind::Reward))->setChecked(true);
-        from_->setDate(from);
-        to_->setDate(to);
-        period_->setCurrentIndex(int(HistoryPeriod::Chosen));
-        presentHistoryFilter();
-        tabs_->setCurrentWidget(historyPage_);
-    });
+    letEarningsOpen();
     locked_ = readOnly_ = historyMore_ = historyShown_ = false;
     walletName_.clear();
     historyKey_.clear();

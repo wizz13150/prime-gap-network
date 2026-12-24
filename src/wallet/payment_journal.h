@@ -1,5 +1,6 @@
 #pragma once
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QList>
 #include <QSet>
@@ -65,7 +66,9 @@ public:
     // each call of reopen(), so a file that was held for a moment stops nobody for long.
     bool ready() const { return database_; }
     QString file() const { return file_; }
-    bool reopen();
+    bool reopen(bool wait = true);
+    // Can it be read now? Another program may hold the file: the pages then go on with what was read last.
+    bool readable() const { return copy() && !stale_; }
     bool damaged() const { return damaged_; } // read, and not a list of payments
     // The damaged file is kept under another name, told in the answer, and a new list starts. Only when the user asks.
     QString startAgain();
@@ -74,7 +77,7 @@ public:
     // payment must not leave.
     qint64 begin(const JournalPayment& payment);
     // It left. `guessed`: the transaction was matched by its amount and its hour; the wallet did not name it.
-    void settle(qint64 id, const QString& txid, bool guessed = false);
+    bool settle(qint64 id, const QString& txid, bool guessed = false);
     void drop(qint64 id);                        // the wallet refused it: nothing left
     QList<JournalPayment> unanswered(const QString& wallet) const;
     QList<JournalPayment> unansweredTo(const QString& script) const; // from any wallet: they may have left
@@ -103,6 +106,17 @@ public:
 private:
     QList<JournalPayment> read(const QString& where, const QVariantList& values, int limit) const;
     void noteDamage();
+    // The window never waits for a reading: it reads a copy in memory, taken again when the file has changed. A writing
+    // waits once, half a second at most, and the next ones not at all while the file is still held.
+    sqlite3* copy() const;
+    bool startWriting();
+    bool endWriting(bool good);
+    bool writeNote(const QString& txid, const QString& text);
+    mutable sqlite3* copy_{};
+    mutable bool stale_{true}, changed_{true}; // stale: the file is held; changed: by a writing of ours
+    mutable qint64 version_{-1};
+    mutable QElapsedTimer tried_;
+    QElapsedTimer held_;
     const QString file_;
     sqlite3* database_{};
     bool damaged_{};

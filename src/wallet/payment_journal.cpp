@@ -30,15 +30,66 @@ void PaymentJournal::noteDamage()
     const int code = database_ ? sqlite3_errcode(database_) & 0xff : SQLITE_OK;
     if (code == SQLITE_NOTADB || code == SQLITE_CORRUPT) damaged_ = true;
 }
-bool PaymentJournal::reopen()
+sqlite3* PaymentJournal::copy() const
+{
+    if (!database_ && !damaged_ && (!tried_.isValid() || tried_.elapsed() > 1000)) const_cast<PaymentJournal*>(this)->reopen(false);
+    if (!database_) return copy_;
+    const auto version = [this] { // changes when another program has written in the file
+        SqlQuery q{SqlBase(database_)};
+        return q.exec("PRAGMA data_version") && q.next() ? q.value(0).toLongLong() : qint64(-1);
+    }();
+    stale_ = version < 0;
+    if (stale_ || (copy_ && !changed_ && version == version_)) return copy_;
+    sqlite3* fresh = nullptr;
+    bool good = sqlite3_open(":memory:", &fresh) == SQLITE_OK;
+    if (auto* work = good ? sqlite3_backup_init(fresh, "main", database_, "main") : nullptr) {
+        good = sqlite3_backup_step(work, -1) == SQLITE_DONE;
+        good = sqlite3_backup_finish(work) == SQLITE_OK && good;
+    } else good = false;
+    if (!good) { sqlite3_close_v2(fresh); stale_ = true; return copy_; }
+    sqlite3_close_v2(copy_);
+    copy_ = fresh;
+    version_ = version;
+    changed_ = false;
+    addresses_.reset();
+    return copy_;
+}
+bool PaymentJournal::startWriting()
+{
+    if (!database_) return false;
+    sqlite3_busy_timeout(database_, held_.isValid() && held_.elapsed() < 5000 ? 0 : 500);
+    if (sqlite3_exec(database_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK) return true;
+    noteDamage();
+    held_.start();
+    sqlite3_busy_timeout(database_, 0);
+    return false;
+}
+bool PaymentJournal::endWriting(bool good)
+{
+    good = good && sqlite3_exec(database_, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK;
+    if (good) held_.invalidate();
+    else {
+        noteDamage();
+        held_.start();
+        sqlite3_exec(database_, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
+    sqlite3_busy_timeout(database_, 0);
+    changed_ = true;
+    return good;
+}
+bool PaymentJournal::reopen(bool wait)
 {
     if (database_) return true;
+    tried_.start();
+    sqlite3_close_v2(copy_);
+    copy_ = nullptr;
+    changed_ = stale_ = true;
     damaged_ = false;
     addresses_.reset();
     notes_.clear();
     if (file_ != ":memory:") QDir().mkpath(QFileInfo(file_).absolutePath());
     if (sqlite3_open_v2(file_.toUtf8().constData(), &database_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK) {
-        sqlite3_busy_timeout(database_, 1000);
+        sqlite3_busy_timeout(database_, wait ? 500 : 0);
         SqlQuery q{SqlBase(database_)};
         bool good = q.exec("PRAGMA synchronous=FULL"); // a payment written here is on the disk before it leaves
         for (const auto* table : {"CREATE TABLE IF NOT EXISTS payment(id INTEGER PRIMARY KEY AUTOINCREMENT,txid TEXT NOT NULL DEFAULT '',wallet TEXT NOT NULL,at INTEGER NOT NULL,fee INTEGER,expected TEXT NOT NULL DEFAULT '',guessed INTEGER NOT NULL DEFAULT 0)",
@@ -52,6 +103,8 @@ bool PaymentJournal::reopen()
         if (good && !q.exec("SELECT guessed FROM payment LIMIT 0")) good = q.exec("ALTER TABLE payment ADD COLUMN guessed INTEGER NOT NULL DEFAULT 1");
         if (good && q.exec("SELECT txid,text FROM note")) {
             while (q.next()) notes_.insert(q.value(0).toString(), q.value(1).toString());
+            q.finish();
+            sqlite3_busy_timeout(database_, 0);
             return true;
         }
         noteDamage();
@@ -70,14 +123,12 @@ QString PaymentJournal::startAgain()
     QFile::rename(file_ + "-journal", aside + "-journal"); // what SQLite had begun belongs to the former file
     return reopen() ? aside : QString{};
 }
-PaymentJournal::~PaymentJournal() { sqlite3_close_v2(database_); }
+PaymentJournal::~PaymentJournal() { sqlite3_close_v2(copy_); sqlite3_close_v2(database_); }
 
 qint64 PaymentJournal::begin(const JournalPayment& payment)
 {
-    if (!database_ || payment.outputs.isEmpty()) return 0;
-    SqlBase base(database_);
-    if (!base.transaction()) return 0;
-    SqlQuery q(base);
+    if (payment.outputs.isEmpty() || !startWriting()) return 0;
+    SqlQuery q{SqlBase(database_)};
     q.prepare("INSERT INTO payment(wallet,at,fee,expected) VALUES(?,?,?,?)");
     q.addBindValue(payment.wallet);
     q.addBindValue(payment.at.toSecsSinceEpoch());
@@ -93,50 +144,59 @@ qint64 PaymentJournal::begin(const JournalPayment& payment)
         good = q.exec();
     }
     // Until its transaction is known, its note waits under its own number.
-    if (good && !payment.note.isEmpty()) good = setNote(QStringLiteral("payment:%1").arg(id), payment.note);
+    if (good && !payment.note.isEmpty()) good = writeNote(QStringLiteral("payment:%1").arg(id), cleanContactText(payment.note, NoteLength));
     q.finish();
-    addresses_.reset();
-    if (good && base.commit()) return id;
-    noteDamage();
-    base.rollback();
+    if (endWriting(good)) return id;
     notes_.remove(QStringLiteral("payment:%1").arg(id));
     return 0;
 }
-void PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
+bool PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
 {
-    if (!database_ || !id || txid.isEmpty()) return;
+    if (!id || txid.isEmpty() || !startWriting()) return false;
+    bool good = true;
     SqlQuery q{SqlBase(database_)};
     if (!guessed) { // the wallet names it: whoever had taken this transaction by likeness has no answer again
         q.prepare("UPDATE payment SET txid='',guessed=0 WHERE txid=? AND guessed=1 AND id<>?");
         q.addBindValue(txid);
         q.addBindValue(qlonglong(id));
-        q.exec();
+        good = q.exec();
     }
     q.prepare("UPDATE payment SET txid=?,guessed=? WHERE id=?");
     q.addBindValue(txid);
     q.addBindValue(guessed ? 1 : 0);
     q.addBindValue(qlonglong(id));
-    q.exec();
-    const auto waiting = QStringLiteral("payment:%1").arg(id), text = note(waiting);
-    if (!text.isEmpty() && setNote(txid, text)) setNote(waiting, {});
+    good = good && q.exec();
+    const auto waiting = QStringLiteral("payment:%1").arg(id), text = note(waiting), former = note(txid);
+    if (good && !text.isEmpty()) good = writeNote(txid, text) && writeNote(waiting, {});
+    q.finish();
+    if (endWriting(good)) return true;
+    if (!text.isEmpty()) {
+        notes_.insert(waiting, text);
+        if (former.isEmpty()) notes_.remove(txid); else notes_.insert(txid, former);
+    }
+    return false;
 }
 void PaymentJournal::drop(qint64 id)
 {
-    if (!database_ || !id) return; // and a payment whose transaction the wallet named stays, whoever asks
-    addresses_.reset();
+    if (!id || !startWriting()) return; // and a payment whose transaction the wallet named stays, whoever asks
     SqlQuery q{SqlBase(database_)};
+    bool good = true;
     for (const auto* text : {"DELETE FROM output WHERE payment=(SELECT id FROM payment WHERE id=? AND (txid='' OR guessed=1))", "DELETE FROM payment WHERE id=? AND (txid='' OR guessed=1)"}) {
         q.prepare(QString::fromLatin1(text));
         q.addBindValue(qlonglong(id));
-        q.exec();
+        good = good && q.exec();
     }
-    setNote(QStringLiteral("payment:%1").arg(id), {});
+    const auto waiting = QStringLiteral("payment:%1").arg(id), text = note(waiting);
+    good = good && writeNote(waiting, {});
+    q.finish();
+    if (!endWriting(good) && !text.isEmpty()) notes_.insert(waiting, text);
 }
 QList<JournalPayment> PaymentJournal::read(const QString& where, const QVariantList& values, int limit) const
 {
     QList<JournalPayment> found;
-    if (!database_) return found;
-    SqlQuery q{SqlBase(database_)}, outputs{SqlBase(database_)};
+    auto* const base = copy();
+    if (!base) return found;
+    SqlQuery q{SqlBase(base)}, outputs{SqlBase(base)};
     q.prepare("SELECT id,txid,wallet,at,fee,expected,guessed FROM payment WHERE " + where + " ORDER BY id DESC LIMIT ?");
     for (const auto& value : values) q.addBindValue(value);
     q.addBindValue(limit);
@@ -208,7 +268,7 @@ int PaymentJournal::reconcile(const QString& wallet, const QList<Seen>& history)
         for (const auto& match : could[i]) {
             if (taken.contains(match.txid)) continue;
             taken.insert(match.txid);
-            settle(waiting[i].id, match.txid, true);
+            if (!settle(waiting[i].id, match.txid, true)) return found; // the file is held: at the next reading
             ++found;
             break;
         }
@@ -217,10 +277,11 @@ int PaymentJournal::reconcile(const QString& wallet, const QList<Seen>& history)
 }
 QStringList PaymentJournal::addresses() const
 {
+    auto* const base = copy();
     if (addresses_) return *addresses_;
     QStringList all;
-    if (!database_) return all;
-    SqlQuery q{SqlBase(database_)};
+    if (!base) return all;
+    SqlQuery q{SqlBase(base)};
     if (q.exec("SELECT DISTINCT address FROM output")) while (q.next()) all.append(q.value(0).toString());
     addresses_ = all;
     return all;
@@ -234,8 +295,9 @@ std::optional<JournalPayment> PaymentJournal::payment(const QString& txid) const
 PaidSummary PaymentJournal::paid(const QString& script) const
 {
     PaidSummary summary;
-    if (!database_ || script.isEmpty()) return summary;
-    SqlQuery q{SqlBase(database_)};
+    auto* const base = script.isEmpty() ? nullptr : copy();
+    if (!base) return summary;
+    SqlQuery q{SqlBase(base)};
     q.prepare("SELECT COUNT(DISTINCT payment.id),SUM(output.amount),MAX(payment.at) FROM output JOIN payment ON payment.id=output.payment WHERE output.script=? AND payment.txid<>''");
     q.addBindValue(script);
     if (q.exec() && q.next() && q.value(0).toInt()) summary = {q.value(0).toInt(), q.value(1).toLongLong(), QDateTime::fromSecsSinceEpoch(q.value(2).toLongLong())};
@@ -243,7 +305,7 @@ PaidSummary PaymentJournal::paid(const QString& script) const
 }
 qint64 PaymentJournal::keepRequest(const PaymentRequest& request)
 {
-    if (!database_) return 0;
+    if (!startWriting()) return 0;
     SqlQuery q{SqlBase(database_)};
     q.prepare("INSERT INTO request(address,amount,note,at) VALUES(?,?,?,?)");
     q.addBindValue(request.address);
@@ -251,21 +313,27 @@ qint64 PaymentJournal::keepRequest(const PaymentRequest& request)
     const auto note = cleanContactText(request.note, NoteLength);
     q.addBindValue(note.isEmpty() ? QString("") : note);
     q.addBindValue(request.at.toSecsSinceEpoch());
-    return q.exec() ? qint64(sqlite3_last_insert_rowid(database_)) : 0;
+    const bool good = q.exec();
+    const auto id = qint64(sqlite3_last_insert_rowid(database_));
+    q.finish();
+    return endWriting(good) ? id : 0;
 }
 void PaymentJournal::forgetRequest(qint64 id)
 {
-    if (!database_) return;
+    if (!startWriting()) return;
     SqlQuery q{SqlBase(database_)};
     q.prepare("DELETE FROM request WHERE id=?");
     q.addBindValue(qlonglong(id));
-    q.exec();
+    const bool good = q.exec();
+    q.finish();
+    endWriting(good);
 }
 QList<PaymentRequest> PaymentJournal::requests() const
 {
     QList<PaymentRequest> all;
-    if (!database_) return all;
-    SqlQuery q{SqlBase(database_)};
+    auto* const base = copy();
+    if (!base) return all;
+    SqlQuery q{SqlBase(base)};
     if (q.exec("SELECT id,address,amount,note,at FROM request ORDER BY id DESC LIMIT 1000")) while (q.next())
         all.append({q.value(0).toLongLong(), q.value(1).toString(), q.value(2).isValid() ? std::optional(q.value(2).toLongLong()) : std::nullopt, q.value(3).toString(), QDateTime::fromSecsSinceEpoch(q.value(4).toLongLong())});
     return all;
@@ -297,8 +365,14 @@ QList<RequestState> requestStates(const QList<PaymentRequest>& requests, QList<R
 }
 bool PaymentJournal::setNote(const QString& txid, const QString& typed)
 {
-    if (!database_ || txid.isEmpty()) return false;
-    const auto text = cleanContactText(typed, NoteLength);
+    if (txid.isEmpty() || !startWriting()) return false;
+    const auto former = note(txid);
+    if (endWriting(writeNote(txid, cleanContactText(typed, NoteLength)))) return true;
+    if (former.isEmpty()) notes_.remove(txid); else notes_.insert(txid, former);
+    return false;
+}
+bool PaymentJournal::writeNote(const QString& txid, const QString& text) // between startWriting and endWriting
+{
     SqlQuery q{SqlBase(database_)};
     q.prepare(text.isEmpty() ? "DELETE FROM note WHERE txid=?" : "INSERT OR REPLACE INTO note(txid,text) VALUES(?,?)");
     q.addBindValue(txid);
