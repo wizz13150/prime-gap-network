@@ -363,6 +363,7 @@ int main(int argc,char** argv){
     for(int i=first;i<last;++i){Miner m;m.id=QString("%1").arg(i+16,64,16,QChar('0'));m.name=QString("Miner %1").arg(i);
      PublicIdentity p;p.operatorId=m.id;p.displayName="Somebody";p.aliasesComplete=true;p.provenance=from;
      p.signingScripts=i==580?QStringList{anchor,owner}:i==610&&claimedTwice?QStringList{owner}:QStringList{"0014"+QString("%1").arg(i+16,40,16,QChar('0'))};
+     if(i==42)p.aliasesComplete=false;   // one miner whose list of codes is not complete stops nothing
      m.publicIdentity=p;s.miners.append(m);}
     if(last<total)s.nextCursor=QString::number(last);
     LeaderboardPeriod period;period.anchor=QString(64,'c');period.height=10;period.total=total;s.leaderboardPeriod=period;done(s,{});};
@@ -787,6 +788,11 @@ int main(int argc,char** argv){
   found=search("mining","corrected twin");
   expect(found.hits.size()==1&&found.hits[0].id==idOf(slip)&&found.hits[0].excerpt=="a corrected twin prime","A corrected message is not found by its latest text");
   expect(search("mining","tpyo").hits.isEmpty(),"A corrected message is still found by words it no longer shows");
+  // A later "correction" signed by someone else takes nothing from the author's own.
+  relay.add(eventBy(relay,stranger,"mining",chatEditMark()+"words of somebody else",base+5,{idOf(slip)}));
+  expect(waitFor([&]{return kept()==66;},30000),"The correction signed by someone else was not written on this computer");
+  found=search("mining","corrected twin");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(slip)&&search("mining","words of somebody else").hits.isEmpty(),"A correction signed by someone else hides the author's own from the search, or is found as the message");
   expect(search("mining","   ").hits.isEmpty()&&search("mining","no such words anywhere").hits.isEmpty(),"A search with nothing to find found something");
   // What an owner removed is never found again; the others still are.
   expect(govern(service,keeper.identity,{gov::ops::removeMessage(idOf(needle))}).accepted,"An owner cannot remove a message kept on this computer");

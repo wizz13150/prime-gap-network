@@ -656,7 +656,9 @@ QMap<QString,QVector<Waiting>> waiting;
   const auto room=channelOf(request.channel);const int limit=qBound(1,request.limit,50);
   aside([file=archivePath,shelf=archive.value(room),rules=governance,room,words,limit]{
    Search out;QFile f(file);if(!f.open(QIODevice::ReadOnly)){out.unread=!shelf.isEmpty();return out;}
-   QHash<QString,QPair<QString,QString>> corrected;   // message -> who corrected it, and its latest text
+   // message and author -> its latest text. A message is corrected by its author alone: the "correction" someone
+   // else signs for it, even a later one, takes nobody's place here.
+   QHash<QString,QString> corrected;
    for(int i=int(shelf.size())-1;i>=0;--i){
     const auto& s=shelf[i];if(s.side||!rules->shows(s.id,s.author,room,s.time)||!f.seek(s.offset))continue;
     const auto body=fields(QJsonDocument::fromJson(f.read(s.length)).object().value("m").toString().toUtf8());
@@ -665,9 +667,9 @@ QMap<QString,QVector<Waiting>> waiting;
     const auto parents=body.value("parents").toArray();
     if(!parents.isEmpty()&&text.startsWith(chatEditMark())){
      const auto target=parents.first().toString();const auto latest=text.mid(chatEditMark().size()).trimmed();
-     if(!latest.isEmpty()&&!corrected.contains(target))corrected.insert(target,{s.author,latest});
+     if(!latest.isEmpty()&&!corrected.contains(target+"/"+s.author))corrected.insert(target+"/"+s.author,latest);
      continue;}
-    if(const auto fixed=corrected.constFind(s.id);fixed!=corrected.cend()&&fixed->first==s.author)text=fixed->second;
+    if(const auto fixed=corrected.constFind(s.id+"/"+s.author);fixed!=corrected.cend())text=*fixed;
     if(!text.contains(words,Qt::CaseInsensitive))continue;
     if(out.hits.size()>=limit){out.more=true;break;}
     out.hits.append({s,excerptOf(text,words)});}
@@ -735,9 +737,12 @@ QMap<QString,QVector<Waiting>> waiting;
    if(!failure.isEmpty()||!validate(page,request).isEmpty()||!page.leaderboardPeriod||(s.anchor&&s.anchor!=page.leaderboardPeriod)||++s.pages>OwnerSeekPages){s.reading=false;s.next=p.nameClock.elapsed()+30000;return;}
    s.anchor=page.leaderboardPeriod;
    for(const auto& miner:page.miners){
-    if(!miner.publicIdentity||!miner.publicIdentity->aliasesComplete){s.reading=false;s.next=p.nameClock.elapsed()+30000;return;}
+    if(!miner.publicIdentity)continue;
     const auto& scripts=miner.publicIdentity->signingScripts;QString written;
     for(const auto& script:scripts)if(p.context.ownerMiners.contains(script)){written=script;break;}
+    // A miner whose list of codes is not complete stops nothing, unless it is one of the owners: its codes cannot
+    // be told then, and the ranking is read again shortly.
+    if(!miner.publicIdentity->aliasesComplete&&!written.isEmpty()){s.reading=false;s.next=p.nameClock.elapsed()+30000;return;}
     for(const auto& script:scripts){if(s.others.contains(script))s.twice.insert(script);s.others.insert(script);}
     if(written.isEmpty())continue;
     if(s.found.contains(written)){s.twice.insert(written);continue;}

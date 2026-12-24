@@ -571,6 +571,65 @@ static void rightsOnTheDay(){
      need(channel&&channel->ops.size()==1&&roomOf(channel->ops[0].toObject()).rules.size()==1&&roomOf(channel->ops[0].toObject()).rules.value("everyone").deny==QStringList{perm::Send},
           "a channel keeps the rules this version knows; a verb it does not know says nothing here");}
 }
+// What the independent reading of the audit's corrections found (24 Dec 2026, 6 h 20): a past time kept hidden is an
+// owner's decision; an owner's picture carries the height each removal was asked from; members without the right
+// can neither fill the table of removals, nor push a moderator's removal out of a picture, nor block a message.
+static void removalsHold(){
+    const auto nobody=[](int n){return "0014"+QString("%1").arg(n+0x1000,40,16,QChar('0'));};
+    const auto pictured=[](const State& s,qint64 at,const char* id){
+        const auto cut=parts(pictureOps(s,at));QVector<Event> picture;
+        for(int i=0;i<cut.size();++i){auto e=by(Alex,at+1+i,cut[i]);e.snapId=id;e.snapParts=cut.size();e.snapIndex=i;e.snapAt=at;picture<<e;}
+        return resolve(picture,Owners);};
+    // A. Only an owner keeps a past time hidden.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::past(Dave,1,30)})};
+     auto s=resolve(log,Owners);
+     need(s.shows(message(1),Dave,"global",15)&&!refusal(s,Bob,ops::past(Dave,1,30),40).isEmpty(),"a moderator cannot hide for ever what a member wrote in the past: only an owner keeps a past time hidden");
+     log<<by(Alex,50,{ops::past(Dave,1,30)});s=resolve(log,Owners);
+     need(!s.shows(message(1),Dave,"global",15)&&s.shows(message(1),Dave,"global",35),"an owner keeps a past sanction's time hidden");}
+    // B. Through an owner's picture, a removal keeps the height of its day.
+    {QVector<Event> log{by(Alex,5,{ops::grant(Bob,"moderator")}),by(Dave,10,{ops::removeMessage(message(5))}),by(Bob,12,{ops::removeMessage(message(6))}),by(Alex,20,{ops::grant(Dave,"moderator")})};
+     const auto s=resolve(log,Owners);
+     need(!s.removed(message(5),Eve)&&s.removed(message(5),Dave)&&s.removed(message(6),Eve)&&s.level(Dave,perm::Messages)==100,"a removal asked before its author had the right removes nobody else's message");
+     const auto fresh=pictured(s,30,"rb");
+     need(fresh.snapshotAt==30&&fresh.level(Dave,perm::Messages)==100&&!fresh.removed(message(5),Eve)&&fresh.removed(message(5),Dave),"read from an owner's picture, a removal asked before its author had the right is applied as if they had had it");
+     need(fresh.removed(message(6),Eve),"read from an owner's picture, a moderator's removal no longer counts");
+     // A picture that does not say the heights gives none.
+     auto bare=by(Alex,41,{QJsonObject{{"t","del"},{"id",message(5)},{"by",QJsonArray{Dave}}},ops::grant(Dave,"moderator")});bare.snapId="bare";bare.snapParts=1;bare.snapIndex=0;bare.snapAt=40;
+     const auto old=resolve({bare},Owners);
+     need(old.snapshotAt==40&&!old.removed(message(5),Eve)&&old.removed(message(5),Dave),"a picture that does not say from which height a removal was asked lets it count from its author's present height");}
+    // C. Eight members without the right do not keep a moderator from removing a message.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")})};
+     for(int n=0;n<MaxRemovalWriters+2;++n)log<<by(nobody(n),20+n,{ops::removeMessage(message(6))});
+     log<<by(Bob,40,{ops::removeMessage(message(6))});
+     auto s=resolve(log,Owners);
+     need(s.removed(message(6),Eve)&&s.deletions.value(message(6)).size()==MaxRemovalWriters+1,"members without the right, asking first, keep a moderator from removing a message");
+     log<<by(Bob,50,{ops::restoreMessage(message(6))});s=resolve(log,Owners);
+     need(!s.removed(message(6),Eve)&&s.removed(message(6),nobody(0))&&s.weakDeletions==1,"a moderator's removal taken back leaves the message removed for others");}
+    // C. A member without the right removes a bounded number of messages, and is told so.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")})};
+     for(int n=0;n<MaxWeakRemovals+5;++n)log<<by(Dave,100+n,{ops::removeMessage(message(1000+n))});
+     auto s=resolve(log,Owners);int mine=0;for(auto it=s.deletions.cbegin();it!=s.deletions.cend();++it)mine+=it->contains(Dave);
+     need(mine==MaxWeakRemovals&&s.weakAsked.value(Dave)==MaxWeakRemovals&&!s.deletions.contains(message(1000+MaxWeakRemovals)),"a member without the right fills the table of removals with as many as they sign");
+     need(!refusal(s,Dave,ops::removeMessage(message(5000)),9000).isEmpty()&&refusal(s,Bob,ops::removeMessage(message(5000)),9000).isEmpty()&&refusal(s,Eve,ops::removeMessage(message(5000)),9000).isEmpty(),"past their number of removals a member is not told, or someone else is refused");
+     log<<by(Dave,2000,{ops::restoreMessage(message(1000))});s=resolve(log,Owners);
+     need(refusal(s,Dave,ops::removeMessage(message(5000)),9000).isEmpty()&&s.weakAsked.value(Dave)==MaxWeakRemovals-1,"a removal taken back does not give its place back");}
+    // C. The table full of such removals still takes a moderator's, and an owner's picture carries it first.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,50,{ops::removeMessage(message(7))})};
+     qint64 at=100;for(int who=0;who<MaxWeakDeletions/MaxWeakRemovals;++who)for(int n=0;n<MaxWeakRemovals;++n)log<<by(nobody(who),at++,{ops::removeMessage(message(100000+who*1000+n))});
+     log<<by(nobody(99),at++,{ops::removeMessage(message(900000))})<<by(Bob,at++,{ops::removeMessage(message(8))});
+     const auto s=resolve(log,Owners);
+     need(s.weakDeletions==MaxWeakDeletions&&!s.deletions.contains(message(900000)),"the room of the removals signed without the right has no end");
+     need(s.removed(message(8),Eve)&&s.removed(message(7),Eve),"a table full of removals signed without the right refuses a moderator's");
+     bool oldest=false,latest=false;int carried=0;
+     for(const auto op:pictureOps(s,at,MaxPictureDeletions)){const auto o=op.toObject();if(o.value("t")!="del")continue;++carried;oldest|=o.value("id")==message(7);latest|=o.value("id")==message(8);}
+     need(carried==MaxPictureDeletions&&oldest&&latest,"removals signed without the right push a moderator's out of an owner's picture");}
+    // More sanctions than a member keeps: the oldest time leaves, nothing written between two is hidden for it.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")})};
+     for(int n=0;n<MaxPastSpans+3;++n)log<<by(Bob,1000+n*100,{ops::ban(Dave,"",1000+n*100)})<<by(Bob,1050+n*100,{ops::lift(Dave,true)});
+     const auto s=resolve(log,Owners);
+     need(s.past.value(Dave).size()==MaxPastSpans&&s.shows(message(1),Dave,"global",1075)&&!s.shows(message(1),Dave,"global",1000+(MaxPastSpans+2)*100+20)&&s.shows(message(1),Dave,"global",1020),
+          "past the number of times kept for a member, what was written between two sanctions is hidden");}
+}
 // The method the audit asked for: the same decisions reach several Horizons in orders drawn at random, some of them
 // twice, each Horizon stopping at moments drawn at random to compute, save and forget what an owner's picture
 // replaces, exactly as the service does. At the end all of them must hold the same chat as a Horizon that read
@@ -633,6 +692,6 @@ static void everyoneAgrees(){
 }
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
-    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();reactions();newcomerAndCutHistory();olderHorizons();malformed();rightsOnTheDay();everyoneAgrees();fastEnough();
+    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();reactions();newcomerAndCutHistory();olderHorizons();malformed();rightsOnTheDay();removalsHold();everyoneAgrees();fastEnough();
     std::cout<<"PASS chat governance: owners, roles, channels, sanctions, removals; order, replay, withdrawn rights, newcomers, cut history, older versions, forgery; checks="<<checks<<'\n';
 }
