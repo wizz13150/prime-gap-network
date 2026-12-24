@@ -37,7 +37,8 @@ QString utc(const QJsonValue& value, const char* format)
 QString crashSignature(const QJsonObject& crash)
 {
     const auto detail = crash.value("detail").toString();
-    if (detail == "unhandled C++ error code 0x00000000 in unknown at +0x0") return "unhandled C++ error";
+    if (detail.startsWith("unhandled C++ error code 0x00000000 in unknown at +0x0"))
+        return detail.contains(" type St9bad_alloc") ? QStringLiteral("unhandled C++ error (out of memory)") : QStringLiteral("unhandled C++ error");
     static const QRegularExpression marker(
         R"(\Aexception code (0x[0-9a-f]{8}) in ([A-Za-z0-9_.-]{1,80}) at (\+0x[0-9a-f]{1,16})\z)");
     static const QStringList known{"PGN-Horizon.exe", "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Network.dll",

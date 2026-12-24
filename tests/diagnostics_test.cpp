@@ -26,6 +26,9 @@
 #include <QSslServer>
 #include <QSslSocket>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <cstdio>
+#include <stdexcept>
 
 #include <atomic>
 #include <iostream>
@@ -334,6 +337,13 @@ void crashMarker()
     child.start(QCoreApplication::applicationFilePath(), {"--crash", marker});
     CHECK(child.waitForFinished(20000));
     CHECK(load(marker).startsWith("exception code 0xc0000005 in "));
+    // An error nobody caught says what it was and where it came from.
+    child.start(QCoreApplication::applicationFilePath(), {"--throw", marker});
+    CHECK(child.waitForFinished(20000));
+    const auto thrown = load(marker);
+    CHECK(thrown.startsWith("unhandled C++ error code 0x00000000 in unknown at +0x0 "));
+    CHECK(thrown.contains("runtime_error") && thrown.contains(" says nobody catches this one") && thrown.contains(" from +0x"));
+    std::printf("marker: %s\n", QByteArray(thrown).constData());
 #endif
 }
 
@@ -1416,6 +1426,14 @@ int main(int argc, char** argv)
 #endif
         installCrashMarker(QString::fromLocal8Bit(argv[2]));
         *reinterpret_cast<volatile int*>(quintptr(16)) = 1;
+    }
+    if (argc == 3 && QByteArray(argv[1]) == "--throw") {
+#ifdef Q_OS_WIN
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#endif
+        installCrashMarker(QString::fromLocal8Bit(argv[2]));
+        QTimer::singleShot(0, &app, [] { throw std::runtime_error("nobody catches this one"); });
+        return app.exec();
     }
     redaction();
     transitions();

@@ -17,6 +17,9 @@
 #include <exception>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#if __has_include(<cxxabi.h>)
+#include <cxxabi.h>
+#endif
 #endif
 
 namespace pgn::diagnostics {
@@ -211,7 +214,7 @@ void FlightRecorder::describePreviousSession()
     }
     QFile marker(QDir(options_.directory).filePath("crash.txt"));
     if (plainFile(QFileInfo(marker)) && marker.open(QIODevice::ReadOnly)) {
-        report("previous_session_crashed", {{"detail", QString::fromLatin1(marker.read(512)).simplified()},
+        report("previous_session_crashed", {{"detail", QString::fromLatin1(marker.read(768)).simplified()},
             {"crash_utc", utc(QFileInfo(marker).lastModified().toMSecsSinceEpoch())}});
         marker.close();
         marker.remove();
@@ -336,9 +339,9 @@ LPTOP_LEVEL_EXCEPTION_FILTER previousFilter = nullptr;
 std::terminate_handler previousTerminate = nullptr;
 
 // Runs inside a broken process: fixed buffers and system calls only.
-void leaveMarker(const char* kind, unsigned long code, const void* address)
+void leaveMarker(const char* kind, unsigned long code, const void* address, const char* more = "")
 {
-    char text[256];
+    char text[768];
     HMODULE module = nullptr;
     char name[MAX_PATH] = "unknown";
     if (address && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -351,8 +354,8 @@ void leaveMarker(const char* kind, unsigned long code, const void* address)
         lstrcpynA(name, file, MAX_PATH);
     }
     const auto offset = module ? static_cast<const char*>(address) - reinterpret_cast<const char*>(module) : 0;
-    const int length = std::snprintf(text, sizeof(text), "%s code 0x%08lx in %.80s at +0x%llx", kind, code, name,
-                                     static_cast<unsigned long long>(offset));
+    const int length = std::snprintf(text, sizeof(text), "%s code 0x%08lx in %.80s at +0x%llx%s", kind, code, name,
+                                     static_cast<unsigned long long>(offset), more);
     const auto file = CreateFileW(crashFile, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
@@ -368,7 +371,30 @@ LONG WINAPI onException(EXCEPTION_POINTERS* failure)
 
 [[noreturn]] void onTerminate()
 {
-    leaveMarker("unhandled C++ error", 0, nullptr);
+    // What was thrown and where: the stack is still whole when nobody catches the error.
+    static char more[480];
+    int at = 0;
+    const auto add = [&at](const char* format, auto value) {
+        const int written = std::snprintf(more + at, sizeof(more) - std::size_t(at), format, value);
+        at = std::min(int(sizeof(more)) - 1, at + std::max(0, written));
+    };
+#if __has_include(<cxxabi.h>)
+    if (const auto* type = abi::__cxa_current_exception_type()) add(" type %.60s", type->name());
+#endif
+    if (std::current_exception()) {
+        try { throw; }
+        catch (const std::exception& error) { add(" says %.140s", error.what()); }
+        catch (...) {}
+    }
+    void* frames[24];
+    const auto count = CaptureStackBackTrace(1, DWORD(std::size(frames)), frames, nullptr);
+    const auto* self = reinterpret_cast<const char*>(GetModuleHandleW(nullptr));
+    MEMORY_BASIC_INFORMATION page{};
+    for (int i = 0, told = 0; i < count && told < 12; ++i)
+        if (VirtualQuery(frames[i], &page, sizeof(page)) && page.AllocationBase == self) {
+            add(told++ ? " +0x%llx" : " from +0x%llx", static_cast<unsigned long long>(static_cast<const char*>(frames[i]) - self));
+        }
+    leaveMarker("unhandled C++ error", 0, nullptr, more);
     if (previousTerminate) previousTerminate();
     std::abort();
 }
