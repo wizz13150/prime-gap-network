@@ -165,7 +165,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(!reads&&!open->isEnabled()&&field("Report status")=="Awaiting audits","atomic page suffices without a block");
   need(field("Report received (local)")==QDateTime::fromSecsSinceEpoch(issuedAt+75).toString("yyyy-MM-dd HH:mm:ss"),
        "display the recorded receipt time separately");
-  // The evidence panel inserts soft line breaks in long proofs.
+  // The evidence panel keeps long proofs whole; only their painting is shortened.
   need(field("Immutable report root").remove(QChar(0x200B))==lease.value("report_root").toString(),"staged report root");
   need(field("Report confirmation").isEmpty()&&
        field("Report commitment").isEmpty()&&field("Audit verdict").isEmpty(),"no invented height, confirmation or verdict");
@@ -992,6 +992,33 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(said->fontMetrics().horizontalAdvance(said->text())<=slot->width(),"the state of the node fits beside Refresh");
   const auto facts=QString(trouble).replace(", ",QString::fromUtf8(" \u00b7 "));
   need(said->text()==facts||said->toolTip().contains(facts),"what the place does not hold is in the tooltip");
+ }
+ // The proofs of the right column: one line, "\u2026" in the middle, whole in the tooltip and in what Ctrl+C takes. "Audit key"
+ // and "Audit confirming block" were cut sharp at the edge.
+ {
+  const auto id=QString(64,'1'),block=QString("1ecc474742682015").repeated(4),auditKey=QString("e20cacf2437b94cc").repeated(4);
+  const QJsonObject ticket{{"request",id},{"audit_request",auditKey},{"ticket_number","3714"},{"start","150928250000000000000"},{"end","150928500000000000000"},{"state","reported"},{"report_root",QString(64,'c')},{"miner_script","0014"+QString(40,'2')}};
+  const QJsonObject report{{"request_id",id},{"report_root",QString(64,'c')},{"block",block},{"height",874},{"commitment_height",874},{"commitment_block",block}};
+  const QJsonObject proofs{{"genesis",QString(64,'a')},{"bestblockhash",QString(64,'b')},{"height",874},{"active_lease_count",1},{"leases",QJsonArray{ticket}},{"reports",QJsonArray{report}},
+      {"audits",QJsonArray{QJsonObject{{"request_id",id},{"audited",true},{"jobs",QJsonArray{QJsonObject{{"slot",0},{"attempt",0},{"state","passed"},{"actor","0014"+QString(40,'4')}}}}}}}};
+  NetworkWorkView panel([&](int,NetworkWorkView::Result done){done(proofs,{});},[&](const QString&,NetworkWorkView::Result done){done(proofs,{});});
+  panel.resize(1280,800);panel.show();for(int n=0;n<6;++n)app.processEvents();
+  panel.findChild<QTableWidget*>("pgn-network-ticket-table")->selectRow(0);for(int n=0;n<6;++n)app.processEvents();
+  auto* fields=panel.findChild<QTreeWidget*>("pgn-network-ticket-evidence");auto* painter=dynamic_cast<pgn::ui::EvidenceValueDelegate*>(fields->itemDelegateForColumn(1));
+  need(painter,"the proofs have their own painter");
+  int seen=0;
+  for(QTreeWidgetItemIterator at(fields);*at;++at){
+   if(!pgn::ui::isProofValue((*at)->text(1)))continue;
+   ++seen;need((*at)->toolTip(1)==(*at)->text(1),"a proof is whole in its tooltip");
+   QStyleOptionViewItem look;look.textElideMode=Qt::ElideNone;look.features=QStyleOptionViewItem::WrapText;painter->initStyleOption(&look,fields->indexFromItem(*at,1));
+   need(look.textElideMode==Qt::ElideMiddle&&!(look.features&QStyleOptionViewItem::WrapText),"a proof too long loses its middle, never its end");
+   if((*at)->text(0)=="Audit confirming block"){
+    ++seen;fields->setCurrentItem(*at,1);QKeyEvent copy(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);QApplication::sendEvent(fields,&copy);
+    need(QApplication::clipboard()->text()==block,"Ctrl+C takes the whole block");
+   }
+   if((*at)->text(0)=="Audit key"){++seen;need((*at)->text(1)==auditKey,"the audit key is kept whole");}
+  }
+  need(seen>=6,"the proofs of the ticket are there");
  }
  std::cout<<"PASS "<<checks<<" real NetworkWorkView checks;completepage100selections/0detailRPC,partialpageboundedprefetch/exactfallback,stable row+detail identities across advancing anchors,real audit delta,selection and transport recovery,distinct95bitbounds/sharedauditquantity,responsivecompactrows\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}}

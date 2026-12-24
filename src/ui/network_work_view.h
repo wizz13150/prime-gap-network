@@ -10,6 +10,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/empty_hint.h"
+#include "ui/evidence_value_delegate.h"
 #include "ui/fact_line.h"
 #include "ui/node_presence.h"
 #include "ui/public_report_name.h"
@@ -1338,18 +1339,20 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
                 item->setData(0,Qt::UserRole+1,true);
                 const auto name=item->text(0),value=item->text(1);
                 static const QStringList key{"Ticket","Stage","Owned interval","Audit 1","Audit 2","Auditor","Owner","Miner","Result"};
-                const bool proof=value.size()>=32&&QRegularExpression("^[0-9a-fA-F]+$").match(value).hasMatch();
-                if(key.contains(name)||name.startsWith("Audit")){auto font=item->font(0);font.setBold(true);item->setFont(0,font);item->setFont(1,font);
+                // "Audit key" and "Audit confirming block" are proofs before they are audits.
+                const bool proof=isProofValue(value);
+                if(proof){item->setData(1,Qt::UserRole,value);item->setToolTip(1,value);}
+                if(key.contains(name)||(name.startsWith("Audit")&&!proof)){auto font=item->font(0);font.setBold(true);item->setFont(0,font);item->setFont(1,font);
                     item->setForeground(0,QColor("#9fd8cf"));item->setForeground(1,QColor("#e8fffb"));}
-                else if(proof){item->setForeground(0,QColor("#6f9296"));item->setForeground(1,QColor("#6f9296"));
-                    // Never cut (Alex, 13 Dec 2026): a long proof may break every 16 digits; the copy is the JSON, not this text.
-                    QString shown;for(qsizetype at=0;at<value.size();at+=16){if(at)shown+=QChar(0x200B);shown+=value.mid(at,16);}
-                    item->setData(1,Qt::DisplayRole,shown);item->setData(1,Qt::UserRole,value);item->setToolTip(1,value);}
+                else if(proof){item->setForeground(0,QColor("#6f9296"));item->setForeground(1,QColor("#6f9296"));}
                 else if(parent.isValid())item->setForeground(0,QColor("#8aa7ab"));
+                // A row is one line high: what may not fit is whole in the tooltip.
+                if(value.size()>24&&item->toolTip(1).isEmpty())item->setToolTip(1,value);
             }
         };
         for(auto* tree:{details_,evidenceDraft_.get()})
             connect(tree->model(),&QAbstractItemModel::rowsInserted,tree,[tree,styleEvidence](const QModelIndex& parent,int first,int last){styleEvidence(tree,parent,first,last);});
+        details_->setItemDelegateForColumn(1,new EvidenceValueDelegate(details_));
         new EmptyHint(details_,"Choose a ticket in the table: its range, its report, its Gold and its two audits show here.\nEsc or a second click closes it.");
         content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}
         // Alex 22 Dec 2026: the pager is centred under the table, thinner, and a field replaces each "…". The count of pages
