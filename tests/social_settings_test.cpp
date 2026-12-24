@@ -253,6 +253,26 @@ int main(int argc,char** argv){
         w.dialog->openMember(member('e'));w.click("pgn-social-ban");QApplication::processEvents();sure=nullptr;for(auto* box:w.dialog->findChildren<QMessageBox*>("pgn-social-confirm"))if(box->isVisible())sure=box;expect(sure,"Banning asks nothing");
         sure->findChild<QPushButton*>("pgn-social-confirm-yes")->click();w.arrive();expect(slips.state->banned(member('e'))&&!slips.state->wipes.contains(member('e')),"A ban without the box removed the member's messages");
     }
+    // ---- A removed message is put back from its line of the log, by the one who removed it and nobody else.
+    {
+        World chat({wizz,rob,ben});fill(chat);const QString mine(64,'1'),theirs(64,'2');
+        chat.decide(wizz,{gov::ops::removeMessage(mine)});chat.decide(dejan,{gov::ops::removeMessage(theirs)});
+        Opened w(chat,wizz);w.page(4);auto* log=w.get<QTableWidget>("pgn-social-log");auto* restore=w.get<QPushButton>("pgn-social-restore-message");
+        const auto lineOf=[&](const QString& id){for(int r=0;r<log->rowCount();++r)if(log->item(r,0)->data(Qt::UserRole).toString()==id)return r;return -1;};
+        const int own=lineOf(mine),other=lineOf(theirs);
+        expect(own>=0&&other>=0&&log->item(own,1)->text()=="Wizz"&&log->item(own,2)->text().startsWith("removed a message")&&log->item(other,1)->text()=="Dejan"&&log->item(other,2)->text().startsWith("removed a message"),"The log does not list the removed messages with who removed them");
+        expect(restore->isVisibleTo(w.dialog.get())&&!restore->isEnabled()&&!restore->toolTip().isEmpty(),"A message can be restored before its line is chosen, or the window does not say what to do");
+        log->selectRow(other);QApplication::processEvents();
+        expect(!restore->isEnabled()&&restore->toolTip().contains("Only the one who removed"),"A message removed by someone else is offered back, or the window does not say why not");
+        log->selectRow(lineOf(QString{}));QApplication::processEvents();expect(!restore->isEnabled(),"A line that removes no message offers to restore one");
+        const int asked=chat.asked.size();log->selectRow(own);QApplication::processEvents();w.click("pgn-social-restore-message");
+        expect(chat.asked.size()==asked+1&&!chat.asked.last().preview&&chat.asked.last().decisions.size()==1&&chat.asked.last().decisions[0].toObject().value("t").toString()=="del-"
+            &&chat.asked.last().decisions[0].toObject().value("id").toString()==mine,"Restoring a message does not sign the decision that takes its removal back");
+        w.arrive();expect(!chat.state->deletions.contains(mine)&&chat.state->deletions.contains(theirs),"A restored message is still removed, or another one came back with it");
+        const int kept=log->currentRow();
+        expect(log->item(0,2)->text().startsWith("restored a message")&&kept>0&&log->item(kept,0)->data(Qt::UserRole).toString()==mine&&log->item(kept,2)->text().startsWith("removed a message"),"The log does not tell that the message was restored, or lost the chosen line");
+        expect(!restore->isEnabled()&&restore->toolTip().contains("already taken back"),"A removal already taken back is still offered");
+    }
     // ---- Channels and categories.
     {
         Opened w(world,wizz);w.page(2);auto* rooms=w.get<QListWidget>("pgn-social-channel-list");const int shipped=rooms->count();

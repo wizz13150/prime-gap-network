@@ -44,14 +44,10 @@ inline bool linkAllowed(const QString& url){
 // The site a link leads to, as readers know it: "www.youtube.com" is "youtube.com". Always the name the link really
 // leads to, in ASCII: this is what a card shows as its site, never words the sender chose.
 inline QString host(const QString& url){auto name=QString::fromLatin1(QUrl::toAce(QUrl(url).host())).toLower();if(name.startsWith(QLatin1String("www.")))name.remove(0,4);return name;}
-// The site a card names. A sender's own words for it ("YouTube") are shown only when their letters are found in the
-// name the link really leads to; anything else ("PayPal" on a link to another site) shows that real name instead.
-inline QString shownSite(const LinkPreview& p){
-    const QString real=host(p.url);
-    const auto letters=[](const QString& text){QString out;for(const auto ch:text)if(ch.unicode()<0x7f&&ch.isLetterOrNumber())out+=ch.toLower();else if(ch.unicode()>=0x7f)return QString{};return out;};
-    const QString said=letters(p.site);
-    return said.size()>=3&&letters(real).contains(said)?p.site:real;
-}
+// The site a card names: always the name its link really leads to, worked out here from the address. The words the
+// page or the sender give for the site (`site`: "YouTube", or "PayPal" on a link to another site) are never shown,
+// alone or beside it: a preview signed by anyone cannot make a card name a site its link does not lead to.
+inline QString shownSite(const LinkPreview& p){return host(p.url);}
 // The message that carries a preview: the mark, then base64 of one line of JSON, a line feed and the picture's bytes.
 // Empty when the preview cannot be sent (link not allowed, no title).
 inline QString encode(LinkPreview p){

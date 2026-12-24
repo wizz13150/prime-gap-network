@@ -61,6 +61,10 @@ private:
     // The drafts' file: one write at a time, and a save asked earlier never lands after a later one.
     struct DraftWriter;std::shared_ptr<DraftWriter> draftWriter_;void saveDraftsAside();QString writeDrafts();
     void readNewer();void rejoinLatest();void showAway();
+    // Enter in the search box: the whole history of the channel kept on this computer is searched, and a message
+    // found there is shown in its conversation, the older pages being read until it appears.
+    void searchHistory();void showHistoryHits(const social::ChatSearchResult& found);void goToMessage(const QString& id);
+    QString seekId_,seekChannel_;int seekPages_{},searchAsked_{};static constexpr int SeekPages=80;
     void loadChatCache(const QString& subject);void showSavedChat();void rememberChat();void writeChatCache(bool closing=false);QString savedChatStatus()const;
     struct Page{
         QLabel *counter{},*saved{},*reason{},*empty{},*count{},*composeContext{},*windowInfo{};
@@ -131,7 +135,7 @@ private:
 public:
     // Answer a loaded chat message: the next message sent names it as its parent. Empty cancels.
     void replyToMessage(const QString& id);
-    // Whether Horizon reads the page of a link the member writes, to send its preview with the message.
+    // Whether Horizon reads the page of a link the member has sent, to send its preview after the message.
     void setLinkPreviews(bool on);bool linkPreviews()const{return linkPreviews_;}
     // Reactions under a chat message: add or take back one's own, choose one in the emoji picker.
     void react(const QString& id,const QString& emoji,bool on);void toggleReaction(const QString& id,const QString& emoji);void pickReaction(const QString& id,const QRect& spot);
@@ -155,12 +159,15 @@ private:
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
     QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
-    // The preview of the link being written: asked once the words stand still, shown above the box, and sent after
-    // the message as a message that answers it. `then` runs when a page still being read has answered.
-    struct LinkJob { QString url;bool busy{};std::optional<social::LinkPreview> found;std::function<void()> then; };
-    QWidget* linkBar_{};QLabel *linkPicture_{},*linkLabel_{};QPushButton* linkWait_{};QTimer linkTimer_;
-    std::shared_ptr<LinkJob> link_;QString linkDropped_;QHash<QString,std::shared_ptr<LinkJob>> linkJobs_;bool linkPreviews_{true};
-    void linkChanged();void showLink();void sendLinkPreview(const QString& channel,const QString& messageId,const social::LinkPreview& found);
+    // The preview of a link. While the message is written nothing is asked of the site: a line above the box only
+    // says that a preview will be added. Once the message is posted its page is asked, and the preview is sent after
+    // the message as a message that answers it. `linkEpoch_` moves when previews are turned off: a page that
+    // answers after that is not sent.
+    struct LinkJob { QString url; };
+    QWidget* linkBar_{};QLabel* linkLabel_{};QTimer linkTimer_;
+    std::shared_ptr<LinkJob> link_;QString linkDropped_;QHash<QString,std::shared_ptr<LinkJob>> linkJobs_;bool linkPreviews_{true};int linkEpoch_{};
+    void linkChanged();void showLink();void askLinkPreview(const QString& url,const QString& channel,const QString& messageId);
+    void sendLinkPreview(const QString& channel,const QString& messageId,const social::LinkPreview& found);
     QHash<QString,QPair<bool,qint64>> reactionsWanted_;   // message + emoji -> what the reader just asked, shown until the node says the same (or a few seconds pass)
     void showWanted(social::Entry& entry)const;
     QHash<QString,QVector<social::ReactionMark>> reactionsToSend_;QTimer reactTimer_;qint64 reactSince_{};   // by channel: chosen and not signed yet; since when the oldest waits

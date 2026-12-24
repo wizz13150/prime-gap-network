@@ -75,10 +75,15 @@ int main(int argc,char** argv){
     {using namespace social;using namespace social::preview;LinkPreview told;told.url=QString::fromUtf8("https://\u0430pple.com/");told.title="A title";told.site="Apple";
      expect(!linkAllowed(told.url)&&encode(told).isEmpty()&&!linkAllowed(QString::fromUtf8("https://github.com/a\u200Bb"))&&!linkAllowed(QString::fromUtf8("https://github.com/\u00e9t\u00e9"))&&linkAllowed("https://github.com/%C3%A9t%C3%A9"),"An address with letters that are not ASCII may have a preview");
      expect(host("https://xn--pple-43d.com/x")=="xn--pple-43d.com"&&host("https://WWW.YouTube.com/watch")=="youtube.com","The site of a link is not the name it leads to");
-     LinkPreview card;card.url="https://www.youtube.com/watch?v=1";card.site="YouTube";expect(shownSite(card)=="YouTube","A site's own name for itself is not shown");
+     LinkPreview card;card.url="https://www.youtube.com/watch?v=1";card.site="YouTube";expect(shownSite(card)=="youtube.com","A card shows the page's own words for its site in place of the name its link leads to");
      card.site="PayPal";expect(shownSite(card)=="youtube.com","A card names a site its link does not lead to");card.site="e";expect(shownSite(card)=="youtube.com","One letter passes for the name of a site");
      card.site=QString::fromUtf8("YouTub\u0435");expect(shownSite(card)=="youtube.com","A look-alike letter passes in the name of a site");card.site.clear();expect(shownSite(card)=="youtube.com","A card without a site's name shows none");
-     card.url="https://arxiv.org/abs/1";card.site="arXiv.org";expect(shownSite(card)=="arXiv.org","A site's name written with its dot is refused");
+     card.url="https://arxiv.org/abs/1";card.site="arXiv.org";expect(shownSite(card)=="arxiv.org","A card shows the sender's writing of a site's name, not the name worked out from the link");
+     // A preview signed by a hostile member: whatever it says of its site, even words found inside the address, the
+     // card of the reader names the site the link really leads to.
+     {LinkPreview forged;forged.url="https://paypal.com.evil.example/login";forged.title="Log in to your account";forged.site="PayPal";
+      const auto back=decode(encode(forged));expect(back&&shownSite(*back)=="paypal.com.evil.example","A signed preview makes its card name another site than the one its link leads to");
+      forged.site="paypal.com";const auto again=decode(encode(forged));expect(again&&shownSite(*again)=="paypal.com.evil.example","A signed preview that names a site by its address replaces the real one on the card");}
      const QString forged=chatPreviewMark()+QString::fromLatin1(QByteArray("{\"u\":\"https://\xd0\xb0pple.com/\",\"t\":\"A title\"}").toBase64());
      expect(!decode(forged)&&decode(chatPreviewMark()+QString::fromLatin1(QByteArray("{\"u\":\"https://apple.com/\",\"t\":\"A title\"}").toBase64())),"A preview written by hand for an address that is not ASCII is read");
      const QString unseen=chatPreviewMark()+QString::fromLatin1(QByteArray("{\"u\":\"https://apple.com/\",\"t\":\"A\xe2\x81\xa0title\"}").toBase64());expect(!decode(unseen),"A preview whose words hold characters nobody sees is read");}
@@ -99,7 +104,9 @@ int main(int argc,char** argv){
     const QByteArray picture=bytesOf(drawn(640,360),"PNG");const QString link="https://www.youtube.com/watch?v=abc",shot="https://i.ytimg.com/vi/abc/hq.jpg";
     {Sites sites;sites.answers.insert(link,page(html));sites.answers.insert(shot,image(picture));SocialLinkFetcher fetcher(sites.get());Got got;fetcher.fetch(link,into(got));
      expect(fetcher.busy()&&waitFor([&]{return got.answered;})&&!fetcher.busy(),"A preview is never ready");
-     expect(got.preview&&got.preview->url==link&&got.preview->title=="A record prime gap"&&got.preview->description=="How it was found"&&got.preview->site=="YouTube"&&!got.preview->jpeg.isEmpty()&&got.preview->jpeg.size()<=social::preview::MaxJpeg,"The preview of a page is not what the page tells");
+     expect(got.preview&&got.preview->url==link&&got.preview->title=="A record prime gap"&&got.preview->description=="How it was found"&&!got.preview->jpeg.isEmpty()&&got.preview->jpeg.size()<=social::preview::MaxJpeg,"The preview of a page is not what the page tells");
+     // The page calls itself "YouTube": what is signed as the site is the name the link leads to, worked out here.
+     expect(got.preview->site=="youtube.com"&&social::preview::shownSite(*got.preview)=="youtube.com","A preview is signed with the page's own name for its site");
      expect(sites.asked==QStringList({link,shot}),"Something else than the page and its picture was asked");
      const auto back=social::preview::decode(social::preview::encode(*got.preview));expect(back&&back->title==got.preview->title&&back->jpeg==got.preview->jpeg,"A prepared preview does not travel");}
     {Sites sites;SocialLinkFetcher fetcher(sites.get());Got got;fetcher.fetch("https://example.org/page",into(got));expect(got.answered&&!got.preview&&sites.asked.isEmpty(),"A site that is not listed was contacted");
@@ -153,5 +160,21 @@ int main(int argc,char** argv){
      expect(got[0].answered&&!got[0].preview&&!got[1].answered&&!got[SocialLinkFetcher::MaxAtOnce].answered&&asked==SocialLinkFetcher::MaxAtOnce+1,"Requests pile up without end, or a recent one was given up");
      oldest(page("<title>Too late</title>"));for(int n=0;n<10;++n){QCoreApplication::processEvents();QThread::msleep(2);}expect(!got[0].preview,"An answer that comes after the request was given up changes it");}
     {Got got;{Sites sites;SocialLinkFetcher fetcher(sites.get());fetcher.fetch(link,into(got));}for(int n=0;n<20;++n){QCoreApplication::processEvents();QThread::msleep(2);}expect(!got.answered,"A fetcher that is gone still answers");}
+    // A preview that is given up is really cut: the request still running for it is stopped, not left to run. Here
+    // a site that never answers, asked in a way that says when it is cut (as the network does, by aborting).
+    {int cuts=0,asked=0;const SocialLinkFetcher::Ask silent=[&](QUrl,qint64,std::function<void(LinkAnswer)>){++asked;return SocialLinkFetcher::Cut([&cuts]{++cuts;});};
+     {SocialLinkFetcher fetcher(silent,150);Got got;fetcher.fetch(link,into(got));expect(asked==1&&cuts==0&&!got.answered,"A request is cut before its time is over");
+      expect(waitFor([&]{return got.answered;},3000)&&!got.preview&&cuts==1,"A request whose time is over is left running");}
+     expect(cuts==1,"A request that was cut is cut again when its fetcher goes");
+     {SocialLinkFetcher fetcher(silent);Got one,two;fetcher.fetch(link,into(one));fetcher.fetch("https://github.com/a/b",into(two));fetcher.stop();
+      expect(one.answered&&!one.preview&&two.answered&&!two.preview&&cuts==3&&!fetcher.busy(),"Previews that are stopped leave their requests running");}
+     {Got got;{SocialLinkFetcher fetcher(silent);fetcher.fetch(link,into(got));}expect(!got.answered&&cuts==4,"A fetcher that goes leaves its request running, or answers");}
+     // A site that has answered is not cut afterwards, and stopping keeps even the words already read from being sent.
+     // (The page answers at once; its picture never does. A cut of the page's request would count a hundred.)
+     {int late=0;bool picturing=false;const SocialLinkFetcher::Ask words=[&](QUrl url,qint64,std::function<void(LinkAnswer)> done){
+        if(url.host()=="i.ytimg.com"){picturing=true;return SocialLinkFetcher::Cut([&late]{++late;});}
+        done(page(html));return SocialLinkFetcher::Cut([&late]{late+=100;});};
+      SocialLinkFetcher fetcher(words);Got got;fetcher.fetch(link,into(got));expect(waitFor([&]{return picturing;})&&!got.answered&&late==0,"The picture of a page whose words were read is not asked");
+      fetcher.stop();expect(got.answered&&!got.preview&&late==1&&!fetcher.busy(),"Stopping sends a half-made preview, cuts a page that had answered, or leaves the picture's request running");}}
     std::printf("social link: %d checks passed\n",checks);return 0;
 }

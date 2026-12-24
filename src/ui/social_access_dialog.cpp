@@ -115,7 +115,6 @@ QTableWidget* grid(const QStringList& headers,const char* name){
 // blank, white end to the header when the page was filled while another page of the window was shown.)
 void fit(QTableWidget* table){for(int c=0;c+1<table->columnCount();++c)table->resizeColumnToContents(c);}
 // What people wrote is read as text in a tooltip too, never as markup.
-QString plainTip(const QString& value){return value.isEmpty()?QString{}:"<qt>"+value.toHtmlEscaped().replace("\n","<br/>")+"</qt>";}
 void put(QTableWidget* table,int row,int column,const QString& value,const QString& tip={}){auto* item=new QTableWidgetItem(value);item->setToolTip(plainTip(tip.isEmpty()?value:tip));table->setItem(row,column,item);}
 qint64 nowMs(){return QDateTime::currentMSecsSinceEpoch();}
 QString when(qint64 ms){return QDateTime::fromMSecsSinceEpoch(ms).toString("d MMM HH:mm");}
@@ -139,6 +138,9 @@ SocialAccessDialog::SocialAccessDialog(social::Identity identity,Rules rules,QVe
     nav_=new QListWidget;nav_->setObjectName("pgn-social-settings-nav");nav_->setFixedWidth(184);nav_->setAccessibleName("Pages of the chat settings");
     nav_->addItems({"Roles","Members","Channels","Bans & timeouts","Activity log"});side->addWidget(nav_,1);
     standing_=label({},"note");standing_->setObjectName("pgn-social-settings-standing");standing_->setFixedWidth(184);side->addWidget(standing_);
+    // Said when it is so: an owner's full copy of the rules has reached this Horizon in part only.
+    partial_=label("The chat's rules are still arriving: an owner's full copy has not reached this Horizon whole yet. Roles, channels or bans may be missing here for a moment.","note");
+    partial_->setObjectName("pgn-social-settings-partial");partial_->setFixedWidth(184);partial_->hide();side->addWidget(partial_);
     auto* about=label("Every change is signed by your wallet and checked again by every Horizon.","note");about->setFixedWidth(184);side->addWidget(about);
     root->addLayout(side);
     auto* body=new QVBoxLayout;body->setSpacing(10);pages_=new QStackedWidget;
@@ -157,6 +159,7 @@ void SocialAccessDialog::setRules(Rules rules,QVector<social::Participant> peopl
     const bool moved=settling_&&rules&&rules!=settledFrom_;
     rules_=rules?std::move(rules):std::make_shared<const gov::State>(gov::defaults({}));people_=std::move(people);
     names_.clear();shown_.clear();for(const auto& person:people_)names_.insert(person.id,person.name);
+    if(partial_)partial_->setVisible(rules_->incomplete);
     if(moved)settled();else refresh();
 }
 void SocialAccessDialog::openMember(const QString& id){
@@ -801,18 +804,41 @@ void SocialAccessDialog::fillSanctions(){
 QWidget* SocialAccessDialog::logPage(){
     auto* page=new QWidget;auto* box=column(page,0,8);box->addWidget(label("WHAT WAS DECIDED, LATEST FIRST","section"));
     log_=grid({"When","Who","Decision"},"pgn-social-log");box->addWidget(log_,1);
-    box->addWidget(label("Every line is a decision signed by its author. A refused line was signed by someone who did not, or no longer, hold the right it needs: no Horizon applies it. Removed messages are not listed.","note"));
+    auto* bottom=new QHBoxLayout;bottom->addWidget(label("Every line is a decision signed by its author. A refused line was signed by someone who did not, or no longer, hold the right it needs: no Horizon applies it. A message removed or restored by someone who manages messages is listed too.","note"),1);
+    restoreMessage_=key("Restore the message","pgn-social-restore-message");bottom->addWidget(restoreMessage_);box->addLayout(bottom);
+    connect(log_,&QTableWidget::itemSelectionChanged,this,[this]{checkLog();});
+    connect(restoreMessage_,&QPushButton::clicked,this,[this]{const int row=log_->currentRow();const auto* item=row<0?nullptr:log_->item(row,0);const auto id=item?item->data(IdRole).toString():QString{};
+        if(!id.isEmpty())decide({gov::ops::restoreMessage(id)},"Restoring the message",false);});
     return page;
+}
+// A removed message is put back from its line. The rules let each member take back their own removal only, and the
+// message shows again unless someone else removed it too: the button says so instead of offering what would be refused.
+void SocialAccessDialog::checkLog(){
+    const int row=log_->currentRow();const auto* item=row<0?nullptr:log_->item(row,0);QString no;
+    if(!item)no="Choose a line.";
+    else if(const auto id=item->data(IdRole).toString();id.isEmpty())no="Choose the line of a removed message.";
+    else if(item->data(IdRole+1).toString()!=identity_.subject)no="Only the one who removed a message can restore it.";
+    else if(!rules_->deletions.value(id).contains(identity_.subject))no="Your removal of this message was already taken back.";
+    else no=refused(gov::ops::restoreMessage(id));
+    restoreMessage_->setEnabled(!busy_&&no.isEmpty());restoreMessage_->setToolTip(no);
 }
 void SocialAccessDialog::fillLog(){
     // The log names members by the two ends of their identity; show their name when it is known.
     QHash<QString,QString> shortNames;for(const auto& id:everyone())shortNames.insert(gov::shortMember(id),name(id));
     static const QRegularExpression token(QString::fromUtf8("0014[0-9a-f]{4}\u2026[0-9a-f]{6}"));
+    // The chosen line stays chosen while the chat reads again. A line is known by its decision and its place among
+    // the lines of that decision, counted from the latest: the oldest lines leave a full log, never the latest.
+    const auto* chosenLine=log_->currentRow()<0?nullptr:log_->item(log_->currentRow(),0);const auto selected=chosenLine?chosenLine->data(IdRole+2).toString():QString{};
+    QHash<QString,int> seen;
     QSignalBlocker guard(log_);log_->setRowCount(0);
     for(int i=rules_->log.size()-1;i>=0;--i){const auto& line=rules_->log[i];const int row=log_->rowCount();log_->insertRow(row);
         auto words=line.text;for(auto match=token.globalMatch(line.text);match.hasNext();){const auto found=match.next().captured(0);if(shortNames.contains(found))words.replace(found,shortNames.value(found));}
         put(log_,row,0,when(line.time));put(log_,row,1,name(line.author),line.author);put(log_,row,2,words);
-        if(!line.applied)for(int c=0;c<3;++c)log_->item(row,c)->setForeground(SocialDark::color(SocialDark::TextMuted));}
-    fit(log_);
+        // For a removed message: which one and who asked, so that the button under the table can take it back.
+        const auto mark=line.event+"/"+QString::number(seen[line.event]++);
+        log_->item(row,0)->setData(IdRole,line.message);log_->item(row,0)->setData(IdRole+1,line.author);log_->item(row,0)->setData(IdRole+2,mark);
+        if(!line.applied)for(int c=0;c<3;++c)log_->item(row,c)->setForeground(SocialDark::color(SocialDark::TextMuted));
+        if(!selected.isEmpty()&&mark==selected)log_->selectRow(row);}
+    fit(log_);checkLog();
 }
 }

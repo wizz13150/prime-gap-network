@@ -288,30 +288,33 @@ int main(int argc,char** argv){
  if(part=="all"||part=="links")
  // ---- Link previews, first time: Bob writes a link to a video, key by key.
  {if(!bob.box->isEnabled()){fail("Bob cannot write");return 1;}
-  typeIn(bob.box,"Look at this: "+video);pump(1200);
+  // Nothing leaves towards the site while he writes, however long he waits: the fake site counts what it is asked.
+  const int untouched=int(asked.size());typeIn(bob.box,"Look at this: "+video);pump(2500);
   auto* bar=bob.view->findChild<QWidget*>("pgn-social-link-bar");auto* words=bob.view->findChild<QLabel*>("pgn-social-link-text");
-  shot("link-reading",QString("Bob typed a link; a second later a bar above the box says the page is being read (bar shown: %1, it reads \"%2\")").arg(bar&&bar->isVisible()?"yes":"NO").arg(words?words->text():QString{}));
-  until([&]{return words&&words->text().contains("record prime gap");},8000);
-  shot("link-ready",QString("The page answered: the bar shows what readers will see (\"%1\")").arg(words?words->text():QString{}));
+  shot("link-announced",QString("Bob typed a link and waited: a line above the box says a preview will be added (line shown: %1, it reads \"%2\"); asked of any site before sending: %3 request").arg(bar&&bar->isVisible()?"yes":"NO").arg(words?words->text():QString{}).arg(asked.size()-untouched));
+  if(asked.size()!=untouched){fail("a site was asked before the message was sent");return 1;}
+  if(!bar||!bar->isVisible()||!words||!words->text().contains("youtube.com")||!words->text().contains("when you send")){fail("nothing says that a preview of the real site will be added on sending");return 1;}
   const int before=relay.count(true,false);clock.restart();const QString linked=sendFrom(bob);const bool sent=!linked.isEmpty();
   const bool carded=sent&&until([&]{ann.bring(linked);return !ann.list->previewRectOf(linked).isEmpty()&&!bob.list->previewRectOf(linked).isEmpty();},20000);
   ann.bring(linked);bob.bring(linked);
-  shot("link-card",QString("Enter: the message is on both pages with its card %1 ms later (%2); the card travelled beside the channel (%3 signed message); the sites asked so far: %4").arg(clock.elapsed()).arg(carded?"card on both":"NO CARD").arg(relay.count(true,false)-before).arg(asked.join(" , ")));
+  shot("link-card",QString("Enter: the message left first, the page was asked only then, and the card is on both pages %1 ms later (%2); the card travelled beside the channel (%3 signed message); the sites asked since Enter: %4").arg(clock.elapsed()).arg(carded?"card on both":"NO CARD").arg(relay.count(true,false)-before).arg(asked.mid(untouched).join(" , ")));
+  if(sent&&!asked.mid(untouched).contains(video)){fail("the page of a link that was sent was never asked");return 1;}
   // Every day: Ann pastes an article whose address holds parentheses and sends at once, before its page has answered.
   const int knew=int(asked.size());typeIn(ann.box,"The definition: "+article);clock.restart();const QString defined=sendFrom(ann);const bool there=!defined.isEmpty();
   const bool late=there&&until([&]{bob.bring(defined);return !bob.list->previewRectOf(defined).isEmpty();},20000);ann.bring(defined);bob.bring(defined);
   shot("link-at-once",QString("Ann sends a link at once, without waiting: the message went first, its card followed %1 ms after Enter (%2); the whole address was asked, parentheses included (%3)").arg(clock.elapsed()).arg(late?"card on Bob's page":"NO CARD").arg(asked.mid(knew).join(" , ")));
   // Clumsy: Bob does not want the card. He clicks the cross, then sends.
-  typeIn(bob.box,"Same video, no card: "+video);until([&]{return bar&&bar->isVisible()&&words&&words->text().contains("record prime gap");},8000);
+  const int refusedFrom=int(asked.size());typeIn(bob.box,"Same video, no card: "+video);until([&]{return bar&&bar->isVisible()&&words&&words->text().contains("youtube.com");},8000);
   auto* cross=bob.view->findChild<QPushButton*>("pgn-social-link-drop");if(!cross){fail("the preview cannot be refused");return 1;}
-  shot("link-cross","Bob is about to refuse the preview: the cross is at the right end of the bar");
+  shot("link-cross","Bob is about to refuse the preview: the cross is at the right end of the line");
   cross->click();pump(150);const int besideThen=relay.count(true,false);const QString bare=sendFrom(bob);pump(4000);until([&]{return ann.shows(bare);},8000);bob.bring(bare);ann.bring(bare);
-  shot("link-refused",QString("Sent after the cross: the link is there, clickable, without a card (card on Ann's page: %1; signed beside the channel since: %2)").arg(ann.list->previewRectOf(bare).isEmpty()?"none":"A CARD").arg(relay.count(true,false)-besideThen));
+  shot("link-refused",QString("Sent after the cross: the link is there, clickable, without a card (card on Ann's page: %1; signed beside the channel since: %2; asked of the site for it: %3 request)").arg(ann.list->previewRectOf(bare).isEmpty()?"none":"A CARD").arg(relay.count(true,false)-besideThen).arg(asked.size()-refusedFrom));
+  if(asked.size()!=refusedFrom){fail("a site was asked for a link whose preview was refused");return 1;}
   // A link to a site Horizon does not read: nothing is asked of anyone.
   const int quiet=int(asked.size());typeIn(bob.box,"And this one: https://example.org/page");pump(1500);
   shot("link-other-site",QString("A link to another site: no bar, and nothing was asked (%1 request)").arg(asked.size()-quiet));sendFrom(bob);
   // Unexpected: the site never answers.
-  typeIn(bob.box,"Waiting for "+silent);pump(1300);shot("link-silent","A site that does not answer: the bar says the page is being read");
+  const int silentFrom=int(asked.size());typeIn(bob.box,"Waiting for "+silent);pump(1300);shot("link-silent",QString("A link to a site that will not answer: the line says a preview will be added, and nothing is asked yet (%1 request)").arg(asked.size()-silentFrom));
   clock.restart();const QString waiting=sendFrom(bob);const bool went=!waiting.isEmpty();const qint64 wentMs=clock.elapsed();pump(4500);until([&]{return ann.shows(waiting);},8000);bob.bring(waiting);ann.bring(waiting);
   shot("link-no-answer",QString("Bob did not wait: the message left %1 ms after Enter (%2); five seconds later there is no card and nothing else changed").arg(wentMs).arg(went?"sent":"NOT SENT"));
   // Great number: forty messages with a card each arrive at once.

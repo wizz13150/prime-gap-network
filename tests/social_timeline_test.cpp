@@ -694,49 +694,55 @@ static void savedChat(const QString& folder){
     check(list->count()==60&&second.property("pgn_social_state_0")=="saved","the chat was emptied when the node stopped answering");
     QThreadPool::globalInstance()->waitForDone();
 }
-// A link written in the box: its page is asked once the words stand still, the preview shows above the box, and it
-// is sent after the message, as an answer to it. Nothing is asked for other links, nor when previews are off.
+// A link written in the box: a line above the box says that a preview will be added, and nothing is asked of the
+// site while the message is written. The page is asked once the message is posted, and the preview is sent after
+// it, as an answer to it. Nothing is asked for other links, for a refused preview, nor when previews are off.
 static void linkFlow(const QString& path){
     const social::Identity me{QString(64,'a'),"a"};QVector<social::Entry> records;for(int n=0;n<6;++n){auto e=entry(n,n%2?"a":"b",0);e.createdUtc=QDateTime::currentDateTimeUtc().addSecs(-600+n*30);records.append(e);}
     QVector<social::SendRequest> sent;QVector<std::function<void(social::SendResult)>> answers;QStringList asked;std::function<void(std::optional<social::LinkPreview>)> told;
     social::Services services;services.sendChat=[&](social::SendRequest request,std::function<void(social::SendResult)> done){sent.append(request);answers.append(std::move(done));};
     services.linkPreview=[&](QString url,std::function<void(std::optional<social::LinkPreview>)> done){asked.append(url);told=std::move(done);};
+    int stops=0;services.linkPreviewStop=[&]{++stops;};
     services.read=[&](social::ReadRequest request,social::Services::Reply reply){
         social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";s.observedUtc=QDateTime::currentDateTimeUtc();
         if(request.section!=social::Section::Chat){reply({},"Synthetic fixture has no leaderboard.");return;}
         s.channel=request.channel.isEmpty()?QString("global"):request.channel;s.channels=QVector<social::Channel>{{"global","Global",{}},{"mining","Mining",{}}};s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');if(s.channel=="global")s.entries=records;reply(s,{});};
     ui::SocialView social(path,services);social.resize(1366,900);social.show();social.setIdentity(me);settle(80);
     auto* box=social.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");auto* send=social.findChild<QPushButton*>("pgn-social-send-0");
-    auto* bar=social.findChild<QWidget*>("pgn-social-link-bar");auto* words=social.findChild<QLabel*>("pgn-social-link-text");auto* wait=social.findChild<QPushButton*>("pgn-social-link-wait");auto* drop=social.findChild<QPushButton*>("pgn-social-link-drop");
-    check(box&&send&&bar&&words&&wait&&drop&&!bar->isVisible()&&social.linkPreviews(),"The preview of a link has no place above the box");
+    auto* bar=social.findChild<QWidget*>("pgn-social-link-bar");auto* words=social.findChild<QLabel*>("pgn-social-link-text");auto* drop=social.findChild<QPushButton*>("pgn-social-link-drop");
+    check(box&&send&&bar&&words&&drop&&!bar->isVisible()&&social.linkPreviews(),"The line about a link's preview has no place above the box");
     const QString link="https://www.youtube.com/watch?v=abc";social::LinkPreview found;found.url=link;found.title="A record prime gap";found.description="How it was found";found.site="YouTube";
     const auto answer=[&](int n,const QString& id){social::SendResult r;r.identity=sent[n].identity;r.channel=sent[n].channel;r.requestId=sent[n].requestId;r.outcome=social::SendOutcome::Posted;r.messageId=id;answers[n](r);};
-    // Any other link: nothing is asked. A link that is still being typed: nothing is asked before the words stand still.
-    box->setPlainText("See https://example.org/page and http://www.youtube.com/watch?v=abc");settle(1100);check(asked.isEmpty()&&!bar->isVisible(),"A page was asked for a link whose site is not listed");
-    box->setPlainText("See "+link);settle(200);check(asked.isEmpty(),"The page of a link is asked while it is still being written");
-    settle(900);check(asked==QStringList{link}&&bar->isVisible()&&wait->isVisible()&&words->text()=="youtube.com","The page of a listed site is not being read, or nothing says so");
-    settle(250);check(wait->property("pgn_loading_step").toString().startsWith("Reading the page"),"Reading the page does not show the loading animation");
-    box->setPlainText("See "+link+" tonight");settle(1100);check(asked.size()==1,"The same link was asked twice");
-    told(found);settle();check(bar->isVisible()&&!wait->isVisible()&&words->text().contains("YouTube")&&words->text().contains("A record prime gap"),"The preview that will be sent is not shown above the box");
-    send->click();settle();check(sent.size()==1&&sent[0].bbcode.contains(link)&&sent[0].parents.isEmpty()&&!bar->isVisible(),"The message did not go first, or the preview stayed above the box");
-    answer(0,"posted-1");settle();check(sent.size()==2&&sent[1].parents==QStringList{"posted-1"}&&sent[1].channel==sent[0].channel&&sent[1].side&&!sent[0].side,"The preview does not follow its message as an answer to it, beside the channel");
-    {const auto back=social::preview::decode(sent[1].bbcode);check(back&&back->url==link&&back->title==found.title&&back->description==found.description,"What follows the message is not the preview that was shown");}
-    // The cross: this link goes without a preview, and is not asked again while it is being written.
-    box->setPlainText("Again "+link);settle(1100);check(asked.size()==2&&bar->isVisible(),"A second message with a link is not prepared");
-    told(found);settle();drop->click();settle();check(!bar->isVisible(),"The preview cannot be refused");
-    box->setPlainText("Again "+link+" please");settle(1100);check(asked.size()==2&&!bar->isVisible(),"A refused preview comes back while the message is written");
-    send->click();settle();answer(2,"posted-2");settle();check(sent.size()==3&&!sent[2].bbcode.startsWith(social::chatPreviewMark()),"A refused preview was sent");
-    // Sent before the page has answered: the message goes at once, the preview follows when the page answers.
-    box->setPlainText("Quick "+link);send->click();settle();check(sent.size()==4&&asked.size()==3,"A link sent at once is not prepared");
-    answer(3,"posted-3");settle();check(sent.size()==4,"A preview was sent before its page answered");
+    // Any other link: no line. A link of a listed site: a line of words, and nothing is asked of the site, however
+    // long the message is being written.
+    box->setPlainText("See https://example.org/page and http://www.youtube.com/watch?v=abc");settle(1100);check(asked.isEmpty()&&!bar->isVisible(),"A line is shown, or a page asked, for a link whose site is not listed");
+    box->setPlainText("See "+link);settle(1100);check(asked.isEmpty()&&bar->isVisible()&&words->text()=="A preview of youtube.com will be added when you send.","Nothing says that a preview will be added, or the site is not named as the link names it");
+    box->setPlainText("See "+link+" tonight");settle(3000);check(asked.isEmpty()&&bar->isVisible(),"The page of a link is asked while its message is still being written");
+    // Sent: the message goes first; its page is asked only once it is posted; the preview follows as an answer to it.
+    send->click();settle();check(sent.size()==1&&sent[0].bbcode.contains(link)&&sent[0].parents.isEmpty()&&!bar->isVisible()&&asked.isEmpty(),"The message did not go first, the line stayed above the box, or the page was asked before the message was posted");
+    answer(0,"posted-1");settle();check(asked==QStringList{link}&&sent.size()==1,"The page of a link that was sent is not asked once its message is posted");
+    told(found);settle();check(sent.size()==2&&sent[1].parents==QStringList{"posted-1"}&&sent[1].channel==sent[0].channel&&sent[1].side&&!sent[0].side,"The preview does not follow its message as an answer to it, beside the channel");
+    {const auto back=social::preview::decode(sent[1].bbcode);check(back&&back->url==link&&back->title==found.title&&back->description==found.description,"What follows the message is not the preview of its page");}
+    // The cross: this link goes without a preview, and its site is never asked.
+    box->setPlainText("Again "+link);settle(1100);check(bar->isVisible(),"A second message with a link is not announced");
+    drop->click();settle();check(!bar->isVisible(),"The preview cannot be refused");
+    box->setPlainText("Again "+link+" please");settle(1100);check(!bar->isVisible(),"A refused preview comes back while the message is written");
+    send->click();settle();answer(2,"posted-2");settle();check(sent.size()==3&&asked.size()==1,"A page was asked, or a preview sent, for a link whose preview was refused");
+    // Sent at once, before the line even shows: the preview follows all the same, and its page is asked after the post.
+    box->setPlainText("Quick "+link);send->click();settle();check(sent.size()==4&&asked.size()==1,"The page of a link sent at once is asked before its message is posted");
+    answer(3,"posted-3");settle();check(sent.size()==4&&asked.size()==2,"A link sent at once is not prepared");
     told(found);settle();check(sent.size()==5&&sent[4].parents==QStringList{"posted-3"}&&social::preview::decode(sent[4].bbcode),"The preview of a link sent at once never follows");
     // A page that tells nothing, or tells of another link: no preview.
-    box->setPlainText("Empty "+link);settle(1100);told(std::nullopt);settle();check(!bar->isVisible(),"A page that tells nothing shows a preview");
-    send->click();settle();answer(5,"posted-4");settle();check(sent.size()==6,"A preview was sent for a page that tells nothing");
-    {auto other=found;other.url="https://www.youtube.com/watch?v=other";box->setPlainText("Other "+link);settle(1100);told(other);settle();check(!bar->isVisible(),"A preview of another link is shown");box->clear();settle(1100);}
-    // Turned off: nothing is asked any more; turned on again, it is.
-    const int before=asked.size();social.setLinkPreviews(false);box->setPlainText("Off "+link);settle(1100);check(asked.size()==before&&!bar->isVisible()&&!QSettings().value("social/linkPreviews",true).toBool(),"A page is asked although previews are turned off");
-    social.setLinkPreviews(true);settle();check(asked.size()==before+1&&bar->isVisible(),"Previews cannot be turned on again");
+    box->setPlainText("Empty "+link);send->click();settle();answer(5,"posted-4");settle();told(std::nullopt);settle();check(sent.size()==6&&asked.size()==3,"A preview was sent for a page that tells nothing");
+    {auto other=found;other.url="https://www.youtube.com/watch?v=other";box->setPlainText("Other "+link);send->click();settle();answer(6,"posted-5");settle();told(other);settle();check(sent.size()==7&&asked.size()==4,"A preview of another link was sent");}
+    // Turned off while a page is being read: the reading is cut and its answer is not sent. Off: no line, nothing
+    // asked. On again: the line is back, and still nothing is asked.
+    box->setPlainText("Late "+link);send->click();settle();answer(7,"posted-6");settle();check(asked.size()==5&&stops==0,"The page of a posted link is not asked");
+    social.setLinkPreviews(false);check(stops==1&&!QSettings().value("social/linkPreviews",true).toBool(),"Turning previews off does not cut the page being read");
+    told(found);settle();check(sent.size()==8,"A preview is sent although previews were turned off while its page was read");
+    box->setPlainText("Off "+link);settle(1100);check(!bar->isVisible(),"A line is shown although previews are turned off");
+    send->click();settle();answer(8,"posted-7");settle();check(asked.size()==5&&sent.size()==9,"A page is asked although previews are turned off");
+    box->setPlainText("On "+link);settle(1100);social.setLinkPreviews(true);settle();check(bar->isVisible()&&asked.size()==5,"Previews cannot be turned on again, or turning them on asks a page");
     // The box's own menu holds the choice.
     {QContextMenuEvent open(QContextMenuEvent::Mouse,QPoint(8,8),box->viewport()->mapToGlobal(QPoint(8,8)));QApplication::sendEvent(box->viewport(),&open);settle(80);
      auto* menu=social.findChild<QMenu*>("pgn-social-draft-menu");QAction* choice=nullptr;if(menu)for(auto* action:menu->actions())if(action->objectName()=="pgn-social-link-previews")choice=action;
@@ -745,11 +751,51 @@ static void linkFlow(const QString& path){
     // Another channel: the preview above the box was for the words left behind; it comes back with them.
     {auto* rail=social.findChild<QListWidget*>("pgn-social-chat-channels");check(rail,"The chat has no rail of channels");
      const auto go=[&](const QString& id){if(!rail)return false;for(int r=0;r<rail->count();++r)if(rail->item(r)->data(Qt::UserRole).toString()==id){rail->setCurrentItem(rail->item(r));emit rail->itemClicked(rail->item(r));settle(80);return true;}return false;};
-     box->setPlainText("Switch "+link);settle(1100);const int known=int(asked.size());told(found);settle();check(bar->isVisible()&&words->text().contains("A record prime gap"),"A link written before changing channel is not prepared");
+     box->setPlainText("Switch "+link);settle(1100);const int known=int(asked.size());check(bar->isVisible()&&words->text().contains("youtube.com"),"A link written before changing channel is not announced");
      check(go("mining")&&box->toPlainText().isEmpty()&&!bar->isVisible(),"The preview of a link written in another channel stays above the box");
      settle(1100);check(!bar->isVisible()&&asked.size()==known,"A page is asked for a channel whose box is empty");
      check(go("global")&&box->toPlainText().contains(link),"The words left in a channel are not found again");settle(1100);
-     check(asked.size()==known+1&&bar->isVisible(),"Back in the channel, the link left there is not prepared again");told(found);settle();}
+     check(asked.size()==known&&bar->isVisible(),"Back in the channel, the link left there is not announced again, or its page was asked");}
+    box->clear();settle(60);
+}
+// The search box: typing filters the messages on screen; Enter searches the whole history kept on this computer, and a
+// message found there, older than what the screen holds, is shown in its conversation.
+static void historySearch(const QString& path){
+    const social::Identity me{QString(64,'a'),"a"};QVector<social::Entry> records;for(int n=0;n<360;++n)records.append(entry(n,n%2?"a":"b",n*60));
+    QVector<social::ChatSearchRequest> asked;std::function<void(social::ChatSearchResult)> told;QStringList pages;
+    social::Services services;services.searchChat=[&](social::ChatSearchRequest request,std::function<void(social::ChatSearchResult)> done){asked.append(request);told=std::move(done);};
+    services.read=[&](social::ReadRequest request,social::Services::Reply reply){
+        social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";s.observedUtc=QDateTime::currentDateTimeUtc();
+        if(request.section!=social::Section::Chat){reply({},"Synthetic fixture has no leaderboard.");return;}
+        s.channel="global";s.channels=QVector<social::Channel>{{"global","Global",{}}};s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');
+        if(request.newer){reply(s,{});return;}
+        const int end=request.cursor.isEmpty()?int(records.size()):request.cursor.toInt(),begin=qMax(0,end-qMax(1,request.limit));
+        if(!request.cursor.isEmpty())pages<<request.cursor;
+        for(int n=begin;n<end;++n)s.entries.append(records[n]);if(begin>0)s.nextCursor=QString::number(begin);reply(s,{});};
+    ui::SocialView social(path,services);social.resize(1366,900);social.show();social.setIdentity(me);settle(120);
+    auto* box=social.findChild<QLineEdit*>("pgn-social-search-0");auto* list=social.findChild<QListWidget*>("pgn-social-list-0");
+    check(box&&list&&box->toolTip().contains("Enter")&&box->toolTip().contains("kept on this computer"),"The search box does not say that Enter searches the whole history");
+    box->setFocus();box->setText("message 0007");settle(80);
+    check(asked.isEmpty(),"Typing in the search box asks the history at every letter");
+    {QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(box,&enter);}settle(80);
+    check(asked.size()==1&&asked[0].channel=="global"&&asked[0].text=="message 0007"&&asked[0].limit==50&&told,"Enter in the search box does not search the history of the channel kept on this computer");
+    social::ChatSearchResult found;found.hits.append({records[7].id,"b","Bo",records[7].createdUtc,records[7].body});found.hits.append({records[300].id,"b","Bo",records[300].createdUtc,records[300].body});found.more=true;
+    told(found);settle(80);
+    auto* menu=social.findChild<QMenu*>("pgn-social-history-hits");QList<QAction*> hits;if(menu)for(auto* action:menu->actions())if(action->isEnabled())hits.append(action);
+    check(menu&&menu->isVisible()&&hits.size()==2&&hits[0]->text().contains("Bo")&&hits[0]->text().contains("Synthetic message 7")&&hits[0]->data().toString()==records[7].id,"What the history holds is not listed under the search box, with its author and its words");
+    check(menu->actions().first()->text().contains("2 messages")&&menu->actions().last()->text().contains("Older messages may match"),"The list of what was found does not say how many, or that older ones may match");
+    const auto held=[&](const QString& id){for(int row=0;row<list->count();++row)if(list->item(row)->data(Qt::UserRole).toString()==id)return true;return false;};
+    check(!held(records[7].id)&&pages.isEmpty(),"The oldest message of the trial is already on screen: the trial proves nothing");
+    hits[0]->trigger();menu->close();
+    for(int tries=0;tries<200&&!held(records[7].id);++tries)settle(40);
+    settle(120);
+    check(held(records[7].id)&&pages.size()>=2,"A message found in the history, older than the screen, is not brought to the screen");
+    {bool seen=false;for(int row=0;row<list->count();++row)if(list->item(row)->data(Qt::UserRole).toString()==records[7].id)seen=!list->item(row)->isHidden()&&list->viewport()->rect().intersects(list->visualItemRect(list->item(row)));
+     check(seen,"A message found in the history is read but not shown in its conversation");}
+    // A search answered after the words changed lists nothing.
+    box->setText("another");settle(60);{QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(box,&enter);}settle(60);check(asked.size()==2,"A second search is not asked");
+    box->setText("changed meanwhile");settle(60);told(found);settle(60);
+    {auto* late=social.findChild<QMenu*>("pgn-social-history-hits");check(!late||!late->isVisible(),"The answer to words that are no longer in the box is listed");}
     box->clear();settle(60);
 }
 int main(int argc,char** argv){
@@ -758,7 +804,7 @@ int main(int argc,char** argv){
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QCoreApplication::setOrganizationName("PGN-test-social-timeline");QSettings().clear();   // the members width starts unset
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        rows();cards();chainGoldCards();members();widget();recordRanges();pointer();view(temp.path()+"/drafts.json");savedChat(temp.path()+"/saved");linkFlow(temp.path()+"/links/drafts.json");channels(temp.path()+"/channels/drafts.json");
+        rows();cards();chainGoldCards();members();widget();recordRanges();pointer();view(temp.path()+"/drafts.json");savedChat(temp.path()+"/saved");linkFlow(temp.path()+"/links/drafts.json");historySearch(temp.path()+"/search/drafts.json");channels(temp.path()+"/channels/drafts.json");
         QSettings().clear();std::cout<<"social timeline: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

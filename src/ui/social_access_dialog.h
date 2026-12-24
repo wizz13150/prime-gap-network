@@ -34,7 +34,7 @@ private:
     QHash<QString,QString> names_;mutable QHash<QString,QString> shown_;QSet<QString> added_;QStringList all_;
     QPushButton* working_{};   // the amber outline of a read in progress, while a decision is signed and applied
     bool busy_{},settling_{};quint64 generation_{};Rules settledFrom_;QString roleExpected_,roomExpected_;
-    QListWidget* nav_{};QStackedWidget* pages_{};QLabel *status_{},*standing_{};
+    QListWidget* nav_{};QStackedWidget* pages_{};QLabel *status_{},*standing_{},*partial_{};
     // Roles
     QListWidget *roles_{},*roleMembers_{};QPushButton *createRole_{},*roleUp_{},*roleDown_{},*saveRole_{},*discardRole_{},*deleteRole_{};
     QLineEdit *roleName_{},*roleMemberSearch_{};QVector<QToolButton*> swatches_;QCheckBox* hoist_{};QHash<QString,QCheckBox*> permissions_;
@@ -50,6 +50,8 @@ private:
     QString room_;bool roomDirty_{},roomLoading_{};
     // Sanctions and log
     QTableWidget *sanctions_{},*log_{};QPushButton* lift_{};
+    // Taking back one's own removal of a message, from its line in the log.
+    QPushButton* restoreMessage_{};
     // Taking a slip back: a deleted role or channel, the messages removed with a ban.
     QPushButton *restoreRole_{},*restoreRoom_{},*restoreMessages_{};
     // An owner who renewed their chat code says which one was theirs.
@@ -70,7 +72,7 @@ private:
     void fillMembers();void loadMember();void applyRoles();void sanction(const QString& kind);
     void fillRooms();void loadRoom();void checkRoom();void saveRoom();void moveRoom(int direction);void removeRoom();
     QJsonObject roomDecision()const;
-    void fillSanctions();void fillLog();
+    void fillSanctions();void fillLog();void checkLog();
 };
 // The question asked before a ban, as in Discord: a confirmation, and a box to tick to delete the member's messages
 // too. `yes` gets whether the box is ticked. The caller styles and opens it.

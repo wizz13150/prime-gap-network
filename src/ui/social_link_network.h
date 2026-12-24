@@ -7,10 +7,12 @@
 
 // How Horizon asks a page or a picture for a link's preview: https only, nothing sent but the address asked (no
 // cookie, no name, no earlier visit), nothing kept, no redirection followed here (the fetcher judges each one).
+// What it gives back cuts the request: the fetcher calls it when the preview is given up (its time is over, previews
+// were turned off, the chat is closed), so that nothing goes on being read from a site for nobody.
 namespace pgn::ui {
-inline SocialLinkFetcher::Get linkNetwork(QNetworkAccessManager* manager){
-    return [network=QPointer<QNetworkAccessManager>(manager)](QUrl url,qint64 most,std::function<void(LinkAnswer)> done){
-        if(!network||url.scheme()!=QLatin1String("https")||most<=0){LinkAnswer none;none.failed=true;done(none);return;}
+inline SocialLinkFetcher::Ask linkNetwork(QNetworkAccessManager* manager){
+    return [network=QPointer<QNetworkAccessManager>(manager)](QUrl url,qint64 most,std::function<void(LinkAnswer)> done)->SocialLinkFetcher::Cut{
+        if(!network||url.scheme()!=QLatin1String("https")||most<=0){LinkAnswer none;none.failed=true;done(none);return {};}
         QNetworkRequest request(url);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
         request.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual);
@@ -37,6 +39,8 @@ inline SocialLinkFetcher::Get linkNetwork(QNetworkAccessManager* manager){
                 const qsizetype from=qMax<qsizetype>(0,state->looked-8);if(state->body.indexOf("</head>",from)>=0||state->body.indexOf("</HEAD>",from)>=0)state->cut=true;state->looked=state->body.size();}};
         QObject::connect(reply,&QNetworkReply::readyRead,reply,[reply,state,take,answer]{take();if(state->cut){answer();reply->abort();}});
         QObject::connect(reply,&QNetworkReply::finished,reply,[reply,take,answer]{take();answer();reply->deleteLater();});
+        // Cut: nothing more is read and nobody is answered; aborting ends the reply, which then deletes itself above.
+        return [cutting=QPointer<QNetworkReply>(reply),state]{if(!cutting||state->answered)return;state->cut=state->answered=true;cutting->abort();};
     };
 }
 }

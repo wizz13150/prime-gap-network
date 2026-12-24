@@ -48,6 +48,7 @@
 #include "ui/social_forum_thread.h"
 #include <QFrame>
 #include <QMenu>
+#include <QLocale>
 #include <QClipboard>
 #include <QApplication>
 #include <QMouseEvent>
@@ -267,7 +268,9 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             chat->foundActivated=[this,chat](QString id){chat->showInContext(true);filter(0);chat->doItemsLayout();if(chat->showMessage(id))chat->flash(id);};
             connect(chat,&QListWidget::itemActivated,this,[chat](QListWidgetItem* item){if(chat->searching()&&item&&chat->foundActivated)chat->foundActivated(item->data(Qt::UserRole).toString());});
             // Enter in the search box goes back from the conversation to the results.
-            connect(p.search,&QLineEdit::returnPressed,this,[this,chat]{if(chat->inContext()){chat->showInContext(false);filter(0);}});
+            // Out of a conversation, Enter searches the whole history kept on this computer (typing only filters the screen).
+            connect(p.search,&QLineEdit::returnPressed,this,[this,chat]{if(chat->inContext()){chat->showInContext(false);filter(0);}else searchHistory();});
+            p.search->setToolTip("Type to find among the messages on screen.\nPress Enter to search the whole history of this channel kept on this computer.");
             chat->unseenChanged=[this](bool unseen){if(unseen||firstNewId_.isEmpty())return;firstNewId_.clear();QTimer::singleShot(0,this,[this]{renderChat();});};}
         p.more=new QPushButton(i==0?"Older messages":i==1?"Older publications":i==2?"More topics":"Load more");p.more->setObjectName(QString("pgn-social-more-%1").arg(i));pager->addWidget(p.more);rowsBox->addLayout(pager);
         connect(p.more,&QPushButton::clicked,this,[this,i]{read(i,true);});
@@ -382,11 +385,9 @@ QWidget* SocialView::makeComposer(int i){
         replyLabel_=new QLabel;replyLabel_->setObjectName("pgn-social-reply-target");replyLabel_->setTextFormat(Qt::PlainText);replyLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);row->addWidget(replyLabel_,1);
         auto* cancel=new QPushButton(QString::fromUtf8("\u2715"));cancel->setObjectName("pgn-social-reply-cancel");cancel->setAccessibleName("Cancel reply");cancel->setToolTip("Cancel reply");cancel->setFixedSize(22,22);cancel->setCursor(Qt::PointingHandCursor);row->addWidget(cancel);
         connect(cancel,&QPushButton::clicked,this,[this]{replyToMessage({});});replyBar_->hide();box->addWidget(replyBar_);
-        // The preview of the link being written, as it will be sent; the cross sends the link without it.
-        linkBar_=new QWidget;linkBar_->setObjectName("pgn-social-link-bar");linkBar_->setAttribute(Qt::WA_StyledBackground);linkBar_->setFixedHeight(46);auto* line=new QHBoxLayout(linkBar_);line->setContentsMargins(6,4,4,4);line->setSpacing(8);
-        linkPicture_=new QLabel;linkPicture_->setObjectName("pgn-social-link-picture");linkPicture_->setFixedSize(64,36);linkPicture_->setAlignment(Qt::AlignCenter);line->addWidget(linkPicture_);
-        linkWait_=new QPushButton("Reading the page");linkWait_->setObjectName("pgn-social-link-wait");linkWait_->setFocusPolicy(Qt::NoFocus);line->addWidget(linkWait_);
-        new LoadingOutline(linkWait_,[this]{return link_&&link_->busy?QString::fromUtf8("Reading the page\u2026"):QString{};});
+        // A link of a listed site in the message being written: one line says that its preview will be added when the
+        // message is sent. Words only: nothing is asked of the site before. The cross sends the link without a preview.
+        linkBar_=new QWidget;linkBar_->setObjectName("pgn-social-link-bar");linkBar_->setAttribute(Qt::WA_StyledBackground);auto* line=new QHBoxLayout(linkBar_);line->setContentsMargins(9,3,4,3);line->setSpacing(6);
         linkLabel_=new QLabel;linkLabel_->setObjectName("pgn-social-link-text");linkLabel_->setTextFormat(Qt::PlainText);linkLabel_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);line->addWidget(linkLabel_,1);
         auto* drop=new QPushButton(QString::fromUtf8("\u2715"));drop->setObjectName("pgn-social-link-drop");drop->setAccessibleName("Send without preview");drop->setToolTip("Send this link without its preview\nRight-click the message box to turn link previews off");drop->setFixedSize(22,22);drop->setCursor(Qt::PointingHandCursor);line->addWidget(drop);
         connect(drop,&QPushButton::clicked,this,[this]{if(link_)linkDropped_=link_->url;link_.reset();showLink();});linkBar_->hide();box->addWidget(linkBar_);
@@ -436,13 +437,15 @@ QWidget* SocialView::makeComposer(int i){
         pages_[i].draft->clear();if(!pages_[i].replyMode){if(pages_[i].title)pages_[i].title->clear();if(pages_[i].reference)pages_[i].reference->clear();}saveDrafts();
     });
     connect(p.draft,&QPlainTextEdit::textChanged,this,[this,i]{draftChanged(i);});
-    // Words put back by Horizon itself (a saved draft at start-up) ask nothing: only what the member writes does.
+    // The line about a link's preview follows what the member writes, once the words stand still (words put back by
+    // Horizon itself, a saved draft at start-up, change nothing). It asks nothing of any site.
     if(i==0){connect(p.draft,&QPlainTextEdit::textChanged,this,[this]{if(!loadingDraft_)linkTimer_.start();});
         // The box's own menu, with the choice to read or not the pages of the links one writes.
         p.draft->setContextMenuPolicy(Qt::CustomContextMenu);connect(p.draft,&QPlainTextEdit::customContextMenuRequested,this,[this](QPoint pos){
             auto* box=pages_[0].draft;auto* menu=box->createStandardContextMenu();menu->setObjectName("pgn-social-draft-menu");menu->addSeparator();
             auto* previews=menu->addAction("Preview the links I send");previews->setObjectName("pgn-social-link-previews");previews->setCheckable(true);previews->setChecked(linkPreviews_);
-            previews->setToolTip("Horizon reads the page of a link you write, for a few known sites only, and sends its title and picture with your message. Readers never contact the site.");menu->setToolTipsVisible(true);
+            // Said where the choice is made: making a preview shows this computer's internet address to the site.
+            previews->setToolTip(QString("When you send a link to one of these sites (%1), Horizon reads that page to build the preview: the site then sees your internet address. Nothing is read before you send. Readers never contact the site.").arg(link_page::sites().join(", ")));menu->setToolTipsVisible(true);
             connect(previews,&QAction::toggled,this,[this](bool on){setLinkPreviews(on);});
             connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(box->viewport()->mapToGlobal(pos));});}
     if(p.title)connect(p.title,&QLineEdit::textChanged,this,[this,i]{draftChanged(i);});
@@ -450,7 +453,8 @@ QWidget* SocialView::makeComposer(int i){
     if(p.category)connect(p.category,&QComboBox::currentTextChanged,this,[this,i]{draftChanged(i);});
     return compose;
 }
-SocialView::~SocialView(){if(dirty_&&!loadFailed_&&identity_.valid())writeDrafts();if(chatCacheTimer_.isActive())writeChatCache(true);}
+SocialView::~SocialView(){if(services_.linkPreviewStop)services_.linkPreviewStop();   // a page still being read for a preview is cut with the chat
+    if(dirty_&&!loadFailed_&&identity_.valid())writeDrafts();if(chatCacheTimer_.isActive())writeChatCache(true);}
 void SocialView::selectSection(social::Section section){const int i=static_cast<int>(section);if(i==0||i==3)tabs_->setCurrentIndex(i);}
 void SocialView::loadEditor(int i){
     QScopedValueRollback<bool> guard(loadingDraft_,true);auto& p=pages_[i];const auto& d=drafts_.sections[i];
@@ -848,6 +852,45 @@ void SocialView::renderChat(){
         if(!found){chatEditId_.clear();chatEditOriginal_.clear();chatEditText_.clear();chatEditHeight_=0;}}
     if(!chat->setRows(rows,[this]{filter(0);}))filter(0);
     placeEdit();
+    // A message found in the history is still being looked for: the page just read may hold it.
+    if(!seekId_.isEmpty()){const auto id=seekId_;QTimer::singleShot(0,this,[this,id]{if(seekId_==id)goToMessage(id);});}
+}
+// Enter in the search box. Typing filters the messages on screen at once; Enter asks the history kept on this
+// computer, which goes back much further, and lists what it finds under the box: latest first, fifty at most.
+void SocialView::searchHistory(){
+    auto& p=pages_[0];const auto text=p.search->text().trimmed();
+    if(text.isEmpty()||!services_.searchChat||!identity_.valid())return;
+    const QPointer<SocialView> weak(this);const auto channel=currentChannel();const int asked=++searchAsked_;
+    p.count->setText(QString::fromUtf8("Searching the history kept on this computer\u2026"));
+    services_.searchChat({channel,text,50},[weak,channel,text,asked](social::ChatSearchResult found){
+        if(!weak||weak->searchAsked_!=asked||weak->currentChannel()!=channel||weak->pages_[0].search->text().trimmed()!=text)return;
+        weak->showHistoryHits(found);});
+}
+void SocialView::showHistoryHits(const social::ChatSearchResult& found){
+    auto& p=pages_[0];filter(0);
+    if(auto* old=findChild<QMenu*>("pgn-social-history-hits"))old->close();
+    auto* menu=new QMenu(this);menu->setObjectName("pgn-social-history-hits");menu->setAttribute(Qt::WA_DeleteOnClose);menu->setToolTipsVisible(true);
+    const auto say=[menu](const QString& words){menu->addAction(words)->setEnabled(false);};
+    if(!found.error.isEmpty())say(found.error);
+    else if(found.hits.isEmpty())say("No message of this channel kept on this computer has these words.");
+    else say(QString(found.hits.size()==1?"1 message in the history of this channel":"%1 messages in the history of this channel, latest first").arg(found.hits.size()));
+    for(const auto& hit:found.hits){
+        QString line=hit.excerpt.simplified();if(line.size()>90)line=line.left(89)+QChar(0x2026);
+        auto* action=menu->addAction(QString::fromUtf8("%1  \u00b7  %2  \u2014  %3").arg(hit.author.left(24).replace('&',"&&"),QLocale::c().toString(hit.createdUtc.toLocalTime(),"d MMM yyyy HH:mm"),line.replace('&',"&&")));
+        action->setToolTip(safeTip(hit.excerpt));action->setData(hit.id);const auto id=hit.id;
+        connect(action,&QAction::triggered,this,[this,id]{seekPages_=0;seekChannel_=currentChannel();goToMessage(id);});}
+    if(found.more)say("Older messages may match too: add a word to narrow the search.");
+    menu->popup(p.search->mapToGlobal(QPoint(0,p.search->height()+2)));
+}
+// A message found in the history is shown in its conversation. When it is older than what the screen holds, the
+// older pages are read one after the other until it appears.
+void SocialView::goToMessage(const QString& id){
+    auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
+    if(!seekChannel_.isEmpty()&&seekChannel_!=currentChannel()){seekId_.clear();return;}
+    for(const auto& entry:std::as_const(p.entries))if(entry.id==id){seekId_.clear();if(chat->foundActivated)chat->foundActivated(id);return;}
+    if(p.busy){seekId_=id;return;}   // the page being read is looked at when it arrives
+    if(p.nextCursor.isEmpty()||seekPages_>=SeekPages||!services_.read){seekId_.clear();p.count->setText("This message is older than what the chat can show again.");return;}
+    seekId_=id;++seekPages_;read(0,true);
 }
 void SocialView::renderList(int i){
     if(i==0){renderChat();return;}
@@ -1701,36 +1744,42 @@ void SocialView::replyToMessage(const QString& id){
     chatReplyId_=id;const auto text="Replying to "+SocialDisplayName(original->authorId,original->author)+QString::fromUtf8("  \u00b7  ")+social::timelineExcerpt(original->body,120);
     replyLabel_->setText(text);replyLabel_->setToolTip(safeTip(text));replyBar_->show();if(pages_[0].draft->isEnabled())pages_[0].draft->setFocus(Qt::OtherFocusReason);
 }
-// The link being written: when it is one of a listed site, its page is asked once and its preview shown above the
-// box. Nothing is asked for any other link, for a link whose preview was refused, or when previews are turned off.
+// The link being written: when it is one of a listed site, a line above the box says that its preview will be added
+// when the message is sent. Nothing is asked of any site here: a link that is written and never sent is known to
+// nobody. The page is asked only once the message is posted (askLinkPreview). No line for any other link, for a link
+// whose preview was refused, or when previews are turned off.
 void SocialView::linkChanged(){
     if(!linkBar_)return;auto& p=pages_[0];const QString source=static_cast<SocialComposeEdit*>(p.draft)->wireSource();
     const QString first=social::preview::firstLink(source);if(first.isEmpty()||first!=linkDropped_)linkDropped_.clear();
     const bool wanted=linkPreviews_&&services_.linkPreview&&identity_.valid()&&!first.isEmpty()&&first!=linkDropped_&&link_page::trusted(first);
     if(!wanted){link_.reset();showLink();return;}
     if(link_&&link_->url==first)return;
-    const auto job=std::make_shared<LinkJob>();job->url=first;job->busy=true;link_=job;showLink();
-    const QPointer<SocialView> weak(this);
-    services_.linkPreview(first,[weak,job](std::optional<social::LinkPreview> found){
-        if(!job->busy)return;job->busy=false;
-        if(found&&found->url==job->url&&!social::preview::encode(*found).isEmpty())job->found=std::move(found);
-        if(job->then){const auto then=std::move(job->then);job->then=nullptr;then();}
-        if(weak&&weak->link_==job)weak->showLink();});
+    const auto job=std::make_shared<LinkJob>();job->url=first;link_=job;showLink();
 }
 void SocialView::showLink(){
     if(!linkBar_)return;
-    if(!link_||(!link_->busy&&!link_->found)){linkBar_->hide();return;}
-    const QString site=social::preview::host(link_->url);
-    if(link_->busy){linkPicture_->hide();linkWait_->show();linkLabel_->setText(site);linkLabel_->setToolTip(safeTip(link_->url));linkBar_->show();return;}
-    const auto& told=*link_->found;linkWait_->hide();
-    const QImage image=told.jpeg.isEmpty()?QImage{}:QImage::fromData(told.jpeg,"JPEG");linkPicture_->setVisible(!image.isNull());
-    if(!image.isNull())linkPicture_->setPixmap(QPixmap::fromImage(image.scaled(linkPicture_->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
-    linkLabel_->setText(social::preview::shownSite(told)+QString::fromUtf8("  \u00b7  ")+told.title);
-    linkLabel_->setToolTip(safeTip(told.title+(told.description.isEmpty()?QString{}:QChar('\n')+told.description)+QChar('\n')+told.url));linkBar_->show();
+    if(!link_){linkBar_->hide();return;}
+    // The site is named as the address really names it, worked out here: no page has been read, and none will be
+    // before the message is sent.
+    linkLabel_->setText(QString("A preview of %1 will be added when you send.").arg(social::preview::host(link_->url)));
+    linkLabel_->setToolTip(safeTip(link_->url+QString("\nWhen you send, Horizon reads this page to build the preview: the site then sees your internet address. Nothing is read before you send.")));linkBar_->show();
 }
 void SocialView::setLinkPreviews(bool on){
     linkPreviews_=on;QSettings().setValue("social/linkPreviews",on);
-    if(on)linkChanged();else{link_.reset();linkJobs_.clear();showLink();}
+    if(on){linkChanged();return;}
+    // Turned off: what waited for its message is forgotten, a page being read is cut at once, and one that still
+    // answers is not sent.
+    link_.reset();linkJobs_.clear();++linkEpoch_;if(services_.linkPreviewStop)services_.linkPreviewStop();showLink();
+}
+// The message that shows the link is posted: only now is its page asked, so the site sees this computer's address
+// for a link that was really sent and never for one that was only written. The preview then follows the message.
+void SocialView::askLinkPreview(const QString& url,const QString& channel,const QString& messageId){
+    if(!linkPreviews_||!services_.linkPreview||messageId.isEmpty()||!identity_.valid()||!link_page::trusted(url))return;
+    const QPointer<SocialView> weak(this);const auto identity=identity_;const int epoch=linkEpoch_;const auto told=std::make_shared<bool>(false);
+    services_.linkPreview(url,[weak,url,channel,messageId,identity,epoch,told](std::optional<social::LinkPreview> found){
+        if(*told)return;*told=true;
+        if(!weak||weak->linkEpoch_!=epoch||weak->identity_!=identity||!found||found->url!=url)return;
+        weak->sendLinkPreview(channel,messageId,*found);});
 }
 // The preview follows its message: a signed message of the same member that answers it (social_link_preview.h).
 void SocialView::sendLinkPreview(const QString& channel,const QString& messageId,const social::LinkPreview& found){
@@ -1811,9 +1860,11 @@ void SocialView::sendChat(){
     if(row==pendingMessages_.end()){pendingMessages_.append(social::PendingMessage{});row=pendingMessages_.end()-1;}
     row->requestId=requestId;row->channel=channel;row->bbcode=source;row->createdUtc=QDateTime::currentDateTimeUtc();
     row->delivery=social::Delivery::Sending;row->note.clear();row->publishedId.clear();row->seenReads=0;row->parents=parents;replyToMessage({});
-    // The preview of this message's link goes with it: kept until the message is posted, then sent after it.
+    // The link of this message is remembered until the message is posted: its page is asked then, not before. A
+    // message sent again after the cross was clicked goes without a preview.
     linkTimer_.stop();linkChanged();
     if(link_&&social::preview::holds(source,link_->url)){if(linkJobs_.size()>=16)linkJobs_.clear();linkJobs_.insert(requestId,link_);}
+    else linkJobs_.remove(requestId);
     link_.reset();linkDropped_.clear();showLink();
     p.draft->clear();p.draft->setCurrentCharFormat(QTextCharFormat());p.sendNotice.clear();
     static_cast<SocialChatList*>(p.list)->followPublished();renderChat();updateChatSend();
@@ -1839,9 +1890,7 @@ void SocialView::sendChat(){
         if((result.outcome==social::SendOutcome::Accepted||result.outcome==social::SendOutcome::Posted)&&!result.messageId.isEmpty()&&result.messageId.size()<=256){
             if(weak->drafts_.chatOperations.value(request.channel).requestId==request.requestId)weak->drafts_.chatOperations.remove(request.channel);
             if(const auto row=waiting();row!=weak->pendingMessages_.end()){row->delivery=social::Delivery::Published;row->publishedId=result.messageId;row->note.clear();row->seenReads=0;}
-            if(const auto job=weak->linkJobs_.take(request.requestId)){
-                const auto follow=[weak,job,channel=request.channel,identity=request.identity,id=result.messageId]{if(weak&&job->found&&weak->identity_==identity)weak->sendLinkPreview(channel,id,*job->found);};
-                if(job->busy)job->then=follow;else follow();}
+            if(const auto job=weak->linkJobs_.take(request.requestId))weak->askLinkPreview(job->url,request.channel,result.messageId);
             weak->dirty_=true;weak->saveDrafts();if(weak->currentChannel()==request.channel)page.sendNotice.clear();
             if(page.send->hasFocus()||page.draft->hasFocus())page.draft->setFocus();
             weak->renderChat();++page.generation;page.busy=false;weak->read(0);

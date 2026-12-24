@@ -343,7 +343,10 @@ int main(int argc,char** argv){
         check(grid->height()==grid->parentWidget()->height(),"Leaderboard does not fill its allocated content slot");
         for(int size=1;size<=4;++size){auto small=response;small.miners.resize(size);ranking.refresh();pgn::test::utc::rankingRead(calls).reply(small,{});app.processEvents();bool compact=true;for(int row=0;row<grid->rowCount();++row)compact&=grid->rowHeight(row)==36;check(grid->height()==grid->parentWidget()->height()&&compact,"One-to-four-row viewport must fill its slot without stretching rows");}
         for(int row=0;row<grid->rowCount();++row)check(grid->item(row,0)->data(Qt::UserRole+180).toBool()==(grid->item(row,0)->data(Qt::UserRole).toString()=="missing"),"Self-row highlight inferred from name or another identity");
-        today->setFocus();key(today,Qt::Key_Space);app.processEvents();check(today->isChecked()&&!total->isChecked()&&calls.last().request.window==social::Window::Day,"Keyboard Today button bypassed real UTC query");
+        today->setFocus();key(today,Qt::Key_Space);
+        // The read asked by the key is waited for itself, not for a fixed time: a busy computer answers later, never differently.
+        {QElapsedTimer waited;waited.start();while(waited.elapsed()<8000&&calls.last().request.window!=social::Window::Day)app.processEvents(QEventLoop::AllEvents,20);}
+        check(today->isChecked()&&!total->isChecked()&&calls.last().request.window==social::Window::Day,"Keyboard Today button bypassed real UTC query");
         const auto stale=calls.last();const auto beforeCachedTotal=calls.size();total->click();app.processEvents();check(total->isChecked()&&!today->isChecked()&&calls.size()==beforeCachedTotal,"Warm Total should reset the visible period without another RPC");
         check(grid->rowCount()==4,"Cached Total rows disappeared while waiting for Core");
         stale.reply(response,{});check(grid->rowCount()==4,"Old period callback replaced the cached Total snapshot");

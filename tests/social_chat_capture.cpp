@@ -285,11 +285,11 @@ int main(int argc,char** argv){
      for(int i=0;i<10;++i)app.processEvents();need(!chat->previewRectOf(linked).isEmpty()&&list->viewport()->rect().intersects(chat->previewRectOf(linked)),"The card of a link is not on screen");
      QEvent away(QEvent::Leave);QApplication::sendEvent(list->viewport(),&away);for(int i=0;i<10;++i)app.processEvents();   // the pointer is on no message
      save("chat-23-apercu-de-lien");list->scrollToBottom();for(int i=0;i<10;++i)app.processEvents();
-     // The same card being prepared, then ready above the box, before the message is sent.
+     // A link being written: one line says that its preview will be added at sending; no page is asked before.
      auto* draft=view.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");auto* bar=view.findChild<QWidget*>("pgn-social-link-bar");need(draft&&bar,"The box has no place for a link's preview");
      draft->setPlainText("Worth watching before tonight: https://www.youtube.com/watch?v=PGNgap41");QElapsedTimer clock;clock.start();while(clock.elapsed()<1500&&!bar->isVisible())app.processEvents();
-     need(bar->isVisible()&&world.linkTold,"The page of the link is not being read");clock.restart();while(clock.elapsed()<700)app.processEvents();save("chat-24-apercu-lecture-de-la-page");
-     world.linkTold(world.cards.value(linked));world.linkTold=nullptr;clock.restart();while(clock.elapsed()<700)app.processEvents();save("chat-25-apercu-avant-envoi");
+     clock.restart();while(clock.elapsed()<1500)app.processEvents();
+     need(bar->isVisible()&&!world.linkTold,"The line about a link's preview is missing, or the page of a link is asked before its message is sent");save("chat-24-apercu-annonce-avant-envoi");
      draft->clear();clock.restart();while(clock.elapsed()<1100)app.processEvents();need(!bar->isVisible(),"The preview stays above an empty box");}
     // The actions on the message under the pointer: answer, correct one's own, the rest of its menu.
     {auto* chat=static_cast<ui::SocialChatList*>(list);QString mine;for(int r=0;r<list->count();++r)if(list->item(r)->data(ui::AuthorIdRole).toString()==wizz&&!list->item(r)->data(Qt::UserRole).toString().startsWith("pending:"))mine=list->item(r)->data(Qt::UserRole).toString();
