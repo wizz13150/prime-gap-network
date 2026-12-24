@@ -250,9 +250,11 @@ QString cleanDetail(const QJsonObject& d)
     if (d.isEmpty()) return {};
     auto facts = shortened(sharedRedactor().object(d)).toObject();
     auto text = QJsonDocument(facts).toJson(QJsonDocument::Compact);
-    while (text.size() > 4000 && !facts.isEmpty()) {
+    for (int left = 1; text.size() > 4000 && !facts.isEmpty(); ++left) {
         facts.erase(--facts.end());
-        text = QJsonDocument(facts).toJson(QJsonDocument::Compact);
+        auto told = facts;  // what is missing is said, never silent: the ZIP report holds the exact history
+        told.insert(QStringLiteral("not_shown"), QStringLiteral("%1 more fact(s), in the ZIP report").arg(left));
+        text = QJsonDocument(told).toJson(QJsonDocument::Compact);
     }
     return QString::fromUtf8(text);
 }
