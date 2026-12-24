@@ -34,7 +34,8 @@ std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsVi
 // its caller omitted the opaque whole-body verification seal.
 bool HasNativeCandidateBlockScienceEnvelope(const CBlock&);
 enum class NativeBlockScienceVerdict {VerifiedCandidate,InvalidBlock,MissingProof,DuplicateProof,
-    InvalidEncoding,BudgetExceeded,NativeHistoryHeld,ScienceRejected};
+    InvalidEncoding,BudgetExceeded,NativeHistoryHeld,ScienceRejected,
+    RuleRefused};  // a closed range or a card number past the limit: judged without any history, so final for this block
 struct NativeBlockScienceCheck;
 class VerifiedNativeBlockScience {
     uint256 m_block,m_parent,m_source;size_t m_transactions;
