@@ -830,6 +830,7 @@ void WalletAccountPanel::showAddress(const QString& address, const QString& labe
         : light_ ? QString("This wallet has one address: your mining rewards and payments arrive on it.")
                  : (label.isEmpty() ? QString() : label + " · ") + state);
     copyAddress_->setEnabled(!address.isEmpty());
+    copyLink_->setEnabled(!address.isEmpty());
     contactsPage_->presentMe(walletTitle(), address);
 }
 void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
@@ -1473,7 +1474,7 @@ void WalletAccountPanel::presentEntry()
     const auto entry = item ? item->data(HistoryEntry).toJsonObject() : QJsonObject{};
     chosenIdentity_ = item ? item->data(HistoryIdentity).toString() : QString{};
     const bool there = !entry.isEmpty();
-    entryType_->setText(there ? transactions_->item(row, 1)->text() : QString("Choose an entry"));
+    entryType_->setText(there ? transactions_->item(row, 1)->text() : QString(transactions_->rowCount() ? "Choose an entry" : "The details of a payment show here"));
     entryAmount_->setVisible(there);
     entryFacts_->setVisible(there);
     // A name goes with an address somebody else owns: the one this wallet paid.

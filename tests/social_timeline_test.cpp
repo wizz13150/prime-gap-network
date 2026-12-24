@@ -461,7 +461,7 @@ static void members(){
     auto rows=memberRows(in);
     check(rows.size()==7&&memberCount(rows)==4,"The column must list the three writers and the silent miner at work, under three titles");
     check(rows[0].heading&&rows[0].title=="Moderators"&&rows[0].count==1&&rows[1].id=="c","A role must come first, with its people");
-    check(rows[2].heading&&rows[2].title=="Mining now"&&rows[2].count==2,"Miners with work in the last blocks must be grouped as mining now");
+    check(rows[2].heading&&rows[2].title=="Mined recently"&&rows[2].count==2,"Miners with work in the last blocks must be grouped as having mined recently");
     check(rows[3].id=="a"&&rows[3].self&&rows[3].mining&&rows[3].minerId==ada.id&&rows[3].status==QStringLiteral("last work 10 blocks ago"),"The reader comes first in their group, with what the chain shows");
     check(rows[4].id=="d"&&rows[4].name=="Dee"&&rows[4].mining&&rows[4].status==QStringLiteral("worked in the latest block"),"A miner at work who never wrote here must still be in the room");
     check(rows[5].heading&&rows[5].title=="In the conversation"&&rows[5].count==1,"Writers the chain does not show at work have their own group");

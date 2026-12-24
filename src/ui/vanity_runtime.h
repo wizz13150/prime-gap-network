@@ -47,9 +47,9 @@ inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& data
  }
  QJsonObject profile;
  if(QFile spec(specPath);spec.exists()||privateProfile){
-  if(!spec.open(QIODevice::ReadOnly)||spec.size()>8192)fail("Generator deployment unavailable.");
+  if(!spec.open(QIODevice::ReadOnly)||spec.size()>8192)fail("The address generator cannot be loaded. Check the installation.");
   profile=QJsonDocument::fromJson(spec.readAll()).object();
- }else if(profile=shippedVanityProfile();profile.isEmpty())fail("Generator deployment unavailable.");
+ }else if(profile=shippedVanityProfile();profile.isEmpty())fail("The address generator cannot be loaded. Check the installation.");
  if(profile.value("schema")!="pgn-vanity-runtime-1")fail("Generator deployment schema is invalid.");
  const auto resolve=[&](const QString& input){return QFileInfo(QDir::isAbsolutePath(input)?input:QDir(base).filePath(input)).canonicalFilePath();};
  const auto checkedHash=[&](const QString& path,const QString& expected,qint64 limit){

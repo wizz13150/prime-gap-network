@@ -48,6 +48,8 @@ int main(int argc,char**argv){
   need(now.rangeTickets==1649&&now.rangeTotal==4000);
   // One ticket before the end is not 100%; the next range then starts from zero.
   need(at(3999).rangePercent=="99%");
+  // One ticket done is more than nothing.
+  need(at(1).rangePercent=="<1%"&&at(1).domainPercent=="<0.01%");
   const auto next=at(4000);need(next.rangeFrom=="1.51e20"&&next.rangeTo=="1.52e20"&&next.rangePercent=="0%"&&next.rangeTickets==0);
   // 2^68: the 68 box is full, the search stands in 69 bits. The numbers skipped before the origin never counted as done.
   const Integer last=((Integer{1}<<68)-origin)/w;

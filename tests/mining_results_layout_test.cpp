@@ -89,7 +89,7 @@ int main(int argc,char** argv){
                 need(recent->item(0,0)->icon().isNull(),"ordinary hidden-Best result inferred a rosette");
                 const auto visible=view->property("pgn_visible_best").toJsonObject().value("rows").toArray();need(visible.size()==count,"visible Best contract differs from drawn rows");
                 bool foundLegend=false;
-                for(auto* label:view->findChildren<QLabel*>())if(label->text().contains("Gold ≈")){
+                for(auto* label:view->findChildren<QLabel*>())if(label->text().contains("Gold&nbsp;≈")){
                     foundLegend=true;const auto bottom=label->mapTo(view.get(),QPoint(0,label->height())).y();need(bottom<=best->mapTo(view.get(),QPoint(0,0)).y(),"legend consumes a footer row below Best");
                 }
                 need(foundLegend,"missing inline Best legend");

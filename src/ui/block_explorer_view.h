@@ -765,7 +765,7 @@ class BlockExplorerView final:public QWidget {
     }
     static void ticketCell(ExplorerTable* table,int row,int column,const QString& number){explorerLink(table->cell(row,column,number.isEmpty()?QString("—"):"Ticket "+number),number.isEmpty()?QString():"t"+number);}
     static void rewardCell(ExplorerTable* table,int row,int column,const rewards::Award& a){
-        auto* item=table->cell(row,column,rewards::kindName(a.kind)+(a.shares>1?QString(" · 1/%1 of the pot").arg(a.shares):QString()));item->setIcon(rewardIcon(a.kind));item->setForeground(a.kind==rewards::Kind::Audit?QColor("#9fc4c4"):meritColor(rewards::kindTier(a.kind)));
+        auto* item=table->cell(row,column,rewards::kindName(a.kind)+(a.shares>1?QString(" · 1/%1 of the %2 pot").arg(a.shares).arg(rewards::kindName(a.kind).section(QLatin1Char(' '),0,0)):QString()));item->setIcon(rewardIcon(a.kind));item->setForeground(a.kind==rewards::Kind::Audit?QColor("#9fc4c4"):meritColor(rewards::kindTier(a.kind)));
         item->setToolTip(a.kind==rewards::Kind::Gold||a.kind==rewards::Kind::Quadrigantium?QString("Won block %1").arg(a.height):a.kind==rewards::Kind::Audit?QString("A payment of this block that is neither its Gold nor a rosette: audit pay")
             :a.height?QString("Inscribed by block %1, paid by block %2").arg(a.claimedAt).arg(a.height):QString("Inscribed by block %1, paid by the next Gold block").arg(a.claimedAt));
     }
@@ -802,7 +802,8 @@ class BlockExplorerView final:public QWidget {
         // Robert, 7 Dec 2026: an amount such as 85.33 or 256 must say where it comes from.
         amount->setToolTip(exactly(a.coin)+"\n"+(!a.shares?QString():a.shares==1?QString("The whole %1 pot of block %2").arg(rewards::kindName(a.kind)).arg(a.height)
             :QString("The %1 pot of block %2, %3, shared equally by %4 rosettes").arg(rewards::kindName(a.kind)).arg(a.height).arg(exactly(a.pot)).arg(a.shares)));
-        table->item(row,3)->setToolTip(a.ticketNumber.isEmpty()&&rewards::RewardStore::groupOf(a.kind)==rewards::RewardStore::Group::Golds?"The report of this Gold is not settled yet: its ticket appears once both audits pass":"");
+        const bool unsettled=a.ticketNumber.isEmpty()&&rewards::RewardStore::groupOf(a.kind)==rewards::RewardStore::Group::Golds;if(unsettled)table->item(row,3)->setText("After audits");
+        table->item(row,3)->setToolTip(unsettled?"The report of this Gold is not settled yet: its ticket appears once both audits pass":"");
     }
     void showAwards(ExplorerTable* table,const QVector<rewards::Award>& awards){
         rewardZone_=leaseLocalZone();table->setUpdatesEnabled(false);table->setRowCount(int(awards.size()));for(int row=0;row<awards.size();++row)setRewardRow(table,row,awards[row]);
@@ -927,7 +928,7 @@ class BlockExplorerView final:public QWidget {
         else if(rw_.ledger){const int unexplained=rewardStore_->unexplained();
             text=QString("Every Gold block from 1 to %1 read · %2 · the rosettes written in the last Gold block are paid with the next one (%3 waiting)").arg(rw_.tip).arg(unexplained?QString("%1 blocks not fully explained").arg(unexplained):QString("every coin explained")).arg(rw_.ledger->pendingClaims());}
         rewardsProgress_->setText(text);
-        if(rw_.ledger&&rw_.ledger->height()>0){const int waiting=rw_.ledger->pendingClaims();explorerLine(rosetteNote_,waiting==1?QString("1 rosette waits for the next Gold"):QString("%1 rosettes wait for the next Gold").arg(waiting),waiting==1?QString("1 rosette waits"):QString("%1 rosettes wait").arg(waiting));}
+        if(rw_.ledger&&rw_.ledger->height()>0){const int waiting=rw_.ledger->pendingClaims();explorerLine(rosetteNote_,waiting==1?QString("next Gold fills it · 1 waiting"):QString("next Gold fills it · %1 waiting").arg(waiting),waiting==1?QString("1 rosette waits"):QString("%1 rosettes wait").arg(waiting));}
         // The first reading of the chain is named in the buttons of the explorer and of tab 02; a new block is read in silence.
         const bool reading=rewardsAvailable()&&rw_.problem.isEmpty()&&rw_.reading;
         if(rw_.ledger&&rw_.tip>0&&rw_.ledger->height()>=rw_.tip)rewardsOnce_=true;

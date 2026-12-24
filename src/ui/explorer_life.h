@@ -335,6 +335,8 @@ private:
         update();
     }
     static constexpr double RowHeight = 42, RowGap = 4;
+    // Nobody named above it: the only box is everybody, not "the others".
+    static QString others(int more, qsizetype boxes) { return QString(boxes > 1 ? "%1 other miners" : "%1 miners").arg(more); }
     // More miners than there is room for: the last box holds all the others, and says how many.
     template <class T, class Join> void fold(QVector<T>& rows, Join join) const
     {
@@ -569,7 +571,7 @@ private:
         if (left) room -= std::min(left, 5) * 11 + 4;
         p.setFont(ChartTextFont(13));
         p.setPen(QColor(l.more ? "#9fc4c4" : "#e8fffb"));
-        p.drawText(QRectF(in.left(), in.top(), room, 18), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(l.more ? QString("%1 other miners").arg(l.more) : nameOf(l.owner), Qt::ElideMiddle, int(room)));
+        p.drawText(QRectF(in.left(), in.top(), room, 18), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(l.more ? others(l.more, lanes_.size()) : nameOf(l.owner), Qt::ElideMiddle, int(room)));
         p.setFont(ChartTextFont(12));
         if (!life_.live) {
             QStringList said;
@@ -621,7 +623,7 @@ private:
         const bool fits = sum < in.width() * .68;
         const double room = in.width() - (fits ? sum : 0);
         p.setPen(QColor(r.more ? "#9fc4c4" : "#e8fffb"));
-        p.drawText(QRectF(in.left(), in.top(), room, 18), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(r.payee.waiting && r.payee.owner.isEmpty() ? QString(p.fontMetrics().horizontalAdvance("Who finds the Gold") <= room ? "Who finds the Gold" : "Its finder") : r.more ? QString("%1 other miners").arg(r.more) : nameOf(r.payee.owner), Qt::ElideMiddle, int(room)));
+        p.drawText(QRectF(in.left(), in.top(), room, 18), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(r.payee.waiting && r.payee.owner.isEmpty() ? QString(p.fontMetrics().horizontalAdvance("Who finds the Gold") <= room ? "Who finds the Gold" : "Its finder") : r.more ? others(r.more, payees_.size()) : nameOf(r.payee.owner), Qt::ElideMiddle, int(room)));
         if (fits && here > 0) { p.setPen(motion::faded(QColor(r.payee.golds ? "#ffd700" : "#e8fffb"), here)); p.drawText(QRectF(in.left(), in.top(), in.width(), 18), Qt::AlignRight | Qt::AlignVCenter, coins); }
         double x = in.left();
         const double y = in.top() + 18;
@@ -911,7 +913,7 @@ private:
             return lines.join('\n');
         }
         for (const auto& l : lanes_) if (l.box.contains(at)) {
-            const auto who = l.more ? QString("%1 other miners").arg(l.more) : nameOf(l.owner);
+            const auto who = l.more ? others(l.more, lanes_.size()) : nameOf(l.owner);
             if (!life_.live) return QString("%1\n%2 of this block, %3 of its audits").arg(who, tickets(int(l.tickets.size()))).arg(l.audits);
             QHash<QString, int> by;
             for (const int i : l.tickets) ++by[life_.tickets[i].stage];
@@ -922,7 +924,7 @@ private:
         }
         for (const auto& r : payees_) if (r.box.contains(at)) {
             if (r.payee.waiting) return r.payee.owner.isEmpty() ? QString("The next Gold pays the miner who finds it") : QString("Rosettes the last block inscribed: the next Gold pays them");
-            return QString("%1\nreceived %2 from this block").arg(r.more ? QString("%1 other miners").arg(r.more) : nameOf(r.payee.owner), exact ? exact(r.payee.coins) : QString());
+            return QString("%1\nreceived %2 from this block").arg(r.more ? others(r.more, payees_.size()) : nameOf(r.payee.owner), exact ? exact(r.payee.coins) : QString());
         }
         if (block_.contains(at)) return life_.live ? QString("The next block. It exists once a miner finds a Gold: it then settles the tickets whose two audits passed, and pays the rosettes of the block before it.") : QString("Block %1: the tickets it settled come in on the left, the coins it pays leave on the right").arg(life_.height) + (cellsMore_ ? QString("\n%1 more than there is room to draw").arg(tickets(cellsMore_)) : QString());
         return {};

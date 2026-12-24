@@ -219,7 +219,7 @@ WalletEarningsPage::WalletEarningsPage(const QString& unit, QWidget* parent) : Q
         auto* inside = new QVBoxLayout(card);
         inside->setContentsMargins(14, 8, 14, 8);
         inside->setSpacing(1);
-        auto* name = new QLabel(names[i]);
+        auto* name = new QLabel(QString("%1 · %2").arg(names[i], unit_));
         name->setStyleSheet(WalletCaptionStyle());
         inside->addWidget(name);
         sums_[i] = new QLabel(QString(QChar(0x2014)));

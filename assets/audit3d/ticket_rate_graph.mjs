@@ -1,5 +1,7 @@
 // Network / Tickets + audits. Approved v3.2, with block timestamps in seconds.
 // Only finalized ledger rows contribute. An absent block is never a zero.
+// Two hours without a block: nothing was measured in between, so no line joins the two sides.
+export const Silence = 7200;
 export function rates(blocks) {
     const points = blocks.map(([time, count], i) => ({time, count, height: i + 1}));
     points.sort((a,b) => a.time - b.time || a.height - b.height);
@@ -250,7 +252,8 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             ctx.beginPath();ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.lineJoin='round';
             for(let i=start;i<end;i++){
                 const p=pts[i];
-                ctx.lineTo(x(p.time),y(p[name]));
+                if(i>start&&p.time-pts[i-1].time>=Silence)ctx.moveTo(x(p.time),y(p[name]));
+                else ctx.lineTo(x(p.time),y(p[name]));
             }
             ctx.stroke();
         };

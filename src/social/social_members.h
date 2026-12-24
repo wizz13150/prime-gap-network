@@ -99,7 +99,7 @@ inline QVector<MemberRow> memberRows(const MembersInput& in){
         return QString::compare(a.row.name,b.row.name,Qt::CaseInsensitive)<0;});
     QVector<MemberRow> rows;int heading=-1;QString current;
     for(const auto& person:people){
-        const auto title=group(person)==0?person.role:group(person)==1?QString("Mining now"):QString("In the conversation");
+        const auto title=group(person)==0?person.role:group(person)==1?QString("Mined recently"):QString("In the conversation");
         if(heading<0||title!=current){MemberRow head;head.heading=true;head.title=title;rows.append(head);heading=rows.size()-1;current=title;}
         ++rows[heading].count;rows.append(person.row);
     }

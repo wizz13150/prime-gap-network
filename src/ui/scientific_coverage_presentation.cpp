@@ -63,11 +63,11 @@ static void fillDomain(ScientificCoveragePresentation& out,const Integer& origin
  out.skipped=share(zoneStart-Integer(zoneEnd>>1),Integer(zoneEnd>>1));
  out.domainDone=share(end-zoneStart,zoneEnd-zoneStart);
  const double percent=out.domainDone<.1?std::floor(out.domainDone*10000)/100:std::floor(out.domainDone*1000)/10;
- out.domainPercent=QString::number(percent,'f',percent<10?2:1)+QLatin1Char('%');
+ out.domainPercent=percent<=0&&end>zoneStart?QStringLiteral("<0.01%"):QString::number(percent,'f',percent<10?2:1)+QLatin1Char('%');
  out.searchedFrom=ticketRangeStartText(decimal(origin));out.searchedTo=scientificSpan(decimal(end),5);out.searched=scientificSpan(decimal(end-origin));
  const Integer step=boost::multiprecision::pow(Integer{10},RangeStepDigits),from=end/step*step,to=from+step,begin=std::max(origin,from);
  out.rangeFrom=rangeBound(from,RangeStepDigits);out.rangeTo=rangeBound(to,RangeStepDigits);
- out.rangeDone=share(end-begin,to-begin);out.rangePercent=QString::number(int(out.rangeDone*100))+QLatin1Char('%');
+ out.rangeDone=share(end-begin,to-begin);out.rangePercent=end>begin&&out.rangeDone<.01?QStringLiteral("<1%"):QString::number(int(out.rangeDone*100))+QLatin1Char('%');
  out.rangeTickets=Integer((end-begin)/width).convert_to<qint64>();out.rangeTotal=Integer((to-begin+width-1)/width).convert_to<qint64>();
 }
 ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot){
