@@ -188,7 +188,7 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (watched != on_ || drawing_ || !motion_.moving()) return false;
+        if (watched != on_ || drawing_ || !motion_.moving() || walletAmountsHidden()) return false; // covered: the pictures still show the sums
         if (event->type() == QEvent::Resize) after_ = shot();
         if (event->type() != QEvent::Paint) return false;
         QPainter p(on_);

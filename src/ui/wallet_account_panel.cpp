@@ -238,6 +238,12 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
     row->addWidget(confirmedOnly_, 1);
     row->addStretch();
     sumsBox->addLayout(row);
+    for (int i = 0; i < 3; ++i) rolls_[i] = new WalletRoll(balances_[i]);
+    cause_ = new WalletBalanceCause(balances_[0]);
+    cause_->nameOf = [this](const QJsonObject& entry) {
+        const auto* contact = book_.find(withPayee(entry).value("address").toString());
+        return contact ? contact->name : QString{};
+    };
     top->addWidget(sums, 13);
 
     // The three latest entries, as on Bitcoin Core's overview; the whole list is one click away.
@@ -270,6 +276,7 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
         for (auto* label : {entry.type, entry.when, entry.amount}) label->hide();
         latestRows_.push_back(entry);
     }
+    for (auto& line : latestRows_) for (auto* label : {line.type, line.when, line.amount}) line.rolls.append(new WalletRoll(label));
     latestBox->addLayout(grid);
     latestEmpty_ = walletLabel(Reading);
     latestBox->addWidget(latestEmpty_);
@@ -420,7 +427,7 @@ void WalletAccountPanel::askSeen()
             ++missing_[txid]; // told once
             seen_.remove(txid);
             presentFlow();
-            news_->say([this, words = paymentWords(txid)] { return "Your payment" + words() + ": no longer in this node's mempool \u00b7 Check History"; },
+            news_->say([this, words = paymentWords(txid)] { return "Your payment" + words() + " left this node's waiting list. PGN Core offers it again by itself: don't send it again."; },
                        "See it", [this, txid] { news_->hide(); showTransaction(txid); });
         }
         asking_.insert(txid);
@@ -1019,7 +1026,8 @@ QWidget* WalletAccountPanel::historyPage()
     box->addLayout(foot);
 
     connect(kinds_, &QButtonGroup::idClicked, this, [this](int) { historyLimit_ = HistoryRows; presentHistoryFilter(); });
-    transactions_->setItemDelegate(new WalletDayDelegate({3}, transactions_));
+    states_ = new WalletDayDelegate({3}, transactions_);
+    transactions_->setItemDelegate(states_);
     connect(search_, &QLineEdit::textChanged, this, [this] { historyLimit_ = HistoryRows; presentHistoryFilter(); });
     connect(period_, &QComboBox::currentIndexChanged, this, [this](int chosen) {
         for (auto* day : {from_, to_}) day->setVisible(chosen == int(HistoryPeriod::Chosen));
@@ -1138,6 +1146,7 @@ void WalletAccountPanel::historyDone(HistoryReading& reading, bool more)
     historyHave_ = more ? reading.skip : int(WholeHistory);
     const auto former = std::exchange(entries_, std::move(reading.entries));
     known_ = std::move(reading.known);
+    cause_->setEntries(entries_);
     // A payment that lost its answer may be among them, new or not; a payment may have been replaced by a faster one.
     const bool followed = followReplaced(), found = matchLostPayments() || followed;
     if (followed) sendPage_->presentPeople();
@@ -1197,16 +1206,23 @@ void WalletAccountPanel::showHistoryRows(std::vector<WalletHistoryRow> rows)
         if (!there) continue;
         const auto& entry = rows_[size_t(i)].entry;
         const auto cells = walletHistoryCells(rows_[size_t(i)]);
-        line.type->setText(cells[1]);
-        line.when->setText(walletWhen(rows_[size_t(i)].when));
-        line.amount->setText(shownMoney(cells[3]));
-        line.amount->setToolTip(walletEntryState(entry));
+        // A new entry comes in: its line turns. The first reading, or the same entry again, is only written.
+        const auto before = std::exchange(line.identity, rows_[size_t(i)].identity);
+        const auto write = [&](int which, const QString& words) {
+            auto* label = which == 0 ? line.type : which == 1 ? line.when : line.amount;
+            if (before.isEmpty() || before == line.identity) label->setText(words); else line.rolls[which]->change([&] { label->setText(words); }, 420);
+        };
         const auto style = walletMonoStyle(13, walletEntryColor(entry).name());
         if (line.amount->styleSheet() != style) line.amount->setStyleSheet(style);
+        write(0, cells[1]);
+        write(1, walletWhen(rows_[size_t(i)].when));
+        write(2, shownMoney(cells[3]));
+        line.amount->setToolTip(walletEntryState(entry));
     }
     showHint(latestEmpty_, count ? QString{} : QString("Payments and mining rewards are listed here."));
     showHint(historyEmpty_, count ? QString{} : QString("No transactions yet. Payments you receive or send are listed here."));
     presentHistoryFilter();
+    states_->follow(rows_);
     presentNews();
     if (!exportTo_.isEmpty() && !historyMore_) exportHistory();
     if (const auto txid = std::exchange(showNext_, {}); !txid.isEmpty()) showTransaction(txid);
@@ -1557,6 +1573,10 @@ void WalletAccountPanel::resetDisplayedWallet()
     showAddress({}, {}, {});
     addressState_->clear();
     for (auto* balance : balances_) balance->setText("— " + unit_);
+    for (auto& sum : drawn_) sum.reset();
+    cause_->forget();
+    states_->forget();
+    for (auto& line : latestRows_) { line.identity.clear(); for (auto* roll : line.rolls) roll->movement().finish(); }
     for (const auto& line : latestRows_) for (auto* text : {line.type, line.when, line.amount}) text->hide();
     presentEntry();
     showHint(balanceHint_, "Reading the selected wallet…");
@@ -1616,6 +1636,7 @@ void WalletAccountPanel::presentBalances(const QJsonObject& mine)
 {
     sums_ = mine;
     drawBalances();
+    cause_->setBalance(pgn::wallet::exactAtomicField(mine, "trusted"));
     bool complete = true;
     for (const auto* key : {"trusted", "untrusted_pending", "immature"}) {
         // The Mining wallet reads confirmed blocks only: it has no pending sum, and that is not a fault.
@@ -1634,18 +1655,22 @@ void WalletAccountPanel::drawBalances()
 {
     const bool hidden = walletAmountsHidden();
     hide_->setText(hidden ? "Show amounts" : "Hide amounts");
+    if (hidden) cause_->cover();
     if (!sums_) return;
     const QStringList keys{"trusted", "untrusted_pending", "immature"};
     for (int i = 0; i < 3; ++i) {
         const auto amount = pgn::wallet::exactAtomicField(*sums_, keys[i]);
-        balances_[i]->setText(!amount ? "— " + unit_ : hidden && i == 0 ? QStringLiteral("<span style='font-size:%1px'>%2</span>").arg(WalletBalancePx).arg(shownMoney({})) : i == 0 ? walletAmountHtml(*amount, unit_, WalletBalancePx, 28)
-                                                              : shownMoney(pgn::wallet::formatAtomicPgn(*amount)) + " " + unit_);
-        if (i == 0) balances_[0]->setAccessibleName(hidden ? QString("Available: hidden") : amount ? "Available " + pgn::wallet::formatAtomicPgn(*amount) + " " + unit_ : QString("Available: unknown"));
+        const auto words = !amount ? "— " + unit_ : hidden && i == 0 ? QStringLiteral("<span style='font-size:%1px'>%2</span>").arg(WalletBalancePx).arg(shownMoney({})) : i == 0 ? walletAmountHtml(*amount, unit_, WalletBalancePx, 28)
+                                                              : shownMoney(pgn::wallet::formatAtomicPgn(*amount)) + " " + unit_;
         // Money on its way is the one figure worth a warning colour.
         if (i == 1) {
             const auto style = WalletFigureStyle(amount && *amount > 0);
             if (balances_[i]->styleSheet() != style) balances_[i]->setStyleSheet(style);
         }
+        const auto write = [&] { balances_[i]->setText(words); };
+        const auto before = std::exchange(drawn_[i], amount);
+        if (before && amount && *before != *amount) rolls_[i]->change(write); else write();
+        if (i == 0) balances_[0]->setAccessibleName(hidden ? QString("Available: hidden") : amount ? "Available " + pgn::wallet::formatAtomicPgn(*amount) + " " + unit_ : QString("Available: unknown"));
     }
 }
 // The wallet view above keeps the state of the link to the node.
