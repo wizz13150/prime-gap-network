@@ -121,7 +121,7 @@ public:
     PageReader latestPageReader;
     // For the Block Explorer: the whole list of the tickets in progress in one reading (false: not possible now), and a page
     // of the Core of this computer.
-    std::function<bool(int most,bool known,std::function<bool()> heard,std::function<void(QJsonObject,QString)> done)> wholeListReader;
+    std::function<bool(int most,qint64 held,std::function<bool()> heard,std::function<void(QJsonObject,QString)> done)> wholeListReader;
     std::function<void(int offset,std::function<void(QJsonObject,QString)> done)> localPageReader;
     void setRefreshInterval(int interval){ordinaryRefreshMilliseconds_=interval;}
     std::function<void()> onAtlasProjectionChanged;
