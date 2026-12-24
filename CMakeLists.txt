@@ -706,6 +706,11 @@ add_executable(pgn-wallet-send-walk tests/wallet_send_walk_test.cpp)
 target_link_libraries(pgn-wallet-send-walk PRIVATE pgn-wallet-pages)
 add_test(NAME wallet-send-walk COMMAND pgn-wallet-send-walk)
 set_tests_properties(wallet-send-walk PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+# Answers that come when another wallet, another page or a newer question is on screen.
+add_executable(pgn-wallet-late-answers-test tests/wallet_late_answers_test.cpp)
+target_link_libraries(pgn-wallet-late-answers-test PRIVATE pgn-wallet-pages)
+add_test(NAME wallet-late-answers COMMAND pgn-wallet-late-answers-test)
+set_tests_properties(wallet-late-answers PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 # A payment that waits, sent again with a higher fee in its place; with a port and a login, against a real disposable Core.
 add_executable(pgn-wallet-speed-up-walk tests/wallet_speed_up_walk_test.cpp)
 target_link_libraries(pgn-wallet-speed-up-walk PRIVATE pgn-wallet-pages Qt6::Network)
