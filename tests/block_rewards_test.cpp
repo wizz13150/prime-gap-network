@@ -47,6 +47,9 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     }
     book.addPage(QJsonObject{{"state",QJsonObject{{"leases",leases}}},{"reports",reports},{"audits",audits}});
     require(book.size()==3&&book.reports.value(request('\x33')).ticketNumber=="9"&&book.reports.value(request('\x11')).targetHeight==1,"report book misread");
+    {rewards::ReportBook started;auto judged=audits;auto first=judged.at(0).toObject();first["ticket_target_height"]=5;judged[0]=first;
+     started.addPage(QJsonObject{{"state",QJsonObject{{"leases",leases}}},{"reports",reports},{"audits",judged}});
+     require(started.reports.value(request('\x11')).targetHeight==5&&started.reports.value(request('\x22')).targetHeight==1,"the target of the start of a ticket does not judge its rosettes");}
     // Tickets without a Gold, as CoreRuntime hands them over; ticket 2490 settled twice, without and with its Gold.
     {const auto id=[](char c){return QString(64,c);};const auto lease=[&](char r,const char* number,int height,bool gold){return QJsonObject{{"request",id(r)},{"gold",gold},{"ticket_number",number},{"start","150622250000000000000"},{"end","150622500000000000000"},{"settlement_height",height},{"report_root",id(r)},{"miner_script",b}};};
      const auto row=[&](char k,char r,int height,bool gold){QJsonObject o{{"request_id",id(k)},{"gold",gold},{"report_root",id(r)},{"height",height},{"miner_script",b},{"state","audits_passed"},{"scientific_accepted",true}};if(k!=r)o["ticket_request"]=id(r);return o;};

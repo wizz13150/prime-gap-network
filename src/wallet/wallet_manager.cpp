@@ -1,12 +1,15 @@
 #include "wallet/wallet_manager.h"
+#include "wallet/wallet_backup.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <memory>
 #include <utility>
@@ -156,14 +159,21 @@ void WalletManager::restore(const QString& name,const QString& backup){
  if(!info.isFile()||!file.open(QIODevice::ReadOnly)){changed("This backup file can't be read. Nothing was restored.");return;}
  if(file.read(16)!=QByteArray("SQLite format 3\0",16)){changed("This file is not a PGN Core wallet backup. Nothing was restored.");return;}
  file.close();if(!begin())return;const auto token=epoch_;const QPointer<WalletManager> weak(this);
- transport_("restorewallet",{name,QDir::fromNativeSeparators(info.canonicalFilePath()),true},{},[weak,token,name](QJsonValue value,QString error){
-  if(!weak||weak->epoch_!=token)return;weak->busy_=false;
-  // Without an answer the copy may be made all the same: the list read next tells it.
-  weak->notice_=!error.isEmpty()?(error.startsWith("Core RPC error (")?"Nothing was restored. "+error:"Core did not answer in time. Look in this list: the wallet appears once it is restored. "+error)
-   :value.toObject().value("name")!=name?QString("Core did not confirm the name of the restored wallet. Look in this list before you try again.")
-   :"Wallet "+name+" is restored from its backup. Select it to display its balances and history. The backup file is unchanged.";
-  weak->refresh();
+ // Core says of a cut or damaged file that another program uses it: the whole file is read first, away from the window.
+ const auto path=info.canonicalFilePath();auto* check=new QFutureWatcher<QString>(this);
+ connect(check,&QFutureWatcherBase::finished,this,[this,check,weak,token,name,path]{
+  const auto fault=check->result();check->deleteLater();if(epoch_!=token)return;
+  if(fault.contains("damaged")||fault.contains("no wallet record")){busy_=false;changed("This backup is damaged or incomplete. Nothing was restored. Try another copy of it.");return;}
+  transport_("restorewallet",{name,QDir::fromNativeSeparators(path),true},{},[weak,token,name](QJsonValue value,QString error){
+   if(!weak||weak->epoch_!=token)return;weak->busy_=false;
+   // Without an answer the copy may be made all the same: the list read next tells it.
+   weak->notice_=!error.isEmpty()?(error.startsWith("Core RPC error (")?"Nothing was restored. "+error:"Core did not answer in time. Look in this list: the wallet appears once it is restored. "+error)
+    :value.toObject().value("name")!=name?QString("Core did not confirm the name of the restored wallet. Look in this list before you try again.")
+    :"Wallet "+name+" is restored from its backup. Select it to display its balances and history. The backup file is unchanged.";
+   weak->refresh();
+  });
  });
+ check->setFuture(QtConcurrent::run([path]{return walletBackupContentError(path);}));
 }
 void WalletManager::operate(const QString& method,const QString& name,bool create){
  if(!begin())return;const auto token=epoch_;const QPointer<WalletManager> weak(this);

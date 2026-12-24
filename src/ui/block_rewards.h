@@ -184,6 +184,8 @@ struct ReportBook {
             const bool validated=row.value("state")=="audits_passed"&&row.value("scientific_accepted").toBool()&&audit.value("audited").toBool()&&passedSlots==QList<int>{0,1};
             const bool early=validated&&passedHeights==QSet<int>{report.height};
             report.targetHeight=early&&!jobs.isEmpty()?jobs.first().toObject().value("issued").toInt():report.height;
+            // Beta 144: the target of the start of its ticket judges all its gaps, and Core names the block that carries it.
+            if(const auto started=audit.value("ticket_target_height").toInt();started>0)report.targetHeight=started;
             if(validated)for(const auto& j:jobs)if(j.toObject().value("state")=="passed")report.auditors<<j.toObject().value("actor").toString();
             add(report);read.append(report);
         }

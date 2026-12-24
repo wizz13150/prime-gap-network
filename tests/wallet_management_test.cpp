@@ -15,13 +15,14 @@
 #include <QThread>
 #include <QTimer>
 #include <iostream>
+#include <sqlite3.h>
 #include <stdexcept>
 using namespace pgn::wallet;
 int main(int argc,char** argv){
  QApplication app(argc,argv);QTemporaryDir temp;if(!temp.isValid())return 2;int checks=0,calls=0,creates=0;auto require=[&](bool ok){++checks;if(!ok)throw std::runtime_error("wallet management check "+std::to_string(checks));};
- QSet<QString> loaded{"service","Savings / # % é"},available=loaded;available.insert("cold");QString fail;QString lastWallet;QJsonArray lastArgs;
+ QSet<QString> loaded{"service","Savings / # % é"},available=loaded;available.insert("cold");QString fail;QString lastWallet;QJsonArray lastArgs,restoreArgs;
  WalletTransport transport=[&](const QString& method,const QJsonArray& params,const QString& wallet,WalletReply done){
-  ++calls;lastWallet=wallet;lastArgs=params;if(method=="createwallet")++creates;
+  ++calls;lastWallet=wallet;lastArgs=params;if(method=="restorewallet")restoreArgs=params;if(method=="createwallet")++creates;
   QTimer::singleShot(0,&app,[&,method,params,wallet,done=std::move(done)]{
    if(!fail.isEmpty()){auto error=fail;fail.clear();done({},error);return;}
    if(method=="listwallets"){QJsonArray rows;for(const auto& name:loaded)rows.append(name);done(rows,{});}
@@ -60,17 +61,21 @@ int main(int argc,char** argv){
  {
   // Restoring: the menu a person uses, a file that is no wallet, a name already here, then a good one.
   auto* restore=panel.findChild<QAction*>("pgn-wallet-restore");require(restore);
-  const auto backup=temp.filePath("My savings (2026).dat"),note=temp.filePath("holiday.dat");
-  {QFile good(backup);require(good.open(QIODevice::WriteOnly)&&good.write(QByteArray("SQLite format 3\0",16)+QByteArray(500,'x'))==516);QFile bad(note);require(bad.open(QIODevice::WriteOnly)&&bad.write("not a wallet at all")==19);}
+  const auto backup=temp.filePath("My savings (2026).dat"),note=temp.filePath("holiday.dat"),cut=temp.filePath("cut.dat");
+  {sqlite3* database{};require(sqlite3_open(backup.toUtf8().constData(),&database)==SQLITE_OK);
+   sqlite3_exec(database,"CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL,value BLOB NOT NULL);WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO main SELECT i,randomblob(200) FROM n",nullptr,nullptr,nullptr);sqlite3_close(database);
+   require(QFile::copy(backup,cut));QFile half(cut);require(half.open(QIODevice::ReadWrite)&&half.resize(half.size()/2));}
+  {QFile bad(note);require(bad.open(QIODevice::WriteOnly)&&bad.write("not a wallet at all")==19);}
   QString chosen,given,suggested;panel.chooseBackup=[&]{return chosen;};panel.nameRestored=[&](const QString& name){suggested=name;return given.isNull()?name:given;};
   auto asked=calls;restore->trigger();require(calls==asked); // no file chosen
   chosen=note;restore->trigger();require(calls==asked&&manager.message().contains("not a PGN Core wallet backup"));
   chosen=temp.filePath("gone.dat");restore->trigger();require(calls==asked&&manager.message().contains("can't be read"));
   chosen=backup;given="COLD";restore->trigger();require(calls==asked&&manager.message().contains("already here"));
   given=QString("");restore->trigger();require(calls==asked);
-  given=QString();QStringList seen;const auto before=manager.onChanged;manager.onChanged=[&]{seen.append(manager.message());before();};
-  restore->trigger();require(suggested=="My-savings-2026"&&lastArgs.size()==3&&lastArgs[1].toString().endsWith("My savings (2026).dat")&&lastArgs[2].toBool());
-  wait(manager);require(loaded.contains("My-savings-2026")&&manager.message().contains("is restored from its backup")&&QFile::exists(backup));
+  given=QString();chosen=cut;restore->trigger();wait(manager);require(calls==asked&&manager.message().contains("damaged or incomplete")&&QFile::exists(cut));chosen=backup;
+  QStringList seen;const auto before=manager.onChanged;manager.onChanged=[&]{seen.append(manager.message());before();};
+  restore->trigger();require(suggested=="My-savings-2026");wait(manager);
+  require(restoreArgs.size()==3&&restoreArgs[1].toString().endsWith("My savings (2026).dat")&&restoreArgs[2].toBool());require(loaded.contains("My-savings-2026")&&manager.message().contains("is restored from its backup")&&QFile::exists(backup));
   restore->trigger();require(suggested=="My-savings-2026-2");wait(manager);
   fail="Core RPC error (-4): Wallet file verification failed";given="again";restore->trigger();wait(manager);require(!loaded.contains("again")&&seen.join(' ').contains("Nothing was restored. Core RPC error (-4)"));
   manager.onChanged=before;loaded.remove("My-savings-2026");available.remove("My-savings-2026");loaded.remove("My-savings-2026-2");available.remove("My-savings-2026-2");manager.refresh();wait(manager);
