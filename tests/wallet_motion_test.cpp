@@ -177,6 +177,95 @@ int main(int argc, char** argv)
         click(*QApplication::activeModalWidget(), "pgn-wallet-review-send");
         need(send->shown() == "Payment sent" && !send->movement().moving(), "without animations: the last image at once");
         system->on = true;
+
+        // ---- 9A. The payment on its way, to its six confirmations -------------------------------------------------
+        tab(window, "Balances");
+        auto* flow = static_cast<WalletFlowView*>(see(window, "pgn-wallet-flow"));
+        qint64 instant = 1'000'000;
+        flow->setClock([&] { return instant; });
+        const auto at = [&](qint64 after, const char* name) { instant += after; flow->update(); settle(20); if (name) picture(window, name); };
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        core.entries = {};
+        core.immature = 0;
+        const auto reward = [&](int confirmations, qint64 amount) {
+            core.entries.append(FakeCore::entry("immature", amount, mine, now - confirmations * 540, confirmations, QString::number(0xa000 + core.entries.size(), 16).rightJustified(64, '1')));
+            core.immature += amount;
+        };
+        for (const int confirmations : {12, 38, 63, 99}) reward(confirmations, confirmations % 2 ? 388571400000LL : 85714000000LL);
+        panel->resetDisplayedWallet();
+        read();
+        need(!flow->model().moving(instant), "the first reading moves nothing");
+        at(0, "32-at-rest");
+        core.entries.prepend(FakeCore::entry("send", -125000000000LL, otherSpelling(robert), now, 0, QString(64, 'c')));
+        core.tip += "+";
+        read();
+        const auto way = [&] { return flow->model().payments().first(); };
+        need(way().isNew && way().step == WalletFlowModel::Step::Sent && flow->model().moving(instant), "it has just left");
+        at(420, "9-signed-ring");
+        at(520, "9-leaves");
+        at(5000, nullptr);
+        need(!flow->model().moving(instant), "then it waits for a fact");
+        core.relayed = true;
+        core.tip += "+";
+        read(); // the question about the payment is answered in the same reading
+        need(way().step == WalletFlowModel::Step::Seen, "another node has asked for it");
+        at(820, "9-seen-goes");
+        at(600, "9-seen-lit");
+        at(5000, nullptr);
+        core.block();
+        read();
+        need(way().step == WalletFlowModel::Step::InBlock && way().confirmations == 1 && way().confirmedBefore == 0, "in a block");
+        at(880, "9-block-closes");
+        at(4000, "9-one-confirmation");
+        core.block(); // and the reward of 99 is at 101
+        read();
+        need(way().confirmations == 2 && flow->model().ripe().size() == 1, "one more block; a reward is ripe");
+        at(200, "9-second-block");
+        at(150, "32-ring-closed");
+        at(650, "32-to-the-balance");
+        need(flow->model().arrival().has_value(), "it enters the balance");
+        at(9000, nullptr);
+        core.block(); core.block(); core.block();
+        read();
+        need(way().confirmations == 5 && way().confirmedBefore == 2, "three blocks between two readings");
+        at(420, "9-three-at-once");
+        at(9000, nullptr);
+        core.block();
+        read();
+        need(way().step == WalletFlowModel::Step::Settled, "settled");
+        at(620, "9-settled-check");
+        at(2000, "9-settled");
+        at(9000, nullptr);
+        drawn("9A picture", flow);
+        // A block taken back by the network: the count is right at once, and nothing is celebrated.
+        core.entries[0] = [&] { auto one = core.entries[0].toObject(); one.insert("confirmations", 3); return one; }();
+        core.tip += "+";
+        read();
+        need(way().confirmations == 3 && way().step == WalletFlowModel::Step::InBlock, "a reorganisation takes confirmations back");
+        at(200, "9-taken-back");
+        at(9000, nullptr);
+        // Covered: nothing moves, and nothing tells that something changed.
+        click(window, "pgn-wallet-hide-amounts");
+        core.block();
+        read();
+        need(flow->interval() == 0, "covered: no clock");
+        { const auto first = still(flow); instant += 300; need(first == still(flow), "covered: the picture is still"); }
+        picture(window, "9-covered");
+        click(window, "pgn-wallet-hide-amounts");
+        // At its real pace, for its cost.
+        QElapsedTimer real;
+        core.entries = {core.entries[0]};
+        { auto one = core.entries[0].toObject(); one.insert("confirmations", 4); core.entries[0] = one; }
+        core.immature = 0;
+        panel->resetDisplayedWallet();
+        real.start();
+        flow->setClock([&] { return instant + real.elapsed(); });
+        read();
+        settle(200);
+        need(flow->interval() == 0, "a payment held by its block is still: no clock at all");
+        core.block();
+        read();
+        cost("9A one more block", flow, [&] { return flow->interval() > 0; });
         // MORE
     } catch (const std::exception& fault) {
         std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";
