@@ -36,6 +36,7 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir tem
  summary=store.summary(genesis);REQUIRE(summary.height==8&&summary.points==8&&summary.missing==1&&summary.maximum==42.);REQUIRE(count(file,"difficulty_headers")==length+1);
  REQUIRE(!store.activate(anchor,anchor.tipHash).isEmpty());REQUIRE(store.summary(genesis).tipHash==forkAnchor.tipHash);
  auto unbound=forkAnchor;unbound.tipHash=hash(8);REQUIRE(!store.activate(unbound,forkAnchor.tipHash).isEmpty());
+ REQUIRE(!store.waitsForDisk());
  DifficultyHistoryStore reopened(file);REQUIRE(reopened.summary(genesis).tipHash==forkAnchor.tipHash);REQUIRE(reopened.find(genesis,hash(length-1))->ancestryComplete);
  const auto unknownGenesis=hash(-1);auto unknownHeader=header(0,QJsonValue());unknownHeader.insert("hash",unknownGenesis);REQUIRE(store.record(owner,unknownGenesis,unknownGenesis,unknownHeader,utc).isEmpty());
  ChainObservation unknown{owner,unknownGenesis,0,utc,false,unknownGenesis};REQUIRE(store.activate(unknown,unknownGenesis).isEmpty());const auto absence=store.summary(unknownGenesis);REQUIRE(absence.available&&absence.points==0&&absence.missing==1&&!absence.minimum&&!absence.maximum);
