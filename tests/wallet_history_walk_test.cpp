@@ -94,7 +94,7 @@ int main(int argc, char** argv)
         settle();
         need(table->item(0, 2)->text().startsWith("Robert \u00b7 Bread"), "the note is in the list beside the name");
         click(window, "pgn-wallet-entry-note");
-        type(" again");
+        press(Qt::Key_End); type(" again");
         row(1);
         settle();
         need(pgn::wallet::PaymentJournal::shared(true).note(sent(1)) == "Bread, and =the rest again" && field("pgn-wallet-entry-note")->text().isEmpty() && table->item(0, 2)->text().contains("the rest again"), "leaving the line keeps the note, in the table too, and the next entry has its own");
