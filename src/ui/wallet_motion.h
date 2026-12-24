@@ -161,6 +161,45 @@ private:
     motion::Motion motion_;
 };
 
+// A contour that goes once around something that is done (copied, signed, created) and leaves; or one that stops at once
+// around something that is wrong. It lies over the widget, takes no place and lets the mouse through.
+class WalletOutline final : public QWidget {
+public:
+    static constexpr int CloseMs = 1000, StopMs = 1400;
+    explicit WalletOutline(QWidget* on) : QWidget(on), motion_(this)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        hide();
+        motion_.onDone = [this] { hide(); };
+    }
+    void close() { play(false); }
+    void stop() { play(true); }
+    bool wrong() const { return wrong_; }
+    motion::Motion& movement() { return motion_; }
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const qreal ms = motion_.at() * (wrong_ ? StopMs : CloseMs);
+        motion::drawEdge(p, QRectF(rect()).adjusted(1, 1, -1, -1), 8, 0, wrong_ ? 1 : motion::soft(motion::part(ms, 0, 420)), motion::faded(wrong_ ? ink::Amber : ink::Mint, wrong_ ? motion::part(ms, 0, 120) * (1 - motion::part(ms, 1000, StopMs)) : 1 - motion::part(ms, 600, CloseMs)), 2);
+    }
+private:
+    void play(bool wrong)
+    {
+        wrong_ = wrong;
+        auto* on = parentWidget();
+        if (walletAmountsHidden() || !motion::Motion::possible(on)) return motion_.finish();
+        setGeometry(on->rect());
+        show();
+        raise();
+        motion_.play(wrong ? StopMs : CloseMs, QEasingCurve::Linear);
+    }
+    bool wrong_{};
+    motion::Motion motion_;
+};
+
 // A widget whose picture changes: the picture before and the one after are kept as they were drawn, and the gesture
 // goes from one to the other. When it is over the widget draws itself, as it always did.
 class WalletGesture final : public QObject {

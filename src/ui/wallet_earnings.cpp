@@ -44,12 +44,13 @@ EarningsChart::EarningsChart(const QString& unit, QWidget* parent) : QWidget(par
 void EarningsChart::present(QList<wallet::EarnedBar> bars)
 {
     const bool same = bars.size() == bars_.size() && !bars.isEmpty() && bars.first().from == bars_.first().from;
-    bool other = !same, grown = false;
+    bool other = !same, grown = false, news = !same;
     QList<wallet::EarnedSum> before;
     for (qsizetype i = 0; same && i < bars.size(); ++i) {
         before.append(bars_[i].sum);
         other |= bars_[i].sum.coins != bars[i].sum.coins;
         grown |= bars_[i].sum.total() < bars[i].sum.total();
+        news |= bars_[i].sum.coins != bars[i].sum.coins || bars_[i].sum.rewards != bars[i].sum.rewards || bars_[i].to != bars[i].to;
     }
     if (other || walletAmountsHidden()) motion_.finish(); // the same bars again do not stop what falls
     if (!same) chosen_ = -1;
@@ -57,7 +58,9 @@ void EarningsChart::present(QList<wallet::EarnedBar> bars)
     if (grown && !walletAmountsHidden() && motion::Motion::possible(this)) { before_ = std::move(before); motion_.play(LandMs, QEasingCurve::Linear); }
     QStringList words;
     for (const auto& bar : bars_) if (bar.sum.total()) words.append(barName(bar) + ": " + money(bar.sum.total()) + " " + unit_);
-    setAccessibleDescription(words.join(". "));
+    const auto told = words.join(". ");
+    if (!news && told == accessibleDescription()) return; // the wallet is read every five seconds: the same bars are not painted again
+    setAccessibleDescription(told);
     update();
 }
 QRectF EarningsChart::area() const { return QRectF(rect()).adjusted(64, 34, -16, -28); }
