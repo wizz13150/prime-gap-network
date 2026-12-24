@@ -360,6 +360,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  auto* preciseTree=precise.findChild<QTreeWidget*>();QString startText,endText;QTreeWidgetItem* partition=nullptr;
  for(QTreeWidgetItemIterator item(preciseTree);*item;++item){if((*item)->text(0)=="Start · scientific / binary")startText=(*item)->text(1);if((*item)->text(0)=="End · scientific / binary")endText=(*item)->text(1);if((*item)->text(0)=="Partition 0")partition=*item;}
  const auto coordinates=pgn::ui::positionRangeFormats(first,last);
+ for(auto* text:{&startText,&endText})text->replace(QChar(0xa0),QChar(' '));  // the panel holds a sign and its number together
  need(startText.contains(coordinates.start.decimal)&&endText.contains(coordinates.end.decimal)&&startText!=endText,"close95bit scientific bounds remain visibly distinct");
  need(partition&&partition->text(1)==pgn::ui::positionFormats("40").inlineText()+" positions","audit partition uses common three-notation quantity");need(partition->childCount()==3&&partition->child(0)->text(1)=="["+first+", "+last+")","audit exact bounds remain selectable below compact quantity");
  // Audit slots remain compact and selected evidence retains the exact quantity.
@@ -410,7 +411,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   need(bool(answer),"the node is still being asked");answer(next,{});app.processEvents();need(rows->rowCount()==0,"the answer of the node replaces them");
   slow.showKept(kept);need(rows->rowCount()==0,"never shown again after an answer");
  }
- need(broadText==broadCount.inlineText(),"exact95bit quantity remains in evidence");
+ need(QString(broadText).replace(QChar(0xa0),QChar(' '))==broadCount.inlineText(),"exact95bit quantity remains in evidence");
  need(broadTable->item(0,1)->text()=="0"&&broadTable->item(0,1)->toolTip().contains("[0, "+last+")"),"the range start is shown and the exact95bit interval stays in the tooltip");
  // Robert (13 Dec 2026): range starts in scientific notation, and the best Gold merit of each range.
  need(pgn::ui::ticketRangeStartText("150184500000000000000")=="1.501845e20"&&pgn::ui::ticketRangeStartText("100000000000000000000")=="1e20"&&pgn::ui::ticketRangeStartText("123456789012345")=="~1.23456789e14"&&pgn::ui::ticketRangeStartText("12345")=="12345","range starts in scientific notation");

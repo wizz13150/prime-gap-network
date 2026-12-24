@@ -166,7 +166,7 @@ private:
     // More miners than there is room for: the last box holds all the others, and says how many.
     template<class T,class Join> void fold(QVector<T>& rows,Join join)const{const int room=std::max(1,int((left_.height()+RowGap)/(RowHeight+RowGap)));if(rows.size()<=room)return;T last=rows[room-1];for(int i=room;i<rows.size();++i)join(last,rows[i]);last.more=int(rows.size())-room+1;if(last.more==1)last.more=0;rows.resize(room);rows[room-1]=last;}
     template<class T> static void place(QVector<T>& rows,const QRectF& area){const double total=double(rows.size())*(RowHeight+RowGap)-RowGap;double y=area.top()+std::max(0.,(area.height()-total)/2);for(auto& r:rows){r.box=QRectF(area.left(),y,area.width(),std::min(RowHeight,area.height()));y+=RowHeight+RowGap;}}
-    double portY(double y)const{return std::clamp(y,block_.top()+18,block_.bottom()-18);}
+    double portY(double y)const{return block_.height()<=36?block_.center().y():std::clamp(y,block_.top()+18,block_.bottom()-18);}
     static void ribbon(QPainter& p,double x1,double y1,double x2,double y2,double share,QColor color,bool strong){
         QPainterPath path(QPointF(x1,y1));const double mid=(x1+x2)/2;path.cubicTo(mid,y1,mid,y2,x2,y2);color.setAlpha(strong?190:105);p.setBrush(Qt::NoBrush);p.setPen(QPen(color,1.4+share*13,Qt::SolidLine,Qt::FlatCap));p.drawPath(path);
     }
