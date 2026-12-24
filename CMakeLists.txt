@@ -2488,6 +2488,13 @@ target_include_directories(pgn-network-work-view-test PRIVATE src)
 target_compile_features(pgn-network-work-view-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-network-work-view-test PRIVATE Qt6::Widgets pgn-booking)
 add_test(NAME network-work-view COMMAND pgn-network-work-view-test)
+# Tab 02: the closest tickets around a number nobody has; no date of the table is cut.
+add_executable(pgn-nearest-tickets-test tests/nearest_tickets_test.cpp src/ui/scientific_coverage_presentation.cpp)
+target_include_directories(pgn-nearest-tickets-test PRIVATE src)
+target_compile_features(pgn-nearest-tickets-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-nearest-tickets-test PRIVATE Qt6::Widgets pgn-booking)
+add_test(NAME nearest-tickets COMMAND pgn-nearest-tickets-test)
+set_tests_properties(nearest-tickets PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 # Tab 02, the evidence panel across a new block, picture by picture (Alex, 22 Dec 2026).
 add_executable(pgn-network-work-evidence-block-test tests/network_work_evidence_block_test.cpp src/ui/scientific_coverage_presentation.cpp)
 target_include_directories(pgn-network-work-evidence-block-test PRIVATE src)

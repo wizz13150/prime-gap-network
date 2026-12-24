@@ -10,6 +10,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/empty_hint.h"
+#include "ui/nearest_tickets.h"
 #include "ui/evidence_value_delegate.h"
 #include "ui/fact_line.h"
 #include "ui/node_presence.h"
@@ -854,6 +855,15 @@ private:
             !hiddenStages_.isEmpty()?QString("No ticket of this page is at a stage you show.\nPress a stage above to show it again."):
             mine_?QString("No ticket of yours yet.\nStart mining in tab 01: each ticket you take shows here, with its two audits."):
             QString("No ticket yet on this network."));
+        offerNearest(number,exactReady&&exactError_.isEmpty()&&!renderedRows);
+    }
+    // A ticket nobody has: the closest ones that exist are offered instead.
+    NearestTickets* nearest_{};
+    void offerNearest(const QString& number,bool absent){
+        if(!absent){nearest_->clear();return;}
+        QStringList here;
+        for(const auto& entry:snapshot_.value("leases").toArray()){const auto lease=entry.toObject();if(!mine_||myLease(snapshot_,lease))here.append(lease.value("ticket_number").toString());}
+        nearest_->offer(number,snapshot_.value("bestblockhash").toString(),here,mine_);
     }
     // An empty table says why it is empty and what to do.
     void tellEmpty(const QString& words){if(!tableHint_)return;tableHint_->setText(words);tableHint_->refresh();}
@@ -1347,9 +1357,11 @@ public:
         search_->addAction(searchGlass(),QLineEdit::LeadingPosition);
         scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new FactLine;summary_->setObjectName("pgn-work-summary");summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
+        const auto nearestReader=atlas;
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");tableHint_=new EmptyHint(table_,"The tickets appear as soon as the node answers.");
+        nearest_=new NearestTickets(table_->viewport(),tableHint_,nearestReader);nearest_->onTicket=[this](const QString& number){search_->setText(number);};
         connect(table_->model(),&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& from,const QModelIndex& to){++tableWrites_;
             const int sorted=table_->horizontalHeader()->sortIndicatorSection();if(sorted>=from.column()&&sorted<=to.column())++sortedWrites_;});
         for(const auto signal:{&QAbstractItemModel::rowsInserted,&QAbstractItemModel::rowsRemoved})connect(table_->model(),signal,this,[this]{++tableWrites_;++sortedWrites_;});
