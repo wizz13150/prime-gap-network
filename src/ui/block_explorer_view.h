@@ -340,7 +340,7 @@ class BlockExplorerView final:public QWidget {
         settled_->setEmptyText(known?QString("This block settled no ticket."):nothing);const bool auditors=std::all_of(f.settled.begin(),f.settled.end(),[](const auto& s){return s.report.auditors.size()==2;});
         settledNote_->setText(f.settled.isEmpty()?QString():auditors?QString("The report and both audits of these tickets are in this block. Later blocks pay their rosettes."):QString("Reading who audited these tickets from your node…"));
     }
-    static QString link(const QString& to,const QString& text){return QString("<a href='%1' style='color:#69efc5;text-decoration:none'>%2</a>").arg(to,text.toHtmlEscaped());}
+    static QString link(const QString& to,const QString& text){return explorerLink(to,text);}
     static QString blockLink(int height){return link(QString("h%1").arg(height),QString("block %1").arg(height));}
     // Its Gold: who found it, from which ticket, and how good it is.
     void showGold(const QJsonObject& block,const rewards::Award* award,const rewards::RewardStore::Summary& line,const QString& later){
