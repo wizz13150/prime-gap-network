@@ -1,4 +1,5 @@
 #pragma once
+#include "wallet/wallet_refusals.h"
 #include "wallet/exact_rpc_money.h"
 #include "wallet/payment_journal.h"
 #include <QJsonArray>
@@ -49,6 +50,7 @@ inline int coreErrorCode(const QString& error)
 // point. The general ones (-1, -4, -32603) can be thrown after it, so they prove nothing.
 inline Departure coreDeparture(const QString& error)
 {
+    if (refusal::beforeAsking(error)) return Departure::Refused; // Horizon stopped it: Core was not asked
     switch (coreErrorCode(error)) {
     case -27: return Departure::Left; // already in a block
     case -26: case -25: case -22: // refused by the rules, coins missing or fee too high, not a transaction
@@ -74,13 +76,18 @@ using FateReply = std::function<void(Fate, QString txid, QString why)>;
 inline void askCoreFate(const WalletRequest& request, const PaymentJournal& journal, const JournalPayment& payment, int enoughSeconds, FateReply reply)
 {
     const auto age = payment.at.secsTo(QDateTime::currentDateTime());
-    const QString young = "PGN Core doesn't know this payment, but it may still be on its way to it. Look again in a minute.";
+    const auto young = QString("PGN Core doesn't know this payment yet, but it may still be on its way to it. Horizon can tell from %1.").arg(payment.at.addSecs(enoughSeconds + 60).toString("HH:mm"));
     if (!payment.expected.isEmpty())
         return request("gettransaction", {payment.expected}, [=](QJsonValue value, QString error) {
             if (error.isEmpty() && value.toObject().value("txid") == payment.expected) reply(Fate::Left, payment.expected, {});
             else if (coreErrorCode(error) != -5) reply(Fate::Unknown, {}, "PGN Core doesn't answer. Look again in a moment.");
             else if (age < enoughSeconds) reply(Fate::Unknown, {}, young);
-            else reply(Fate::Never, {}, {});
+            // The wallet doesn't know it; the node itself could still hold it, waiting for a block.
+            else request("getmempoolentry", {payment.expected}, [=](QJsonValue, QString error) {
+                if (error.isEmpty()) reply(Fate::Left, payment.expected, {});
+                else if (coreErrorCode(error) != -5) reply(Fate::Unknown, {}, "PGN Core doesn't answer. Look again in a moment.");
+                else reply(Fate::Never, {}, {});
+            });
         });
     // Its number was not known: Core's list of payments, read back to before it, is the proof.
     constexpr int page = 100;

@@ -1,4 +1,5 @@
 #include "app/horizon_gold_host_config.h"
+#include "wallet/wallet_refusals.h"
 #include "app/horizon_user_paths.h"
 #include "wallet/chain_bootstrap_import.h"
 #include "wallet/chain_state_snapshot.h"
@@ -917,7 +918,7 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
   diagnosticRpcHistory_.append(std::move(event));
  };
  QFile cookie(profile_.networkDataDirectory()+"/.cookie");
- if(!cookie.open(QIODevice::ReadOnly)||cookie.size()>4096){trace("credentials_unavailable",0,0,{});consume({{},"Core RPC cookie is not ready"},{});return;}
+ if(!cookie.open(QIODevice::ReadOnly)||cookie.size()>4096){trace("credentials_unavailable",0,0,{});consume({{},QString(wallet::refusal::NoCookie)},{});return;}
  const QString endpoint=wallet?walletRpcPath(walletName.isNull()?profile_.walletName:walletName):QString("/");
  QNetworkRequest request(QUrl::fromEncoded(("http://127.0.0.1:"+QString::number(profile_.rpcPort)+endpoint).toUtf8()));
  request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
@@ -944,13 +945,13 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
 }
 void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){
  static const QStringList allowed{"signmessage","verifymessage","listunspent","getaddressinfo","getmempoolentry","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","walletcreatefundedpsbt","walletprocesspsbt","decoderawtransaction","sendrawtransaction","gettransaction","getmempoolinfo","walletpassphrase","walletlock"};
- if(!allowed.contains(method)||!displayWalletReady()||!processAlive()){consume({},"Verified loaded display wallet required");return;}
+ if(!allowed.contains(method)||!displayWalletReady()||!processAlive()){consume({},wallet::refusal::NotReady);return;}
  // Horizon's own statements start with this mark: a text typed by hand can never pass for one of them.
  if(method=="signmessage"&&params.at(1).toString().trimmed().startsWith("PGN/",Qt::CaseInsensitive)){consume({},"This text is reserved for Horizon's own statements");return;}
  const auto owner=epoch();const auto display=walletManager_->displayGeneration();const auto name=walletManager_->displayWallet();
- if(walletManager_->selecting()){consume({},"Wait for the wallet selection to finish");return;}
+ if(walletManager_->selecting()){consume({},wallet::refusal::Selecting);return;}
  const bool mutating=QStringList{"signmessage","getnewaddress","walletprocesspsbt","sendrawtransaction","walletpassphrase","walletlock"}.contains(method);
- if(mutating&&!walletManager_->holdDisplayOperation()){consume({},"Wait for the current wallet operation to finish");return;}
+ if(mutating&&!walletManager_->holdDisplayOperation()){consume({},wallet::refusal::Busy);return;}
  rpc(method,params,[this,owner,display,mutating,consume=std::move(consume)](QJsonValue value,QString error){
     if(mutating)walletManager_->finishDisplayOperation(display);
    if(!owner.matches(epoch())||!connected_||!processAlive()||display!=walletManager_->displayGeneration()){consume({},"Displayed wallet changed; result discarded");return;}

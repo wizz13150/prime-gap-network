@@ -122,10 +122,10 @@ void PaymentJournal::settle(qint64 id, const QString& txid, bool guessed)
 }
 void PaymentJournal::drop(qint64 id)
 {
-    if (!database_ || !id) return; // and a payment whose transaction is known stays, whoever asks
+    if (!database_ || !id) return; // and a payment whose transaction the wallet named stays, whoever asks
     addresses_.reset();
     SqlQuery q{SqlBase(database_)};
-    for (const auto* text : {"DELETE FROM output WHERE payment=(SELECT id FROM payment WHERE id=? AND txid='')", "DELETE FROM payment WHERE id=? AND txid=''"}) {
+    for (const auto* text : {"DELETE FROM output WHERE payment=(SELECT id FROM payment WHERE id=? AND (txid='' OR guessed=1))", "DELETE FROM payment WHERE id=? AND (txid='' OR guessed=1)"}) {
         q.prepare(QString::fromLatin1(text));
         q.addBindValue(qlonglong(id));
         q.exec();
