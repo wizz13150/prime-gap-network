@@ -231,12 +231,15 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
                   604800,1209600,2592000].find(v=>v*divisions>=duration)??tickSize(duration,divisions);
         ctx.textAlign='center';
         const style=dt<60?'short':duration<86400?'hours':duration>31536000?'years':dt>=86400?'days':'fullHour';
+        let said=-Infinity;
         for(let t=Math.ceil(from/dt)*dt;t<=to;t+=dt){
             line(x(t),top,x(t),rail+4,'#143039');
             const label=date(t,style), half=ctx.measureText(label).width/2;
             ctx.fillStyle='#96afb1';// The bar's reset icon (#rail-home, 20 px at 12 px from the right) sits over the bottom right corner (Alex 21 Dec 2026):
-            // a time label never goes under it.
-            ctx.fillText(label,Math.max(left+half,Math.min(w-36-half,x(t))),h-2);
+            // a time label never goes under it, nor over the one before it: its line stays, without words.
+            const at=Math.max(left+half,Math.min(w-36-half,x(t)));
+            if(at-half<said+8)continue;
+            ctx.fillText(label,at,h-2);said=at+half;
         }
         // The curves up to the end of the piece being drawn.
         const drawn=soft(part(age,Piece)), edge=arrival?x(arrival.oldLast)+(x(last)-x(arrival.oldLast))*drawn:w;

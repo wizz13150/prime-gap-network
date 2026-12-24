@@ -136,8 +136,8 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     connect(unlock_, &QPushButton::clicked, this, [this] { openWithPassphrase(); });
     connect(lock_, &QPushButton::clicked, this, [this] {
         const QPointer<WalletAccountPanel> weak(this);
-        request_("walletlock", {}, [weak](QJsonValue, QString error) {
-            if (!weak) return;
+        request_("walletlock", {}, [weak, provider = providerGeneration_](QJsonValue, QString error) {
+            if (!weak || weak->providerGeneration_ != provider) return;
             if (!error.isEmpty()) showHint(weak->account_, error);
             weak->refreshWallet();
         });
@@ -1021,7 +1021,7 @@ QWidget* WalletAccountPanel::historyPage()
     pager_ = new TablePager;
     pager_->setObjectName("pgn-wallet-history-pages");
     pager_->setGapFields(true);
-    pager_->onPage = [this](int page) { page_ = page; presentPage(); transactions_->scrollToTop(); };
+    pager_->onPage = [this](int page) { olderFrom_ = -1; page_ = page; presentPage(); transactions_->scrollToTop(); };
     pager_->hide();
     // It keeps its place while it is away: the table would be measured again each time it comes or goes.
     auto place = pager_->sizePolicy();
@@ -1097,14 +1097,21 @@ QWidget* WalletAccountPanel::historyPage()
 void WalletAccountPanel::readOlder(int wanted)
 {
     historyWanted_ = wanted;
-    if (wanted == WholeHistory && pending_) { historyRead_.clear(); return; } // a reading is on its way: the next one takes it all
     older_->setEnabled(false);
+    if (readingHistory_) return; // the reading on its way goes on to there
     ++pending_;
-    readHistory(refreshGeneration_, std::make_shared<HistoryReading>(HistoryReading{read_, {}, historyHave_, false, read_ ? qsizetype(read_->entries.size()) : 0}));
+    startHistory(refreshGeneration_, {read_, {}, historyHave_, false, read_ ? qsizetype(read_->entries.size()) : 0});
+}
+void WalletAccountPanel::startHistory(quint64 generation, HistoryReading reading)
+{
+    if (std::exchange(readingHistory_, true)) --pending_;
+    reading.turn = ++historyReading_;
+    readHistory(generation, std::make_shared<HistoryReading>(std::move(reading)));
 }
 void WalletAccountPanel::historyFailed(const QString& why)
 {
     --pending_;
+    readingHistory_ = false;
     older_->setEnabled(true);
     if (!exportTo_.isEmpty()) exported_->failed();
     exportTo_.clear();
@@ -1121,7 +1128,7 @@ void WalletAccountPanel::readHistory(quint64 generation, std::shared_ptr<History
     const int count = historyWanted_ == WholeHistory ? 2 * HistoryPage : HistoryPage;
     heard_.start();
     request_("listtransactions", walletHistoryParameters(reading->skip, count), [weak, generation, reading, count](QJsonValue value, QString error) {
-        if (!weak || weak->refreshGeneration_ != generation) return;
+        if (!weak || weak->refreshGeneration_ != generation || weak->historyReading_ != reading->turn) return;
         if (!error.isEmpty()) {
             weak->historyFailed("History could not refresh: " + error);
             if (!weak->read_ || weak->read_->entries.empty()) { showHint(weak->historyEmpty_, error); showHint(weak->latestEmpty_, error); }
@@ -1148,7 +1155,7 @@ void WalletAccountPanel::readHistory(quint64 generation, std::shared_ptr<History
         };
         if (!settled && !enough) return next();
         const auto done = [weak, generation, reading, settled, more, next](const std::shared_ptr<const WalletHistoryRead>& read) {
-            if (!weak || weak->refreshGeneration_ != generation) return;
+            if (!weak || weak->refreshGeneration_ != generation || weak->historyReading_ != reading->turn) return;
             if (read) return weak->historyDone(read, reading->skip, !settled && more);
             reading->joining = false; // once is enough: if it can't be done, all of it is read
             next();
@@ -1163,6 +1170,7 @@ void WalletAccountPanel::readHistory(quint64 generation, std::shared_ptr<History
 void WalletAccountPanel::historyDone(const std::shared_ptr<const WalletHistoryRead>& read, int skip, bool more)
 {
     --pending_;
+    readingHistory_ = false;
     older_->setEnabled(true);
     historyRead_ = historyKey_;
     historyHave_ = more ? skip : int(WholeHistory);
@@ -1176,10 +1184,12 @@ void WalletAccountPanel::historyDone(const std::shared_ptr<const WalletHistoryRe
     askSeen();
     presentRequests();
     // The same entries again (the Mining wallet is read every five seconds): a long table is not filled anew.
-    if (!found && historyShown_ && historyMore_ == more && same) return;
-    historyMore_ = more;
-    historyShown_ = true;
-    presentHistory();
+    if (found || !historyShown_ || historyMore_ != more || !same) {
+        historyMore_ = more;
+        historyShown_ = true;
+        presentHistory();
+    }
+    if (historyMore_ && historyHave_ < historyWanted_ && !readingHistory_) readOlder(historyWanted_); // asked for while the last page came
 }
 // The Mining wallet's history says how much left, not to whom: Horizon kept it when it sent the payment.
 QJsonObject WalletAccountPanel::withPayee(QJsonObject entry) const
@@ -1222,9 +1232,9 @@ void WalletAccountPanel::presentHistoryFilter()
     if (qsizetype(read_->entries.size()) <= HistoryAtOnce) return historyAnswered(turn, listTurn, work());
     working_ = true;
     const QPointer<WalletAccountPanel> weak(this);
-    QThreadPool::globalInstance()->start([weak, work, turn, listTurn] {
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [weak, answer = work(), turn, listTurn] {
-            if (!weak) return;
+    QThreadPool::globalInstance()->start([weak, work, turn, listTurn, provider = providerGeneration_] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weak, answer = work(), turn, listTurn, provider] {
+            if (!weak || weak->providerGeneration_ != provider) return; // another wallet: it did not wait for this one
             weak->working_ = false;
             weak->historyAnswered(turn, listTurn, answer);
         }, Qt::QueuedConnection);
@@ -1240,7 +1250,7 @@ void WalletAccountPanel::historyAnswered(quint64 turn, quint64 listTurn, const H
     foundTurn_ = turn;
     const auto sought = std::exchange(seek_, {});
     if (!sought.isEmpty()) { if (found_->at >= 0) { page_ = found_->at / HistoryRows; chosenIdentity_ = found_->rows[size_t(found_->at)]->identity; } }
-    else if (another) page_ = 0;
+    else if (another) { page_ = 0; olderFrom_ = -1; }
     // The entry being read keeps its place on screen when newer ones push it to the next page.
     else if (page_ && found_->at >= 0 && found_->sought == chosenIdentity_) page_ = found_->at / HistoryRows;
     if (news) {
@@ -1554,6 +1564,7 @@ void WalletAccountPanel::resetDisplayedWallet()
     ++refreshGeneration_;
     ++providerGeneration_;
     pending_ = 0;
+    readingHistory_ = working_ = false;
     sums_.reset();
     earnings_->setScripts({});
     // The Mining wallet's own history stops at its latest entries: its bars lead nowhere, and do not pretend to.
@@ -1744,6 +1755,7 @@ void WalletAccountPanel::refreshWallet()
         return;
     }
     pending_ = 4;
+    readingHistory_ = false; // those before it are not listened to any more
     const auto generation = ++refreshGeneration_;
     const QPointer<WalletAccountPanel> weak(this);
     const auto current = [weak, generation] { return weak && weak->refreshGeneration_ == generation; };
@@ -1759,9 +1771,9 @@ void WalletAccountPanel::refreshWallet()
         else unreadable(error);
         if (weak->light_) return;
         // Core's list is read again only when a transaction or a block changed it, or when the user asks.
-        if (!error.isEmpty() || (!weak->historyKey_.isEmpty() && weak->historyKey_ == weak->historyRead_)) { --weak->pending_; return; }
+        if (!error.isEmpty() || (!weak->historyKey_.isEmpty() && weak->historyKey_ == weak->historyRead_ && weak->historyHave_ >= weak->historyWanted_)) { --weak->pending_; return; }
         // A long history read whole is not read whole again at each block.
-        weak->readHistory(generation, std::make_shared<HistoryReading>(HistoryReading{{}, {}, 0, weak->historyWanted_ == WholeHistory && weak->historyHave_ == WholeHistory && weak->read_ && !weak->read_->entries.empty()}));
+        weak->startHistory(generation, {{}, {}, 0, weak->historyWanted_ == WholeHistory && weak->historyHave_ == WholeHistory && weak->read_ && !weak->read_->entries.empty()});
     });
     request_("getbalances", {}, [weak, current, unreadable](QJsonValue value, QString error) {
         if (!current()) return;
@@ -1772,7 +1784,7 @@ void WalletAccountPanel::refreshWallet()
         showHint(weak->balanceHint_, weak->balances_[0]->text().startsWith(QChar(0x2014)) ? QString("The wallet could not be read, so no balance is shown.")
                                                                                           : QString("Last known balance: the wallet could not be read just now."));
     });
-    if (light_) readHistory(generation, std::make_shared<HistoryReading>());
+    if (light_) startHistory(generation, {});
     request_("listreceivedbyaddress", {0, true}, [weak, current](QJsonValue value, QString error) {
         if (!current()) return;
         --weak->pending_;

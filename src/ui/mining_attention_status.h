@@ -1,4 +1,5 @@
 #pragma once
+#include <QHash>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QString>
@@ -42,7 +43,7 @@ inline QString miningLinkProblem(const QString& computer,const QString& error)
  return name+" link lost";
 }
 
-inline QString miningProblem(const QString& reason,bool offline=false)
+inline QString miningProblemRead(const QString& reason,bool offline)
 {
  auto text=reason.simplified();
  // The countdown of an automatic restart follows the name of the problem.
@@ -136,6 +137,16 @@ inline QString miningProblem(const QString& reason,bool offline=false)
  text.remove(QRegularExpression("\\s*needs attention\\.?",QRegularExpression::CaseInsensitiveOption));
  if(text.isEmpty()||text.compare("unavailable",Qt::CaseInsensitive)==0)text="Miner stopped without giving a reason";
  return (text.size()>72?text.left(71).trimmed()+QString("…"):text)+retry;
+}
+
+// The rail asks for the same words at each of its paintings, and finding them tries sixty patterns: the last ones are kept.
+inline QString miningProblem(const QString& reason,bool offline=false)
+{
+ static thread_local QHash<QString,QString> known;
+ const QString key=(offline?QLatin1Char('-'):QLatin1Char('+'))+reason;
+ if(const auto found=known.constFind(key);found!=known.cend())return *found;
+ if(known.size()>=64)known.clear();
+ return *known.insert(key,miningProblemRead(reason,offline));
 }
 
 inline QString miningAttentionStatus(const QString& reason){return miningProblem(reason);}

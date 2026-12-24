@@ -78,7 +78,11 @@ NetworkSeriesChart::NetworkSeriesChart(QWidget* parent) : QWidget(parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
     setAccessibleName("Difficulty and network power over time");
-    arrival_.onStep = [this] { if (!pace_.skip(arrival_)) update(); };
+    arrival_.onStep = [this] {
+        if (pace_.skip(arrival_)) return;
+        if (arrival_.moving() && !whole_.isNull()) update(arrivalPart(arrival_.at() * ArrivalMs));
+        else update();
+    };
 }
 
 NetworkSeriesChart::Shown NetworkSeriesChart::shown() const
@@ -96,7 +100,12 @@ void NetworkSeriesChart::arrives(const Shown& before)
     // Another period, another chain or a view the user chose: nothing slides.
     const bool same = before.height < 0 || (std::size_t(before.height) <= blocks_.size()
                                            && std::abs(blocks_[std::size_t(before.height) - 1].timeMs - before.heightMs) < 1.);
-    if (!before.known || view_ || !same || !(fullView().maxTimeMs > before.last)) return;
+    whole_ = {};
+    if (!before.known || view_ || !same) return;
+    // A power is read every few seconds: a step that cannot be seen is no event. A block always is one.
+    const auto full = fullView();
+    const bool block = before.height > 0 && blocks_.back().height > before.height;
+    if (!block && (full.maxTimeMs - before.last) * layout().bands().width() < 3. * (full.maxTimeMs - full.minTimeMs)) return;
     // The block and its reading come one after the other: one movement.
     if (arrival_.moving() && arrival_.at() * ArrivalMs < SlideMs) return;
     before_ = before;
@@ -467,7 +476,7 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
     }
 
     painter.save();
-    painter.setClipRect(band.adjusted(-3, -3, 3, 3) & QRectF(0, 0, reach_, height()));
+    painter.setClipRect(band.adjusted(-3, -3, 3, 3) & QRectF(0, 0, curvesEnd_, height()), Qt::IntersectClip);
     QPainterPath line, strokes;
     bool open = false;
     double previousY = 0.;
@@ -510,10 +519,110 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
     painter.restore();
 }
 
-void NetworkSeriesChart::paintEvent(QPaintEvent*)
+void NetworkSeriesChart::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (arrival_.moving() && !view_ && !hover_ && hasData() && layout().merit.height() >= 8.) return paintArrival(painter, event->region());
+    whole_ = withoutNew_ = asBefore_ = {};
+    paintChart(painter, Layer::Whole);
+}
+
+// The part of the graph that a movement paints: all the curves while they slide, then their right end.
+QRect NetworkSeriesChart::arrivalPart(double since) const
+{
+    const auto area = layout();
+    const auto bands = area.bands();
+    const auto time = visibleView();
+    const double left = since < SlideMs + 60 ? bands.left()
+                                             : bands.left() + (before_.last - time.minTimeMs) * bands.width() / (time.maxTimeMs - time.minTimeMs);
+    return QRectF(QPointF(left - 24., area.rate.top() - 4.), QPointF(bands.right() + 20., area.merit.bottom() + RailPx + AxisPx - 2.))
+        .toAlignedRect().intersected(rect().adjusted(3, 0, -3, 0));
+}
+
+void NetworkSeriesChart::paintArrival(QPainter& painter, const QRegion& region)
+{
+    const auto area = layout();
+    const auto bands = area.bands();
+    const auto time = visibleView();
+    const double since = arrival_.at() * ArrivalMs, ratio = devicePixelRatioF(), span = time.maxTimeMs - time.minTimeMs;
+    const auto mapX = [&](double value) { return bands.left() + (value - time.minTimeMs) * bands.width() / span; };
+    const auto part = arrivalPart(0.);
+    if (whole_.isNull() || whole_.size() != (QSizeF(size()) * ratio).toSize()) {
+        const auto picture = [&](Layer layer) {
+            QPixmap out((QSizeF(size()) * ratio).toSize());
+            out.setDevicePixelRatio(ratio);
+            out.fill(surface());
+            QPainter p(&out);
+            p.setRenderHint(QPainter::Antialiasing);
+            // Of the graph as it was, only what leaves at the left is still needed.
+            if (layer == Layer::Before) p.setClipRect(QRectF(bands.left() - 2., 0., std::max(0., bands.right() - mapX(before_.view.maxTimeMs)) + 6., height()));
+            paintChart(p, layer);
+            return out;
+        };
+        asBefore_ = picture(Layer::Before);
+        withoutNew_ = picture(Layer::WithoutNew);
+        whole_ = picture(Layer::Whole);
+    }
+    if (!region.subtracted(part).isEmpty()) paintChart(painter, Layer::Whole);
+    painter.save();
+    painter.setClipRect(part);
+    painter.drawPixmap(0, 0, withoutNew_);
+    // Where a picture of the curves stands while the time slides.
+    const QRectF curves(bands.left(), area.rate.top(), bands.width(), area.merit.bottom() + RailPx - area.rate.top());
+    const QRectF source(curves.topLeft() * ratio, curves.size() * ratio);
+    const double slid = motion::soft(since / SlideMs);
+    const double first = motion::between(before_.view.minTimeMs, time.minTimeMs, slid), last = motion::between(before_.view.maxTimeMs, time.maxTimeMs, slid);
+    const auto place = [&](const FrontierGraphView& view) {
+        const double left = bands.left() + (view.minTimeMs - first) * bands.width() / (last - first);
+        const double right = bands.left() + (view.maxTimeMs - first) * bands.width() / (last - first);
+        return QRectF(left, curves.top(), right - left, curves.height());
+    };
+    const auto now = place(time);
+    if (since < SlideMs) {
+        painter.save();
+        painter.setClipRect(curves, Qt::IntersectClip);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, std::abs(now.width() - curves.width()) > .5);
+        painter.drawPixmap(place(before_.view), asBefore_, source);
+        painter.drawPixmap(now, withoutNew_, source);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(frameColor());
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(area.merit);
+        painter.drawRect(area.rate);
+        painter.restore();
+    }
+    // The new piece of the curves is uncovered.
+    if (const double drawn = motion::soft(motion::part(since, SlideMs / 2, OpensMs)); drawn > 0.) {
+        const double reach = motion::between(mapX(before_.last) + 2., bands.right() + 20., drawn);
+        const double seen = now.left() + (reach - bands.left()) * now.width() / bands.width();
+        painter.save();
+        painter.setClipRect(QRectF(QPointF(part.left(), part.top()), QPointF(seen, area.merit.bottom() + 2.)), Qt::IntersectClip);
+        if (since < SlideMs) painter.drawPixmap(now, whole_, source);
+        else painter.drawPixmap(0, 0, whole_);
+        painter.restore();
+    }
+    // The dot of the block opens where it falls, with one ring.
+    if (since >= OpensMs && before_.height > 0) {
+        const double opens = motion::soft(motion::part(since, OpensMs, OpensMs + 350)), ring = motion::part(since, OpensMs, ArrivalMs);
+        for (auto block = blocks_.rbegin(); block != blocks_.rend() && block->height > before_.height; ++block) {
+            const QPointF at(mapX(block->timeMs), area.merit.bottom() + RailPx / 2. + 1.);
+            QPainterPath open;
+            open.addEllipse(at, 5.5 * opens, 5.5 * opens);
+            painter.save();
+            painter.setClipPath(open, Qt::IntersectClip);
+            painter.drawPixmap(0, 0, whole_);
+            painter.restore();
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(motion::faded(railColor(), .7 * (1. - ring)), 1.4));
+            painter.drawEllipse(at, 4. + ring * 12., 4. + ring * 12.);
+        }
+    }
+    painter.restore();
+}
+
+void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
+{
     const auto area = layout();
     painter.setPen(frameColor());
     painter.setBrush(surface());
@@ -539,21 +648,13 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         return;
     }
 
-    auto time = visibleView();
-    // While a block arrives the view is still on its way to this one.
-    const bool moving = arrival_.moving() && !view_;
-    const double since = moving ? arrival_.at() * ArrivalMs : ArrivalMs;
-    if (moving) {
-        const double slid = motion::soft(since / SlideMs);
-        time.minTimeMs = motion::between(before_.view.minTimeMs, time.minTimeMs, slid);
-        time.maxTimeMs = motion::between(before_.view.maxTimeMs, time.maxTimeMs, slid);
-    }
+    const auto time = layer == Layer::Before ? before_.view : visibleView();
     const double span = time.maxTimeMs - time.minTimeMs;
     const int pixels = std::max(1, int(bands.width()));
     const auto merit = meritAxis(time, area.merit.height());
     const auto rate = rateAxis(area.rate.height());
     const auto mapX = [&](double value) { return bands.left() + (value - time.minTimeMs) * bands.width() / span; };
-    reach_ = moving ? motion::between(mapX(before_.last), mapX(fullView().maxTimeMs), motion::soft(motion::part(since, SlideMs / 2, OpensMs))) + 2. : 1.e9;
+    curvesEnd_ = layer == Layer::WithoutNew ? mapX(before_.last) + 2. : 1.e9;
     const auto meritData = meritColumns(time, pixels, true);
     const auto rateData = rateColumns(time, pixels, true);
     const auto meritShown = valuesInView(meritData, pixels), rateShown = valuesInView(rateData, pixels);
@@ -671,25 +772,25 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     }
     if (smooth_) {
         painter.save();
-        painter.setClipRect(area.rate & QRectF(0, 0, reach_, height()));
+        painter.setClipRect(area.rate & QRectF(0, 0, curvesEnd_, height()), Qt::IntersectClip);
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(smoothColor(), 1.4, Qt::DashLine));
         painter.drawPath(smoothed);
         painter.restore();
     }
-    const auto known = std::find_if(readings_.cbegin(), readings_.cend(), [](const Reading& reading) { return reading.rate.has_value(); });
-    if (known == readings_.cend()) {
+    const auto firstRead = std::find_if(readings_.cbegin(), readings_.cend(), [](const Reading& reading) { return reading.rate.has_value(); });
+    if (firstRead == readings_.cend()) {
         painter.setPen(quietColor());
         painter.drawText(area.rate.adjusted(8, 0, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
                          "Network power: no reading.\nIt comes with the list of tickets.");
-    } else if (time.minTimeMs < known->timeMs) {
+    } else if (time.minTimeMs < firstRead->timeMs) {
         // Older than the tickets read so far: difficulty is known block by block, the power is not.
-        const double edge = std::min(area.rate.right(), mapX(known->timeMs));
+        const double edge = std::min(area.rate.right(), mapX(firstRead->timeMs));
         const QRectF empty(area.rate.left(), area.rate.top(), edge - area.rate.left(), area.rate.height());
         if (empty.width() > 150.) {
             painter.setPen(quietColor());
             painter.drawText(empty.adjusted(8, 0, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
-                             QString("No reading before %1.\nTickets are read for the last 7 days.").arg(dateText(utc_, known->timeMs, "d MMM HH:mm")));
+                             QString("No reading before %1.\nTickets are read for the last 7 days.").arg(dateText(utc_, firstRead->timeMs, "d MMM HH:mm")));
         }
     }
 
@@ -711,24 +812,12 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
         for (const auto& block : blocks_) {
             if (block.timeMs < time.minTimeMs || block.timeMs > time.maxTimeMs) continue;
             const double x = mapX(block.timeMs);
-            if (moving && before_.height > 0 && block.height > before_.height) {
-                // The dot of a block that has just come opens where it falls, with one ring.
-                const double opens = motion::soft(motion::part(since, OpensMs, OpensMs + 350)), ring = motion::part(since, OpensMs, ArrivalMs);
-                painter.drawEllipse(QPointF(x, y), 2.6 * opens, 2.6 * opens);
-                if (ring > 0.) {
-                    painter.setBrush(Qt::NoBrush);
-                    painter.setPen(QPen(motion::faded(railColor(), .7 * (1. - ring)), 1.4));
-                    painter.drawEllipse(QPointF(x, y), 4. + ring * 12., 4. + ring * 12.);
-                    painter.setPen(Qt::NoPen);
-                    painter.setBrush(dot);
-                }
-                continue;
-            }
+            if (layer != Layer::Whole && before_.height > 0 && block.height > before_.height) break;
             if (x - lastX < 3.) continue;
             painter.drawEllipse(QPointF(x, y), 2.6, 2.6);
             lastX = x;
         }
-        if (hover_ && hover_->block && (!atRest || since >= ArrivalMs)) {
+        if (hover_ && hover_->block && layer == Layer::Whole) {
             painter.setBrush(QColor("#ffffff"));
             painter.drawEllipse(QPointF(mapX(blocks_[*hover_->block].timeMs), y), 4.5, 4.5);
         }
@@ -811,7 +900,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent*)
     geometry.insert("right_axis", "Target difficulty (merit)");
     setProperty("pgn_network_chart_geometry", QJsonArray{geometry});
 
-    if (!atRest || since >= OpensMs) paintHover(painter, area, time, merit, rate);
+    if (layer == Layer::Whole) paintHover(painter, area, time, merit, rate);
 }
 
 NetworkSeriesChart::Hover NetworkSeriesChart::hoverAt(const Layout& area, const QPointF& position) const

@@ -3,6 +3,7 @@
 #include <QHeaderView>
 #include <algorithm>
 #include <QString>
+#include <QStyle>
 #include <QTableView>
 #include <QTreeView>
 
@@ -13,7 +14,10 @@ inline QString cutTitles(QHeaderView* head)
         const auto title = head->model()->headerData(c, head->orientation(), Qt::DisplayRole).toString();
         if (head->isSectionHidden(c) || title.isEmpty()) continue;
         head->ensurePolished();
-        const int words = head->fontMetrics().horizontalAdvance(title), least = std::max(words + 4, head->sectionSizeHint(c));
+        // What Qt leaves to the words: the section without its margins, nor the sorting arrow where it is shown.
+        const int margin = 2 * head->style()->pixelMetric(QStyle::PM_HeaderMargin, nullptr, head);
+        const int arrow = head->isSortIndicatorShown() && head->sortIndicatorSection() == c ? head->style()->pixelMetric(QStyle::PM_HeaderMarkSize, nullptr, head) + margin : 0;
+        const int words = head->fontMetrics().horizontalAdvance(title), least = words + margin + arrow;
         if (head->sectionSize(c) < least) cut += QString("%1: %2 of %3 px; ").arg(title).arg(head->sectionSize(c)).arg(least);
     }
     return cut;

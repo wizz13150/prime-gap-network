@@ -12,6 +12,7 @@ int main(int argc, char** argv)
     using namespace pgn::ui;
     const qint64 start = 1797473400;
     int blocks = 60;
+    qint64 later = 0;  // the newest power, a few seconds after the last block
     const auto snapshot = [&] {
         QJsonArray points, power;
         for (int h = 1; h <= blocks; ++h) {
@@ -20,6 +21,7 @@ int main(int argc, char** argv)
                 {"merit_target_q16", qint64((27.5 + .3 * std::sin(h * .4)) * 65536)}, {"window_seconds", 600}, {"reported_positions", "1000"}, {"audited_positions", "0"}});
             power.append(QJsonObject{{"time", time}, {"seconds", 1200}, {"rate", 6e12 + 2e12 * std::sin(h * .55)}});
         }
+        if (later) power.append(QJsonObject{{"time", start + 1200 * blocks + later}, {"seconds", 1200}, {"rate", 6e12}});
         return QJsonObject{{"schema", "PGN_NETWORK_METRICS_V1"}, {"height", blocks}, {"points", points}, {"power", power}, {"span_seconds", 86400}};
     };
     const auto series = [&] {
@@ -67,11 +69,18 @@ int main(int argc, char** argv)
     read(chart);
     paints.reset();
     pass(1700);
-    std::cout << "25A one image " << paints.wholeMean() << " ms, " << paints.whole << " images" << std::endl;
+    std::cout << "25A one image " << paints.mean() << " ms (" << paints.count << "), worst " << paints.worst / 1e6 << ", whole " << paints.wholeMean() << " ms (" << paints.whole << ")" << std::endl;
+    check(paints.whole <= 3 && paints.count > 10, "a movement paints the whole graph again and again");
     paints.reset();
     pass(1000);
     check(paints.count + paints.whole == 0, "the graph is painted at rest");
+    // The power is read every five seconds: one painting each time, no movement.
+    for (int n = 1; n <= 3; ++n) { later += 5; read(chart); pass(300); }
+    check(paints.count + paints.whole <= 3, QString("a reading alone moved the graph: %1 paintings").arg(paints.count + paints.whole));
+    ++blocks; later = 0; read(chart); paints.reset(); pass(1700);
+    check(paints.count > 5, "a block no later than the last reading is not shown");
     Quiet::on = true;
+    paints.reset();
     ++blocks; read(chart); pass(300);
     check(paints.count + paints.whole <= 1, "the graph moved although animations are off");
     Quiet::on = false;
