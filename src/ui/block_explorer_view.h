@@ -890,7 +890,7 @@ class BlockExplorerView final:public QWidget {
             const bool first=std::isfinite(best[row].before)&&a.merit>best[row].before;records_->cell(row,9,first?QString("when found"):QString())->setToolTip(first?QString("The best merit of the chain when it was found: %1 before it").arg(best[row].before,0,'f',3):QString());}
         records_->fitValues(8);
         if(news)recordMoves_->after(entered,QColor("#ffd700"));
-const int pages=int(std::max<qint64>(1,(golds+RewardRows-1)/RewardRows));recordsPager_->setPages(recordPage_,pages,golds>0);recordsPager_->setVisible(pages>1);
+        const int pages=int(std::max<qint64>(1,(golds+RewardRows-1)/RewardRows));recordsPager_->setPages(recordPage_,pages,golds>0);recordsPager_->setVisible(pages>1);
     }
     void showChart(){
         ExplorerChart::Series s;const auto plain=[](int digits,const QString& unit=QString()){return [digits,unit](double v){auto text=QString::number(v,'f',digits);if(digits&&text.contains('.')){while(text.endsWith('0'))text.chop(1);if(text.endsWith('.'))text.chop(1);}return text+unit;};};
