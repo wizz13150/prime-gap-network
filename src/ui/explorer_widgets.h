@@ -37,6 +37,11 @@ inline void explorerLink(QTableWidgetItem* item,const QString& link){
     if(link.isEmpty())item->setData(Qt::ForegroundRole,QVariant{});else item->setForeground(QColor("#69efc5"));
 }
 
+// Beside the address, the piece of key that a shared name carries says nothing more: "Rob 10df31f4…c46dbf" is "Rob" there.
+inline QString explorerOwnName(const QString& name){
+    const auto space=name.lastIndexOf(QLatin1Char(' '));const auto key=name.mid(space+1);const auto dots=std::max(key.indexOf(QStringLiteral("…")),key.indexOf(QStringLiteral("...")));
+    if(space<=0||dots<4)return name;auto own=name.left(space);while(own.endsWith(QLatin1Char(' '))||own.endsWith(QStringLiteral("·")))own.chop(1);return own.isEmpty()?name:own;
+}
 inline constexpr int ExplorerNameRole=Qt::UserRole+46;    // the name in that text, when the address follows it
 // A miner in a column too narrow: the name whole, then the address cut once in its middle; without room for a piece of it that
 // is worth reading, the name alone. Never two cuts side by side.
