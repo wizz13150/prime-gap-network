@@ -15,6 +15,7 @@
 #include <QLineEdit>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QtConcurrent/QtConcurrentRun>
@@ -1659,5 +1660,8 @@ void WalletAccountPanel::resizeEvent(QResizeEvent* event)
     // On a narrow window the sum and the list keep the room; the same entries stay in History.
     latest_->setVisible(width() >= 1000);
     entry_->setVisible(width() >= 1000);
+    // Six tabs of the usual width take 960 pixels: below that, each is as wide as its name, and none is cut.
+    const QString tight = width() < 1020 ? "QTabBar::tab{min-width:0;padding:4px 14px;}" : "";
+    if (tabs_->tabBar()->styleSheet() != tight) tabs_->tabBar()->setStyleSheet(tight);
 }
 }
