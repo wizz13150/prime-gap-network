@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QProxyStyle>
 #include <QTemporaryDir>
+#include <QToolTip>
 using namespace human;
 using namespace pgn::ui;
 
@@ -208,6 +209,12 @@ int main(int argc, char** argv)
         read();
         need(!flow->model().moving(instant), "the first reading moves nothing");
         at(0, "32-at-rest");
+        flow->setFocus();
+        press(Qt::Key_Left);
+        need(QToolTip::text().contains("PGN \u00b7 found") && QToolTip::text().contains("\nCan be spent "), "a reward says its sum, its hour and when it can be spent: " + QToolTip::text().toStdString());
+        QToolTip::hideText();
+        flow->clearFocus();
+        settle(400);
         core.entries.prepend(FakeCore::entry("send", -125000000000LL, otherSpelling(robert), now, 0, QString(64, 'c')));
         core.tip += "+";
         read();

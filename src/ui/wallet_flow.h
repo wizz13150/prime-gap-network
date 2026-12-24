@@ -124,7 +124,8 @@ protected:
     bool event(QEvent*) override;
 
 private:
-    struct Spot { QPointF at; double radius; QString txid, words; };
+    struct Spot { QPointF at; double radius; QString txid, words; }; // no words: a reward, see rewardWords
+    QString rewardWords(const QString& txid) const;
     void choose(const QString& txid, const QPoint& where); // the coin under the mouse or the keys
     QString nextWords() const; // when the next reward can be spent; empty when it is not among the entries read
     void pace(); // starts, slows or stops the clock
