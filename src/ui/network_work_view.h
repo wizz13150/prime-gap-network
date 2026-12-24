@@ -875,8 +875,15 @@ private:
     }
     // An empty table says why it is empty and what to do.
     void tellEmpty(const QString& words){if(!tableHint_)return;tableHint_->setText(words);tableHint_->refresh();}
+    // The first missing ticket opens only from a reading that still holds.
+    void allowFirstMissing(){const auto number=coverage_->firstMissing();coverage_->openFirst->setEnabled(numberReader_&&!stale_&&!number.isEmpty()&&exactWorkTicketNumber(number)==number);}
+    void openFirstMissing(){
+        const auto number=coverage_->firstMissing();if(number.isEmpty())return;
+        setMine(false);if(search_->text()==number)searchChanged(true);else search_->setText(number);
+        table_->setFocus(Qt::OtherFocusReason);
+    }
     ScientificCoveragePresentation presentCoverage(const QJsonObject& page){
-        const auto coverage=scientificCoveragePresentation(page);coverage_->present(coverage);
+        const auto coverage=scientificCoveragePresentation(page);coverage_->present(coverage);allowFirstMissing();
         // Robert 20 Dec 2026: the ticket bar opens a few tickets before the first missing one, not on the settled history.
         if(atlas_){std::optional<pgn::wallet::AtlasInteger> from;
             if(coverage.available)try{const auto value=page.value("scientific_coverage").toObject();
@@ -1209,7 +1216,7 @@ private:
             // The rows on the screen get old: told at once to who pressed Refresh or when the node is known to be gone,
             // else at the second failure in a row. One silent reading that fails says nothing.
             if(!guard->blank()&&(++guard->failedReads_>1||guard->asked_||(guard->nodeTrouble&&!guard->nodeTrouble().isEmpty()))){
-                guard->stale_=true;guard->staleWhy_=NodePresence::plain(error);guard->tellStale();}
+                guard->stale_=true;guard->staleWhy_=NodePresence::plain(error);guard->tellStale();guard->allowFirstMissing();}
             return;
         }
         guard->firstReadFailed_=false;guard->failedReads_=0;
@@ -1341,7 +1348,7 @@ public:
     // service answers, the first opening asks again after 2.5 s, not at the next ordinary refresh (20 s).
     std::function<bool()> provisionalPage;
     void setRosetteStep(const QString& step){rosetteStep_=step;}
-    void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);}
+    void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);allowFirstMissing();}
     void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){
         ticketCacheAnchorValidator_=std::move(validator);
@@ -1378,6 +1385,7 @@ public:
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");tableHint_=new EmptyHint(table_,"The tickets appear as soon as the node answers.");
         nearest_=new NearestTickets(table_->viewport(),tableHint_,nearestReader);nearest_->onTicket=[this](const QString& number){search_->setText(number);};
+        connect(coverage_->openFirst,&QPushButton::clicked,this,[this]{openFirstMissing();});
         connect(table_->model(),&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& from,const QModelIndex& to){++tableWrites_;
             const int sorted=table_->horizontalHeader()->sortIndicatorSection();if(sorted>=from.column()&&sorted<=to.column())++sortedWrites_;});
         for(const auto signal:{&QAbstractItemModel::rowsInserted,&QAbstractItemModel::rowsRemoved})connect(table_->model(),signal,this,[this]{++tableWrites_;++sortedWrites_;});

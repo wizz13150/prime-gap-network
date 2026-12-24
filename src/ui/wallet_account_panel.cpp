@@ -34,6 +34,8 @@ QLabel* emptyState(const char* name)
     label->setWordWrap(true);
     return label;
 }
+// A node that answers too late is said in plain words; its own refusals keep their reason.
+QString saidPlainly(const QString& error) { return error.contains("Core RPC read failed") ? NodePresence::plain(error) : error; }
 // Horizon's own addresses serve its features; they are never proposed to be paid on.
 // The two addresses that CoreRuntime makes for itself. A name typed by the user is never one of them for starting alike.
 bool internalLabel(const QString& label) { return label == QStringLiteral("Horizon Social") || label == QStringLiteral("Horizon Public Name"); }
@@ -139,7 +141,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
         const QPointer<WalletAccountPanel> weak(this);
         request_("walletlock", {}, [weak, provider = providerGeneration_](QJsonValue, QString error) {
             if (!weak || weak->providerGeneration_ != provider) return;
-            if (!error.isEmpty()) showHint(weak->account_, error);
+            if (!error.isEmpty()) showHint(weak->account_, saidPlainly(error));
             weak->refreshWallet();
         });
     });
@@ -537,7 +539,7 @@ void WalletAccountPanel::openWithPassphrase()
     if (!weak || !okay || secret.isEmpty() || providerGeneration_ != provider) return;
     request_("walletpassphrase", {secret, 60}, [weak, provider](QJsonValue, QString error) {
         if (!weak || weak->providerGeneration_ != provider) return;
-        showHint(weak->account_, error);
+        showHint(weak->account_, saidPlainly(error));
         if (error.isEmpty()) weak->locked_ = false;
         weak->refreshWallet();
     });
@@ -717,7 +719,7 @@ QWidget* WalletAccountPanel::receivePage()
             if (error.isEmpty() && (!value.isString() || value.toString().isEmpty())) error = "The wallet did not return an address.";
             if (!error.isEmpty()) {
                 setWalletRole(weak->addressState_, "attention");
-                weak->addressState_->setText("No address was created. " + error.left(400));
+                weak->addressState_->setText("No address was created. " + saidPlainly(error).left(400));
                 return;
             }
             weak->label_->clear();
@@ -1142,7 +1144,7 @@ void WalletAccountPanel::readHistory(quint64 generation, std::shared_ptr<History
         if (!weak || weak->refreshGeneration_ != generation || weak->historyReading_ != reading->turn) return;
         if (!error.isEmpty()) {
             weak->historyFailed("History could not refresh: " + error);
-            if (!weak->read_ || weak->read_->entries.empty()) { showHint(weak->historyEmpty_, error); showHint(weak->latestEmpty_, error); }
+            if (!weak->read_ || weak->read_->entries.empty()) { showHint(weak->historyEmpty_, saidPlainly(error)); showHint(weak->latestEmpty_, saidPlainly(error)); }
             return;
         }
         const auto page = value.toArray();
@@ -1771,7 +1773,7 @@ void WalletAccountPanel::refreshWallet()
     const QPointer<WalletAccountPanel> weak(this);
     const auto current = [weak, generation] { return weak && weak->refreshGeneration_ == generation; };
     const auto unreadable = [weak](const QString& error) {
-        showHint(weak->account_, error);
+        showHint(weak->account_, saidPlainly(error));
         weak->sendPage_->setAvailable({});
         weak->setProperty("pgn_wallet_balance_known", false);
     };

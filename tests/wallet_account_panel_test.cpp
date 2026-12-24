@@ -115,6 +115,11 @@ int main(int argc, char** argv)
         wallet.balanceError = "Core RPC error (-28): Loading wallet";
         panel.refreshWallet();
         need(get<QLabel>(panel, "pgn-wallet-balance-hint")->text().startsWith("Last known balance"), "an old balance is called old");
+        wallet.balanceError = "Core RPC read failed (5): Operation canceled";
+        panel.refreshWallet();
+        bool spoken = false;
+        for (auto* label : panel.findChildren<QLabel*>()) { need(!label->text().contains("Core RPC"), "a technical message reaches the user"); spoken |= label->text().contains("answers late"); }
+        need(spoken, "a node that answers late is said in plain words");
         wallet.balanceError.clear();
         panel.refreshWallet();
         need(get<QLabel>(panel, "pgn-wallet-balance-hint")->isHidden(), "and a fresh one is not");

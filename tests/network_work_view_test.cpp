@@ -568,6 +568,19 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  app.processEvents();
  need(covLabel->text().contains("Next unissued: 4, 7, 9"),"the summary lists the next unissued tickets");
  need(reportedTickets==11329&&confirmedTickets==11324,"Mining receives the table total and chain-confirmed total from the same page");
+ {
+  // One click on FIRST MISSING TICKET opens that very ticket, also from My tickets and from the keyboard.
+  auto* open=covered.findChild<QPushButton*>("pgn-first-missing-ticket");auto* search=covered.findChild<QLineEdit*>("pgn-work-ticket-search");auto* rows=covered.findChild<QTableWidget*>("pgn-network-ticket-table");
+  need(open&&search&&rows&&!open->isEnabled(),"without a way to find a ticket by its number, the button waits");
+  covered.setTicketNumberReader([](const QString&,NetworkWorkView::Result done,auto){done({},"Unexpected remote lookup");});
+  need(open->isVisible()&&open->isEnabled()&&open->toolTip().contains("lowest ticket"),"the first missing ticket can be opened");
+  open->click();app.processEvents();
+  need(search->text()=="3"&&rows->rowCount()==1&&rows->item(0,0)->text().contains("3"),"it opens the ticket the chain misses, not the next one to draw");
+  open->click();app.processEvents();need(search->text()=="3"&&rows->rowCount()==1,"a second click changes nothing");
+  search->clear();app.processEvents();QKeyEvent down(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier),up(QEvent::KeyRelease,Qt::Key_Space,Qt::NoModifier);
+  QApplication::sendEvent(open,&down);QApplication::sendEvent(open,&up);app.processEvents();need(search->text()=="3","and from the keyboard");
+  search->clear();app.processEvents();
+ }
  if(!captures.isEmpty()){
   covered.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
   for(int width:{800,1920,1366}){covered.resize(width,900);for(int n=0;n<8;++n)app.processEvents();covered.resize(width,900);for(int n=0;n<8;++n)app.processEvents();const auto image=covered.grab();need(image.width()==width,"capture must have the advertised actual width");need(image.save(QDir(captures).filePath(QString("coverage-%1.png").arg(width))),"qualified coverage widget capture");}
@@ -610,6 +623,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  QPushButton* covRefresh=nullptr;for(auto* button:covered.findChildren<QPushButton*>())if(button->text()=="Refresh")covRefresh=button;
  need(covRefresh,"coverage refresh action exists");covFrame.insert("bestblockhash",QString(64,'b'));covRefresh->click();app.processEvents();
  need(covLabel->text()=="The progress of the search shows here as soon as the node gives it","new branch never keeps stale coverage or invents zero");
+ need(covered.findChild<QPushButton*>("pgn-first-missing-ticket")->isHidden(),"and offers no ticket of the former one");
  covFrame.remove("scientific_coverage");covRefresh->click();app.processEvents();
  need(covLabel->text()=="The progress of the search shows here as soon as the node gives it","older Core without optional summary keeps an honest unavailable state");
  {

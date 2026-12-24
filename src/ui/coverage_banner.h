@@ -7,6 +7,7 @@
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPushButton>
 #include <QToolTip>
 namespace pgn::ui {
 // The band on top of Network work (Alex, 20 Dec 2026): the whole domain, one box per bit length, then the range under
@@ -49,10 +50,15 @@ class CoverageBanner final:public QLabel {
     static constexpr int HeadLine=20,BarTop=28,BarHeight=15,FactLine=58;
 public:
     static constexpr int BandHeight=68;
+    // Laid over its figure: one click opens the first missing ticket in the table (24 Dec 2026).
+    QPushButton* const openFirst=new QPushButton(this);
+    QString firstMissing()const{return coverage_.available?coverage_.firstMissing:QString{};}
     explicit CoverageBanner(QWidget* parent=nullptr):QLabel(parent){
         setFixedHeight(BandHeight);setAlignment(Qt::AlignCenter);setText("The progress of the search shows here as soon as the node gives it");
         motion_.onStep=[this]{if(!motion_.moving())update();else if(!pace_.skip(motion_))update(movingPart());};
         setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#9fc4c4;background:transparent;border:0;}");
+        openFirst->setObjectName("pgn-first-missing-ticket");openFirst->setCursor(Qt::PointingHandCursor);openFirst->setEnabled(false);openFirst->hide();
+        openFirst->setStyleSheet("QPushButton{background:transparent;border:1px solid transparent;border-radius:7px;padding:0;min-width:0;min-height:0;} QPushButton:hover:enabled{border-color:#b78c42;background:rgba(243,198,107,18);} QPushButton:pressed{background:rgba(243,198,107,40);} QPushButton:focus{border-color:#69efc5;}");
     }
     void present(const ScientificCoveragePresentation& coverage){
         // Tickets confirmed since the last reading (Alex, 24 Dec 2026, choice 24A): their digits roll and the bar of the
@@ -61,7 +67,7 @@ public:
         const bool same=coverage_.available&&coverage.available&&coverage.confirmedTickets==coverage_.confirmedTickets&&coverage.firstMissing==coverage_.firstMissing&&coverage.rangeDone==coverage_.rangeDone;
         if(!same)motion_.finish();
         if(grew){before_=coverage_;if(coverage.rangeFrom!=before_.rangeFrom||coverage.rangeDone<before_.rangeDone)before_.rangeDone=coverage.rangeDone;}
-        coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);update();
+        coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);placeFirst();update();
         if(grew)motion_.play(Glide,QEasingCurve::Linear);
     }
     // What each part shows, in plain words and nothing else (Alex, 20 Dec 2026).
@@ -74,6 +80,7 @@ public:
         return "The lowest ticket not confirmed yet.\nTickets are drawn at random, so later ones may already be confirmed.";
     }
 protected:
+    void resizeEvent(QResizeEvent* event)override{QLabel::resizeEvent(event);placeFirst();}
     bool event(QEvent* event)override{
         if(event->type()!=QEvent::ToolTip)return QLabel::event(event);
         const auto* help=static_cast<QHelpEvent*>(event);QToolTip::showText(help->globalPos(),explain(help->pos().x()),this);return true;
@@ -116,6 +123,12 @@ private:
         const auto at=places();QRegion part(at.range-2,BarTop-4,at.right+4,BarHeight+8);
         if(at.counters&&motion_.at()*Glide<Roll+80)part+=QRect(at.tickets,HeadLine+6,at.counters,height()-HeadLine-8);
         return part;
+    }
+    void placeFirst(){
+        const auto at=places();const auto number=firstMissing();const bool shown=at.counters&&!number.isEmpty();
+        openFirst->setVisible(shown);if(!shown)return;
+        openFirst->setGeometry(at.tickets+at.counters/2-8,4,at.counters/2+8,BandHeight-8);
+        openFirst->setAccessibleName("Open the first missing ticket, "+number);openFirst->setToolTip(explain(width())+"\nClick to open it.");
     }
     struct Places{int left,range,right,tickets,counters;};
     Places places()const{
