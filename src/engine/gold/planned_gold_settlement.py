@@ -1013,7 +1013,10 @@ class PlannedGoldSettlement:
         try:
             receipt = self._submit(payload)
         except Exception as error:
-            self._note_gold("refused", payload, reason=error)
+            # A head that moved and a Core that did not answer are not refusals: the same Gold is tried again.
+            event = ("head_changed" if isinstance(error, HeadChanged)
+                     else "not_confirmed" if isinstance(error, CoreObservationError) else "refused")
+            self._note_gold(event, payload, reason=error)
             raise
         self._note_gold("accepted", payload, height=receipt["height"], block=receipt["block"])
         return receipt

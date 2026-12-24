@@ -1940,6 +1940,7 @@ class LightTicketCycle:
         roots = None if intent["membership_root"] is None else (intent["rosette_root"], intent["membership_root"])
         computed = body["computed"]
         start, end = int(computed["start"]), int(computed["end"])
+        said = "the target rose above this gap: offered as a rosette"
         try:
             evidence = build(builder, dict(ticket=body["ticket"], start=str(start), length=str(end - start)), computed, lower)
             claim = rosette_claim(SimpleNamespace(request=intent["request"], scientific_root=root),
@@ -1948,12 +1949,13 @@ class LightTicketCycle:
         except WorkConnectionError as error:
             if (error.observation or {}).get("http_status") != 400:
                 return  # an outage: offered again at the next block
+            said = "the target rose above this gap: the node refused it as a rosette"
         except (OSError, RuntimeError, SubprocessError, WorkServiceUnavailable):
             return
         offered.add((intent["request"], lower))
         for row in computed["best"]:
             if str(row["lower_prime"]) == str(lower):
-                self._note_gold("not_sent", body, row, reason="the target rose above this gap: offered as a rosette")
+                self._note_gold("not_sent", body, row, reason=said)
 
     def _retry_placed_gold(self, parent, intent, builder, audit_handoff, publication_lock, stopping):
         """Recover an interrupted first claim from a live signed report.

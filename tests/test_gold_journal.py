@@ -165,6 +165,14 @@ class NodeJournal(unittest.TestCase):
                          ("refused", "Core refused the signed Gold candidate: bad-gold abababab..."))
         self.assertNotIn(refused["proof"], (self.folder / GoldJournal.FILE).read_text("ascii"))
 
+    def test_a_core_without_an_answer_did_not_refuse(self):
+        core = self.node.rpc
+        self.node.rpc = lambda actor, method, args: None if method == "submitblock" else core(actor, method, args)
+        with self.assertRaises(gold.CoreObservationError):
+            self.settlement.submit(self.node.payload(self.actor, 96))
+        line, = lines(self.folder)
+        self.assertEqual((line["event"], line["reason"]), ("not_confirmed", "Gold inclusion is still unconfirmed"))
+
     def test_the_journal_fails_just_after_the_block_is_accepted(self):
         for height, broken in ((96, refused_folder), (97, full_disk)):
             with self.subTest(broken.__name__):
