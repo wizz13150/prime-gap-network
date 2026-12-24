@@ -52,6 +52,8 @@ void policyCases(){
   need(!rejected.diskExit(disk,false,0),"changed context armed recovery");
  }
  Policy unknown;unknown.explicitStart();need(!unknown.diskExit(false,true,0),"unknown crash armed recovery");
+ need(unknown.crashExit(true,true,0)&&unknown.waiting(),"a node that vanished did not arm its own restart");
+ Policy asked;asked.explicitStart();asked.suppress();need(!asked.crashExit(true,true,0),"a stop asked for was started again");
  Policy mount;mount.explicitStart();mount.diskExit(true,true,0);
  need(!mount.probe(5000,true,false,true,Policy::ResumeWater)&&mount.state()==Policy::State::Attention,"changed mount was not rejected");
  Policy budget;budget.explicitStart();qint64 now=0;
@@ -99,6 +101,9 @@ void evidenceCases(){
  Evidence split;split.feed(fatal.substr(0,31));split.feed(fatal.substr(31));
  need(!split.knownDiskFull(),"disk marker without clean shutdown accepted");split.feed(done,true);
  need(split.knownDiskFull(),"exact current Core disk/full shutdown witness rejected");
+ Evidence vanished;vanished.feed("2026-12-24T09:12:00Z UpdateTip: new best\n",true);need(vanished.crashed(),"a log that stops short is not read as a crash");
+ Evidence ended;ended.feed(done,true);need(!ended.crashed(),"a clean stop was read as a crash");
+ Evidence cause;cause.feed(fatal,true);need(!cause.crashed(),"a known cause was read as a crash");
  Evidence quoted;quoted.feed("peer said: "+fatal+done,true);need(!quoted.knownDiskFull(),"quoted external log text became a cause");
  Evidence crashed;crashed.feed(fatal+"2026-11-11T20:25:15Z [error] A fatal internal error occurred, see debug.log for details: Corrupt database\n"+done,true);
  need(!crashed.knownDiskFull(),"structural fatal was hidden by an earlier disk marker");
@@ -182,6 +187,29 @@ struct CoreRuntimeRecoveryTest {
   core.readRecoveryLog(true);need(!core.faultEvidence_.knownDiskFull(),"unowned missing log was adopted");
  }
 #ifdef Q_OS_WIN
+ // The node dies without a word: started again if it had answered, left with its reason if it never did.
+ static void vanishedNodeStartsAgain(bool served){
+  Fixture f;
+  CoreRuntime core(f.root,nullptr,true,f.runtime);
+  CoreProfilePreparation prepared;
+  prepared.profile=f.profile;prepared.digest=f.profile.executableSha256;
+  core.preparationForTest_=[prepared]{return prepared;};
+  write(f.data+"/inert-memory-once","1");write(f.data+"/inert-crash","1");
+  auto until=[](const auto& observed,const char* reason){
+   QElapsedTimer timer;timer.start();
+   while(timer.elapsed()<8000&&!observed())settle(40);
+   need(observed(),reason);
+  };
+  core.launch();
+  until([&]{return core.processId()>0&&QFileInfo::exists(f.data+"/inert-starts.txt");},"private Core did not start");
+  core.clock_.stop();core.connected_=served;
+  write(f.data+"/inert-exit-now","1");
+  until([&]{return !core.processAlive();},"private Core did not crash");
+  core.recoveryClock_.stop();
+  need(core.recovery_.waiting()==served,served?"a node that vanished stays stopped":"a node that never answered is started again and again");
+  core.suspendRecoveryForMaintenance();
+  settle(650);
+ }
  static void memoryCrashRecovery(){
   Fixture f;
   CoreRuntime core(f.root,nullptr,true,f.runtime);
@@ -481,6 +509,7 @@ int main(int argc,char** argv){
    gate.setInterval(30);
    QObject::connect(&gate,&QTimer::timeout,&application,[data]{
     if(!QFileInfo::exists(data+"/inert-exit-now"))return;
+    if(QFileInfo::exists(data+"/inert-crash"))ExitProcess(0xC0000005u);
     write(data+"/testnet/debug.log","2026-11-20T20:18:40Z [error] Out of memory. Terminating.\n",true);
     ExitProcess(0xC0000409u);
    });
@@ -501,6 +530,8 @@ int main(int argc,char** argv){
   pgn::wallet::CoreRuntimeRecoveryTest::recheckRebuild(false);
   pgn::wallet::CoreRuntimeRecoveryTest::otherStopsNeverRebuild();
   pgn::wallet::CoreRuntimeRecoveryTest::memoryCrashRecovery();
+  pgn::wallet::CoreRuntimeRecoveryTest::vanishedNodeStartsAgain(true);
+  pgn::wallet::CoreRuntimeRecoveryTest::vanishedNodeStartsAgain(false);
   pgn::wallet::CoreRuntimeRecoveryTest::recycledNumber();
   pgn::wallet::CoreRuntimeRecoveryTest::diskFullRecovery();
 #endif

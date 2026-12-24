@@ -534,6 +534,8 @@ bool CoreRuntime::processAlive(){
   const auto databaseFailure=confirmedExit&&exitKindAllowed&&same?faultEvidence_.databaseFailure():CoreDatabaseFailure::None;
   const bool recheckRefused=confirmedExit&&exitKindAllowed&&same&&faultEvidence_.nativeRecheckRejected()&&
    strandedForkGenesis(profile_.genesisHash);
+  // A node that never answered is a refused start: its reason is shown, it is not tried again.
+  const bool crashed=confirmedExit&&!stopping_&&!stopWanted_&&(connected_||recovery_.starts()>0)&&faultEvidence_.crashed();
   ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=false;checking_=false;stopping_=stopWanted_=false;walletChecking_=walletReady_=false;
   peerBootstraps_.clear();walletManager_->invalidate();
   const auto startupError=confirmedExit&&exitKindAllowed?readCapturedLog(startupErrorLog_,4096):std::nullopt;
@@ -583,6 +585,10 @@ bool CoreRuntime::processAlive(){
     QString("Core detected corruption in the local block index. The index must be recovered before synchronization can resume.");
    setLinkState(CoreLinkState::Stopped,reason);
    report(reason);
+  }else if(!dataDirectoryRefused&&recovery_.crashExit(crashed,same,recoveryTime_.elapsed())){
+   departedOwner_=departed;recoveryClock_.start();
+   setLinkState(CoreLinkState::Stopped,"The node stopped by itself. Horizon starts it again in a few seconds; your wallet is safe.");
+   report("CORE STOPPED BY ITSELF · automatic recovery is armed");
   }else{
    recoveryClock_.stop();
    if(recovery_.state()==CoreRecoveryPolicy::State::Suppressed)

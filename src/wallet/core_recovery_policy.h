@@ -47,6 +47,11 @@ public:
  bool memoryExit(bool knownOutOfMemory,bool sameContext,std::int64_t now){
   return resourceExit(knownOutOfMemory,sameContext,now,State::WaitingMemory);
  }
+ // The node vanished while it was serving, and nothing in its log says why. The start waits like
+ // the others: owner gone, disk with room, three probes, and three starts until it holds a minute.
+ bool crashExit(bool knownCrash,bool sameContext,std::int64_t now){
+  return resourceExit(knownCrash,sameContext,now,State::WaitingDisk);
+ }
  // One fresh observation per completed probe. Unknown space/presence never
  // authorizes a launch. A changed identity closes this recovery episode.
  bool probe(std::int64_t now,bool fresh,bool sameContext,bool ownerAbsent,std::int64_t available,bool memoryReady=false){
@@ -124,6 +129,10 @@ public:
  bool nativeRecheckRejected()const{
   return usable_&&nativeRecheck_&&corruptedBlockDatabase_&&recheckShutdown_&&!disk_&&!memory_&&!otherFatal_&&!databaseCorruption_;
  }
+ // Neither a cause Horizon knows, nor a stop somebody asked for ("Shutdown done" ends those).
+ bool crashed()const{
+  return usable_&&!ended_&&!disk_&&!memory_&&!otherFatal_&&!databaseCorruption_&&!nativeRecheck_;
+ }
  bool usable()const{return usable_;}
 private:
  void line(std::string_view text){
@@ -163,10 +172,11 @@ private:
   }
   if(stamped&&error&&prefix("Native recheck at height ")){nativeRecheck_=true;corruptedBlockDatabase_=recheckShutdown_=false;}
   if(stamped&&!error&&nativeRecheck_&&text=="Corrupted block database detected."){corruptedBlockDatabase_=true;recheckShutdown_=false;}
+  if(text=="Shutdown done")ended_=true;
   if(text=="Shutdown done"&&(disk_||databaseCorruption_))shutdown_=true;
   if(stamped&&corruptedBlockDatabase_&&text=="Shutdown done")recheckShutdown_=true;
  }
- bool usable_{true},disk_{},otherFatal_{},shutdown_{},databaseCorruption_{},memory_{};
+ bool usable_{true},disk_{},otherFatal_{},shutdown_{},databaseCorruption_{},memory_{},ended_{};
  bool nativeRecheck_{},corruptedBlockDatabase_{},recheckShutdown_{};
  CoreDatabaseFailure databaseFailure_{CoreDatabaseFailure::None};
  std::string pending_;
