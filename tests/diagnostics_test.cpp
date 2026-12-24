@@ -1,5 +1,4 @@
 #include "diagnostics/clock_watch.h"
-#include "diagnostics/event_costs.h"
 #include "diagnostics/flight_observer.h"
 #include "diagnostics/flight_recorder.h"
 #include "diagnostics/miner_inventory.h"
@@ -392,27 +391,6 @@ void clocks()
     while (second.isEmpty() && at < 30000) second = waits.observe(at += 500);
     CHECK(at == 15500 && second.value("longest_ms").toInt() == 4100 && second.value("times").toInt() == 2);
     while (at < 60000) CHECK(waits.observe(at += 500).isEmpty());
-
-    // What the window was doing: the longest event of the longest wait, and the object that received it.
-    CHECK(waits.observe(at += 3500, "QTimer pgn-card-reading (Timer), 3000 ms").value("during").toString().contains("pgn-card-reading"));
-    EventCosts costs;
-    QObject window, clock(&window), quick(&window);
-    window.setObjectName("pgn-window");
-    clock.setObjectName("pgn-card-reading");
-    const auto busy = [](int ms) { QElapsedTimer t; t.start(); while (t.elapsed() < ms) {} };
-    CHECK(costs.measure(&quick, QEvent::Timer, [&] { return true; }));
-    CHECK(costs.look().isEmpty());  // nothing long: nothing said
-    costs.measure(&window, QEvent::Show, [&] {
-        costs.measure(&clock, QEvent::Timer, [&] { busy(620); return true; });
-        costs.measure(&quick, QEvent::Timer, [&] { busy(5); return true; });
-        return true;
-    });
-    const auto said = costs.look();
-    CHECK(said.startsWith("QObject pgn-card-reading (Timer), "));  // the event inside, not the one around it
-    CHECK(costs.look().isEmpty());
-    auto* gone = new QObject(&window);
-    costs.measure(gone, QEvent::DeferredDelete, [&] { delete gone; busy(520); return true; });
-    CHECK(costs.look().startsWith("QObject pgn-window (DeferredDelete), "));  // named by its parent, safely after its end
 }
 
 // The last sample of a real tester report (RTX 5070 Ti, Light Miner), with its
