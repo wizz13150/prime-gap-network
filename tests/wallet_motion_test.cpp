@@ -501,7 +501,28 @@ int main(int argc, char** argv)
         picture(window, "36-look-alike-stays");
         drawn("36A field", payee);
 
-        // ---- 37A. The copy of a backup and its check ----------------------------
+        // ---- 37A. The padlock moves when the wallet has answered; the copy and its check ----------------------------
+        auto* chip = static_cast<WalletLockChip*>(see(window, "pgn-wallet-protection"));
+        core.locked = true;
+        panel->resetDisplayedWallet();
+        read();
+        need(chip->text() == "Locked" && !chip->movement().moving(), "the first reading of the lock is no event");
+        picture(window, "37-locked");
+        core.locked = false;
+        core.unlocked = true;
+        need(chip->text() == "Locked" && !chip->movement().moving(), "before the answer the padlock is closed");
+        read();
+        need(chip->text() == "Unlocked" && chip->movement().moving(), "the wallet says that it is open: the padlock opens");
+        chip->movement().hold(170);
+        picture(window, "37-opens");
+        chip->movement().play(WalletLockChip::OpenMs);
+        cost("37A padlock", chip, [&] { return chip->movement().moving(); });
+        picture(window, "37-unlocked");
+        core.unlocked = false;
+        core.locked = true;
+        read();
+        need(chip->movement().moving() && chip->text() == "Locked", "and closes");
+        core.locked = false;
         std::function<void(QJsonValue, QString)> copied;
         WalletBackupService service;
         service.chain = "test";
@@ -529,6 +550,39 @@ int main(int argc, char** argv)
         drawn("37A copy", copy);
         picture(window, "37-copy-saved");
         backup->close();
+
+        // ---- 38A. The export: the pages read, then one check --------------------------------------------------------
+        core.entries = {};
+        for (int i = 0; i < 730; ++i) core.entries.append(FakeCore::entry("receive", coin, mine, now - i * 700, 300 + i, QString::number(0xb0000 + i, 16).rightJustified(64, '2')));
+        core.tip += "+";
+        panel->resetDisplayedWallet();
+        read();
+        history();
+        settle(200);
+        auto* card = static_cast<WalletExportCard*>(window.findChild<QWidget*>("pgn-wallet-export-card"));
+        need(card && !card->isVisible(), "no card before an export");
+        panel->chooseExport = [&] { return home.path() + "/history.csv"; };
+        click(window, "pgn-wallet-history-export");
+        until([&] { return card->isVisible() && card->words().endsWith("exported"); }, 5000, "the file is written");
+        need(card->words() == "730 entries exported" && QFileInfo::exists(home.path() + "/history.csv"), "the check comes with the file on the disk");
+        card->movement().hold(210);
+        picture(window, "38-saved");
+        card->movement().play(WalletExportCard::StepMs);
+        cost("38A card", card, [&] { return card->movement().moving(); });
+        picture(window, "38-after");
+        drawn("38A card", card);
+        until([&] { return !card->isVisible(); }, 8000, "the card goes away by itself");
+        panel->chooseExport = [&] { return home.path() + "/no such folder/history.csv"; };
+        click(window, "pgn-wallet-history-export");
+        until([&] { return card->isVisible() && card->words() == "Not exported"; }, 5000, "a file that can't be written is not checked");
+        picture(window, "38-refused");
+        // The pages, one by one, as a slower node gives them.
+        card->forget();
+        for (const int read : {200, 400, 600}) { card->page(read); card->movement().finish(); }
+        card->movement().play(WalletExportCard::StepMs);
+        card->movement().hold(140);
+        picture(window, "38-pages");
+        card->forget();
 
         // ---- 39A. A command and its answer --------------------------------------------------------------------------
         WalletConsoleView::Reply reply;
