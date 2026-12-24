@@ -25,9 +25,10 @@ inline void pass(int ms) { QElapsedTimer t; t.start(); do { qApp->processEvents(
 class Paints : public QObject {
 public:
     explicit Paints(QWidget* on) : on_(on) { on->installEventFilter(this); }
-    int count{}, whole{}; qint64 total{}, worst{}; QRegion last;
-    void reset() { count = whole = 0; total = worst = 0; }
+    int count{}, whole{}; qint64 total{}, worst{}, wide{}; QRegion last;
+    void reset() { count = whole = 0; total = worst = wide = 0; }
     double mean() const { return count ? total / 1e6 / count : 0; }
+    double wholeMean() const { return whole ? wide / 1e6 / whole : 0; }
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
@@ -39,7 +40,7 @@ protected:
         QCoreApplication::sendEvent(watched, event);
         const auto took = t.nsecsElapsed();
         // The painting of a part belongs to a movement; the whole widget may have its own beat.
-        if (all) ++whole; else { ++count; last = region; total += took; worst = std::max(worst, took); }
+        if (all) { ++whole; wide += took; } else { ++count; last = region; total += took; worst = std::max(worst, took); }
         inside_ = false;
         return true;
     }
