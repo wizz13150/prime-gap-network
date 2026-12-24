@@ -1142,6 +1142,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // The last page known shows at once; the node's own answer then replaces it (Alex, 23 Dec 2026).
   if(goldOnlyTestnet)lastWorkPage->whenRead([lastWorkPage,installedGenesis,view=QPointer<pgn::ui::NetworkWorkView>(networkWork)]{
    if(view)view->showKept(lastWorkPage->alone(installedGenesis,QDateTime::currentSecsSinceEpoch()));});
+  if(goldOnlyTestnet)QObject::connect(&app,&QCoreApplication::aboutToQuit,networkWork,[lastWorkPage]{lastWorkPage->flush();});
   // The tickets and the chat tell the same thing of the node of this computer.
   if(useLocalCore&&goldOnlyTestnet)networkWork->nodeTrouble=[&inspectWallet,presence=std::make_shared<pgn::ui::NodePresence>()]{
    return inspectWallet?presence->trouble(presence->observe(inspectWallet),inspectWallet->property("pgn_core_link_detail").toString()):QString{};};
@@ -1710,6 +1711,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      records=QJsonArray{QJsonValue(QJsonArray{gold.height,QString::number(gold.merit,'f',2),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()})};
     showRecordBlocks(records);}
    if(weak)weak->setChainGolds(std::move(golds));};
+  // What the Explorer and the rosettes of tab 02 showed before closing is there again before the node answers (Alex, 24 Dec 2026).
+  if(goldOnlyTestnet)explorer->openKept(installedGenesis);
   explorer->wantRewards();
  }
  std::function<QString()> currentNameTip;
