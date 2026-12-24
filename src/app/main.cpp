@@ -1138,8 +1138,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    return frame.value("work_role")=="search"&&!positions.isEmpty()&&positions!="0"?frame.value("request_id").toString():QString{};};
   networkWork->latestPageReader=[workReader](int offset,auto done){workReader(offset,{},std::move(done),true);};
   // The Explorer shows every ticket in progress: one reading of the whole list, never a reading of it for each page.
-  networkWork->wholeListReader=[workGateway=goldOnlyTestnet?gatewayStatus:lightStatus](int most,bool known,std::function<bool()> heard,std::function<void(QJsonObject,QString)> done){
-   if(!workGateway||!workGateway->ready())return false;workGateway->readWorkList(most,known,std::move(heard),std::move(done));return true;};
+  networkWork->wholeListReader=[workGateway=goldOnlyTestnet?gatewayStatus:lightStatus](int most,qint64 held,std::function<bool()> heard,std::function<void(QJsonObject,QString)> done){
+   if(!workGateway||!workGateway->ready())return false;workGateway->readWorkList(most,held,std::move(heard),std::move(done));return true;};
   if(useLocalCore)networkWork->localPageReader=localPage;
   if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
   else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){
@@ -1660,7 +1660,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::BlockExplorerView::PublicRecords list;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return list;list.readAt=QDateTime::fromString(known.observedUtc,Qt::ISODateWithMs);list.source=known.sourceUrl;
    for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(it.value().size()>1){list.merits.insert(it.key(),pgn::ui::rewards::detail::merit(it.key(),it.value()));list.starts.insert(it.key(),it.value());}
    return list;};
-  if(networkWork)explorer->readWorkList=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int most,bool known,std::function<bool()> heard,pgn::ui::BlockExplorerServices::Reply done){return work&&work->wholeListReader&&work->wholeListReader(most,known,std::move(heard),std::move(done));};
+  if(networkWork)explorer->readWorkList=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int most,qint64 held,std::function<bool()> heard,pgn::ui::BlockExplorerServices::Reply done){return work&&work->wholeListReader&&work->wholeListReader(most,held,std::move(heard),std::move(done));};
   if(networkWork&&networkWork->localPageReader)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int offset,pgn::ui::BlockExplorerServices::Reply done){if(work&&work->localPageReader)work->localPageReader(offset,std::move(done));else done({},"no verified node answers yet");};
   if(networkWork){
    // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).

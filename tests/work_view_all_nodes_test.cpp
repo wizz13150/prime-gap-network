@@ -53,6 +53,8 @@ struct Node
     int status = 200;
     int pages = 0;
     bool grows = false;   // one more ticket at each page asked
+    int drip = 0;         // milliseconds between two pieces of a page; the page comes in five pieces
+    bool cut = false;     // the first piece only
     QSslServer server;
 
     Node(const QSslConfiguration& tls)
@@ -75,8 +77,18 @@ struct Node
                         QJsonDocument::fromJson(buffer->mid(split + 4)).object())).toJson(QJsonDocument::Compact);
                     buffer->clear();
                     const int code = isStatus ? 200 : status;
-                    socket->write("HTTP/1.1 " + QByteArray::number(code) + " X\r\nContent-Type: application/json\r\n"
-                                  "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    const QByteArray answer = "HTTP/1.1 " + QByteArray::number(code) + " X\r\nContent-Type: application/json\r\n"
+                                  "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
+                    if (drip && !isStatus && !isBacklog) {
+                        const auto piece = answer.size() / 5 + 1;
+                        for (int k = 0; k < (cut ? 1 : 5); ++k)
+                            QTimer::singleShot(k * drip, socket, [socket, answer, piece, k] {
+                                socket->write(answer.mid(k * piece, piece));
+                                if (k == 4) socket->disconnectFromHost();
+                            });
+                        return;
+                    }
+                    socket->write(answer);
                     socket->disconnectFromHost();
                 };
                 QObject::connect(socket, &QIODevice::readyRead, socket, receive);
@@ -164,17 +176,19 @@ public:
     }
 
     // The whole list in one reading, as the Block Explorer asks it. stop: the reader leaves after so many pages.
+    qint64 last = 0;   // the list the caller holds
     QJsonObject list(QString& error, bool known = false, int stop = -1)
     {
         QEventLoop loop;
         QJsonObject result;
         bool done = false;
         int heard = 0;
-        status->readWorkList(5000, known, [&] { if (stop >= 0 && heard >= stop) { QTimer::singleShot(300, &loop, &QEventLoop::quit); return false; } ++heard; return true; },
+        status->readWorkList(5000, known ? last : 0, [&] { if (stop >= 0 && heard >= stop) { QTimer::singleShot(300, &loop, &QEventLoop::quit); return false; } ++heard; return true; },
                              [&](QJsonObject value, QString issue) { result = value; error = issue; done = true; loop.quit(); });
         QTimer::singleShot(15000, &loop, &QEventLoop::quit);
         if (!done) loop.exec();
         if (!done) error = "no answer";
+        if (result.contains("list")) last = result.value("list").toInteger();
         return result;
     }
 
@@ -316,7 +330,17 @@ int main(int argc, char** argv)
       check(error.isEmpty() && list.value("missing").toString().contains("changed") && list.value("leases").toArray().size() == 100 && a.pages == 4, QString("a list that moves at each page: %1 tickets, %2 requests, %3").arg(list.value("leases").toArray().size()).arg(a.pages).arg(list.value("missing").toString())); }
     { // One node of two does not answer: its tickets are missing, and the reader knows that the nodes are not the same.
       Node a(tls), b(tls); fill(a, 1, 4, 100); fill(b, 2, 4, 100); Horizon h({a.origin(), b.origin()}, certificate); QString error; const auto both = h.list(error).value("nodes"); b.server.close(); const auto one = h.list(error, true);
-      check(error.isEmpty() && both == "0,1" && one.value("nodes") == "0" && !one.value("same").toBool(), "the reader is not told that a node left"); }
+      check(error.isEmpty() && both == "0,1" && one.value("nodes") == "0" && !one.value("same").toBool(), "the reader is not told that a node left");
+      check(one.value("absent").toInt() == 1 && one.value("asked").toInt() == 2, "a node that gave nothing is not counted as absent"); }
+    { // The reader shows a list read elsewhere meanwhile: "same" would keep it for this one.
+      Node a(tls); fill(a, 1, 4, 100); Horizon h({a.origin()}, certificate); QString error; h.list(error); const auto first = h.last; h.last = 0; h.list(error); h.last = first;
+      check(h.list(error, true).contains("leases"), "an older list is said to be the current one"); check(h.list(error, true).value("same").toBool(), "the current list is read again"); }
+    { // Slow, refused, gone: three different things.
+      Node a(tls); fill(a, 1, 4, 100); Horizon h({a.origin()}, certificate); QString error; QElapsedTimer t; a.drip = 1000; t.start(); auto list = h.list(error);
+      check(error.isEmpty() && list.value("leases").toArray().size() >= 4 && t.elapsed() > 3500, QString("a page that takes %1 ms to come in is cut: %2").arg(t.elapsed()).arg(error));
+      a.cut = true; t.restart(); list = h.list(error); check(!error.isEmpty() && !list.value("answered").toBool() && t.elapsed() < 5000, QString("a page that stops coming in is waited for %1 ms").arg(t.elapsed()));
+      a.cut = false; a.drip = 0; a.status = 503; list = h.list(error); check(!error.isEmpty() && list.value("answered").toBool(), "a refusal is taken for a silence");
+      a.status = 200; a.server.close(); list = h.list(error); check(!error.isEmpty() && !list.value("answered").toBool(), "a node that is gone is said to answer"); }
     // Alex, 20 Dec 2026: at the start Horizon knows one node. Its reservation and its signed report were two rows of the
     // same ticket (1657 and 1790, grey and orange), in the order of their hours.
     for (const int nodes : {1, 2}) {

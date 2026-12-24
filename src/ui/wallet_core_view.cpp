@@ -287,7 +287,7 @@ public:
   runtime_->onLinkState=[this](pgn::wallet::CoreLinkState state,const QString& detail){
    const auto key=pgn::wallet::coreLinkKey(state);
    setProperty("pgn_core_link_state",key);setProperty("pgn_core_link_detail",detail);
-   if(state!=pgn::wallet::CoreLinkState::Ready)networkExplorer_->nodeQuiet();
+   networkExplorer_->nodeLink(state);
    auto history=property("pgn_core_link_transitions").toJsonArray();
    const QJsonObject event{{"state",key},{"detail",detail},{"observed_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}};
    history.append(event);
