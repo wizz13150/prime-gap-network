@@ -10,6 +10,7 @@
 #include "app/horizon_first_run.h"
 #include "app/horizon_first_run_core.h"
 #include "ui/first_run_overlay.h"
+#include "ui/first_start_card.h"
 #include "wallet/existing_wallet_discovery.h"
 #include "wallet/managed_core_profile.h"
 #include "app/horizon_light_configuration.h"
@@ -3849,6 +3850,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     ready->stop();ready->deleteLater();if(showWallet){major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();}else{pgn->setChecked(true);tabs->setCurrentWidget(community);}
    });ready->start();});
  }
+ // Only after the assistant of a first start: the same steps, now followed for real (model 47A).
+ if(firstRunWindow)new pgn::ui::FirstStartCard(major,useLocalCore,[&window,canvas,inspectWallet,useLocalCore]{return pgn::ui::readFirstStart(&window,canvas,inspectWallet,useLocalCore,QSettings());});
  markStartup(5,"Opening the main window");
  QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork]{
   markStartup(6,"Interface ready");

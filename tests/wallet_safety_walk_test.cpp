@@ -50,8 +50,20 @@ QJsonObject exact(const QJsonObject& fields) { return {{"_pgn_atomic", fields}};
 
 // A computer without memory: the allocation chosen fails, once, as HorizonApplication lets it pass.
 static int memoryLeft = -1, memoryAsked = 0;
+// Horizon's own requests only. On Windows this operator serves Horizon and not Qt, which has its own; on Linux it would
+// serve Qt too, and Qt does not go on after a refusal inside it: the program stopped in Qt's list of events, whatever
+// Horizon did (24 Dec 2026, the same on 3badef0c). So Qt is never refused, there either.
+#if defined(__linux__)
+extern "C" const char __executable_start, etext;
+#define PGN_CALLER __builtin_return_address(0)
+static bool askedByHorizon(const void* caller) { return caller >= &__executable_start && caller < &etext; }
+#else
+#define PGN_CALLER nullptr
+static bool askedByHorizon(const void*) { return true; }
+#endif
 void* operator new(std::size_t size)
 {
+    if (!askedByHorizon(PGN_CALLER)) { if (void* place = std::malloc(size ? size : 1)) return place; throw std::bad_alloc(); }
     ++memoryAsked;
     if (memoryLeft > 0 && --memoryLeft == 0) { memoryLeft = -1; throw std::bad_alloc(); }
     if (void* place = std::malloc(size ? size : 1)) return place;

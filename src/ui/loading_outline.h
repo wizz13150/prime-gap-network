@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/calm_motion.h"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -95,7 +96,7 @@ public:
         setGeometry(button_->rect());
         raise();
         show();
-        frame_.start();
+        turn();
         update();
     }
 
@@ -103,7 +104,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (watched == button_) {
-            if (event->type() == QEvent::Show) { poll_.start(); if (!shown_.isEmpty()) { moved_.start(); frame_.start(); } }  // nobody watched it while hidden
+            if (event->type() == QEvent::Show) { poll_.start(); if (!shown_.isEmpty()) { moved_.start(); turn(); } }  // nobody watched it while hidden
             else if (event->type() == QEvent::Hide) { poll_.stop(); frame_.stop(); }
             else if (event->type() == QEvent::Resize) setGeometry(button_->rect());
         }
@@ -113,7 +114,8 @@ protected:
     {
         // Same amber, same breath and same moving light as a starting card of tab 01.
         const auto now = QDateTime::currentMSecsSinceEpoch();
-        const double pulse = .5 + .5 * std::sin(double(now % 1400) / 1400. * 2. * 3.14159265358979323846);
+        const bool calm = calmMotion();
+        const double pulse = calm ? .8 : .5 + .5 * std::sin(double(now % 1400) / 1400. * 2. * 3.14159265358979323846);
         const auto amber = [](int alpha) { QColor color("#ffbd69"); color.setAlpha(alpha); return color; };
         const QRectF box = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
         const double radius = std::min(8., box.height() / 2);
@@ -129,6 +131,7 @@ protected:
         }
         painter.setPen(QPen(amber(qRound(70 + 110 * pulse)), 1.6));
         painter.drawPath(outline);
+        if (calm) return;  // the step is written and framed: nothing has to turn
         const double length = outline.length(), tail = std::min(70., length * .25);
         const double head = double(now % 1600) / 1600.;
         // From the tail to the head in opaque tones: translucent pieces would show every joint as a bead.
@@ -144,6 +147,7 @@ protected:
     }
 
 private:
+    void turn() { if (!calmMotion()) frame_.start(); }
     // The outline takes the place of the button's own frame, whose corners are not as round and would show around it.
     void clearButton()
     {

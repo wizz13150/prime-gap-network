@@ -11,6 +11,7 @@
 #include <QTableWidget>
 #include <QThread>
 #include <iostream>
+#include "paints_at_rest.h"
 int main(int argc,char** argv){
  QApplication app(argc,argv);pgn::ui::ComponentVersionsContext context;context.fetchOnOpen=false;
  if(argc>=3&&QString::fromLocal8Bit(argv[1])=="--profile-rebind"){
@@ -135,6 +136,7 @@ int main(int argc,char** argv){
  button->swapMotion().hold(90);button->lightMotion().hold(300);shoot("maj-verification-1");button->swapMotion().finish();button->lightMotion().hold(760);shoot("maj-verification-2");
  status->presentPublished(signedCatalog);if(button->lightMotion().moving()||!button->swapMotion().moving())return 21;
  settle();const auto rest=updates->grab().toImage();
+ if(PaintsAtRest::during(updates,1000)!=0)return 31;
  status->presentPublished(signedCatalog);if(button->swapMotion().moving())return 22;
  auto older=signedCatalog;auto rows=older.value("components").toArray();auto first=rows[0].toObject();first.insert("version","2026.12.30.1");rows[0]=first;older.insert("components",rows);
  status->presentPublished(older);button->swapMotion().hold(200);shoot("maj-disponible");settle();shoot("maj-disponible-fin");
@@ -152,6 +154,7 @@ int main(int argc,char** argv){
  dialog->setProperty("pgn_update_progress",QVariant{});install->show();install->setEnabled(true);app.processEvents();
  if(updates->text()!="Updates · ready to install")return 28;
  button->swapMotion().hold(200);shoot("maj-pret");settle();shoot("maj-pret-fin");
+ if(PaintsAtRest::during(updates,1000)!=0)return 32;
  install->hide();app.processEvents();if(updates->text()!="Updates · 1 available")return 29;
  status->presentPublished(signedCatalog);settle();if(updates->grab().toImage()!=rest)return 30;
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));window.resize(1280,60);app.processEvents();if(!window.grab().save(QString::fromLocal8Bit(argv[1])+"/component-footer.png"))return 5;}

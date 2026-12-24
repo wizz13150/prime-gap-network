@@ -23,6 +23,7 @@
 #include "science/own_reports.h"
 #include "science/published_gaps_json.h"
 #include "ui/number_lens_bridge.h"
+#include "ui/node_presence.h"
 #include "ui/xlsx_file.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/revealed_corpus.h"
@@ -1178,7 +1179,6 @@ private:
 
 #ifdef Q_OS_WIN
 #include "ui/audit3d/audit_native_surface.h"
-#include "ui/node_presence.h"
 
 #include <QCoreApplication>
 

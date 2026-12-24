@@ -2,6 +2,7 @@
 #include "ui/memory_benchmark_view.h"
 #include "ui/position_formats.h"
 #include "ui/empty_hint.h"
+#include "ui/screen_motion.h"
 #include "telemetry.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -53,6 +54,7 @@ public:
         results_->setHorizontalHeaderLabels({"Point","Policy / requested MHz","Actual memory MHz","Actual core MHz","Native positions/s","Source seconds","Observed UTC","Clock limits"});
         results_->setEditTriggers(QAbstractItemView::NoEditTriggers);results_->verticalHeader()->hide();
         results_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);results_->horizontalHeader()->setStretchLastSection(true);box->addWidget(results_,1);
+        trial_=new screens::RowArrival(results_);
         new EmptyHint(results_,"Every trial appears here as it is measured.");
         timer_=new QTimer(this);timer_->setSingleShot(true);
         connect(timer_,&QTimer::timeout,this,[this]{
@@ -158,6 +160,7 @@ private:
                 sample.nativeAccountingVerified?QString::number(double(sample.sourceEndNs-sample.sourceBeginNs)/1e9,'f',3):QStringLiteral("Unavailable"),sample.observedUtc.toUTC().toString(Qt::ISODateWithMs),
                 sample.clockLimitReasons.isEmpty()?QStringLiteral("Unavailable"):sample.clockLimitReasons};
             for(int i=0;i<cells.size();++i)guard->results_->setItem(row,i,new QTableWidgetItem(cells[i]));
+            guard->trial_->arrive(QRectF(0,guard->results_->rowViewportPosition(row),guard->results_->viewport()->width(),guard->results_->rowHeight(row)),QColor(rejected?"#ffad4a":"#69efc5"));
             guard->refreshGroups();
             guard->publish(false);
             if(!guard->saveError_.isEmpty()){guard->finish("Cannot checkpoint benchmark evidence: "+guard->saveError_);return;}
@@ -209,7 +212,7 @@ private:
     struct ObservedTarget {MemoryBenchmarkTarget target;QDateTime utc;};QHash<QString,ObservedTarget> sources_;QComboBox* devices_{};
     QSpinBox *minimum_{},*maximum_{},*count_{};
     mining::MemoryBenchmarkSearch search_;std::shared_ptr<MemoryBenchmarkExecutor> executor_;
-    QPushButton *start_{},*cancel_{};QLabel *status_{},*groupSummary_{};QTableWidget *results_{},*groups_{};QTimer* timer_{};
+    QPushButton *start_{},*cancel_{};QLabel *status_{},*groupSummary_{};QTableWidget *results_{},*groups_{};screens::RowArrival* trial_{};QTimer* timer_{};
 };
 }
 QWidget* createMemoryBenchmarkView(const QString& root,QWidget* parent){return new MemoryView(root,parent);}

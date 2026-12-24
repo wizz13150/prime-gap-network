@@ -386,7 +386,9 @@ tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{backg
 .rail-folded #lens-rail{padding:6px 4px;overflow:hidden}
 .rail-folded #lens-rail-list{display:none}
 .rail-folded #lens-rail .rail-fold{margin:0 auto}.rail-folded #lens-rail .rail-fold svg{transform:scaleX(-1)}
-</style><style>.pgn-boot main.shell{visibility:hidden}</style><script>// The browser paints its first markup (title band and the old top tabs)
+</style><style>.pgn-boot main.shell{visibility:hidden}
+.lens-reading .pane:not([hidden]) .plate:has(svg[role="img"]){background-image:linear-gradient(var(--green),var(--green));background-repeat:no-repeat;background-size:var(--lens-read,0%) 3px;transition:background-size .25s linear}
+.lens-read .pane:not([hidden]) .plate:has(svg[role="img"]){animation:lens-read-end .5s ease-in forwards}@keyframes lens-read-end{from{background-size:100% 3px}to{background-size:100% 0}}</style><script>// The browser paints its first markup (title band and the old top tabs)
 // long before the scripts at the end turn it into the hosted layout with its rail (W4, Alex 9 Dec). Inside
 // Horizon the shell stays hidden on the dark background until the whole page is parsed; a browser shows it at once.
 (() => { const root = document.documentElement; if (typeof window.chrome?.webview?.postMessage !== "function") return;
@@ -2161,7 +2163,7 @@ show(location.hash.slice(1));
       ", which keeps the density 1/ln x; its tail is sampled over 20,000 windows. Null models simulate as many maxima as there are ranges, with the same seed every time."];
     if (p.source === "chain")
       out.push("A near miss is published when its merit reaches the target minus 3. Each range's list is read as complete above the smallest published gap (" +
-        count(c.publication_floor) + "): for r above what its report published, the fit uses that floor. Claims arrive over several blocks, so ranges with a gap published in the last " +
+        count(c.publication_floor) + "): for r above what its report published, the fit uses that floor. The gaps of a range are published over several blocks, so ranges with a gap published in the last " +
         (c.recent_blocks || 20) + " blocks are left out.");
     out.push('References: <a href="https://arxiv.org/abs/1401.6959">Kourbatov 2014, Gumbel limit in Cramér\'s model</a> · ' +
       '<a href="https://cs.uwaterloo.ca/journals/JIS/VOL16/Kourbatov/kourbatov3.html">Kourbatov 2013</a> · ' +
@@ -6428,6 +6430,30 @@ show(location.hash.slice(1));
     const o = store.own, say = (x, where, wait) => x.status === "ready" ? plural(x.gaps.length, "gap") + " in " + plural(x.byTicket.size, "ticket") + where : x.status === "unavailable" ? x.error || "Not available here." : wait;
     set("card-gaps", say(c, ", with both primes, merit and block.", "Reading the blocks of the chain…")); { const e = byId("card-gaps-block"); if (e) { e.hidden = c.status !== "ready"; if (c.status === "ready") set("card-gaps-block", "Read up to block " + n0(c.meta.height) + ". A file always reads the newest blocks first."); } } set("card-own", o.status === "ready" && !o.gaps.length ? "No gap of this computer yet. Those of your first mined range will come here." : say(o, " of this computer.", "Reading your reports…"));
   }
+  // Every published gap at its merit, in the order of the blocks, under the line of the record.
+  let climbed = null;   // a better gap just came: {at, lower, from}
+  const race = s => {
+    const top = best(s); if (!top || s.gaps.length < 2) return "";
+    const low = floor(s), first = s.gaps.reduce((m, g) => Math.min(m, g.height), Infinity), span = s.gaps.reduce((m, g) => Math.max(m, g.height), 0) - first;
+    const X = (g, i) => 12 + 350 * (span ? (g.height - first) / span : i / (s.gaps.length - 1)), Y = m => 92 - 72 * (m - low) / Math.max(.01, top.merit - low), dots = new Set();
+    s.gaps.forEach((g, i) => { if (g !== top) dots.add(Math.round(X(g, i)) + " " + Math.round(Y(g.merit))); });  // one dot for each place of the picture, however long the chain
+    const x = X(top, s.gaps.indexOf(top)).toFixed(1), was = climbed?.lower === top.lower ? Y(Math.max(low, climbed.from)) - 20 : 0;
+    return '<svg id="start-race" data-rise="' + was.toFixed(1) + '" viewBox="0 0 440 104" role="img" aria-label="Every published gap at its merit; the best one is on the line"><rect width="440" height="104" rx="6" fill="' + C.plate + '"/><path d="' + [...dots].map(d => "M" + d + "h0").join("") + '" stroke="' + C.data + '" stroke-opacity=".6" stroke-width="3.6" stroke-linecap="round"/><path class="record" d="M12 20H362" stroke="' + C.gold + '" stroke-width="1.2" stroke-dasharray="4 4"/><circle class="glow" cx="' + x + '" cy="20" r="18" fill="' + C.gold + '" opacity="0"/><circle class="best" cx="' + x + '" cy="20" r="4.6" fill="' + C.gold + '"><title>Merit ' + f2(top.merit) + " \u00b7 gap " + n0(top.gap) + '</title></circle><text class="axis" x="374" y="17">MERIT</text><text class="axis strong was" x="374" y="37" opacity="0">' + (was ? f2(climbed.from) : "") + '</text><text class="axis strong now" x="374" y="37" fill="' + C.gold + '">' + f2(top.merit) + "</text></svg>";
+  };
+  // A better gap was just published: it climbs from the crowd past the old record, and the line follows it.
+  function climb() {
+    const svg = byId("start-race"), now = performance.now(), rise = Number(svg?.dataset?.rise);
+    if (!climbed || now - climbed.at > 1900 || !window.pgnLively?.()) return;
+    const move = (e, frames, duration, delay = 0) => { if (e?.animate) e.animate(frames, {duration, delay, easing: "cubic-bezier(.2,0,0,1)", fill: "backwards"}).currentTime = now - climbed.at; };
+    move(byId("band-merit"), [{color: C.gold}, {color: C.gold, offset: .4}, {}], 1800);
+    if (!rise) return;
+    const part = name => svg.querySelector("." + name);
+    move(part("best"), [{transform: "translateY(72px)"}, {transform: "none"}], 900);
+    move(part("record"), [{transform: "translateY(" + rise + "px)", stroke: "#cfe0e6"}, {transform: "none"}], 500, 650);
+    move(part("glow"), [{opacity: 0}, {opacity: .45}, {opacity: 0}], 1300, 500);
+    move(part("was"), [{opacity: 1, transform: "none"}, {opacity: 0, transform: "translateY(-12px)"}], 420);
+    move(part("now"), [{opacity: 0, transform: "translateY(12px)"}, {opacity: 1, transform: "none"}], 420);
+  }
   function startGap() {
     const host = byId("start-gap"); if (!host || byId("native-start").hidden) return;
     // Never another gap in the place of the best one, nor "no gap yet", while the chain is still being read (Alex, 23 Dec 2026).
@@ -6438,7 +6464,8 @@ show(location.hash.slice(1));
     }
     const s = store.chain.gaps.length ? store.chain : store.own, g = s.gaps.length ? best(s) : null, e = data.firstPairs.at(-1);
     const x = g || {lower: String(e.p), q: e.q, gap: e.d, merit: e.d / Math.log(e.p), ln: Math.log(e.p)}, before = x.ln, X = v => 60 + v / x.gap * 320;
-    host.innerHTML = '<svg viewBox="0 0 440 96" role="img" aria-label="The best gap, to scale"><rect width="440" height="96" rx="6" fill="' + C.plate + '"/><path d="M14 52H426" stroke="' + C.line + '"/><rect x="60" y="38" width="320" height="28" fill="' + C.gold + '" fill-opacity=".18" stroke="' + C.gold + '"/><rect x="60" y="72" width="' + Math.max(2, X(before) - 60).toFixed(1) + '" height="5" fill="' + C.data + '"/><text class="axis" x="' + (X(before) + 6).toFixed(1) + '" y="80">an average gap: ' + Math.round(before) + '</text><circle cx="60" cy="52" r="5" fill="' + C.data + '"/><circle cx="380" cy="52" r="5" fill="' + C.data + '"/><text class="axis strong" x="220" y="27" text-anchor="middle">' + n0(x.gap) + " · merit " + f2(x.merit) + "</text></svg><p>" + (g ? s === store.own ? "Your best gap: " : "The best gap of the chain: " : "A gap of the exact sieve: ") + n0(x.gap - 1) + " composite numbers in a row after the prime " + code(x.lower) + ". Merit is the length divided by the average gap there.</p>";
+    host.innerHTML = '<svg viewBox="0 0 440 96" role="img" aria-label="The best gap, to scale"><rect width="440" height="96" rx="6" fill="' + C.plate + '"/><path d="M14 52H426" stroke="' + C.line + '"/><rect x="60" y="38" width="320" height="28" fill="' + C.gold + '" fill-opacity=".18" stroke="' + C.gold + '"/><rect x="60" y="72" width="' + Math.max(2, X(before) - 60).toFixed(1) + '" height="5" fill="' + C.data + '"/><text class="axis" x="' + (X(before) + 6).toFixed(1) + '" y="80">an average gap: ' + Math.round(before) + '</text><circle cx="60" cy="52" r="5" fill="' + C.data + '"/><circle cx="380" cy="52" r="5" fill="' + C.data + '"/><text class="axis strong" x="220" y="27" text-anchor="middle">' + n0(x.gap) + " · merit " + f2(x.merit) + "</text></svg>" + (g ? race(s) : "") + "<p>" + (g ? s === store.own ? "Your best gap: " : "The best gap of the chain: " : "A gap of the exact sieve: ") + n0(x.gap - 1) + " composite numbers in a row after the prime " + code(x.lower) + ". Merit is the length divided by the average gap there.</p>";
+    climb();
     const t = byId("start-tests"); if (!t) return;
     { const rows = s.gaps.length && grid() ? tests(s).filter(v => num(v.z)) : [], loud = rows.filter(v => zone(v.fixed) !== "ordinary"), far = rows.reduce((a, b) => !a || Math.abs(b.z) > Math.abs(a.z) ? b : a, null), top = s.gaps.length ? best(s) : null;
       banner("start", far ? {tone: loud.length ? "check" : "chance", text: loud.length ? n0(loud.length) + " of " + n0(rows.length) + (loud.length === 1 ? " checks differs" : " checks differ") + " from random primes: " + loud.map(v => v.name.toLowerCase()).join("; ") : "All " + n0(rows.length) + " checks agree with random primes", sub: usedGaps(s) + " " + checkRule(rows.length), facts: [[top ? f2(top.merit) : "—", "Best merit"], [n0(s.gaps.length), "Published gaps"], [signed(far.z), "Largest difference"]]} : null); } const list = s.gaps.length && grid() ? tests(s).filter(v => num(v.z)) : [], far = list.reduce((a, b) => !a || Math.abs(b.z) > Math.abs(a.z) ? b : a, null);
@@ -6466,7 +6493,11 @@ show(location.hash.slice(1));
     }
     if (packet && typeof packet.channel === "string" && packet.status !== "loading") seen.set(packet.channel + "|" + (packet.source || packet.view || ""), {status: packet.status, tickets: packet.tickets});
     if (packet?.channel === "published") {
-      const ok = accept(packet);
+      const chain = store.chain, had = chain.gaps, on = chain.meta?.genesis, ok = accept(packet);
+      if (chain.gaps !== had && had.length && chain.gaps.length && chain.meta?.genesis === on) {
+        const old = best({gaps: had}), top = best(chain);
+        if (top.merit > old.merit) { climbed = {at: performance.now(), lower: top.lower, from: old.merit}; requestAnimationFrame(climb); }
+      }
       if (!ui.chosen) ui.src = store.chain.status === "unavailable" && store.own.gaps.length ? "own" : "chain";
       previous(packet); schedule(); return ok;
     }
@@ -7106,6 +7137,70 @@ show(location.hash.slice(1));
     list: () => lessons.map(l => ({id: l.id, family: l.family, title: l.title, steps: l.steps.length})),
     start: begin, answerNow: text => answer(text), state: () => ({lesson: st.lesson?.id || null, i: st.i, answered: st.answered, done: st.lesson ? stepState().done : false}),
     check: () => lessons.map(l => ({id: l.id, steps: l.steps.map((s, k) => { try { return {k, view: s.view, need: s.need ? s.need() : true, say: !!s.say(), expect: s.ask ? s.ask.expect() : null, after: s.after ? !!s.after() : null}; } catch (e) { return {k, error: String(e.message || e)}; } })})),
+  };
+})();
+</script><script>// What a reading changes is seen to change. A thin line on the charts follows what was really read; then the bars go from
+// their old height to the new one. The picture is exact from the start: only the look of the bars travels. Nothing moves
+// at the first reading, under the pointer, on a hidden page, or when Windows asks for fewer animations.
+(() => {
+  const Rise = 600, Apart = 35, Spread = 700, root = document.documentElement;
+  window.pgnLively = () => !document.hidden && typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion:reduce)").matches;
+  const page = () => document.querySelector('[id^="native-"].pane:not([hidden])');
+  // The bars of a chart stand on the same line; its frame and the squares of a map do not count.
+  const bars = svg => {
+    const feet = new Map();
+    for (const e of svg.querySelectorAll("rect[x][y]")) {
+      const [x, y, h] = ["x", "y", "height"].map(k => Number(e.getAttribute(k))), foot = Math.round(y + h);
+      if (h >= 0 && !e.closest("defs")) (feet.get(foot) || feet.set(foot, []).get(foot)).push({e, x: Math.round(x), h, foot});
+    }
+    const most = [...feet.values()].reduce((a, b) => b.length > a.length ? b : a, []);
+    return most.length >= 3 && most.length <= 400 ? most : [];
+  };
+  const charts = host => { const seen = new Map(); for (const svg of host.querySelectorAll("svg[viewBox]")) seen.set((svg.dataset.chart || svg.getAttribute("aria-label")) + "|" + svg.getAttribute("viewBox"), svg); return seen; };
+  const known = new Set(), done = new WeakSet();
+  let news = null;
+  function rise() {
+    if (!news || page() !== news.host) return;
+    const now = performance.now(), drawn = charts(news.host);
+    for (const [name, was] of news.was) {
+      const svg = drawn.get(name);
+      if (!svg || svg === was.svg || done.has(svg)) continue;
+      done.add(svg);
+      const drawnBars = bars(svg);
+      if (drawnBars.filter(b => was.tall.has(b.x)).length * 2 < was.tall.size) continue;  // another window of numbers: these are not the same bars
+      const moved = drawnBars.map(b => ({...b, from: was.tall.get(b.x) ?? 0})).filter(b => b.foot === was.foot && b.h > 0 && Math.abs(b.h - b.from) > .5);
+      if (!moved.length || svg.matches(":hover")) continue;
+      // Drawn again while its bars still travel: they go on from where they were.
+      was.at ??= now;
+      const apart = Math.min(Apart, Spread / moved.length);
+      moved.forEach(({e, h, from}, i) => {
+        e.style.transformBox = "fill-box"; e.style.transformOrigin = "50% 100%";
+        e.animate([{transform: "scaleY(" + from / h + ")"}, {fill: "#c9fff0", offset: .45}, {transform: "none"}], {duration: Rise, delay: i * apart, easing: "cubic-bezier(.2,0,0,1)", fill: "backwards"}).currentTime = now - was.at;
+      });
+    }
+  }
+  const reads = {};
+  let last = 0;
+  function line() {
+    const on = Object.values(reads).filter(r => r.total > 0), total = on.reduce((s, r) => s + r.total, 0);
+    if (total) { clearTimeout(last); last = 0; root.style.setProperty("--lens-read", (100 * on.reduce((s, r) => s + Math.min(r.read, r.total), 0) / total).toFixed(1) + "%"); root.classList.remove("lens-read"); root.classList.add("lens-reading"); }
+    else if (root.classList.contains("lens-reading") && !last) {
+      root.style.setProperty("--lens-read", "100%"); root.classList.add("lens-read");
+      last = setTimeout(() => { last = 0; root.classList.remove("lens-reading", "lens-read"); root.style.removeProperty("--lens-read"); }, 520);
+    }
+  }
+  const previous = window.pgnLensChannel;
+  window.pgnLensChannel = packet => {
+    if (packet?.channel === "reading" && packet.what !== "registry") { if (packet.busy === true) reads[packet.what] = {read: Number(packet.read) || 0, total: Number(packet.total) || 0}; else delete reads[packet.what]; line(); }
+    if (packet?.status !== "ready" || !window.pgnLively()) return previous(packet);
+    const key = [packet.channel, packet.source, packet.view].join("|"), host = page(), now = performance.now();
+    if (known.has(key) && host && (!news || news.host !== host || now > news.until))
+      news = {host, was: new Map([...charts(host)].map(([name, svg]) => { const b = bars(svg); return [name, {svg, foot: b[0]?.foot, tall: new Map(b.map(x => [x.x, x.h]))}]; }).filter(([, w]) => w.tall.size))};
+    if (news) news.until = now + Rise + Spread;
+    known.add(key);
+    const result = previous(packet);
+    if (news) { rise(); requestAnimationFrame(rise); }  // some views draw at once, others at the next image
+    return result;
   };
 })();
 </script></body></html>

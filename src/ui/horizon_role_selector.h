@@ -180,7 +180,7 @@ public:
         row->setSpacing(4);
         exchanges_ = new HorizonGatewayLabel(this);
         exchanges_->setObjectName("pgn-startup-gateway-exchanges");
-        exchanges_->setContentsMargins(22, 0, 10, 0);
+        exchanges_->setContentsMargins(26, 0, 6, 0);  // the bars end at 19.5: 6 px of air before the word, same width
         exchanges_->setAttribute(Qt::WA_Hover);
         exchanges_->setCursor(Qt::PointingHandCursor);
         exchanges_->setFocusPolicy(Qt::StrongFocus);
