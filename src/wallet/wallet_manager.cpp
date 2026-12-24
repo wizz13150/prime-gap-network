@@ -163,7 +163,9 @@ void WalletManager::restore(const QString& name,const QString& backup){
  const auto path=info.canonicalFilePath();auto* check=new QFutureWatcher<QString>(this);
  connect(check,&QFutureWatcherBase::finished,this,[this,check,weak,token,name,path]{
   const auto fault=check->result();check->deleteLater();if(epoch_!=token)return;
-  if(fault.contains("damaged")||fault.contains("no wallet record")){busy_=false;changed("This backup is damaged or incomplete. Nothing was restored. Try another copy of it.");return;}
+  if(fault.contains("in use")){busy_=false;changed("This file is in use: it may be a wallet that is open now. Nothing was restored. Choose a copy made with Back up wallet.");return;}
+  if(fault.contains("no wallet record")){busy_=false;changed("This file is not a PGN Core wallet backup. Nothing was restored.");return;}
+  if(fault.contains("damaged")){busy_=false;changed("This backup is damaged or incomplete. Nothing was restored. Try another copy of it.");return;}
   transport_("restorewallet",{name,QDir::fromNativeSeparators(path),true},{},[weak,token,name](QJsonValue value,QString error){
    if(!weak||weak->epoch_!=token)return;weak->busy_=false;
    // Without an answer the copy may be made all the same: the list read next tells it.

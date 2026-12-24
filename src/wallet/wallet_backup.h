@@ -65,16 +65,22 @@ inline QString walletBackupContentError(const QString& path)
     sqlite3* database = nullptr;
     QString error = QStringLiteral("The copy could not be opened.");
     if (sqlite3_open_v2(path.toUtf8().constData(), &database, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
-        const auto single = [database](const char* query) {
+        bool inUse = false;
+        const auto single = [database, &inUse](const char* query) {
             sqlite3_stmt* statement = nullptr;
             QByteArray value;
             if (sqlite3_prepare_v2(database, query, -1, &statement, nullptr) == SQLITE_OK &&
                 sqlite3_step(statement) == SQLITE_ROW)
                 value = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+            const int answer = sqlite3_errcode(database) & 0xff;
+            inUse = inUse || answer == SQLITE_BUSY || answer == SQLITE_LOCKED;
             sqlite3_finalize(statement);
             return value;
         };
-        if (single("PRAGMA integrity_check") != "ok") error = QStringLiteral("The copy is damaged.");
+        const bool whole = single("PRAGMA integrity_check") == "ok";
+        // Core keeps the file of an open wallet to itself: nothing could be read, which says nothing of its state.
+        if (inUse) error = QStringLiteral("The copy is in use.");
+        else if (!whole) error = QStringLiteral("The copy is damaged.");
         // Core keeps every record of a wallet in one table named main.
         else if (single("SELECT count(*) FROM main").toLongLong() < 1) error = QStringLiteral("The copy holds no wallet record.");
         else error.clear();

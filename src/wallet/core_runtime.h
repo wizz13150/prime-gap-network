@@ -195,7 +195,7 @@ private:
  QPointer<QNetworkReply> snapshotReply_;
  CoreLinkState linkState_{CoreLinkState::Starting};
  QString linkDetail_;
- bool checking_{},connected_{},launching_{},stopping_{},stopWanted_{},allowNew_{},orphanedStart_{};
+ bool checking_{},connected_{},served_{},launching_{},stopping_{},stopWanted_{},allowNew_{},orphanedStart_{};
  bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
  // Gold 551f12d3 return to the network after Core 1.0.28 forks (19 Dec 2026).
  // One -reindex-chainstate start per Core executable after an exact startup

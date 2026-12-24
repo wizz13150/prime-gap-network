@@ -202,7 +202,9 @@ struct CoreRuntimeRecoveryTest {
   };
   core.launch();
   until([&]{return core.processId()>0&&QFileInfo::exists(f.data+"/inert-starts.txt");},"private Core did not start");
-  core.clock_.stop();core.connected_=served;
+  core.clock_.stop();core.connected_=core.served_=served;
+  // It froze first: the last question had no answer. It served all the same.
+  core.inspectFailed("getblockchaininfo",{{},"Core did not answer in time"});need(!core.connected_,"a failed reading keeps the link");
   write(f.data+"/inert-exit-now","1");
   until([&]{return !core.processAlive();},"private Core did not crash");
   core.recoveryClock_.stop();

@@ -72,7 +72,14 @@ int main(int argc,char** argv){
   chosen=temp.filePath("gone.dat");restore->trigger();require(calls==asked&&manager.message().contains("can't be read"));
   chosen=backup;given="COLD";restore->trigger();require(calls==asked&&manager.message().contains("already here"));
   given=QString("");restore->trigger();require(calls==asked);
-  given=QString();chosen=cut;restore->trigger();wait(manager);require(calls==asked&&manager.message().contains("damaged or incomplete")&&QFile::exists(cut));chosen=backup;
+  given=QString();chosen=cut;restore->trigger();wait(manager);require(calls==asked&&manager.message().contains("damaged or incomplete")&&QFile::exists(cut));
+  // The file of a wallet that Core has open, then a database that is no wallet.
+  sqlite3* held{};require(sqlite3_open(backup.toUtf8().constData(),&held)==SQLITE_OK&&sqlite3_exec(held,"BEGIN EXCLUSIVE",nullptr,nullptr,nullptr)==SQLITE_OK);
+  chosen=backup;restore->trigger();wait(manager);require(calls==asked&&manager.message().contains("in use")&&!manager.message().contains("damaged"));
+  sqlite3_exec(held,"ROLLBACK",nullptr,nullptr,nullptr);sqlite3_close(held);
+  const auto other=temp.filePath("photos.dat");require(sqlite3_open(other.toUtf8().constData(),&held)==SQLITE_OK&&sqlite3_exec(held,"CREATE TABLE photo(id)",nullptr,nullptr,nullptr)==SQLITE_OK);sqlite3_close(held);
+  chosen=other;restore->trigger();wait(manager);require(calls==asked&&manager.message().contains("not a PGN Core wallet backup"));
+  chosen=backup;
   QStringList seen;const auto before=manager.onChanged;manager.onChanged=[&]{seen.append(manager.message());before();};
   restore->trigger();require(suggested=="My-savings-2026");wait(manager);
   require(restoreArgs.size()==3&&restoreArgs[1].toString().endsWith("My savings (2026).dat")&&restoreArgs[2].toBool());require(loaded.contains("My-savings-2026")&&manager.message().contains("is restored from its backup")&&QFile::exists(backup));

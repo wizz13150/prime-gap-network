@@ -40,7 +40,7 @@ public:
             zip_.end();
         };
         const QByteArray package = "http://schemas.openxmlformats.org/package/2006/", type = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
-        part("xl/workbook.xml", QByteArray("<workbook xmlns=\"") + Main + "\" xmlns:r=\"" + Links + "\"><sheets><sheet name=\"" +
+        part("xl/workbook.xml", QByteArray("<workbook xmlns=\"") + Main + "\" xmlns:r=\"" + Links + "\"><bookViews><workbookView/></bookViews><sheets><sheet name=\"" +
                                     escaped(sheet_.toUtf8()) + "\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
         part("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"" + package + "relationships\"><Relationship Id=\"rId1\" Type=\"" + Links +
                                                "/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");

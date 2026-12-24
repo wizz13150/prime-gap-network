@@ -3666,8 +3666,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // A new read-only viewer can be qualified without covering the operator's
  // foreground application; no input or visibility mutation of other windows.
  const bool startHidden=QCoreApplication::arguments().contains("--start-hidden");
+#ifdef Q_OS_WIN
  pgn::diagnostics::recordEvent("open_again_after_windows_restart",
      {{"asked",pgn::app::openAgainAfterWindowsRestart(QCoreApplication::arguments())}});
+#endif
  if(!startHidden){
  #ifdef PGN_UI_START_MINIMIZED
  if(testnetMode)window.show();else window.showMinimized();

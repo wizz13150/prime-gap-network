@@ -534,9 +534,10 @@ bool CoreRuntime::processAlive(){
   const auto databaseFailure=confirmedExit&&exitKindAllowed&&same?faultEvidence_.databaseFailure():CoreDatabaseFailure::None;
   const bool recheckRefused=confirmedExit&&exitKindAllowed&&same&&faultEvidence_.nativeRecheckRejected()&&
    strandedForkGenesis(profile_.genesisHash);
-  // A node that never answered is a refused start: its reason is shown, it is not tried again.
-  const bool crashed=confirmedExit&&!stopping_&&!stopWanted_&&(connected_||recovery_.starts()>0)&&faultEvidence_.crashed();
-  ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=false;checking_=false;stopping_=stopWanted_=false;walletChecking_=walletReady_=false;
+  // A node that never answered is a refused start: its reason is shown, it is not tried again. One that did answer,
+  // then froze before it died, counts as served.
+  const bool crashed=confirmedExit&&!stopping_&&!stopWanted_&&(served_||recovery_.starts()>0)&&faultEvidence_.crashed();
+  ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=served_=false;checking_=false;stopping_=stopWanted_=false;walletChecking_=walletReady_=false;
   peerBootstraps_.clear();walletManager_->invalidate();
   const auto startupError=confirmedExit&&exitKindAllowed?readCapturedLog(startupErrorLog_,4096):std::nullopt;
   const bool dataDirectoryRefused=startupError&&coreRefusedDataDirectory(
@@ -587,7 +588,7 @@ bool CoreRuntime::processAlive(){
    report(reason);
   }else if(!dataDirectoryRefused&&recovery_.crashExit(crashed,same,recoveryTime_.elapsed())){
    departedOwner_=departed;recoveryClock_.start();
-   setLinkState(CoreLinkState::Stopped,"The node stopped by itself. Horizon starts it again in a few seconds; your wallet is safe.");
+   setLinkState(CoreLinkState::Stopped,"The node stopped by itself. Horizon starts it again within a minute, with at least 1 GB free on the disk.");
    report("CORE STOPPED BY ITSELF · automatic recovery is armed");
   }else{
    recoveryClock_.stop();
@@ -691,7 +692,7 @@ std::optional<QByteArray> CoreRuntime::readCapturedLog(RecoveryLog& log,qint64 l
 }
 void CoreRuntime::readRecoveryLog(bool final){
  if(!faultEvidence_.usable())return;
- const auto bytes=readCapturedLog(recoveryLog_,65536,true);
+ const auto bytes=readCapturedLog(recoveryLog_,1024*1024,true);
  if(!bytes){
   if(!recoveryLog_.awaitingCreation||final)faultEvidence_.invalidate();
   return;
@@ -1763,7 +1764,7 @@ void CoreRuntime::inspect(){
     report(projected.error+" · refusing wallet integration/RPC mutations; client left intact");return;}
    const auto chainBytes=chain.toObject().value("size_on_disk").toInteger(-1);
    setProperty("pgn_chain_size_bytes",chainBytes>=0?QVariant(chainBytes):QVariant{});
-   if(!connected_){connected_=true;if(!recoveryBindingValid_&&!automaticRun_)captureRecoveryBinding();}
+   if(!connected_){connected_=served_=true;if(!recoveryBindingValid_&&!automaticRun_)captureRecoveryBinding();}
    if(managedUpgradePending_){
     // Adopt a manually rebuilt portable Core through the same verified RPC
     // shutdown path. No wallet/worker readiness is published for the old image.
