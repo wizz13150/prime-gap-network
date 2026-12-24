@@ -160,6 +160,12 @@ def _open_slots(audit, work, actor, answer):
     return answers
 
 
+def audit_place(audit):
+    """The report and the slot an autonomous audit answers, whatever its draw: a redrawn audit is the same one."""
+    report = audit.job.draw.report
+    return report.request, report.identity, audit.slot
+
+
 def read_state(path):
     with path.open("rb") as stream:
         raw = stream.read(16385)
@@ -275,6 +281,10 @@ class CompactAuditHandoff:
         # A pushed head can refresh a report without authorizing another take.
         self._take_audits, self._left_audits = AUDIT_SLOTS_PER_TICKET, False
         self._node_reading = False  # the node of the last round had not read the new block yet
+        self.card_searching = False  # set by the ticket loop while its card searches a ticket: any look may take
+        # Audits this card holds and has not computed: the node offers them again to their holder.
+        self._in_hand = frozenset()  # those of the lookup before the search, while look_during_search runs
+        self._extra_in_hand = set()  # those of look_during_search, until extra_done
         self._lookup_withdrawn = self._taking = False
         self._held_rebind = None
         self.rebind_wake = Event()
@@ -1361,7 +1371,7 @@ class CompactAuditHandoff:
             searched = False  # True only when this pass's open audit round got its node's answer (_round_reached)
             with self._lookup_lock:
                 asked = tuple(self._lookup_waiting)
-                self._take_audits = take if self._lookup_asked_at is None or asked else 0
+                self._take_audits = take if self._lookup_asked_at is None or asked or self.card_searching else 0
                 self._left_audits = self._taking = False
             try:
                 found = self.open_audit_round(self.cycle._ready_head())[:limit]
@@ -1433,6 +1443,50 @@ class CompactAuditHandoff:
             idle = min(60.0,idle*2)
             self._sleep_until_requested(remaining, cancelled)
         return ()
+
+    def look_during_search(self, cancelled, first, limit):
+        """The looks that go on once this card holds audits and until its ticket ends: up to `limit` audits in all, and
+        its own reports opened, their rosettes offered. They stopped at the first audit, taken since 23 December as
+        the ticket starts: a card then gave back one audit a ticket where two are due, and said nothing of its own
+        reports for a whole ticket (trial essai144-g, 24 Dec 2026). Returns the audits taken here, each one held."""
+        from autonomous_rounds import Slot
+        kept, idle, warned = [], 1.0, False
+        self._in_hand = frozenset(audit_place(audit) for audit in first if isinstance(audit, Slot))
+        try:
+            while not cancelled():
+                self._sleep_until_requested(idle * uniform(0.85, 1.15), cancelled)
+                if cancelled():
+                    break
+                idle = 1.0 if self._head_new else min(60.0, idle * 2)
+                self._head_new = False
+                with self._lookup_lock:
+                    self._take_audits = max(0, limit - len(first) - len(kept))
+                try:
+                    for audit in self.open_audit_round(self.cycle._ready_head()):
+                        if isinstance(audit, Slot) and self.autonomous.take_ahead(self, audit):
+                            self._extra_in_hand.add(audit_place(audit))
+                            kept.append(audit)
+                            idle = 1.0
+                    if self._round_reached:
+                        self._offer_rosettes_aside(cancelled)
+                    warned = False
+                except WorkServiceUnavailable:
+                    pass
+                except Exception as error:  # any: the audits taken above are held until the card computes them
+                    if not warned and not cancelled():
+                        self._attention("Gold audit needs attention", error)
+                        warned = True
+        finally:
+            self._in_hand = frozenset()
+        return tuple(kept)
+
+    def search_over(self):
+        """The ticket is computed: the look under way ends now, not at the end of its wait."""
+        self.card_searching = False
+        self._lookup_wake.set()
+
+    def extra_done(self, audit):
+        self._extra_in_hand.discard(audit_place(audit))
 
     def taken_ahead(self, audits):
         """These audits, the ones this miner holds first: it computes them with nothing left to ask. The others are
@@ -2064,7 +2118,11 @@ class CompactAuditHandoff:
             elif self.autonomous is not None and work.get("autonomous"):
                 try:
                     # Signed for what this miner keeps, never for what it leaves.
-                    taken = self.autonomous.assignments(self, head, work)[:max(0, self._take_audits - len(jobs))]
+                    taken = self.autonomous.assignments(self, head, work)
+                    if self._in_hand or self._extra_in_hand:
+                        taken = tuple(task for task in taken if audit_place(task) not in self._in_hand
+                                      and audit_place(task) not in self._extra_in_hand)
+                    taken = taken[:max(0, self._take_audits - len(jobs))]
                     if taken and not self._begin_take():
                         taken, self._left_audits = (), True  # the ticket began while these were being checked
                     jobs.extend(taken)
