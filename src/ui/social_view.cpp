@@ -58,6 +58,9 @@
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QHelpEvent>
+#include <QStyle>
+#include <QToolTip>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
@@ -108,6 +111,19 @@ constexpr int DocumentTargetProperty=QTextFormat::UserProperty+31,DocumentAuthor
 QLabel* text(const QString& value,QWidget* parent=nullptr){
     auto* p=new QLabel(value,parent);p->setTextFormat(Qt::PlainText);p->setWordWrap(false);return p;
 }
+// One line that ends with "…" when its place is too short for it, instead of being cut in the middle of a word; the
+// whole of it is then told by resting the pointer on it.
+class ElidedLine final:public QLabel{
+public:
+    explicit ElidedLine(QWidget* parent=nullptr):QLabel(parent){setTextFormat(Qt::PlainText);setWordWrap(false);}
+protected:
+    void paintEvent(QPaintEvent*)override{QPainter p(this);const QRect place=contentsRect();
+        style()->drawItemText(&p,place,int(Qt::AlignLeft|Qt::AlignVCenter|Qt::TextSingleLine),palette(),isEnabled(),fontMetrics().elidedText(text(),Qt::ElideRight,place.width()),foregroundRole());}
+    bool event(QEvent* e)override{
+        if(e->type()==QEvent::ToolTip){const bool cut=fontMetrics().horizontalAdvance(text())>contentsRect().width();
+            if(cut)QToolTip::showText(static_cast<QHelpEvent*>(e)->globalPos(),"<qt>"+text().toHtmlEscaped()+"</qt>",this);else QToolTip::hideText();return true;}
+        return QLabel::event(e);}
+};
 QVBoxLayout* vertical(QWidget* widget,int margin=0){
     auto* layout=new QVBoxLayout(widget);layout->setContentsMargins(margin,margin,margin,margin);layout->setSpacing(6);return layout;
 }
@@ -144,7 +160,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         auto& p=pages_[i];auto* page=new QWidget;if(i==0)page->setObjectName("pgn-social-chat-surface");if(i==3)page->setObjectName("pgn-social-leaderboard-surface");auto* layout=vertical(page,14);
         auto* tools=new QHBoxLayout;tools->setSpacing(8);
         if(i==0){channelTitle_=text("Conversation");channelTitle_->setProperty("heading",true);channelTitle_->setObjectName("pgn-social-global-channel");tools->addWidget(channelTitle_);
-            channelDescription_=text({});channelDescription_->setProperty("caption",true);channelDescription_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);tools->addWidget(channelDescription_,1);}
+            channelDescription_=new ElidedLine;channelDescription_->setObjectName("pgn-social-channel-description");channelDescription_->setProperty("caption",true);channelDescription_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);tools->addWidget(channelDescription_,1);}
         if(i==3){
             p.filter=new SocialComboBox;p.filter->setObjectName("pgn-social-miner-window");p.filter->setAccessibleName("Miner observation window");
             p.filter->addItem("Total");for(const auto window:{social::Window::Day,social::Window::Week,social::Window::Month,social::Window::Hour})p.filter->addItem(social::windowLabel(window));p.filter->hide();
