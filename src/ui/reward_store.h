@@ -7,7 +7,9 @@
 #include <QFileInfo>
 #include <QThreadPool>
 #include "ui/reward_sqlite.h"
+#include <QDateTime>
 #include <QSet>
+#include <QTimeZone>
 #include <QVariant>
 #include <algorithm>
 #include <atomic>
@@ -294,17 +296,23 @@ public:
         q.prepare("SELECT "+columns()+",best FROM award INDEXED BY award_merit WHERE grp=0 AND merit IS NOT NULL"+QString(since>0?" AND time>?":"")+" ORDER BY merit DESC,height LIMIT ? OFFSET ?");if(since>0)q.addBindValue(since);q.addBindValue(limit);q.addBindValue(offset);
         if(q.exec())while(q.next()){Best b;b.gold=award(q);if(!q.value(14).isNull())b.before=q.value(14).toDouble();out.append(b);}return out;
     }
+    // How many Golds of a period answer yes, all of them and not one page.
+    template<class Asks> qint64 goldsThat(Asks asks,qint64 since=0)const{
+        qint64 n=0;if(!open_)return n;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT gap,lower,merit FROM award WHERE grp=0 AND merit IS NOT NULL AND time>?");q.addBindValue(since);
+        if(q.exec())while(q.next())n+=asks(quint64(q.value(0).toLongLong()),q.value(1).toString(),q.value(2).toDouble());return n;
+    }
     // The feats of a period, from its Golds read once in chain order.
     struct Feats { qint64 golds{};int bestHeight{};double best{std::nan("")};QString streakOwner;int streak{},streakEnd{};qint64 fastest{-1},slowest{-1};int fastestHeight{},slowestHeight{};QString day;int dayGolds{},dayHeight{}; };
-    Feats feats(qint64 since,qint64 dayOffset=0)const{
+    // A day is a day of this zone, the days of 23 and 25 hours included.
+    Feats feats(qint64 since,const QTimeZone& zone=QTimeZone::utc())const{
         Feats f;if(!open_)return f;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,owner,merit FROM award WHERE grp=0 AND time>? GROUP BY height ORDER BY height");q.addBindValue(since);if(!q.exec())return f;
-        QString last;int run=0,before=0;qint64 at=0;QMap<qint64,QPair<int,int>> days;
+        QString last;int run=0,before=0;qint64 at=0,dayFrom=0,dayTo=0,dayKey=0;QMap<qint64,QPair<int,int>> days;
         while(q.next()){const int h=q.value(0).toInt();const auto time=q.value(1).toLongLong();const auto who=q.value(2).toString();++f.golds;if(!q.value(3).isNull()&&!(q.value(3).toDouble()<=f.best)){f.best=q.value(3).toDouble();f.bestHeight=h;}
             run=who==last&&h==before+1?run+1:1;last=who;if(run>f.streak){f.streak=run;f.streakOwner=who;f.streakEnd=h;}
             // A block may be dated before the one it follows: such a pair says nothing of a speed.
             if(before==h-1&&at>0&&time>at){const auto took=time-at;if(f.fastest<0||took<f.fastest){f.fastest=took;f.fastestHeight=h;}if(took>f.slowest){f.slowest=took;f.slowestHeight=h;}}before=h;at=time;
-            auto& day=days[(time+dayOffset)/86400];if(!day.first++)day.second=h;}
-        for(auto it=days.cbegin();it!=days.cend();++it)if(it->first>f.dayGolds){f.dayGolds=it->first;f.dayHeight=it->second;f.day=QDateTime::fromSecsSinceEpoch(it.key()*86400).toUTC().toString("yyyy-MM-dd");}
+            if(time<dayFrom||time>=dayTo){const auto date=QDateTime::fromSecsSinceEpoch(time,zone).date();dayFrom=date.startOfDay(zone).toSecsSinceEpoch();dayTo=date.addDays(1).startOfDay(zone).toSecsSinceEpoch();dayKey=date.toJulianDay();}auto& day=days[dayKey];if(!day.first++)day.second=h;}
+        for(auto it=days.cbegin();it!=days.cend();++it)if(it->first>f.dayGolds){f.dayGolds=it->first;f.dayHeight=it->second;f.day=QDate::fromJulianDay(it.key()).toString("yyyy-MM-dd");}
         return f;
     }
     // What two miners are compared on.

@@ -105,6 +105,19 @@ inline QString explorerCoins(qint64 atomic,bool column=false){
  if(atomic>0&&!cents)return QStringLiteral("< 0.01");
  const auto whole=(atomic%Cent?QStringLiteral("≈ "):QString())+explorerNumber(cents/100);return !column&&atomic%Coin==0?whole:whole+QString(".%1").arg(cents%100,2,10,QChar('0'));
 }
+// A height or a ticket typed or pasted with its thousands apart, whatever the country writes between them: 12,345 · 12.345 · 12 345.
+inline QString explorerTyped(const QString& typed){
+ static const QRegularExpression grouped(QStringLiteral("^(?:#|ticket\\s*)?\\d{1,3}(?:[ ,.'\u2019\u00a0\u202f]\\d{3})+$"),QRegularExpression::CaseInsensitiveOption),between(QStringLiteral("(?<=\\d)[ ,.'\u2019\u00a0\u202f](?=\\d)"));
+ auto text=typed.trimmed();return grouped.match(text).hasMatch()?text.remove(between):text;
+}
+// A Gold beside the public list, for the same gap: the smaller start has the higher merit. The two starts are compared exactly,
+// so a Gold that is itself in the list never beats itself. Without the start of the list, the merits need a margin to differ.
+enum class PublicPlace{Unlisted,Below,Itself,Above};
+inline PublicPlace explorerPublicPlace(const QString& lower,double merit,const QString& listedLower,double listed){
+ if(!std::isfinite(listed)||!std::isfinite(merit))return PublicPlace::Unlisted;
+ if(!lower.isEmpty()&&!listedLower.isEmpty())return lower==listedLower?PublicPlace::Itself:lower.size()<listedLower.size()||(lower.size()==listedLower.size()&&lower<listedLower)?PublicPlace::Above:PublicPlace::Below;
+ return merit>listed*(1+1e-9)?PublicPlace::Above:PublicPlace::Below;
+}
 // A hash cut in its middle, as every explorer shows it: the start and the end are what people compare.
 inline QString explorerConfirmations(qint64 n){return explorerNumber(n)+(n==1?" confirmation":" confirmations");}
 inline QString explorerShortHash(const QString& hash,int keep=8){return hash.size()<=2*keep+1?hash:hash.left(keep)+QStringLiteral("…")+hash.right(keep);}
@@ -143,13 +156,18 @@ inline QString explorerDuration(qint64 seconds){
 }
 // A day as people type it: "2026-12-20", "2026-12-20 14:30", "20 Dec", "today", "yesterday". Not a day: invalid.
 inline QDateTime explorerDay(const QString& typed,const QTimeZone& zone,const QDateTime& now=QDateTime::currentDateTime()){
- const auto text=typed.trimmed().toLower();const auto today=now.toTimeZone(zone).date();if(text=="today")return QDateTime(today,QTime(0,0),zone);if(text=="yesterday")return QDateTime(today.addDays(-1),QTime(0,0),zone);
+ const auto text=typed.trimmed().toLower();const auto today=now.toTimeZone(zone).date();if(text=="today")return today.startOfDay(zone);if(text=="yesterday")return today.addDays(-1).startOfDay(zone);
  static const QRegularExpression stamp("^(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:[ t](\\d{1,2}):(\\d{2}))?$"),spoken("^(\\d{1,2}) ?([a-z]{3,9})\\.?(?: (\\d{4}))?$");
- if(const auto m=stamp.match(text);m.hasMatch())return QDateTime(QDate(m.captured(1).toInt(),m.captured(2).toInt(),m.captured(3).toInt()),m.captured(4).isEmpty()?QTime(0,0):QTime(m.captured(4).toInt(),m.captured(5).toInt()),zone);
- if(const auto m=spoken.match(text);m.hasMatch()){const auto months=QLocale(QLocale::English);for(int i=1;i<=12;++i)if(months.monthName(i,QLocale::LongFormat).toLower().startsWith(m.captured(2))){QDate day(m.captured(3).isEmpty()?today.year():m.captured(3).toInt(),i,m.captured(1).toInt());if(m.captured(3).isEmpty()&&day>today)day=day.addYears(-1);return QDateTime(day,QTime(0,0),zone);}}
+ if(const auto m=stamp.match(text);m.hasMatch()){const QDate day(m.captured(1).toInt(),m.captured(2).toInt(),m.captured(3).toInt());return m.captured(4).isEmpty()?day.startOfDay(zone):QDateTime(day,QTime(m.captured(4).toInt(),m.captured(5).toInt()),zone);}
+ if(const auto m=spoken.match(text);m.hasMatch()){const auto months=QLocale(QLocale::English);for(int i=1;i<=12;++i)if(months.monthName(i,QLocale::LongFormat).toLower().startsWith(m.captured(2))){QDate day(m.captured(3).isEmpty()?today.year():m.captured(3).toInt(),i,m.captured(1).toInt());if(m.captured(3).isEmpty()&&day>today)day=day.addYears(-1);return day.startOfDay(zone);}}
  return {};
 }
 inline QString explorerOrdinal(qint64 n){const int last=int(n%10),teen=int(n%100);return QString::number(n)+(teen>=11&&teen<=13?"th":last==1?"st":last==2?"nd":last==3?"rd":"th");}
+// Was this block found just now, or is the node catching up? The clock of the computer says it when it is right. When it is
+// wrong, the rhythm does: a live block comes as long after the one before as their two dates are apart (age, waited, apart: seconds).
+inline bool explorerNews(qint64 age,qint64 waited,qint64 apart,int more){
+ if(more<1)return false;if(age>=-120&&age<=600)return true;return more==1&&waited>=120&&std::abs(waited-apart)<=120;
+}
 // One or two sentences a person would say of this Gold, from the numbers of the store and nothing else.
 inline QString explorerStory(const rewards::RewardStore::Story& s,int height,const QString& who,bool you){
  if(!s.read)return {};const auto their=you?QString("your"):QString("their");
@@ -183,13 +201,13 @@ class BlockExplorerView final:public QWidget {
     enum Part{Details,Transactions,Paid,Inscribed,Tickets};   // the parts of a block, as the tiles open them
     // ---- Reading the store beside the interface ----
     // The store kept in memory answers at once; the file is read by a thread and a connection of its own.
-    template<class Found> void beside(std::function<Found(const rewards::RewardStore&)> read,std::function<void(Found)> show,bool away=false){
+    template<class Found> void beside(std::function<Found(const rewards::RewardStore&)> read,std::function<void(Found)> show,bool away=false,std::function<void()> failed={}){
         if(!rewardStore_||rw_.restored)return;const auto kept=rewardStore_->file();if(kept.isEmpty()&&!away){show(read(*rewardStore_));return;}
         // away: a long reading or a file to write, never on the thread of the window, even when the store is in memory.
-        QThreadPool::globalInstance()->start([kept,image=kept.isEmpty()?rewardStore_->image():QByteArray(),read=std::move(read),show=std::move(show),guard=QPointer<BlockExplorerView>(this)]{
+        QThreadPool::globalInstance()->start([kept,image=kept.isEmpty()?rewardStore_->image():QByteArray(),read=std::move(read),show=std::move(show),failed=std::move(failed),guard=QPointer<BlockExplorerView>(this)]{
             Found found{};bool opened=false;{rewards::RewardStore store;opened=kept.isEmpty()?store.openImage(image):store.openToRead(kept);if(opened)found=read(store);}
             auto* app=QCoreApplication::instance();if(!app)return;
-            QMetaObject::invokeMethod(app,[guard,show,found,opened]{if(!guard)return;if(opened)show(found);else guard->say("The rewards kept on this disk could not be read just now",true);},Qt::QueuedConnection);});
+            QMetaObject::invokeMethod(app,[guard,show,failed,found,opened]{if(!guard)return;if(opened){show(found);return;}if(failed)failed();guard->say("The rewards kept on this disk could not be read just now",true);},Qt::QueuedConnection);});
     }
     void say(const QString& text,bool problem=false){if(problem)sought_.clear();status_->setStyleSheet(problem?"font:12px 'Segoe UI';color:#ffad4a;":"font:12px 'Segoe UI';color:#6f9296;");status_->setText(text);}
     QString money(qint64 atomic)const{return explorerAmountUnit(explorerCoins(atomic),unit_);}
@@ -226,7 +244,7 @@ class BlockExplorerView final:public QWidget {
         if(page==RewardsPage)fillRewards();else if(page!=BlocksPage)fillPage();
         // The line below speaks of this page, not of the one just left.
         static const char* about[]{"Every block of the verified chain, newest first","Every coin the chain paid, newest first","Every miner who received a Gold or a rosette, the most Golds of the last 100 blocks first","The best merits of the chain, beside the best merits of the public list","Move over the chart to read a block, click to open it"};say(QString::fromUtf8(about[page]));
-        if(page!=BlocksPage)startRewards();else{noteSeen();askWork();}
+        if(page!=BlocksPage)startRewards();else{noteSeen();presentWork();askWork();}
     }
     // One click on anything named: a block, a miner, a ticket or a transaction.
     void follow(const QString& link){
@@ -372,43 +390,56 @@ class BlockExplorerView final:public QWidget {
     void askWork(){
         if(!blocksOnScreen())return;
         // No answer at all is said like an error, then the question is asked again: the scene never waits for ever in silence.
-        if(workBusy_){const auto waited=workAsked_.elapsed();if(waited>WorkSilentMs&&workProblem_.isEmpty()){workProblem_=nodeSilent();presentWork();}if(waited<WorkLostMs)return;}
+        if(workBusy_){const auto since=ms()-workAsked_;if(since>WorkSilentMs&&workProblem_.isEmpty()){workProblem_=nodeSilent();presentWork();}if(since<WorkLostMs)return;}
         const auto read=readWork?readWork:services_.tickets;if(!read){workProblem_="The work in progress needs a node of this chain.";presentWork();return;}
-        workBusy_=true;workAsked_.start();readWorkPage(read,++workToken_,tip_,{});
+        workBusy_=true;workAsked_=ms();workCalls_=0;workTimer_.setInterval(WorkPollMs);readWorkPage(read,++workToken_,tip_,{});
     }
     // The pages of the tickets in progress, one after the other until a settled one shows. Pages of two different moments
-    // are never put together: the reading starts again once, then the first page alone is shown, and the page says so.
+    // are never put together: the reading starts again once, then what was read of it is shown, and the page says so.
+    // The first page, alone, tells whether anything moved: the others are read again only then, and once a minute, because
+    // an audit of an older ticket changes neither that page nor the total.
     void readWorkPage(std::function<void(int,BlockExplorerServices::Reply)> read,quint64 asked,int tip,QJsonObject known,bool again=true){
-        const int from=int(known.value("leases").toArray().size());const QPointer<BlockExplorerView> guard(this);
+        const int from=int(known.value("leases").toArray().size());const QPointer<BlockExplorerView> guard(this);++workCalls_;
         read(from,[guard,read,asked,tip,known,again](QJsonObject page,QString error)mutable{
             if(!guard||guard->workToken_!=asked)return;auto& v=*guard;
+            if(!v.blocksOnScreen()){v.workBusy_=false;return;}   // nobody looks: the node is left alone
             // Asked before a Gold and answered after it: these are the tickets of the block before.
             if(v.tip_!=tip){v.workBusy_=false;v.askWork();return;}
             if(!page.contains("leases")){auto state=page.value("state").toObject();state.insert("audits",page.value("audits"));page=state;}
             const auto rows=page.value("leases").toArray();
             if(!known.isEmpty()){bool same=error.isEmpty()&&!rows.isEmpty();for(const auto* key:{"genesis","bestblockhash","active_lease_count","ticket_page_revision"})same&=page.value(key)==known.value(key);
-                if(!same){if(again)v.readWorkPage(read,asked,tip,{},false);else v.workRead(known,{},false);return;}
+                if(!same){if(again)v.readWorkPage(read,asked,tip,{},false);else v.workRead(known,{},error.isEmpty()?QString("the others changed meanwhile"):QString("your node did not give the others"));return;}
                 auto leases=known.value("leases").toArray(),audits=known.value("audits").toArray();for(const auto& one:rows)leases.append(one);for(const auto& one:page.value("audits").toArray())audits.append(one);known.insert("leases",leases);known.insert("audits",audits);
-            }else known=page;
+            }else{
+                QJsonObject first;if(error.isEmpty())for(const auto* key:{"genesis","bestblockhash","active_lease_count","ticket_page_revision","leases","audits"})first.insert(key,page.value(key));
+                if(error.isEmpty()&&v.workWhole_&&!v.workBehind_&&first==v.workFirst_&&v.ms()-v.workWholeAt_<WorkWholeMs){v.workSame();return;}v.workNext_=first;known=page;
+            }
             const auto settled=[](const QJsonValue& one){const auto lease=one.toObject();return lease.value("source")!="gateway_pending"&&lease.value("settlement_height").toInteger(-1)>0;};
             const bool more=error.isEmpty()&&rows.size()>=WorkPageRows&&std::none_of(rows.begin(),rows.end(),settled)&&known.value("active_lease_count").toInteger()>from+rows.size();
-            if(more&&from+rows.size()<WorkMost)v.readWorkPage(read,asked,tip,known,again);else v.workRead(known,error,!more);
+            if(more&&from+rows.size()<WorkMost)v.readWorkPage(read,asked,tip,known,again);else v.workRead(known,error,more?QString("Horizon stops there, to spare your node"):QString());
         });
     }
-    void workRead(const QJsonObject& page,const QString& error,bool whole){
-        workBusy_=false;const bool long_=page.value("leases").toArray().size()>WorkPageRows;workTimer_.setInterval(int(std::clamp<qint64>(workAsked_.elapsed()*10,long_?WorkManyMs:WorkPollMs,30000)));
+    // Twelve questions a minute at most, whatever the number of tickets: the time to the next reading follows the pages of this one.
+    void workPause(bool many){workTimer_.setInterval(int(std::max({std::min<qint64>((ms()-workAsked_)*10,30000),qint64(workCalls_)*WorkPollMs,qint64(many?WorkManyMs:WorkPollMs)})));}
+    void workSame(){workBusy_=false;workPause(work_.value("leases").toArray().size()>WorkPageRows);workAt_=QDateTime::currentSecsSinceEpoch();workPartials_=0;if(std::exchange(workKept_,false)||!workProblem_.isEmpty()){workProblem_.clear();presentWork();}}
+    // missing: why the tickets are not all there; empty when they are.
+    void workRead(const QJsonObject& page,const QString& error,const QString& missing){
+        workBusy_=false;const bool whole=missing.isEmpty();workPause(page.value("leases").toArray().size()>WorkPageRows);
         workProblem_=error.isEmpty()?QString():work_.isEmpty()?"The work in progress cannot be read: "+error:nodeSilent();
         if(error.isEmpty()){
             // A source one block behind this node speaks of tickets already settled: they are not shown as the new block's.
-            if(const auto at=page.value("height").toInteger(-1);at>=0&&at<tip_){if(tipSeen_.isValid()&&tipSeen_.elapsed()>WorkSilentMs)workProblem_=QString("The tickets of this block are not known yet: their source still answers for block %1.").arg(at);workBehind_=true;}
-            // What was read whole stays until the next whole reading: a first page alone would make the other tickets come and go.
-            else if(whole||work_.isEmpty()||workBehind_||!workWhole_){if(!whole||!workWhole_)live_->forget();work_=page;workWhole_=whole;workBehind_=false;workAt_=QDateTime::currentSecsSinceEpoch();workFresh_=true;}
+            if(const auto at=page.value("height").toInteger(-1);at>=0&&at<tip_){if(tipMs_>=0&&ms()-tipMs_>WorkSilentMs)workProblem_=QString("The tickets of this block are not known yet: their source still answers for block %1.").arg(at);workBehind_=true;}
+            // What was read whole stays for one reading cut short, with its hour: the other tickets would come and go. Not longer:
+            // on a busy network every reading is cut short, and an old state would pass for live.
+            else if(whole||work_.isEmpty()||workBehind_||!workWhole_||++workPartials_>=2||ms()-workWholeAt_>=WorkKeptMs){if(!whole||!workWhole_)live_->forget();work_=page;workWhole_=whole;workMissing_=missing;workBehind_=false;workKept_=false;workAt_=QDateTime::currentSecsSinceEpoch();workFresh_=true;if(whole){workPartials_=0;workWholeAt_=ms();workFirst_=workNext_;}}
+            else workKept_=true;
         }
         presentWork();
     }
-    QString nodeSilent()const{return workAt_>0?"The node has not answered since "+QDateTime::fromSecsSinceEpoch(workAt_).toLocalTime().toString("HH:mm:ss")+(workBehind_?". A Gold came since: the tickets of this block appear with its next answer.":". What is shown is its last answer."):QString("The node has not answered yet. The scene starts with its first answer.");}
+    QString workHour()const{return QDateTime::fromSecsSinceEpoch(workAt_).toLocalTime().toString("HH:mm:ss");}
+    QString nodeSilent()const{return workAt_>0?"The node has not answered since "+workHour()+(workBehind_?". A Gold came since: the tickets of this block appear with its next answer.":". What is shown is its last answer."):QString("The node has not answered yet. The scene starts with its first answer.");}
     void presentWork(){
-        if(tip_<0||!live_)return;nextBlock_->show();
+        if(tip_<0||!live_||!blocksOnScreen())return;nextBlock_->show();
         // A new Gold settled part of what was known: nothing is said of the next block before the node is asked again.
         if(workBehind_&&workProblem_.isEmpty()){nextBlock_->present(QString("Block %1").arg(tip_+1),"reading the work in progress…");return;}
         const bool read=!work_.isEmpty()&&!workBehind_;const auto now=read?openLife(work_):BlockLife{};const auto part=read&&!workWhole_?QString("first %1 tickets only · ").arg(now.tickets.size()):QString();if(read&&workWhole_){photos_.insert(now.height,now);while(photos_.size()>PhotosKept)photos_.erase(photos_.begin());}int searching=0,audit=0,ready=0,rosettes=0;QSet<QString> miners;for(const auto& t:now.tickets){const int r=BlockLifeView::rank(t.stage);if(r<2){++searching;miners.insert(t.owner);}else if(r==5)++ready;else ++audit;}
@@ -419,7 +450,7 @@ class BlockExplorerView final:public QWidget {
         if(awaited_&&liveOpen()&&blocksOnScreen())return;if(liveHold_.isValid()&&liveHold_.elapsed()<LiveHoldMs)return;liveHold_.invalidate();
         liveTitle_->setText(QString("Block %1").arg(tip_+1));refreshAges();
         liveStory_->setText(!workProblem_.isEmpty()?workProblem_:!read?QString("Reading what the network is working on…"):now.tickets.isEmpty()?QString("Nobody has a ticket in progress. As soon as a miner reserves one, it appears here. The next Gold also pays %1.").arg(many(rosettes,"rosette","rosettes"))
-            :(part.isEmpty()?QString():QString("Only the first %1 tickets could be read: the others changed meanwhile. ").arg(now.tickets.size()))+QString("%1%2The next Gold pays %3 to its finder, and %4.").arg(searching?QString("%1 %2 %3. ").arg(many(int(miners.size()),"miner","miners"),miners.size()==1?"is computing":"are computing",many(searching,"range","ranges")):QString(),
+            :(!part.isEmpty()?QString("Only the first %1 tickets are shown, read at %2: %3. ").arg(explorerNumber(now.tickets.size()),workHour(),workMissing_):workKept_?QString("As read at %1: the tickets change faster than they can be read. ").arg(workHour()):QString())+QString("%1%2The next Gold pays %3 to its finder, and %4.").arg(searching?QString("%1 %2 %3. ").arg(many(int(miners.size()),"miner","miners"),miners.size()==1?"is computing":"are computing",many(searching,"range","ranges")):QString(),
                 audit&&ready?QString("%1 in audit, %2 ready to be settled. ").arg(many(audit,"ticket is","tickets are"),explorerNumber(ready)):audit?many(audit,"ticket is","tickets are")+" in audit. ":ready?many(ready,"ticket is","tickets are")+" ready to be settled. ":QString(),rw_.policy?money(rw_.policy->gold):QString("its coins"),many(rosettes,"waiting rosette","waiting rosettes")));
         liveStory_->setStyleSheet(workProblem_.isEmpty()?"font:14px 'Segoe UI';color:#e8fffb;":"font:14px 'Segoe UI';color:#ffad4a;");
         if(!liveOpen()||!blocksOnScreen()){live_->forget();return;}
@@ -429,7 +460,7 @@ class BlockExplorerView final:public QWidget {
     }
     // What the node reported, newest first, at the time this Horizon saw it.
     void tell(const LifeFact& fact){
-        heard_->insertRow(0);heard_->cell(0,0,QDateTime::currentDateTime().toString("HH:mm:ss"))->setToolTip("When this Horizon saw it");auto* what=heard_->cell(0,1,fact.text);explorerLink(what,fact.link);what->setForeground(fact.color);minerCell(heard_,0,2,fact.owner);
+        heard_->insertRow(0);heard_->cell(0,0,QDateTime::currentDateTime().toString("HH:mm:ss"))->setToolTip("When this Horizon saw it, local time");auto* what=heard_->cell(0,1,fact.text);explorerLink(what,fact.link);what->setForeground(fact.color);minerCell(heard_,0,2,fact.owner);
         if(heard_->rowCount()>HeardRows)heard_->setRowCount(HeardRows);
     }
     // A new Gold: the live view plays the block that just arrived from its own data, then goes on with the next one.
@@ -438,26 +469,32 @@ class BlockExplorerView final:public QWidget {
         beside<BlockFacts>([height](const rewards::RewardStore& store){BlockFacts f;if(const auto line=store.summaries(height,height);!line.isEmpty()){f.line=line.first();f.rewards=store.block(height,f.line.hash);f.settled=store.settled(height);}return f;},
             [this,height](BlockFacts f){if(awaited_<=height)awaited_=0;if(!f.rewards||!liveOpen())return presentWork();const auto life=sealedLife(*f.rewards,rw_.ledger&&rw_.ledger->height()==height?rw_.ledger->inscribed():QVector<rewards::Award>{},f.settled);resolveAddress(life.finder);
                 tell({QString("Gold! Block %1 found, merit %2").arg(height).arg(life.merit,0,'f',3),QString("h%1").arg(height),life.finder,QColor("#ffd700")});if(BlockLifeView::calm())return presentWork();
-                liveTitle_->setText(QString("Block %1").arg(height));{const auto age=explorerAge(tipTime_);liveAge_->setText(age=="just now"?QString("just arrived"):"found "+age);}
+                liveTitle_->setText(QString("Block %1").arg(height));{const auto age=QDateTime::currentSecsSinceEpoch()-tipTime_;liveAge_->setText(age>=60&&age<=600?"found "+explorerAge(tipTime_):QString("just arrived"));}
                 liveStory_->setText(QString("%1 found the Gold. The block settles %2 and pays %3.").arg(shortMiner(life.finder),QString(life.tickets.size()==1?"%1 ticket":"%1 tickets").arg(life.tickets.size()),QString(life.payees.size()==1?"%1 miner":"%1 miners").arg(life.payees.size())));live_->arrive(life);liveHold_.start();QTimer::singleShot(LiveHoldMs+50,this,[this]{presentWork();});});
     }
     // How far the reader has seen: the newest block in the list under their eyes.
     void noteSeen(){if(tip_>=0&&blocksOnScreen()&&followLatest_&&blocks_->verticalScrollBar()->value()==0)seenTip_=tip_;presentNews();}
     void presentNews(){const int more=seenTip_<0?0:std::max(0,tip_-seenTip_);tipCaption_->setText(more?QString("LATEST BLOCK · %1 NEW").arg(more):QString("LATEST BLOCK"));tipCaption_->setStyleSheet(more?WalletCaptionStyle()+"color:#ffd700;":WalletCaptionStyle());setProperty("pgn_explorer_new_blocks",more);}
     // Six times the usual wait without a block has two readings, and this page cannot tell them apart: it says both.
-    static constexpr int FreshSeconds=600,UsualPace=600;
-    bool quiet()const{return tipTime_>0&&double(QDateTime::currentSecsSinceEpoch()-tipTime_)>6*std::max(60.,pace_>0?pace_:double(UsualPace));}
-    // A block found a while ago and only read now is caught up with: it is not announced as news.
-    static bool justFound(qint64 time){return time>0&&QDateTime::currentSecsSinceEpoch()-time<=FreshSeconds;}
+    // The silence is counted from the moment the block came in, on a clock that never goes back: the hour of the computer may be wrong.
+    static constexpr int UsualPace=600;
+    double longWait()const{return 6*std::max(60.,pace_>0?pace_:double(UsualPace));}
+    qint64 waited()const{return tipMs_<0?0:(ms()-tipMs_)/1000;}
+    bool quiet()const{return double(waited())>longWait();}
+    // The page has just opened on a block with an old date: that date is all there is to say, with what it can mean.
+    bool dated()const{return !quiet()&&!tipNews_&&tipTime_>0&&double(QDateTime::currentSecsSinceEpoch()-tipTime_)>longWait();}
+    // The date the ages are counted from: that of the block, or of its arrival when the hour of the computer contradicts it.
+    qint64 tipFrom(qint64 now)const{const auto age=now-tipTime_;return tipNews_&&(age<waited()-120||age>waited()+600)?now-waited():tipTime_;}
+    QElapsedTimer steady_;qint64 ms()const{return clock?clock():steady_.elapsed();}
     // Every age on the page follows the clock, not only the next block.
     void refreshAges(){
-        const auto now=QDateTime::currentSecsSinceEpoch();const bool still=quiet();
-        if(const QVariant was=property("pgn_explorer_quiet");!was.isValid()||was.toBool()!=still){setProperty("pgn_explorer_quiet",still);tipAge_->setStyleSheet(QString("font:12px 'Segoe UI';color:%1;").arg(still?"#ffad4a":"#9fc4c4"));liveAge_->setStyleSheet(QString("font:13px 'Segoe UI';color:%1;").arg(still?"#ffad4a":"#69efc5"));}
-        if(tipTime_>0){const auto age=explorerAge(tipTime_,now);const auto none=explorerShortAge(tipTime_,now);explorerLine(tipAge_,still?"no block for "+none+" · node late, or nobody mines":age+(tipLine_.isEmpty()?QString():" · "+tipLine_+" · "+shortMiner(tipOwner_)),still?"none for "+none:age);
-            tipAge_->setToolTip(still?QString("No block for %1, when one usually comes every %2 min.\nYour node may be late, or nobody mines: this page cannot tell which.\nPeers, beside this tab, shows the nodes yours is connected to.").arg(none).arg((pace_>0?pace_:double(UsualPace))/60.,0,'f',1):QString());}
+        const auto now=QDateTime::currentSecsSinceEpoch();const bool still=quiet(),old=dated(),said=still||old;
+        if(const QVariant was=property("pgn_explorer_quiet");!was.isValid()||was.toBool()!=said){setProperty("pgn_explorer_quiet",said);tipAge_->setStyleSheet(QString("font:12px 'Segoe UI';color:%1;").arg(said?"#ffad4a":"#9fc4c4"));liveAge_->setStyleSheet(QString("font:13px 'Segoe UI';color:%1;").arg(said?"#ffad4a":"#69efc5"));}
+        if(tipTime_>0){const auto age=explorerAge(tipFrom(now),now);const auto none=still?explorerDuration(waited()):explorerShortAge(tipFrom(now),now);explorerLine(tipAge_,still?"no new block for "+none+" · node late, or nobody mines":old?"dated "+age+" · node late, or nobody mines":age+(tipLine_.isEmpty()?QString():" · "+tipLine_+" · "+shortMiner(tipOwner_)),still?"none for "+none:old?"dated "+age:age);
+            tipAge_->setToolTip(said?(QString(still?"No new block for %1, when one usually comes every %2 min.\nYour node may be late, or nobody mines: this page cannot tell which.":"The newest block is dated %1 ago, when one usually comes every %2 min.\nYour node may be late, nobody mines, or the clock of this computer is wrong.")+"\nPeers, beside this tab, shows the nodes yours is connected to.").arg(none).arg((pace_>0?pace_:double(UsualPace))/60.,0,'f',1):QString());}
         for(int row=0;row<blocks_->rowCount();++row)if(auto* item=blocks_->item(row,0))if(const auto time=item->data(ExplorerTimeRole).toLongLong();time>0)blocks_->cell(row,1,explorerShortAge(time,now));
-        if(selectedTransaction_.isEmpty()&&!selected_.isEmpty()){const auto time=selected_.value("time").toInteger();detailSubtitle_->setText(QString("%1%2 · %3").arg(selected_.value("proof_type")=="prime_gap"?QString():QString("Coordination block · "),explorerAge(time,now),QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss")));}
-        if(!liveHold_.isValid()&&tipTime_>0){auto since=explorerShortAge(tipTime_,now);liveAge_->setText(still?QString("no block for %1 · your node may be late, or nobody mines").arg(since):QString("being built · %1 since block %2%3").arg(since=="just now"?QString("under a minute"):since).arg(tip_).arg(pace_>0?QString(" · usually one every %1 min").arg(pace_/60.,0,'f',1):QString()));}
+        if(selectedTransaction_.isEmpty()&&!selected_.isEmpty()){const auto time=selected_.value("time").toInteger();detailSubtitle_->setText(QString("%1%2 · %3").arg(selected_.value("proof_type")=="prime_gap"?QString():QString("Coordination block · "),explorerAge(time,now),QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss 'local time'")));}
+        if(!liveHold_.isValid()&&tipTime_>0){auto since=explorerShortAge(tipFrom(now),now);liveAge_->setText(still?QString("no new block for %1 · your node may be late, or nobody mines").arg(explorerDuration(waited())):old?QString("newest block dated %1 ago · your node may be late, nobody mines, or this computer's clock is wrong").arg(since):QString("being built · %1 since block %2%3").arg(since=="just now"?QString("under a minute"):since).arg(tip_).arg(pace_>0?QString(" · usually one every %1 min").arg(pace_/60.,0,'f',1):QString()));}
     }
     void openInscribed(){openPage(BlocksPage);leave();wantedPart_=Inscribed;const auto hash=snapshot_.value("bestblockhash").toString();if(!hash.isEmpty())openHash(hash);}
     void openLatest(){leave();pageTop_=-1;openPage(BlocksPage);openNewest_=true;page(-1);}
@@ -471,9 +508,9 @@ class BlockExplorerView final:public QWidget {
         const bool fits=paidStack_->currentIndex()==0&&life_->life().height>0&&room-table>=BlockLifeView::LeastHeight+34;lifeBox_->setVisible(fits);paidStack_->setMinimumHeight(fits?std::max(76,table):0);paidStack_->setMaximumHeight(fits?std::max(76,table):QWIDGETSIZE_MAX);
     }
     QMap<int,BlockLife> photos_;BlockLife shownLife_;ChartChip* photo_{};
-    static constexpr int PhotosKept=200,WorkPageRows=100,WorkMost=5000,WorkManyMs=15000,WorkPollMs=5000,WorkSilentMs=12000,WorkLostMs=60000,LiveHoldMs=6500,HeardRows=200,ExplorerTimeRole=Qt::UserRole+43;
+    static constexpr int PhotosKept=200,WorkPageRows=100,WorkMost=5000,WorkManyMs=15000,WorkKeptMs=30000,WorkWholeMs=60000,WorkPollMs=5000,WorkSilentMs=12000,WorkLostMs=60000,LiveHoldMs=6500,HeardRows=200,ExplorerTimeRole=Qt::UserRole+43;
     QStackedWidget* side_{};BlockLifeView *life_{},*live_{};ExplorerNextBlock* nextBlock_{};ExplorerTable* heard_{};QLabel *liveTitle_{},*liveAge_{},*liveStory_{},*tipCaption_{};QWidget *paidPage_{},*lifeBox_{};ExplorerFact *tipCard_{};
-    QJsonObject work_;QString workProblem_,lifeShown_,tipLine_;QTimer workTimer_,ageTimer_;QElapsedTimer workAsked_,liveHold_;QElapsedTimer tipSeen_;quint64 workToken_{};bool workBusy_{},workFresh_{},workWhole_{};int tip_{-1},seenTip_{-1},toldTip_{-1};qint64 workAt_{},tipTime_{};double pace_{};QHash<int,ChartChip*> metricChips_;
+    QJsonObject work_;QString workProblem_,lifeShown_,tipLine_;QTimer workTimer_,ageTimer_;QElapsedTimer liveHold_;QJsonObject workFirst_,workNext_;QString workMissing_;qint64 workAsked_{},workWholeAt_{},tipMs_{-1};int workCalls_{},workPartials_{};quint64 workToken_{};bool workBusy_{},workFresh_{},workWhole_{},workKept_{},tipNews_{};int tip_{-1},seenTip_{-1},toldTip_{-1};qint64 workAt_{},tipTime_{};double pace_{};QHash<int,ChartChip*> metricChips_;
     // One line per miner: everything this block paid to it.
     void fillPayees(const QVector<rewards::Award>& awards){
         struct Sum{QString owner;int golds{},rosettes[3]{};qint64 audit{},coins{};};QVector<Sum> sums;QHash<QString,int> at;
@@ -488,10 +525,10 @@ class BlockExplorerView final:public QWidget {
         openDetail();const bool gold=block.value("proof_type")=="prime_gap";const auto height=block.value("height").toInteger();
         detailTitle_->setText(QString("Block %1").arg(height));detailIcon_->setPixmap(gold?gapRosetteIcon(MeritTier::Gold,false).pixmap(24,28):QPixmap());detailIcon_->setVisible(gold);
         const auto time=block.value("time").toInteger();
-        detailSubtitle_->setText(QString("%1%2 · %3").arg(gold?QString():QString("Coordination block · "),explorerAge(time),QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss")));
+        detailSubtitle_->setText(QString("%1%2 · %3").arg(gold?QString():QString("Coordination block · "),explorerAge(time),QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss 'local time'")));
         previous_->show();next_->show();openBlock_->hide();previous_->setEnabled(!block.value("previousblockhash").toString().isEmpty());next_->setEnabled(!block.value("nextblockhash").toString().isEmpty());setProperty("pgn_explorer_selected_block",block);copy_->setEnabled(true);
         overview_->clear();overview_->setHeaderLabels({"Block field","Value"});const auto field=[this](const QString& name,const QString& value){return new QTreeWidgetItem(overview_,{name,value});};
-        field("Block hash",block.value("hash").toString());field("Ledger height",QString::number(height));field("Status",block.value("confirmations").toInteger(-1)>=0?"In the current chain":"Outside the current chain");field("Confirmations",QString::number(block.value("confirmations").toInteger()));field("Time",QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));field("Proof",gold?"Gold / prime-gap proof":"Ticket and audit coordination");
+        field("Block hash",block.value("hash").toString());field("Ledger height",QString::number(height));field("Status",block.value("confirmations").toInteger(-1)>=0?"In the current chain":"Outside the current chain");field("Confirmations",QString::number(block.value("confirmations").toInteger()));field("Local time",QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));field("Proof",gold?"Gold / prime-gap proof":"Ticket and audit coordination");
         if(auto* prev=field("Previous block",block.value("previousblockhash").toString());!block.value("previousblockhash").toString().isEmpty()){prev->setData(0,Qt::UserRole,block.value("previousblockhash"));prev->setForeground(1,QColor("#69efc5"));prev->setToolTip(1,"Open this block");}
         field("Merkle root",block.value("merkleroot").toString());field("Serialized size",QString::number(block.value("size").toInteger())+" bytes");field("Weight",QString::number(block.value("weight").toInteger()));
         const auto txs=block.value("tx").toArray();transactions_->setRowCount(std::min(4096,int(txs.size())));std::optional<qint64> issued;
@@ -559,8 +596,14 @@ class BlockExplorerView final:public QWidget {
     bool rewardsAvailable()const{return services_.coinbase&&services_.tickets&&services_.call;}
     // The public name this miner signs its messages with, if it has one.
     // The name the user gave in the address book comes first: it is their own word for this miner.
-    QString nameOf(const QString& script)const{if(script.isEmpty())return {};const auto mine=contactName?explorerName(contactName(script)):QString();return !mine.isEmpty()?mine:publicName(script);}
-    QString publicName(const QString& script)const{return minerName&&!script.isEmpty()?explorerName(minerName(script)):QString();}
+    QString nameOf(const QString& script)const{if(script.isEmpty())return {};const auto mine=contactName?contactName(script):QString();return !mine.isEmpty()?mine:publicName(script);}
+    // Cleaned once per miner and name: the scene asks at every image.
+    mutable QHash<QString,QPair<QString,QString>> cleanNames_;
+    QString publicName(const QString& script)const{
+        if(!minerName||script.isEmpty())return {};const auto typed=minerName(script);if(typed.isEmpty())return {};
+        auto& kept=cleanNames_[script];if(kept.first!=typed)kept={typed,explorerName(typed)};return kept.second;
+    }
+    static QString onButton(QString text){return text.replace(QLatin1Char('&'),QStringLiteral("&&"));}   // a button and a menu read "&" as a shortcut
     // ---- My miner and the miners followed ----
     // Kept on this computer only. Following a miner tells nobody.
     enum class Scope{Everyone,Mine,Followed};Scope scope_{Scope::Everyone};QStringList followed_;int ownedPage_{},ownedTotal_{},followedSeen_{-1},followedNew_{};ChartChip *everyone_{},*mineOnly_{},*followedOnly_{};QPushButton *follow_{},*contact_{};quint64 ownedAsked_{};
@@ -626,12 +669,12 @@ class BlockExplorerView final:public QWidget {
             :a.height?QString("Inscribed by block %1, paid by block %2").arg(a.claimedAt).arg(a.height):QString("Inscribed by block %1, paid by the next Gold block").arg(a.claimedAt));
     }
     double recordMerit(quint64 gap)const{return worldMerits_.value(gap,std::nan(""));}
-    QHash<quint64,double> worldMerits_;QDateTime worldReadAt_;QString worldSource_;QElapsedTimer recordsRead_;bool recordsReading_{};
+    QHash<quint64,double> worldMerits_;QHash<quint64,QString> worldStarts_;QDateTime worldReadAt_;QString worldSource_;QElapsedTimer recordsRead_;bool recordsReading_{};
     // The best merit known in the world for each gap length, from the public list the app already keeps.
     void readWorldRecords(){
         if(!worldRecords||recordsReading_||(recordsRead_.isValid()&&recordsRead_.elapsed()<3600000&&!worldMerits_.isEmpty()))return;recordsReading_=true;
         QThreadPool::globalInstance()->start([read=worldRecords,guard=QPointer<BlockExplorerView>(this)]{auto found=read();auto* app=QCoreApplication::instance();if(!app)return;
-            QMetaObject::invokeMethod(app,[guard,found=std::move(found)]{if(!guard)return;guard->recordsReading_=false;guard->recordsRead_.start();if(found.merits.isEmpty())return;guard->worldMerits_=found.merits;guard->worldReadAt_=found.readAt;guard->worldSource_=found.source;if(!guard->selected_.isEmpty())guard->presentBlockFacts(guard->selected_);if(guard->stack_->currentIndex()==RecordsPage)guard->fillPage();},Qt::QueuedConnection);});
+            QMetaObject::invokeMethod(app,[guard,found=std::move(found)]{if(!guard)return;guard->recordsReading_=false;guard->recordsRead_.start();if(found.merits.isEmpty())return;guard->worldMerits_=found.merits;guard->worldStarts_=found.starts;guard->worldReadAt_=found.readAt;guard->worldSource_=found.source;if(!guard->selected_.isEmpty())guard->presentBlockFacts(guard->selected_);if(guard->stack_->currentIndex()==RecordsPage)guard->fillPage();},Qt::QueuedConnection);});
     }
     void resolveAddress(const QString& script){
         if(script.isEmpty()||addresses_.contains(script)||addressPending_.contains(script)||!services_.call)return;
@@ -716,7 +759,7 @@ class BlockExplorerView final:public QWidget {
         miners_->setEmptyText(nothing);records_->setEmptyText(nothing);chart_->setEmptyText(nothing);if(!rewardStore_||rw_.restored)return;
         const int tip=rw_.ledger?rw_.ledger->height():0;pageFilling_=true;
         if(page==MinersPage)beside<QVector<rewards::RewardStore::Miner>>([tip](const auto& store){return store.miners(tip);},[this,fill,tip](const auto& found){if(fill==pageFill_){pageFilling_=false;showMiners(found,tip);}});
-        else if(page==RecordsPage)beside<QPair<QVector<rewards::RewardStore::Best>,rewards::RewardStore::Feats>>([from=recordPage_*RewardRows,since=recordSpan_?QDateTime::currentSecsSinceEpoch()-recordSpan_:0,offset=qint64(leaseLocalZone().offsetFromUtc(QDateTime::currentDateTime()))](const auto& store){return qMakePair(store.bestGolds(from,RewardRows,since),store.feats(since,offset));},[this,fill](const auto& found){if(fill==pageFill_){pageFilling_=false;showFeats(found.second);showRecords(found.first,found.second.golds);if(!found.second.golds&&recordSpan_)records_->setEmptyText("No Gold in this period.\nChoose a longer one above.");}});
+        else if(page==RecordsPage)beside<RecordsFound>([merits=worldMerits_,starts=worldStarts_,from=recordPage_*RewardRows,since=recordSpan_?QDateTime::currentSecsSinceEpoch()-recordSpan_:0,zone=leaseLocalZone()](const auto& store){return RecordsFound{store.bestGolds(from,RewardRows,since),store.feats(since,zone),merits.isEmpty()?0:store.goldsThat([&](quint64 gap,const QString& lower,double merit){return explorerPublicPlace(lower,merit,starts.value(gap),merits.value(gap,std::nan("")))==PublicPlace::Above;},since)};},[this,fill](const auto& found){if(fill==pageFill_){pageFilling_=false;showFeats(found.feats);showRecords(found.best,found.feats.golds,found.above);if(!found.feats.golds&&recordSpan_)records_->setEmptyText("No Gold in this period.\nChoose a longer one above.");}});
         else beside<QVector<rewards::RewardStore::Summary>>([tip,since=span_?QDateTime::currentSecsSinceEpoch()-span_:0,power=metric_==Metric::Power](const auto& store){const int from=since?store.heightAt(since):1;return from<1?QVector<rewards::RewardStore::Summary>{}:store.summaries(std::max(1,from-1),tip,power);},
             [this,fill](const auto& found){if(fill==pageFill_){pageFilling_=false;history_=found;showChart();}});
     }
@@ -727,16 +770,17 @@ class BlockExplorerView final:public QWidget {
             miners_->cell(row,4,explorerNumber(m.golds),true);miners_->cell(row,5,explorerNumber(m.rosettes),true);coinCell(miners_,row,6,m.coins);explorerLink(miners_->cell(row,7,m.last?QString("Block %1").arg(m.last):QString("—"),true),m.last?QString("h%1").arg(m.last):QString());}
     }
     QString publicListRead()const{return worldReadAt_.isValid()?"as Horizon read it on "+QLocale(QLocale::English).toString(worldReadAt_.toLocalTime(),"d MMMM yyyy 'at' HH:mm"):QString("as Horizon keeps it");}
-    void showRecords(const QVector<rewards::RewardStore::Best>& best,qint64 golds){
-        int beaten=0;for(const auto& b:best)beaten+=b.gold.merit>recordMerit(b.gold.gap);
-        recordsSource_->setText(worldMerits_.isEmpty()?QString("The public list of world records is not on this computer yet."):QString("World record: the best merit of the public list for the same gap, %1.%2").arg(publicListRead(),beaten?QString(" <b style='color:#ffd700'>%1 %2</b>").arg(beaten).arg(beaten==1?QStringLiteral("Gold here beats it."):QStringLiteral("Golds here beat it.")):QString()));recordsSource_->setToolTip(worldSource_);
+    // above: the Golds of the whole period that beat the public list, not only those of the page shown.
+    struct RecordsFound{QVector<rewards::RewardStore::Best> best;rewards::RewardStore::Feats feats;qint64 above{};};
+    void showRecords(const QVector<rewards::RewardStore::Best>& best,qint64 golds,qint64 above){
+        recordsSource_->setText(worldMerits_.isEmpty()?QString("The public list of world records is not on this computer yet."):QString("World record: the best merit of the public list for the same gap, %1.%2").arg(publicListRead(),above?QString(" <b style='color:#ffd700'>%1 of this %2 %3 it.</b>").arg(above==1?QStringLiteral("1 Gold"):explorerNumber(above)+" Golds",recordSpan_?QStringLiteral("period"):QStringLiteral("chain"),above==1?QStringLiteral("beats"):QStringLiteral("beat")):QString()));recordsSource_->setToolTip(worldSource_);
         records_->setRowCount(int(best.size()));for(int row=0;row<best.size();++row){const auto& a=best[row].gold;const int rank=recordPage_*RewardRows+row+1;const double world=recordMerit(a.gap);records_->cell(row,0,QString::number(rank),true);
             auto* merit=records_->cell(row,1,QString::number(a.merit,'f',3));merit->setIcon(rewardIcon(a.kind));merit->setForeground(meritColor(rewards::kindTier(a.kind)));records_->cell(row,2,QString::number(a.gap),true)->setToolTip("Lower prime "+a.lower);
             auto* record=records_->cell(row,3,std::isfinite(world)?QString::number(world,'f',3):QString("—"),true);record->setToolTip(QString("The best merit of the public list for a gap of %1, %2").arg(a.gap).arg(publicListRead()));
-            const bool beats=a.merit>world;auto* share=records_->cell(row,4,std::isfinite(world)?QString(beats?"beats it · %1 %":"%1 %").arg(100.*a.merit/world,0,'f',1):QString("—"),true);share->setForeground(QColor(beats?"#ffd700":"#e8fffb"));
-            share->setToolTip(beats?QString("This Gold beats the public list, %1: merit %2, against %3 for the best gap of %4 listed").arg(publicListRead(),QString::number(a.merit,'f',3),QString::number(world,'f',3)).arg(a.gap):QString("The merit of this Gold beside the best one listed for the same gap"));
+            const auto place=explorerPublicPlace(a.lower,a.merit,worldStarts_.value(a.gap),world);const bool beats=place==PublicPlace::Above;auto* share=records_->cell(row,4,std::isfinite(world)?QString(beats?"beats it · %1 %":place==PublicPlace::Itself?"in the list · %1 %":"%1 %").arg(100.*a.merit/world,0,'f',1):QString("—"),true);share->setForeground(QColor(beats?"#ffd700":"#e8fffb"));
+            share->setToolTip(beats?QString("This Gold beats the public list, %1: merit %2, against %3 for the best gap of %4 listed").arg(publicListRead(),QString::number(a.merit,'f',3),QString::number(world,'f',3)).arg(a.gap):place==PublicPlace::Itself?QString("This Gold is the one the public list gives for a gap of %1, %2").arg(a.gap).arg(publicListRead()):QString("The merit of this Gold beside the best one listed for the same gap"));
             minerCell(records_,row,5,a.owner);ticketCell(records_,row,6,a.ticketNumber);explorerLink(records_->cell(row,7,QString::number(a.height),true),"b"+a.block);records_->cell(row,8,leaseDateText(a.time,leaseLocalZone()));
-            const bool first=std::isfinite(best[row].before)&&a.merit>best[row].before;records_->cell(row,9,first?QString("record when found"):QString())->setToolTip(first?QString("The best merit of the chain when it was found: %1 before it").arg(best[row].before,0,'f',3):QString());}
+            const bool first=std::isfinite(best[row].before)&&a.merit>best[row].before;records_->cell(row,9,first?QString("when found"):QString())->setToolTip(first?QString("The best merit of the chain when it was found: %1 before it").arg(best[row].before,0,'f',3):QString());}
         const int pages=int(std::max<qint64>(1,(golds+RewardRows-1)/RewardRows));recordsPager_->setPages(recordPage_,pages,golds>0);recordsPager_->setVisible(pages>1);
     }
     void showChart(){
@@ -931,7 +975,7 @@ class BlockExplorerView final:public QWidget {
                 if(read&&guard->onChainGolds)guard->onChainGolds(golds);},Qt::QueuedConnection);});
     }
     void setQuery(const QString& label,const QString& script,const QString& ticket){
-        queryLabel_=label;queryScript_=script;queryTicket_=ticket;rewardPage_=0;rewardFacts_={};queryChip_->setText(label.isEmpty()?QString():label+QStringLiteral("  ✕"));queryChip_->setVisible(!label.isEmpty());
+        queryLabel_=label;queryScript_=script;queryTicket_=ticket;rewardPage_=0;rewardFacts_={};queryChip_->setText(label.isEmpty()?QString():onButton(label)+QStringLiteral("  ✕"));queryChip_->setVisible(!label.isEmpty());
         if(!label.isEmpty()){const QSignalBlocker b1(allMiners_),b2(myMiner_);allMiners_->setChecked(false);myMiner_->setChecked(false);}
         else if(!myMiner_->isChecked())allMiners_->setChecked(true);
         // The status line spoke of the ticket or address searched: it no longer does once the filter goes.
@@ -968,8 +1012,12 @@ class BlockExplorerView final:public QWidget {
     }
     quint64 goldGapLength_{};
     // Where to write: the last folder used, a name that says what the file holds. Empty: the user changed their mind.
-    QString askWhere(const QString& title,const QString& name,const QString& kinds){
-        const auto folder=QSettings().value("explorer/folder",QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString();const auto file=askFile?askFile(folder+"/"+name):QFileDialog::getSaveFileName(this,title,folder+"/"+name,kinds);if(!file.isEmpty())QSettings().setValue("explorer/folder",QFileInfo(file).absolutePath());return file;
+    // The page goes on behind the window that asks.
+    void askWhere(const QString& title,const QString& name,const QString& kinds,std::function<void(QString)> then){
+        const auto folder=QSettings().value("explorer/folder",QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString();
+        const auto chosen=[then=std::move(then)](const QString& file){if(file.isEmpty())return;QSettings().setValue("explorer/folder",QFileInfo(file).absolutePath());then(file);};
+        if(askFile)return chosen(askFile(folder+"/"+name));
+        auto* ask=new QFileDialog(this,title,folder,kinds);ask->setAttribute(Qt::WA_DeleteOnClose);ask->setAcceptMode(QFileDialog::AcceptSave);ask->setFileMode(QFileDialog::AnyFile);ask->setDefaultSuffix(QFileInfo(name).suffix());ask->selectFile(name);connect(ask,&QFileDialog::fileSelected,this,chosen);ask->open();
     }
     void written(const QString& file,bool done,const QString& why){say(done?"Saved · "+QDir::toNativeSeparators(file):QString("Not saved: %1. Choose another folder.").arg(why.isEmpty()||why=="Unknown error"?QString("this folder has no room left or refuses the file"):why),!done);}
     // A menu that lives by itself: the node, the clock and the scene go on while it is open.
@@ -978,7 +1026,7 @@ class BlockExplorerView final:public QWidget {
         auto& menu=openMenu("pgn-explorer-share-menu");const bool gold=selectedTransaction_.isEmpty()&&story_.read&&shownLife_.height==selected_.value("height").toInt();
         connect(menu.addAction("Copy as text"),&QAction::triggered,this,[this]{copyText(copy_,shareText());say("Copied. Pasted in the search of another Horizon, it opens the same block.");});
         if(gold){connect(menu.addAction("Copy as a picture"),&QAction::triggered,this,[this]{QApplication::clipboard()->setImage(shareImage());say("Picture copied: paste it in a chat or a document.");});
-            connect(menu.addAction("Save the picture…"),&QAction::triggered,this,[this]{const auto image=shareImage();const auto file=askWhere("Save the picture",QString("pgn-block-%1.png").arg(selected_.value("height").toInt()),"Pictures (*.png)");if(file.isEmpty())return;QSaveFile out(file);const bool done=out.open(QIODevice::WriteOnly)&&image.save(&out,"PNG")&&out.commit();written(file,done,out.errorString());});}
+            connect(menu.addAction("Save the picture…"),&QAction::triggered,this,[this]{const auto image=shareImage();askWhere("Save the picture",QString("pgn-block-%1.png").arg(selected_.value("height").toInt()),"Pictures (*.png)",[this,image](const QString& file){QSaveFile out(file);const bool done=out.open(QIODevice::WriteOnly)&&image.save(&out,"PNG")&&out.commit();written(file,done,out.errorString());});});}
         menu.addSeparator();connect(menu.addAction(selectedTransaction_.isEmpty()?"Copy the block hash":"Copy the transaction ID"),&QAction::triggered,this,[this]{copyText(copy_,selectedTransaction_.isEmpty()?selected_.value("hash").toString():selectedTransaction_.value("txid").toString());});
         connect(menu.addAction("Copy every field (JSON)"),&QAction::triggered,this,[this]{const auto value=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;copyText(copy_,QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));});
         menu.popup(copy_->mapToGlobal(QPoint(0,copy_->height()+4)));
@@ -1001,10 +1049,13 @@ class BlockExplorerView final:public QWidget {
             rows=[=](const rewards::RewardStore& store){QStringList out;int rank=0;for(const auto& b:store.bestGolds(0,ExportRows,since)){const auto& a=b.gold;out<<line(QStringList{QString::number(++rank),merit(a.merit),QString::number(a.gap),merit(world.value(a.gap,std::nan(""))),a.lower}+who(a.owner)+QStringList{a.ticketNumber,QString::number(a.height),time(a.time)});}return out;};}
         else{const int from=page==ChartsPage&&!history_.isEmpty()?history_.first().height:1;name=page==ChartsPage?"blocks-of-the-chart":scope_==Scope::Mine?"my-blocks":scope_==Scope::Followed?"followed-blocks":"blocks";head=line({"Block","Time (UTC)","Found by","Miner address","Merit","Gap","Difficulty","Silver paid","Bronze paid","Rust paid","Coins paid","Block hash"});const auto owners=page==BlocksPage&&scope_!=Scope::Everyone?scopeOwners():QStringList{};const bool some=page==BlocksPage&&scope_!=Scope::Everyone;
             rows=[=](const rewards::RewardStore& store){QStringList out;auto all=some?store.foundBy(owners,0,ExportRows).blocks:store.summaries(from,tip);if(!some)std::reverse(all.begin(),all.end());for(const auto& s:all)out<<line(QStringList{QString::number(s.height),time(s.time)}+who(s.owner)+QStringList{merit(s.merit),s.gap?QString::number(s.gap):QString(),QString::number(s.target/65536.,'f',3),QString::number(s.rosettes[0]),QString::number(s.rosettes[1]),QString::number(s.rosettes[2]),coins(s.coins),s.hash});return out;};}
-        const auto file=askWhere("Export this list","pgn-"+name+".csv","Spreadsheets (*.csv)");if(file.isEmpty())return;say("Writing the list…");export_->setEnabled(false);struct Done{bool ok{};qsizetype rows{};QString why;};
+        askWhere("Export this list","pgn-"+name+".csv","Spreadsheets (*.csv)",[this,rows,head](const QString& file){writeList(rows,head,file);});
+    }
+    void writeList(const std::function<QStringList(const rewards::RewardStore&)>& rows,const QString& head,const QString& file){
+        if(!rewardStore_||rw_.restored){say("The blocks of the chain are still being read: try again in a moment",true);return;}
+        say("Writing the list…");export_->setEnabled(false);struct Done{bool ok{};qsizetype rows{};QString why;};
         beside<Done>([rows,head,file](const auto& store){Done d;const auto all=rows(store);d.rows=all.size();QSaveFile out(file);d.ok=out.open(QIODevice::WriteOnly)&&out.write("\xEF\xBB\xBF"+head.toUtf8()+"\r\n")>0;if(d.ok)for(const auto& one:all)if(out.write(one.toUtf8()+"\r\n")<0){d.ok=false;break;}d.ok=d.ok&&out.commit();d.why=out.errorString();return d;},
-            [this,file](const Done& d){export_->setEnabled(true);if(d.ok)say(QString("Saved %1 rows · %2").arg(explorerNumber(d.rows),QDir::toNativeSeparators(file)));else written(file,false,d.why);},true);
-        QTimer::singleShot(20000,export_,[this]{export_->setEnabled(true);});
+            [this,file](const Done& d){export_->setEnabled(true);if(d.ok)say(QString("Saved %1 rows · %2").arg(explorerNumber(d.rows),QDir::toNativeSeparators(file)));else written(file,false,d.why);},true,[this]{export_->setEnabled(true);});
     }
     static constexpr int ExportRows=1000000;
     // ---- Travelling in time ----
@@ -1017,13 +1068,13 @@ class BlockExplorerView final:public QWidget {
             if(f.first<=0){arrivedAt_="No block from "+dayText(when)+" on yet: this is the newest one";openLatest();return;}leave();openPage(BlocksPage);if(scope_!=Scope::Everyone){everyone_->setChecked(true);scope_=Scope::Everyone;}
             // The block asked for stands in the middle of the list, with what came just before and just after it.
             const int top=f.first+BlockPageRows/2;page(top>=tip_?-1:top);const auto found=QDateTime::fromSecsSinceEpoch(f.second,leaseLocalZone());
-            arrivedAt_=found.date()==when.date()?QString("Block %1 is the first one from %2 on").arg(f.first).arg(dayText(when)):QString("No block on %1. Block %2, of %3, is the next one").arg(dayText(when)).arg(f.first).arg(dayText(QDateTime(found.date(),QTime(0,0),leaseLocalZone())));
+            arrivedAt_=found.date()==when.date()?QString("Block %1 is the first one from %2 on").arg(f.first).arg(dayText(when)):QString("No block on %1. Block %2, of %3, is the next one").arg(dayText(when)).arg(f.first).arg(dayText(found.date().startOfDay(leaseLocalZone())));
             const auto token=++detailGeneration_;detailBusy_=true;services_.height(f.first,[guard=QPointer<BlockExplorerView>(this),token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});});
     }
     void chooseDay(QWidget* under){
         auto& menu=openMenu("pgn-explorer-days");auto* action=new QWidgetAction(&menu);auto* days=new QCalendarWidget;days->setObjectName("pgn-explorer-calendar");days->setLocale(QLocale(QLocale::English));days->setGridVisible(false);days->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);days->setFirstDayOfWeek(Qt::Monday);days->setMaximumDate(QDate::currentDate());if(began_>0)days->setMinimumDate(QDateTime::fromSecsSinceEpoch(began_,leaseLocalZone()).date());
         QTextCharFormat plain;plain.setForeground(QColor("#e8fffb"));{QTextCharFormat head;head.setForeground(QColor("#9fc4c4"));head.setBackground(QColor("#0a2830"));days->setHeaderTextFormat(head);}days->setWeekdayTextFormat(Qt::Saturday,plain);days->setWeekdayTextFormat(Qt::Sunday,plain);if(!selected_.isEmpty())days->setSelectedDate(QDateTime::fromSecsSinceEpoch(selected_.value("time").toInteger(),leaseLocalZone()).date());
-        action->setDefaultWidget(days);menu.addAction(action);connect(days,&QCalendarWidget::clicked,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(QDateTime(day,QTime(0,0),leaseLocalZone()));});connect(days,&QCalendarWidget::activated,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(QDateTime(day,QTime(0,0),leaseLocalZone()));});
+        action->setDefaultWidget(days);menu.addAction(action);connect(days,&QCalendarWidget::clicked,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(leaseLocalZone()));});connect(days,&QCalendarWidget::activated,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(leaseLocalZone()));});
         QTimer::singleShot(0,days,[days]{days->setFocus();});menu.popup(under->mapToGlobal(QPoint(0,under->height()+4)));
     }
     qint64 began_{};ChartChip* toDate_{};
@@ -1033,7 +1084,7 @@ class BlockExplorerView final:public QWidget {
     void fillDuel(){
         const auto pick=[this](const QString& other){for(const auto& m:ranked_)if(m.owner!=other)return m.owner;return QString();};
         if(duelist_[0].isEmpty()){bool here=false;for(const auto& m:ranked_)here|=m.owner==mineScript_;duelist_[0]=here?mineScript_:pick(duelist_[1]);}if(duelist_[1].isEmpty()||duelist_[1]==duelist_[0])duelist_[1]=pick(duelist_[0]);
-        const bool two=!duelist_[0].isEmpty()&&!duelist_[1].isEmpty();for(int s=0;s<2;++s){duelists_[s]->setEnabled(ranked_.size()>1);duelists_[s]->setText((duelist_[s].isEmpty()?QString("—"):shortMiner(duelist_[s])+(duelist_[s]==mineScript_?" · You":""))+QStringLiteral("  ▾"));resolveAddress(duelist_[s]);}
+        const bool two=!duelist_[0].isEmpty()&&!duelist_[1].isEmpty();for(int s=0;s<2;++s){duelists_[s]->setEnabled(ranked_.size()>1);duelists_[s]->setText((duelist_[s].isEmpty()?QString("—"):onButton(shortMiner(duelist_[s]))+(duelist_[s]==mineScript_?" · You":""))+QStringLiteral("  ▾"));resolveAddress(duelist_[s]);}
         if(!two){duel_->setEmptyText(ranked_.isEmpty()?miners_->emptyText():QString("Only one miner received coins on this chain so far.\nTwo miners can be compared as soon as a second one does."));return;}
         const auto asked=++duelAsked_;const int tip=rw_.ledger?rw_.ledger->height():0;using Pair=QPair<rewards::RewardStore::Figures,rewards::RewardStore::Figures>;
         beside<Pair>([a=duelist_[0],b=duelist_[1],tip](const auto& store){return Pair{store.figures(a,tip),store.figures(b,tip)};},[this,asked,tip](const Pair& f){if(asked!=duelAsked_)return;const rewards::RewardStore::Figures* side[]{&f.first,&f.second};QVector<MinerDuel::Line> lines;
@@ -1043,7 +1094,7 @@ class BlockExplorerView final:public QWidget {
             duel_->present({shortMiner(duelist_[0]),side[0]->golds},{shortMiner(duelist_[1]),side[1]->golds},lines);});
     }
     void chooseDuelist(int s){
-        auto& menu=openMenu("pgn-explorer-menu");menu.setStyleSheet(HorizonTrayMenuStyle()+"QMenu::item{padding-left:30px;}QMenu::indicator{left:10px;}");for(const auto& m:ranked_.mid(0,30)){auto* one=menu.addAction(minerText(m.owner)+"   "+explorerNumber(m.golds)+(m.golds==1?" Gold":" Golds"));one->setCheckable(true);one->setChecked(m.owner==duelist_[s]);connect(one,&QAction::triggered,this,[this,s,who=m.owner]{if(who==duelist_[1-s])duelist_[1-s]=duelist_[s];duelist_[s]=who;fillDuel();});}
+        auto& menu=openMenu("pgn-explorer-menu");menu.setStyleSheet(HorizonTrayMenuStyle()+"QMenu::item{padding-left:30px;}QMenu::indicator{left:10px;}");for(const auto& m:ranked_.mid(0,30)){auto* one=menu.addAction(onButton(minerText(m.owner))+"   "+explorerNumber(m.golds)+(m.golds==1?" Gold":" Golds"));one->setCheckable(true);one->setChecked(m.owner==duelist_[s]);connect(one,&QAction::triggered,this,[this,s,who=m.owner]{if(who==duelist_[1-s])duelist_[1-s]=duelist_[s];duelist_[s]=who;fillDuel();});}
         menu.popup(duelists_[s]->mapToGlobal(QPoint(0,duelists_[s]->height()+4)));
     }
     // ---- Records of a period ----
@@ -1054,12 +1105,12 @@ class BlockExplorerView final:public QWidget {
         tile("LONGEST STREAK",f.streak?QString("%1 in a row").arg(f.streak):none,f.streak?QString("%1, up to block %2").arg(shortMiner(f.streakOwner)).arg(f.streakEnd):QString(),f.streakEnd,"The most blocks found one after the other by the same miner");if(f.streak)resolveAddress(f.streakOwner);
         tile("FASTEST GOLD",f.fastest>=0?explorerDuration(f.fastest):none,f.fastestHeight?QString("block %1 after the one before").arg(f.fastestHeight):QString(),f.fastestHeight,"The shortest time between two Golds");tile("LONGEST WAIT",f.slowest>=0?explorerDuration(f.slowest):none,f.slowestHeight?QString("before block %1").arg(f.slowestHeight):QString(),f.slowestHeight,"The longest time between two Golds");
         tile("BUSIEST DAY",f.dayGolds?QString("%1 Golds").arg(f.dayGolds):none,f.dayGolds?"on "+f.day:QString(),f.dayHeight,"The day with the most Golds. Click to open its first block.");
-        const int next=tip_>0?(tip_/100+1)*100:0;tile("NEXT MILESTONE",next?"Block "+explorerNumber(next):none,next?QString("%1 to go%2").arg(next-tip_).arg(pace_>0?", about "+explorerDuration(qint64(pace_*(next-tip_))):QString()):QString(),0,"Every hundredth block of the chain. The time left is an estimate from the last hundred Golds.");
+        const int next=tip_>0?(tip_/100+1)*100:0;tile("NEXT MILESTONE",next?"Block "+explorerNumber(next):none,next?pace_>0?"in about "+explorerDuration(qint64(pace_*(next-tip_))):QString("time not known yet"):QString(),0,next?QString("Every hundredth block of the chain: %1 to go. The time is an estimate from the last hundred Golds.").arg(next-tip_==1?QString("1 Gold"):QString("%1 Golds").arg(next-tip_)):QString("Every hundredth block of the chain"));
     }
     // ---- Search: what is typed is recognised at once, and says what it will open ----
     void hideSuggestions(){if(suggestions_)suggestions_->hide();}
     void suggest(){
-        const auto text=search_->text().trimmed();suggestions_->clear();if(text.isEmpty()){hideSuggestions();return;}
+        const auto text=explorerTyped(search_->text());suggestions_->clear();if(text.isEmpty()){hideSuggestions();return;}
         const auto day=explorerDay(text,leaseLocalZone());
         const auto add=[this](const QString& kind,const QString& what,const QString& more,const QString& to){auto* item=new QListWidgetItem(kind+"   "+what+(more.isEmpty()?QString():"   "+more));item->setData(Qt::UserRole,to);suggestions_->addItem(item);};
         if(day.isValid())add("Date",dayText(day),"the first block from then on","d"+QString::number(day.toSecsSinceEpoch()));
@@ -1111,7 +1162,7 @@ protected:
                 const int n=suggestions_->count();suggestions_->setCurrentRow((suggestions_->currentRow()+(key==Qt::Key_Down?1:n-1))%n);return true;}}
         return QWidget::eventFilter(watched,event);}
     void hideEvent(QHideEvent* event)override{QWidget::hideEvent(event);workTimer_.stop();ageTimer_.stop();if(live_)live_->forget();}
-    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);workTimer_.start();ageTimer_.start();refreshAges();noteSeen();QTimer::singleShot(0,this,[this]{askWork();});startRewards();readWorldRecords();refreshMinerCells();if(pageStale_)QTimer::singleShot(0,this,[this]{if(pageStale_)fillPage();});
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);workTimer_.start();ageTimer_.start();refreshAges();noteSeen();QTimer::singleShot(0,this,[this]{presentWork();askWork();});startRewards();readWorldRecords();refreshMinerCells();if(pageStale_)QTimer::singleShot(0,this,[this]{if(pageStale_)fillPage();});
         // The list left alone while it was out of sight is filled now, after this event.
         if(rewardsStale_)QTimer::singleShot(0,this,[this]{if(rewardsStale_)fillRewards();});}
 
@@ -1126,12 +1177,13 @@ public:
     std::function<QString(const QString&)> contactName;std::function<void(const QString& address,const QString& suggestedName)> onContact;
     // A name was given, changed or removed in the address book: everything that names a miner says it at once.
     void contactsChanged(){
-        refreshMinerCells();refreshAges();if(!queryScript_.isEmpty()&&!queryLabel_.isEmpty()){queryLabel_=shortMiner(queryScript_);queryChip_->setText(queryLabel_+QStringLiteral("  ✕"));}
+        refreshMinerCells();refreshAges();if(!queryScript_.isEmpty()&&!queryLabel_.isEmpty()){queryLabel_=shortMiner(queryScript_);queryChip_->setText(onButton(queryLabel_)+QStringLiteral("  ✕"));}
         if(stack_->currentIndex()==MinersPage||stack_->currentIndex()==ChartsPage)fillPage();
     }
     std::function<void(int offset,BlockExplorerServices::Reply)> readWork;   // a page of 100 tickets, the ones in progress first, as tab 02 reads them; without it, the node's own list
+    std::function<qint64()> clock;                          // milliseconds that never go back; without it, those of the system
     std::function<QString(QString suggested)> askFile;       // where a file goes; without it, the window of the system
-    struct PublicRecords { QHash<quint64,double> merits;QDateTime readAt;QString source; };  // gap to the best merit known, when Horizon read the list and where
+    struct PublicRecords { QHash<quint64,double> merits;QDateTime readAt;QString source;QHash<quint64,QString> starts; };  // gap to the best merit known and to its lower prime, when Horizon read the list and where
     std::function<PublicRecords()> worldRecords;              // called on a worker thread
     rewards::RewardStore::Ticket ticketRewards(const QString& number)const{return rewardStore_&&!rw_.restored?rewardStore_->ticket(number):rewards::RewardStore::Ticket{};}
     // The rosettes these tickets found and are not paid yet, read from this node's own file beside the interface. done
@@ -1290,7 +1342,7 @@ public:
         connect(detailPrevious_,&QPushButton::clicked,this,[this]{turnDetailPage(-1);});connect(detailNext_,&QPushButton::clicked,this,[this]{turnDetailPage(1);});
         transactions_=new QTableWidget(0,4);transactions_->setObjectName("pgn-explorer-transactions");transactions_->setHorizontalHeaderLabels({"Index","Transaction ID","Bytes","Output · "+(unit_.isEmpty()?QString("—"):unit_)});transactions_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);transactions_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);transactions_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);transactions_->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);transactions_->verticalHeader()->hide();transactions_->setEditTriggers(QAbstractItemView::NoEditTriggers);transactions_->setShowGrid(false);transactions_->setSelectionBehavior(QAbstractItemView::SelectRows);
         outputs_=new QTreeWidget;outputs_->setObjectName("pgn-explorer-outputs");outputs_->setHeaderLabels({"Inputs and outputs","Value","To"});outputs_->setColumnWidth(0,170);outputs_->setColumnWidth(1,230);outputs_->setAlternatingRowColors(true);txBox->addWidget(transactions_,1);txBox->addWidget(outputs_,2);details->addTab(txPage,"Transactions");
-        const auto rewardTable=[this](const char* name){auto* table=new ExplorerTable(name,{"Block","Time","Reward","Ticket","Miner","Gap","Merit","Amount · "+(unit_.isEmpty()?QString("—"):unit_)});
+        const auto rewardTable=[this](const char* name){auto* table=new ExplorerTable(name,{"Block","Local time","Reward","Ticket","Miner","Gap","Merit","Amount · "+(unit_.isEmpty()?QString("—"):unit_)});
             table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);table->horizontalHeader()->setSectionResizeMode(4,QHeaderView::Stretch);{int c=0;for(const int w:{70,110,215,110,0,70,80,140}){if(w)table->setColumnWidth(c,w);++c;}}for(const int c:{0,5,6,7})table->horizontalHeaderItem(c)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);return table;};
         const auto note=[this](const char* name){auto* line=new QLabel;line->setObjectName(name);line->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");line->setWordWrap(true);linkLabel(line);return line;};
         const auto part=[&](QLabel* above,QWidget* below,const char* name){auto* page=new QWidget;auto* column=new QVBoxLayout(page);column->setContentsMargins(0,0,0,0);column->setSpacing(6);if(above)column->addWidget(above);column->addWidget(below,1);details->addTab(page,name);return column;};
@@ -1316,7 +1368,7 @@ public:
         live_=new BlockLifeView;live_->setObjectName("pgn-explorer-live-scene");liveBox->addWidget(live_,3);
         heard_=new ExplorerTable("pgn-explorer-live-facts",{"Seen at","What your node reported","Miner"});widths(heard_,{84,0,190});heard_->setEmptyText("Nothing new since you opened this page.\nA range handed in, an audit done or a Gold appears here as soon as your node reports it.");liveBox->addWidget(heard_,2);
         for(auto* scene:{life_,live_}){scene->name=[this](const QString& script){return shortMiner(script);};scene->money=[this](qint64 coins){return money(coins);};scene->exact=[this](qint64 coins){return exactly(coins);};scene->onLink=[this](const QString& to){follow(to);};}live_->setEmptyText("Waiting for the verified chain…");
-        namesTimer_.setSingleShot(true);namesTimer_.setInterval(100);connect(&namesTimer_,&QTimer::timeout,this,[this]{refreshMinerCells();});
+        steady_.start();namesTimer_.setSingleShot(true);namesTimer_.setInterval(100);connect(&namesTimer_,&QTimer::timeout,this,[this]{refreshMinerCells();});
         workTimer_.setInterval(WorkPollMs);connect(&workTimer_,&QTimer::timeout,this,[this]{askWork();});ageTimer_.setInterval(10000);connect(&ageTimer_,&QTimer::timeout,this,[this]{refreshAges();});
         side_=new QStackedWidget;side_->addWidget(detailPage);side_->addWidget(livePage);body_->addWidget(listPage);body_->addWidget(side_);body_->setStretchFactor(0,2);body_->setStretchFactor(1,3);
         // Rewards: every coin paid, ticket by ticket.
@@ -1343,7 +1395,7 @@ public:
         auto* minersPage=new QWidget;auto* minersBox=new QVBoxLayout(minersPage);minersBox->setContentsMargins(0,0,0,0);minersBox->setSpacing(8);minersBox->addWidget(miners_,3);{auto* line=new QHBoxLayout;line->setSpacing(8);auto* caption=new QLabel("COMPARE");caption->setStyleSheet(WalletCaptionStyle());line->addWidget(caption);
             for(int s=0;s<2;++s){auto* chip=duelists_[s]=new ChartChip("—",false);chip->setObjectName(s?"pgn-explorer-duel-second":"pgn-explorer-duel-first");chip->setToolTip("Choose the miner of this side. A right click on any miner offers it too.");chip->setStyleSheet(chip->styleSheet()+QString("QPushButton{color:%1;}").arg(MinerDuel::ink(s).name()));if(s){auto* against=new QLabel("with");against->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");line->addWidget(against);}line->addWidget(chip);connect(chip,&QPushButton::clicked,this,[this,s]{chooseDuelist(s);});}
             line->addStretch();minersBox->addLayout(line);}duel_=new MinerDuel;minersBox->addWidget(duel_,2);stack_->addWidget(minersPage);
-        auto* recordsPage=new QWidget;auto* recordsBox=new QVBoxLayout(recordsPage);recordsBox->setContentsMargins(0,0,0,0);recordsBox->setSpacing(8);records_=new ExplorerTable("pgn-explorer-records",{"#","Merit","Gap","World record","Of the record","Miner","Ticket","Block","Time","When found"});records_->alignRight({0,2,3,4,7});widths(records_,{52,96,70,106,140,0,110,70,136,118});
+        auto* recordsPage=new QWidget;auto* recordsBox=new QVBoxLayout(recordsPage);recordsBox->setContentsMargins(0,0,0,0);recordsBox->setSpacing(8);records_=new ExplorerTable("pgn-explorer-records",{"#","Merit","Gap","World record","Of the record","Miner","Ticket","Block","Local time","Chain record"});records_->alignRight({0,2,3,4,7});widths(records_,{52,96,70,106,140,0,110,70,136,118});
         {auto* line=new QHBoxLayout;line->setSpacing(6);auto* group=new QButtonGroup(this);for(const auto& [text,days]:{std::pair{"All time",0},std::pair{"30 days",30},std::pair{"7 days",7},std::pair{"24 hours",1}}){auto* chip=new ChartChip(text);chip->setObjectName(QString("pgn-explorer-records-%1").arg(days));chip->setChecked(!days);chip->setProperty("days",days);group->addButton(chip);line->addWidget(chip);recordPeriods_.append(chip);connect(chip,&QPushButton::clicked,this,[this,days]{recordSpan_=qint64(days)*86400;recordPage_=0;fillPage();});}line->addStretch();recordsBox->addLayout(line);
             auto* tiles=new QHBoxLayout;tiles->setSpacing(8);for(int i=0;i<6;++i){auto* tile=new ExplorerTile;tile->setObjectName("pgn-explorer-tile");tiles->addWidget(tile,1);feats_.append(tile);connect(tile,&QPushButton::clicked,this,[this,tile]{tile->setChecked(false);if(const auto to=tile->property("pgn_link").toString();!to.isEmpty())follow(to);});}recordsBox->addLayout(tiles);}
         recordsSource_=new QLabel;recordsSource_->setTextFormat(Qt::RichText);recordsSource_->setObjectName("pgn-explorer-records-source");recordsSource_->setWordWrap(true);recordsSource_->setStyleSheet("font:12px 'Segoe UI';color:#9fc4c4;");recordsBox->addWidget(recordsSource_);
@@ -1422,7 +1474,7 @@ private:
 public:
     void inspect(const QString& query){rowOpened_=false;
         // A shared text pasted whole: the hash it carries is what to open.
-        static const QRegularExpression carried("\\b[0-9a-f]{64}\\b",QRegularExpression::CaseInsensitiveOption);const auto text=query.trimmed().size()>64&&carried.match(query).hasMatch()?carried.match(query).captured():query.trimmed();bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
+        static const QRegularExpression carried("\\b[0-9a-f]{64}\\b",QRegularExpression::CaseInsensitiveOption);const auto text=query.trimmed().size()>64&&carried.match(query).hasMatch()?carried.match(query).captured():explorerTyped(query);bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
         static const QRegularExpression ticket("^(?:#|ticket\\s*)(\\d{1,9})$",QRegularExpression::CaseInsensitiveOption);
         if(ok&&number>=0){leave();openPage(BlocksPage);const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});return;}
         if(const auto m=ticket.match(text);m.hasMatch()){leave();showTicket(m.captured(1));return;}
@@ -1474,12 +1526,12 @@ public:
             // Another block took this row: what the row said of the block before goes; its own line is read just below.
             if(moved)for(const int c:{2,3,6}){auto* item=blocks_->cell(i,c,c==2?(gold?QString("…"):cells[2]):QString(),c==6);for(const int role:{int(Qt::UserRole)+1,ExplorerMinerRole})item->setData(role,QVariant{});item->setToolTip({});}
             auto* first=blocks_->item(i,0);if(first->data(Qt::UserRole).toBool()!=gold||first->icon().isNull()==gold){first->setData(Qt::UserRole,gold);first->setIcon(gold?gapRosetteIcon(MeritTier::Gold,false):QIcon{});}
-            blocks_->item(i,0)->setFont(QFont("Consolas",10,QFont::DemiBold));blocks_->item(i,1)->setToolTip(QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));
+            blocks_->item(i,0)->setFont(QFont("Consolas",10,QFont::DemiBold));blocks_->item(i,1)->setToolTip(QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss 'local time'"));
             blocks_->item(i,0)->setToolTip(hash);blocks_->item(i,0)->setData(ExplorerTimeRole,time);if(hash==selectedHash)selectedRow=i;}
         if(selectedRow>=0&&!liveOpen())blocks_->selectRow(selectedRow);else blocks_->clearSelection();blocks_->verticalScrollBar()->setValue(scroll);blocks_->setUpdatesEnabled(true);
         refreshBlockLines();if(shortPage)fillLivePage(value.value("height").toInt(-1));
         // A block that just arrived lights up at the top of the list. 
-        if(followLatest_&&!rows.isEmpty()){const int top=rows.first().toObject().value("height").toInt();const int more=listedTop_<0?0:std::max(0,top-listedTop_);if(more&&!scroll&&!liveOpen()&&justFound(rows.first().toObject().value("time").toInteger()))blocks_->arrive(more);listedTop_=top;}
+        if(followLatest_&&!rows.isEmpty()){const int top=rows.first().toObject().value("height").toInt();const int more=listedTop_<0?0:std::max(0,top-listedTop_);if(more&&!scroll&&!liveOpen()&&tipNews_&&top==tip_)blocks_->arrive(more);listedTop_=top;}
         const int bottom=rows.isEmpty()?0:rows.last().toObject().value("height").toInt();older_->setEnabled(!rows.isEmpty()&&bottom>0);newer_->setEnabled(pageTop_<value.value("height").toInt());
         if(blockPager_){const int tip=value.value("height").toInt(-1);const int pages=tip<0?1:std::max(1,(tip+BlockPageRows)/BlockPageRows);
             const int current=tip<0||rows.isEmpty()?0:std::clamp((tip-pageTop_+BlockPageRows-1)/BlockPageRows,0,pages-1);
@@ -1503,8 +1555,9 @@ public:
         const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);coinLabel(minted_,value.value("minted_atomic"));
         coinLabel(rosettePot_,value.value("near_miss_pool_atomic"));coinLabel(auditPot_,value.value("audit_pool_atomic"));
         tipHeight_->setText(exactLedger?QString::number(ledger):"—");
-        if(!exactLedger)return;const int tip=int(value.value("tip_height").toInteger(ledger));const auto top=value.value("blocks").toArray().first().toObject();if(top.value("height").toInteger(-1)==tip)tipTime_=top.value("time").toInteger();else if(tip!=tip_)tipTime_=0;const bool news=justFound(tipTime_);
-        if(tip!=tip_){const bool fresh=tip_>=0&&tip>tip_;tip_=tip;tipLine_.clear();if(fresh){workBehind_=true;if(!workProblem_.isEmpty()&&workAt_>0)workProblem_=nodeSilent();tipSeen_.start();if(news&&liveOpen()&&blocksOnScreen()){awaited_=tip;QTimer::singleShot(20000,this,[this,tip]{if(awaited_==tip){awaited_=0;presentWork();}});}QTimer::singleShot(0,this,[this]{askWork();});}if(seenTip_<0||seenTip_>tip)seenTip_=tip;// One movement says it: the scene when it is open, the new row when the top of the list is in view, else this card.
+        if(!exactLedger)return;const int tip=int(value.value("tip_height").toInteger(ledger));const auto top=value.value("blocks").toArray().first().toObject();const auto time=top.value("height").toInteger(-1)==tip?top.value("time").toInteger():0;
+        if(tip!=tip_){tipNews_=time>0&&explorerNews(QDateTime::currentSecsSinceEpoch()-time,waited(),tipTime_>0?time-tipTime_:0,tip_<0?0:tip-tip_);tipMs_=ms();tipTime_=0;}if(time>0)tipTime_=time;const bool news=tipNews_;
+        if(tip!=tip_){const bool fresh=tip_>=0&&tip>tip_;tip_=tip;tipLine_.clear();if(fresh){workBehind_=true;if(!workProblem_.isEmpty()&&workAt_>0)workProblem_=nodeSilent();if(news&&liveOpen()&&blocksOnScreen()){awaited_=tip;QTimer::singleShot(20000,this,[this,tip]{if(awaited_==tip){awaited_=0;presentWork();}});}QTimer::singleShot(0,this,[this]{askWork();});}if(seenTip_<0||seenTip_>tip)seenTip_=tip;// One movement says it: the scene when it is open, the new row when the top of the list is in view, else this card.
             if(fresh&&news&&isVisible()&&!(blocksOnScreen()&&(liveOpen()||(followLatest_&&blocks_->verticalScrollBar()->value()==0))))tipCard_->glow();}refreshAges();presentNews();
     }
 };

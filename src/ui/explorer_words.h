@@ -6,25 +6,36 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QRegularExpression>
+#include <QHash>
 #include <QString>
 #include <QVBoxLayout>
 #include <QVector>
 #include <functional>
 
 namespace pgn::ui {
+// Does this name read "You", whole or as one of its words ("You (real)")? Compared as the eye does: without accents, with
+// the letters of other alphabets that are drawn like these three. Upsilon is drawn Y as a capital and u as a small letter.
+inline bool explorerReadsYou(const QString& name){
+    static const QHash<uint,char> drawn{{U'\u03a5','y'},{U'\u03b3','y'},{U'\u0423','y'},{U'\u0443','y'},{U'\u04ae','y'},{U'\u04af','y'},{U'\u028f','y'},{U'\u039f','o'},{U'\u03bf','o'},{U'\u041e','o'},{U'\u043e','o'},
+        {U'\u0555','o'},{U'\u0585','o'},{U'\u1d0f','o'},{U'0','o'},{U'\u03c5','u'},{U'\u057d','u'},{U'\u054d','u'},{U'\u028b','u'},{U'\u1d1c','u'}};
+    QString whole,word;bool found=false;const auto end=[&]{found|=word==QStringLiteral("you");word.clear();};
+    for(const auto code:name.normalized(QString::NormalizationForm_KD).toUcs4()){const char32_t c=code;if(QChar::isMark(c))continue;if(!QChar::isLetterOrNumber(c)){end();continue;}
+        const auto it=drawn.constFind(c);const auto one=it!=drawn.cend()?QString(QLatin1Char(*it)):QString::fromUcs4(&c,1).toLower();whole+=one;word+=one;}
+    end();return found||whole==QStringLiteral("you");
+}
 // A name that somebody chose, made safe to show anywhere: no markup, nothing invisible, none of the marks this page draws
 // itself (★, ·), 32 characters at most. A name that reads "You" or looks like an address is not used: the address shows.
+// Public names only: the user's own word for a contact is shown as they typed it.
 inline QString explorerName(const QString& typed){
-    static const QString marks=QString::fromUtf8("<>&★☆⭐✭✮✯✪⋆·•∙⋅‧・✕⠀");QString out,folded;int count=0,over=0;bool space=false;
+    static const QString marks=QString::fromUtf8("<>&★☆⭐✭✮✯✪⋆·•∙⋅‧・✕⠀");QString out;int count=0,over=0;bool space=false;
     for(const auto code:typed.left(400).normalized(QString::NormalizationForm_KC).toUcs4()){const char32_t c=code;
         if(QChar::isSpace(c)){space=!out.isEmpty();continue;}const auto one=QString::fromUcs4(&c,1);
         switch(QChar::category(c)){case QChar::Other_Control:case QChar::Other_Format:case QChar::Other_Surrogate:case QChar::Other_PrivateUse:case QChar::Other_NotAssigned:continue;default:break;}
         if(marks.contains(one)||c==0x115f||c==0x1160)continue;
         over=QChar::isMark(c)?over+1:0;if(over>2||(over&&out.isEmpty()))continue;   // a pile of accents would cover the lines around it
-        if(count+(space?1:0)>=32)break;if(space){out+=QLatin1Char(' ');++count;space=false;}out+=one;++count;
-        if(QChar::isLetterOrNumber(c)){static const QString like=QString::fromUtf8("уоυο");const auto low=one.toLower();const auto at=like.indexOf(low);folded+=at<0?low:QString(QStringLiteral("youo")[at]);}}
+        if(count+(space?1:0)>=32)break;if(space){out+=QLatin1Char(' ');++count;space=false;}out+=one;++count;}
     static const QRegularExpression address(QString::fromUtf8("^t?pgn\\S*(…|\\.\\.)|^t?pgn[a-z0-9]{20,}$"),QRegularExpression::CaseInsensitiveOption);
-    return folded==QStringLiteral("you")||address.match(out).hasMatch()?QString():out;
+    return explorerReadsYou(out)||address.match(out).hasMatch()?QString():out;
 }
 struct ExplorerWord { const char *word,*text; };
 inline const QVector<ExplorerWord>& explorerWords(){

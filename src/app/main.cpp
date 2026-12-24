@@ -1654,7 +1654,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   contacts.watch(explorer,[explorer]{explorer->contactsChanged();});
   explorer->worldRecords=[file=pgn::app::mutableDataRoot(root)+"/testnet/record-reference.json"]{
    pgn::ui::BlockExplorerView::PublicRecords list;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return list;list.readAt=QDateTime::fromString(known.observedUtc,Qt::ISODateWithMs);list.source=known.sourceUrl;
-   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(const double start=it.value().toDouble();start>2)list.merits.insert(it.key(),it.key()/std::log(start));
+   for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(it.value().size()>1){list.merits.insert(it.key(),pgn::ui::rewards::detail::merit(it.key(),it.value()));list.starts.insert(it.key(),it.value());}
    return list;};
   if(networkWork)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int offset,auto done){if(work&&work->latestPageReader)work->latestPageReader(offset,std::move(done));else done({},"the page of tickets is closed");};
   if(networkWork){

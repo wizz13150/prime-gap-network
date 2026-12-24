@@ -105,7 +105,7 @@ protected:
     void hideEvent(QHideEvent* e)override{QWidget::hideEvent(e);frame_.stop();}
     void resizeEvent(QResizeEvent* e)override{QWidget::resizeEvent(e);build();}
     void leaveEvent(QEvent*)override{hover({});}
-    void mouseMoveEvent(QMouseEvent* e)override{hover(linkAt(e->position()));setToolTip(tipAt(e->position()));}
+    void mouseMoveEvent(QMouseEvent* e)override{hover(linkAt(e->position()));{const auto tip=tipAt(e->position());setToolTip(Qt::mightBeRichText(tip)?Qt::convertFromPlainText(tip):tip);}}
     void mouseReleaseEvent(QMouseEvent* e)override{const auto link=linkAt(e->position());if(e->button()==Qt::LeftButton&&!link.isEmpty()&&onLink)onLink(link);}
     void paintEvent(QPaintEvent*)override{
         QElapsedTimer cost;cost.start();QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(QColor("#17434d"),1));p.setBrush(QColor("#061b22"));p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),8,8);
