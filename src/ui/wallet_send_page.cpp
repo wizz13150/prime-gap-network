@@ -195,6 +195,9 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     total_->setObjectName("pgn-wallet-send-total");
     leftAfter_ = facts_->add("Left after", "—", true);
     leftAfter_->setObjectName("pgn-wallet-send-left");
+    feeRoll_ = new WalletRoll(feeFact_);
+    totalRoll_ = new WalletRoll(total_);
+    leftRoll_ = new WalletRoll(leftAfter_);
     summaryBox->addWidget(facts_);
     auto* side = new QVBoxLayout;
     side->setSpacing(12);
@@ -268,7 +271,7 @@ WalletSendPage::Row* WalletSendPage::addRow()
         return box;
     };
     auto* who = column(1);
-    row->address = new QLineEdit;
+    row->address = new WalletAddressEdit;
     row->address->setPlaceholderText("Name of a contact, or " + unit_ + " address");
     row->address->setMaxLength(4096); // a payment link carries its note
     row->address->setClearButtonEnabled(true);
@@ -348,7 +351,7 @@ void WalletSendPage::dropRow(int index)
     auto* row = rows_.takeAt(index);
     row->box->hide();
     row->box->disconnect(this);
-    for (auto* line : {row->address, row->amount}) line->disconnect(this);
+    for (auto* line : std::initializer_list<QLineEdit*>{row->address, row->amount}) line->disconnect(this);
     rowsBox_->removeWidget(row->box);
     row->box->deleteLater();
     delete row;
@@ -435,7 +438,9 @@ void WalletSendPage::presentAddress(Row& row)
     const auto say = [this, &row](const QString& state, const char* role) { setWalletRole(row.state, role); row.state->setText(state); row.state->setToolTip(plainTip(state)); arrange(); };
     const auto* contact = book_.find(text);
     row.badge->setVisible(contact);
-    if (contact) row.badge->setIcon(contactBadge(contact->name, contact->color, 20));
+    const auto twin = check.valid() && !contact ? book_.likeness(text) : wallet::AddressBook::Likeness{};
+    row.address->tell(contact ? WalletAddressEdit::Kind::Known : twin ? WalletAddressEdit::Kind::Twin : WalletAddressEdit::Kind::Plain, row.badge,
+                      contact ? contactBadge(contact->name, contact->color, 20) : QPixmap{}, twin.address);
     if (check.state == wallet::AddressState::Empty)
         return say(book_.contacts().isEmpty() ? "Paste the address or the payment link you were given." : "Type a name you saved, or paste an address.", "quiet");
     if (check.state == wallet::AddressState::NotAnAddress) {
@@ -451,8 +456,8 @@ void WalletSendPage::presentAddress(Row& row)
     if (const auto waiting = waitingPayment(text, true); !waiting.isEmpty())
         return say("A payment here had no answer (" + waiting + "). Look in History first.", "attention");
     if (contact) return say("\u2713 " + contact->name + " · in your contacts", "good");
-    if (const auto twin = book_.likeness(text))
-        return say("Careful: starts and ends like " + twin.of + ", but it is another address.", "attention");
+    // Both addresses are on screen, one above the other: the letters that differ are lit in the field.
+    if (twin) return say("Careful: starts and ends like " + twin.of + ", but it is another address.\n" + twin.of.left(1).toUpper() + twin.of.mid(1) + ": " + twin.address, "attention");
     const auto before = journal_.paid(check.script);
     say(QString("\u2713 Valid %1 address · ").arg(testnet_ ? "testnet" : "mainnet") +
         (before.times ? "last paid " + walletWhen(before.last.toSecsSinceEpoch()) : QString("never paid from Horizon")), "good");
@@ -607,10 +612,15 @@ void WalletSendPage::presentSummary()
     amount_->setText(sum > 0 ? money(sum) : QString("—"));
     const bool heavy = plan_ && plan_->fee > sum / 10;
     setWalletRole(feeFact_, heavy || !planError_.isEmpty() ? "attention" : "value");
-    feeFact_->setText(plan_ ? money(plan_->fee) + (heavy ? " · high for this amount" : "") : !planError_.isEmpty() ? planError_
+    // What the wallet has just answered turns into place; what is not known any more is only written.
+    const auto write = [this](WalletRoll* roll, QLabel* label, const QString& words) {
+        if (label->text() == words) return;
+        if (plan_ && stage_ == Stage::Editing) roll->change([&] { label->setText(words); }, 260); else label->setText(words);
+    };
+    write(feeRoll_, feeFact_, plan_ ? money(plan_->fee) + (heavy ? " · high for this amount" : "") : !planError_.isEmpty() ? planError_
         : asked() ? QString("Asking the wallet…") : QString("—"));
-    total_->setText(plan_ ? money(plan_->total()) : QString("—"));
-    leftAfter_->setText(plan_ && whole_ ? shownMoney(formatAtomicPgn(std::max<qint64>(0, *whole_ - plan_->total()))) + " " + unit_ : QString("—"));
+    write(totalRoll_, total_, plan_ ? money(plan_->total()) : QString("—"));
+    write(leftRoll_, leftAfter_, plan_ && whole_ ? shownMoney(formatAtomicPgn(std::max<qint64>(0, *whole_ - plan_->total()))) + " " + unit_ : QString("—"));
     static constexpr const char* names[]{"Review payment…", "Review payment…", "Signing…", "Sending…"};
     if (stage_ != Stage::Editing) send_->setMinimumWidth(send_->width()); // the shorter words do not make it shrink
     send_->setText(names[int(stage_)]);
@@ -619,7 +629,7 @@ void WalletSendPage::presentSummary()
     const bool sent = stage_ == Stage::Editing && !sent_.isEmpty();
     presentDetails();
     send_->tell(stage_ == Stage::Signing ? WalletSendButton::Fact::Signing : stage_ == Stage::Sending ? WalletSendButton::Fact::Sending : sent ? WalletSendButton::Fact::Sent : WalletSendButton::Fact::None);
-    for (auto* row : rows_) for (auto* line : {row->address, row->amount}) line->setReadOnly(leaving);
+    for (auto* row : rows_) for (auto* line : std::initializer_list<QLineEdit*>{row->address, row->amount}) line->setReadOnly(leaving);
     note_->setReadOnly(leaving);
     send_->setEnabled(stage_ == Stage::Editing && !leaving_ && asked() && planError_.isEmpty());
     safe_->setText(payer_.readOnly ? "This wallet is read only: it holds no key and can't pay."
