@@ -208,7 +208,7 @@ public:
     std::function<void(QString)> foundActivated;   // a message found by search was clicked
     // The message reached from a result glows for a moment.
     void flash(const QString& id){
-        for(int row=0;row<count();++row){auto* entry=item(row);if(entry->data(Qt::UserRole).toString()!=id)continue;entry->setData(JumpedRole,true);litId_=id;light(false);
+        for(int row=0;row<count();++row){auto* entry=item(row);if(entry->data(Qt::UserRole).toString()!=id)continue;if(lit_)lit_->finish();/* a message still going dark is let go first */entry->setData(JumpedRole,true);litId_=id;light(false);
             QTimer::singleShot(2600,this,[this,id]{if(id==litId_)light(true);else if(auto* row=rowOf(id))row->setData(JumpedRole,{});});return;}
     }
     // It lights up and goes out softly instead of at once.
@@ -247,7 +247,7 @@ public:
     // Bring a loaded message into view and select it. False when it is not loaded.
     bool showMessage(const QString& id){
         for(int row=0;row<count();++row){auto* entry=item(row);if(entry->isHidden()||entry->data(Qt::UserRole).toString()!=id)continue;
-            ++revision_;pending_=false;setCurrentItem(entry);scrollToItem(entry,QAbstractItemView::PositionAtCenter);remember();return true;}
+            endCame();++revision_;pending_=false;setCurrentItem(entry);scrollToItem(entry,QAbstractItemView::PositionAtCenter);remember();return true;}
         return false;
     }
     explicit SocialChatList(QWidget* parent=nullptr):QListWidget(parent){

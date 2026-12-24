@@ -1126,7 +1126,7 @@ protected:
     void paintEvent(QPaintEvent* event) override
     {
         QElapsedTimer paintClock; paintClock.start();
-        if(m_slides.only(event->region())){
+        if(m_hoveredUiTooltip.isEmpty()&&m_slides.only(event->region())){ // a tooltip lies over the dials: the whole canvas then
             // Only arcs slide: their squares alone are painted again (14A), not the cards.
             QPainter arcs(this);
             arcs.setRenderHint(QPainter::Antialiasing, true);

@@ -122,20 +122,20 @@ int main(int argc, char** argv)
         // History: a page of 100, then everything, without rereading an unchanged wallet.
         auto* table = get<QTableWidget>(panel, "pgn-wallet-transactions");
         auto* older = get<QPushButton>(panel, "pgn-wallet-history-older");
-        need(table->rowCount() == 100 && !older->isHidden(), "first page");
+        need(table->rowCount() == 50 && panel.property("pgn_wallet_history_rows").toInt() == 100 && !older->isHidden(), "first page");
         const auto reads = wallet.asked.count("listtransactions");
         panel.refreshWallet();
         need(wallet.asked.count("listtransactions") == reads, "an unchanged history is not read again");
         older->click();
-        need(table->rowCount() == 200, "second page");
+        need(panel.property("pgn_wallet_history_rows").toInt() == 200 && table->rowCount() == 50 && table->item(49, 0)->data(HistoryEntry).toJsonObject().value("txid").toString() == "tx50", "second page");
         older->click();
-        need(table->rowCount() == 250 && older->isHidden(), "whole history, no limit");
+        need(panel.property("pgn_wallet_history_rows").toInt() == 250 && table->rowCount() == 50 && older->isHidden(), "whole history, no limit");
         wallet.info["txcount"] = 251;
         panel.refreshWallet();
         need(wallet.asked.count("listtransactions") == reads + 1 + 1 + 3, "a changed wallet is read again to the same depth");
         const auto shown = [table] { int n = 0; for (int i = 0; i < table->rowCount(); ++i) n += !table->isRowHidden(i); return n; };
         get<QPushButton>(panel, "pgn-wallet-history-kind-2")->click();
-        need(shown() == 84, "sent only");
+        need(shown() == 50 && get<QLabel>(panel, "pgn-wallet-history-status")->text().startsWith("84 of 250 entries"), "sent only");
         get<QPushButton>(panel, "pgn-wallet-history-kind-0")->click();
         get<QLineEdit>(panel, "pgn-wallet-history-search")->setText("ADDRESS247");
         need(shown() == 1, "search");

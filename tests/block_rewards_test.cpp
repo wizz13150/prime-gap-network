@@ -1,5 +1,6 @@
 // Rewards of the block explorer: the reading of read_awards (horizon_range_awards.py) on synthetic coinbases.
 // Two Gold blocks: the first publishes three rosette claims, the second pays them from the pots of their colours.
+#include "header_fit.h"
 #include "social/social_chain_cards.h"
 #include "ui/block_explorer_view.h"
 #include "wallet/public_work_snapshot.h"
@@ -84,7 +85,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     // A block whose rosette payment differs from its claims is marked, never hidden.
     rewards::Ledger wrong(*parsed);rewards::BlockRewards w1,w2;wrong.add(1,QString(64,'1'),0,block1,targets,book,&w1);
     wrong.add(2,QString(64,'2'),0,coinbase({{0,opReturn("PGNPROOF-UNAPPROVED-1","proof")},{171*Coin,p2wpkh('c')},{191*Coin,p2wpkh('b')},{16*Coin,p2wpkh('c')}}),targets,book,&w2);
-    require(!w2.explained&&w2.problem.contains("Rosette"),"an unexplained rosette payment was accepted");
+    require(!w2.explained&&w2.problem.contains("rosette",Qt::CaseInsensitive),"an unexplained rosette payment was accepted");
     // A claim of a report the book does not know asks for the tickets again, without changing the ledger.
     rewards::Ledger early(*parsed);rewards::BlockRewards e1;rewards::ReportBook empty;
     require(!early.add(1,QString(64,'1'),0,block1,targets,empty,&e1)&&early.height()==0,"an unknown report did not ask for the tickets again");
@@ -235,7 +236,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       for(const auto& country:{QLocale(QLocale::German,QLocale::Germany),QLocale(QLocale::French,QLocale::France)})for(const int listed:{1500,1300}){QLocale::setDefault(country);
        BlockExplorerView view(services,nullptr,"test");view.worldRecords=[&,listed]{BlockExplorerView::PublicRecords list;list.readAt=read;for(const int gap:{1300,1500}){const QString start=gap==listed?"150000000000000000001":"150000000000000000007";list.starts.insert(gap,start);list.merits.insert(gap,rewards::detail::merit(gap,start)*(1-1e-13));}return list;};
        view.resize(1380,900);view.show();view.wantRewards();view.presentSnapshot(emptyPage(tip));settle(view);view.findChild<QPushButton*>("pgn-explorer-mode-records")->click();auto* table=view.findChild<QTableWidget*>("pgn-explorer-records");auto* source=view.findChild<QLabel*>("pgn-explorer-records-source");
-       const auto whole=[](QTableWidget* list,int column){for(int row=0;row<list->rowCount();++row)if(list->sizeHintForIndex(list->model()->index(row,column)).width()>list->columnWidth(column))return false;return list->rowCount()>0;};
+       bool cutAnywhere=false;const auto whole=[](QTableWidget* list,int column){for(int row=0;row<list->rowCount();++row)if(list->sizeHintForIndex(list->model()->index(row,column)).width()>list->columnWidth(column))return false;return list->rowCount()>0;};
        require(static_cast<ExplorerTable*>(table)->emptyText().startsWith("Reading"),"a chain that has Golds is said to have none while its page is read");
        const auto expected=listed==1500?QString("129 Golds of this chain beat it."):QString("1 Gold of this chain beats it.");QElapsedTimer clock;clock.start();while(!source->text().contains(expected)&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,10);
        require(table->rowCount()==100&&source->text().contains(expected),"the Golds that beat the public list are those of one page");require(source->text().contains("24 December 2026 at 01:05"),"the date of the public list changes with the country");
@@ -243,6 +244,14 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
        require(whole(table,8),"an hour of the Records list is cut");
        auto* list=view.findChild<QTableWidget*>("pgn-explorer-rewards");list->setFont(QFont("Segoe UI",15));view.findChild<QPushButton*>("pgn-explorer-mode-rewards")->click();clock.restart();while(!list->rowCount()&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,10);
        require(whole(list,1),"an hour of the Rewards list is cut");
+       // No title and no value is cut on any page, on a small, an ordinary and a large window: the miner gives way.
+       const auto cells=[](QTableWidget* list,std::initializer_list<int> names){QString cut;for(int c=0;c<list->columnCount();++c)for(int row=0;row<list->rowCount();++row)if(!list->isColumnHidden(c)&&std::find(names.begin(),names.end(),c)==names.end()&&list->sizeHintForIndex(list->model()->index(row,c)).width()>list->columnWidth(c)){cut+=QString(" cell %1/%2").arg(row).arg(c);break;}return cut;};
+       if(listed==1500)for(const int width:{1100,1380,1920}){view.resize(width,900);
+        for(const char* page:{"blocks","rewards","miners","records"}){view.findChild<QPushButton*>(QString("pgn-explorer-mode-")+page)->click();clock.restart();while(clock.elapsed()<120)QApplication::processEvents(QEventLoop::AllEvents,10);
+         auto cut=cutTitlesOn(&view);if(!strcmp(page,"rewards"))cut+=cells(list,{4});if(!strcmp(page,"records"))cut+=cells(table,{5});
+         if(!cut.isEmpty())std::cerr<<width<<" "<<page<<": "<<cut.toStdString()<<"\n";cutAnywhere|=!cut.isEmpty();}}
+       if(listed==1500)view.resize(1380,900);require(!cutAnywhere,"a title or a value of the Explorer is cut");
+       {QElapsedTimer cost;cost.start();for(int n=0;n<20;++n)static_cast<ExplorerTable*>(table)->fitValues();std::cout<<"columns of 100 records measured in "<<cost.nsecsElapsed()/2e7<<" ms\n";}
        if(argc>1&&listed==1500){view.grab().save(QString::fromLocal8Bit(argv[1])+"/explorer-rewards.png");view.findChild<QPushButton*>("pgn-explorer-mode-records")->click();QApplication::processEvents();view.grab().save(QString::fromLocal8Bit(argv[1])+"/explorer-records.png");}}
       QLocale::setDefault(was);qInstallMessageHandler(before);require(!warned,"a text has fewer places than values");
       require(sqlite3_exec(raw,"DELETE FROM award WHERE position>=500",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture end");sqlite3_close(raw);}

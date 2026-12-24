@@ -27,6 +27,7 @@
 #include <QSpinBox>
 #include <QProgressBar>
 #include "ui/vanity_estimate.h"
+#include "ui/vanity_motion.h"
 #include "ui/wallet_style.h"
 #include "ui/render/chart_chip.h"
 #include <QTableWidget>
@@ -87,22 +88,6 @@ public:
   return model->setData(index,index.data(Qt::CheckStateRole).toInt()==Qt::Checked?Qt::Unchecked:Qt::Checked,Qt::CheckStateRole);
  }
 };
-// The saved address with what was asked for in the accent: the network prefix
-// is quiet, the chosen start and end stand out. No vanity tool surveyed does it.
-class VanityAddressDelegate final:public QStyledItemDelegate {
-public:
- enum Role {FixedLength=Qt::UserRole+10,StartLength,EndLength};
- using QStyledItemDelegate::QStyledItemDelegate;
- void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
-  QStyleOptionViewItem cell(option);initStyleOption(&cell,index);const QString text=cell.text;cell.text.clear();option.widget->style()->drawControl(QStyle::CE_ItemViewItem,&cell,painter,option.widget);
-  const QFontMetrics metrics(cell.font);const QRect area=option.rect.adjusted(8,0,-8,0);painter->save();painter->setFont(cell.font);
-  if(metrics.horizontalAdvance(text)>area.width()){painter->setPen(QColor("#e8fffb"));painter->drawText(area,Qt::AlignVCenter|Qt::AlignLeft,metrics.elidedText(text,Qt::ElideMiddle,area.width()));painter->restore();return;}
-  const int fixed=index.data(FixedLength).toInt(),start=index.data(StartLength).toInt(),end=index.data(EndLength).toInt();
-  const std::pair<QString,const char*> parts[]{{text.left(fixed),"#6f9296"},{text.mid(fixed,start),"#69efc5"},{text.mid(fixed+start,text.size()-fixed-start-end),"#e8fffb"},{text.right(end),"#69efc5"}};
-  int x=area.left();for(const auto& [part,colour]:parts){painter->setPen(QColor(colour));painter->drawText(QRect(x,area.top(),area.right()-x,area.height()),Qt::AlignVCenter|Qt::AlignLeft,part);x+=metrics.horizontalAdvance(part);}
-  painter->restore();
- }
-};
 // The wallet's own styles (wallet_style.h): outline buttons, one pgn_primary button, its
 // tables and captions; the chips of its charts; the progress bar of the versions window.
 // Only the pattern field is specific: one standard field holding the fixed prefix and two inputs.
@@ -148,7 +133,7 @@ class VanityView final:public QWidget {
  std::shared_ptr<bool> callbacksAlive_{std::make_shared<bool>(true)};
  std::shared_ptr<std::atomic_bool> commandsStopped_{std::make_shared<std::atomic_bool>(false)};
  VanityBatch batch_;std::uint64_t item_{},preparingToken_{};QSpinBox* count_{};QButtonGroup* countChoices_{};QLabel* batchCount_{};QTableWidget* results_{};QPushButton* older_{};QPushButton* newer_{};
- QBoxLayout *composer_{},*keyActions_{};QFrame* patternField_{};QLabel *preview_{},*stats_{},*saved_{},*empty_{};QProgressBar* chance_{};
+ QBoxLayout *composer_{},*keyActions_{};QFrame* patternField_{};QLabel *preview_{},*stats_{},*saved_{},*empty_{};VanityChanceBar* chance_{};VanityAddressDelegate* letters_{};
  double lastRate_{},searchDifficulty_{1};int addressLength_{};
  VanityGpuServices gpuServices_;bool closing_{};std::function<void()> drained_;
  std::unique_ptr<pgn::wallet::VanityResultStore> store_;QSet<QString> checked_,imported_;QString importedBinding_;int pageOffset_{};bool devicePrepared_{};
@@ -202,7 +187,7 @@ public:
   auto* progress=new QFrame;progress->setObjectName("pgn-vanity-progress");auto* progressLayout=new QGridLayout(progress);progressLayout->setContentsMargins(0,0,0,0);progressLayout->setHorizontalSpacing(12);progressLayout->setVerticalSpacing(6);
   state_=label("Finding this computer's processors…","hint");state_->setObjectName("pgn-vanity-status");progressLayout->addWidget(state_,0,0);
   batchCount_=new QLabel("0 found");batchCount_->setObjectName("pgn-vanity-found-count");progressLayout->addWidget(batchCount_,0,1,Qt::AlignRight|Qt::AlignTop);
-  chance_=new QProgressBar;chance_->setObjectName("pgn-vanity-chance");chance_->setRange(0,1000);chance_->setFormat("%p% chance so far");chance_->setFixedHeight(22);chance_->setAccessibleName("Chance that the current address was found");chance_->hide();progressLayout->addWidget(chance_,1,0,1,2);
+  chance_=new VanityChanceBar;chance_->setObjectName("pgn-vanity-chance");chance_->setRange(0,1000);chance_->setFormat("%p% chance so far");chance_->setFixedHeight(22);chance_->setAccessibleName("Chance that the current address was found");chance_->hide();progressLayout->addWidget(chance_,1,0,1,2);
   stats_=label({},"quiet");stats_->setObjectName("pgn-vanity-stats");stats_->hide();progressLayout->addWidget(stats_,2,0,1,2);progressLayout->setColumnStretch(0,1);layout->addWidget(progress);
   address_=new QLineEdit;address_->setReadOnly(true);address_->setObjectName("pgn-vanity-address");address_->setPlaceholderText("Generated address");address_->hide();layout->addWidget(address_);
 
@@ -210,7 +195,7 @@ public:
   auto* paging=new QHBoxLayout;paging->setSpacing(8);paging->addWidget(label("Your addresses","step"));saved_=label({},"quiet");paging->addWidget(saved_);paging->addStretch();
   newer_=new QPushButton("Newer");older_=new QPushButton("Older");newer_->hide();older_->hide();paging->addWidget(newer_);paging->addWidget(older_);layout->addLayout(paging);
   results_=new QTableWidget;results_->setObjectName("pgn-vanity-results");results_->setColumnCount(6);results_->setHorizontalHeaderLabels({"✓","Address","Pattern","Network","Created","Private key"});results_->setEditTriggers(QAbstractItemView::NoEditTriggers);results_->setSelectionBehavior(QAbstractItemView::SelectRows);results_->setAlternatingRowColors(true);results_->verticalHeader()->hide();results_->verticalHeader()->setDefaultSectionSize(34);results_->setShowGrid(false);results_->setWordWrap(false);
-  results_->setItemDelegateForColumn(0,new VanityCheckDelegate(results_));results_->setItemDelegateForColumn(1,new VanityAddressDelegate(results_));results_->horizontalHeaderItem(0)->setToolTip("Select or clear this page");results_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);results_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);results_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);results_->setTextElideMode(Qt::ElideMiddle);layout->addWidget(results_,1);
+  results_->setItemDelegateForColumn(0,new VanityCheckDelegate(results_));letters_=new VanityAddressDelegate(results_);results_->setItemDelegateForColumn(1,letters_);results_->horizontalHeaderItem(0)->setToolTip("Select or clear this page");results_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);results_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);results_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);results_->setTextElideMode(Qt::ElideMiddle);layout->addWidget(results_,1);
   empty_=new QLabel("Addresses you find appear here.\nTheir private keys stay protected on this PC, also after Horizon restarts.",results_->viewport());empty_->setObjectName("pgn-vanity-empty");empty_->setAlignment(Qt::AlignCenter);empty_->setWordWrap(true);
   keyActions_=new QBoxLayout(QBoxLayout::LeftToRight);keyActions_->setSpacing(8);auto* ownKeys=new QHBoxLayout;ownKeys->setSpacing(8);auto* otherKeys=new QHBoxLayout;otherKeys->setSpacing(8);export_=new QPushButton("Export selected…");export_->setObjectName("pgn-vanity-export-selected");import_=new QPushButton("I&mport selected into wallet");import_->setObjectName("pgn-vanity-import-selected");importFile_=new QPushButton("Import key &file…");importKey_=new QPushButton("Import &private key…");
   ownKeys->addWidget(export_);ownKeys->addWidget(import_);ownKeys->addStretch();auto* elsewhere=label("Keys from elsewhere:","quiet");elsewhere->setWordWrap(false);otherKeys->addStretch();otherKeys->addWidget(elsewhere);otherKeys->addWidget(importFile_);otherKeys->addWidget(importKey_);
@@ -297,7 +282,7 @@ private:
  void showFound(){batchCount_->setText(QString::number(batch_.found())+(batch_.target()?QString(" / %1 found").arg(batch_.target()):QString(" found")));}
  // Progress as a probability (1-(1-1/d)^n), never a fake bar; the next target moves on once passed.
  void showProgress(quint64 tried,double rate,qint64 ms){
-  const double chance=vanityChance(double(tried),searchDifficulty_);chance_->setValue(int(std::lround(chance*1000)));
+  const double chance=vanityChance(double(tried),searchDifficulty_);chance_->glide(int(std::lround(chance*1000)));
   QString next;for(const double target:{0.5,0.9,0.99})if(chance<target){if(rate>0)next=QString(" · %1% within %2").arg(int(target*100)).arg(vanityDuration((vanityTriesFor(target,searchDifficulty_)-double(tried))/rate));break;}
   stats_->setText(QString("%1 · %2 tried · %3 elapsed").arg(vanityRate(rate),vanityCount(double(tried)),vanityDuration(ms/1000.))+next);stats_->show();
   state_->setText(batch_.target()?QString("Searching for address %1 of %2…").arg(batch_.found()+1).arg(batch_.target()):QString("Searching for address %1 · continues until you stop…").arg(batch_.found()+1));
@@ -553,7 +538,7 @@ private:
  bool saveResult(const QJsonObject& response){
   const auto id=QFileInfo(directory_).fileName();if(response.value("network").toString()!=network()||response.value("session_id").toString()!=id||!QFileInfo(directory_+"/key.dpapi").isFile()||QFileInfo(directory_+"/key.dpapi").size()>8192){state_->setText("Protected key receipt is missing or inconsistent; generation paused.");return false;}QJsonObject record{{"network",network()},{"session_id",id},{"address",response.value("address")},{"prefix",job_.value("prefix")},{"suffix",job_.value("suffix").toString()},{"created",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}};
   qint64 bytes=0;for(const auto* file:{"seed.dpapi","key.dpapi","public.json","address.json","cpu.cancel"})bytes+=QFileInfo(directory_+"/"+file).size();
-  const auto error=store_->append(record,bytes);if(!error.isEmpty()){state_->setText(error);return false;}checked_.insert(id);pageOffset_=0;loadResults();return true;
+  const auto error=store_->append(record,bytes);if(!error.isEmpty()){state_->setText(error);return false;}checked_.insert(id);pageOffset_=0;loadResults();letters_->light(record.value("address").toString());return true;
  }
  void endBatch(){batch_.finish();showFound();busy(false);if(closing_&&drained_){auto done=std::move(drained_);QTimer::singleShot(0,this,std::move(done));}}
  void checkMining(){

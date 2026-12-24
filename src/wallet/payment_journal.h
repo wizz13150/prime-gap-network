@@ -109,6 +109,7 @@ public:
 
     // A note on any transaction, received or sent.
     QString note(const QString& txid) const { return notes_.value(txid); }
+    const QHash<QString, QString>& notes() const { return notes_; }
     bool setNote(const QString& txid, const QString& text);
 
 private:

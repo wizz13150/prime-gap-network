@@ -1,4 +1,6 @@
 #pragma once
+#include "ui/wallet_address_edit.h"
+#include "ui/wallet_balance_motion.h"
 #include "ui/wallet_coins.h"
 #include "ui/wallet_flow.h"
 #include "ui/wallet_payees.h"
@@ -66,7 +68,8 @@ private:
     struct Row {
         QWidget* box{};
         QBoxLayout* line{};
-        QLineEdit *address{}, *amount{};
+        WalletAddressEdit* address{};
+        QLineEdit* amount{};
         QAction* badge{};
         QPushButton *max{}, *remove{};
         QLabel *state{}, *fault{};
@@ -139,6 +142,7 @@ private:
     std::optional<qint64> lowestFee_; // atoms for 1,000 bytes
     QTimer planClock_;
     QList<Row*> rows_;
+    WalletRoll *feeRoll_{}, *totalRoll_{}, *leftRoll_{};
     QHash<QLineEdit*, QString> before_; // what an amount was before the last key
 
     WalletNotice* lostNotice_{};

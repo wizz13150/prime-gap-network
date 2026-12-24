@@ -3,11 +3,15 @@
 // is measured: how many times it paints, how long an image takes, and that nothing paints once it is over.
 // Usage: pgn-wallet-motion-test [folder for the pictures]
 #include "ui/network_metrics_view.h"
+#include "ui/vanity_motion.h"
+#include "ui/wallet_backup_dialog.h"
+#include "ui/wallet_console_view.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/wallet_account_panel.h"
 #include "ui/wallet_motion.h"
 #include "wallet_fake.h"
 #include "wallet_human.h"
+#include <ctime>
 #include <QMainWindow>
 #include <QSettings>
 #include <QProxyStyle>
@@ -48,9 +52,10 @@ void drawn(const char* what, QWidget* widget, const QRegion& part = {}) // part:
     QImage canvas(widget->size(), QImage::Format_ARGB32_Premultiplied);
     QElapsedTimer clock;
     clock.start();
+    const auto before = std::clock(); // the work of this program: the wall clock also counts what else the computer does
     for (int i = 0; i < 60; ++i) widget->render(&canvas, {}, part);
-    const double each = double(clock.nsecsElapsed()) / 60e6;
-    std::cout << "DRAWN " << what << " in " << each << " ms, " << widget->width() << "x" << widget->height() << "\n";
+    const double each = double(std::clock() - before) * 1000 / CLOCKS_PER_SEC / 60;
+    std::cout << "DRAWN " << what << " in " << each << " ms of work (" << double(clock.nsecsElapsed()) / 60e6 << " ms waited), " << widget->width() << "x" << widget->height() << "\n";
     need(each < 4, std::string("less than 4 ms: ") + what);
 }
 WalletRoll* rollOf(QWidget* label)
@@ -420,6 +425,7 @@ int main(int argc, char** argv)
         drawn("34A bars", chart, chart->moving());
         chart->movement().play(EarningsChart::LandMs, QEasingCurve::Linear);
         cost("34A bars", chart, [&] { return chart->animating(); });
+        { Paints again(chart); earned(); page->refresh(); settle(100); need(again.count == 0, "read again with nothing new: not one picture"); }
         click(window, "pgn-wallet-earned-step-1");
         need(!chart->animating(), "another step of time is no event");
         click(window, "pgn-wallet-earned-step-0");
@@ -438,10 +444,9 @@ int main(int argc, char** argv)
         read();
         const auto ask = [&](const char* amount, const char* why) { click(window, "pgn-wallet-ask-amount"); type(amount); click(window, "pgn-wallet-ask-note"); type(why); click(window, "pgn-wallet-copy-link"); settle(50); };
         ask("40", "for the graphics card");
-        ask("100", "half now, half later");
         auto* asked = see<QTableWidget>(window, "pgn-wallet-requests");
         auto* amounts = static_cast<WalletRequestDelegate*>(asked->itemDelegate());
-        need(asked->rowCount() == 2 && !amounts->movement().moving(), "a new request is no event");
+        need(asked->rowCount() == 1 && !amounts->movement().moving(), "a new request is no event");
         picture(window, "35-waiting");
         const auto came = [&](qint64 sum, int confirmations, QChar id) { core.entries.append(FakeCore::entry("receive", sum, mine, QDateTime::currentSecsSinceEpoch() + 1, confirmations, QString(64, id))); core.tip += "+"; read(); };
         came(40 * coin, 0, '4');
@@ -457,6 +462,8 @@ int main(int argc, char** argv)
         picture(window, "35-turns");
         amounts->movement().play(1400, QEasingCurve::Linear);
         cost("35A requests", asked->viewport(), [&] { return amounts->movement().moving(); });
+        ask("100", "half now, half later");
+        need(asked->rowCount() == 2 && !amounts->movement().moving(), "nor is another one");
         came(50 * coin, 1, '5');
         amounts->movement().finish();
         picture(window, "35-in-a-block");
@@ -464,6 +471,202 @@ int main(int argc, char** argv)
         read();
         need(!amounts->movement().moving(), "the same again is no event");
         drawn("35A requests", asked->viewport());
+
+        // ---- 36A. A contact, or an address that looks like one ----------------------------------------------------
+        tab(window, "Send");
+        settle(200);
+        QApplication::setCursorFlashTime(0); // the caret of the field blinks by itself: it is not counted here
+        auto* payee = static_cast<WalletAddressEdit*>(see(window, "pgn-wallet-recipient"));
+        const auto paste = [&](const QString& address) { payee->clear(); payee->setFocus(); QApplication::clipboard()->setText(address); payee->paste(); settle(30); };
+        const auto body = robert.mid(6), twin = address(77, body.first(3).toLatin1(), body.last(3).toLatin1());
+        paste(stranger);
+        need(payee->kind() == WalletAddressEdit::Kind::Plain && !payee->movement().moving(), "an ordinary address: nothing goes round it");
+        paste(robert);
+        need(payee->kind() == WalletAddressEdit::Kind::Known && payee->movement().moving(), "Robert is recognised");
+        payee->movement().hold(330);
+        picture(window, "36-contact");
+        payee->movement().play(WalletAddressEdit::KnownMs, QEasingCurve::Linear);
+        cost("36A contact", payee, [&] { return payee->movement().moving(); });
+        paste(twin);
+        need(payee->kind() == WalletAddressEdit::Kind::Twin && payee->movement().moving() && !payee->different().isEmpty(), "an address made to look like Robert's");
+        for (const int at : payee->different()) need(twin[at] != robert[at], "only the letters that differ are lit");
+        qsizetype others = 0;
+        for (qsizetype i = 0; i < twin.size(); ++i) others += twin[i] != robert[i];
+        need(others == payee->different().size(), "and all of them");
+        need(see<QLabel>(window, "pgn-wallet-recipient-state")->text().contains(robert), "the known address is under it, whole");
+        payee->movement().hold(200 + 130 * int(others) / 2);
+        picture(window, "36-look-alike");
+        payee->movement().play(400, QEasingCurve::Linear);
+        cost("36A look-alike", payee, [&] { return payee->movement().moving(); });
+        picture(window, "36-look-alike-stays");
+        drawn("36A field", payee);
+
+        // ---- 37A. The padlock moves when the wallet has answered; the copy and its check ----------------------------
+        auto* chip = static_cast<WalletLockChip*>(see(window, "pgn-wallet-protection"));
+        core.locked = true;
+        panel->resetDisplayedWallet();
+        read();
+        need(chip->text() == "Locked" && !chip->movement().moving(), "the first reading of the lock is no event");
+        picture(window, "37-locked");
+        core.locked = false;
+        core.unlocked = true;
+        need(chip->text() == "Locked" && !chip->movement().moving(), "before the answer the padlock is closed");
+        read();
+        need(chip->text() == "Unlocked" && chip->movement().moving(), "the wallet says that it is open: the padlock opens");
+        chip->movement().hold(170);
+        picture(window, "37-opens");
+        chip->movement().play(WalletLockChip::OpenMs);
+        cost("37A padlock", chip, [&] { return chip->movement().moving(); });
+        picture(window, "37-unlocked");
+        core.unlocked = false;
+        core.locked = true;
+        read();
+        need(chip->movement().moving() && chip->text() == "Locked", "and closes");
+        core.locked = false;
+        std::function<void(QJsonValue, QString)> copied;
+        WalletBackupService service;
+        service.chain = "test";
+        service.read = [](const QString&, auto reply) { reply(QJsonObject{{"private_keys_enabled", true}}, {}); };
+        service.save = [&](const QString&, const QString&, auto reply) { copied = reply; };
+        service.choose = [&](QWidget*, const QString&) { return home.path() + "/copy.dat"; };
+        auto* backup = new WalletBackupDialog(service, "PGN", &window);
+        backup->show();
+        settle(80);
+        auto* copy = static_cast<WalletCopyPicture*>(see(*backup, "pgn-wallet-backup-picture"));
+        need(!copy->movement().moving(), "nothing is copied yet");
+        click(*backup, "pgn-wallet-backup-save");
+        need(copy->shown() == WalletCopyPicture::State::Writing && copy->movement().moving(), "PGN Core has been asked: the lines leave");
+        copy->movement().hold(480);
+        picture(window, "37-copy");
+        copy->movement().finish();
+        settle(300);
+        need(copy->shown() == WalletCopyPicture::State::Writing, "no check before the answer");
+        copied(QJsonObject{{"file", home.path() + "/copy.dat"}, {"size", 98304}}, {});
+        need(copy->shown() == WalletCopyPicture::State::Saved && copy->movement().moving(), "the copy was read again: the check");
+        copy->movement().hold(200);
+        picture(window, "37-check");
+        copy->movement().play(WalletCopyPicture::CheckMs, QEasingCurve::Linear);
+        cost("37A copy", copy, [&] { return copy->movement().moving(); });
+        drawn("37A copy", copy);
+        picture(window, "37-copy-saved");
+        backup->close();
+
+        // ---- 38A. The export: the pages read, then one check --------------------------------------------------------
+        core.entries = {};
+        for (int i = 0; i < 730; ++i) core.entries.append(FakeCore::entry("receive", coin, mine, now - i * 700, 300 + i, QString::number(0xb0000 + i, 16).rightJustified(64, '2')));
+        core.tip += "+";
+        panel->resetDisplayedWallet();
+        read();
+        history();
+        settle(200);
+        auto* card = static_cast<WalletExportCard*>(window.findChild<QWidget*>("pgn-wallet-export-card"));
+        need(card && !card->isVisible(), "no card before an export");
+        panel->chooseExport = [&] { return home.path() + "/history.csv"; };
+        click(window, "pgn-wallet-history-export");
+        until([&] { return card->isVisible() && card->words().endsWith("exported"); }, 5000, "the file is written");
+        need(card->words() == "730 entries exported" && QFileInfo::exists(home.path() + "/history.csv"), "the check comes with the file on the disk");
+        card->movement().hold(210);
+        picture(window, "38-saved");
+        card->movement().play(WalletExportCard::StepMs);
+        cost("38A card", card, [&] { return card->movement().moving(); });
+        picture(window, "38-after");
+        drawn("38A card", card);
+        until([&] { return !card->isVisible(); }, 8000, "the card goes away by itself");
+        panel->chooseExport = [&] { return home.path() + "/no such folder/history.csv"; };
+        click(window, "pgn-wallet-history-export");
+        until([&] { return card->isVisible() && card->words() == "Not exported"; }, 5000, "a file that can't be written is not checked");
+        picture(window, "38-refused");
+        // The pages, one by one, as a slower node gives them.
+        card->forget();
+        for (const int read : {200, 400, 600}) { card->page(read); card->movement().finish(); }
+        card->movement().play(WalletExportCard::StepMs);
+        card->movement().hold(140);
+        picture(window, "38-pages");
+        card->forget();
+
+        // ---- 39A. A command and its answer --------------------------------------------------------------------------
+        WalletConsoleView::Reply reply;
+        WalletConsoleView console([&](QString, QByteArray, bool, auto done) { reply = std::move(done); });
+        console.resize(1000, 560);
+        console.show();
+        settle(100);
+        auto* output = see<QTreeWidget>(console, "pgn-console-output");
+        auto* lines = static_cast<ConsoleOutputDelegate*>(output->itemDelegate());
+        const auto shot = [&](const char* name) { if (!folder.isEmpty()) console.grab().save(QString("%1/%2-%3.png").arg(folder).arg(++pictures, 2, 10, QChar('0')).arg(name)); };
+        need(!lines->movement().moving(), "nothing runs when the console opens");
+        see<QLineEdit>(console, "pgn-console-method")->setText("getblockchaininfo");
+        console.execute();
+        need(lines->movement().moving() && reply, "the command has left");
+        lines->movement().finish();
+        settle(50);
+        { Paints waiting(output->viewport()); settle(700); need(waiting.count == 0, "it waits without turning"); }
+        shot("39-waits");
+        reply("{\"result\":{\"chain\":\"test\",\"blocks\":977,\"headers\":977,\"verificationprogress\":1,\"warnings\":\"\"},\"error\":null,\"id\":\"1\"}", {});
+        need(lines->movement().moving() && output->topLevelItem(output->topLevelItemCount() - 1)->childCount() == 5, "the whole answer is there, and unfolds");
+        lines->movement().hold(420);
+        shot("39-unfolds");
+        lines->movement().play(ConsoleOutputDelegate::BackMs + ConsoleOutputDelegate::Rows * ConsoleOutputDelegate::NextRowMs, QEasingCurve::Linear);
+        cost("39A answer", output->viewport(), [&] { return lines->movement().moving(); });
+        shot("39-after");
+        drawn("39A output", output->viewport());
+        see<QLineEdit>(console, "pgn-console-method")->setText("getblokcount");
+        console.execute();
+        reply({}, "Core RPC error (-32601): Method not found");
+        lines->movement().hold(330);
+        shot("39-error");
+        lines->movement().finish();
+        console.hide();
+        console.execute();
+        need(!lines->movement().moving(), "behind another page nothing runs");
+
+        // ---- 40A. An address is found -------------------------------------------------------------------------------
+        QWidget found;
+        found.resize(900, 170);
+        auto* stack = new QVBoxLayout(&found);
+        auto* chance = new VanityChanceBar;
+        chance->setObjectName("pgn-vanity-chance");
+        chance->setRange(0, 1000);
+        chance->setFormat("%p% chance so far");
+        chance->setFixedHeight(22);
+        chance->setStyleSheet("QProgressBar{background:#0d303a;color:#e3ffff;border:1px solid #2b6570;border-radius:5px;text-align:center;font-size:12px;font-weight:600;}QProgressBar::chunk{background:#207d73;border-radius:4px;}");
+        stack->addWidget(chance);
+        auto* addresses = walletTable({"", "Address", "Pattern"}, {});
+        auto* letters = new VanityAddressDelegate(addresses);
+        addresses->setItemDelegateForColumn(1, letters);
+        addresses->setColumnWidth(1, 520);
+        addresses->setRowCount(1);
+        const QString made = "tpgn1qalex7v2m5x9d4h6t0r8s2w5y7u9p3a6e4c1z0j";
+        auto* item = new QTableWidgetItem(made);
+        item->setData(VanityAddressDelegate::FixedLength, 6);
+        item->setData(VanityAddressDelegate::StartLength, 4);
+        item->setData(VanityAddressDelegate::EndLength, 0);
+        addresses->setItem(0, 1, item);
+        addresses->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+        addresses->setColumnWidth(1, 520);
+        stack->addWidget(addresses);
+        found.show();
+        settle(80);
+        const auto look = [&](const char* name) { if (!folder.isEmpty()) found.grab().save(QString("%1/%2-%3.png").arg(folder).arg(++pictures, 2, 10, QChar('0')).arg(name)); };
+        chance->glide(210);
+        chance->movement().finish();
+        chance->glide(450);
+        need(chance->value() == 450 && chance->text().startsWith("45%") && chance->movement().moving(), "the number is the measure, at once");
+        chance->movement().hold(100);
+        look("40-chance");
+        chance->glide(0);
+        need(!chance->movement().moving(), "another search starts from nothing, at once");
+        const auto calm = still(addresses->viewport());
+        letters->light(made);
+        need(letters->movement().moving(), "found: the letters light");
+        letters->movement().hold(420);
+        look("40-letters");
+        letters->movement().play(1380, QEasingCurve::Linear);
+        cost("40A letters", addresses->viewport(), [&] { return letters->movement().moving(); });
+        look("40-after");
+        need(calm == still(addresses->viewport()), "then the table is what it always was");
+        letters->light("tpgn1another");
+        need(!letters->movement().moving(), "an address that is not on screen lights nothing");
+        drawn("40A table", addresses->viewport());
         // MORE
     } catch (const std::exception& fault) {
         std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";
