@@ -134,6 +134,7 @@
 #include <QVector>
 #include <QVBoxLayout>
 #include <QWheelEvent>
+#include <QPixmap>
 #include <QWidget>
 
 #include <algorithm>
@@ -1135,9 +1136,24 @@ protected:
             setProperty("pgn_arc_paint_ns",paintClock.nsecsElapsed());
             return;
         }
+        // The gaps fly over the lower edge of the cards thirty times a second. Only what lies under them is asked for then,
+        // and nothing of the cards has changed: every change asks for the whole canvas.
+        const bool compactMining=property("pgn_compact_mining").toBool()&&!property("pgn_number_lens_only").toBool();
+        const qreal pixels=devicePixelRatioF();
+        const QSize pictureSize((QSizeF(size())*pixels).toSize());
+        const auto still=[this]{return !m_slides.sliding()&&!m_startupOutline.clock().moving();};
+        if(compactMining&&m_pictureStill&&m_picture.size()==pictureSize&&still()&&
+           !visibleRegion().subtracted(event->region()).isEmpty()){
+            QPainter(this).drawPixmap(0,0,m_picture);
+            return;
+        }
         if(property("pgn_values_audit_enabled").toBool())setProperty("pgn_values_audit_rects",QJsonArray{});
         m_uiTooltipHits.clear();
-        QPainter painter(this);
+        if(!compactMining)m_picture={};
+        else if(m_picture.size()!=pictureSize){m_picture=QPixmap(pictureSize);m_picture.setDevicePixelRatio(pixels);}
+        if(compactMining)m_picture.fill(Qt::black);
+        QPainter painter(compactMining?static_cast<QPaintDevice*>(&m_picture):this);
+        painter.setFont(font());painter.setPen(palette().color(foregroundRole()));painter.setBackground(palette().brush(backgroundRole()));
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setRenderHint(QPainter::TextAntialiasing, true);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -1156,6 +1172,7 @@ protected:
             m_slides.begin();
             drawDashboard(painter);drawUiTooltip(painter);
             m_slides.settle();
+            painter.end();m_pictureStill=still();QPainter(this).drawPixmap(0,0,m_picture);
             setProperty("pgn_paint_ns",paintClock.nsecsElapsed());return;
         }
         drawFieldTexture(painter);
@@ -7460,6 +7477,7 @@ private:
     bool m_draggingDevices{false};
     qreal m_phase{0.0};
     int m_stillFrames{0};
+    QPixmap m_picture;bool m_pictureStill{};
     double m_activityAnimationRatio{0.0};
     bool m_legacyR4Mode{false};
     QHash<QString, qreal> m_producerPhases;

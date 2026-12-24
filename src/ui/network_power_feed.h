@@ -14,6 +14,7 @@
 #include <QSet>
 #include <QThreadPool>
 #include <QTimer>
+#include <array>
 #include <atomic>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <functional>
@@ -70,11 +71,11 @@ public:
     void step()
     {
         const auto now = clock();
-        if (asked_ > 0 && now >= asked_ && now - asked_ < AgainSeconds) return tell();
+        if (asked_ > 0 && now >= asked_ && now - asked_ < AgainSeconds) return tellIfNew();
         if (sweep_.open) ask(sweep_.next);
         else if (!known_ || now < readAt_ || now - readAt_ >= AgainSeconds) ask(0);
         else if (olderWanted(now)) ask(int(std::max<qint64>(0, starts_.size() + deeper_ - SharedRows)), true);
-        tell();
+        tellIfNew();
     }
 
     // The power at each of these times; nothing where the list was not read.
@@ -82,6 +83,9 @@ public:
     {
         std::vector<std::optional<double>> out(times.size());
         if (!known_) return out;
+        // Several graphs ask for the same times, again and again: the same list gives the same answer.
+        for (const auto& told : told_)
+            if (told.revision == revision_ && told.times == times) return told.power;
         QVector<RangeStart> starts;
         starts.reserve(starts_.size());
         qint64 now = readAt_;
@@ -92,9 +96,11 @@ public:
         out = workingPower(starts, since_, now, times);
         for (std::size_t i = 0; i < times.size(); ++i)
             if (times[i] > now + network_power::LateSeconds) out[i].reset();
+        told_[toldNext_++ % told_.size()] = {revision_, times, out};
         return out;
     }
     std::optional<double> now() const { return at({clock()}).front(); }
+    quint64 revision() const { return revision_; }
 
     // Different miners who handed in a report since the first ticket; -1 while the list was not read to its end.
     qint64 minersSoFar() const { return whole_ ? miners_.size() : -1; }
@@ -125,6 +131,7 @@ public:
         since_ = kept.value("since").toInteger();
         readAt_ = kept.value("read").toInteger();
         known_ = height_ > 0 && !starts_.isEmpty();
+        ++revision_;
     }
 
 private:
@@ -134,7 +141,14 @@ private:
 
     void tell()
     {
+        toldRevision_ = revision_;
+        toldMinute_ = clock() / 60;
         if (changed) changed();
+    }
+    // The list read, or the minute on the screen: nothing else changes the number.
+    void tellIfNew()
+    {
+        if (toldRevision_ != revision_ || toldMinute_ != clock() / 60) tell();
     }
 
     void ask(int offset, bool older = false)
@@ -207,6 +221,7 @@ private:
     void take(int offset, const QJsonObject& page)
     {
         if (page.value("genesis") != genesis_ || page.value("leases").toArray().isEmpty()) return;
+        ++revision_;
         const auto now = clock();
         if (offset == 0) sweep_ = {true, 0, 0, page.value("height").toInteger(), now, {}};
         else if (!sweep_.open) return;
@@ -249,6 +264,7 @@ private:
     {
         if (page.value("genesis") != genesis_) return;
         ++olderPages_;
+        ++revision_;
         const auto before = starts_.size();
         const auto rows = page.value("leases").toArray();
         const bool joins = std::any_of(rows.cbegin(), rows.cend(), [this](const QJsonValue& row) {
@@ -293,7 +309,11 @@ private:
     QSet<QString> miners_;
     Sweep sweep_;
     qint64 height_{}, since_{}, readAt_{}, asked_{}, saved_{}, deeper_{};
-    quint64 turn_{};
+    quint64 turn_{}, revision_{1}, toldRevision_{};
+    qint64 toldMinute_{-1};
+    struct Told { quint64 revision{}; std::vector<qint64> times; std::vector<std::optional<double>> power; };
+    mutable std::array<Told, 6> told_;
+    mutable std::size_t toldNext_{};
     int olderPages_{};
     bool known_{}, whole_{};
     std::shared_ptr<std::atomic_bool> writing_ = std::make_shared<std::atomic_bool>(false);

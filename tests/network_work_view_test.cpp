@@ -572,6 +572,41 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   covered.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
   for(int width:{800,1920,1366}){covered.resize(width,900);for(int n=0;n<8;++n)app.processEvents();covered.resize(width,900);for(int n=0;n<8;++n)app.processEvents();const auto image=covered.grab();need(image.width()==width,"capture must have the advertised actual width");need(image.save(QDir(captures).filePath(QString("coverage-%1.png").arg(width))),"qualified coverage widget capture");}
  }
+ {
+  // My tickets reads up to four pages: the band and tab 01 are told by the first one, even when the work changes meanwhile.
+  const QString genesis(64,'1'),address="tpgn1qpppppppppppppppppppppppppppppppp7vnf67";
+  QJsonArray many;for(int n=0;n<100;++n)many.append(QJsonObject{{"request",QString::number(n+1).rightJustified(64,'0')},{"ticket_number",QString::number(n+1)},
+      {"start","150000000000000000000"},{"end","150000200000000000000"},{"state","assigned"},{"miner_script","0014"+QString(40,'c')}});
+  auto first=covFrame;first.insert("leases",many);first.insert("reports",QJsonArray{});first.insert("audits",QJsonArray{});first.insert("active_lease_count",350);
+  const auto band=[](NetworkWorkView& view){return view.findChild<QLabel*>("pgn-scientific-coverage")->text();};
+  QList<std::pair<int,NetworkWorkView::Result>> asked;
+  NetworkWorkView own([&](int offset,NetworkWorkView::Result done){asked.append({offset,std::move(done)});},[](const QString&,NetworkWorkView::Result done){done({},"no detail");});
+  qint64 total=-1,confirmed=-1;int miners=-1;own.onNetworkTicketCounts=[&](qint64 all,qint64 done){total=all;confirmed=done;};
+  own.onNetworkGoldState=[&](const QJsonObject& state){miners=state.value("searching_miners").toInt(-1);};
+  own.setMiningIdentity(genesis,address);own.findChild<QPushButton*>("pgn-work-scope-mine")->click();own.resize(1280,800);own.show();app.processEvents();
+  const auto answer=[&](const QJsonObject& page){need(!asked.isEmpty(),"the node is asked");auto next=asked.takeFirst();next.second(page,{});app.processEvents();return next.first;};
+  while(!asked.isEmpty()&&total<0)answer(first);
+  need(band(own).contains("Confirmed tickets: 11324")&&total==350&&confirmed==11324&&miners==1,"My tickets: the band and tab 01 wait for no other page");
+  auto moved=first;moved.insert("bestblockhash",QString(64,'c'));
+  while(!asked.isEmpty()&&asked.first().first)answer(moved); // the second page is the one of another moment
+  need(band(own).contains("Confirmed tickets: 11324"),"My tickets: a page that changed must not take the band away");
+  auto grown=first;auto more=cov;more.insert("validated_ranges",11330);more.insert("last_validated_end","152266000000000000000");grown.insert("scientific_coverage",more);
+  own.findChild<QPushButton*>("pgn-work-refresh")->click();app.processEvents();while(!asked.isEmpty()&&asked.first().first==0&&confirmed!=11330)answer(grown);
+  need(confirmed==11330&&band(own).contains("Confirmed tickets: 11330"),"My tickets: the band follows the first page of each reading");
+
+  // More than a hundred open tickets: the page only tells the least there are, its band is as exact as ever.
+  auto partial=first;partial.remove("active_lease_count");partial.insert("ticket_count_minimum",230);auto held=partial;
+  NetworkWorkView crowd([&](int,NetworkWorkView::Result done){done({},"one page only");},[](const QString&,NetworkWorkView::Result done){done({},"no detail");});
+  crowd.latestPageReader=[&](int,NetworkWorkView::Result done){done(held,{});};
+  crowd.resize(1280,800);crowd.show();app.processEvents();
+  need(band(crowd).contains("Confirmed tickets: 11324"),"more than a hundred open tickets: the band is told");
+  held.insert("scientific_coverage",more);crowd.findChild<QPushButton*>("pgn-work-refresh")->click();app.processEvents();
+  need(band(crowd).contains("Confirmed tickets: 11330"),"more than a hundred open tickets: the band follows the chain");
+
+  // The last page known brings its own band, before the node answers.
+  NetworkWorkView early([](int,NetworkWorkView::Result){},[](const QString&,NetworkWorkView::Result){});early.resize(1280,800);early.show();app.processEvents();
+  early.showKept(first);need(band(early).contains("Confirmed tickets: 11324"),"the last band known shows with the last tickets known");
+ }
  QPushButton* covRefresh=nullptr;for(auto* button:covered.findChildren<QPushButton*>())if(button->text()=="Refresh")covRefresh=button;
  need(covRefresh,"coverage refresh action exists");covFrame.insert("bestblockhash",QString(64,'b'));covRefresh->click();app.processEvents();
  need(covLabel->text()=="The progress of the search shows here as soon as the node gives it","new branch never keeps stale coverage or invents zero");

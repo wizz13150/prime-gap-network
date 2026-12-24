@@ -1554,6 +1554,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     else consume({},QStringLiteral("Verified network history is unavailable"));
    },&window);
    if(networkPower)hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};
+   if(networkPower)hub->powerRevision=[networkPower]{return networkPower->revision();};
    inspectWallet=pgn::ui::createLightWalletAccountView(protectedWallet,hub,testnetMode);
    if(lightStatus){
     const auto miningHead=std::move(lightStatus->onHead);
@@ -1566,7 +1567,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    displayNetwork();
   }
   if(useLocalCore){
-   if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower)hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};
+   if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower){hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};hub->powerRevision=[networkPower]{return networkPower->revision();};}
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
     return roleSelector?roleSelector->networkLightPlaces():QString{};
    });

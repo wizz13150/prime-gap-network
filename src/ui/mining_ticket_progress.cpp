@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegion>
+#include <QtMath>
 #include <QImage>
 #include <QJsonArray>
 #include <QHash>
@@ -132,6 +133,20 @@ public:
    halo(color);
   show();raise();
  }
+ // Where the gaps may be drawn: never over a card, nor over the words of the rail.
+ QRegion sky() const {
+  const QPoint offset=rail_->mapTo(parentWidget(),QPoint(0,0))-pos();
+  QRegion safe(rect());
+  for (const auto& port : ports_) safe-=QRegion(port.card.translated(-QPointF(pos())).adjusted(-2,-2,2,2).toAlignedRect());
+  return safe-QRegion(QRect(0,offset.y()+88,width(),rail_->height()-88));
+ }
+ // What is asked again is what is drawn: the cards and the tables under the sheet are left alone.
+ void repaintSky() {
+  if (!rail_ || !parentWidget()) return;
+  const auto now=sky();
+  if (now==asked_) update(now); else update();
+  asked_=now;
+ }
  void synchronize() {
   if (!rail_ || !rail_->canvas_ || !parentWidget()) return;
   ports_.clear();int top=rail_->y();
@@ -154,9 +169,7 @@ protected:
   QElapsedTimer cost;cost.start();QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);
   const QPointF offset=rail_->mapTo(parentWidget(),QPoint(0,0))-pos();
   const auto box=rail_->bar().translated(offset);const auto center=box.center();
-  QRegion safe(rect());
-  for (const auto& port : ports_) safe-=QRegion(port.card.translated(-QPointF(pos())).adjusted(-2,-2,2,2).toAlignedRect());
-  safe-=QRegion(QRect(0,int(offset.y()+88),width(),rail_->height()-88));painter.setClipRegion(safe);
+  painter.setClipRegion(sky());
   const auto now=rail_->clock_.elapsed();const double seconds=now/1000.;
   const auto source=[&](const QString& id,double seed) {
    for (const auto& port : ports_) if (port.id.compare(id,Qt::CaseInsensitive)==0)
@@ -453,7 +466,7 @@ private:
   }
   return *found;
  }
- QPointer<MiningTicketProgress> rail_;QVector<Port> ports_;QHash<QRgb,QImage> glows_;
+ QPointer<MiningTicketProgress> rail_;QVector<Port> ports_;QRegion asked_;QHash<QRgb,QImage> glows_;
  qulonglong reactionParticles_{},reactionHalos_{};
 };
 MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
@@ -470,7 +483,10 @@ MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
    it->flow.expire(clock_.elapsed());backgroundMoving|=it->flow.moving()||!it->flow.events().isEmpty();
   }
   if(steps_.moving(clock_.elapsed())||backgroundMoving||resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"||startup.visible||startupWasShown!=startup.visible){
-   update();ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
+   // The words under the track change with a measurement, which asks for them; between two of them only the field breathes.
+   const bool fieldOnly=height()==PrimaryWorkHeight&&!startup.visible&&!startupWasShown&&!steps_.moving(clock_.elapsed())&&!resourceChanged&&wasMoving==flow_.moving();
+   if(fieldOnly)update(0,0,width(),102);else update();
+   ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->repaintSky();}
   }});timer_.start();
 }
 MiningTicketProgress::~MiningTicketProgress(){delete gold_.data();delete overlay_.data();}
@@ -521,7 +537,7 @@ void MiningTicketProgress::presentResourceActivity(const QString& device,const Q
  const bool changed=current.connected!=previous.connected||current.enabled!=previous.enabled;
  if(workViews_.contains(device)&&changed)update();
  // The sheet lies over the cards, the rail and the tables: painted for nothing, it has them all painted again.
- ensureOverlay();if(overlay_){overlay_->synchronize();if(changed||current.moving||previous.moving)overlay_->update();}
+ ensureOverlay();if(overlay_){overlay_->synchronize();if(changed||current.moving||previous.moving)overlay_->repaintSky();}
 }
 bool MiningTicketProgress::selectWorkSource(const QString& source){
  if(source!=workSource_&&!workViews_.contains(source))return false;
@@ -688,6 +704,15 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   if(age>=timing.inboundMs&&age<=timing.reactionEndMs())
    pressure=std::max(pressure,std::sin(double(age-timing.inboundMs)/timing.reactionMs*3.14159265));
  }
+ // The field moves by less than a pixel from one drawing to the next, and its wide line is long to draw: it is drawn
+ // fifteen times a second on a picture, whatever asks for the rail meanwhile. Where it stops, it is drawn as it stands.
+ const qreal pixels=devicePixelRatioF();const QSize fieldSize(qCeil(width()*pixels),qCeil((field.bottom()+24)*pixels));
+ if(fieldPicture_.size()!=fieldSize||fieldPicture_.devicePixelRatio()!=pixels||fieldAccent_!=accent||
+    ((fieldPressure_!=pressure||fieldBeat_!=seconds)&&(clock_.elapsed()-fieldAt_>=60||(pressure<=0&&!flow_.moving()&&!startup.visible)))){
+ fieldAt_=clock_.elapsed();fieldAccent_=accent;fieldPressure_=pressure;fieldBeat_=seconds;
+ if(fieldPicture_.size()!=fieldSize)fieldPicture_=QPixmap(fieldSize);
+ fieldPicture_.setDevicePixelRatio(pixels);fieldPicture_.fill(Qt::transparent);
+ QPainter fieldPainter(&fieldPicture_);fieldPainter.setRenderHint(QPainter::Antialiasing);
  const auto contour=[&](int side,double u){
   const double x=std::lerp(field.left(),field.right(),u);
   const double center=std::exp(-std::pow((u-.5)/.09,2.));
@@ -701,8 +726,10 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  silhouette.closeSubpath();
  QLinearGradient mist(field.left(),field.center().y(),field.right(),field.center().y());
  mist.setColorAt(0,QColor(5,25,29,25));mist.setColorAt(.48,QColor(7,53,58,140));mist.setColorAt(.85,QColor(9,47,51,115));mist.setColorAt(1,QColor(5,25,29,25));
- painter.setBrush(Qt::NoBrush);painter.setPen(QPen(faded(accent,12),8));painter.drawPath(silhouette);
- painter.setBrush(mist);painter.setPen(QPen(faded(accent,90),.9));painter.drawPath(silhouette);
+ fieldPainter.setBrush(Qt::NoBrush);fieldPainter.setPen(QPen(faded(accent,12),8));fieldPainter.drawPath(silhouette);
+ fieldPainter.setBrush(mist);fieldPainter.setPen(QPen(faded(accent,90),.9));fieldPainter.drawPath(silhouette);
+ }
+ painter.drawPixmap(0,0,fieldPicture_);
  // The ticket's exact fraction has its own quiet track. The deforming field
  // above is event presentation and can never advance this measurement.
  constexpr double trackY=84.,trackHeight=9.;

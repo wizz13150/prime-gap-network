@@ -116,12 +116,19 @@ void NetworkMetricsHub::notifySubscribers(){
     const auto error=error_;
     for(const auto& item:subscribers)if(item.owner)item.receive(snapshot,error);
 }
-void NetworkMetricsHub::addPower(QJsonObject& snapshot)const{
+void NetworkMetricsHub::addPower(QJsonObject& snapshot){
     const auto points=snapshot.value("points").toArray();
     if(!readPower||points.isEmpty())return;
     // As many readings as the Core gives points, at round times: the curve does not move when the clock does.
     const auto now=QDateTime::currentSecsSinceEpoch(),first=std::min(now,points.first().toObject().value("time").toInteger());
     const auto step=std::max<qint64>(1,(now-first+254)/255);
+    const auto put=[&snapshot,this]{
+        snapshot.insert("power",power_.readings);
+        snapshot.insert("power_now",power_.readings.last().toObject().value("rate"));
+    };
+    const auto revision=powerRevision?powerRevision():quint64{};
+    const auto round=now/std::min<qint64>(60,step);
+    if(powerRevision&&!power_.readings.isEmpty()&&power_.revision==revision&&power_.round==round&&power_.points==points)return put();
     std::vector<qint64> times;
     for(auto at=(first+step-1)/step*step;at<now;at+=step)times.push_back(at);
     times.push_back(now);
@@ -129,8 +136,8 @@ void NetworkMetricsHub::addPower(QJsonObject& snapshot)const{
     QJsonArray readings;
     for(std::size_t i=0;i<times.size()&&i<power.size();++i)
         readings.append(QJsonObject{{"time",times[i]},{"seconds",step},{"rate",power[i]?QJsonValue(*power[i]):QJsonValue(QJsonValue::Null)}});
-    snapshot.insert("power",readings);
-    snapshot.insert("power_now",readings.last().toObject().value("rate"));
+    power_={points,readings,revision,round};
+    put();
 }
 void NetworkMetricsHub::setFinestSpan(int seconds){
     if(seconds==3600||seconds==86400)finestSpan_=seconds;

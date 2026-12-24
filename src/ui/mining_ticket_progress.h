@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QTimer>
+#include <QPixmap>
 #include <QWidget>
 #include <QMouseEvent>
 #include <functional>
@@ -78,6 +79,7 @@ private:
   }
  };
  MotionClock railBeat_,flowBeat_;
+ QPixmap fieldPicture_;QColor fieldAccent_;double fieldPressure_{},fieldBeat_{-1};qint64 fieldAt_{};
  // Task CH: the real startup steps, observed between the request and the first GPU speed.
  StartupEpisode startup_;qint64 canvasPulseAt_{-1};
  StartupView observeStartup();

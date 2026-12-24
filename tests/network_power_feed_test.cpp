@@ -168,6 +168,38 @@ void reading()
     near(again->now(), both, .01, "The chain went back");
 }
 
+// The number is worked out for a new list or a new minute, and never at every step for nothing.
+void quiet()
+{
+    Node node;
+    node.now = Day;
+    node.mine("one", Day + 10, Day + 86400, 187);
+    node.advance(Day + 7200);
+    auto feed = feedOf(node);
+    for (int i = 0; i < 20; ++i) node.now += 5, feed->step();
+    node.ready = false;  // no new list from here
+    node.now += 60 - node.now % 60;
+    feed->step();
+    int told = 0;
+    feed->changed = [&] { ++told; };
+    const auto revision = feed->revision();
+    for (int i = 0; i < 11; ++i) node.now += 5, feed->step();
+    require(told == 0 && feed->revision() == revision, "The power was told again within its minute");
+    node.now += 5;
+    feed->step();
+    require(told == 1, "A new minute must tell the power");
+    node.ready = true;
+    node.now += 5;
+    feed->step();
+    require(told == 2 && feed->revision() != revision, "A new list must tell the power at once");
+    // What is kept in memory is the same answer, and never the one of an older list.
+    const std::vector<qint64> times{node.now - 600, node.now - 60, node.now};
+    const auto first = feed->at(times), second = feed->at(times);
+    auto fresh = feedOf(node);
+    fresh->restore(feed->kept());
+    require(first == second && first == fresh->at(times), "The same times gave another answer");
+}
+
 void crowd()
 {
     // Sixty miners with four cards: hundreds of tickets under way before the first settled one.
@@ -229,6 +261,7 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     try {
         reading();
+        quiet();
         crowd();
         kept();
         std::cout << "network power feed ok\n";

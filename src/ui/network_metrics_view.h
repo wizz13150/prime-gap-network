@@ -34,6 +34,9 @@ public:
     // The power of the cards at work at each of these times (network_power_feed.h). Every snapshot then carries it as
     // "power", at regular times up to now, and "power_now".
     std::function<std::vector<std::optional<double>>(const std::vector<qint64>&)> readPower;
+    // Changes when the tickets behind that power change. With it, the power is only read again for new tickets, a new
+    // block or a new minute (sooner when the curve itself has closer points): never at every reading of the chain.
+    std::function<quint64()> powerRevision;
     int finestSpan()const{return finestSpan_;}
     // Difficulty of every block, read from the node's header archive when one exists.
     // Views draw it in place of the sampled difficulty; without it nothing changes.
@@ -43,7 +46,8 @@ public:
 private:
     bool eventFilter(QObject*,QEvent*) override;
     void notifySubscribers();
-    void addPower(QJsonObject& snapshot)const;
+    void addPower(QJsonObject& snapshot);
+    struct Power {QJsonArray points,readings;quint64 revision{};qint64 round{};} power_;
     struct Subscriber {QPointer<QWidget> owner;std::function<void(const QJsonObject&,const QString&)> receive;};
     Reader reader_;QTimer timer_;QJsonObject snapshot_;QString error_;std::vector<Subscriber> subscribers_;
     QElapsedTimer lastDispatch_;

@@ -313,6 +313,8 @@ private:
                 done({},"My tickets · incomplete page");return;
             }
             if(offset==first){
+                // The network is told at once: the other pages, or one that changed meanwhile, only concern the rows.
+                if(!guard->waitingForHead(state))guard->presentNetwork(state,first);
                 collected=state;
                 for(const auto* key:{"leases","reports","audits"})collected.insert(key,QJsonArray{});
             }else for(const auto* key:{"genesis","height","bestblockhash","active_lease_count","work_order","ticket_page_revision"}){
@@ -873,16 +875,27 @@ private:
     }
     // An empty table says why it is empty and what to do.
     void tellEmpty(const QString& words){if(!tableHint_)return;tableHint_->setText(words);tableHint_->refresh();}
-    ScientificCoveragePresentation presentCoverage(){
-        const auto coverage=scientificCoveragePresentation(snapshot_);coverage_->present(coverage);
+    ScientificCoveragePresentation presentCoverage(const QJsonObject& page){
+        const auto coverage=scientificCoveragePresentation(page);coverage_->present(coverage);
         // Robert 20 Dec 2026: the ticket bar opens a few tickets before the first missing one, not on the settled history.
         if(atlas_){std::optional<pgn::wallet::AtlasInteger> from;
-            if(coverage.available)try{const auto value=snapshot_.value("scientific_coverage").toObject();
+            if(coverage.available)try{const auto value=page.value("scientific_coverage").toObject();
                 const auto end=pgn::wallet::atlasInteger(value.value("contiguous_end")),width=pgn::wallet::atlasInteger(value.value("range_width")),origin=pgn::wallet::atlasInteger(value.value("origin"));
                 // Nothing done from the first ticket up, but tickets done above it: the bar still opens at the first one.
                 if(width>0&&(end>origin||value.value("validated_ranges").toInteger()>0))from=std::max(origin,pgn::wallet::AtlasInteger(end-width*SettledTicketsShown));}catch(const std::exception&){}
             atlas_->setSettledFrom(from);}
         return coverage;
+    }
+    // The band above the table, and the counters of tab 01.
+    void presentNetwork(const QJsonObject& state,int page){
+        const auto total=state.value("active_lease_count").toInteger(-1);
+        const auto coverage=presentCoverage(state);
+        if(onNetworkTicketCounts&&total>=0)onNetworkTicketCounts(total,coverage.confirmedTickets);
+        if(onNetworkGoldState&&total>=0){
+            // Tab 01 counts the miners of the grey rows of this same page (Alex, 22 Dec 2026: 1 miner there, 2 grey rows here).
+            auto shown=state;if(page==0){int rows=0;shown.insert("searching_miners",searchingMiners(state.value("leases").toArray(),&rows));shown.insert("searching_tickets",rows);}
+            onNetworkGoldState(shown);}
+        if(onChainTip)onChainTip(int(state.value("height").toInteger(-1)));
     }
     bool currentSelection(const QString& id,quint64 generation)const{
         return selectedId_==id&&selectionGeneration_==generation;
@@ -1157,7 +1170,10 @@ private:
             if(!same){guard->readingOpen_=false;return;} // the work changed meanwhile: the next reading starts again
             for(const auto& row:rows)open.append(row);
             if(wholeOpenList(rows,first.value("active_lease_count").toInteger()-from)){
-                guard->readingOpen_=false;guard->learnComputing(open);guard->render();return;
+                const auto before=std::tuple{guard->computing_,guard->openSeen_,guard->begunHere_};
+                guard->readingOpen_=false;guard->learnComputing(open);
+                if(before!=std::tuple{guard->computing_,guard->openSeen_,guard->begunHere_})guard->render();
+                return;
             }
             if(from+rows.size()>=OpenLimit){guard->readingOpen_=false;return;}
             guard->nextOpenPage(std::move(first),std::move(open));
@@ -1222,14 +1238,7 @@ private:
             QJsonObject own;QSet<QString> conflicts;
             if(!guard->mine_&&guard->ownFromAll(state,own,conflicts)){guard->scopeSnapshots_[1]=own;guard->scopeConflicts_[1]=conflicts;}
         }
-        const auto coverage=guard->presentCoverage();
-        if(guard->onNetworkTicketCounts&&total>=0)
-            guard->onNetworkTicketCounts(state.value("active_lease_count").toInteger(-1),coverage.confirmedTickets);
-        if(guard->onNetworkGoldState&&total>=0){
-            // Tab 01 counts the miners of the grey rows of this same page (Alex, 22 Dec 2026: 1 miner there, 2 grey rows here).
-            auto shown=state;if(page==0&&!guard->mine_){int rows=0;shown.insert("searching_miners",searchingMiners(state.value("leases").toArray(),&rows));shown.insert("searching_tickets",rows);}
-            guard->onNetworkGoldState(shown);}
-        if(guard->onChainTip)guard->onChainTip(int(state.value("height").toInteger(-1)));
+        if(!guard->mine_)guard->presentNetwork(state,page); // My tickets told it from the first of its pages
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
         const bool retryTimes=!guard->missingBlockTimes_.isEmpty();
         guard->missingBlockTimes_.clear();
@@ -1273,6 +1282,7 @@ public:
     void showKept(const QJsonObject& page){
         if(!snapshot_.isEmpty()||mine_||offset_!=0||page.value("leases").toArray().isEmpty())return;
         keptPage_=snapshot_=page;renderedOffset_=0;
+        if(page.contains("scientific_coverage"))presentCoverage(page);
         render();
         tellKept();
     }
