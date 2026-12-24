@@ -241,15 +241,17 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      // While the chain is read for the first time, nobody is said to have found nothing.
      for(const bool breaks:{false,true}){QTemporaryDir fresh;auto slow=services;slow.rewardsDirectory=fresh.path();QVector<std::function<void()>> held;bool hold=true;
       slow.coinbase=[&](int h,auto done){if(hold)held.append([&,h,done]{if(breaks)done(QJsonObject{},"Core is unavailable");else services.coinbase(h,done);});else services.coinbase(h,done);};
+      slow.block=[&](QString hash,auto done){done(QJsonObject{{"hash",hash},{"height",tip},{"proof_type","prime_gap"},{"time",1700000000}},QString());};
       BlockExplorerView view(slow,nullptr,"test");view.setMiningIdentity("tpgn1q0f72mhnxda6sm8tw96df3g90laap0d0spga63j");view.wantRewards();
       view.findChild<QPushButton*>("pgn-explorer-scope-mine")->click();require(static_cast<ExplorerTable*>(view.findChild<QTableWidget*>("pgn-native-network-blocks"))->emptyText().contains("has not answered yet"),"a chain is said to be read before the node answers");view.presentSnapshot(emptyPage(tip));
       QElapsedTimer clock;clock.start();while(held.isEmpty()&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,5);require(!held.isEmpty(),"fixture");
+      view.inspectHash(hashOf(tip));auto* note=view.findChild<QLabel*>("pgn-explorer-block-rewards-note");require(note->text().startsWith("Reading"),"a block opened during the reading does not say so");
       auto* list=static_cast<ExplorerTable*>(view.findChild<QTableWidget*>("pgn-native-network-blocks"));auto* total=view.findChild<QLabel*>("pgn-explorer-page-total");
       const auto until=[&](auto ready){clock.restart();while(!ready()&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,5);return ready();};
       require(until([&]{return list->emptyText().startsWith("Reading")&&total->text().isEmpty();}),"a miner is said to have no Gold before the chain is read");
       hold=false;for(const auto& go:std::exchange(held,{}))go();settle(view);
       if(breaks){require(until([&]{return list->emptyText().contains("Core is unavailable");}),"a reading that stopped is said to go on for ever");
-       const auto status=[&]{return view.findChild<QLabel*>("pgn-explorer-status")->text();};require(status().contains("not all read"),"why the reading stopped is not said");
+       const auto status=[&]{return view.findChild<QLabel*>("pgn-explorer-status")->text();};require(status().contains("not all read"),"why the reading stopped is not said");require(until([&]{return note->text().contains("have not been read")&&note->text().contains("Core is unavailable");}),"the open block still says that its rewards are being read");
        view.findChild<QPushButton*>("pgn-explorer-scope-all")->click();view.findChild<QPushButton*>("pgn-explorer-scope-mine")->click();require(status().contains("not all read"),"a list opened after the reading stopped does not say why");continue;}
       require(until([&]{return list->emptyText().contains("not found a Gold")&&total->text()=="0 blocks";}),"a miner without a Gold is not told so once the chain is read");}
      tip=20;require(opened()==0,"a node still catching up erased the blocks kept");
