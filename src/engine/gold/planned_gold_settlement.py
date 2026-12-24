@@ -43,12 +43,12 @@ def with_autonomous_deposits(parameters, rules, claim_height, scripts: tuple[byt
     if not scripts:
         return result
 
-    from autonomous_deposit import DEPOSIT_TAG
+    from autonomous_deposit import deposit_payload
 
     remaining = GOLD_MAX_BASE_BYTES
     for script in scripts:
         if (type(script) is not bytes or len(script) > min(remaining, MAX_GOLD_SCRIPT_BYTES)
-                or not pushed_payload(script, DEPOSIT_TAG)):
+                or not deposit_payload(script)):
             raise ValueError("Expected a bounded A2 deposit script")
         remaining -= len(script)
     result.extend([None] * (15 - len(result)))

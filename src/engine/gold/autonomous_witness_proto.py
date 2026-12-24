@@ -17,7 +17,7 @@ from functools import lru_cache
 from hashlib import sha256
 from threading import Lock
 
-from autonomous_opening_proto import _PublicTree, _pack, _public_nodes, _require
+from autonomous_opening_proto import DEPOSIT_SIZE, _PublicTree, _pack, _public_nodes, _require
 from gold_audit_proof import (GoldReport, MAX_SIGNATURE_BYTES, PARTITION_COUNT, _actor, _digest,
                               _gold_audit_partitions, _leaf, verify_count_opening)
 from gold_chain_rules import open_audit_seed, rules_for
@@ -42,11 +42,12 @@ def centile_point(curve, report, index, sample):
     return curve.compute_xonly_pubkey(_scalar(curve, report.chain, report.request, index, sample))[0]
 
 
-def deposit(curve, chain, request, samples):
+def deposit(curve, chain, request, samples, gaps=b""):
+    """gaps: the encoded payable gaps of the ticket, for a reservation under their rule."""
     samples = tuple(samples)
     _require(len(samples) == PARTITION_COUNT, "Expected 100 centiles")
     data = b"".join(curve.compute_xonly_pubkey(_scalar(curve, chain, request, i, sample))[0]
-                    for i, sample in enumerate(samples))
+                    for i, sample in enumerate(samples)) + gaps
     return _public_nodes(data)[1].hex(), data
 
 
@@ -62,7 +63,7 @@ def _witness_points(lift, data):
 
 def check_deposit(curve, report, data):
     tree = _PublicTree(report, data)
-    _witness_points(curve.secp256k1.GE.from_bytes_xonly, data)  # the function: a curve may not be hashable
+    _witness_points(curve.secp256k1.GE.from_bytes_xonly, data[:DEPOSIT_SIZE])  # the function: a curve may not be hashable
     return tree
 
 

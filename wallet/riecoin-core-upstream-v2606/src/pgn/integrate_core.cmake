@@ -55,6 +55,7 @@ target_sources(riecoin_common PRIVATE
 target_sources(riecoin_node PRIVATE ${PROJECT_SOURCE_DIR}/src/pgn/utxo_owner_authorization.cpp)
 target_sources(riecoin_node PRIVATE ${PROJECT_SOURCE_DIR}/src/pgn/scientific_fact.cpp)
 target_sources(riecoin_node PRIVATE ${PROJECT_SOURCE_DIR}/src/pgn/ticket_request.cpp)
+target_sources(riecoin_node PRIVATE ${PROJECT_SOURCE_DIR}/src/pgn/gap_verification.cpp)
 
 target_sources(riecoin_node PRIVATE ${PROJECT_SOURCE_DIR}/src/pgn/audit_operator_policy.cpp)
 target_sources(riecoin_node PRIVATE ${PROJECT_SOURCE_DIR}/src/pgn/ticket_request_confirmation.cpp)

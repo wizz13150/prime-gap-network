@@ -26,6 +26,14 @@ inline bool AutonomousReportAssigned(const CCoinsView& view, const CBlockIndex& 
            VerifyAssignedGoldClaim(report, *plan, nullptr, budget.signature);
 }
 
+// The payable gaps of a report: carried when the rule asks for them and only then, each one found again here.
+inline bool PayableGapsAdmitted(const GoldChainRules& rules, const RangePoolDefinition& pool, const AutonomousDeposit& deposit)
+{
+    const auto& report = deposit.report;
+    return PayableGapsCarried(rules, report.lease->deadline) == deposit.gaps.has_value() &&
+           (!deposit.gaps || VerifyPayableGaps(*deposit.gaps, TicketRangeStart(pool, report.range), pool.width));
+}
+
 // A ticket without a Gold is included once on a branch, and never after its audit.
 inline bool AutonomousTicketIncluded(const CCoinsView& view, const uint256& chain, const GoldClaim& report)
 {
