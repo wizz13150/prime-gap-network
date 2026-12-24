@@ -170,6 +170,8 @@ void WalletSpeedUpDialog::waiting(const wallet::WaitingPayment& payment)
         slide->setWidget(people);
         people->setAutoFillBackground(false);
         slide->viewport()->setAutoFillBackground(false);
+        layout()->activate();
+        resize(width(), std::max(height(), layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width()) : layout()->totalSizeHint().height()));
     }
     rate_->setToolTip("It pays " + wallet::formatAtomicPgn(payment_->rate, true) + " now. The least for a replacement is " + wallet::formatAtomicPgn(payment_->lowest, true) + ".");
     clock_.start(1000);
