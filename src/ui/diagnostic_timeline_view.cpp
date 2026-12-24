@@ -63,6 +63,11 @@ QString readableDetail(const QString& detail, const QString& sentence)
             parts << QStringLiteral("before that: %1").arg(lasted(i->toDouble()));
             continue;
         }
+        // A delay is told in seconds: "retry in: 2.5 s", not "retry in ms: 2500".
+        if (key.endsWith(QLatin1String("_ms")) && i->isDouble()) {
+            parts << key.chopped(3).replace('_', ' ') + ": " + QString::number(i->toDouble() / 1000, 'g', 3) + " s";
+            continue;
+        }
         const auto name = QString(key).replace('_', ' ');
         if (i->isBool()) { parts << name + (i->toBool() ? QStringLiteral(": yes") : QStringLiteral(": no")); continue; }
         if (i->isArray()) {
@@ -253,7 +258,9 @@ public:
             const auto local = QDateTime::fromMSecsSinceEpoch(e.atMs).toLocalTime();
             auto* time = new QTableWidgetItem(local.toString(local.date() == QDate::currentDate() ? "HH:mm:ss" : "dd MMM HH:mm"));
             auto* group = new QTableWidgetItem(pgn::diagnostics::checkGroupName(e.group));
-            auto* what = new QTableWidgetItem(e.sentence + (readableDetail(e.detail, e.sentence).isEmpty() ? QString{} : "\n" + readableDetail(e.detail, e.sentence)));
+            auto words = readableDetail(e.detail, e.sentence);
+            if (words.size() > 300) words = words.left(299) + QString::fromUtf8("\u2026");  // the rest is in the tooltip
+            auto* what = new QTableWidgetItem(e.sentence + (words.isEmpty() ? QString{} : "\n" + words));
             what->setToolTip(e.kind + (e.detail.isEmpty() ? QString{} : "\n" + e.detail));
             what->setForeground(e.tone == TimelineTone::Normal ? QColor("#e8fffb") : toneColor(int(e.tone)));
             table->setItem(row, 0, time);
