@@ -264,13 +264,19 @@ int main(int argc,char** argv){
   clock.restart();{const QPointer<QMenu> top(menu);clickAction(whose,whose->actions().first());if(top&&top->isVisible())top->close();}
   const bool gone=until([&]{return ann.countOf(nice,put)==0&&bob.countOf(nice,put)==0;},15000);
   shot("react-removed",QString("One click on the name: the reaction is gone from both pages %1 ms later (%2)").arg(clock.elapsed()).arg(gone?"gone":"STILL THERE"));
-  // Bob reacts again later: the removal took one reaction down, it did not silence him. (Half a minute later: what
-  // he signs in the thirty seconds that follow the removal is taken down with it, in case his clock runs ahead.)
-  pump(31000);bob.bring(nice);moveTo(bob.list->viewport(),bob.rowPoint(nice));pump(100);clickAt(bob.list->viewport(),bob.list->toolRectOf(nice,T::ToolReact).center());pump(200);
+  // Bob tries to put it back at once: nobody would count it for a minute (what he signs in the minute that follows the
+  // removal is taken down with it, in case his clock runs ahead), so his page says so instead of showing it.
+  const auto pick=[&]{bob.bring(nice);moveTo(bob.list->viewport(),bob.rowPoint(nice));pump(100);clickAt(bob.list->viewport(),bob.list->toolRectOf(nice,T::ToolReact).center());pump(200);
+   picker=bob.view->findChild<QFrame*>("pgn-social-emoji-picker");grid=picker&&picker->isVisible()?static_cast<ui::SocialEmojiGrid*>(picker->findChild<QWidget*>("pgn-social-emoji-grid")):nullptr;
+   if(grid){clickAt(grid,grid->cellRect(where,4).center());pump(60);}};
+  {const int signedBefore=relay.count(true,false);pick();pump(2500);
+   shot("react-too-soon",QString("Bob puts it back at once: his page does not show it (count %1), nothing is signed (%2), and the status line says why").arg(bob.countOf(nice,put)).arg(relay.count(true,false)-signedBefore));}
+  // A minute later he reacts again: the removal took one reaction down, it did not silence him.
+  pump(59000);bob.bring(nice);moveTo(bob.list->viewport(),bob.rowPoint(nice));pump(100);clickAt(bob.list->viewport(),bob.list->toolRectOf(nice,T::ToolReact).center());pump(200);
   picker=bob.view->findChild<QFrame*>("pgn-social-emoji-picker");grid=picker&&picker->isVisible()?static_cast<ui::SocialEmojiGrid*>(picker->findChild<QWidget*>("pgn-social-emoji-grid")):nullptr;
   if(grid){clickAt(grid,grid->cellRect(where,4).center());pump(60);}
   const bool again=until([&]{return ann.countOf(nice,put)==1;},15000);
-  shot("react-again",QString("Bob puts the same reaction again half a minute later: it counts (%1)").arg(again?"yes":"NO"));
+  shot("react-again",QString("Bob puts the same reaction again a minute later: it counts (%1)").arg(again?"yes":"NO"));
   // The message is removed while it carries reactions.
   ann.bring(gap);rightClickAt(ann.list->viewport(),ann.rowPoint(gap));menu=openMenu(ann,"pgn-social-context-0");QAction* remove=nullptr;if(menu)for(auto* action:menu->actions())if(action->objectName()=="pgn-social-delete-message")remove=action;
   if(!remove){fail("the menu of one's own message has no delete entry");return 1;}

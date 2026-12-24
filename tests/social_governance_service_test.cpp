@@ -573,6 +573,8 @@ int main(int argc,char** argv){
   const auto words=eventBy(relay,cat,"global",marks({{target,up,true}}),t+6000);relay.add(words);          // written in the channel itself: an ordinary message
   relay.add(eventBy(relay,bob,side,marks({{target,fire,true}})+" hello",t+7000));                           // not only reactions: nothing of it counts
   relay.add(eventBy(relay,bob,side,"Just words beside the channel",t+7500));
+  // Dated two minutes before the message it is put on (a way to slip under a ban or a rule decided since): not counted.
+  relay.add(eventBy(relay,cat,side,marks({{target,QString::fromUtf8("\u2B50"),true}}),t-120000));
   expect(chatReactionText(up)&&chatReactionText(":gap:")&&!chatReactionText("hello")&&!chatReactionText(up+" x")&&!chatReactionText(":Gap:")&&!chatReactionText("")&&!chatReactionText("[b]")&&!chatReactionText(QString::fromUtf8("\u00e9t\u00e9")),"What may be a reaction is not told from words");
   {const auto read=chatReactions(marks({{target,up,true},{other,":gap:",false}}));
    expect(read.size()==2&&read[0].message==target&&read[0].emoji==up&&read[0].on&&read[1].message==other&&read[1].emoji==":gap:"&&!read[1].on,"Reactions written together do not read back as they were");
@@ -625,7 +627,7 @@ int main(int argc,char** argv){
   expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return now.size()==1&&now[0].id==up&&now[0].count==QString("1");},8000),"The reactions of a member whose messages were deleted still count");
   // The right to react, set for a channel: from then on only the roles named there react; what was there stays.
   {auto room=chat(service,reader.identity).governance->rooms.value("global");const qint64 at=QDateTime::currentMSecsSinceEpoch();
-   room.rules.insert("everyone",gov::Rule{{},{gov::perm::React}});room.rulesSince=at;
+   room.rules.insert("everyone",gov::Rule{{},{gov::perm::React}});room.reactSince=at;
    expect(govern(service,reader.identity,{gov::ops::room(room)}).accepted,"An owner cannot keep the reactions of a channel to some roles");
    const QString star=QString::fromUtf8("\u2B50");
    QThread::msleep(20);relay.add(eventBy(relay,bob,side,marks({{target,star,true}}),QDateTime::currentMSecsSinceEpoch()));
@@ -642,6 +644,9 @@ int main(int argc,char** argv){
    for(uint code=0x1F600;n<ChatReactionKinds+5;++code,++n)kinds.append({target,QString::fromUcs4(reinterpret_cast<const char32_t*>(&code),1),true});
    relay.add(eventBy(relay,ann,side,chatReactionsText(kinds),at));
    expect(waitFor([&]{const auto got=under(chat(service,reader.identity),target);return got.size()==ChatReactionKinds&&got[0].id==up;},8000),"A message holds more kinds of reactions than it may, or the first ones left");}
+  // Two clocks that disagree by half a minute: a reaction dated a little before its message still counts.
+  {relay.add(eventBy(relay,ann,side,marks({{target,":gap:",true}}),t-30000));   // a kind the reader never used: the oldest date puts it first
+   expect(waitFor([&]{const auto got=under(chat(service,reader.identity),target);return !got.isEmpty()&&got[0].id==":gap:"&&got[0].selected;},8000),"A reaction dated half a minute before its message, as a clock that runs behind dates it, is not counted");}
   service.stop();
  }
  // Reactions in number: 3000 reactions by 75 members are 75 signed messages beside the channel, no receipt, and no
@@ -665,6 +670,10 @@ int main(int argc,char** argv){
   int besideRows=0,besideReceipts=0;for(const auto& r:relay.rows){const auto m=r.toObject().value("canonical_message").toString().toUtf8();
    if(QJsonDocument::fromJson(m.mid(m.indexOf('\n')+1)).object().value("channel").toString()!=side)continue;if(m.startsWith("PGN/SOCIAL/RECEIPT/1\n"))++besideReceipts;else ++besideRows;}
   expect(besideRows==75&&besideReceipts==0,"3000 reactions take more than 75 places of a relay");
+  // How long the interface waits for one read of that channel (the read is answered on its thread): the shortest of twenty.
+  {qint64 best=-1;for(int n=0;n<20;++n){QElapsedTimer one;one.start();const auto got=chat(service,reader.identity,"global",{},100);const qint64 took=one.nsecsElapsed()/1000;if(got.entries.size()==100&&(best<0||took<best))best=took;}
+   std::printf("MEASURE one read of a channel of 400 messages under 3000 reactions: %lld microseconds\n",static_cast<long long>(best));std::fflush(stdout);
+   expect(best>=0&&best<100000,"Reading a channel under 3000 reactions holds the interface more than a tenth of a second");}
   service.stop();
  }
  // Link previews: the title, the description and a small picture a member's own Horizon read for a link of theirs.

@@ -70,7 +70,8 @@ struct Rule{QStringList allow,deny;bool operator==(const Rule&)const=default;};
 struct Room{
     QString id,name,topic,category;int position{};bool feed{};
     QMap<QString,Rule> rules;   // per role: who may write here ("send") and who may react here ("react")
-    qint64 rulesSince{};        // the rules apply to messages written from then on
+    qint64 rulesSince{};        // who writes here: applies to messages written from then on
+    qint64 reactSince{};        // who reacts here: applies to reactions made from then on (changing one rule leaves the past of the other as it was)
     bool operator==(const Room&)const=default;
 };
 struct Category{QString id,name;int position{};bool operator==(const Category&)const=default;};
@@ -139,7 +140,7 @@ inline QJsonObject room(const Room& r){
     QJsonObject rules;
     for(auto it=r.rules.cbegin();it!=r.rules.cend();++it){auto allow=it->allow,deny=it->deny;allow.sort();deny.sort();
         if(!allow.isEmpty()||!deny.isEmpty())rules.insert(it.key(),QJsonObject{{"a",QJsonArray::fromStringList(allow)},{"d",QJsonArray::fromStringList(deny)}});}
-    return {{"t","room"},{"id",r.id},{"name",r.name},{"topic",r.topic},{"cat",r.category},{"pos",r.position},{"rules",rules},{"rs",double(r.rulesSince)}};
+    return {{"t","room"},{"id",r.id},{"name",r.name},{"topic",r.topic},{"cat",r.category},{"pos",r.position},{"rules",rules},{"rs",double(r.rulesSince)},{"rr",double(r.reactSince)}};
 }
 inline QJsonObject removeRoom(const QString& id){return {{"t","room-"},{"id",id}};}
 inline QJsonObject category(const Category& c){return {{"t","cat"},{"id",c.id},{"name",c.name},{"pos",c.position}};}
@@ -192,7 +193,7 @@ inline QString opError(const QJsonObject& op){
         return fields({"t","m","r"})&&op["m"].isString()&&memberText(op["m"].toString())&&op["r"].isString()&&idText(op["r"].toString())
             &&op["r"].toString()!="everyone"?QString{}:"Invalid role assignment.";
     if(type=="room"){
-        if(!fields({"t","id","name","topic","cat","pos","rules","rs"})||!op["id"].isString()||!idText(op["id"].toString())||!op["name"].isString()
+        if(!(fields({"t","id","name","topic","cat","pos","rules","rs"})||fields({"t","id","name","topic","cat","pos","rules","rs","rr"}))||(op.contains("rr")&&!wholeNumber(op["rr"],0,maxTime))||!op["id"].isString()||!idText(op["id"].toString())||!op["name"].isString()
             ||!nameText(op["name"].toString(),32)||!op["topic"].isString()||!nameText(op["topic"].toString(),120,true)||!op["cat"].isString()
             ||!(op["cat"].toString().isEmpty()||idText(op["cat"].toString()))||!wholeNumber(op["pos"],0,MaxPosition)
             ||!wholeNumber(op["rs"],0,maxTime)||!op["rules"].isObject()||op["rules"].toObject().size()>MaxRoles)return "Invalid channel.";
@@ -416,7 +417,7 @@ struct State {
         if(owner(author))return true;
         if(wiped(author,made)||bannedAt(author,made)||muted(author,made))return false;
         const auto room=rooms.constFind(roomId);
-        return !(room!=rooms.cend()&&!room->feed&&made>=room->rulesSince&&!room->rules.isEmpty()&&!allowedIn(author,roomId,perm::React));}
+        return !(room!=rooms.cend()&&!room->feed&&made>=room->reactSince&&!room->rules.isEmpty()&&!allowedIn(author,roomId,perm::React));}
     bool removed(const QString& message,const QString& author)const{
         const auto it=deletions.constFind(message);if(it==deletions.cend())return false;
         for(const auto& writer:*it){
@@ -440,7 +441,7 @@ inline Role roleOf(const QJsonObject& op){
 }
 inline Room roomOf(const QJsonObject& op){
     Room r{op["id"].toString(),op["name"].toString(),op["topic"].toString(),op["cat"].toString(),op["pos"].toInt()};
-    r.rulesSince=qint64(op["rs"].toDouble());const auto rules=op["rules"].toObject();
+    r.rulesSince=qint64(op["rs"].toDouble());r.reactSince=op.contains("rr")?qint64(op["rr"].toDouble()):r.rulesSince;const auto rules=op["rules"].toObject();
     for(auto it=rules.begin();it!=rules.end();++it){Rule rule;const auto o=it.value().toObject();
         for(const auto p:o["a"].toArray())rule.allow<<p.toString();for(const auto p:o["d"].toArray())rule.deny<<p.toString();r.rules.insert(it.key(),rule);}
     return r;

@@ -1637,12 +1637,14 @@ void SocialView::renderMembers(){
     // Owners and members of a role shown apart are listed even when they have not written in this channel.
     if(rules_){QSet<QString> present;for(const auto& person:in.participants)present.insert(person.id);
         // A banned member is no longer shown under a role, as if still in charge; they stay listed in the settings, as banned.
-        for(auto person:people_){if(present.contains(person.id)||in.participants.size()>=400||(rules_->bans.contains(person.id)&&person.id!=identity_.subject))continue;
+        for(auto person:people_){if(present.contains(person.id)||in.participants.size()>=400||rules_->banned(person.id))continue;
             bool apart=rules_->owner(person.id);for(const auto& role:rules_->rolesOf(person.id))apart=apart||role.hoist;if(!apart)continue;
             if(person.presence.isEmpty())person.presence="No recent message";in.participants.append(person);}}
     if(rules_){in.roles.append({"@owner","Owners",social::gov::Top,{},false});
         for(const auto& role:rules_->roles)if(role.hoist)in.roles.append({role.id,role.name,role.position,{},false});
-        for(auto& person:in.participants){if(rules_->owner(person.id))person.roleIds<<"@owner";const auto colour=rules_->nameColor(person.id);if(!colour.isEmpty())in.colors.insert(person.id,colour);}}
+        for(auto& person:in.participants){
+            if(rules_->banned(person.id)){person.roleIds.clear();continue;}   // one whose earlier messages still show is listed with the conversation, without role or colour
+            if(rules_->owner(person.id))person.roleIds<<"@owner";const auto colour=rules_->nameColor(person.id);if(!colour.isEmpty())in.colors.insert(person.id,colour);}}
     // The leaderboard already on screen, or any period already fetched, says who is mining.
     if(!pages_[3].miners.isEmpty()){in.miners=pages_[3].miners;if(pages_[3].leaderboardPeriod)in.tip=pages_[3].leaderboardPeriod->height;}
     else for(const auto& cached:leaderboardCache_)if(cached&&!cached->miners.isEmpty()){in.miners=cached->miners;if(cached->leaderboardPeriod)in.tip=cached->leaderboardPeriod->height;break;}
@@ -1945,6 +1947,9 @@ void SocialView::react(const QString& id,const QString& emoji,bool on){
     social::Entry* entry=nullptr;for(auto& e:p.entries)if(e.id==id)entry=&e;if(!entry)return;
     bool mine=false;int kinds=0;if(entry->reactions){kinds=entry->reactions->size();for(const auto& r:*entry->reactions)if(r.id==emoji)mine=r.selected;}
     if(mine==on)return;
+    // A reaction a moderator just took down from this member would not be counted by anyone for a minute: say so now,
+    // instead of showing it for a few seconds and letting it vanish.
+    if(on&&rules_&&rules_->reactionRemoved(id,identity_.subject,emoji,QDateTime::currentMSecsSinceEpoch())){pageState(0,"denied",QString::fromUtf8("A moderator removed this reaction of yours \u00b7 you can put it back in a minute"));return;}
     if(on&&!mine&&kinds>=social::ChatReactionKinds){bool known=false;for(const auto& r:*entry->reactions)known|=r.id==emoji;if(!known){pageState(0,"denied",QString::fromUtf8("This message already has %1 different reactions").arg(social::ChatReactionKinds));return;}}
     const QString key=id+QChar('\n')+emoji;reactionsWanted_.insert(key,{on,QDateTime::currentMSecsSinceEpoch()+20000});showWanted(*entry);renderChat();
     const auto room=currentChannel();int count=0;
@@ -1966,7 +1971,12 @@ void SocialView::flushReactions(){
         services_.sendChat({identity_,it.key(),QUuid::createUuid().toString(QUuid::WithoutBraces),social::chatReactionsText(marks),{},true},[weak,identity,marks](social::SendResult result){
             if(!weak||weak->identity_!=identity||result.outcome==social::SendOutcome::Waiting)return;
             if(result.outcome==social::SendOutcome::Rejected||result.outcome==social::SendOutcome::Uncertain){
-                for(const auto& mark:marks)weak->reactionsWanted_.remove(mark.message+QChar('\n')+mark.emoji);
+                // Not sent: every message shows again what it showed before the click, also one the node's latest
+                // page no longer covers (it would otherwise keep the reaction, on this page alone, until the channel is read again).
+                for(const auto& mark:marks){const QString key=mark.message+QChar('\n')+mark.emoji;weak->reactionsWanted_.insert(key,{!mark.on,0});
+                    for(auto& e:weak->pages_[0].entries)if(e.id==mark.message)weak->showWanted(e);
+                    weak->reactionsWanted_.remove(key);}
+                weak->renderChat();
                 weak->pageState(0,"denied",QString::fromUtf8("Reaction not sent \u00b7 ")+result.reason.left(160),result.reason);}
             weak->read(0);});}
 }
@@ -2176,10 +2186,11 @@ void SocialView::contextMenu(int i,const QPoint& pos,bool reading,QString post){
         namespace gov=social::gov;const auto rules=rules_;const auto me=identity_.subject;const auto room=currentChannel();
         menu->addSeparator();
         // A right click on a reaction: someone placed above its author, with "Manage messages", may take it down. The
-        // member may react again later; what they sign in the half minute that follows is taken down too, in case their clock is ahead.
+        // member may react again later; what they sign in the minute that follows is taken down too: a node accepts a
+        // message dated up to a minute ahead, so a shorter time would leave up a reaction whose author's clock runs ahead.
         if(const auto emoji=pos.x()<0?QString{}:static_cast<SocialChatList*>(p.list)->reactionUnder(pos);!emoji.isEmpty()){
             QStringList who,names;for(const auto& e:std::as_const(p.entries))if(e.id==id&&e.reactions)for(const auto& r:*e.reactions)if(r.id==emoji){who=r.who;names=r.names;}
-            const auto until=QDateTime::currentMSecsSinceEpoch()+30000;QMenu* list=nullptr;
+            const auto until=QDateTime::currentMSecsSinceEpoch()+60000;QMenu* list=nullptr;
             for(int n=0;n<who.size();++n){
                 const auto down=gov::ops::removeReaction(id,who[n],emoji,until);if(who[n]==me||!refusedDecision(down).isEmpty())continue;
                 if(!list){list=menu->addMenu("Remove the reaction of");list->setObjectName("pgn-social-remove-reaction");list->setStyleSheet(SocialMenuStyle());}

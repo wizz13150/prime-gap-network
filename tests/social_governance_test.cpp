@@ -356,7 +356,7 @@ static void reactions(){
     const QString message(64,'9'),thumb=QString::fromUtf8("\U0001F44D");
     QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator"),ops::grant(Carl,"moderator"),ops::role(role("og","OG",50,{},"#f2c94c",true)),ops::grant(Dave,"og")})};auto s=resolve(log,Owners);
     need(s.reactRefusal(Eve,"global",20).isEmpty()&&s.reacts(Eve,"global",20)&&!s.reactRefusal(Eve,"golds",20).isEmpty(),"anyone reacts everywhere but where the chain writes");
-    Room quiet=s.rooms.value("lounge");quiet.rules.insert("everyone",{{},{perm::React}});quiet.rules.insert("og",{{perm::React},{}});quiet.rulesSince=100;
+    Room quiet=s.rooms.value("lounge");quiet.rules.insert("everyone",{{},{perm::React}});quiet.rules.insert("og",{{perm::React},{}});quiet.rulesSince=100;quiet.reactSince=100;
     Room news=s.rooms.value("mining");news.rules.insert("everyone",{{},{perm::Send}});news.rulesSince=100;
     need(opError(ops::room(quiet)).isEmpty()&&roomOf(ops::room(quiet)).rules==quiet.rules,"a channel's rule on reactions is not written as it is read");
     log<<by(Alex,100,{ops::room(quiet),ops::room(news)});s=resolve(log,Owners);
@@ -364,6 +364,12 @@ static void reactions(){
     need(s.reactRefusal(Dave,"lounge",200).isEmpty()&&s.reactRefusal(Alex,"lounge",200).isEmpty()&&!s.reactRefusal(Bob,"lounge",200).isEmpty(),"the roles named and the owners do not react there, or a role not named does");
     need(s.reacts(Eve,"lounge",99)&&!s.reacts(Eve,"lounge",100)&&s.reacts(Dave,"lounge",200)&&s.reacts(Alex,"lounge",200),"a reaction made before the rule is lost, or one made after it by someone not named counts");
     need(s.reactRefusal(Eve,"mining",200).isEmpty()&&!s.sendRefusal(Eve,"mining",200).isEmpty()&&s.reacts(Eve,"mining",200),"a read-only channel refuses reactions though nobody decided so");
+    // Each rule has its own start: deciding later who writes does not bring back the reactions the other rule left out.
+    {auto old=ops::room(quiet);old.remove("rr");need(opError(old).isEmpty()&&roomOf(old).reactSince==quiet.rulesSince,"a channel written with one start for both rules is refused, or its rule on reactions starts at another time");
+     Room shut=quiet;shut.rules["everyone"].deny=QStringList{perm::React,perm::Send};shut.rulesSince=250;
+     need(roomOf(ops::room(shut)).rulesSince==250&&roomOf(ops::room(shut)).reactSince==100,"the two starts of a channel's rules are not written each on its own");
+     auto more=log;more<<by(Alex,250,{ops::room(shut)});const auto then=resolve(more,Owners);
+     need(!then.reacts(Eve,"lounge",200)&&then.reacts(Eve,"lounge",99),"deciding who writes in a channel brought back the reactions made where their author could not react");}
     {Room both=quiet;both.rules["everyone"].deny=QStringList{perm::React,perm::Send};both.rules["og"].allow=QStringList{perm::React,perm::Send};
      need(opError(ops::room(both)).isEmpty(),"a channel cannot keep both writing and reacting to some roles");
      Room odd=quiet;odd.rules["everyone"].deny=QStringList{"admin"};need(!opError(ops::room(odd)).isEmpty(),"a channel rule takes a verb that is not one of a channel");}

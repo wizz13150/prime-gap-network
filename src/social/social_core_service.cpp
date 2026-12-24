@@ -29,6 +29,7 @@
 namespace pgn::social {
 namespace {
 constexpr int OutboxBytes=2*1024*1024,RetainedOperations=128,VisibleRecords=1000,MarkRecords=4000;
+constexpr qint64 ReactionEarlyMs=60*1000;   // a reaction is not older than the message it is put on, give or take two clocks that disagree: dating one before a ban or a rule does not bring it under later messages
 constexpr qint64 PreviewLateMs=10*60*1000;   // a preview comes with its message, or minutes after: never days later, as a way to change the card
 QString hash(const QByteArray& bytes){return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());}
 QString nonce(){QByteArray b(32,Qt::Uninitialized);for(int i=0;i<32;i+=4){auto n=QRandomGenerator::system()->generate();memcpy(b.data()+i,&n,4);}return QString::fromLatin1(b.toHex());}
@@ -889,7 +890,8 @@ QMap<QString,QVector<Waiting>> waiting;
     if(!rules.reacts(who,channel,time))return;
     int place=0;
     for(const auto& mark:chatReactions(text)){
-     const int rank=place++;if(!writer.contains(mark.message)||rules.reactionRemoved(mark.message,who,mark.emoji,time))continue;
+     const int rank=place++;const auto target=writer.constFind(mark.message);
+     if(target==writer.cend()||time<target->second-ReactionEarlyMs||rules.reactionRemoved(mark.message,who,mark.emoji,time))continue;
      auto& said=reacted[mark.message][mark.emoji][who];
      if(said.id.isEmpty()||time>said.time||(time==said.time&&id>=said.id))said={time,id,mark.on,rank};}};   // in one message, the last word wins
    for(const auto& r:marks)read(r);

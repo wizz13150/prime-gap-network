@@ -704,7 +704,13 @@ QJsonObject SocialAccessDialog::roomDecision()const{
         for(int row=0;row<list->count();++row)if(list->item(row)->checkState()==Qt::Checked){auto& rule=room.rules[list->item(row)->data(IdRole).toString()];rule.allow<<right;rule.allow.sort();}};
     keep(restricted_,writers_,gov::perm::Send);keep(reactRestricted_,reactors_,gov::perm::React);
     // A rule applies to what is written from now on: the past of a channel is not hidden when it becomes read only.
-    if(room.rules!=before.rules)room.rulesSince=nowMs();
+    // Each of the two rules has its own start: changing who reacts does not bring back what the rule on who writes hid.
+    const auto part=[](const gov::Room& of,const QString& right){QMap<QString,int> out;
+        for(auto it=of.rules.cbegin();it!=of.rules.cend();++it)if(const int how=(it->allow.contains(right)?1:0)|(it->deny.contains(right)?2:0))out.insert(it.key(),how);
+        return out;};
+    const qint64 now=nowMs();
+    if(part(room,gov::perm::Send)!=part(before,gov::perm::Send))room.rulesSince=now;
+    if(part(room,gov::perm::React)!=part(before,gov::perm::React))room.reactSince=now;
     return gov::ops::room(room);
 }
 void SocialAccessDialog::checkRoom(){

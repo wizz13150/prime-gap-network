@@ -5,6 +5,7 @@
 #include "social/social_governance.h"
 #include "ui/social_access_dialog.h"
 #include <QHeaderView>
+#include <QThread>
 #include <QApplication>
 #include <QPainter>
 #include <QMenu>
@@ -269,9 +270,11 @@ int main(int argc,char** argv){
         expect(w.get<QCheckBox>("pgn-social-channel-restricted")->isChecked()&&w.row("pgn-social-channel-writers","og")->checkState()==Qt::Checked,"A channel's write rule is not shown as saved");
         // Only chosen roles react there, set apart from who writes: here moderators react and do not write.
         expect(!w.get<QCheckBox>("pgn-social-channel-react-restricted")->isChecked()&&world.state->allowedIn(dejan,"mersenne",gov::perm::React),"A channel keeps reactions to some roles though nobody decided so");
+        const qint64 writeSince=room.rulesSince;QThread::msleep(3);
         w.get<QCheckBox>("pgn-social-channel-react-restricted")->setChecked(true);auto* reactor=w.row("pgn-social-channel-reactors","moderator");expect(reactor,"Roles are not offered as those who react in a channel");reactor->setCheckState(Qt::Checked);
         w.click("pgn-social-save-channel");w.arrive();room=world.state->rooms.value("mersenne");
         expect(room.rules.value("everyone").deny==QStringList({gov::perm::React,gov::perm::Send})&&room.rules.value("moderator").allow==QStringList{gov::perm::React}&&room.rules.value("og").allow==QStringList{gov::perm::Send},"The two rules of a channel are not written each on its own");
+        expect(room.rulesSince==writeSince&&room.reactSince>writeSince,"Changing who reacts in a channel moved the start of the rule on who writes (what that rule hid would come back)");
         expect(!world.state->reactRefusal(mart,"mersenne",room.rulesSince+1).isEmpty()&&world.state->reactRefusal(wizz,"mersenne",room.rulesSince+1).isEmpty()&&world.state->allowedIn(mart,"mersenne",gov::perm::Send),"\"Only chosen roles react here\" does not decide what it says");
         expect(w.get<QCheckBox>("pgn-social-channel-react-restricted")->isChecked()&&w.row("pgn-social-channel-reactors","moderator")->checkState()==Qt::Checked&&w.row("pgn-social-channel-reactors","og")->checkState()==Qt::Unchecked
             &&w.get<QCheckBox>("pgn-social-channel-restricted")->isChecked()&&w.row("pgn-social-channel-writers","og")->checkState()==Qt::Checked,"A channel's rules are not shown as saved");
