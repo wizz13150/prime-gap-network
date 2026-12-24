@@ -1,6 +1,7 @@
 #pragma once
 #include "ui/audit_status_presentation.h"
 #include <QApplication>
+#include <QHash>
 #include <QPainterPath>
 #include <QStyledItemDelegate>
 #include <QStyle>
@@ -35,7 +36,9 @@ inline AuditSlotIndicator auditSlotIndicator(const QJsonObject& report,int slot,
  const auto p=auditStatusPresentation(state);
  return {state,state=="passed"?"Passed":p.text,p.tooltip+"\nFrom the ticket's status; this audit's details have not been loaded.",p.color};
 }
+// Drawn once for each state and colour: a page asks for two hundred of them at every reading.
 inline QIcon auditSlotIcon(const AuditSlotIndicator& value){
+ static auto* drawn=new QHash<std::pair<QString,QRgb>,QIcon>;auto& kept=(*drawn)[{value.state,value.color.rgba()}];if(!kept.isNull())return kept;
  QPixmap image(32,32);image.setDevicePixelRatio(2);image.fill(Qt::transparent);QPainter painter(&image);
  painter.setRenderHint(QPainter::Antialiasing);painter.setPen(QPen(value.color,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.setBrush(Qt::NoBrush);
  if(value.state=="passed"){QPainterPath path;path.moveTo(3,8);path.lineTo(6.5,11.5);path.lineTo(13,4.5);painter.drawPath(path);}
@@ -43,7 +46,8 @@ inline QIcon auditSlotIcon(const AuditSlotIndicator& value){
  else if(value.state=="assigned"||value.state=="awaiting")painter.drawEllipse(QRectF(3,3,10,10));
  else if(value.state=="committed"){painter.setBrush(value.color);painter.drawEllipse(QRectF(3,3,10,10));}
  else painter.drawLine(QPointF(4,8),QPointF(12,8));
- return QIcon(image);
+ painter.end();
+ return kept=QIcon(image);
 }
 inline void presentAuditSlot(QTableWidgetItem* item,const QJsonObject& report,int slot,bool submitted,const QString& stage={}){
  const auto value=auditSlotIndicator(report,slot,submitted,stage);item->setText({});item->setIcon(auditSlotIcon(value));item->setTextAlignment(Qt::AlignCenter);

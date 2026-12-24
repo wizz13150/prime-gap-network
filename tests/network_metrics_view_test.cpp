@@ -37,6 +37,27 @@ static QJsonObject withPower(QJsonObject snapshot){
     snapshot.insert("power_now",power.isEmpty()?QJsonValue(QJsonValue::Null):power.last().toObject().value("rate"));
     return snapshot;
 }
+// The same chain read again draws nothing again: the power is asked for new tickets, a new block or a new minute.
+static void powerOnlyWhenNew(){
+    std::function<void(QJsonObject,QString)> answer;
+    NetworkMetricsHub hub([&](int,auto callback){answer=std::move(callback);});
+    int asked=0;quint64 revision=1;
+    hub.readPower=[&](const std::vector<qint64>& times){++asked;return std::vector<std::optional<double>>(times.size(),2e12+asked);};
+    hub.powerRevision=[&]{return revision;};
+    std::unique_ptr<QWidget> view(createNetworkMetricsView(&hub));view->resize(1100,400);view->show();QApplication::processEvents();
+    const auto now=QDateTime::currentSecsSinceEpoch();
+    QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",now-86400+i*34200},{"height",i+1},{"gold_count",i+1},{"hash",QString(64,QChar(u'a'+i))},
+        {"merit_target_q16",28*65536},{"window_seconds",600},{"reported_positions","0"},{"audited_positions","0"}});
+    const auto read=[&]{hub.refresh();require(bool(answer),"The hub asked nothing");std::exchange(answer,nullptr)(QJsonObject{{"height",points.size()},{"bestblockhash",QString(64,'c')},{"points",points},{"span_seconds",86400}},{});QApplication::processEvents();
+        return view->property("pgn_network_metrics_snapshot").toJsonObject().value("power");};
+    // Never across the end of a minute.
+    while(QDateTime::currentSecsSinceEpoch()%60>55)QThread::msleep(200);
+    const auto first=read();const int once=asked;
+    require(read()==first&&read()==first&&asked==once,"The same chain read again worked the power out again");
+    ++revision;require(read()!=first&&asked==once+1,"New tickets must be told at once");
+    points.append(QJsonObject{{"time",now-60},{"height",4},{"gold_count",4},{"hash",QString(64,'d')},{"merit_target_q16",28*65536},{"window_seconds",600},{"reported_positions","0"},{"audited_positions","0"}});
+    read();require(asked==once+2,"A new block must be told at once");
+}
 // The power is asked at regular times up to now, whatever the blocks do.
 static void powerReadings(){
     std::function<void(QJsonObject,QString)> answer;
@@ -107,7 +128,7 @@ static void youngChain(){
 }
 int main(int argc,char** argv){
     QApplication app(argc,argv);app.setStyleSheet(dataPanelStyle()+HorizonWorkspaceControlStyle());std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> pending;
-    blockTimes();youngChain();powerReadings();
+    blockTimes();youngChain();powerReadings();powerOnlyWhenNew();
     NetworkMetricsHub hub([&](int span,auto callback){pending.push_back({span,std::move(callback)});});
     auto* home=createNetworkMetricsView(&hub);auto* history=createNetworkMetricsView(&hub);
     home->resize(700,260);history->resize(1100,600);home->show();history->show();app.processEvents();

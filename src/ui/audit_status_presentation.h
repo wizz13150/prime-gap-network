@@ -179,8 +179,9 @@ inline QString ticketLegendKey(const QString& summary,const QJsonObject& audit,b
 }
 
 inline QIcon auditStatusIcon(const QColor& color){
+    static auto* drawn=new QHash<QRgb,QIcon>;auto& kept=(*drawn)[color.rgba()];if(!kept.isNull())return kept;
     QPixmap image(12,12);image.fill(Qt::transparent);QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawEllipse(QRectF(2,2,8,8));return QIcon(image);
+    painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawEllipse(QRectF(2,2,8,8));painter.end();return kept=QIcon(image);
 }
 inline void presentAuditStatus(QTableWidgetItem* item,const AuditStatusPresentation& status){
     item->setText(status.text);item->setForeground(status.color);item->setIcon(auditStatusIcon(status.color));item->setToolTip(status.tooltip);

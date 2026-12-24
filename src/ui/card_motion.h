@@ -38,6 +38,7 @@ public:
     }
     // A full painting begins; it calls show() for each gauge, then settle().
     void begin() { rings_.clear(); fresh_.clear(); }
+    bool sliding() const { return motion_.moving(); }
     // The part of the arc to draw now, for this measurement.
     qreal show(Ring ring, qreal target)
     {
