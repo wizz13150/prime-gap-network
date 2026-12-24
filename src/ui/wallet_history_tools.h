@@ -58,7 +58,7 @@ public:
                 painter->drawText(QRect(table->columnViewportPosition(0) + 8, strip.top(), 600, strip.height()), Qt::AlignLeft | Qt::AlignVCenter, index.siblingAtColumn(0).data(HistoryDay).toString());
                 painter->restore();
             } else if (const auto day = index.data(HistoryDay).toString(), words = index.column() == 0 || day.isEmpty() ? day : shownMoney(day); !words.isEmpty())
-                painter->drawText(strip.adjusted(8, 0, -8, 0), (index.column() == 0 ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter, words);
+                painter->drawText(strip.adjusted(8, 0, -8, 0), (index.column() == 0 ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter | Qt::TextDontClip, words);
             cell.rect.setTop(strip.bottom() + 1);
         }
         WalletMoneyDelegate::paint(painter, cell, index);

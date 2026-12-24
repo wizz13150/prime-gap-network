@@ -810,7 +810,7 @@ void WalletAccountPanel::presentRequests()
         } else if (before != paidBefore_.cend() && *before > state.paid + state.settled) { // the good news is no longer true
             requestWords_ = {};
             setWalletRole(requestState_, "attention");
-            requestState_->setText("A payment that had arrived" + (one.note.isEmpty() ? QString{} : " for " + one.note) + " is no longer there: the network took it back.");
+            requestState_->setText("A payment that had arrived" + (one.note.isEmpty() ? QString{} : " for " + one.note) + (state.paid ? " is out of its block again: wait before you count on it." : " is no longer there: the network took it back."));
         }
         paidBefore_.insert(one.id, state.paid + state.settled);
     }
