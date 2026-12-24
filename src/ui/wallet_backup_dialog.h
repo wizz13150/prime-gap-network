@@ -62,7 +62,7 @@ public:
         advice_->setObjectName("pgn-wallet-backup-advice");
         box->addWidget(advice_);
         // Core opens a wallet from its folder, not from a loose file: the way back is said while the user is here.
-        reuse_ = walletLabel("To use this copy later: put it alone in a folder, name it wallet.dat, then choose Manage wallets › Open another wallet… › Open wallet folder….");
+        reuse_ = walletLabel("To use this copy later, on this computer or on another: Manage wallets › Open another wallet… › Restore from a backup….");
         reuse_->setObjectName("pgn-wallet-backup-reuse");
         reuse_->hide();
         result_ = new WalletFacts(84);

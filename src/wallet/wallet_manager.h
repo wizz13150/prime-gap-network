@@ -29,6 +29,9 @@ public:
  void watch(const QString& name,const QStringList& addresses);
  void open(const QString& absolutePath);
  void load(const QString& name);
+ // A backup made by "Back up wallet…", or by any PGN Core, becomes a wallet of this Core again. Core copies the file and
+ // leaves it where it is; it refuses a name already used, so no wallet is ever replaced.
+ void restore(const QString& name,const QString& backup);
  void select(const QString& name);
  void unload(const QString& name);
  bool holdDisplayOperation();

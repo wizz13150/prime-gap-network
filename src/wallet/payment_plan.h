@@ -93,7 +93,8 @@ inline void askCoreFate(const WalletRequest& request, const PaymentJournal& jour
             const auto one = row.toObject();
             const auto time = one.value("time").toInteger();
             oldest = std::min(oldest, time);
-            if (one.value("category") == "send" && !journal.payment(one.value("txid").toString()) && time >= payment.at.toSecsSinceEpoch() && std::abs(exactAtomicField(one, "amount").value_or(0)) == payment.outputs.first().amount)
+            const auto known = journal.payment(one.value("txid").toString());
+            if (one.value("category") == "send" && (!known || known->guessed) && time >= payment.at.toSecsSinceEpoch() && std::abs(exactAtomicField(one, "amount").value_or(0)) == payment.outputs.first().amount)
                 return reply(Fate::Unknown, {}, "A payment of the same amount is in the list below: look at it first.");
         }
         if (rows.size() >= page && oldest > payment.at.toSecsSinceEpoch()) return reply(Fate::Unknown, {}, "Many payments were made since. Look for this one in the list below.");
@@ -110,16 +111,20 @@ inline void askMiningFate(const WalletRequest& request, const PaymentJournal& jo
             return reply(Fate::Unknown, {}, miningDeparture(value, error) == Departure::Saved ? "The Mining wallet holds a signed payment that the network has not answered yet. Look again in a moment."
                                                                                               : "The Mining wallet doesn't answer. Look again in a moment.");
         const auto txid = value.toString();
-        if (const auto kept = journal.payment(txid)) {
-            if (kept->id < payment.id) return reply(Fate::Never, {}, {});
-            // A later payment took the only place, and this wallet's history only shows its latest entries: no proof is
-            // left. The nodes forget a payment that no block takes after two weeks.
-            return reply(payment.at.daysTo(QDateTime::currentDateTime()) > 14 ? Fate::Unprovable : Fate::Unknown, {},
-                         "A later payment took its place in the Mining wallet, so nothing proves that it didn't leave. Ask the person you paid before you pay again.");
-        }
-        for (const auto& seen : history)
-            if (seen.txid == txid && seen.time < payment.at.toSecsSinceEpoch()) return reply(Fate::Never, {}, {}); // made before Horizon kept them
-        reply(Fate::Unknown, txid, "The Mining wallet has sent a payment that waits for its block. It is probably this one: it will be matched here as soon as a block holds it.");
+        const auto kept = journal.payment(txid);
+        // The proof: the last payment it signed is one that it named itself, before this one. A transaction matched by its
+        // amount proves nothing: it may be this very payment, given to another of the same amount.
+        if (kept && !kept->guessed && kept->id < payment.id) return reply(Fate::Never, {}, {});
+        for (const auto& seen : history) // made before Horizon kept them; its hour is the one of another computer
+            if (!kept && seen.txid == txid && seen.time < payment.at.toSecsSinceEpoch() - PaymentJournal::ClockGap) return reply(Fate::Never, {}, {});
+        int alike = 0;
+        for (const auto& one : journal.unanswered(payment.wallet)) alike += one.total() == payment.total();
+        // The nodes forget a payment that no block takes after two weeks.
+        reply(payment.at.daysTo(QDateTime::currentDateTime()) > 14 ? Fate::Unprovable : Fate::Unknown, kept ? QString{} : txid,
+              kept && !kept->guessed ? "A later payment took its place in the Mining wallet, so nothing proves that it didn't leave. Ask the person you paid before you pay again."
+              : kept ? "Horizon could only guess which payment the Mining wallet sent last, so nothing proves that this one didn't leave. Ask the person you paid before you pay again."
+              : alike > 1 ? "Several payments of this amount had no answer, and the Mining wallet doesn't tell which one it sent. Ask the people you paid before you pay again."
+              : "The Mining wallet has sent a payment that waits for its block. It is probably this one: it will be matched here as soon as a block holds it.");
     });
 }
 // Core speaks of its fee options in atoms for one byte, with three decimals.

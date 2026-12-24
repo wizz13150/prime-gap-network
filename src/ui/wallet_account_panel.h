@@ -1,10 +1,19 @@
 #pragma once
+#include "ui/node_presence.h"
 #include "ui/wallet_core_view.h"
+#include "ui/wallet_earnings.h"
+#include "ui/wallet_flow.h"
 #include "ui/wallet_send_page.h"
 #include "ui/wallet_widgets.h"
 #include <QBoxLayout>
+#include <QComboBox>
+#include <QDateEdit>
+#include <QHash>
+#include <limits>
+#include <optional>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QTimer>
 #include <QWidget>
 #include <functional>
@@ -34,9 +43,12 @@ public:
     std::function<void(const QString& wallet)> onBackup;
     std::function<QString(const QString& wallet)> lastBackup; // empty = none recorded
     std::function<void(const QString& blockHash)> onShowBlock;
+    WalletEarningsPage* earnings() const { return earnings_; }
+    std::function<QString()> chooseExport; // the file to write; replaced in the tests
     void presentIdentity();
     // Fills the Send form; the user reviews it as any payment.
     void payTo(const QString& address, std::optional<qint64> amount = {});
+    static constexpr int WholeHistory = std::numeric_limits<int>::max() / 2;
     static constexpr int HistoryPage = 100; // entries asked at a time; the list itself has no limit
 protected:
     void resizeEvent(QResizeEvent*) override;
@@ -49,18 +61,34 @@ private:
     void updateProviderControls();
     void presentInfo(const QJsonObject&);
     void presentBalances(const QJsonObject& mine);
+    void hideAmounts(bool hidden);
+    WalletNotice* news_{};
+    QHash<QString, bool> leaving_; // payments sent, and whether they waited for their block at the last reading
     void readHistory(quint64 generation, int skip, std::vector<QJsonObject> entries);
     void presentHistory();
     void presentHistoryFilter();
+    void presentDays(int firstRow);
+    void readWholeHistory();
+    void exportHistory();
+    void saveNote();
+    QJsonObject chosenEntry() const;
+    std::optional<wallet::JournalPayment> chosenPayment() const;
     void presentEntry();
     void presentAddresses(const QJsonArray&);
+    void presentRequests();
+    void askPayment();
+    std::optional<wallet::PaymentRequest> chosenRequest() const;
     void showAddress(const QString& address, const QString& label, const QString& state);
     QString walletKey() const;
     QJsonObject withPayee(QJsonObject entry) const;
     QStringList unnamedPayees() const;
     void matchLostPayments();
+    void presentFlow();
+    void askSeen();
     QList<wallet::PaymentJournal::Seen> paymentsSeen() const;
     void presentUnanswered();
+    void presentNews();
+    void lookedAtHistory();
     void askUnanswered(const wallet::JournalPayment& payment);
     void openWithPassphrase();
     QString walletTitle() const;
@@ -80,6 +108,10 @@ private:
     // Balances
     QLabel* balances_[3]{};
     QLabel *balanceHint_{}, *pendingCaption_{}, *confirmedOnly_{}, *latestEmpty_{};
+    QPushButton *hide_{}, *earned_{};
+    WalletEarningsPage* earnings_{};
+    void presentScripts();
+    std::optional<QJsonObject> sums_; // as last read
     QFrame* latest_{};
     struct LatestRow { QLabel *type{}, *when{}, *amount{}; };
     std::vector<LatestRow> latestRows_;
@@ -93,6 +125,14 @@ private:
     QPushButton *copyAddress_{}, *generate_{};
     QLineEdit* label_{};
     QTableWidget* addresses_{};
+    // Coins asked to somebody, and whether they came.
+    QTableWidget* requests_{};
+    QButtonGroup* lists_{};
+    QWidget* requestTools_{};
+    QLineEdit *askAmount_{}, *askNote_{};
+    QPushButton *copyLink_{}, *proveAddress_{};
+    QLabel* requestState_{};
+    QHash<qint64, bool> paidBefore_; // to say it once when a request is paid
     QString shownAddress_;
     WalletContactsPage* contactsPage_{};
     // History
@@ -101,7 +141,12 @@ private:
     WalletNotice* unanswered_{};
     qint64 unansweredShown_{};
     QButtonGroup* kinds_{};
-    QLineEdit* search_{};
+    QLineEdit *search_{}, *entryNote_{};
+    QComboBox* period_{};
+    QDateEdit *from_{}, *to_{};
+    QString exportTo_; // waits for the end of the reading
+    QString noteOf_;   // the transaction whose note is on screen
+    QPushButton *export_{}, *payAgain_{}, *copyProof_{};
     QTableWidget* transactions_{};
     QPushButton *older_{}, *showBlock_{}, *copyTransaction_{}, *nameEntry_{};
     QFrame* entry_{};
@@ -109,12 +154,18 @@ private:
     WalletFacts* entryFacts_{};
     QLabel *entryState_{}, *entryDate_{}, *entryUtc_{}, *entryLabel_{}, *entryAddress_{}, *entryFee_{}, *entryBlock_{}, *entryId_{};
     std::vector<QJsonObject> entries_;
+    WalletFlowView* flow_{};
+    QHash<QString, bool> seen_; // payments of this wallet that another node has asked for
+    QSet<QString> asking_;
     QString historyKey_, historyRead_;
     int historyWanted_{HistoryPage};
     bool historyMore_{}, historyShown_{};
     QTimer clock_;
     int pending_{};
     bool asked_{};
+    // Nothing turns for a node that is not there, and nothing turns for ever.
+    NodePresence node_;
+    QString nodeTrouble();
     quint64 refreshGeneration_{}, providerGeneration_{};
 };
 }

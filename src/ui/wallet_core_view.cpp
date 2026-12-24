@@ -99,7 +99,7 @@ public:
   status_->setStyleSheet("color:#ffad4a;font:13px 'Segoe UI'");status_->setWordWrap(true);headerBox->addWidget(status_);
   auto* workspace=new QTabWidget;workspace->setObjectName("pgn-wallet-subtabs");auto* walletPage=new QWidget;auto* walletPageBox=new QVBoxLayout(walletPage);walletPageBox->setContentsMargins(0,0,0,0);auto* walletScroll=new QScrollArea;walletScroll->setObjectName("pgn-wallet-content-scroll");walletScroll->setWidgetResizable(true);walletScroll->setFrameShape(QFrame::NoFrame);auto* walletContent=new QWidget;viewport_=new QVBoxLayout(walletContent);viewport_->setContentsMargins(0,0,0,0);walletScroll->setWidget(walletContent);auto* walletPages=new QStackedWidget(walletPage);walletPages->setObjectName("pgn-wallet-pages");walletPageBox->addWidget(walletPages);walletPages->addWidget(walletScroll);auto* managementScroll=new QScrollArea;managementScroll->setObjectName("pgn-wallet-management-scroll");managementScroll->setWidgetResizable(true);managementScroll->setFrameShape(QFrame::NoFrame);managementScroll->setAlignment(Qt::AlignTop);auto* managementContent=new QWidget;auto* managementBox=new QVBoxLayout(managementContent);managementBox->setContentsMargins(20,8,20,16);managementBox->setSpacing(10);auto* backToOverview=new QPushButton("← Back to overview");backToOverview->setObjectName("pgn-wallet-overview");managementBox->addWidget(backToOverview,0,Qt::AlignLeft);managementScroll->setWidget(managementContent);walletPages->addWidget(managementScroll);walletPages->setCurrentIndex(0);connect(manageWallets,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(1);});connect(backToOverview,&QPushButton::clicked,this,[walletPages]{walletPages->setCurrentIndex(0);});workspace->addTab(walletPage,"Wallet");
   runtime_=new pgn::wallet::CoreRuntime(root,this,testnet,pgn::wallet::coreRuntimeDirectory(root,testnet));metrics_=new NetworkMetricsHub([this](int span,auto consume){runtime_->readNetworkMetrics(span,std::move(consume));},this);metrics_->setFinestSpan(3600);networkExplorer_=new BlockExplorerView(runtime_);
-  networkPages_=new QTabWidget;networkPages_->setObjectName("pgn-wallet-network-tabs");networkPages_->setStyleSheet(WalletTabStyle());networkPages_->addTab(networkExplorer_,"Block Explorer");networkPages_->addTab(networkPeers=new WalletPeersView([runtime=QPointer(runtime_)](auto done){if(runtime)runtime->readPeerSnapshot(std::move(done));else done({},"Core is unavailable");},consoleWorkPeerReader(QPointer(runtime_))),"Peers");networkPages_->addTab(new WalletConsoleView([runtime=QPointer(runtime_)](QString method,QByteArray params,bool wallet,auto done){if(runtime)runtime->consoleRequest(method,params,wallet,std::move(done));else done({},"Core is unavailable");}),"Console");if(!testnet)networkPages_->addTab(new AuditExplorerView(runtime_),"Audit reports");
+  networkPages_=new QTabWidget;networkPages_->setObjectName("pgn-wallet-network-tabs");networkPages_->setStyleSheet(WalletTabStyle());networkPages_->addTab(networkExplorer_,"Block Explorer");networkPages_->addTab(networkPeers=networkPeers_=new WalletPeersView([runtime=QPointer(runtime_)](auto done){if(runtime)runtime->readPeerSnapshot(std::move(done));else done({},"Core is unavailable");},consoleWorkPeerReader(QPointer(runtime_))),"Peers");networkPages_->addTab(new WalletConsoleView([runtime=QPointer(runtime_)](QString method,QByteArray params,bool wallet,auto done){if(runtime)runtime->consoleRequest(method,params,wallet,std::move(done));else done({},"Core is unavailable");}),"Console");if(!testnet)networkPages_->addTab(new AuditExplorerView(runtime_),"Audit reports");
   // Difficulty of every block, read from this node's own headers and kept beside the wallet runtime:
   // the difficulty band under the wallet's network chart draws them (the Difficulty sub-tab is gone, Beta 137).
   difficultyStore_=std::make_unique<pgn::wallet::DifficultyHistoryStore>(runtime_->runtimeDirectory()+"/difficulty-history.sqlite");
@@ -242,7 +242,17 @@ public:
    }
    return *known;
   };
+  networkPeers_->setAct([runtime=QPointer(runtime_)](const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> done){
+   static const QStringList acts{"disconnectnode","setban","listbanned"};
+   if(!runtime||!acts.contains(method)){done({},"Core is unavailable");return;}
+   runtime->consoleRequest(method,QJsonDocument(params).toJson(QJsonDocument::Compact),false,[done](QByteArray raw,QString error){
+    const auto answer=QJsonDocument::fromJson(raw).object();
+    if(error.isEmpty()&&answer.value("error").isObject())error=answer.value("error").toObject().value("message").toString("Core RPC error");
+    done(answer.value("result"),error);});});
   accountPanel_->onShowBlock=[this,workspace](const QString& hash){workspace->setCurrentWidget(networkPages_);inspectBlock(hash);};
+  // The Explorer keeps every reward it has read beside the node; the wallet only reads that file.
+  accountPanel_->earnings()->source=[this]{const auto genesis=runtime_->networkGenesis();
+   return std::pair(genesis.isEmpty()?QString{}:QDir(runtime_->runtimeDirectory()).filePath(genesis.left(16)+"-rewards.sqlite"),genesis);};
   accountPanel_->setMiningWalletPresent(miningWallet);
   management_->onBackup=accountPanel_->onBackup;management_->setMiningWalletPresent(miningWallet);
   accountPanel_->setEnabled(false);viewport_->addWidget(accountPanel_,1);placeholder_->hide();
@@ -416,7 +426,7 @@ private:
   setProperty("pgn_wallet_embedded",accountPanel_->window()==window());setProperty("pgn_wallet_embedded_pid",runtime_->processId());setProperty("pgn_wallet_frontend_loaded",true);setProperty("pgn_wallet_genuine_page_count",accountPanel_->pageCount());
  }
  pgn::wallet::CoreRuntime* runtime_{};QLabel* status_{};QWidget* placeholder_{};
- BlockExplorerView* networkExplorer_{};QTabWidget* networkPages_{};bool networkBusy_{};QString networkDone_;
+ BlockExplorerView* networkExplorer_{};WalletPeersView* networkPeers_{};QTabWidget* networkPages_{};bool networkBusy_{};QString networkDone_;
  pgn::wallet::GoldBlockStatus goldStatus_;
  std::function<void()> openUpdates_;
  QHash<QString,QString> backups_;QVBoxLayout* viewport_{};WalletAccountPanel* accountPanel_{};WalletManagementPanel* management_{};QPointer<ComponentVersionsDialog> componentDialog_;bool setupOpen_{},protectedAccountSelected_{};quint64 displayGeneration_{};

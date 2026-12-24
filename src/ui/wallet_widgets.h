@@ -14,10 +14,13 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLocale>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSet>
+#include <QSettings>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTimer>
 #include <QStyle>
@@ -27,6 +30,34 @@
 
 // The small pieces the Wallet pages share: cards, notes, an address one can compare, an amount one can read.
 namespace pgn::ui {
+
+// Somebody looks over the shoulder: one press covers every sum of the wallet, and the choice stays until it is undone.
+// What the user types or reviews in Send stays in clear: nobody can approve a sum that is not seen.
+inline bool& walletAmountsHidden()
+{
+    static bool hidden = QSettings().value("wallet/hide_amounts", false).toBool();
+    return hidden;
+}
+inline QString shownMoney(const QString& text) { return walletAmountsHidden() ? QStringLiteral("\u2022\u2022\u2022\u2022") : text; }
+// The cells keep their sums, for the search and the export; only the screen is covered.
+class WalletMoneyDelegate : public QStyledItemDelegate {
+public:
+    WalletMoneyDelegate(QSet<int> money, QObject* parent) : QStyledItemDelegate(parent), money_(std::move(money)) {}
+    bool helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option, const QModelIndex& index) override
+    {
+        return walletAmountsHidden() || QStyledItemDelegate::helpEvent(event, view, option, index); // the tips tell sums too
+    }
+
+protected:
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (money_.contains(index.column())) option->text = shownMoney(option->text);
+    }
+
+private:
+    const QSet<int> money_;
+};
 
 // Groups of four, every other one quieter, so two addresses can be compared piece by piece
 // (bitcoin.design/guide/glossary/address). Copies always take the plain address, never this text.
@@ -130,6 +161,7 @@ inline QTableWidget* walletTable(const QStringList& labels, const QSet<int>& rig
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setTabKeyNavigation(false);
+    table->setItemDelegate(new WalletMoneyDelegate(rightAligned, table));
     return table;
 }
 inline QString walletWhen(qint64 seconds)
@@ -140,6 +172,13 @@ inline QString walletWhen(qint64 seconds)
     const auto time = when.toString(QStringLiteral("HH:mm"));
     return days == 0 ? QStringLiteral("Today ") + time : days == 1 ? QStringLiteral("Yesterday ") + time
                                                                   : when.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+}
+// A clock time today or tomorrow, a day further on: a wait is said in time, never in blocks.
+inline QString walletClockWords(qint64 seconds)
+{
+    const auto at = QDateTime::fromSecsSinceEpoch(seconds).toLocalTime();
+    const auto days = QDate::currentDate().daysTo(at.date());
+    return days == 0 ? QStringLiteral("about ") + at.toString("HH:mm") : days == 1 ? QStringLiteral("tomorrow about ") + at.toString("HH:mm") : QStringLiteral("about ") + QLocale(QLocale::English).toString(at, "d MMM HH:mm");
 }
 // A date shown as people say it and sorted as time.
 class WalletWhenItem final : public QTableWidgetItem {

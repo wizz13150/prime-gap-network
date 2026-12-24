@@ -2,6 +2,7 @@
 // told, a list of contacts that brings a trap. Played with real clicks and keys; every check is counted, and a failed one
 // does not stop the next, so an older version shows all it lacks.
 // Usage: pgn-wallet-safety-walk [folder for the pictures]
+#include "ui/loading_outline.h"
 #include "ui/network_metrics_view.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/wallet_account_panel.h"
@@ -186,7 +187,7 @@ int main(int argc, char** argv)
         review();
         click(*dialog(), "pgn-wallet-review-send");
         settle();
-        check(journal.unanswered("mining").size() <= 1 && !text(window, "pgn-wallet-send-message").contains("may still"), "a refusal stays a refusal");
+        check(journal.unanswered("mining").size() == 1 && !text(window, "pgn-wallet-send-message").contains("may still"), "a refusal stays a refusal");
         panel->selectProvider(core.request(), [] { return true; }, false);
         panel->refreshWallet();
         settle(150);
@@ -339,6 +340,7 @@ int main(int argc, char** argv)
         panel->refreshWallet();
         settle(150);
         check(journal.unanswered("mining").isEmpty() && journal.payment(mining.last).has_value() && above().isEmpty(), "its block arrives, by a computer whose clock is late: it is found");
+        send(robert, "1"); // answered: the wallet named it
         mining.stop = FakeMining::Stop::BeforeSigning;
         send(robert, "6");
         tab(window, "History");
@@ -362,6 +364,68 @@ int main(int argc, char** argv)
         memory.settle(last, mining.last);
         pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, [&](auto told, QString, QString) { fate = told; });
         check(oldest && fate == pgn::wallet::Fate::Unprovable, "three weeks later it can be let go, and nobody is told that it did not leave");
+    });
+    part("two lost payments of the same amount", [&] {
+        FakeMining mining;
+        panel->selectProvider(mining.request(), [] { return true; }, true);
+        for (const auto& one : journal.unanswered("mining")) journal.drop(one.id);
+        mining.stop = FakeMining::Stop::BeforeSigning; // Horizon stops after writing it down: nothing is signed
+        send(robert, "5");
+        mining.stop = FakeMining::Stop::AfterSending; // this one leaves, and its answer is lost
+        send(alex, "5");
+        mining.stop = FakeMining::Stop::None;
+        check(journal.unanswered("mining").size() == 2 && mining.paid.size() == 1, "two payments without an answer, one of them left");
+        mining.entries = {FakeCore::entry("send", -50000000000LL - FakeMining::feeOf(1), {}, QDateTime::currentSecsSinceEpoch(), 1, mining.last)};
+        tab(window, "History");
+        panel->refreshWallet();
+        settle(150);
+        check(journal.unanswered("mining").size() == 2 && !journal.payment(mining.last), "the block gives the transaction to neither");
+        check(above().contains("nothing tells which one left"), "and the user is told so");
+        picture(window, "history-two-alike");
+        act();
+        check(!above().contains("never left") && journal.unanswered("mining").size() == 2, "nobody is told that a payment never left, so nobody is paid twice");
+        for (const auto& one : journal.unanswered("mining")) {
+            auto fate = pgn::wallet::Fate::Never;
+            pgn::wallet::askMiningFate(mining.request(), journal, one, {{mining.last, {}, -50000000000LL - FakeMining::feeOf(1), QDateTime::currentSecsSinceEpoch() - 1800}}, [&](auto told, QString, QString) { fate = told; });
+            check(fate == pgn::wallet::Fate::Unknown, "neither of the two is called never left, even with a block that says half an hour earlier");
+        }
+        const auto waiting = journal.unanswered("mining");
+        PaymentJournal memory(":memory:");
+        const auto now = QDateTime::currentDateTime();
+        const auto older = memory.begin({0, {}, "mining", now, {}, {}, {{robert, 5}}}), newer = memory.begin({0, {}, "mining", now, {}, {}, {{alex, 5}}});
+        memory.settle(older, mining.last, true);
+        auto fate = pgn::wallet::Fate::Never;
+        pgn::wallet::askMiningFate(mining.request(), memory, memory.unanswered("mining").first(), {}, [&](auto told, QString, QString) { fate = told; });
+        check(newer && fate == pgn::wallet::Fate::Unknown, "a transaction matched by likeness is no proof for another payment");
+        memory.settle(newer, mining.last);
+        check(memory.unanswered("mining").size() == 1 && memory.unanswered("mining").first().id == older && memory.payment(mining.last)->id == newer, "the wallet's own word takes back what was guessed");
+        memory.drop(newer);
+        check(memory.payment(mining.last).has_value(), "a payment that left is never erased");
+        // Two that left, two transactions: nothing is in doubt any more.
+        PaymentJournal both(":memory:");
+        both.begin({0, {}, "mining", now, {}, {}, {{robert, 5}}});
+        both.begin({0, {}, "mining", now, {}, {}, {{alex, 5}}});
+        const auto seconds = now.toSecsSinceEpoch();
+        check(both.reconcile("mining", {{QString(64, 'a'), {}, -5, seconds}}) == 0 && both.reconcile("mining", {{QString(64, 'a'), {}, -5, seconds}, {QString(64, 'b'), {}, -5, seconds + 9}}) == 2, "with as many transactions as payments, both are found");
+        for (const auto& one : waiting) journal.drop(one.id);
+        panel->selectProvider(core.request(), [] { return true; }, false);
+        panel->refreshWallet();
+        settle(150);
+    });
+    part("a name that looks like HTML", [&] {
+        const auto odd = address(120);
+        check(book.save({"<b>Bo</b><img src=x>", odd, "<i>note</i>", 0, {}}).isEmpty(), "such a name can be kept");
+        fill(odd, "1");
+        tab(window, "Contacts");
+        settle(60);
+        tab(window, "Send");
+        int raw = 0, shown = 0;
+        const auto look = [&](const QString& tip) { raw += tip.contains("<b>Bo") || tip.contains("<i>note"); shown += tip.contains("&lt;b&gt;Bo"); };
+        for (auto* one : window.findChildren<QWidget*>()) look(one->toolTip());
+        for (auto* table : window.findChildren<QTableWidget*>()) for (int row = 0; row < table->rowCount(); ++row) for (int column = 0; column < table->columnCount(); ++column) if (auto* item = table->item(row, column)) look(item->toolTip());
+        check(raw == 0 && shown >= 2, "every tooltip shows it as it is written (" + std::to_string(raw) + " raw, " + std::to_string(shown) + " right)");
+        book.remove(odd);
+        fill(robert, "1");
     });
     part("Retry pressed again", [&] {
         FakeMining mining;
@@ -533,6 +597,30 @@ int main(int argc, char** argv)
         QByteArray rows;
         for (int i = 0; i < 9000; ++i) rows += QByteArray("one,two,three,four,five,six,seven,eight,nine,ten,eleven,twelve") + (i == 8000 ? "," + address(5).toLatin1() : QByteArray()) + "\n";
         check(book.readImport(rows).error.contains("No address"), "an address is looked for in the first lines only");
+    });
+    part("a node that is not there", [&] {
+        QMainWindow view;
+        view.setProperty("pgn_core_link_state", "stopped");
+        bool answers = false;
+        auto* alone = new WalletAccountPanel(core.request(), [&] { return answers; }, &hub, true, false, nullptr);
+        view.setCentralWidget(alone);
+        view.resize(1280, 640);
+        view.show();
+        alone->refreshWallet();
+        settle(700); // longer than the time an outline stays at least
+        auto* turns = dynamic_cast<LoadingOutline*>(alone->findChild<QWidget*>("pgn-loading-outline"));
+        check(turns && turns->current().isEmpty(), "nothing turns for a node that is stopped");
+        check(text(view, "pgn-wallet-balance-hint").contains("The node is not running"), "and it is said");
+        picture(view, "node-stopped");
+        view.setProperty("pgn_core_link_state", "starting");
+        alone->refreshWallet();
+        settle(300);
+        check(turns && turns->current().contains("Waiting for the node") && text(view, "pgn-wallet-balance-hint").startsWith("Waiting"), "a node that starts is waited for");
+        answers = true;
+        view.setProperty("pgn_core_link_state", "ready");
+        alone->refreshWallet();
+        settle(700);
+        check(turns && turns->current().isEmpty() && text(view, "pgn-wallet-balance-hint").isEmpty(), "and the wallet comes with it");
     });
     part("one journal for each network", [&] { check(&PaymentJournal::shared(false) != &PaymentJournal::shared(true), "the two networks do not share their payments"); });
     std::cout.flush();

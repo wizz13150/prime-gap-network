@@ -59,6 +59,7 @@ int main(int argc, char** argv)
             settle(60);
         };
         const auto fill = [&](const char* name, const QString& words) { click(window, name); press(Qt::Key_A, Qt::ControlModifier); type(words); };
+        const auto wipe = [&](const char* name) { click(window, name); press(Qt::Key_A, Qt::ControlModifier); press(Qt::Key_Delete); };
         const auto ready = [&] { until([&] { return plain(window, "pgn-wallet-send-fee").contains("tPGN"); }, 1500, "the fee is known before the review"); };
         const auto draft = [&](int number) { return core.drafts["draft" + QString::number(0xd0000 + number, 16)]; };
 
@@ -176,6 +177,44 @@ int main(int argc, char** argv)
         fill("pgn-wallet-amount", "1");
         need(!see<QPushButton>(window, "pgn-wallet-max")->isChecked(), "typing an amount leaves Max");
         report("everything, and three fees");
+
+        // The coins chosen by hand.
+        wipe("pgn-wallet-recipient");
+        wipe("pgn-wallet-amount");
+        for (int i = 0; i < 3; ++i) {
+            auto coin = FakeCore::exact({{"amount", QString::number((i + 1) * 50000000000LL)}});
+            for (const auto& [key, value] : {std::pair("txid", QJsonValue(QString(64, QChar('a' + i)))), std::pair("vout", QJsonValue(i)), std::pair("address", QJsonValue(address(60 + i))), std::pair("confirmations", QJsonValue(200 + i)), std::pair("spendable", QJsonValue(true)), std::pair("safe", QJsonValue(i != 2))}) coin.insert(key, value);
+            core.coins.append(coin);
+        }
+        click(window, "pgn-wallet-choose-coins");
+        settle();
+        need(dialog() && see<QTableWidget>(*dialog(), "pgn-wallet-coins-table")->rowCount() == 2, "the coins that can be spent, and only those");
+        auto* pieces = see<QTableWidget>(*dialog(), "pgn-wallet-coins-table");
+        press(Qt::Key_Space);
+        need(see<QLabel>(*dialog(), "pgn-wallet-coins-sum")->text().contains("1 of 2 coins: 10 "), "the space bar ticks a coin, the largest first");
+        clickAt(pieces->viewport(), QPoint(pieces->columnViewportPosition(1) + 40, pieces->rowViewportPosition(1) + 8));
+        need(see<QLabel>(*dialog(), "pgn-wallet-coins-sum")->text().contains("2 of 2 coins: 15 "), "a click anywhere on the line too");
+        clickAt(pieces->viewport(), QPoint(pieces->columnViewportPosition(1) + 40, pieces->rowViewportPosition(0) + 8));
+        picture(*dialog(), "coins");
+        click(*dialog(), "pgn-wallet-coins-use");
+        settle();
+        need(text(window, "pgn-wallet-send-available").contains("the coin you chose: 5 "), "the form counts with that coin");
+        fill("pgn-wallet-recipient", robert);
+        fill("pgn-wallet-amount", "7");
+        need(text(window, "pgn-wallet-amount-state").contains("More than the coins you chose"), "and says when it is too small");
+        click(window, "pgn-wallet-max");
+        ready();
+        need(core.inputs.size() == 1 && core.inputs[0].toObject().value("txid") == QString(64, 'a'), "PGN Core is asked to take that one, and no other");
+        picture(window, "coin-chosen");
+        click(window, "pgn-wallet-choose-coins");
+        settle();
+        click(*dialog(), "pgn-wallet-coins-none");
+        click(*dialog(), "pgn-wallet-coins-use");
+        ready();
+        need(core.inputs.isEmpty() && text(window, "pgn-wallet-send-available").startsWith("Available"), "none ticked: PGN Core chooses again");
+        wipe("pgn-wallet-recipient");
+        wipe("pgn-wallet-amount");
+        report("choosing the coins");
 
         // 3. Clumsy hands.
         fill("pgn-wallet-amount", "2,5");

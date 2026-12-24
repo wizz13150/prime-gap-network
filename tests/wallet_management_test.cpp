@@ -31,6 +31,9 @@ int main(int argc,char** argv){
     auto name=params[0].toString();if(loaded.contains(name)){done({},"Core RPC error (-35): Wallet is already loaded");return;}
     if(method=="createwallet"&&available.contains(name)){done({},"Wallet already exists");return;}
     available.insert(name);loaded.insert(name);done(QJsonObject{{"name",name}},{});
+   }else if(method=="restorewallet"){
+    const auto name=params[0].toString();if(available.contains(name)){done({},"Core RPC error (-36): Failed to restore wallet. Database file exists");return;}
+    available.insert(name);loaded.insert(name);done(QJsonObject{{"name",name}},{});
    }else if(method=="unloadwallet"){loaded.remove(params[0].toString());done(QJsonObject{},{});}
    else if(method=="getdescriptorinfo"){const auto d=params[0].toString();if(d.contains("unknown")){done({},"Core RPC error (-5): Invalid address");return;}done(QJsonObject{{"descriptor",d+"#abcdefgh"},{"hasprivatekeys",false}},{});}
    else if(method=="importdescriptors"){QJsonArray rows;for(const auto& r:params[0].toArray())rows.append(QJsonObject{{"success",r.toObject().value("desc").toString().endsWith("#abcdefgh")&&r.toObject().value("timestamp").toInt(-1)==0}});done(rows,{});}
@@ -54,6 +57,24 @@ int main(int argc,char** argv){
  manager.create("Daily");manager.create("Daily");require(creates==1);require(lastArgs.size()==7&&lastArgs[5].toBool()&&!lastArgs[6].toBool());wait(manager);require(loaded.contains("Daily"));
  manager.load("Daily");require(manager.message().contains("already loaded"));
  manager.load("cold");wait(manager);require(loaded.contains("cold"));
+ {
+  // Restoring: the menu a person uses, a file that is no wallet, a name already here, then a good one.
+  auto* restore=panel.findChild<QAction*>("pgn-wallet-restore");require(restore);
+  const auto backup=temp.filePath("My savings (2026).dat"),note=temp.filePath("holiday.dat");
+  {QFile good(backup);require(good.open(QIODevice::WriteOnly)&&good.write(QByteArray("SQLite format 3\0",16)+QByteArray(500,'x'))==516);QFile bad(note);require(bad.open(QIODevice::WriteOnly)&&bad.write("not a wallet at all")==19);}
+  QString chosen,given,suggested;panel.chooseBackup=[&]{return chosen;};panel.nameRestored=[&](const QString& name){suggested=name;return given.isNull()?name:given;};
+  auto asked=calls;restore->trigger();require(calls==asked); // no file chosen
+  chosen=note;restore->trigger();require(calls==asked&&manager.message().contains("not a PGN Core wallet backup"));
+  chosen=temp.filePath("gone.dat");restore->trigger();require(calls==asked&&manager.message().contains("can't be read"));
+  chosen=backup;given="COLD";restore->trigger();require(calls==asked&&manager.message().contains("already here"));
+  given=QString("");restore->trigger();require(calls==asked);
+  given=QString();QStringList seen;const auto before=manager.onChanged;manager.onChanged=[&]{seen.append(manager.message());before();};
+  restore->trigger();require(suggested=="My-savings-2026"&&lastArgs.size()==3&&lastArgs[1].toString().endsWith("My savings (2026).dat")&&lastArgs[2].toBool());
+  wait(manager);require(loaded.contains("My-savings-2026")&&manager.message().contains("is restored from its backup")&&QFile::exists(backup));
+  restore->trigger();require(suggested=="My-savings-2026-2");wait(manager);
+  fail="Core RPC error (-4): Wallet file verification failed";given="again";restore->trigger();wait(manager);require(!loaded.contains("again")&&seen.join(' ').contains("Nothing was restored. Core RPC error (-4)"));
+  manager.onChanged=before;loaded.remove("My-savings-2026");available.remove("My-savings-2026");loaded.remove("My-savings-2026-2");available.remove("My-savings-2026-2");manager.refresh();wait(manager);
+ }
  fail="Backend unavailable";manager.select("cold");wait(manager);require(manager.displayWallet()=="Savings / # % é"&&manager.message()=="Backend unavailable");
  WalletManager reopened(transport);reopened.activate(QString(64,'b'),"test",directory,"service",state);wait(reopened);require(reopened.displayWallet()=="Savings / # % é");
  WalletManager wrongNetwork(transport);wrongNetwork.activate(QString(64,'c'),"main",directory,"service",state);wait(wrongNetwork);require(wrongNetwork.displayWallet()=="service");

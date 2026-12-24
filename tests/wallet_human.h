@@ -47,7 +47,7 @@ inline void until(const std::function<bool()>& done, int milliseconds, const std
 }
 template <class T = QWidget> T* see(QWidget& root, const char* name)
 {
-    for (auto* found : root.findChildren<T*>(name)) if (found->isVisible()) return found;
+    for (auto* found : root.findChildren<QWidget*>(name)) if (auto* it = dynamic_cast<T*>(found); it && found->isVisible()) return it;
     throw std::runtime_error(std::string("not on screen: ") + name);
 }
 inline bool visible(QWidget& root, const char* name)

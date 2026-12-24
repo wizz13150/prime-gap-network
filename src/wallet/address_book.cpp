@@ -1,5 +1,6 @@
 #include "wallet/address_book.h"
 #include "app/horizon_home.h"
+#include "wallet/csv_text.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -45,12 +46,6 @@ QString nameSkeleton(const QString& name)
     return text;
 }
 
-QString quoted(QString cell)
-{
-    // A spreadsheet runs a cell that starts with one of these signs: the apostrophe keeps it a text.
-    if (!cell.isEmpty() && QStringLiteral("=+-@").contains(cell.front())) cell.prepend('\'');
-    return '"' + cell.replace('"', "\"\"") + '"';
-}
 // Rows of a comma, semicolon or tab separated file, with quotes and line breaks inside quotes (RFC 4180).
 QList<QStringList> csvRows(const QString& text)
 {
@@ -353,9 +348,9 @@ QByteArray AddressBook::exported() const
 {
     QString text = QStringLiteral("name,address,note,color,added\r\n");
     for (const auto& contact : contacts_)
-        text += QStringList{quoted(contact.name), quoted(contact.address), quoted(contact.note), QString::number(contact.color),
+        text += QStringList{csvQuoted(contact.name), csvQuoted(contact.address), csvQuoted(contact.note), QString::number(contact.color),
                             contact.added.toUTC().toString(Qt::ISODate)}.join(',') + "\r\n";
-    return QByteArray("\xef\xbb\xbf") + text.toUtf8(); // the mark that makes Excel read the accents
+    return CsvMark + text.toUtf8();
 }
 AddressBook::Import AddressBook::readImport(const QByteArray& csv) const
 {
@@ -365,7 +360,7 @@ AddressBook::Import AddressBook::readImport(const QByteArray& csv) const
         return result;
     }
     QStringDecoder decoder(QStringDecoder::Utf8);
-    const QString text = QString(decoder(csv.startsWith("\xef\xbb\xbf") ? csv.sliced(3) : csv));
+    const QString text = QString(decoder(csv.startsWith(CsvMark) ? csv.sliced(3) : csv));
     if (text.trimmed().isEmpty() || decoder.hasError()) { result.error = QStringLiteral("This file holds no list of contacts."); return result; }
     const auto rows = csvRows(text);
     if (rows.isEmpty()) { result.error = QStringLiteral("This file holds no list of contacts."); return result; }

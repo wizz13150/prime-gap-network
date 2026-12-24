@@ -1,0 +1,285 @@
+#include "ui/wallet_earnings.h"
+#include "ui/render/chart_chip.h"
+#include "ui/wallet_flow.h"
+#include "ui/wallet_widgets.h"
+#include <QFileInfo>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QThreadPool>
+#include <cmath>
+
+namespace pgn::ui {
+namespace {
+const std::array<QColor, 3> Inks{QColor("#ffd46b"), QColor("#b79cff"), QColor("#69efc5")};
+const std::array<const char*, 3> Names{"Golds", "Rosettes", "Audits"};
+constexpr int GrowMs = 500;
+QString money(qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)); }
+QString barName(const wallet::EarnedBar& bar)
+{
+    const QLocale english(QLocale::English);
+    if (bar.from == bar.to) return bar.to == QDate::currentDate() ? QString("Today") : english.toString(bar.from, "dddd d MMMM");
+    return bar.from.day() == 1 && bar.from.month() == bar.to.month() && bar.from.daysTo(bar.to) != 6 ? english.toString(bar.from, "MMMM yyyy") : english.toString(bar.from, "d MMM") + " to " + english.toString(bar.to, "d MMM");
+}
+// 1, 2 or 5 times a power of ten: lines one can read.
+double niceStep(double most)
+{
+    const double raw = std::max(most, 1e-9) / 3, power = std::pow(10, std::floor(std::log10(raw))), part = raw / power;
+    return power * (part <= 1 ? 1 : part <= 2 ? 2 : part <= 5 ? 5 : 10);
+}
+}
+
+EarningsChart::EarningsChart(const QString& unit, QWidget* parent) : QWidget(parent), unit_(unit)
+{
+    setObjectName("pgn-wallet-earnings-chart");
+    setMouseTracking(true);
+    setFocusPolicy(Qt::TabFocus);
+    setAccessibleName("Coins earned over time");
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    clock_.setInterval(33);
+    connect(&clock_, &QTimer::timeout, this, [this] {
+        if (QDateTime::currentMSecsSinceEpoch() - startedAt_ >= GrowMs || !isVisible()) clock_.stop();
+        update();
+    });
+}
+void EarningsChart::present(QList<wallet::EarnedBar> bars)
+{
+    before_.clear();
+    bool grown = false;
+    const bool same = bars.size() == bars_.size() && !bars.isEmpty() && bars.first().from == bars_.first().from;
+    for (qsizetype i = 0; i < bars.size(); ++i) {
+        before_.append(same ? bars_[i].sum.total() : bars[i].sum.total());
+        grown |= before_.last() < bars[i].sum.total();
+    }
+    if (!same) chosen_ = -1;
+    bars_ = std::move(bars);
+    startedAt_ = QDateTime::currentMSecsSinceEpoch();
+    if (grown && isVisible() && WalletFlowView::animated()) clock_.start();
+    QStringList words;
+    for (const auto& bar : bars_) if (bar.sum.total()) words.append(barName(bar) + ": " + money(bar.sum.total()) + " " + unit_);
+    setAccessibleDescription(words.join(". "));
+    update();
+}
+QRectF EarningsChart::area() const { return QRectF(rect()).adjusted(64, 34, -16, -28); }
+void EarningsChart::paintEvent(QPaintEvent*)
+{
+    ++frames_;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(QColor(hasFocus() ? "#69efc5" : "#17434d"), 1));
+    p.setBrush(QColor("#061b22"));
+    p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 8, 8);
+    const auto place = area();
+    qint64 most = 0;
+    for (const auto& bar : bars_) most = std::max(most, bar.sum.total());
+    QFont font("Segoe UI");
+    font.setPixelSize(12);
+    p.setFont(font);
+    const double coin = double(wallet::parsePgnTransfer("1").value_or(1)), top = std::max(double(most) / coin, 1e-9) * 1.08, step = niceStep(top);
+    if (bars_.isEmpty() || !most || place.height() < 30) {
+        p.setPen(QColor("#9fc4c4"));
+        p.drawText(rect(), Qt::AlignCenter, bars_.isEmpty() ? QString() : QString("No reward in this period."));
+        return;
+    }
+    const auto y = [&](double coins) { return place.bottom() - place.height() * coins / top; };
+    for (int i = 0; i * step <= top; ++i) {
+        p.setPen(QPen(QColor(i ? "#0d323a" : "#23474b"), 1));
+        p.drawLine(QPointF(place.left(), y(i * step)), QPointF(place.right(), y(i * step)));
+        p.setPen(QColor("#7fa3a7"));
+        p.drawText(QRectF(4, y(i * step) - 9, place.left() - 12, 18), Qt::AlignRight | Qt::AlignVCenter, shownMoney(QLocale(QLocale::English).toString(i * step, 'g', 6)));
+    }
+    const double wide = place.width() / double(bars_.size()), body = std::clamp(wide * .72, 2., 46.);
+    const double done = clock_.isActive() ? std::clamp(double(QDateTime::currentMSecsSinceEpoch() - startedAt_) / GrowMs, 0., 1.) : 1, eased = done * done * (3 - 2 * done);
+    const int every = std::max(1, int(std::ceil(62 / wide)));
+    for (qsizetype i = 0; i < bars_.size(); ++i) {
+        const auto& bar = bars_[i];
+        const double x = place.left() + wide * (double(i) + .5), shown = std::lerp(double(before_[i]), double(bar.sum.total()), eased) / std::max<double>(1, double(bar.sum.total()));
+        if (i == chosen_) p.fillRect(QRectF(x - wide / 2, place.top(), wide, place.height()), QColor("#0a2830"));
+        double base = 0;
+        for (size_t kind = 0; kind < 3; ++kind) {
+            const double part = double(bar.sum.coins[kind]) / coin * shown;
+            if (part <= 0) continue;
+            // Two pixels between the parts, so that they are told apart without their colour.
+            p.fillRect(QRectF(x - body / 2, y(base + part), body, std::max(1., y(base) - y(base + part) - (base > 0 ? 1.5 : 0))), Inks[kind]);
+            base += part;
+        }
+        if ((bars_.size() - 1 - i) % every == 0) {
+            p.setPen(QColor("#7fa3a7"));
+            const auto text = bar.from.day() == 1 && bar.from.daysTo(bar.to) != 6 && bar.from != bar.to ? QLocale(QLocale::English).toString(bar.from, "MMM") : QLocale(QLocale::English).toString(bar.from, "d MMM");
+            const double left = std::min(x - 40, double(width()) - 84);
+            p.drawText(QRectF(left, place.bottom() + 5, 80, 18), Qt::AlignCenter, text);
+        }
+    }
+    // One line above, always at the same place: the bar under the mouse or the keys, or what the colours mean.
+    double at = place.left();
+    const auto say = [&](const QString& text, const QColor& ink, bool mark) {
+        if (mark) { p.fillRect(QRectF(at, 14, 9, 9), ink); at += 14; }
+        p.setPen(mark ? QColor("#c9eee7") : ink);
+        p.drawText(QPointF(at, 23), text);
+        at += p.fontMetrics().horizontalAdvance(text) + 16;
+    };
+    if (chosen_ >= 0 && chosen_ < bars_.size()) {
+        const auto& bar = bars_[chosen_];
+        say(barName(bar) + ": " + money(bar.sum.total()) + " " + unit_, QColor("#e8fffb"), false);
+        for (size_t kind = 0; kind < 3; ++kind) if (bar.sum.rewards[kind]) say(QString("%1 %2, %3").arg(bar.sum.rewards[kind]).arg(QString(Names[kind]).toLower(), money(bar.sum.coins[kind])), Inks[kind], true);
+    } else for (size_t kind = 0; kind < 3; ++kind) say(Names[kind], Inks[kind], true);
+}
+void EarningsChart::choose(int index)
+{
+    index = index >= 0 && index < bars_.size() ? index : -1;
+    if (index == chosen_) return;
+    chosen_ = index;
+    setCursor(index >= 0 && onSee ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    update();
+}
+void EarningsChart::mouseMoveEvent(QMouseEvent* event)
+{
+    const auto place = area();
+    choose(bars_.isEmpty() || !place.contains(event->position()) ? -1 : int((event->position().x() - place.left()) / place.width() * double(bars_.size())));
+}
+void EarningsChart::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && chosen_ >= 0 && onSee) onSee(bars_[chosen_].from, bars_[chosen_].to);
+}
+void EarningsChart::leaveEvent(QEvent* event) { QWidget::leaveEvent(event); if (!hasFocus()) choose(-1); }
+void EarningsChart::hideEvent(QHideEvent* event) { QWidget::hideEvent(event); clock_.stop(); }
+void EarningsChart::focusInEvent(QFocusEvent* event) { QWidget::focusInEvent(event); if (chosen_ < 0) choose(int(bars_.size()) - 1); update(); }
+void EarningsChart::focusOutEvent(QFocusEvent* event) { QWidget::focusOutEvent(event); choose(-1); update(); }
+void EarningsChart::keyPressEvent(QKeyEvent* event)
+{
+    const int last = int(bars_.size()) - 1;
+    switch (event->key()) {
+    case Qt::Key_Left: return choose(std::max(0, chosen_ - 1));
+    case Qt::Key_Right: return choose(std::min(last, chosen_ + 1));
+    case Qt::Key_Home: return choose(0);
+    case Qt::Key_End: return choose(last);
+    case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space: if (chosen_ >= 0 && onSee) onSee(bars_[chosen_].from, bars_[chosen_].to); return;
+    default: QWidget::keyPressEvent(event);
+    }
+}
+
+// ---- The page ------------------------------------------------------------------------------------------------------
+WalletEarningsPage::WalletEarningsPage(const QString& unit, QWidget* parent) : QWidget(parent), unit_(unit)
+{
+    setObjectName("pgn-wallet-earnings");
+    auto* box = new QVBoxLayout(this);
+    box->setContentsMargins(0, 12, 0, 4);
+    box->setSpacing(10);
+    auto* figures = new QHBoxLayout;
+    figures->setSpacing(10);
+    const std::array names{"Today", "Last 7 days", "Last 30 days", "Since the first reward"};
+    const std::array keys{"today", "week", "month", "all"};
+    for (size_t i = 0; i < 4; ++i) {
+        auto* card = walletCard();
+        auto* inside = new QVBoxLayout(card);
+        inside->setContentsMargins(14, 8, 14, 8);
+        inside->setSpacing(1);
+        auto* name = new QLabel(names[i]);
+        name->setStyleSheet(WalletCaptionStyle());
+        inside->addWidget(name);
+        sums_[i] = new QLabel(QString(QChar(0x2014)));
+        sums_[i]->setObjectName(QString("pgn-wallet-earned-%1").arg(keys[i]));
+        sums_[i]->setStyleSheet(walletMonoStyle(18));
+        inside->addWidget(sums_[i]);
+        counts_[i] = walletLabel({}, "quiet");
+        counts_[i]->setWordWrap(false);
+        inside->addWidget(counts_[i]);
+        figures->addWidget(card, 1);
+    }
+    box->addLayout(figures);
+    auto* tools = new QHBoxLayout;
+    tools->setSpacing(6);
+    steps_ = new QButtonGroup(this);
+    const std::array steps{"Day by day", "By week", "By month"};
+    for (int i = 0; i < 3; ++i) {
+        auto* chip = new ChartChip(steps[size_t(i)]);
+        chip->setObjectName(QString("pgn-wallet-earned-step-%1").arg(i));
+        chip->setChecked(i == 0);
+        steps_->addButton(chip, i);
+        tools->addWidget(chip);
+    }
+    tools->addStretch(1);
+    // The shares over the last thirty days, in the colours of the bars.
+    for (size_t i = 0; i < 3; ++i) {
+        kinds_[i] = new QLabel;
+        kinds_[i]->setObjectName(QString("pgn-wallet-earned-share-%1").arg(QString(Names[i]).toLower()));
+        kinds_[i]->setTextFormat(Qt::RichText);
+        kinds_[i]->setToolTip(QString("Share of your coins of the last 30 days that came from %1").arg(QString(Names[i]).toLower()));
+        tools->addWidget(kinds_[i]);
+        tools->addSpacing(8);
+    }
+    box->addLayout(tools);
+    hint_ = walletLabel({}, "quiet");
+    hint_->setObjectName("pgn-wallet-earnings-hint");
+    box->addWidget(hint_);
+    chart_ = new EarningsChart(unit_);
+    box->addWidget(chart_, 1);
+    box->addStretch(0); // keeps the rest at the top while the chart is away
+    connect(steps_, &QButtonGroup::idClicked, this, [this](int) { present(); });
+    present();
+}
+void WalletEarningsPage::setScripts(const QStringList& scripts)
+{
+    if (scripts == scripts_) return;
+    scripts_ = scripts;
+    known_ = false;
+    all_ = {};
+    present();
+    refresh();
+}
+void WalletEarningsPage::setSee(std::function<void(QDate, QDate)> see) { chart_->onSee = std::move(see); }
+void WalletEarningsPage::redraw() { present(); chart_->update(); }
+void WalletEarningsPage::refresh()
+{
+    if (reading_) { again_ = true; return; }
+    const auto [file, genesis] = source ? source() : std::pair<QString, QString>{};
+    if (file.isEmpty() || genesis.isEmpty() || scripts_.isEmpty()) return present();
+    // Read again only when the Explorer has written something since.
+    const QFileInfo base(file), journal(file + "-wal");
+    const auto stamp = QString("%1 %2 %3 %4").arg(base.lastModified().toMSecsSinceEpoch()).arg(base.size()).arg(journal.exists() ? journal.lastModified().toMSecsSinceEpoch() : 0).arg(journal.size());
+    if (known_ && stamp == stamp_) return present();
+    stamp_ = stamp;
+    reading_ = true;
+    const QPointer<WalletEarningsPage> weak(this);
+    QThreadPool::globalInstance()->start([weak, file, genesis, scripts = scripts_] {
+        auto read = wallet::readEarnings(file, genesis, scripts);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weak, scripts, read = std::move(read)] {
+            if (!weak) return;
+            weak->reading_ = false;
+            if (read && scripts == weak->scripts_) { weak->all_ = *read; weak->known_ = true; }
+            weak->present();
+            if (std::exchange(weak->again_, false)) weak->refresh();
+        }, Qt::QueuedConnection);
+    });
+}
+void WalletEarningsPage::present()
+{
+    const auto today = QDate::currentDate();
+    const std::array since{today, today.addDays(-6), today.addDays(-29), QDate()};
+    std::array<wallet::EarnedSum, 4> sums;
+    for (size_t i = 0; i < 4; ++i) {
+        sums[i] = wallet::earnedSince(all_, since[i]);
+        const auto rewards = sums[i].rewards[0] + sums[i].rewards[1] + sums[i].rewards[2];
+        sums_[i]->setText(known_ ? money(sums[i].total()) : QString(QChar(0x2014)));
+        sums_[i]->setToolTip(known_ ? shownMoney(wallet::formatAtomicPgn(sums[i].total())) + " " + unit_ : QString{});
+        counts_[i]->setText(!known_ ? QString{} : rewards == 1 ? QString("1 reward") : QString("%1 rewards").arg(rewards));
+    }
+    const auto month = double(std::max<qint64>(1, sums[2].total()));
+    for (size_t i = 0; i < 3; ++i) {
+        kinds_[i]->setVisible(known_ && sums[2].total());
+        kinds_[i]->setText(QString("<span style='color:%1'>\u25a0</span> %2 %3%").arg(Inks[i].name(), Names[i]).arg(std::lround(100. * double(sums[2].coins[i]) / month)));
+    }
+    const auto behind = known_ ? QDateTime::currentSecsSinceEpoch() - all_.readTo : 0;
+    const auto hint = scripts_.isEmpty() ? QString("The wallet has no address yet: nothing can be paid to it.")
+        : !known_ ? QString("The Explorer reads the blocks first. What this wallet earned appears here as soon as it has read them; opening the Explorer tab starts it.")
+        : !sums[3].total() ? QString("No mining reward yet. Each one appears here with its reason: a Gold, a rosette or an audit.")
+        : behind > 3 * 3600 ? "Read up to " + walletWhen(all_.readTo).toLower() + ": the Explorer reads the rest." : QString{};
+    if (hint_->text() != hint) hint_->setText(hint);
+    hint_->setVisible(!hint.isEmpty());
+    const auto step = wallet::EarnedStep(std::max(0, steps_->checkedId()));
+    chart_->setVisible(known_ && sums[3].total());
+    chart_->present(known_ && sums[3].total() ? wallet::earnedBars(all_, step, step == wallet::EarnedStep::Day ? 30 : step == wallet::EarnedStep::Week ? 26 : 12, today) : QList<wallet::EarnedBar>{});
+    if (onSummary) onSummary(known_ && sums[3].total() ? QString("Earned today %1 \u00b7 last 7 days %2").arg(money(sums[0].total()), money(sums[1].total())) : QString{});
+}
+}

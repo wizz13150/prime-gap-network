@@ -131,7 +131,7 @@ void PayeePanel::presentContacts()
         auto* tile = new QPushButton;
         tile->setObjectName(QString("pgn-payee-%1").arg(i));
         tile->setAccessibleName("Send to " + contact.name);
-        tile->setToolTip(contact.name + '\n' + contact.address + (contact.note.isEmpty() ? QString{} : '\n' + contact.note));
+        tile->setToolTip(plainTip(contact.name + '\n' + contact.address + (contact.note.isEmpty() ? QString{} : '\n' + contact.note)));
         tile->setCursor(Qt::PointingHandCursor);
         tile->setStyleSheet(QString("QPushButton{min-height:%1px;max-height:%1px;padding:0;}").arg(TileHeight - 2));
         tile->setMinimumWidth(120); // the window may still be made narrower than these columns
@@ -191,12 +191,12 @@ void PayeePanel::presentPayments()
                  payment.outputs.size() > 1 ? QString(" and %1 more").arg(payment.outputs.size() - 1) : QString{},
                  payment.txid.isEmpty() ? QString("No answer yet · look in History") : walletWhen(payment.at.toSecsSinceEpoch()),
                  payment.note.isEmpty() ? QString{} : QStringLiteral(" · ") + payment.note.left(28).toHtmlEscaped()));
-        who->setToolTip(first.address + (payment.note.isEmpty() ? QString{} : '\n' + payment.note));
+        who->setToolTip(plainTip(first.address + (payment.note.isEmpty() ? QString{} : '\n' + payment.note)));
         who->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         latest_->addWidget(who, i, 1);
-        auto* amount = new QLabel(QString(QChar(0x2212)) + wallet::formatAtomicPgn(payment.total(), true));
+        auto* amount = new QLabel(shownMoney(QString(QChar(0x2212)) + wallet::formatAtomicPgn(payment.total(), true)));
         amount->setStyleSheet(walletMonoStyle(13));
-        amount->setToolTip(wallet::formatAtomicPgn(payment.total()) + ' ' + unit_);
+        amount->setToolTip(shownMoney(wallet::formatAtomicPgn(payment.total())) + ' ' + unit_);
         latest_->addWidget(amount, i, 2, Qt::AlignRight);
         auto* again = new QPushButton("Pay again");
         again->setObjectName(QString("pgn-pay-again-%1").arg(i));

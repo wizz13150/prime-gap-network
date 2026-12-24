@@ -2,14 +2,19 @@
 #include "ui/loading_outline.h"
 #include "ui/network_metrics_view.h"
 #include "ui/render/chart_chip.h"
-#include "ui/wallet_history_view.h"
+#include "ui/wallet_history_tools.h"
+#include "ui/wallet_message_dialog.h"
 #include "wallet/currency_units.h"
+#include "wallet/payment_link.h"
 #include <QButtonGroup>
 #include <QCryptographicHash>
+#include <QDir>
+#include <QFileDialog>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QSet>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <algorithm>
@@ -94,6 +99,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     contactsPage_->onPay = [this](const QString& address) { payTo(address); };
     contactsPage_->onSee = [this](const QString& address) {
         kinds_->button(0)->click();
+        period_->setCurrentIndex(0);
         search_->setText(address);
         search_->setCursorPosition(0); // the start of an address is what one recognises
         tabs_->setCurrentWidget(historyPage_);
@@ -110,14 +116,17 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     contactsPage_->onReceive = [this] { tabs_->setCurrentWidget(receivePage_); };
     tabs_->addTab(contactsPage_, "Contacts");
     tabs_->addTab(historyPage(), "History");
+    earnings_ = new WalletEarningsPage(unit_);
+    earnings_->onSummary = [this](const QString& text) { earned_->setText(text); earned_->setVisible(!text.isEmpty()); };
+    tabs_->addTab(earnings_, "Earnings");
     box->addWidget(tabs_, 1);
 
-    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) { refreshWallet(); });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) { refreshWallet(); if (tabs_->currentWidget() == historyPage_) lookedAtHistory(); });
     connect(refresh_, &QPushButton::clicked, this, [this] { asked_ = true; historyRead_.clear(); refreshWallet(); });
     new LoadingOutline(refresh_, [this] {
         if (!pending_) asked_ = false;
         const bool first = !property("pgn_wallet_account_observed").toBool();
-        return first && !ready_() ? QString("Waiting for the node\u2026")
+        return first && !ready_() ? (nodeTrouble().isEmpty() ? QString("Waiting for the node\u2026") : QString{})
             : pending_ && (first || asked_) ? QString("Reading the wallet\u2026") : QString{};
     });
     connect(unlock_, &QPushButton::clicked, this, [this] { openWithPassphrase(); });
@@ -130,9 +139,10 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
         });
     });
     connect(backup_, &QPushButton::clicked, this, [this] { if (onBackup) onBackup(walletName_); });
+    hideAmounts(QSettings().value("wallet/hide_amounts", false).toBool());
     showAddress({}, {}, {});
     // A contact added, renamed or deleted shows at once in every page.
-    book_.watch(this, [this] { if (historyShown_) presentHistory(); });
+    book_.watch(this, [this] { if (historyShown_) { presentHistory(); presentFlow(); } });
     updateProviderControls();
     sendPage_->setWallet({request_, walletKey(), walletTitle(), light_, false, false});
     clock_.setInterval(5000);
@@ -177,7 +187,15 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
     // Beside the caption: in the row of the other sums they made the page wider than a small window.
     auto* first = new QHBoxLayout;
     first->setSpacing(8);
-    first->addWidget(caption, 1);
+    first->addWidget(caption);
+    hide_ = new QPushButton;
+    hide_->setObjectName("pgn-wallet-hide-amounts");
+    hide_->setProperty("walletRole", "link");
+    hide_->setCursor(Qt::PointingHandCursor);
+    hide_->setToolTip("Cover every sum of the wallet, for example while someone looks at your screen. What you type and review in Send stays readable.");
+    connect(hide_, &QPushButton::clicked, this, [this] { hideAmounts(!walletAmountsHidden()); });
+    first->addWidget(hide_);
+    first->addStretch(1);
     first->addWidget(goSend);
     first->addWidget(goReceive);
     sumsBox->addLayout(first);
@@ -249,9 +267,25 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
     latestBox->addLayout(grid);
     latestEmpty_ = walletLabel(Reading);
     latestBox->addWidget(latestEmpty_);
+    earned_ = new QPushButton;
+    earned_->setObjectName("pgn-wallet-earned-summary");
+    earned_->setProperty("walletRole", "link");
+    earned_->setCursor(Qt::PointingHandCursor);
+    earned_->setToolTip("What mining brought, day by day, and what for.");
+    earned_->hide();
+    connect(earned_, &QPushButton::clicked, this, [this] { tabs_->setCurrentWidget(earnings_); });
+    latestBox->addWidget(earned_, 0, Qt::AlignLeft);
     latestBox->addStretch();
     top->addWidget(latest_, 9);
     box->addLayout(top);
+    news_ = new WalletNotice;
+    news_->setObjectName("pgn-wallet-news");
+    news_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    news_->hide();
+    box->addWidget(news_);
+    flow_ = new WalletFlowView(unit_);
+    flow_->onSee = [this](const QString& txid) { showTransaction(txid); };
+    box->addWidget(flow_);
     box->addWidget(createNetworkMetricsView(metrics), 1);
 
     connect(goSend, &QPushButton::clicked, this, [this] { tabs_->setCurrentWidget(sendPage_); sendPage_->focusFirst(); });
@@ -292,15 +326,18 @@ void WalletAccountPanel::presentUnanswered()
 {
     const auto waiting = journal_.unanswered(walletKey());
     const auto oldest = waiting.isEmpty() ? 0 : waiting.last().id;
-    if (oldest == unansweredShown_) return;
-    unansweredShown_ = oldest;
+    const bool undecided = journal_.undecided(oldest);
+    const auto shown = 2 * oldest + undecided;
+    if (shown == unansweredShown_) return;
+    unansweredShown_ = shown;
     if (!oldest) return unanswered_->hide();
     const auto payment = waiting.last();
     const auto& to = payment.outputs.first().address;
     const auto name = book_.nameOf(to);
-    unanswered_->say(QString("%1Your payment of %2 %3 to %4, %5, had no answer: it may have left. Horizon looks for it here.")
+    unanswered_->say(QString("%1Your payment of %2 %3 to %4, %5, had no answer: it may have left. %6")
         .arg(waiting.size() > 1 ? QString("1 of %1 \u00b7 ").arg(waiting.size()) : QString{}, wallet::formatAtomicPgn(payment.total(), true), unit_, name.isEmpty() ? to : name,
-             walletWhen(payment.at.toSecsSinceEpoch()).toLower()), "This payment never left", [this, payment] { askUnanswered(payment); }, true);
+             walletWhen(payment.at.toSecsSinceEpoch()).toLower(),
+             undecided ? QString("Another one of the same amount had none either, and the list holds fewer of them: nothing tells which one left.") : QString("Horizon looks for it here.")), "This payment never left", [this, payment] { askUnanswered(payment); }, true);
 }
 void WalletAccountPanel::askUnanswered(const wallet::JournalPayment& payment)
 {
@@ -326,9 +363,98 @@ void WalletAccountPanel::askUnanswered(const wallet::JournalPayment& payment)
         });
     });
 }
+// The coins on their way, from the entries just read: nothing in the picture is made up.
+void WalletAccountPanel::presentFlow()
+{
+    WalletFlowModel::Reading reading;
+    for (const auto& entry : entries_) reading.entries.append(withPayee(entry));
+    reading.seen = seen_;
+    reading.nameOf = [this](const QString& address) {
+        const auto* contact = book_.find(address);
+        return contact ? std::pair(contact->name, contact->color) : std::pair(QString{}, 7);
+    };
+    flow_->read(reading);
+    reading.blockSeconds = flow_->model().blockSeconds();
+    sendPage_->follow(std::move(reading));
+}
+// Has another node asked for a payment that waits for its block? Core knows ("unbroadcast"), and tells it only when asked.
+void WalletAccountPanel::askSeen()
+{
+    if (light_) return; // the Mining wallet shows a payment once it is in a block
+    int asked = 0;
+    for (const auto& entry : entries_) {
+        const auto txid = entry.value("txid").toString();
+        if (entry.value("category") != "send" || entry.value("confirmations").toInt() != 0 || seen_.value(txid) || asking_.contains(txid)) continue;
+        if (++asked > WalletFlowModel::MostPayments) return;
+        asking_.insert(txid);
+        const QPointer<WalletAccountPanel> weak(this);
+        const auto provider = providerGeneration_;
+        request_("getmempoolentry", {txid}, [weak, provider, txid](QJsonValue value, QString error) {
+            if (!weak || weak->providerGeneration_ != provider) return;
+            weak->asking_.remove(txid);
+            const auto left = value.toObject().value("unbroadcast");
+            if (!error.isEmpty() || !left.isBool() || left.toBool()) return;
+            weak->seen_.insert(txid, true);
+            weak->presentFlow();
+        });
+    }
+}
+// What happened while nobody was looking: coins received, a payment that has just entered its block. Mining rewards are
+// not told one by one: they come all day long, and the picture above shows them.
+static QString lookedKey(const QString& wallet) { return "wallet/looked/" + QString::fromLatin1(wallet.toUtf8().toHex()); }
+void WalletAccountPanel::presentNews()
+{
+    if (!historyShown_) return;
+    QHash<QString, bool> leaving;
+    QStringList arrived; // in a block since the last reading
+    qint64 newest = 0, sum = 0;
+    int received = 0;
+    QString last, on;
+    const auto looked = QSettings().value(lookedKey(walletKey())).toLongLong();
+    for (int i = 0; i < transactions_->rowCount(); ++i) {
+        const auto entry = transactions_->item(i, 0)->data(HistoryEntry).toJsonObject();
+        const auto kind = walletEntryKind(entry);
+        const auto txid = entry.value("txid").toString();
+        const auto confirmations = entry.value("confirmations").toInteger();
+        const auto when = walletHistoryTime(entry);
+        newest = std::max(newest, when);
+        if (kind == WalletEntryKind::Sent) {
+            leaving.insert(txid, confirmations == 0);
+            if (confirmations > 0 && leaving_.value(txid) && !arrived.contains(txid)) arrived.append(txid);
+        } else if (kind == WalletEntryKind::Received && looked && when > looked && confirmations >= 0 && !transactions_->item(i, 1)->text().startsWith("Self")) {
+            if (!received++) { last = txid; on = entry.value("label").toString(); }
+            sum += wallet::exactAtomicField(entry, "amount").value_or(0);
+        }
+    }
+    leaving_ = std::move(leaving);
+    if (!looked) QSettings().setValue(lookedKey(walletKey()), std::max<qint64>(newest, 1)); // the first time: all of it is old
+    const auto money = [this](qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)) + " " + unit_; };
+    if (!arrived.isEmpty()) {
+        const auto payment = journal_.payment(arrived.first());
+        const auto to = payment ? payment->outputs.first().address : QString{};
+        const auto name = book_.nameOf(to);
+        news_->say(payment ? "Your payment of " + money(payment->total()) + " to " + (name.isEmpty() ? to : name) + " is in a block." : QString("Your payment is in a block."),
+                   "See it", [this, txid = arrived.first()] { news_->hide(); showTransaction(txid); });
+    } else if (received && tabs_->currentWidget() != historyPage_)
+        news_->say(received == 1 ? money(sum) + " received" + (on.isEmpty() ? QString{} : " on " + on) + "." : QString("%1 payments received since you last looked, %2 in all.").arg(received).arg(money(sum)),
+                   "See it", [this, last] { showTransaction(last); });
+    if (tabs_->currentWidget() == historyPage_ && isVisible()) return lookedAtHistory();
+    tabs_->setTabText(tabs_->indexOf(historyPage_), received ? QString("History (%1)").arg(received) : QString("History"));
+}
+void WalletAccountPanel::lookedAtHistory()
+{
+    if (!historyShown_) return;
+    qint64 newest = 1;
+    for (const auto& entry : entries_) newest = std::max(newest, walletHistoryTime(entry));
+    QSettings settings;
+    if (settings.value(lookedKey(walletKey())).toLongLong() < newest) settings.setValue(lookedKey(walletKey()), newest);
+    tabs_->setTabText(tabs_->indexOf(historyPage_), "History");
+    news_->hide();
+}
 void WalletAccountPanel::showTransaction(const QString& txid)
 {
     search_->clear();
+    period_->setCurrentIndex(0);
     kinds_->button(0)->click();
     tabs_->setCurrentWidget(historyPage_);
     for (int i = 0; i < transactions_->rowCount(); ++i)
@@ -399,8 +525,46 @@ QWidget* WalletAccountPanel::receivePage()
     copyAddress_->setObjectName("pgn-wallet-copy-address");
     copyAddress_->setProperty("pgn_primary", true);
     actions->addWidget(copyAddress_);
+    proveAddress_ = new QPushButton("Sign a message\u2026");
+    proveAddress_->setObjectName("pgn-wallet-sign-message");
+    proveAddress_->setProperty("walletRole", "link");
+    proveAddress_->setCursor(Qt::PointingHandCursor);
+    proveAddress_->setToolTip("Prove that this address is yours, or check the proof of someone else.");
+    connect(proveAddress_, &QPushButton::clicked, this, [this] {
+        auto* dialog = new WalletMessageDialog(request_, shownAddress_, testnet_, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->open();
+    });
+    actions->addWidget(proveAddress_);
     actions->addStretch();
     box->addLayout(actions);
+    // The same address with an amount and a reason: whoever pays has nothing to type.
+    box->addSpacing(6);
+    box->addWidget(walletLabel("Ask for a payment", "title"));
+    auto* asks = new QHBoxLayout;
+    asks->setSpacing(8);
+    askAmount_ = new QLineEdit;
+    askAmount_->setObjectName("pgn-wallet-ask-amount");
+    askAmount_->setPlaceholderText("Any amount");
+    askAmount_->setAccessibleName("Amount asked, in " + unit_);
+    askAmount_->setMaxLength(64);
+    askNote_ = new QLineEdit;
+    askNote_->setObjectName("pgn-wallet-ask-note");
+    askNote_->setPlaceholderText("What it is for (they see it)");
+    askNote_->setAccessibleName("What the payment is for");
+    askNote_->setMaxLength(wallet::PaymentJournal::NoteLength);
+    asks->addWidget(askAmount_, 2);
+    asks->addWidget(askNote_, 3);
+    box->addLayout(asks);
+    auto* asking = new QHBoxLayout;
+    copyLink_ = new QPushButton("Copy payment link");
+    copyLink_->setObjectName("pgn-wallet-copy-link");
+    copyLink_->setToolTip("A link to send in a message. Pasted in the Send page of Horizon, it fills the address, the amount and the note.");
+    asking->addWidget(copyLink_);
+    requestState_ = walletLabel({}, "quiet");
+    requestState_->setObjectName("pgn-wallet-ask-state");
+    asking->addWidget(requestState_, 1);
+    box->addLayout(asking);
     column->addWidget(shown);
     newAddress_ = walletCard();
     auto* make = new QVBoxLayout(newAddress_);
@@ -428,13 +592,53 @@ QWidget* WalletAccountPanel::receivePage()
     auto* listBox = new QVBoxLayout(list);
     listBox->setContentsMargins(0, 0, 0, 0);
     listBox->setSpacing(6);
+    lists_ = new QButtonGroup(this);
+    auto* chips = new QHBoxLayout;
+    chips->setSpacing(6);
+    for (int i = 0; i < 2; ++i) {
+        auto* chip = new ChartChip(i ? "Requests" : "Addresses");
+        chip->setObjectName(i ? "pgn-wallet-list-requests" : "pgn-wallet-list-addresses");
+        chip->setChecked(i == 0);
+        lists_->addButton(chip, i);
+        chips->addWidget(chip);
+    }
+    chips->addStretch();
+    listBox->addLayout(chips);
     addressesEmpty_ = emptyState("pgn-wallet-addresses-empty");
     listBox->addWidget(addressesEmpty_);
     addresses_ = walletTable({"Label", "Address", "State", "Received · " + unit_}, {3});
     addresses_->setObjectName("pgn-wallet-addresses");
     addresses_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     listBox->addWidget(addresses_, 1);
+    requests_ = walletTable({"Asked", "What it is for", "Amount · " + unit_, "State"}, {2});
+    requests_->setObjectName("pgn-wallet-requests");
+    requests_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    requests_->hide();
+    listBox->addWidget(requests_, 1);
+    requestTools_ = new QWidget;
+    requestTools_->setProperty("walletPlain", true);
+    auto* tools = new QHBoxLayout(requestTools_);
+    tools->setContentsMargins(0, 0, 0, 0);
+    auto* again = new QPushButton("Copy its link");
+    again->setObjectName("pgn-wallet-request-link");
+    auto* forget = new QPushButton("Remove from the list");
+    forget->setObjectName("pgn-wallet-request-forget");
+    forget->setToolTip("The address keeps working: coins sent to it still arrive.");
+    tools->addWidget(again);
+    tools->addWidget(forget);
+    tools->addStretch();
+    requestTools_->hide();
+    listBox->addWidget(requestTools_);
     row->addWidget(list, 13);
+
+    connect(lists_, &QButtonGroup::idClicked, this, [this](int) { presentRequests(); });
+    connect(copyLink_, &QPushButton::clicked, this, [this] { askPayment(); });
+    for (auto* line : {askAmount_, askNote_}) {
+        connect(line, &QLineEdit::returnPressed, copyLink_, &QPushButton::click);
+        connect(line, &QLineEdit::textEdited, this, [this] { requestState_->clear(); });
+    }
+    bindWalletCopy(again, [this] { const auto one = chosenRequest(); return one ? wallet::paymentLinkText({one->address, one->amount, one->note}) : QString{}; });
+    connect(forget, &QPushButton::clicked, this, [this] { if (const auto one = chosenRequest()) { journal_.forgetRequest(one->id); presentRequests(); } });
 
     bindWalletCopy(copyAddress_, [this] { return shownAddress_; });
     connect(addresses_, &QTableWidget::currentCellChanged, this, [this](int at) {
@@ -463,6 +667,78 @@ QWidget* WalletAccountPanel::receivePage()
     connect(label_, &QLineEdit::returnPressed, generate_, &QPushButton::click);
     return page;
 }
+void WalletAccountPanel::askPayment()
+{
+    const auto text = askAmount_->text().trimmed();
+    const auto amount = text.isEmpty() ? std::nullopt : wallet::parsePgnTransfer(text);
+    const auto say = [this](const QString& words, const char* role) { setWalletRole(requestState_, role); requestState_->setText(words); };
+    if (shownAddress_.isEmpty()) return say("Create an address first.", "attention");
+    if (!text.isEmpty() && (!amount || *amount <= 0)) { askAmount_->setFocus(); return say("This amount is not right. Write it like 12.5.", "attention"); }
+    const auto note = wallet::cleanContactText(askNote_->text(), wallet::PaymentJournal::NoteLength);
+    QGuiApplication::clipboard()->setText(wallet::paymentLinkText({shownAddress_, amount, note}));
+    const auto kept = journal_.keepRequest({0, shownAddress_, amount, note, QDateTime::currentDateTime()});
+    say(kept ? "Link copied. Horizon says here when it is paid." : "Link copied, but it could not be kept in the list.", kept ? "good" : "attention");
+    askAmount_->clear();
+    askNote_->clear();
+    lists_->button(1)->setChecked(true);
+    presentRequests();
+}
+std::optional<wallet::PaymentRequest> WalletAccountPanel::chosenRequest() const
+{
+    const auto* item = requests_->currentRow() < 0 ? nullptr : requests_->item(requests_->currentRow(), 0);
+    if (item) for (const auto& one : journal_.requests()) if (one.id == item->data(Qt::UserRole).toLongLong()) return one;
+    return {};
+}
+// Whether the coins asked have come, from the entries just read.
+void WalletAccountPanel::presentRequests()
+{
+    // Only those of the wallet on screen: its addresses are in the other list.
+    QSet<QString> own;
+    for (int i = 0; i < addresses_->rowCount(); ++i) if (const auto* item = addresses_->item(i, 1)) own.insert(wallet::checkAddress(item->text(), testnet_).script);
+    own.insert(wallet::checkAddress(shownAddress_, testnet_).script);
+    auto all = journal_.requests();
+    all.removeIf([&](const wallet::PaymentRequest& one) { return !own.contains(wallet::checkAddress(one.address, testnet_).script); });
+    QList<wallet::Receipt> receipts;
+    for (const auto& entry : entries_) if (entry.value("category") == "receive")
+        receipts.append({entry.value("address").toString(), wallet::exactAtomicField(entry, "amount").value_or(0), walletHistoryTime(entry), entry.value("confirmations").toInt()});
+    const auto states = wallet::requestStates(all, receipts);
+    const bool shown = lists_->checkedId() == 1;
+    int waiting = 0;
+    for (const auto& state : states) waiting += !state.paid;
+    lists_->button(1)->setText(waiting ? QString("Requests \u00b7 %1 waiting").arg(waiting) : QString("Requests"));
+    addresses_->setVisible(!shown);
+    requests_->setVisible(shown);
+    requestTools_->setVisible(shown && !all.isEmpty());
+    if (shown) showHint(addressesEmpty_, all.isEmpty() ? QString("No request yet. Give an amount and a reason on the left, and send the link.") : QString{});
+    else if (addresses_->rowCount()) showHint(addressesEmpty_, {});
+    const auto chosen = chosenRequest();
+    const QSignalBlocker quiet(requests_);
+    requests_->setRowCount(int(all.size()));
+    for (int i = 0; i < all.size(); ++i) {
+        const auto& one = all[i];
+        const auto& state = states[i];
+        const auto words = state.paid ? (state.settled ? "\u2713 Received " : "On its way \u00b7 ") + walletWhen(state.last)
+            : state.received ? "Received " + shownMoney(wallet::formatAtomicPgn(state.received, true)) + " so far" : QString("Waiting");
+        const QStringList cells{walletWhen(one.at.toSecsSinceEpoch()), one.note.isEmpty() ? QString("\u2014") : one.note, one.amount ? wallet::formatAtomicPgn(*one.amount, true) : QString("Any"), words};
+        for (int column = 0; column < cells.size(); ++column) {
+            auto* item = requests_->item(i, column);
+            if (!item) requests_->setItem(i, column, item = new QTableWidgetItem);
+            if (item->text() != cells[column]) item->setText(cells[column]);
+            item->setToolTip(plainTip(column == 1 ? cells[1] : one.address));
+            if (column == 0) item->setData(Qt::UserRole, qlonglong(one.id));
+            if (column == 2) item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            if (column == 3) item->setForeground(state.settled ? QColor("#69efc5") : state.received ? QColor("#ffad4a") : QColor("#9fc4c4"));
+        }
+        if (chosen && chosen->id == one.id) requests_->selectRow(i);
+        // Said once, at the moment it happens, and not for what was already paid when the wallet opened.
+        if (const auto before = paidBefore_.constFind(one.id); before != paidBefore_.cend() && !*before && state.paid) {
+            setWalletRole(requestState_, "good");
+            requestState_->setText("\u2713 " + shownMoney(wallet::formatAtomicPgn(state.received, true)) + " " + unit_ + " received" + (one.note.isEmpty() ? QString{} : " for " + one.note) + ".");
+        }
+        paidBefore_.insert(one.id, state.paid);
+    }
+    if (!chosen && !all.isEmpty()) requests_->selectRow(0);
+}
 void WalletAccountPanel::showAddress(const QString& address, const QString& label, const QString& state)
 {
     shownAddress_ = address;
@@ -483,6 +759,7 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
                         QString::fromLatin1(QCryptographicHash::hash(address, QCryptographicHash::Sha256).toHex()));
     }
     newAddress_->setVisible(!light_ || rows.isEmpty());
+    proveAddress_->setVisible(!light_ && !readOnly_); // the Mining wallet has no such function
     showHint(addressesEmpty_, rows.isEmpty() ? QString(light_ ? "This wallet has no address yet. Set it up to be paid."
                                                               : "No receiving address yet. Create one to be paid.") : QString{});
     const QSignalBlocker quiet(addresses_);
@@ -500,7 +777,7 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
             auto* item = addresses_->item(at, column);
             if (!item) addresses_->setItem(at, column, item = new QTableWidgetItem);
             if (item->text() != cells[column]) item->setText(cells[column]);
-            item->setToolTip(cells[column]);
+            item->setToolTip(plainTip(cells[column]));
             if (column == 0) item->setData(Qt::UserRole, label);
             if (column == 2) item->setForeground(used ? QColor("#9fc4c4") : QColor("#69efc5"));
             if (column == 3) item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -516,6 +793,7 @@ void WalletAccountPanel::presentAddresses(const QJsonArray& rows)
         addresses_->clearSelection();
         addressState_->setText("Every address here has been used. Create a new one, or choose one in the list.");
     }
+    presentRequests();
 }
 void WalletAccountPanel::showReceivingSetup()
 {
@@ -546,15 +824,34 @@ QWidget* WalletAccountPanel::historyPage()
         kinds_->addButton(chip, id);
         tools->addWidget(chip);
     }
+    period_ = new QComboBox;
+    period_->setObjectName("pgn-wallet-history-period");
+    period_->setAccessibleName("Dates shown");
+    period_->addItems({"All dates", "Today", "Last 7 days", "Last 30 days", "This year", "Choose dates\u2026"});
+    tools->addSpacing(6);
+    tools->addWidget(period_);
+    for (auto** day : {&from_, &to_}) {
+        *day = new QDateEdit(day == &from_ ? QDate::currentDate().addMonths(-1) : QDate::currentDate());
+        (*day)->setObjectName(day == &from_ ? "pgn-wallet-history-from" : "pgn-wallet-history-to");
+        (*day)->setAccessibleName(day == &from_ ? "First day" : "Last day");
+        (*day)->setCalendarPopup(true);
+        (*day)->setDisplayFormat("yyyy-MM-dd");
+        (*day)->hide();
+        tools->addWidget(*day);
+    }
     tools->addStretch();
+    export_ = new QPushButton("Export\u2026");
+    export_->setObjectName("pgn-wallet-history-export");
+    export_->setToolTip("Save the entries shown in a table that any spreadsheet opens.");
     search_ = new QLineEdit;
     search_->setObjectName("pgn-wallet-history-search");
-    search_->setPlaceholderText("Search an address, label, amount or transaction");
+    search_->setPlaceholderText("Search a name, note, address, amount\u2026");
     search_->setAccessibleName("Search the history");
     search_->setClearButtonEnabled(true);
     search_->setMaximumWidth(340);
-    search_->setMinimumWidth(240);
+    search_->setMinimumWidth(150);
     tools->addWidget(search_, 1);
+    tools->addWidget(export_);
     box->addLayout(tools);
     historyEmpty_ = emptyState("pgn-wallet-history-empty");
     box->addWidget(historyEmpty_);
@@ -599,6 +896,23 @@ QWidget* WalletAccountPanel::historyPage()
     entryBlock_ = entryFacts_->add("Block");
     entryId_ = entryFacts_->add("Transaction", {}, true);
     card->addWidget(entryFacts_);
+    entryNote_ = new QLineEdit;
+    entryNote_->setObjectName("pgn-wallet-entry-note");
+    entryNote_->setPlaceholderText("Add a note. Only you see it.");
+    entryNote_->setAccessibleName("Private note on this entry");
+    entryNote_->setMaxLength(wallet::PaymentJournal::NoteLength);
+    card->addWidget(entryNote_);
+    auto* after = new QHBoxLayout;
+    after->setSpacing(12);
+    payAgain_ = new QPushButton("Pay again");
+    payAgain_->setObjectName("pgn-wallet-entry-again");
+    payAgain_->setToolTip("Fill Send with the same address and the same amount. You review it as any payment.");
+    copyProof_ = new QPushButton("Copy proof of payment");
+    copyProof_->setObjectName("pgn-wallet-entry-proof");
+    copyProof_->setToolTip("The date, the amount, the address and the transaction, ready to be pasted in a message. Your note is not in it.");
+    for (auto* button : {payAgain_, copyProof_}) { button->setProperty("walletRole", "link"); button->setCursor(Qt::PointingHandCursor); after->addWidget(button); }
+    after->addStretch();
+    card->addLayout(after);
     copyTransaction_ = new QPushButton("Copy transaction ID");
     copyTransaction_->setObjectName("pgn-wallet-copy-transaction");
     showBlock_ = new QPushButton("Show its block in the Explorer");
@@ -619,7 +933,26 @@ QWidget* WalletAccountPanel::historyPage()
     box->addLayout(foot);
 
     connect(kinds_, &QButtonGroup::idClicked, this, [this](int) { presentHistoryFilter(); });
+    transactions_->setItemDelegate(new WalletDayDelegate({3}, transactions_));
     connect(search_, &QLineEdit::textChanged, this, [this] { presentHistoryFilter(); });
+    connect(period_, &QComboBox::currentIndexChanged, this, [this](int chosen) {
+        for (auto* day : {from_, to_}) day->setVisible(chosen == int(HistoryPeriod::Chosen));
+        presentHistoryFilter();
+    });
+    for (auto* day : {from_, to_}) connect(day, &QDateEdit::dateChanged, this, [this] { presentHistoryFilter(); });
+    connect(export_, &QPushButton::clicked, this, [this] { exportHistory(); });
+    connect(entryNote_, &QLineEdit::editingFinished, this, [this] { saveNote(); });
+    connect(payAgain_, &QPushButton::clicked, this, [this] {
+        const auto payment = chosenPayment();
+        if (!payment) return;
+        tabs_->setCurrentWidget(sendPage_);
+        sendPage_->payAgain(*payment);
+    });
+    bindWalletCopy(copyProof_, [this] { const auto payment = chosenPayment(); return payment ? paymentProof(*payment, unit_) : QString{}; });
+    if (!chooseExport) chooseExport = [this] {
+        const auto folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        return QFileDialog::getSaveFileName(this, "Export the history", folder + "/PGN history " + QDate::currentDate().toString(Qt::ISODate) + ".csv", "CSV table (*.csv)");
+    };
     connect(transactions_, &QTableWidget::itemSelectionChanged, this, [this] { presentEntry(); });
     bindWalletCopy(copyTransaction_, [this] {
         const auto* item = transactions_->currentRow() < 0 ? nullptr : transactions_->item(transactions_->currentRow(), 0);
@@ -636,6 +969,7 @@ QWidget* WalletAccountPanel::historyPage()
         if (onShowBlock && !hash.isEmpty()) onShowBlock(hash);
     });
     connect(older_, &QPushButton::clicked, this, [this] {
+        if (historyWanted_ == WholeHistory) return;
         // The entries already read stay: only the next page is asked.
         const int skip = historyWanted_;
         historyWanted_ += HistoryPage;
@@ -655,6 +989,7 @@ void WalletAccountPanel::readHistory(quint64 generation, int skip, std::vector<Q
         if (!error.isEmpty()) {
             --weak->pending_;
             weak->older_->setEnabled(true);
+            weak->exportTo_.clear();
             weak->historyStatus_->setText("History could not refresh: " + error);
             if (weak->entries_.empty()) { showHint(weak->historyEmpty_, error); showHint(weak->latestEmpty_, error); }
             return;
@@ -679,6 +1014,7 @@ void WalletAccountPanel::readHistory(quint64 generation, int skip, std::vector<Q
         // The Mining wallet answers with everything it has read; Core answers page by page.
         const bool full = !weak->light_ && page.size() >= HistoryPage;
         if (full && skip + HistoryPage < weak->historyWanted_) {
+            if (weak->historyWanted_ == WholeHistory) weak->historyStatus_->setText(QString("Reading older entries\u2026 %1 so far").arg(entries.size()));
             weak->readHistory(generation, skip + HistoryPage, std::move(entries));
             return;
         }
@@ -688,11 +1024,15 @@ void WalletAccountPanel::readHistory(quint64 generation, int skip, std::vector<Q
         // A payment that lost its answer may be among them, new or not.
         const auto former = std::exchange(weak->entries_, std::move(entries));
         weak->matchLostPayments();
+        weak->presentFlow();
+        weak->askSeen();
+        weak->presentRequests();
         // The same entries again (the Mining wallet is read every five seconds): a long table is not filled anew.
         if (weak->historyShown_ && weak->historyMore_ == full && weak->entries_ == former) return;
         weak->historyMore_ = full;
         weak->historyShown_ = true;
         weak->presentHistory();
+        if (!full && !weak->exportTo_.isEmpty()) weak->exportHistory();
     });
 }
 // The Mining wallet's history says how much left, not to whom: Horizon kept it when it sent the payment.
@@ -705,7 +1045,11 @@ QJsonObject WalletAccountPanel::withPayee(QJsonObject entry) const
 void WalletAccountPanel::presentHistory()
 {
     QJsonArray rows;
-    for (const auto& entry : entries_) rows.append(withPayee(entry));
+    for (const auto& entry : entries_) {
+        auto row = withPayee(entry);
+        if (const auto note = journal_.note(row.value("txid").toString()); !note.isEmpty()) row.insert("note", note);
+        rows.append(row);
+    }
     presentWalletHistory(transactions_, rows, [this](const QString& address) { return book_.nameOf(address); });
     setProperty("pgn_wallet_history_rows", rows.size());
     const int count = transactions_->rowCount();
@@ -717,7 +1061,7 @@ void WalletAccountPanel::presentHistory()
         const auto entry = transactions_->item(i, 0)->data(HistoryEntry).toJsonObject();
         line.type->setText(transactions_->item(i, 1)->text());
         line.when->setText(walletWhen(walletHistoryTime(entry)));
-        line.amount->setText(transactions_->item(i, 3)->text());
+        line.amount->setText(shownMoney(transactions_->item(i, 3)->text()));
         line.amount->setToolTip(walletEntryState(entry));
         const auto style = walletMonoStyle(13, walletEntryColor(entry).name());
         if (line.amount->styleSheet() != style) line.amount->setStyleSheet(style);
@@ -727,6 +1071,7 @@ void WalletAccountPanel::presentHistory()
     older_->setVisible(historyMore_);
     if (count && transactions_->currentRow() < 0) transactions_->selectRow(0);
     presentHistoryFilter();
+    presentNews();
 }
 void WalletAccountPanel::presentHistoryFilter()
 {
@@ -734,10 +1079,13 @@ void WalletAccountPanel::presentHistoryFilter()
     const auto text = search_->text().trimmed().toLower();
     // An address has two spellings, and Core's list may hold the other one.
     const auto script = wallet::checkAddress(search_->text(), testnet_).script;
+    const auto [since, until] = walletPeriod(HistoryPeriod(period_->currentIndex()), QDate::currentDate(), from_->date(), to_->date());
+    if (historyMore_ && (text.size() > 1 || since.isValid())) readWholeHistory(); // what is looked for may be older
     int shown = 0, first = -1;
     for (int i = 0; i < transactions_->rowCount(); ++i) {
         const auto* item = transactions_->item(i, 0);
-        const bool match = (kind == 0 || item->data(HistoryKind).toInt() == kind) &&
+        const auto day = since.isValid() ? QDateTime::fromSecsSinceEpoch(item->data(HistoryWhen).toLongLong()).toLocalTime().date() : QDate{};
+        const bool match = (kind == 0 || item->data(HistoryKind).toInt() == kind) && (!since.isValid() || (day >= since && day <= until)) &&
                            (text.isEmpty() || item->data(HistorySearch).toString().contains(text) ||
                             (!script.isEmpty() && wallet::checkAddress(item->data(HistoryEntry).toJsonObject().value("address").toString(), testnet_).script == script));
         transactions_->setRowHidden(i, !match);
@@ -746,14 +1094,103 @@ void WalletAccountPanel::presentHistoryFilter()
     }
     const int count = transactions_->rowCount();
     if (first >= 0 && (transactions_->currentRow() < 0 || transactions_->isRowHidden(transactions_->currentRow()))) transactions_->selectRow(first);
-    const bool filtered = kind != 0 || !text.isEmpty();
+    const bool filtered = kind != 0 || !text.isEmpty() || since.isValid();
+    presentDays(first);
+    export_->setEnabled(shown > 0);
     if (count) {
         showHint(historyEmpty_, shown ? QString{} : QString(historyMore_
-            ? "Nothing matches among the entries read so far. Show older entries, or clear the search." : "Nothing matches. Clear the search or choose All."));
+            ? "Nothing matches yet. Older entries are being read\u2026" : "Nothing matches. Clear the search, or choose All and All dates."));
         historyStatus_->setText((filtered ? QString("%1 of %2 entries").arg(shown).arg(count) : count == 1 ? QString("1 entry") : QString("%1 entries").arg(count)) +
             (historyMore_ ? " read so far" : "") + " · newest first · dates in local time");
     }
     presentEntry();
+}
+// The rest of the list, page after page behind the screen: a search that stops at the first hundred finds nothing old.
+void WalletAccountPanel::readWholeHistory()
+{
+    if (historyWanted_ == WholeHistory || light_) return;
+    const int skip = historyWanted_;
+    historyWanted_ = WholeHistory;
+    if (pending_) { historyRead_.clear(); return; } // a reading is on its way: the next one takes it all
+    older_->setEnabled(false);
+    ++pending_;
+    readHistory(refreshGeneration_, skip, entries_);
+}
+// The name of a day above its first entry, and what the entries shown add up to. Coins that are not in the balance yet, or
+// never will be, are left out of the sum.
+void WalletAccountPanel::presentDays(int firstRow)
+{
+    const auto today = QDate::currentDate();
+    QTableWidgetItem *head = nullptr, *total = nullptr;
+    QDate day;
+    qint64 sum = 0;
+    int entries = 0;
+    const auto close = [&] { if (head) total->setData(HistoryDay, entries > 1 ? walletSignedAmount(sum) : QString{}); };
+    for (int i = std::max(0, firstRow); i < transactions_->rowCount() && firstRow >= 0; ++i) {
+        if (transactions_->isRowHidden(i)) continue;
+        auto* first = transactions_->item(i, 0);
+        const auto entry = first->data(HistoryEntry).toJsonObject();
+        const auto when = first->data(HistoryWhen).toLongLong();
+        const auto date = when ? QDateTime::fromSecsSinceEpoch(when).toLocalTime().date() : QDate{};
+        const bool opens = !head || date != day;
+        if (opens) {
+            close();
+            head = first;
+            total = transactions_->item(i, 3);
+            day = date;
+            sum = entries = 0;
+        }
+        const auto words = opens ? QVariant(walletDayName(date, today)) : QVariant{};
+        if (first->data(HistoryDay) != words) first->setData(HistoryDay, words);
+        if (!opens && transactions_->item(i, 3)->data(HistoryDay).isValid()) transactions_->item(i, 3)->setData(HistoryDay, {});
+        const int height = HistoryRowHeight + (opens ? HistoryDayHeight : 0);
+        if (transactions_->rowHeight(i) != height) transactions_->setRowHeight(i, height);
+        const auto category = entry.value("category").toString();
+        if (entry.value("confirmations").toInteger() >= 0 && category != "orphan" && category != "immature") {
+            sum += wallet::exactAtomicField(entry, "amount").value_or(0) + wallet::exactAtomicField(entry, "fee").value_or(0);
+            ++entries;
+        }
+    }
+    close();
+}
+void WalletAccountPanel::exportHistory()
+{
+    if (exportTo_.isEmpty()) exportTo_ = chooseExport();
+    if (exportTo_.isEmpty()) return;
+    if (historyMore_) { historyStatus_->setText("Reading older entries\u2026 then the file is written."); return readWholeHistory(); }
+    auto path = std::exchange(exportTo_, {});
+    if (!path.contains('.')) path += ".csv";
+    QList<QJsonObject> shown;
+    for (int i = 0; i < transactions_->rowCount(); ++i)
+        if (!transactions_->isRowHidden(i)) shown.append(transactions_->item(i, 0)->data(HistoryEntry).toJsonObject());
+    const auto fault = wallet::saveWhole(path, walletHistoryCsv(shown, [this](const QString& address) { return book_.nameOf(address); }, unit_));
+    historyStatus_->setText(fault.isEmpty() ? QString("%1 entries saved in %2. Anyone who opens this file can read them.").arg(shown.size()).arg(QDir::toNativeSeparators(path))
+                                            : "The history could not be saved there. " + fault);
+}
+QJsonObject WalletAccountPanel::chosenEntry() const
+{
+    const int row = transactions_->currentRow();
+    return row < 0 || transactions_->isRowHidden(row) ? QJsonObject{} : transactions_->item(row, 0)->data(HistoryEntry).toJsonObject();
+}
+// As Horizon wrote it, with every recipient; or as Core's own entry tells it, for a payment made elsewhere.
+std::optional<wallet::JournalPayment> WalletAccountPanel::chosenPayment() const
+{
+    const auto entry = chosenEntry();
+    const auto txid = entry.value("txid").toString(), address = entry.value("address").toString();
+    if (entry.value("category") != "send" || txid.isEmpty()) return {};
+    if (auto kept = journal_.payment(txid)) return kept;
+    const auto amount = wallet::exactAtomicField(entry, "amount");
+    if (!amount || !wallet::checkAddress(address, testnet_).valid()) return {};
+    return wallet::JournalPayment{0, txid, walletKey(), QDateTime::fromSecsSinceEpoch(walletHistoryTime(entry)), {}, {}, {{address, std::abs(*amount)}}, {}};
+}
+void WalletAccountPanel::saveNote()
+{
+    if (noteOf_.isEmpty() || entryNote_->text() == journal_.note(noteOf_)) return;
+    if (!journal_.setNote(noteOf_, entryNote_->text())) {
+        historyStatus_->setText("The note could not be saved: the disk may be full, or another program holds Horizon's list of payments.");
+        return;
+    }
+    presentHistory();
 }
 void WalletAccountPanel::presentEntry()
 {
@@ -770,16 +1207,26 @@ void WalletAccountPanel::presentEntry()
     entryName_->setVisible(there && contact);
     if (contact) entryName_->setText(QString("To <b>%1</b>").arg(contact->name.toHtmlEscaped()));
     nameEntry_->setVisible(there && !contact && wallet::checkAddress(payee, testnet_).valid());
+    const auto payment = chosenPayment();
+    payAgain_->setVisible(payment && !readOnly_);
+    copyProof_->setVisible(payment.has_value());
+    // The note of the entry one leaves is kept, and a note being typed is never replaced by a refresh of the list.
+    entryNote_->setVisible(there);
+    if (const auto txid = entry.value("txid").toString(); txid != noteOf_) {
+        if (!noteOf_.isEmpty() && entryNote_->hasFocus() && entryNote_->text() != journal_.note(noteOf_)) journal_.setNote(noteOf_, entryNote_->text());
+        noteOf_ = txid;
+        entryNote_->setText(journal_.note(txid));
+    } else if (!entryNote_->hasFocus()) entryNote_->setText(journal_.note(txid));
     copyTransaction_->setVisible(there);
     const auto hash = entry.value("blockhash").toString();
     showBlock_->setVisible(there && onShowBlock && !hash.isEmpty());
     if (!there) return;
-    entryAmount_->setText(transactions_->item(row, 3)->text() + " " + unit_);
+    entryAmount_->setText(shownMoney(transactions_->item(row, 3)->text()) + " " + unit_);
     const auto style = walletMonoStyle(18, walletEntryColor(entry).name());
     if (entryAmount_->styleSheet() != style) entryAmount_->setStyleSheet(style);
     const auto confirmations = entry.value("confirmations").toInteger();
     entryFacts_->present(entryState_, entry.value("category") == "immature"
-        ? QString("%1 of %2 confirmations: it can be spent in %3 blocks").arg(confirmations).arg(WalletRewardConfirmations).arg(WalletRewardConfirmations - confirmations)
+        ? "It can be spent " + walletClockWords(QDateTime::currentSecsSinceEpoch() + qint64((WalletRewardConfirmations - confirmations) * flow_->model().blockSeconds()))
         : confirmations > 0 ? (confirmations == 1 ? QString("1 confirmation") : QString("%1 confirmations").arg(confirmations)) : walletEntryState(entry));
     const auto when = walletHistoryTime(entry);
     entryFacts_->present(entryDate_, when ? walletWhen(when) : QString{});
@@ -787,7 +1234,7 @@ void WalletAccountPanel::presentEntry()
     entryFacts_->present(entryLabel_, entry.value("label").toString());
     entryFacts_->present(entryAddress_, walletAddressHtml(entry.value("address").toString()));
     const auto fee = pgn::wallet::exactAtomicField(entry, "fee");
-    entryFacts_->present(entryFee_, fee ? pgn::wallet::formatAtomicPgn(*fee < 0 ? -*fee : *fee) : QString{});
+    entryFacts_->present(entryFee_, fee ? shownMoney(pgn::wallet::formatAtomicPgn(*fee < 0 ? -*fee : *fee)) : QString{});
     const auto height = entry.value("blockheight");
     entryFacts_->present(entryBlock_, height.isDouble() ? QString::number(height.toInteger()) : QString{});
     entryFacts_->present(entryId_, walletAddressHtml(entry.value("txid").toString()));
@@ -839,6 +1286,19 @@ void WalletAccountPanel::resetDisplayedWallet()
     ++refreshGeneration_;
     ++providerGeneration_;
     pending_ = 0;
+    sums_.reset();
+    earnings_->setScripts({});
+    // The Mining wallet's own history stops at its latest entries: its bars lead nowhere, and do not pretend to.
+    if (light_) earnings_->setSee({});
+    else earnings_->setSee([this](QDate from, QDate to) {
+        search_->clear();
+        kinds_->button(int(WalletEntryKind::Reward))->setChecked(true);
+        from_->setDate(from);
+        to_->setDate(to);
+        period_->setCurrentIndex(int(HistoryPeriod::Chosen));
+        presentHistoryFilter();
+        tabs_->setCurrentWidget(historyPage_);
+    });
     locked_ = readOnly_ = historyMore_ = historyShown_ = false;
     walletName_.clear();
     historyKey_.clear();
@@ -846,7 +1306,13 @@ void WalletAccountPanel::resetDisplayedWallet()
     historyWanted_ = HistoryPage;
     unansweredShown_ = 0;
     unanswered_->hide();
+    news_->hide();
+    leaving_.clear();
+    tabs_->setTabText(tabs_->indexOf(historyPage_), "History");
     entries_.clear();
+    seen_.clear();
+    asking_.clear();
+    flow_->forget();
     setProperty("pgn_wallet_account_observed", false);
     setProperty("pgn_wallet_balance_known", false);
     setProperty("pgn_wallet_protected_address_fingerprint", QVariant{});
@@ -854,8 +1320,16 @@ void WalletAccountPanel::resetDisplayedWallet()
     label_->clear();
     sendPage_->setWallet({request_, walletKey(), walletTitle(), light_, false, false});
     search_->clear();
+    period_->setCurrentIndex(0);
+    exportTo_.clear();
+    noteOf_.clear();
     kinds_->button(0)->setChecked(true);
     addresses_->setRowCount(0);
+    requests_->setRowCount(0);
+    paidBefore_.clear();
+    requestState_->clear();
+    askAmount_->clear();
+    askNote_->clear();
     transactions_->setRowCount(0);
     showAddress({}, {}, {});
     addressState_->clear();
@@ -897,17 +1371,33 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     sendPage_->lookForLost();
     presentUnanswered();
 }
+void WalletAccountPanel::hideAmounts(bool hidden)
+{
+    walletAmountsHidden() = hidden;
+    QSettings().setValue("wallet/hide_amounts", hidden);
+    if (sums_) presentBalances(*sums_); else hide_->setText(hidden ? "Show amounts" : "Hide amounts");
+    if (historyShown_) presentHistory();
+    presentRequests();
+    for (auto* table : {addresses_, transactions_}) table->viewport()->update();
+    flow_->redraw();
+    sendPage_->redraw();
+    contactsPage_->present();
+    earnings_->redraw();
+}
 void WalletAccountPanel::presentBalances(const QJsonObject& mine)
 {
+    sums_ = mine;
+    const bool hidden = walletAmountsHidden();
+    hide_->setText(hidden ? "Show amounts" : "Hide amounts");
     const QStringList keys{"trusted", "untrusted_pending", "immature"};
     bool complete = true;
     for (int i = 0; i < 3; ++i) {
         const auto amount = pgn::wallet::exactAtomicField(mine, keys[i]);
         // The Mining wallet reads confirmed blocks only: it has no pending sum, and that is not a fault.
         if (!(light_ && i == 1)) complete &= amount && *amount >= 0;
-        balances_[i]->setText(!amount ? "— " + unit_ : i == 0 ? walletAmountHtml(*amount, unit_, WalletBalancePx, 28)
-                                                              : pgn::wallet::formatAtomicPgn(*amount) + " " + unit_);
-        if (i == 0) balances_[0]->setAccessibleName(amount ? "Available " + pgn::wallet::formatAtomicPgn(*amount) + " " + unit_ : QString("Available: unknown"));
+        balances_[i]->setText(!amount ? "— " + unit_ : hidden && i == 0 ? QStringLiteral("<span style='font-size:%1px'>%2</span>").arg(WalletBalancePx).arg(shownMoney({})) : i == 0 ? walletAmountHtml(*amount, unit_, WalletBalancePx, 28)
+                                                              : shownMoney(pgn::wallet::formatAtomicPgn(*amount)) + " " + unit_);
+        if (i == 0) balances_[0]->setAccessibleName(hidden ? QString("Available: hidden") : amount ? "Available " + pgn::wallet::formatAtomicPgn(*amount) + " " + unit_ : QString("Available: unknown"));
         // Money on its way is the one figure worth a warning colour.
         if (i == 1) {
             const auto style = WalletFigureStyle(amount && *amount > 0);
@@ -917,8 +1407,26 @@ void WalletAccountPanel::presentBalances(const QJsonObject& mine)
     // Alex 13 Dec 2026: no "Nothing received yet" line. Without an address yet, the status line says what to do.
     showHint(balanceHint_, complete || light_ ? QString{} : QString("The node did not give exact balances. Nothing is shown rather than a guess."));
     sendPage_->setAvailable(complete || light_ ? pgn::wallet::exactAtomicField(mine, "trusted") : std::nullopt);
+    flow_->setSums(pgn::wallet::exactAtomicField(mine, "trusted"), pgn::wallet::exactAtomicField(mine, "immature"));
     setProperty("pgn_wallet_balance_known", complete);
     if (!complete && !light_) showHint(account_, "Exact native wallet balances are unavailable");
+}
+// The wallet view above keeps the state of the link to the node.
+QString WalletAccountPanel::nodeTrouble()
+{
+    const QObject* view = this;
+    while (view && !view->property("pgn_core_link_state").isValid()) view = view->parent();
+    return view ? NodePresence::trouble(node_.observe(view), {}) : QString{};
+}
+// Every script of the wallet on screen: the Explorer keeps each reward with the one it pays.
+void WalletAccountPanel::presentScripts()
+{
+    QStringList scripts;
+    for (int i = 0; i < addresses_->rowCount(); ++i)
+        if (const auto script = wallet::addressScript(addresses_->item(i, 1)->text(), testnet_ ? core::PgnTestnetAddressPolicy() : core::BasePgnAddressPolicy()); !script.isEmpty() && !scripts.contains(script)) scripts.append(script);
+    scripts.sort();
+    earnings_->setScripts(scripts);
+    earnings_->refresh();
 }
 void WalletAccountPanel::refreshWallet()
 {
@@ -926,7 +1434,7 @@ void WalletAccountPanel::refreshWallet()
     if (!ready_()) {
         // Nothing can be read: say so instead of leaving bare dashes.
         if (!property("pgn_wallet_account_observed").toBool())
-            showHint(balanceHint_, "Waiting for the node. Your balance appears here as soon as it answers.");
+            showHint(balanceHint_, (nodeTrouble().isEmpty() ? QString("Waiting for the node") : nodeTrouble()) + ". Your balance appears here as soon as it answers.");
         return;
     }
     pending_ = 4;
@@ -962,6 +1470,7 @@ void WalletAccountPanel::refreshWallet()
         if (!current()) return;
         --weak->pending_;
         if (error.isEmpty()) weak->presentAddresses(value.toArray());
+        weak->presentScripts();
     });
 }
 void WalletAccountPanel::resizeEvent(QResizeEvent* event)

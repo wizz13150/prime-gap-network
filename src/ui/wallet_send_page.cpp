@@ -1,5 +1,6 @@
 #include "ui/wallet_send_page.h"
 #include "wallet/currency_units.h"
+#include "wallet/payment_link.h"
 #include <pgn/exact_amount.h>
 #include <QBoxLayout>
 #include <QDir>
@@ -123,6 +124,10 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     feeState_ = walletLabel({}, "quiet");
     feeState_->setObjectName("pgn-wallet-fee-state");
     feeLine->addWidget(feeState_, 1);
+    choose_ = link("Choose coins\u2026", "pgn-wallet-choose-coins");
+    choose_->setToolTip("Pick by hand the coins that pay. PGN Core chooses well by itself.");
+    connect(choose_, &QPushButton::clicked, this, [this] { chooseCoins(); });
+    feeLine->addWidget(choose_);
     box->addWidget(feeRow_);
     box->addSpacing(4);
     auto* actions = new QHBoxLayout;
@@ -179,7 +184,15 @@ WalletSendPage::WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal
     leftAfter_ = facts_->add("Left after", "—", true);
     leftAfter_->setObjectName("pgn-wallet-send-left");
     summaryBox->addWidget(facts_);
-    top->addWidget(summary_, 9, Qt::AlignTop);
+    auto* side = new QVBoxLayout;
+    side->setSpacing(12);
+    side->addWidget(summary_);
+    way_ = new WalletFlowView(unit_, true);
+    way_->onSee = [this](const QString& txid) { if (onSee) onSee(txid); };
+    way_->hide();
+    side->addWidget(way_);
+    side->addStretch();
+    top->addLayout(side, 9);
     whole->addLayout(top);
     people_ = new PayeePanel(book_, journal_, unit_);
     people_->onChoose = [this](const QString& address) { payTo(address); };
@@ -243,7 +256,7 @@ WalletSendPage::Row* WalletSendPage::addRow()
     auto* who = column(1);
     row->address = new QLineEdit;
     row->address->setPlaceholderText("Name of a contact, or " + unit_ + " address");
-    row->address->setMaxLength(256);
+    row->address->setMaxLength(4096); // a payment link carries its note
     row->address->setClearButtonEnabled(true);
     row->badge = row->address->addAction(QIcon{}, QLineEdit::LeadingPosition);
     row->badge->setVisible(false);
@@ -276,7 +289,7 @@ WalletSendPage::Row* WalletSendPage::addRow()
     rows_.append(row);
     rowsBox_->addWidget(row->box);
     const auto at = [this, row] { return int(rows_.indexOf(row)); };
-    connect(row->address, &QLineEdit::textChanged, this, [this](const QString& text) { if (!text.isEmpty()) begun(); if (!filling_) check(); });
+    connect(row->address, &QLineEdit::textChanged, this, [this, row](const QString& text) { if (!text.isEmpty()) begun(); if (!filling_ && !followLink(*row, text)) check(); });
     connect(row->address, &QLineEdit::returnPressed, this, [this, row] { resolve(*row); row->amount->setFocus(); });
     connect(row->address, &QLineEdit::editingFinished, this, [this, row] { resolve(*row); });
     connect(row->amount, &QLineEdit::textEdited, this, [this, at] { begun(); typed(at()); });
@@ -289,6 +302,20 @@ WalletSendPage::Row* WalletSendPage::addRow()
     connect(row->remove, &QPushButton::clicked, row->box, [this, at] { removeRow(at()); }, Qt::QueuedConnection);
     nameRows();
     return row;
+}
+// A payment link pasted in the place of the address fills the line and the note. Nothing leaves without the review.
+bool WalletSendPage::followLink(Row& row, const QString& text)
+{
+    if (!wallet::isPaymentLink(text)) return false;
+    const auto link = wallet::readPaymentLink(text);
+    if (!link) return false; // the line under the field says what is wrong
+    if (link->amount) {
+        if (max_ == rows_.indexOf(&row)) max_ = -1;
+        row.amount->setText(formatAtomicPgn(*link->amount, true));
+    }
+    if (!link->message.isEmpty() && note_->text().isEmpty()) note_->setText(wallet::cleanContactText(link->message, wallet::PaymentJournal::NoteLength));
+    row.address->setText(link->address);
+    return true;
 }
 void WalletSendPage::dropRow(int index)
 {
@@ -348,10 +375,19 @@ void WalletSendPage::arrange()
     scroll_->setFixedHeight(one * shown + (rows_.size() > shown ? one / 2 : 0));
     scroll_->setVerticalScrollBarPolicy(rows_.size() > shown ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAlwaysOff);
 }
+void WalletSendPage::follow(WalletFlowModel::Reading reading)
+{
+    reading.entries.removeIf([](const QJsonObject& entry) { return entry.value("category") != "send"; });
+    way_->read(std::move(reading));
+    presentWay();
+}
+// Only where it hides nothing: in a small window the form and the people come first, and Balances shows the same way.
+void WalletSendPage::presentWay() { way_->setVisible(!way_->model().payments().isEmpty() && height() >= 520); }
 void WalletSendPage::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
     arrange();
+    presentWay();
     QTimer::singleShot(0, this, [this] { arrange(); }); // once more with the width the texts have now
 }
 void WalletSendPage::focusFirst()
@@ -370,13 +406,14 @@ void WalletSendPage::presentAddress(Row& row)
 {
     const auto text = row.address->text().trimmed();
     const auto check = wallet::checkAddress(text, testnet_);
-    const auto say = [this, &row](const QString& state, const char* role) { setWalletRole(row.state, role); row.state->setText(state); row.state->setToolTip(state); arrange(); };
+    const auto say = [this, &row](const QString& state, const char* role) { setWalletRole(row.state, role); row.state->setText(state); row.state->setToolTip(plainTip(state)); arrange(); };
     const auto* contact = book_.find(text);
     row.badge->setVisible(contact);
     if (contact) row.badge->setIcon(contactBadge(contact->name, contact->color, 20));
     if (check.state == wallet::AddressState::Empty)
-        return say(book_.contacts().isEmpty() ? "Paste the address you were given." : "Type a name you saved, or paste an address.", "quiet");
+        return say(book_.contacts().isEmpty() ? "Paste the address or the payment link you were given." : "Type a name you saved, or paste an address.", "quiet");
     if (check.state == wallet::AddressState::NotAnAddress) {
+        if (wallet::isPaymentLink(text)) return say("This payment link can't be read. Ask for it again, or paste the address alone.", "attention");
         const auto meant = static_cast<PayeeCompleter*>(row.address->completer())->resolved(text);
         return meant.isEmpty() ? say("Not an address, and not the name of a contact.", "attention") : say("Press Enter to choose " + book_.nameOf(meant) + ".", "quiet");
     }
@@ -435,15 +472,16 @@ void WalletSendPage::setMax(int index)
 }
 void WalletSendPage::setAvailable(std::optional<qint64> amount)
 {
-    if (available_ == amount) return;
-    available_ = amount;
-    check();
+    if (whole_ == amount) return;
+    whole_ = amount;
+    useCoins(coins_); // the same coins, counted against the new balance
 }
 std::optional<PaymentAsk> WalletSendPage::asked() const
 {
     PaymentAsk ask;
     qint64 sum = 0;
     if (!available_ || payer_.readOnly) return {};
+    for (const auto& coin : coins_) ask.coins.append(QJsonObject{{"txid", coin.txid}, {"vout", coin.out}});
     for (int i = 0; i < rows_.size(); ++i) {
         const auto address = rows_[i]->address->text().trimmed();
         const auto known = wallet::checkAddress(address, testnet_);
@@ -473,15 +511,15 @@ void WalletSendPage::check()
         if (i != max_ && !text.isEmpty()) {
             if (text.contains(',')) fault = "Use a point for the decimals.";
             else if (!amount || *amount <= 0) fault = "Above zero, 10 decimals at most.";
-            else if (available_ && *amount > *available_ - otherAmounts(i)) fault = "More than you have.";
+            else if (available_ && *amount > *available_ - otherAmounts(i)) fault = coins_.isEmpty() ? "More than you have." : "More than the coins you chose.";
         }
         setWalletRole(row.fault, fault.isEmpty() ? "quiet" : "attention");
         row.fault->setText(!fault.isEmpty() ? fault : i == max_ ? QString(partialMax_ ? "Eight coins at most" : "Everything, less the fee") : QString{});
         row.max->setChecked(i == max_);
         row.max->setEnabled(available_.value_or(0) > 0 && !payer_.readOnly);
     }
-    availableText_->setText("Available " + (available_ ? formatAtomicPgn(*available_, true) : QString("—")) + " " + unit_);
-    availableText_->setToolTip(available_ ? formatAtomicPgn(*available_) + " " + unit_ : QString{});
+    availableText_->setText((coins_.isEmpty() ? QString("Available ") : coins_.size() == 1 ? QString("In the coin you chose: ") : QString("In the %1 coins you chose: ").arg(coins_.size())) + (available_ ? shownMoney(formatAtomicPgn(*available_, true)) : QString("—")) + " " + unit_);
+    availableText_->setToolTip(available_ ? shownMoney(formatAtomicPgn(*available_)) + " " + unit_ : QString{});
     add_->setVisible(!payer_.light);
     add_->setEnabled(rows_.size() < MostRecipients);
     feeRow_->setVisible(!payer_.light);
@@ -541,7 +579,7 @@ void WalletSendPage::presentSummary()
     feeFact_->setText(plan_ ? money(plan_->fee) + (heavy ? " · high for this amount" : "") : !planError_.isEmpty() ? planError_
         : asked() ? QString("Asking the wallet…") : QString("—"));
     total_->setText(plan_ ? money(plan_->total()) : QString("—"));
-    leftAfter_->setText(plan_ && available_ ? money(std::max<qint64>(0, *available_ - plan_->total())) : QString("—"));
+    leftAfter_->setText(plan_ && whole_ ? shownMoney(formatAtomicPgn(std::max<qint64>(0, *whole_ - plan_->total()))) + " " + unit_ : QString("—"));
     static constexpr const char* names[]{"Review payment…", "Review payment…", "Signing…", "Sending…"};
     send_->setText(names[int(stage_)]);
     // While a payment leaves, the form shows that payment and nothing else can be typed in it.
@@ -552,6 +590,35 @@ void WalletSendPage::presentSummary()
     safe_->setText(payer_.readOnly ? "This wallet is read only: it holds no key and can't pay." : "Nothing leaves before you confirm the review.");
 }
 
+// ---- The coins, chosen by hand -------------------------------------------------------------------------------------
+void WalletSendPage::chooseCoins()
+{
+    if (!payer_.request || payer_.light || stage_ != Stage::Editing) return;
+    choose_->setEnabled(false);
+    const QPointer<WalletSendPage> weak(this);
+    payer_.request("listunspent", {}, [weak, generation = generation_](QJsonValue value, QString error) {
+        if (!weak) return;
+        weak->choose_->setEnabled(true);
+        if (!weak->current(generation) || weak->stage_ != Stage::Editing) return;
+        if (!error.isEmpty() || !value.isArray()) return weak->say("The coins of this wallet could not be read. PGN Core chooses them, as usual.");
+        QSet<QString> chosen;
+        for (const auto& coin : weak->coins_) chosen.insert(coin.id());
+        auto* dialog = new WalletCoinsDialog(walletCoins(value.toArray()), chosen, weak->unit_, weak->book_, weak);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->onChosen = [weak, generation](const QList<WalletCoin>& coins) { if (weak && weak->current(generation)) weak->useCoins(coins); };
+        weak->picking_ = dialog;
+        dialog->open();
+    });
+}
+void WalletSendPage::useCoins(const QList<WalletCoin>& coins)
+{
+    coins_ = coins;
+    qint64 sum = 0;
+    for (const auto& coin : coins_) sum += coin.amount;
+    available_ = coins_.isEmpty() || !whole_ ? whole_ : std::optional(sum);
+    choose_->setText(coins_.isEmpty() ? "Choose coins\u2026" : coins_.size() == 1 ? QString("1 coin chosen\u2026") : QString("%1 coins chosen\u2026").arg(coins_.size()));
+    check();
+}
 // ---- The fee, known before the review ----------------------------------------------------------------------------
 void WalletSendPage::readLowestFee()
 {
@@ -841,7 +908,7 @@ void WalletSendPage::lost(const QString& error)
     lostNotice_->hide(); // it spoke of an earlier payment
     say(payer_.light ? "The Mining wallet stopped before it answered: the payment may still have left. Horizon watches the history and will say so here. Don't send it again before."
                      : "PGN Core didn't answer in time: the payment may have left. Horizon is looking for it and will say so here. No need to send it again.");
-    message_->setToolTip(error);
+    message_->setToolTip(plainTip(error));
     presentPeople();
     check();
     if (onLeft) onLeft();
@@ -907,7 +974,7 @@ void WalletSendPage::retrySaved()
             // press). With several, only the history can tell which one it is.
             auto kept = weak->journal_.payment(txid);
             if (const auto waiting = weak->journal_.unanswered(weak->payer_.key); !kept && waiting.size() == 1) {
-                weak->journal_.settle(waiting.first().id, txid);
+                weak->journal_.settle(waiting.first().id, txid, true); // very likely, and no proof
                 kept = waiting.first();
             }
             weak->sent_ = txid;
@@ -956,6 +1023,7 @@ void WalletSendPage::clearForm()
     plan_.reset();
     plannedAsk_.reset();
     planError_.clear();
+    useCoins({}); // the coins chosen belong to one payment
 }
 void WalletSendPage::setWallet(const Payer& payer)
 {
@@ -983,12 +1051,16 @@ void WalletSendPage::forget()
 {
     ++generation_;
     ++planGeneration_;
+    way_->forget();
+    presentWay();
+    if (picking_) picking_->reject();
     if (review_) review_->reject(); // a review belongs to the wallet it was opened for
     stage_ = Stage::Editing;
     wantReview_ = false;
     planClock_.stop();
     clearForm();
     available_.reset();
+    whole_.reset();
     sent_.clear();
     sentTo_.clear();
     missing_.clear();
@@ -1033,5 +1105,6 @@ void WalletSendPage::payAgain(const JournalPayment& payment)
     rows_.first()->amount->setFocus(Qt::OtherFocusReason);
     rows_.first()->amount->selectAll();
 }
+void WalletSendPage::redraw() { check(); presentPeople(); way_->redraw(); }
 void WalletSendPage::presentPeople() { people_->present(payer_.key); }
 }

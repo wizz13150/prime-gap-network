@@ -7,6 +7,7 @@
 #include <QFrame>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -42,6 +43,15 @@ class WalletPeersView final:public QWidget {
 public:
  using Reader=std::function<void(std::function<void(QJsonArray,QString)>)>;
  std::function<QString()> networkPlaces;
+ // Asks Core to close or refuse a connection. Without it the page only shows.
+ using Act=std::function<void(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)>)>;
+ void setAct(Act act){act_=std::move(act);presentDetail(map_->focusedPeer());readBlocked();}
+ // The host of "192.0.2.5:48933" or "[2001:db8::1]:48933"; empty for an address Core does not refuse by its number
+ // (a name, this computer itself).
+ static QString peerHost(const QString& address){
+  const auto host=address.startsWith('[')?address.mid(1,address.indexOf(']')-1):address.count(':')==1?address.section(':',0,0):address;
+  const QHostAddress ip(host);return ip.isNull()||ip.isLoopback()?QString{}:host;
+ }
  // workRead (optional): the ids of getpgnworkpeers, the peers that negotiated Work. Without it the role of a Core peer
  // follows the Work bytes it was sent.
  explicit WalletPeersView(Reader read,QWidget* parent=nullptr):WalletPeersView(std::move(read),{},parent){}
@@ -94,6 +104,16 @@ public:
   auto* exchangesTitle=new QLabel("EXCHANGES");exchangesTitle->setProperty("pgnRole","title");card->addSpacing(4);card->addWidget(exchangesTitle);
   exchanges_=new PeerExchangeBars;card->addWidget(exchanges_);card->addStretch(1);
   detailHint_=new QLabel;detailHint_->setObjectName("pgn-peers-detail-hint");detailHint_->setStyleSheet("font:12px 'Segoe UI';color:#7fa9ad;");detailHint_->setWordWrap(true);card->addWidget(detailHint_);
+  // One peer kept by a click: close its connection, or refuse it for a day. What is refused is listed, and undone by one click.
+  acts_=new QWidget;auto* actRow=new QHBoxLayout(acts_);actRow->setContentsMargins(0,4,0,0);actRow->setSpacing(8);
+  disconnect_=new QPushButton("Disconnect");disconnect_->setObjectName("pgn-peers-disconnect");disconnect_->setToolTip("Close this connection. The peer may come back by itself.");
+  block_=new QPushButton("Block for 24 hours");block_->setObjectName("pgn-peers-block");block_->setToolTip("Close this connection and refuse this address for 24 hours. You can undo it here.");
+  actRow->addWidget(disconnect_);actRow->addWidget(block_);actRow->addStretch();card->addWidget(acts_);acts_->hide();
+  acted_=new QLabel;acted_->setObjectName("pgn-peers-acted");acted_->setProperty("pgnRole","line");acted_->setWordWrap(true);acted_->setTextFormat(Qt::PlainText);acted_->hide();card->addWidget(acted_);
+  blocked_=new QLabel;blocked_->setObjectName("pgn-peers-blocked");blocked_->setProperty("pgnRole","line");blocked_->setWordWrap(true);blocked_->setTextFormat(Qt::RichText);blocked_->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);blocked_->hide();card->addWidget(blocked_);
+  connect(disconnect_,&QPushButton::clicked,this,[this]{askCore("disconnectnode",{QString(),shownPeer_},QString("Peer #%1 is disconnected.").arg(shownPeer_));});
+  connect(block_,&QPushButton::clicked,this,[this]{const auto host=shownHost_;if(!host.isEmpty())askCore("setban",{host,"add",86400},host+" is disconnected and refused for 24 hours.");});
+  connect(blocked_,&QLabel::linkActivated,this,[this](const QString& subnet){askCore("setban",{subnet,"remove"},subnet.section('/',0,0)+" may connect again.");});
   mapRow->addWidget(detail_);
   pages_->addWidget(mapPage);
   map_->onFocusChanged=[this](qint64 id){presentDetail(id);};
@@ -191,6 +211,31 @@ private:
   }
   table_->setSortingEnabled(sorting);filling_=filling;
  }
+ void askCore(const QString& method,const QJsonArray& params,const QString& done){
+  if(!act_)return;acts_->setEnabled(false);const QPointer<WalletPeersView> weak(this);
+  act_(method,params,[weak,done](QJsonValue,QString error){
+   if(!weak)return;weak->acts_->setEnabled(true);weak->acted_->setText(error.isEmpty()?done:"Nothing changed: "+error.left(200));weak->acted_->show();
+   if(error.isEmpty()){weak->map_->setSelectedPeer(-1);weak->selectRow(-1);} // in the table too, or the next reading chooses it again
+   weak->readBlocked();weak->refresh();
+  });
+ }
+ void readBlocked(){
+  if(!act_)return;const QPointer<WalletPeersView> weak(this);
+  act_("listbanned",{},[weak](QJsonValue value,QString error){
+   if(!weak||!error.isEmpty())return;QStringList lines;
+   for(const auto& row:value.toArray()){
+    const auto subnet=row.toObject().value("address").toString();const auto until=row.toObject().value("banned_until").toInteger();
+    if(!subnet.isEmpty())lines.append(QString("%1 until %2 &nbsp;<a href='%3' style='color:#69efc5'>Unblock</a>").arg(subnet.section('/',0,0).toHtmlEscaped(),QDateTime::fromSecsSinceEpoch(until).toLocalTime().toString("d MMM HH:mm"),subnet.toHtmlEscaped()));
+   }
+   const auto more=lines.size()-6;auto text=lines.mid(0,6).join("<br>");if(more>0)text+=QString("<br>and %1 more").arg(more);
+   weak->blocked_->setText(lines.isEmpty()?QString():"Refused by this node:<br>"+text);weak->blocked_->setVisible(!lines.isEmpty());
+  });
+ }
+ // The buttons act on the peer kept by a click, never on the one the mouse happens to cross.
+ void presentActs(const QString& address){
+  shownPeer_=map_->selectedPeer();shownHost_=peerHost(address);const bool there=act_&&shownPeer_>=0&&map_->focusedPeer()==shownPeer_;
+  acts_->setVisible(there);block_->setVisible(!shownHost_.isEmpty());if(there)acted_->hide();
+ }
  void selectRow(qint64 id){
   if(id<0){table_->clearSelection();table_->setCurrentCell(-1,-1);return;}
   for(int i=0;i<table_->rowCount();++i)if(table_->item(i,0)->data(Qt::DisplayRole).toLongLong()==id){filling_=true;table_->setCurrentCell(i,0);table_->selectRow(i);filling_=false;return;}
@@ -218,7 +263,8 @@ private:
  }
  void presentDetail(qint64 id){
   const auto at=std::find_if(facts_.begin(),facts_.end(),[id](const auto& f){return f.id==id;});
-  if(id<0||at==facts_.end()){presentSummary();return;}
+  if(id<0||at==facts_.end()){presentSummary();presentActs({});return;}
+  presentActs(at->address);
   const auto& f=*at;const auto t=now();
   detailTitle_->setText(QString("PEER #%1 · %2").arg(f.id).arg(f.inbound?"INBOUND":"OUTBOUND"));
   detailValue_->setText(peerRoleName(f.role));detailValue_->setStyleSheet(QString("QLabel{font:600 20px 'Segoe UI';color:%1;}").arg(peerRoleColor(f.role).name()));
@@ -271,6 +317,7 @@ private:
   detailHint_->setText(facts_.empty()?QString():QString("Hover a peer for its details · click to keep it"));
   setProperty("pgn_peers_detail",-1);
  }
+ Act act_;QWidget* acts_{};QPushButton *disconnect_{},*block_{};QLabel *acted_{},*blocked_{};qint64 shownPeer_{-1};QString shownHost_;
  Reader read_,workRead_;QTimer timer_;QLabel* status_{};QPushButton* refresh_{};QPushButton* mapMode_{};QPushButton* tableMode_{};QStackedWidget* pages_{};QTableWidget* table_{};
  PeerMapWidget* map_{};QLabel* legend_{};QFrame* detail_{};QLabel* detailTitle_{};QLabel* detailValue_{};QLabel* detailSentence_{};QLabel* detailRows_{};QLabel* detailHint_{};PeerExchangeBars* exchanges_{};
  QJsonArray snapshot_;std::vector<PeerFacts> facts_;QSet<qint64> workPeers_;QString workError_;std::function<qint64()> clock_;bool busy_{},asked_{},haveSnapshot_{},workKnown_{},filling_{};
