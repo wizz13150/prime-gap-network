@@ -105,10 +105,10 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   page.press(0); page.press(1);
   check(page.sent.slice(-2).join() === '{"event":"export-open","saved":1},{"event":"export-folder","saved":1}', "Open file opens another file: " + page.sent.slice(-2));
 
-  // Disclosure delays: a small question, however long the chain.
+  // Disclosure delays: a small question, however long the chain. The matrix of the same reports is drawn too.
   const sent = [], box = {dataset: {view: "delays"}, closest: () => null}, wide = {addEventListener() {}, chrome: {webview: {}}};
-  const live = wide.pgnLive = {status: "ready", generation: 4, meta: {height: 60000, waiting: 0}, rows: Array.from({length: 200000}, (_, i) => ({registered: 1 + Math.floor(i / 4), settled: 3 + Math.floor(i / 4) + i % 5}))};
-  Object.assign(wide, {pgnNumber: new Intl.NumberFormat("en-US"), pgnPlace: String});
+  const live = wide.pgnLive = {status: "ready", generation: 4, meta: {height: 60000, waiting: 0}, origin: 0n, end: 200000n, rows: Array.from({length: 200000}, (_, i) => ({a: BigInt(i), b: BigInt(i + 1), registered: 1 + Math.floor(i / 4), settled: 3 + Math.floor(i / 4) + i % 5}))};
+  Object.assign(wide, {pgnNumber: new Intl.NumberFormat("en-US"), pgnPlace: String, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast});
   const from = html.lastIndexOf("<script>", html.indexOf("function delays()")) + 8;
   new Function("window", "document", "byId", "fmt", "lensSend", html.slice(from, html.indexOf("</script>", from)))(wide, {querySelectorAll: () => [box]}, () => bare(), wide.pgnNumber,
     (event, extra) => { sent.push(JSON.stringify({event, ...extra})); return true; });
@@ -118,6 +118,9 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   live.delayNull = {key: JSON.parse(sent[0] || "{}").key, blocks: 3, drift: {}, clustering: {}};
   wide.pgnLiveViews();
   check(/Too few registration blocks/.test(box.innerHTML), "a chain too short waits for a comparison that will not come");
+  box.dataset.view = "matrix";
+  wide.pgnLiveViews();
+  check(/Bands × block spans/.test(box.innerHTML), "the matrix of a long chain is not drawn: " + String(box.innerHTML).slice(0, 200));
 }
 // Rows of published gaps: [height, kind, request, lower prime, gap]; three of them Gold.
 const rows = []; let seed = 7;
@@ -195,6 +198,54 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
   check(!win.pgnLessons.state().answered, "lesson: a wrong answer is accepted");
   win.pgnLessons.answerNow(best.merit.toFixed(2));
   check(win.pgnLessons.state().answered, "lesson: the right answer is refused");
+
+  // A long chain: 130,000 tickets, each in its block. A list handed over as the arguments of a call stops the browser past
+  // some 100,000 values (Alex, 24 Dec 2026: the matrix and the delays), so every view is drawn from the page itself.
+  {
+    const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8"), N = 130000, W = 1000000000n, O = 1000000000000n;
+    const block = mark => { const at = html.indexOf(mark), from = html.lastIndexOf("<script>", at) + 8; check(at > 0, "the page has no " + mark); return html.slice(from, html.indexOf("</script>", at)); };
+    const start = i => O + BigInt(i) * W, hash = i => i.toString(16).padStart(64, "0");
+    Object.assign(context.pgnLive || win.pgnLive, {status: "ready", generation: 1, end: start(N), origin: O, unit: W, cells: BigInt(N), covered: BigInt(N) * W,
+      meta: {genesis: "ab".repeat(32), range_origin: String(O), ticket_width: String(W), range_limit: "9999999999999999", height: N, waiting: 0, disclosed: N},
+      rows: Array.from({length: N}, (_, i) => ({a: start(i), b: start(i + 1), registered: i + 1, settled: Math.min(N, i + 2 + i % 3), audits: ["passed", "passed"], passed: true, ticket: String(i + 1), request: hash(i), root: hash(i), owner: ""}))});
+    const S = win.pgnScience.store.chain;
+    context.exports = {"firsts-csv": ["firsts.csv", "text/csv", "Gap\n2\n"]};
+    vm.runInContext(block('const C = {mine:'), context, {filename: "number-lens.html"});
+    check(win.pgnScience.store.chain !== S, "the views of the page itself did not load");
+    win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation: 1, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
+      rows: Array.from({length: N}, (_, i) => [i + 1, i % 5 ? "near" : "gold", hash(i), String(start(i) + BigInt(1 + 2 * (i * 7919 % 400000000))), 600 + 2 * (i * 31 % 400)])});
+    let long = 0;
+    for (const id of listed) {
+      context.current = {view: [id]}; bodies[id + "-body"] = undefined;
+      const began = performance.now();
+      try { win.pgnScienceShow(id); } catch (error) { check(false, `${id} with a long chain: ${error.message}`); continue; }
+      const drawnHere = bodies[id + "-body"]?.innerHTML || "", wrong = /could not be drawn: ([^<]*)/.exec(drawnHere);
+      check(!wrong, `${id} with a long chain: ${wrong?.[1]}`);
+      if (drawnHere && !wrong) long++;
+      if (process.env.PGN_LENS_TIMES) console.log(id, Math.round(performance.now() - began), "ms", drawnHere.length);
+    }
+    // Exact checks finds the report of every gap in one walk: none is missing, then exactly the two taken away.
+    const checked = () => { context.current = {view: ["method"]}; win.pgnScienceShow("method"); return /([\d,]+ gaps?) comes? from a ticket whose report is not revealed yet: ([^.]*)/.exec(bodies["method-body"].innerHTML)?.slice(1).join(" · "); };
+    const all = win.pgnLive.rows;
+    check(checked() === undefined, "a gap is said to have no report: " + checked());
+    win.pgnLive.rows = all.filter((r, i) => i !== 6 && i !== N - 1);
+    check(checked() === "2 gaps · ticket 7, ticket " + win.pgnNumber.format(N), "the gaps without a report are not found: " + checked());
+    win.pgnLive.rows = all;
+    // The two views Horizon feeds with one point per ticket.
+    for (const [mark, show, view] of [["window.pgnMeritsData = ", "pgnMeritsShow", "merits-body"], ["window.pgnScaleLiveShow = ", "pgnScaleLiveShow", "scale-live-body"]]) {
+      const parts = {}, page = {addEventListener() {}, pgnNumber: win.pgnNumber, pgnPlace: win.pgnPlace, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnLensChannel: () => true, pgnLensRole: "full_node"};
+      const get = id => parts[id] ??= Object.assign(element(), {value: /source/.test(id) ? "chain" : ""});
+      new Function("window", "document", "console", block(mark))(page, {getElementById: get, addEventListener() {}, createElement: element}, {error: e => check(false, view + " with a long chain: " + e)});
+      try {
+        page.pgnLensChannel({channel: "merits", schema: "PGN_NUMBER_LENS_MERITS_V1", source: "chain", status: "too_few", tickets: N, mean: [], points: Array.from({length: N}, (_, i) => [i + 1, 20 + i % 90 / 10]),
+          gaps: Array.from({length: N}, (_, i) => 900 + 2 * (i % 90)), lowers: Array.from({length: N}, (_, i) => String(start(i) + 1n))});
+        page[show]();
+      } catch (error) { check(false, view + " with a long chain: " + error.message); }
+      check(/<svg/.test(parts[view]?.innerHTML), view + " is not drawn with a long chain");
+    }
+    check(!/\(\.\.\.live\.rows/.test(html), "the reports are handed over one by one as arguments");
+    check(long >= drawnViews, `only ${long} views are drawn with a long chain`);
+  }
 
   if (failures.length) { console.error(`FAIL number lens page logic: ${failures.length} problems\n- ` + failures.join("\n- ")); process.exit(1); }
   console.log(`PASS number lens page logic: ${drawnViews} views of the common script drawn, chart window and detail, ${lessons.length} lessons`);
