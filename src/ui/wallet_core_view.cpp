@@ -277,6 +277,7 @@ public:
   runtime_->onLinkState=[this](pgn::wallet::CoreLinkState state,const QString& detail){
    const auto key=pgn::wallet::coreLinkKey(state);
    setProperty("pgn_core_link_state",key);setProperty("pgn_core_link_detail",detail);
+   if(state!=pgn::wallet::CoreLinkState::Ready)networkExplorer_->nodeQuiet();
    auto history=property("pgn_core_link_transitions").toJsonArray();
    const QJsonObject event{{"state",key},{"detail",detail},{"observed_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}};
    history.append(event);
@@ -303,6 +304,7 @@ public:
    setProperty("pgn_chain_size_bytes",anchor?runtime_->property("pgn_chain_size_bytes"):QVariant{});
    if(anchor&&goldStatus_.observe(*anchor))networkDone_.clear();
    if(observe)observe(anchor);
+   if(anchor)networkExplorer_->nodeAnswered();
    refreshBlockStorage(anchor);
    if(anchor&&anchor->tipHash!=networkDone_&&!networkBusy_)refreshNetwork(anchor->owner);
    if(anchor)metrics_->observeTip(anchor->genesis,anchor->tipHash,anchor->height);

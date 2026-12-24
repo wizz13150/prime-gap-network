@@ -15,6 +15,34 @@
 
 namespace pgn::wallet {
 
+// What a page of the work says of its tickets, without what may change while nothing moves: hours, previews, counters.
+// Two pages with the same face show the same tickets at the same stage.
+inline QJsonObject publicWorkFace(const QJsonObject& state, const QJsonArray& audits)
+{
+    const auto keep = [](const QJsonObject& from, std::initializer_list<const char*> names) {
+        QJsonObject kept;
+        for (const char* name : names)
+            if (const auto value = from.value(QLatin1String(name)); !value.isUndefined()) kept.insert(QLatin1String(name), value);
+        return kept;
+    };
+    auto face = keep(state, {"genesis", "height", "bestblockhash", "active_lease_count", "ticket_page_revision"});
+    QJsonArray leases, checks;
+    for (const auto& value : state.value("leases").toArray())
+        leases.append(keep(value.toObject(), {"request", "ticket_request", "ticket_number", "miner_script", "source", "state",
+                                              "settlement_height", "report_root", "report_staged", "audited", "started"}));
+    for (const auto& value : audits) {
+        const auto audit = value.toObject();
+        auto one = keep(audit, {"request_id", "ticket_request", "audited"});
+        QJsonArray jobs;
+        for (const auto& job : audit.value("jobs").toArray()) jobs.append(keep(job.toObject(), {"actor", "state", "expired"}));
+        one.insert("jobs", jobs);
+        checks.append(one);
+    }
+    face.insert("leases", leases);
+    face.insert("audits", checks);
+    return face;
+}
+
 // Unsettled reports exist only on the node that received them. Confirmed tickets
 // come from the chain, so every node at one head lists the same confirmed rows.
 // A node returns its unsettled rows first, followed by the confirmed rows.
@@ -232,6 +260,30 @@ public:
     bool holds(const Span& span) const { return span.count == 0 || span.offset + span.count <= m_base.confirmed.size(); }
     qint64 sourceOffset(const Span& span) const { return m_base.pending.size() + span.offset; }
     QList<PublicWorkSource::Row> held(const Span& span) const { return m_base.confirmed.mid(span.offset, span.count); }
+
+    // Every ticket read, with its audits: the list of a view that shows them all at once. No report goes with them.
+    QJsonObject everything() const
+    {
+        QJsonArray leases, audits;
+        QSet<QString> shown;
+        const auto show = [&](const PublicWorkSource::Row& row) {
+            const auto id = row.lease.value("request").toString();
+            if (shown.contains(id)) return;
+            shown.insert(id);
+            leases.append(row.lease);
+            if (!row.audit.isEmpty()) audits.append(row.audit);
+        };
+        for (const auto& row : m_pending) show(row);
+        for (const auto& row : m_base.confirmed) show(row);
+        auto state = m_base.view.value("state").toObject();
+        state.insert("leases", leases);
+        state.insert("audits", audits);
+        state.insert("lease_offset", 0);
+        if (!m_revision.isEmpty()) state.insert("ticket_page_revision", m_revision);
+        if (m_partial) state.remove("active_lease_count");
+        else state.insert("active_lease_count", m_base.confirmedTotal() + m_pending.size());
+        return state;
+    }
 
     QJsonObject page(int offset, int limit, const QList<PublicWorkSource::Row>& confirmed) const
     {
