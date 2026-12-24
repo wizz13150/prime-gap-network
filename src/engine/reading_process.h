@@ -29,19 +29,13 @@ struct ReadingAnswer {
 inline void readProgram(QObject* owner, const QString& program, const QStringList& arguments, int timeoutMs, qint64 mostBytes,
                         std::function<void(ReadingAnswer)> answer)
 {
-    auto* application = QCoreApplication::instance();
-    if (!application) return;
-    // Its own threads: a long calculation of another tab never delays these readings, nor the reverse. They belong to the
-    // application, so that a start Windows never answers is covered by the guard that ends a closing Horizon (ExitGuard).
-    static QPointer<QThreadPool> readers;
-    if (!readers) {
-        readers = new QThreadPool(application);
-        readers->setMaxThreadCount(4);
-    }
+    // Its own threads: a long calculation of another tab never delays these readings, nor the reverse.
+    static QThreadPool readers;
+    readers.setMaxThreadCount(4);
     auto stopped = std::make_shared<std::atomic_bool>(false);
     auto* asked = new QObject(owner);
     QObject::connect(asked, &QObject::destroyed, asked, [stopped] { stopped->store(true); }, Qt::DirectConnection);
-    readers->start([=, asked = QPointer<QObject>(asked), answer = std::move(answer)] {
+    readers.start([=, asked = QPointer<QObject>(asked), answer = std::move(answer)] {
         ReadingAnswer result;
         if (!stopped->load()) {
             QProcess process;
