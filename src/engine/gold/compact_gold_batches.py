@@ -463,7 +463,8 @@ class CompactGoldBatches:
                         self._index_piece(db, g.genesis, block, -1, rows, piece)
                     db.execute("""DELETE FROM compact_gold_placed_batches WHERE genesis=? AND rowid NOT IN
                                   (SELECT rowid FROM compact_gold_placed_batches WHERE genesis=?
-                                   ORDER BY height DESC LIMIT ?)""", (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
+                                   ORDER BY height DESC,rowid DESC LIMIT ?)""",
+                               (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
                 else:
                     added = db.execute("INSERT OR IGNORE INTO compact_gold_placed_chunks VALUES (?,?,?,?,?)",
                                (g.genesis, block, first, height, bytes(piece)))
@@ -485,16 +486,6 @@ class CompactGoldBatches:
         slot = db.execute("INSERT INTO compact_gold_cover(genesis,block,first) VALUES (?,?,?)",
                           (genesis, block, first)).lastrowid
         db.executemany("INSERT INTO compact_gold_cover_members VALUES (?,?)", ((slot, r[0]) for r in rows))
-
-    def placed_relayed(self, floor, limit):
-        """The placed-batch pieces received from neighbours, from height floor on, newest first."""
-        try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
-                rows = db.execute("""SELECT piece FROM compact_gold_placed_batches WHERE genesis=? AND height>=?
-                                     ORDER BY height DESC LIMIT ?""", (self.gateway.genesis, floor, limit)).fetchall()
-        except sqlite3.Error as error:
-            raise CoreObservationError("Gold report batch unavailable") from error
-        return [bytes(piece) for (piece,) in rows]
 
     def placement_page(self, floor, after, limit, chunks):
         """Cyclic page of received pieces. Sort row ids only, without sorting the blobs."""

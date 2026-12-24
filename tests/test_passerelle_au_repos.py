@@ -137,6 +137,34 @@ class Store(test_depots_vivants.LiveDeposits):
             AutonomousRounds._staged(rounds)
             self.assertIsNone(getattr(self_reservations._KEPT, "open", None), "nothing stays open after the thread")
 
+    def test_a_cursor_left_half_read_holds_nothing(self):
+        """Taken out of its reading it fails aloud, and the next turn still sees what was written meanwhile."""
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+        count = "SELECT count(*) FROM compact_gold_deposits"
+        with self_reservations.kept_reads():
+            with self_reservations.reading(self.path) as first:
+                (before,), = first.execute(count)
+                left = first.execute("SELECT request_id FROM compact_gold_deposits")
+                left.fetchone()
+            with self.assertRaises(sqlite3.ProgrammingError):
+                left.fetchone()
+            self.add([(GENESIS, "ab" * 32, "late", "p", 1, b"new")])
+            with self_reservations.reading(self.path) as db:
+                self.assertIs(db, first)
+                self.assertEqual(db.execute(count).fetchall(), [(before + 1,)])
+
+    def test_two_placed_batches_of_one_height_leave_in_a_fixed_order(self):
+        batches = CompactGoldBatches(SimpleNamespace(genesis=GENESIS), self.path)
+        batches.MAX_PLACED_BATCHES = 2
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany("INSERT INTO compact_gold_placed_batches VALUES (?,?,?,?)",
+                           [(GENESIS, block * 32, 7, b"p") for block in ("cc", "aa", "bb")])
+        with patch.object(batches, "_keep_places"), patch.object(batches, "_index_piece"), \
+                patch("compact_gold_batches.rules_for", return_value=SimpleNamespace(report_audits_from=0)):
+            batches.keep_placed("dd" * 32, "ee" * 32, 6, None, [], b"p")
+        self.assertEqual([row for row, _ in batches.placement_page(0, 0, 9, False)], [2, 3], "the last two received")
+
     def test_a_failed_connection_is_never_used_again(self):
         with self_reservations.kept_reads():
             with self_reservations.reading(self.path) as first:
