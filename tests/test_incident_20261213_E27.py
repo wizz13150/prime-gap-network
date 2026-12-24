@@ -27,7 +27,7 @@ int main(int argc, char **argv)
     chart.setProperty("pgn_network_chart_instant_zoom", true);
     QJsonObject result;
     auto measure = [&](QString key, int cadence, int seconds, int change, int gap, int half=3600) {
-        QJsonArray points;
+        QJsonArray points, power;
         const qint64 origin = 1793550000;
         for (int i = 0; i <= 2*half; i += cadence) {
             if (i > half - gap && i < half) continue;
@@ -35,8 +35,9 @@ int main(int argc, char **argv)
             points.append(QJsonObject{{"time", origin+i}, {"height", i/cadence+1},
                 {"merit_target_q16", 1802240}, {"window_seconds", seconds},
                 {"reported_positions", QString::number(rate*seconds)}});
+            power.append(QJsonObject{{"time", origin+i}, {"seconds", seconds}, {"rate", rate}});
         }
-        chart.setSnapshot({{"points", points}, {"window_seconds", seconds}, {"span_seconds", 2*half}});
+        chart.setSnapshot({{"points", points}, {"window_seconds", seconds}, {"span_seconds", 2*half}, {"power", power}});
         for (int zoom = 0; zoom < 2; ++zoom) {
             chart.grab();
             auto bounds = chart.property("pgn_rate_plot_bounds").toList();

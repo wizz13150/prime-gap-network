@@ -25,6 +25,39 @@
 #include <stdexcept>
 using namespace pgn::ui;
 static void require(bool okay,const char* message){if(!okay)throw std::runtime_error(message);}
+// The hub adds the power of the cards to what the Core gives. Here one reading per point, at the rate the test chose.
+static QJsonObject withPower(QJsonObject snapshot){
+    QJsonArray power;
+    for(const auto& value:snapshot.value("points").toArray()){
+        const auto point=value.toObject();const auto seconds=point.value("window_seconds").toDouble();
+        if(point.value("height").toInteger()==0)continue;
+        power.append(QJsonObject{{"time",point.value("time")},{"seconds",seconds},{"rate",seconds>0?QJsonValue(point.value("reported_positions").toString().toDouble()/seconds):QJsonValue(QJsonValue::Null)}});
+    }
+    snapshot.insert("power",power);
+    snapshot.insert("power_now",power.isEmpty()?QJsonValue(QJsonValue::Null):power.last().toObject().value("rate"));
+    return snapshot;
+}
+// The power is asked at regular times up to now, whatever the blocks do.
+static void powerReadings(){
+    std::function<void(QJsonObject,QString)> answer;
+    NetworkMetricsHub hub([&](int,auto callback){answer=std::move(callback);});
+    const auto now=QDateTime::currentSecsSinceEpoch();std::vector<qint64> asked;
+    hub.readPower=[&](const std::vector<qint64>& times){asked=times;std::vector<std::optional<double>> out(times.size(),2.2e12);out.front().reset();return out;};
+    std::unique_ptr<QWidget> view(createNetworkMetricsView(&hub));view->resize(1100,400);view->show();QApplication::processEvents();
+    hub.refresh();
+    // The last block is five hours old and brought nothing: every card works.
+    QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",now-86400+i*34200},{"height",i+1},{"gold_count",i+1},{"hash",QString(64,QChar(u'a'+i))},
+        {"merit_target_q16",28*65536},{"window_seconds",600},{"reported_positions","0"},{"audited_positions","0"}});
+    require(bool(answer),"The hub asked nothing");
+    answer(QJsonObject{{"height",3},{"bestblockhash",QString(64,'c')},{"points",points},{"span_seconds",86400}},{});QApplication::processEvents();
+    require(asked.size()>200&&asked.size()<=256&&asked.front()>=now-86400&&asked.back()>=now,"The power is not read over the whole period up to now");
+    const auto shown=view->property("pgn_network_metrics_snapshot").toJsonObject();
+    require(shown["power_now"].toDouble()==2.2e12&&shown["power"].toArray().first().toObject()["rate"].isNull(),"A time without a reading must stay without one");
+    bool said=false;for(auto* label:view->findChildren<QLabel*>())said=said||(label->text().contains("Network power 2.2 Tpos/s")&&label->text().contains("no block since"));
+    require(said,"A long wait for a block changed the power shown");
+    auto* chart=view->findChild<QWidget*>("pgn-wallet-network-chart");view->grab();
+    require(chart->property("pgn_rate_plot_bounds").toList()[1].toDouble()>=double(now)*1000.,"The curve stops at the last block");
+}
 // Alex, 10 Dec 2026: the axis said 17:46 where the bubble said 18:46. A sample ending on a block is placed at that
 // block's own time (its median time past is about an hour behind on a 10-minute chain); the caption follows, in this
 // computer's time or in UTC.
@@ -74,7 +107,7 @@ static void youngChain(){
 }
 int main(int argc,char** argv){
     QApplication app(argc,argv);app.setStyleSheet(dataPanelStyle()+HorizonWorkspaceControlStyle());std::deque<std::pair<int,std::function<void(QJsonObject,QString)>>> pending;
-    blockTimes();youngChain();
+    blockTimes();youngChain();powerReadings();
     NetworkMetricsHub hub([&](int span,auto callback){pending.push_back({span,std::move(callback)});});
     auto* home=createNetworkMetricsView(&hub);auto* history=createNetworkMetricsView(&hub);
     home->resize(700,260);history->resize(1100,600);home->show();history->show();app.processEvents();
@@ -89,7 +122,7 @@ int main(int argc,char** argv){
     home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();  // the checks below start from the measured values alone
     QJsonArray points;for(int i=0;i<3;++i)points.append(QJsonObject{{"time",1793550000+i*300},{"height",i+1},
         {"gold_count",i},{"hash",QString(64,QChar(u'a'+i))},{"merit_target_q16",28*65536+i*137},{"window_seconds",600},{"reported_positions","600000000000000"},{"audited_positions","200000000000000"}});
-    QJsonObject snapshot{{"height",3},{"bestblockhash",QString(64,'c')},{"points",points}};
+    auto snapshot=withPower({{"height",3},{"bestblockhash",QString(64,'c')},{"points",points}});
     auto answer=[&](QJsonObject value,QString error={}){auto callback=std::move(pending.front().second);pending.pop_front();callback(value,error);app.processEvents();};
     answer(snapshot);if(!pending.empty())answer(snapshot);
     require(networkGoldCount(snapshot)==2,"Primary Gold count must not be the coordination ledger height");
@@ -102,19 +135,21 @@ int main(int argc,char** argv){
     zeroPoints.replace(2,zeroLast);
     auto zeroSnapshot=snapshot;
     zeroSnapshot.insert("points",zeroPoints);
+    // Nobody works any more: a real zero.
+    zeroSnapshot=withPower(zeroSnapshot);
     const auto freshZero=networkMetricsCaption(zeroSnapshot,{},sampleEnd.addSecs(120));
-    require(freshZero.contains("Chain hashrate through 1 Nov 16:30 UTC")&&
-            !freshZero.contains("Historical")&&freshZero.contains("No positions reported"),
-            "A real zero must remain visible and dated");
+    require(freshZero.contains("Network power 0 pos/s")&&freshZero.contains("last block 1 Nov 16:30 UTC"),
+            "A real zero must remain visible beside the time of the last block");
     const auto oldZero=networkMetricsCaption(zeroSnapshot,{},sampleEnd.addSecs(16*3600));
-    require(oldZero.contains("Historical chain hashrate through")&&oldZero.contains("No positions reported"),
-            "A stale zero must carry the age context of the historical sample");
+    require(oldZero.contains("no block since 1 Nov 16:30 UTC"),
+            "A long wait for a block must be said");
     zeroLast.remove("reported_positions");
     zeroPoints.replace(2,zeroLast);
     auto unavailable=zeroSnapshot;
     unavailable.insert("points",zeroPoints);
+    unavailable.insert("power_now",QJsonValue::Null);
     const auto unknown=networkMetricsCaption(unavailable,{},sampleEnd.addSecs(16*3600));
-    require(unknown.contains("Chain hashrate unavailable")&&!unknown.contains("No positions reported"),
+    require(unknown.contains("Network power no reading")&&!unknown.contains("0 pos/s"),
             "A missing reading must never be shown as zero");
     auto malformed=snapshot;auto badPoints=points;auto bad=badPoints.last().toObject();bad.remove("gold_count");badPoints.replace(2,bad);malformed.insert("points",badPoints);
     require(!networkGoldCount(malformed)&&networkMetricsCaption(malformed,{}).contains("unavailable"),"Absent Gold data invented a count");
@@ -133,22 +168,24 @@ int main(int argc,char** argv){
     };
     hub.refresh();
     answer(zeroSnapshot);
-    require(shows(home,"Historical chain hashrate")&&shows(history,"No positions reported"),
-            "Both Wallet charts must expose stale zero in the visible caption");
+    require(shows(home,"Network power 0 pos/s")&&shows(history,"no block since"),
+            "Both Wallet charts must show a real zero in the visible caption");
     require(home->property("pgn_network_metrics_snapshot").toJsonObject().value("points").toArray()==
             zeroSnapshot.value("points").toArray(),"Historical zero samples must be preserved");
     hub.refresh();
     answer(snapshot);
     QJsonObject reported{{"scope","gateway_signed_search_reports"},{"window_seconds",600},
         {"coverage_seconds",2},{"reports",1},{"reported_positions","600000000000000"}};
+    // One power on the screen: what a node received lately is a detail, in the bubble.
+    auto told=[](QWidget* view,const QString& text){const auto labels=view->findChildren<QLabel*>();return std::any_of(labels.begin(),labels.end(),[&](const auto* label){return label->toolTip().contains(text);});};
     hub.observeGatewaySearch(QString(64,'b'),reported);
-    require(!shows(home,"Gateway sample"),"Observation for a different branch changed the graph");
+    require(!told(home,"Reports this node received"),"Observation for a different branch changed the graph");
     hub.observeGatewaySearch(QString(64,'c'),reported);
-    require(shows(home,"Gateway sample warming up")&&shows(history,"Gateway sample warming up"),
+    require(told(home,"counting since 2 s")&&told(history,"counting since 2 s"),
         "Paired graph views presented partial observations as a complete window");
     reported.insert("coverage_seconds",600);
     hub.observeGatewaySearch(QString(64,'c'),reported);
-    require(shows(home,"Gateway reports")&&shows(history,"Gateway reports"),"Verified gateway observation is missing");
+    require(told(home,"received in the last 10 min: 1 Tpos/s")&&told(history,"received in the last 10 min")&&!shows(home,"received"),"Verified gateway observation is missing");
     require(home->property("pgn_network_metrics_snapshot").toJsonObject().value("points").toArray()==points,
         "Gateway observation changed the confirmed history");
     hub.observeGatewaySearch(QString(64,'c'),{});
@@ -165,7 +202,7 @@ int main(int argc,char** argv){
         const auto frame=walletChart->property("pgn_network_chart_geometry").toJsonArray();
         require(frame.size()==1,"Wallet balances must expose exactly one plot");
         const auto geometry=frame[0].toObject();
-        require(geometry["lower_axis"].toString().contains("hashrate")&&geometry["upper_axis"].toString().contains("difficulty"),
+        require(geometry["lower_axis"].toString().contains("power")&&geometry["upper_axis"].toString().contains("difficulty"),
                 "Wallet chart band units are swapped or absent");
         require(geometry["horizontal_ticks"].toInt()>=2,"Wallet chart lost regular time graduations");
         return QRectF(geometry["x"].toDouble(),geometry["y"].toDouble(),geometry["width"].toDouble(),geometry["height"].toDouble());
@@ -200,7 +237,7 @@ int main(int argc,char** argv){
         const auto hover=walletChart->property("pgn_network_chart_hover").toJsonObject();
         require(hover["sample_index"].toInt()==1&&hover["reported_positions"]==points[1].toObject()["reported_positions"],
                 "Wallet hover did not retain an actual observation");
-        require(!hoverText().contains("Average hashrate")&&hoverText().contains("Measured:")&&hoverText().contains("Exact target")&&hoverText().contains("Audited:"),
+        require(!hoverText().contains("Average:")&&hoverText().contains("Network power:")&&hoverText().contains("Exact target")&&hoverText().contains("Audited:"),
                 "Wallet tooltip must show the measurement alone while smoothing is off");
         const auto drawn=walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject();
         require(drawn["raw_points"].toInt()==3&&drawn["smoothed_points"].toInt()==0,
@@ -240,7 +277,7 @@ int main(int argc,char** argv){
         noisy.append(point);
     }
     auto noisySnapshot=snapshot;noisySnapshot.insert("points",noisy);
-    noisySnapshot.insert("span_seconds",3600);noisySnapshot.insert("window_seconds",600);
+    noisySnapshot.insert("span_seconds",3600);noisySnapshot.insert("window_seconds",600);noisySnapshot=withPower(noisySnapshot);
     hub.refresh();answer(noisySnapshot);draw(home);
     mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
     const auto measured=walletChart->property("pgn_network_chart_hover").toJsonObject();
@@ -255,7 +292,7 @@ int main(int argc,char** argv){
     const auto filtered=walletChart->property("pgn_network_chart_hover").toJsonObject();
     require(filtered["visible_rate"].toDouble()==2e12&&filtered["smoothed_rate"].toDouble()>1.0e12&&filtered["smoothed_rate"].toDouble()<1.1e12,
             "Smoothing must add an attenuated estimate beside the measurement, never replace it");
-    require(hoverText().contains("Measured:")&&hoverText().contains("Average hashrate"),
+    require(hoverText().contains("Network power:")&&hoverText().contains("Average:"),
             "Wallet tooltip conflates exact and smoothed values");
     require(drawnPoints()["raw_points"].toInt()==21&&drawnPoints()["smoothed_points"].toInt()==21&&bounds()==rawBounds,
             "Smoothing removed measured points or moved their scale");
@@ -302,6 +339,7 @@ int main(int argc,char** argv){
     dailySnapshot.insert("span_seconds",86400);
     dailySnapshot.insert("window_seconds",600);
     dailySnapshot.insert("points",daily);
+    dailySnapshot=withPower(dailySnapshot);
     answer(dailySnapshot);
     require(homeDay->isChecked()&&!week->isChecked(),"Wallet period selector and shared snapshot diverged");
     home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();
@@ -338,7 +376,7 @@ int main(int argc,char** argv){
     QJsonArray dense;for(int i=0;i<256;++i){auto point=points[0].toObject();point.insert("time",1793550000+i*60);point.insert("height",i+1);point.insert("merit_target_q16",28*65536+i);dense.append(point);}
     auto render=[&](QWidget* view){app.processEvents();QImage image(view->size(),QImage::Format_ARGB32);image.fill(Qt::transparent);view->render(&image);return image;};
     hub.refresh();answer(QJsonObject{{"height",256},{"points",dense}});render(home);require(walletChart->property("pgn_network_chart_geometry").toJsonArray()[0].toObject().value("samples")==256,"Dense bounded history lost source points");require(walletChart->property("pgn_network_chart_hover").toJsonObject().isEmpty(),"Changed snapshot retained old sample hover");
-    hub.refresh();answer(QJsonObject{{"height",1},{"points",QJsonArray{points.first()}}});render(home);require(walletChart->property("pgn_rate_plot_bounds").toList()[3].toDouble()>0,"Single-sample rate is degenerate");
+    hub.refresh();answer(withPower({{"height",1},{"points",QJsonArray{points.first()}}}));render(home);require(walletChart->property("pgn_rate_plot_bounds").toList()[3].toDouble()>0,"Single-sample rate is degenerate");
     auto genesisPoint=points.first().toObject();
     genesisPoint.insert("height",0);
     genesisPoint.insert("time",1793400000);
@@ -389,7 +427,7 @@ int main(int argc,char** argv){
         };
         require(geometry()["merit_source"].toString()=="samples"&&geometry()["merit_values_in_view"].toInt()==133,
                 "Without an archive the difficulty band must show the Core's samples");
-        require(geometry()["upper_axis"].toString().contains("difficulty")&&geometry()["lower_axis"].toString().contains("hashrate")
+        require(geometry()["upper_axis"].toString().contains("difficulty")&&geometry()["lower_axis"].toString().contains("power")
                 &&band("merit_band").top()>band("rate_band").bottom()&&band("merit_band").top()-band("rate_band").bottom()<=12.
                 &&band("merit_band").left()==band("rate_band").left()&&band("merit_band").width()==band("rate_band").width()
                 &&band("rate_band").height()>2.*band("merit_band").height(),
@@ -434,7 +472,7 @@ int main(int argc,char** argv){
                 &&exact.contains("sample_index"),"The pointer must read the exact block and the nearest measured sample");
         auto spoken=chart->property("pgn_network_chart_hover_text").toString();
         require(spoken.contains("Block 7000")&&spoken.contains("Exact target: 2043961 / 65536")&&spoken.contains("In this pixel")
-                &&spoken.contains("Measured:"),"The bubble must name the block, its exact target and what shares its pixel");
+                &&spoken.contains("Network power:"),"The bubble must name the block, its exact target and what shares its pixel");
         const auto beside=hoverTime(double(origin+qint64(missing)*28));
         require((beside["block_height"].toInt()==missing-1||beside["block_height"].toInt()==missing+1)&&beside["block_difficulty"].toString()!="0",
                 "A block without a difficulty must never be read as zero");

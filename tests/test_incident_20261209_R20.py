@@ -20,9 +20,10 @@ class NetworkWhileIdle(unittest.TestCase):
                 rows = views[mode]['panel']
                 self.assertTrue(rows['available'])
                 self.assertFalse(rows['delayed'])
-                self.assertEqual(rows['Registered operators'], '17')
+                self.assertNotIn('Registered operators', rows)  # nobody registers on this chain: always 0
+                self.assertEqual(rows['Miners so far'], '3')
                 self.assertEqual(rows['Reporting miners'], '2')
-                self.assertEqual(rows['Reported search'], '2 Tpos/s')
+                self.assertEqual(rows['Network power'], '2 Tpos/s')
                 self.assertEqual(rows['Reports pending'], '4')
                 self.assertEqual(rows['Audits available'], '2')
                 self.assertEqual(rows['Gold'], '—')

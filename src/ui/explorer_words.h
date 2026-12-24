@@ -51,7 +51,7 @@ inline const QVector<ExplorerWord>& explorerWords(){
         {"Settled","The report and both audits of a ticket are written in a block. Its rosettes can then be paid."},
         {"Rosette pot","Coins set aside by the Gold blocks for the rosettes. All the rosettes of a colour in one block share the pot of that colour equally."},
         {"Audit pot","Coins set aside for the audits, paid every week."},
-        {"Network power","Numbers searched per second by everybody, approximate (≈): the ranges settled in the last three hours, divided by those three hours. A range settled late counts late."},
+        {"Network power","Numbers searched per second by all the graphics cards at work: the ranges each miner started in an hour, divided by that time. For blocks older than the tickets read by this computer: the ranges settled in the three hours before, divided by those three hours."},
         {"Best for this length","The highest merit anyone has found for a gap of exactly this length, from the public Prime Gap List. It is not the world record of all gaps."},
         {"Block hash","The fingerprint of a block. Two blocks never have the same one: it is what to compare or to share."}};
     return words;

@@ -60,7 +60,7 @@ int main(int argc,char** argv){
     QJsonObject networkPacket{{"bits",68},{"minimum_gap",954},{"start","150000000000000000000"},{"end","150000200000000000000"},{"network_admission",QJsonObject{{"schema","PGN_NORMAL_MINER_ADMISSION_OBSERVATION_V1"},{"state","ready"},{"available",true},{"age_seconds",0},{"status",QJsonObject{{"schema","PGN_NORMAL_MINER_JOIN_STATUS_V1"},{"genesis",QString(64,'a')},{"parent",QString(64,'b')},{"network_summary",observedNetwork}}}}}};
     auto qualified=pgn::ui::networkMiningSummary(networkPacket);require(qualified.value("available")==true&&qualified.value("rows").toArray().size()==5);require(!pgn::ui::networkMiningSummary(networkPacket,90001).value("available").toBool());
     // The minutes are whole, and the title follows the window the gateway really gives.
-    for(const auto& [seconds,title]:QList<QPair<int,QString>>{{600,"Network \u00b7 last 10 min"},{629,"Network \u00b7 last 10 min"},{20,"Network \u00b7 last 1 min"},{3599,"Network \u00b7 last 60 min"},{3600,"Network \u00b7 last 1 h 0 min"},{7260,"Network \u00b7 last 2 h 1 min"}}){
+    for(const auto& [seconds,title]:QList<QPair<int,QString>>{{600,"Network \u00b7 last 10 min"},{629,"Network \u00b7 last 10 min"},{30,"Network \u00b7 last 1 min"},{3599,"Network \u00b7 last 60 min"},{3600,"Network \u00b7 last 1 h 0 min"},{7260,"Network \u00b7 last 2 h 1 min"}}){
         auto packet=networkPacket;auto admission=packet.value("network_admission").toObject();auto joined=admission.value("status").toObject();auto summary=observedNetwork;summary.insert("window_seconds",seconds);
         joined.insert("network_summary",summary);admission.insert("status",joined);packet.insert("network_admission",admission);
         require(pgn::ui::networkMiningSummary(packet).value("available")==true);
@@ -92,6 +92,27 @@ int main(int argc,char** argv){
      view.presentNetworkGoldState(gold);render();require(valueOf("Active miners")=="4321");
      searching.insert("searching_tickets",4400);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")=="4321 · 4400 tickets");
      searching.insert("searching_tickets",0);searching.insert("searching_miners",0);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")==reporting);}
+    // Robert, 24 Dec 2026: "Registered operators" read 0 while the miners worked. No line of this chain may do it again.
+    {auto packet=networkPacket;auto admission=packet.value("network_admission").toObject();auto joined=admission.value("status").toObject();auto summary=observedNetwork;
+     // What the Core counts on a chain without registration, between two blocks.
+     summary.insert("registered_operators",0);summary.insert("reporting_operators_in_window",0);summary.insert("reported_positions","0");
+     joined.insert("network_summary",summary);admission.insert("status",joined);packet.insert("network_admission",admission);
+     pgn::ui::MiningSessionSummary view;view.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}");view.resize(420,780);view.show();
+     const auto render=[&]{app.processEvents();QPixmap image(view.size());view.render(&image);return image;};
+     const auto valueOf=[&](const QString& label){for(const auto& item:view.property("pgn_summary_layout_regions").toJsonArray()){const auto row=item.toObject();if(row.value("label")==label)return row.value("text").toString();}return QString{};};
+     const auto zero=[&]{for(const auto& item:view.property("pgn_network_summary_regions").toJsonArray()){const auto row=item.toObject();const auto text=row.value("value").toString();
+         if(row.value("label")!="Audits available"&&(text=="0"||text.startsWith("0 ")))return row.value("label").toString();}return QString{};};
+     view.present(measuredScope,scope,packet);render();
+     require(valueOf("Registered operators").isEmpty()&&valueOf("Miners so far")=="—"&&valueOf("Network power")=="no reading"&&valueOf("Reporting miners")=="—"&&zero().isEmpty());
+     QJsonObject working{{"height",10},{"gold_blocks",3},{"genesis",""},{"searching_miners",4},{"searching_tickets",8}};
+     view.presentNetworkGoldState(working);view.presentNetworkPower(2.195e12,-1);render();
+     require(valueOf("Active miners")=="4 \u00b7 8 tickets"&&valueOf("Network power")=="≈ 2.2 Tpos/s"&&valueOf("Miners so far")=="—"&&valueOf("Network")=="Network \u00b7 now"&&zero().isEmpty());
+     // Never fewer miners since the beginning than now.
+     view.presentNetworkPower(2.195e12,3);render();require(valueOf("Miners so far")=="4"&&zero().isEmpty());
+     view.presentNetworkPower(2.195e12,7);render();require(valueOf("Miners so far")=="7"&&zero().isEmpty());
+     view.presentNetworkPower({},7);render();require(valueOf("Network power")=="no reading"&&zero().isEmpty());
+     if(argc>1){view.presentNetworkPower(2.195e12,7);require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("network-power-and-miners.png")));}
+    }
     view.presentNetworkTicketCounts(-1,-1);render();
     if(argc>1)require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("rosettes-and-measured-search.png")));
     view.findChild<QPushButton*>("pgn-summary-history")->click();render();require(valueOf("Silver")=="—"&&valueOf("Avg search/range")=="—");

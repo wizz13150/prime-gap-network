@@ -87,6 +87,7 @@ public:
  }
  void observeNetworkMetrics(QWidget* owner,std::function<void(const QJsonObject&,const QString&)> receive){metrics_->subscribe(owner,std::move(receive));}
  void observeGatewaySearch(const QString& tip,const QJsonObject& sample){metrics_->observeGatewaySearch(tip,sample);}
+ NetworkMetricsHub* networkMetrics()const{return metrics_;}
  void inspectBlock(const QString& hash){if(networkPages_)networkPages_->setCurrentWidget(networkExplorer_);networkExplorer_->inspectHash(hash); }
  explicit WalletCoreView(const QString& root,WalletObservationSink observe,bool testnet,
                         WalletAccountRequest protectedWallet,bool hasProtectedWallet){
@@ -648,6 +649,7 @@ void bindWalletPeerNetworkPlaces(QWidget* widget,std::function<QString()> places
  if(auto* view=dynamic_cast<WalletCoreView*>(widget);view&&view->networkPeers)view->networkPeers->networkPlaces=std::move(places);
 }
 void bindWalletNetworkMetrics(QWidget* widget,QWidget* owner,std::function<void(const QJsonObject&,const QString&)> receive){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->observeNetworkMetrics(owner,std::move(receive));else receive({},"Wallet network view unavailable");}
+NetworkMetricsHub* walletNetworkMetrics(QWidget* widget){auto* view=dynamic_cast<WalletCoreView*>(widget);return view?view->networkMetrics():nullptr;}
 void observeWalletGatewaySearch(QWidget* widget,const QString& tip,const QJsonObject& sample){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->observeGatewaySearch(tip,sample);}
 
 }
