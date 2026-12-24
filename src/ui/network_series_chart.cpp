@@ -875,7 +875,7 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
         const auto& block = blocks_[*hover_->block];
         title = QString("Block %1 · %2").arg(QLocale::c().toString(block.height),
                     dateText(utc_, block.blockTime >= 0 ? double(block.blockTime) * 1000. : block.timeMs));
-        rows.push_back({"Difficulty", exactMerit(block.meritQ16, block.value), meritColor()});
+        rows.push_back({"Difficulty", block.meritQ16 > 0 ? meritTargetText(block.meritQ16) : exactMerit(block.meritQ16, block.value), meritColor()});
         if (block.meritQ16 >= 0) rows.push_back({"Exact target", QString("%1 / 65536").arg(block.meritQ16)});
         // What else shares this pixel column, so nothing hides behind the block named above.
         for (const auto& column : meritColumns(visibleView(), std::max(1, int(layout().bands().width())), false)) {

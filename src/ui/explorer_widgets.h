@@ -232,7 +232,7 @@ protected:
         p.setPen(QPen(QColor("#256573"),4,Qt::SolidLine,Qt::RoundCap));p.drawLine(QPointF(left,y),QPointF(right,y));
         p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(merit_),y));
         const auto mark=[&](double v,const QColor& ink){p.setPen(QPen(ink,2));p.drawLine(QPointF(at(v),y-9),QPointF(at(v),y+9));};
-        mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',1),QColor("#9fc4c4"),left);
+        mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',2),QColor("#9fc4c4"),left);
         if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("Best for this gap length %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
         p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(merit_),y),7,7);
         label(at(merit_),y-31,QString("This Gold %1").arg(merit_,0,'f',2),QColor("#ffd700"),left);
