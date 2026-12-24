@@ -4,6 +4,7 @@
 // With --render <folder>, saves a picture of every page.
 #include "social/social_governance.h"
 #include "ui/social_access_dialog.h"
+#include <QHeaderView>
 #include <QApplication>
 #include <QPainter>
 #include <QMenu>
@@ -170,6 +171,8 @@ int main(int argc,char** argv){
         expect(w.get<QPushButton>("pgn-social-unban")->isVisible()&&!w.get<QPushButton>("pgn-social-ban")->isVisible(),"A banned member is still offered a ban instead of its lifting");
         // The same sanction, seen and lifted from the list of bans.
         w.page(3);auto* table=w.get<QTableWidget>("pgn-social-sanctions");expect(table->rowCount()==1&&table->item(0,0)->text()=="gapfan"&&table->item(0,1)->text()=="Ban"&&table->item(0,4)->text()=="advertising","The bans in force are not listed");
+        // The page was filled while the roles were shown: its header still goes to the end of the table.
+        expect(table->horizontalHeader()->length()>=table->viewport()->width()-2,"The header of the bans stops before the end of the table");
         table->selectRow(0);QApplication::processEvents();w.click("pgn-social-lift");w.arrive();expect(!world.state->banned(guest)&&table->rowCount()==0,"A ban cannot be lifted from the list");
         w.page(4);auto* log=w.get<QTableWidget>("pgn-social-log");bool named=false;for(int r=0;r<log->rowCount();++r)named|=log->item(r,2)->text().contains("gapfan");
         expect(log->rowCount()>=6&&log->item(0,1)->text()=="Wizz"&&named,"The log does not tell who decided what, latest first, with names");

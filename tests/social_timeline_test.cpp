@@ -476,12 +476,13 @@ static void channels(const QString& path){
     const social::Identity me{QString(64,'a'),"a"};
     QMap<QString,QVector<social::Entry>> records;QVector<social::SendRequest> sent;int serial=100;
     social::Services services;
+    bool miningGone=false;   // an owner deleted the second channel: the node no longer lists it and answers for the first
     services.read=[&](social::ReadRequest request,social::Services::Reply reply){
         social::Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="SYNTHETIC TEST FIXTURE";
         s.observedUtc=QDateTime::currentDateTimeUtc();
         if(request.section!=social::Section::Chat){reply({},"Synthetic fixture has no leaderboard.");return;}
-        s.channel=request.channel.isEmpty()?"global":request.channel;s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');
-        QVector<social::Channel> directory{{"global","general","Everything"},{"mining","mining","Rigs"}};
+        s.channel=request.channel.isEmpty()||(miningGone&&request.channel=="mining")?"global":request.channel;s.chatSend=social::SendAvailability{true,{}};s.chatHistoryGeneration=QString(64,'d');
+        QVector<social::Channel> directory{{"global","general","Everything"},{"mining","mining","Rigs"}};if(miningGone)directory.removeLast();
         for(auto& channel:directory)if(request.readMarks.contains(channel.id))for(const auto& e:records[channel.id])
             if(e.authorId!="a"&&e.createdUtc.toMSecsSinceEpoch()>request.readMarks[channel.id])++channel.unread;
         s.participants=QVector<social::Participant>{{"a","Ada","You",{}},{"b","Bo","Last message 10:00 UTC",{}}};
@@ -531,6 +532,13 @@ static void channels(const QString& path){
     ui::SocialView again(path,services);again.resize(1366,900);again.show();again.setIdentity(me);settle(80);
     auto* rail=again.findChild<QListWidget*>("pgn-social-chat-channels");
     check(rail->count()==2&&rail->item(0)->data(ui::ChannelUnreadRole).toInt()==0&&rail->item(1)->data(ui::ChannelUnreadRole).toInt()==1,"A restart forgot what was read and what was not");
+    // The channel being read is deleted by an owner: the page moves to a channel that exists and says why, instead of
+    // refusing the node's answer and staying on an error (found by the two-screen trial, 24 Dec 2026).
+    {rail->setCurrentRow(1);emit rail->itemClicked(rail->item(1));settle(120);auto* title=again.findChild<QLabel*>("pgn-social-global-channel");auto* why=again.findChild<QLabel*>("pgn-social-send-reason-0");auto* state=again.findChild<QLabel*>("pgn-social-status");
+     check(title&&why&&state&&title->text().contains("mining"),"The second channel is not the one read");
+     miningGone=true;again.refresh();settle(300);
+     check(rail->count()==1&&title->text().contains("general")&&!state->text().contains("Unable")&&why->text().contains("mining was deleted"),"A page whose channel was deleted stays on an error: "+state->text()+" / "+why->text());
+     miningGone=false;again.refresh();settle(300);check(rail->count()==2&&title->text().contains("general"),"A channel that comes back is not listed again, or the page went back to it by itself");}
     // A reader who arrives after a message was posted still sees it as new (Alex, 10 Dec 2026: Robert in lounge was
     // posted just before Horizon started, and nothing showed it). The last day counts; older history does not.
     {auto e=entry(++serial,"b",0,"Posted an hour before this reader arrived");e.createdUtc=QDateTime::currentDateTimeUtc().addSecs(-3600);records["mining"].append(e);

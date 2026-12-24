@@ -1356,6 +1356,16 @@ void SocialView::read(int i,bool more){
                 if(weak&&weak->pages_[3].generation==generation)weak->read(3);
             });
         }
+        // The channel being read was deleted meanwhile (an owner removed it while this page showed it): the node
+        // answers for another one. The page moves there and says why, as Discord does, instead of refusing the answer
+        // and staying on a channel nobody can read or write any more.
+        if(error.isEmpty()&&i==0&&!more&&!request.channel.isEmpty()&&data.channel!=request.channel&&data.channels&&weak->channel_==request.channel){
+            bool still=false,there=false;for(const auto& one:*data.channels){still|=one.id==request.channel;there|=one.id==data.channel;}
+            auto moved=request;moved.channel=data.channel;
+            if(!still&&there&&social::validate(data,moved).isEmpty()){
+                QString name;for(const auto& one:std::as_const(weak->channelData_))if(one.id==request.channel)name=one.name;
+                weak->renderChannels(data);weak->selectChannel();
+                weak->pages_[0].sendNotice=QString::fromUtf8("#%1 was deleted \u00b7 you are now in another channel").arg(name.isEmpty()?request.channel:name);weak->updateChatSend();return;}}
         if(error.isEmpty()&&(i!=3||more))error=social::validate(data,request);
         if(error.isEmpty()&&i==0&&!data.chatHistoryGeneration.isEmpty()){
             if(more&&p.chatHistoryGeneration!=data.chatHistoryGeneration)error="Chat history source changed; refresh before loading older messages.";
@@ -1610,7 +1620,8 @@ void SocialView::renderMembers(){
     // The owners, then the roles shown apart, each group under its name; a name takes the colour of its highest coloured role.
     // Owners and members of a role shown apart are listed even when they have not written in this channel.
     if(rules_){QSet<QString> present;for(const auto& person:in.participants)present.insert(person.id);
-        for(auto person:people_){if(present.contains(person.id)||in.participants.size()>=400)continue;
+        // A banned member is no longer shown under a role, as if still in charge; they stay listed in the settings, as banned.
+        for(auto person:people_){if(present.contains(person.id)||in.participants.size()>=400||(rules_->bans.contains(person.id)&&person.id!=identity_.subject))continue;
             bool apart=rules_->owner(person.id);for(const auto& role:rules_->rolesOf(person.id))apart=apart||role.hoist;if(!apart)continue;
             if(person.presence.isEmpty())person.presence="No recent message";in.participants.append(person);}}
     if(rules_){in.roles.append({"@owner","Owners",social::gov::Top,{},false});

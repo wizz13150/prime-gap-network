@@ -75,6 +75,7 @@ QListWidget#pgn-social-settings-nav::item:selected{background:#0d4948;color:#fff
 QTableWidget{background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:10px;font:13px 'Segoe UI';outline:0;}
 QTableWidget::item{padding:2px 8px;}
 QTableWidget::item:selected{background:#1c525b;color:#ffffff;border:0;}
+QHeaderView{background:#0a2a30;border:0;}
 QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-bottom:1px solid #17434d;padding:6px 8px;}
 QScrollArea,QWidget#pgn-social-settings-scroll{background:transparent;border:0;}
 QScrollBar:vertical{background:transparent;width:10px;margin:0;}
@@ -110,6 +111,9 @@ QTableWidget* grid(const QStringList& headers,const char* name){
     out->horizontalHeader()->setFixedHeight(28);out->horizontalHeader()->setStretchLastSection(true);out->horizontalHeader()->setHighlightSections(false);out->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
     out->setShowGrid(false);out->setAlternatingRowColors(true);out->setEditTriggers(QAbstractItemView::NoEditTriggers);out->setSelectionBehavior(QAbstractItemView::SelectRows);out->setSelectionMode(QAbstractItemView::SingleSelection);out->setWordWrap(false);
     return out;}
+// Columns as wide as what they hold; the last one takes what is left. (Asking the last one its own width too left a
+// blank, white end to the header when the page was filled while another page of the window was shown.)
+void fit(QTableWidget* table){for(int c=0;c+1<table->columnCount();++c)table->resizeColumnToContents(c);}
 // What people wrote is read as text in a tooltip too, never as markup.
 QString plainTip(const QString& value){return value.isEmpty()?QString{}:"<qt>"+value.toHtmlEscaped().replace("\n","<br/>")+"</qt>";}
 void put(QTableWidget* table,int row,int column,const QString& value,const QString& tip={}){auto* item=new QTableWidgetItem(value);item->setToolTip(plainTip(tip.isEmpty()?value:tip));table->setItem(row,column,item);}
@@ -784,7 +788,7 @@ void SocialAccessDialog::fillSanctions(){
         if(member==selected)sanctions_->selectRow(row);};
     for(auto it=rules_->bans.cbegin();it!=rules_->bans.cend();++it)add(it.key(),*it,true);
     for(auto it=rules_->mutes.cbegin();it!=rules_->mutes.cend();++it)if(it->until>now)add(it.key(),*it,false);
-    sanctions_->resizeColumnsToContents();
+    fit(sanctions_);
     const int row=sanctions_->currentRow();const auto* item=row<0?nullptr:sanctions_->item(row,0);
     lift_->setEnabled(!busy_&&item&&refused(gov::ops::lift(item->data(IdRole).toString(),item->data(IdRole+1).toBool())).isEmpty());
 }
@@ -803,6 +807,6 @@ void SocialAccessDialog::fillLog(){
         auto words=line.text;for(auto match=token.globalMatch(line.text);match.hasNext();){const auto found=match.next().captured(0);if(shortNames.contains(found))words.replace(found,shortNames.value(found));}
         put(log_,row,0,when(line.time));put(log_,row,1,name(line.author),line.author);put(log_,row,2,words);
         if(!line.applied)for(int c=0;c<3;++c)log_->item(row,c)->setForeground(SocialDark::color(SocialDark::TextMuted));}
-    log_->resizeColumnsToContents();
+    fit(log_);
 }
 }
