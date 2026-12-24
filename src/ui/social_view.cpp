@@ -576,7 +576,7 @@ void SocialView::showSavedChat(){
     for(const auto& channel:chatCache_.channels)listed|=channel.id==shown;if(!listed)shown=chatCache_.channels.first().id;
     social::Snapshot saved;saved.channel=shown;saved.channels=chatCache_.channels;
     chatSaved_=true;savedChannel_=shown;renderChannels(saved,true);
-    p.entries=chatCache_.messages.value(shown);p.dataSlot->setCurrentIndex(0);renderChat();
+    saved.entries=chatCache_.messages.value(shown);nameFromChain(saved);p.entries=saved.entries;p.dataSlot->setCurrentIndex(0);renderChat();
     pageState(0,"saved",savedChatStatus());
 }
 void SocialView::rememberChat(){
@@ -635,6 +635,7 @@ void SocialView::setIdentity(social::Identity identity){
     ++leaderboardNameEpoch_;
     leaderboardNamesInFlight_=false;
     leaderboardWarmInFlight_=false;
+    presenceTip_.clear();presenceAfter_=0;
     leaderboardStartupRetries_=0;
     pages_[3].utcRefreshAttemptMs=0;
     auto* leaderboard=static_cast<LeaderboardTable*>(pages_[3].ranking);
@@ -876,7 +877,9 @@ void SocialView::showHistoryHits(const social::ChatSearchResult& found){
     if(!found.error.isEmpty())say(found.error);
     else if(found.hits.isEmpty())say("No message of this channel kept on this computer has these words.");
     else say(QString(found.hits.size()==1?"1 message in the history of this channel":"%1 messages in the history of this channel, latest first").arg(found.hits.size()));
-    for(const auto& hit:found.hits){
+    loadKnownSigners();const auto miners=signingMiners();
+    for(auto hit:found.hits){
+        if(hit.author==hit.authorId){const auto miner=miners.constFind(hit.authorId);hit.author=SocialDisplayName(hit.authorId,miner==miners.cend()?QString{}:miner->name);}
         QString line=hit.excerpt.simplified();if(line.size()>90)line=line.left(89)+QChar(0x2026);
         auto* action=menu->addAction(QString::fromUtf8("%1  \u00b7  %2  \u2014  %3").arg(hit.author.left(24).replace('&',"&&"),QLocale::c().toString(hit.createdUtc.toLocalTime(),"d MMM yyyy HH:mm"),line.replace('&',"&&")));
         action->setToolTip(safeTip(hit.excerpt));action->setData(hit.id);const auto id=hit.id;
@@ -1481,7 +1484,10 @@ void SocialView::read(int i,bool more){
     });
     else services_.read(request,receive);
 }
-void SocialView::present(int i,const social::Snapshot& data,bool append,qint64 rankOffset){
+void SocialView::present(int i,const social::Snapshot& received,bool append,qint64 rankOffset){
+    std::optional<social::Snapshot> named;if(i!=3){named=received;nameFromChain(*named);}
+    const auto& data=named?*named:received;
+    if(i==0)QTimer::singleShot(0,this,[weak=QPointer<SocialView>(this)]{if(weak)weak->followMiners();});
     if(data.access){const auto error=social::validateAccess(*data.access,identity_);
         if(error.isEmpty())access_=data.access;else access_.reset();}
     if(i==0)chatSaved_=false;
@@ -1680,6 +1686,30 @@ void SocialView::chatDirectory(const social::Snapshot& data){
     if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_);
     chatParticipants_=data.participants;renderMembers();
 }
+void SocialView::nameFromChain(social::Snapshot& data){
+    // The node names a person by their own signing script when the display registry has no name for it. The owners of the
+    // chat are known by their mining script: the ranking names it (Alex, 24 Dec 2026: "Miner a432...57e6" for three owners).
+    loadKnownSigners();const auto miners=signingMiners();if(miners.isEmpty())return;
+    const auto name=[&miners](const QString& script,QString& shown){
+        if(script.isEmpty()||(!shown.isEmpty()&&shown!=script))return;
+        const auto found=miners.constFind(script);if(found!=miners.cend()&&!social::unnamedMiner(found->name,found->id))shown=found->name.left(160);};
+    for(auto& entry:data.entries){name(entry.authorId,entry.author);for(auto& reply:entry.replies)name(reply.authorId,reply.author);}
+    if(data.participants)for(auto& person:*data.participants)name(person.id,person.name);
+    for(auto& person:data.people)name(person.id,person.name);
+}
+void SocialView::followMiners(){
+    if(!isVisible()||tabs_->currentIndex()!=0||!identity_.valid()||!services_.read)return;
+    const auto now=QDateTime::currentSecsSinceEpoch();
+    const auto tip=leaderboardTipReader_?leaderboardTipReader_():QString{};
+    if(!social::presenceDue(now,presenceAfter_,tip,presenceTip_))return;
+    // One reading per block at most, never two within thirty seconds; five minutes when the block is not told.
+    presenceAfter_=now+(tip.isEmpty()?300:LeaderboardFreshSeconds);
+    const QPointer<SocialView> weak(this);const auto generation=leaderboardIdentityGeneration_;
+    fetchLeaderboard({social::Section::Miners,identity_,social::Window::AllTime,{},100,{}},[weak,generation,tip](social::Snapshot,QString error){
+        if(!weak||weak->leaderboardIdentityGeneration_!=generation)return;
+        if(!error.isEmpty()){weak->presenceAfter_=QDateTime::currentSecsSinceEpoch()+60;return;}   // the node is busy: asked again in a minute
+        weak->presenceTip_=tip;weak->renderMembers();});
+}
 void SocialView::renderMembers(){
     social::MembersInput in;in.self=identity_.subject;if(chatParticipants_)in.participants=*chatParticipants_;
     // The owners, then the roles shown apart, each group under its name; a name takes the colour of its highest coloured role.
@@ -1694,9 +1724,11 @@ void SocialView::renderMembers(){
         for(auto& person:in.participants){
             if(rules_->banned(person.id)){person.roleIds.clear();continue;}   // one whose earlier messages still show is listed with the conversation, without role or colour
             if(rules_->owner(person.id))person.roleIds<<"@owner";const auto colour=rules_->nameColor(person.id);if(!colour.isEmpty())in.colors.insert(person.id,colour);}}
-    // The leaderboard already on screen, or any period already fetched, says who is mining.
-    if(!pages_[3].miners.isEmpty()){in.miners=pages_[3].miners;if(pages_[3].leaderboardPeriod)in.tip=pages_[3].leaderboardPeriod->height;}
-    else for(const auto& cached:leaderboardCache_)if(cached&&!cached->miners.isEmpty()){in.miners=cached->miners;if(cached->leaderboardPeriod)in.tip=cached->leaderboardPeriod->height;break;}
+    // Every ranking already read says who is mining: the most recent work of each miner counts.
+    social::MinersKnown known;social::addRanking(known,pages_[3].miners,pages_[3].leaderboardPeriod?pages_[3].leaderboardPeriod->height:-1);
+    for(const auto& cached:leaderboardCache_)if(cached)social::addRanking(known,cached->miners,cached->leaderboardPeriod?cached->leaderboardPeriod->height:-1);
+    in.miners=std::move(known.miners);in.tip=known.tip;
+    for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)in.minerIds.insert(it.key(),it.value().first);
     const auto rows=social::memberRows(in);const int people=social::memberCount(rows);
     memberCount_->setText(chatParticipants_||people?QString::fromUtf8("Members \u00b7 %1").arg(people):QString("Members unavailable"));
     if(rows==memberRows_&&members_->count()==rows.size())return; // nothing moved: keep the rows, the hover and the selection

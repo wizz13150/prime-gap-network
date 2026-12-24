@@ -470,6 +470,18 @@ static void members(){
     in.miners.clear();rows=memberRows(in);
     check(rows.size()==5&&rows[2].title=="In the conversation"&&rows[3].id=="a"&&rows[3].status=="you"&&!rows[3].mining,"Without chain data nobody may be shown as mining");
     in.participants.clear();in.roles.clear();check(memberRows(in).isEmpty(),"An empty room has no rows");
+    // 24 Dec 2026: the three owners read "Miner a432...57e6" and a miner paid in the last blocks "No recent message".
+    const QString ben="0014"+QString(40,'5'),rob="0014"+QString(40,'a');
+    Miner old;old.id=QString(64,'5');old.name="Benxy";old.lastActivityHeight.value="700";
+    Miner now=old;now.name=publicIdentityDisplayName(old.id);now.lastActivityHeight.value="970";
+    MinersKnown known;addRanking(known,{old},700);addRanking(known,{now},972);
+    check(known.miners.size()==1&&known.tip==972&&known.miners[0].name=="Benxy"&&known.miners[0].lastActivityHeight.value==QString("970"),"Two rankings of a miner must give their name and their most recent work");
+    MembersInput owners;owners.participants={{ben,ben,"No recent message",{"@owner"}},{rob,rob,"No recent message",{"@owner"}}};owners.roles={{"@owner","Owners",100,{},false}};
+    owners.miners=known.miners;owners.tip=known.tip;owners.minerIds.insert(ben,old.id);rows=memberRows(owners);
+    check(rows.size()==3&&rows[0].title=="Owners"&&rows[0].count==2,"The owners must stay one group");
+    for(const auto& row:rows)if(row.id==ben)check(row.name=="Benxy"&&row.mining&&row.minerId==old.id&&row.status==QStringLiteral("last work 2 blocks ago"),"An owner the node names by their script must take the name and the work of their miner");
+        else if(row.id==rob)check(row.name==rob&&!row.mining&&row.status=="No recent message","A person no ranking knows keeps their script: nothing is invented");
+    check(presenceDue(100,100,"b","a")&&!presenceDue(99,100,"b","a")&&!presenceDue(100,100,"a","a")&&presenceDue(100,100,{},"a"),"The ranking must be read again at each new block, and only then");
 }
 // Channels: each has its own conversation, and shows what waits there.
 static void channels(const QString& path){
