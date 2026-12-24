@@ -147,6 +147,12 @@ int main(int argc,char** argv){
  dialog.resize(850,dialog.height());app.processEvents();
  dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","download"},{"component",""},{"completed",73400320},{"total",204265081}});
  auto* globalProgress=dialog.findChild<QProgressBar*>("pgn-components-progress");check(globalProgress&&globalProgress->value()==73400320&&globalProgress->maximum()==204265081);
+ // Past the largest number a bar can count to, the share stays true and the text keeps the exact amount.
+ dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","download"},{"component",""},{"completed",3000000000.},{"total",6000000000.}});
+ check(globalProgress->maximum()>0&&globalProgress->text().contains("50%")&&globalProgress->text().contains("3000.0 / 6000.0 MB"));
+ dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","download"},{"component",""},{"completed",6000000000.},{"total",6000000000.}});
+ check(globalProgress->value()==globalProgress->maximum());
+ dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","download"},{"component",""},{"completed",73400320},{"total",204265081}});
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));check(dialog.grab().save(QString::fromLocal8Bit(argv[1])+"/component-updates.png"));}
  dialog.presentUpdateFailure("Cannot reach the update server. "+QString(500,'A'));
  app.processEvents();
