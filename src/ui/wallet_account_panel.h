@@ -88,6 +88,7 @@ private:
     QList<wallet::PaymentJournal::Seen> paymentsSeen() const;
     void presentUnanswered();
     void presentNews();
+    std::pair<QString, QString> paymentWords(const QString& txid) const;
     void lookedAtHistory();
     void askUnanswered(const wallet::JournalPayment& payment);
     void openWithPassphrase();
@@ -157,6 +158,8 @@ private:
     WalletFlowView* flow_{};
     QHash<QString, bool> seen_; // payments of this wallet that another node has asked for
     QSet<QString> asking_;
+    QSet<QString> held_; // payments this node has held while they waited for their block
+    QHash<QString, int> missing_; // readings in a row where the node no longer held a payment it had held
     QString historyKey_, historyRead_;
     int historyWanted_{HistoryPage};
     bool historyMore_{}, historyShown_{};

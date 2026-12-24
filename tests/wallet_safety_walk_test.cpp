@@ -195,7 +195,8 @@ int main(int argc, char** argv)
     const auto send = [&](const QString& to, const QString& amount) { fill(to, amount); review(); click(*dialog(), "pgn-wallet-review-send"); settle(120); };
     const auto message = [&] { return text(window, "pgn-wallet-send-message"); };
     const auto above = [&] { return visible(window, "pgn-wallet-history-unanswered") ? static_cast<WalletNotice*>(see(window, "pgn-wallet-history-unanswered"))->text() : QString(); };
-    const auto act = [&] { click(*see(window, "pgn-wallet-history-unanswered"), "pgn-wallet-notice-act"); settle(); };
+    const auto act = [&] { click(*see(window, "pgn-wallet-history-unanswered"), "pgn-wallet-notice-act"); settle(120); };
+    static_cast<WalletSendPage*>(panel->findChild<QWidget*>("pgn-wallet-send-page"))->secondLookMs = 30;
     part("nothing leaves without being written down", [&] {
         sqlite3* other = nullptr;
         check(sqlite3_open(journal.file().toUtf8().constData(), &other) == SQLITE_OK, "another program opens the list of payments");
@@ -278,6 +279,9 @@ int main(int argc, char** argv)
         for (const auto* lost : {"Core RPC error envelope invalid", "Core RPC error (-1): Wallet db error, transaction commit failed", "Core RPC error (-4): any", "Core RPC error (-32603): any", "Core RPC returned invalid JSON", "Core RPC read failed (4): timed out"})
             check(coreDeparture(lost) == Unknown, std::string("may have left: ") + lost);
         for (const auto* no : {"Core RPC error (-26): min relay fee not met", "Core RPC error (-25): bad-txns-inputs-missingorspent", "Core RPC error (-28): Loading"}) check(coreDeparture(no) == Refused, std::string("refused: ") + no);
+        for (const auto* own : {pgn::wallet::refusal::NotReady, pgn::wallet::refusal::Selecting, pgn::wallet::refusal::Busy, pgn::wallet::refusal::NoCookie})
+            check(coreDeparture(own) == Refused, std::string("Horizon stopped it before Core was asked: ") + own);
+        check(coreDeparture("Displayed wallet changed; result discarded") == Unknown, "the wallet changed after Core was asked: nobody knows");
         check(coreDeparture("Core RPC error (-27): Transaction outputs already in utxo set") == Left, "already in a block: it left");
         check(miningDeparture(FakeMining::holds(false), "any sentence, in any language") == Refused && miningDeparture(FakeMining::holds(true), "any sentence, in any language") == Saved && miningDeparture({}, "any") == Unknown,
               "the Mining wallet: what it holds decides, not its sentence");
@@ -322,6 +326,26 @@ int main(int argc, char** argv)
         core.silence.clear();
         act();
         check(above().contains("did leave") && journal.payment(txid).has_value(), "a payment Core knows is found, not ended");
+        const auto looked = [&](const QDateTime& at, const QString& number) {
+            core.silence = "gettransaction";
+            const auto id = journal.begin({0, {}, "core:PGN", at, 15300, {}, {{robert, 40000000000LL}}, number});
+            core.tip += "+";
+            panel->refreshWallet();
+            settle(150);
+            core.silence.clear();
+            act();
+            return id;
+        };
+        const auto fresh = looked(QDateTime::currentDateTime().addSecs(-120), QString(64, '3'));
+        check(above().contains("Horizon can tell from") && journal.unanswered("core:PGN").size() == 1, "two minutes after, a busy node may still take it: nothing is ended");
+        journal.drop(fresh);
+        core.inMempool = QString(64, '4');
+        looked(old, core.inMempool);
+        check(above().contains("did leave") && journal.payment(core.inMempool).has_value(), "the node holds it, though its wallet doesn't know it: it left");
+        core.known.append(QString(64, '5'));
+        core.forgets = 1;
+        looked(old, QString(64, '5'));
+        check(above().contains("did leave") && journal.payment(QString(64, '5')).has_value(), "one answer is not enough to say that it never left");
 
         FakeMining mining;
         panel->selectProvider(mining.request(), [] { return true; }, true);
@@ -401,6 +425,9 @@ int main(int argc, char** argv)
         check(memory.unanswered("mining").size() == 1 && memory.unanswered("mining").first().id == older && memory.payment(mining.last)->id == newer, "the wallet's own word takes back what was guessed");
         memory.drop(newer);
         check(memory.payment(mining.last).has_value(), "a payment that left is never erased");
+        memory.settle(older, QString(64, '9'), true);
+        memory.drop(older);
+        check(!memory.payment(QString(64, '9')) && memory.unanswered("mining").isEmpty(), "one that never left is erased, even when a likeness had given it a transaction");
         // Two that left, two transactions: nothing is in doubt any more.
         PaymentJournal both(":memory:");
         both.begin({0, {}, "mining", now, {}, {}, {{robert, 5}}});
@@ -408,6 +435,12 @@ int main(int argc, char** argv)
         const auto seconds = now.toSecsSinceEpoch();
         check(both.reconcile("mining", {{QString(64, 'a'), {}, -5, seconds}}) == 0 && both.reconcile("mining", {{QString(64, 'a'), {}, -5, seconds}, {QString(64, 'b'), {}, -5, seconds + 9}}) == 2, "with as many transactions as payments, both are found");
         for (const auto& one : waiting) journal.drop(one.id);
+        const auto alone = journal.begin({0, {}, "mining", QDateTime::currentDateTime(), {}, {}, {{robert, 70000000000LL}}});
+        mining.entries.append(FakeCore::entry("send", -70000000000LL, {}, QDateTime::currentSecsSinceEpoch(), 1, QString(64, '8')));
+        panel->refreshWallet();
+        settle(150);
+        const auto told = static_cast<WalletNotice*>(see(window, "pgn-wallet-lost-notice"))->text();
+        check(told.contains("probably left") && !told.contains("did leave") && journal.payment(QString(64, '8'))->id == alone, "a payment matched by its amount is said to have probably left, no more");
         panel->selectProvider(core.request(), [] { return true; }, false);
         panel->refreshWallet();
         settle(150);

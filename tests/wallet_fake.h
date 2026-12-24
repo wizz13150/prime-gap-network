@@ -1,4 +1,6 @@
 #pragma once
+#include "wallet/wallet_refusals.h"
+#include <algorithm>
 #include "wallet/exact_rpc_money.h"
 #include <QDateTime>
 #include <QHash>
@@ -28,6 +30,9 @@ struct FakeCore {
     QHash<QString, Draft> drafts;
     bool relayed{};    // another node has asked for the waiting payments
     QStringList known; // transactions of the wallet
+    QStringList evicted; // of the wallet, and no longer held by the node
+    QString inMempool; // one that the node holds and the wallet does not know
+    int forgets{};     // so many answers "unknown" before the right one
     std::function<QString(const QString&)> spell = [](const QString& address) { return address; }; // how this Core writes an address
     static QString txidOf(const QString& draft) { return draft.sliced(5).rightJustified(64, '7'); }
     static QJsonObject exact(const QJsonObject& fields) { return {{"_pgn_atomic", fields}}; }
@@ -122,8 +127,12 @@ struct FakeCore {
             return done(txidOf(id), {});
         }
         if (method == "gettransaction")
-            return known.contains(args[0].toString()) ? done(QJsonObject{{"txid", args[0]}, {"confirmations", 0}}, {}) : done({}, "Core RPC error (-5): Invalid or non-wallet transaction id");
-        if (method == "getmempoolentry") return done(QJsonObject{{"unbroadcast", !relayed}}, {});
+            return forgets-- <= 0 && known.contains(args[0].toString()) ? done(QJsonObject{{"txid", args[0]}, {"confirmations", 0}}, {}) : done({}, "Core RPC error (-5): Invalid or non-wallet transaction id");
+        if (method == "getmempoolentry") {
+            const auto txid = args[0].toString();
+            const bool here = known.contains(txid) || inMempool == txid || std::ranges::any_of(entries, [&](const QJsonValue& one) { return one.toObject().value("txid") == txid; });
+            return here && !evicted.contains(txid) ? done(QJsonObject{{"unbroadcast", !relayed}}, {}) : done({}, "Core RPC error (-5): Transaction not in mempool");
+        }
         if (method == "getmempoolinfo") return done(QJsonObject{{"mempoolminfee", 0.000001}, {"minrelaytxfee", 0.000001}}, {});
         done({}, "Unexpected " + method);
     }
@@ -154,6 +163,7 @@ struct FakeMining {
     using Done = FakeCore::Done;
     int coins = 5;
     qint64 coin = 1714285714286LL;
+    int busy = 0;         // so many quotes find it reading the chain
     int changes = 0;      // so many commits find that a block has arrived since the quote
     bool silent{}, saved{}; // silent: signed and saved, and no answer from the network
     enum class Stop { None, BeforeSigning, AfterSending } stop{}; // its program ends without a word
@@ -170,6 +180,7 @@ struct FakeMining {
         if (method == "listreceivedbyaddress") return done(QJsonArray{QJsonObject{{"address", "tpgn1qmining"}, {"_pgn_atomic", QJsonObject{{"amount", "0"}}}}}, {});
         if (method == "listtransactions") return done(entries, {});
         if (method == "quotePayment") {
+            if (busy > 0) { --busy; return done({}, pgn::wallet::refusal::MiningBusy); }
             if (saved) return done({}, "Retry the saved payment before creating another.");
             const auto amount = args[1].toString().toLongLong();
             for (int inputs = 1; inputs <= std::min(coins, 8); ++inputs)

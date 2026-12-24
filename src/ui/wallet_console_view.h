@@ -716,7 +716,7 @@ private:
         item->setData(0, ConsoleBeginRole, node.begin);
         item->setData(0, ConsoleEndRole, node.end);
         item->setText(0, node.key + ": " + value);
-        if (node.kind == ConsoleJsonNode::String && (node.text.size() > 80 || node.text.contains('\n'))) item->setToolTip(0, node.text.left(4000));
+        if (node.kind == ConsoleJsonNode::String && (node.text.size() > 80 || node.text.contains('\n'))) item->setToolTip(0, plainTip(node.text.left(4000))); // a peer chooses the name of its software
         ++heldLines_;
         for (const auto& child : node.children) addNode(item, child);
         addOmitted(item, node);

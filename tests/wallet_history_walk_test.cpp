@@ -185,6 +185,19 @@ int main(int argc, char** argv)
         read();
         need(visible(window, "pgn-wallet-news") && news->text().contains("is in a block"), "a payment that enters its block is told");
         picture(window, "news-in-a-block");
+        core.entries.prepend(FakeCore::entry("send", -30000000000LL, robert, QDateTime::currentSecsSinceEpoch() + 7, 0, QString(64, 'e')));
+        read();
+        core.evicted.append(QString(64, 'e'));
+        read();
+        need(!news->text().contains("no longer waits"), "one answer is not enough to say that a payment is no longer held");
+        read();
+        need(visible(window, "pgn-wallet-news") && news->text().contains("no longer waits at this node") && news->text().contains("don't send it twice"), "a payment the node has let go is told");
+        picture(window, "news-let-go");
+        { auto one = core.entries[0].toObject(); one.insert("confirmations", -1); core.entries[0] = one; }
+        read();
+        need(visible(window, "pgn-wallet-news") && news->text().contains("will not arrive"), "a payment replaced by another is told");
+        picture(window, "news-will-not-arrive");
+        core.entries.removeAt(0);
         tab(window, "History");
         core.entries.removeAt(0);
         core.entries.removeAt(0);

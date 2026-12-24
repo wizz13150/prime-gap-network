@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wallet/wallet_refusals.h"
 #include "app/horizon_c3_executor.h"
 #include <QDir>
 #include <QFileInfo>
@@ -115,7 +116,7 @@ public:
             return;
         }
         if (busy()) {
-            reply(unasked, tr("The wallet is already handling a request."));
+            reply(unasked, tr(pgn::wallet::refusal::MiningBusy));
             return;
         }
         QJsonObject payload;

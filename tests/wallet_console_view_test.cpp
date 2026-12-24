@@ -104,6 +104,10 @@ int main(int argc,char** argv)try{
  QTreeWidgetItem* number=nullptr;for(QTreeWidgetItemIterator it(output);*it;++it)if((*it)->text(0)=="[0]: 1530002999806485841567")number=*it;
  require(number,"Number line missing");output->setCurrentItem(number);output->setFocus();key(output,Qt::Key_C,Qt::ControlModifier);app.processEvents();
  require(view->property("pgn_console_copied").toString()=="1530002999806485841567","Value copy not exact");
+ // What a peer wrote is shown as it is written, never as HTML: here the name of its software.
+ scope->setCurrentIndex(0);method->setText("getpeerinfo");view->execute();reply("{\"result\":[{\"subver\":\"<b>"+QByteArray(90,'x')+"</b>\"}],\"id\":\"unique\"}",{});
+ int plainTips=0,richTips=0;for(QTreeWidgetItemIterator it(output);*it;++it){const auto tip=(*it)->toolTip(0);plainTips+=tip.contains("&lt;b&gt;xxx");richTips+=tip.contains("<b>xxx");}
+ require(plainTips==1&&richTips==0,"A peer can write HTML in a tooltip");
  // A failure says what happened and what to do; controls come back.
  scope->setCurrentIndex(0);method->setText("getpgnworkviews tickets");view->execute();reply({},"Core RPC error (-32601): Method not found");
  lines=outputLines(output).join('\n');

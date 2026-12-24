@@ -143,6 +143,15 @@ int main(int argc, char** argv)
         need(field("pgn-wallet-recipient")->text() == mine && field("pgn-wallet-amount")->text() == "2.5" && field("pgn-wallet-send-note")->text() == "Bread for Sunday", "the link pasted in Send fills the address, the amount and the note");
         need(!QApplication::activeModalWidget() && core.sent.isEmpty(), "and nothing more happens by itself");
         picture(window, "link-pasted");
+        click(window, "pgn-wallet-amount");
+        press(Qt::Key_A, Qt::ControlModifier);
+        type("3");
+        click(window, "pgn-wallet-recipient");
+        press(Qt::Key_A, Qt::ControlModifier);
+        press(Qt::Key_V, Qt::ControlModifier);
+        settle();
+        need(field("pgn-wallet-amount")->text() == "2.5" && text("pgn-wallet-send-message").contains("changed the amount from 3 to 2.5"), "a link that replaces an amount already typed says so");
+        picture(window, "link-changes-amount");
         click(window, "pgn-wallet-recipient");
         press(Qt::Key_A, Qt::ControlModifier);
         QApplication::clipboard()->setText("pgn:" + mine + "?req-later=1");

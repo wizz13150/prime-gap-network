@@ -23,7 +23,8 @@ class WalletSendPage final : public QWidget {
 public:
     WalletSendPage(wallet::AddressBook& book, wallet::PaymentJournal& journal, const QString& unit, bool testnet, QWidget* parent = nullptr);
     ~WalletSendPage() override;
-    int lostAfterSeconds = 65; // Core's own time limit for a payment, and a little more
+    int lostAfterSeconds = 600; // a busy node can take a payment long after Horizon stopped waiting for its answer
+    int secondLookMs = 5000;    // "it never left" is said after two answers, never one
     struct Payer {
         wallet::WalletRequest request;
         QString key, title; // "mining" or "core:NAME"; the name shown in the review

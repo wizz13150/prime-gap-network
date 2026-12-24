@@ -384,7 +384,7 @@ void WalletAccountPanel::askSeen()
     int asked = 0;
     for (const auto& entry : entries_) {
         const auto txid = entry.value("txid").toString();
-        if (entry.value("category") != "send" || entry.value("confirmations").toInt() != 0 || seen_.value(txid) || asking_.contains(txid)) continue;
+        if (entry.value("category") != "send" || entry.value("confirmations").toInt() != 0 || asking_.contains(txid)) continue;
         if (++asked > WalletFlowModel::MostPayments) return;
         asking_.insert(txid);
         const QPointer<WalletAccountPanel> weak(this);
@@ -392,12 +392,29 @@ void WalletAccountPanel::askSeen()
         request_("getmempoolentry", {txid}, [weak, provider, txid](QJsonValue value, QString error) {
             if (!weak || weak->providerGeneration_ != provider) return;
             weak->asking_.remove(txid);
+            if (wallet::coreErrorCode(error) == -5) { // twice: it may have entered a block between two questions
+                if (!weak->held_.contains(txid) || ++weak->missing_[txid] != 2) return;
+                weak->seen_.remove(txid);
+                weak->presentFlow();
+                const auto [what, to] = weak->paymentWords(txid);
+                return weak->news_->say("Your payment" + what + to + " no longer waits at this node, which had too many or found it too old. PGN Core offers it again by itself: don't send it twice.",
+                                        "See it", [weak, txid] { if (!weak) return; weak->news_->hide(); weak->showTransaction(txid); });
+            }
+            if (error.isEmpty()) { weak->held_.insert(txid); weak->missing_.remove(txid); }
             const auto left = value.toObject().value("unbroadcast");
-            if (!error.isEmpty() || !left.isBool() || left.toBool()) return;
+            if (!error.isEmpty() || !left.isBool() || left.toBool() || weak->seen_.value(txid)) return;
             weak->seen_.insert(txid, true);
             weak->presentFlow();
         });
     }
+}
+// " of 5 tPGN" and " to Robert", as much as the list of payments knows.
+std::pair<QString, QString> WalletAccountPanel::paymentWords(const QString& txid) const
+{
+    const auto payment = journal_.payment(txid);
+    if (!payment || payment->outputs.isEmpty()) return {};
+    const auto to = payment->outputs.first().address, name = book_.nameOf(to);
+    return {" of " + shownMoney(wallet::formatAtomicPgn(payment->total(), true)) + " " + unit_, " to " + (name.isEmpty() ? to : name)};
 }
 // What happened while nobody was looking: coins received, a payment that has just entered its block. Mining rewards are
 // not told one by one: they come all day long, and the picture above shows them.
@@ -406,7 +423,7 @@ void WalletAccountPanel::presentNews()
 {
     if (!historyShown_) return;
     QHash<QString, bool> leaving;
-    QStringList arrived; // in a block since the last reading
+    QStringList arrived, fallen; // in a block since the last reading; replaced by another that used the same coins
     qint64 newest = 0, sum = 0;
     int received = 0;
     QString last, on;
@@ -420,6 +437,7 @@ void WalletAccountPanel::presentNews()
         newest = std::max(newest, when);
         if (kind == WalletEntryKind::Sent) {
             leaving.insert(txid, confirmations == 0);
+            if (confirmations < 0 && leaving_.value(txid) && !fallen.contains(txid)) fallen.append(txid);
             if (confirmations > 0 && leaving_.value(txid) && !arrived.contains(txid)) arrived.append(txid);
         } else if (kind == WalletEntryKind::Received && looked && when > looked && confirmations >= 0 && !transactions_->item(i, 1)->text().startsWith("Self")) {
             if (!received++) { last = txid; on = entry.value("label").toString(); }
@@ -429,7 +447,10 @@ void WalletAccountPanel::presentNews()
     leaving_ = std::move(leaving);
     if (!looked) QSettings().setValue(lookedKey(walletKey()), std::max<qint64>(newest, 1)); // the first time: all of it is old
     const auto money = [this](qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)) + " " + unit_; };
-    if (!arrived.isEmpty()) {
+    if (!fallen.isEmpty()) {
+        const auto [what, to] = paymentWords(fallen.first());
+        news_->say("Your payment" + what + to + " will not arrive: another payment used the same coins first.", "See it", [this, txid = fallen.first()] { news_->hide(); showTransaction(txid); });
+    } else if (!arrived.isEmpty()) {
         const auto payment = journal_.payment(arrived.first());
         const auto to = payment ? payment->outputs.first().address : QString{};
         const auto name = book_.nameOf(to);
@@ -1312,6 +1333,8 @@ void WalletAccountPanel::resetDisplayedWallet()
     entries_.clear();
     seen_.clear();
     asking_.clear();
+    held_.clear();
+    missing_.clear();
     flow_->forget();
     setProperty("pgn_wallet_account_observed", false);
     setProperty("pgn_wallet_balance_known", false);

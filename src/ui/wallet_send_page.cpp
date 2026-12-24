@@ -280,6 +280,10 @@ WalletSendPage::Row* WalletSendPage::addRow()
     line->addWidget(row->max);
     row->remove = link(QStringLiteral("\u2715"), "");
     row->remove->setToolTip("Remove this recipient");
+    row->remove->setStyleSheet("QPushButton{color:#9fc4c4;} QPushButton:hover{color:#e8fffb;}");
+    auto cross = row->remove->font();
+    cross.setStyleStrategy(QFont::NoSubpixelAntialias); // coloured edges made two equal crosses look different
+    row->remove->setFont(cross);
     line->addWidget(row->remove);
     much->addLayout(line);
     row->fault = walletLabel({}, "attention");
@@ -309,12 +313,16 @@ bool WalletSendPage::followLink(Row& row, const QString& text)
     if (!wallet::isPaymentLink(text)) return false;
     const auto link = wallet::readPaymentLink(text);
     if (!link) return false; // the line under the field says what is wrong
+    const bool most = max_ == rows_.indexOf(&row);
+    const auto typed = wallet::parsePgnTransfer(row.amount->text().trimmed());
     if (link->amount) {
-        if (max_ == rows_.indexOf(&row)) max_ = -1;
+        if (most) max_ = -1;
         row.amount->setText(formatAtomicPgn(*link->amount, true));
     }
     if (!link->message.isEmpty() && note_->text().isEmpty()) note_->setText(wallet::cleanContactText(link->message, wallet::PaymentJournal::NoteLength));
     row.address->setText(link->address);
+    if (link->amount && (most || (typed && *typed != *link->amount)))
+        say("The payment link changed the amount" + (most ? QString{} : " from " + formatAtomicPgn(*typed, true)) + " to " + formatAtomicPgn(*link->amount, true) + " " + unit_ + ".");
     return true;
 }
 void WalletSendPage::dropRow(int index)
@@ -537,6 +545,7 @@ void WalletSendPage::check()
         plan_.reset();
         plannedAsk_.reset();
         planError_.clear();
+        wantReview_ = false; // it was wanted for what the form said then
         ++planGeneration_;
         if (ask) planClock_.start(max_ >= 0 ? 0 : 350); else planClock_.stop();
     }
@@ -656,6 +665,9 @@ void WalletSendPage::plan()
 }
 void WalletSendPage::planned(std::optional<PaymentPlan> plan, const QString& error)
 {
+    // The Mining wallet reads the chain for a few seconds and answers nothing else meanwhile: asked again by itself, and
+    // the form goes on saying that it is asking.
+    if (!plan && wallet::refusal::passing(error)) return planClock_.start(1000);
     plan_ = std::move(plan);
     planError_ = plan_ ? QString{} : plainError(error);
     if (plan_ && max_ >= 0) {
@@ -679,6 +691,7 @@ QString WalletSendPage::plainError(const QString& error) const
     if (has("exceeds maximum") || has("max-fee-exceeded") || has("maxfeerate")) return "This fee is far too high. Choose Automatic.";
     if (has("dust") || has("amount is too small")) return "This amount is too small to be sent.";
     if (has("retry the saved payment")) return "A saved payment waits for its answer. Press Retry saved payment first.";
+    if (wallet::refusal::beforeAsking(error)) return "PGN Core is not ready. Try again in a moment.";
     if (has("RPC read failed")) return payer_.light ? "The Mining wallet doesn't answer. Try again in a moment." : "PGN Core doesn't answer. Try again in a moment.";
     if (has("still reading") || has("still synchronizing")) return "The wallet is still reading the chain. Try again in a moment.";
     auto text = error;
@@ -699,7 +712,7 @@ QString WalletSendPage::waitingPayment(const QString& recipient) const
 }
 void WalletSendPage::lostFound()
 {
-    lostNotice_->say("The payment that had no answer did leave. It is in History.");
+    lostNotice_->say("The payment that had no answer probably left: one of the same amount is in History.");
     presentPeople();
     check();
 }
@@ -958,8 +971,19 @@ void WalletSendPage::askFate(const JournalPayment& payment, const QList<wallet::
         reply(fate, why);
     };
     if (!payer_.request || stage_ == Stage::Signing || stage_ == Stage::Sending) return told(wallet::Fate::Unknown, {}, "A payment is leaving just now. Look again in a moment.");
-    if (payer_.light) wallet::askMiningFate(payer_.request, journal_, payment, history, told);
-    else wallet::askCoreFate(payer_.request, journal_, payment, lostAfterSeconds, told);
+    const auto ask = [this, payment, history](wallet::FateReply answer) {
+        if (payer_.light) wallet::askMiningFate(payer_.request, journal_, payment, history, std::move(answer));
+        else wallet::askCoreFate(payer_.request, journal_, payment, lostAfterSeconds, std::move(answer));
+    };
+    ask([weak, generation = generation_, told, ask](wallet::Fate fate, QString txid, QString why) {
+        if (!weak || !weak->current(generation)) return;
+        if (fate != wallet::Fate::Never) return told(fate, txid, why);
+        QTimer::singleShot(weak->secondLookMs, weak, [weak, generation, told, ask] {
+            if (!weak || !weak->current(generation)) return;
+            if (weak->stage_ == Stage::Signing || weak->stage_ == Stage::Sending) return told(wallet::Fate::Unknown, {}, "A payment is leaving just now. Look again in a moment.");
+            ask(told);
+        });
+    });
 }
 void WalletSendPage::retrySaved()
 {
@@ -1023,6 +1047,7 @@ void WalletSendPage::clearForm()
     plan_.reset();
     plannedAsk_.reset();
     planError_.clear();
+    wantReview_ = false;
     useCoins({}); // the coins chosen belong to one payment
 }
 void WalletSendPage::setWallet(const Payer& payer)
@@ -1073,6 +1098,7 @@ void WalletSendPage::forget()
 void WalletSendPage::payTo(const QString& address, std::optional<qint64> amount)
 {
     if (stage_ != Stage::Editing) return;
+    wantReview_ = false;
     sent_.clear();
     say({});
     // In a payment to several people, a contact clicked goes to the first empty line.

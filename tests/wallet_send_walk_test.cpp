@@ -290,13 +290,15 @@ int main(int argc, char** argv)
         core.sendError.clear();
         // The answer is lost, and the payment had left.
         core.loss = FakeCore::Loss::Leaves;
+        core.silence = "gettransaction"; // the node is slow to say more
         ready();
         click(window, "pgn-wallet-review-payment");
         review();
         agree();
         const auto sent = core.sent.size();
         need(sent == before + 3, "sent once");
-        need(notice().contains("did leave") || message().contains("looking for it"), "the lost answer is said as it is");
+        need(notice().isEmpty() && message().contains("looking for it"), "the lost answer is said as it is");
+        core.silence.clear();
         need(value("pgn-wallet-recipient").isEmpty(), "the form is empty: a second click cannot pay twice");
         panel->refreshWallet();
         until([&] { return notice().contains("did leave"); }, 1000, "Horizon finds it by its number");
@@ -324,6 +326,15 @@ int main(int argc, char** argv)
         click(*see(window, "pgn-wallet-lost-notice"), "pgn-wallet-notice-act");
         need(value("pgn-wallet-recipient") == robert && value("pgn-wallet-amount") == "1", "one click fills the form again");
         need(core.sent.size() == sent + 1, "nothing was sent behind the user's back");
+        // Enter, then another choice before the wallet has answered: the review of the first must not open by itself.
+        core.silence = "walletcreatefundedpsbt";
+        fill("pgn-wallet-amount", "3");
+        press(Qt::Key_Return);
+        core.silence.clear();
+        fill("pgn-wallet-amount", "2");
+        ready();
+        settle(500);
+        need(!dialog(), "no review opens for a payment that was changed since");
         // The node goes away.
         core.reachable = false;
         fill("pgn-wallet-amount", "4");
@@ -394,6 +405,14 @@ int main(int argc, char** argv)
         ready();
         need(plain(window, "pgn-wallet-send-fee") == "0.0000004000 tPGN", "its fee too is exact");
         picture(window, "mining-ready");
+        mining.busy = 2; // it reads the chain for a moment
+        fill("pgn-wallet-amount", "4");
+        until([&] { return text(window, "pgn-wallet-send-fee").contains("Asking"); }, 1500, "the page says that it is asking");
+        settle(500);
+        need(text(window, "pgn-wallet-send-fee").contains("Asking") && enabled("pgn-wallet-review-payment"), "a busy wallet is not an error");
+        until([&] { return mining.busy == 0 && text(window, "pgn-wallet-send-fee").contains("tPGN"); }, 4000, "asked again by itself, the fee comes");
+        fill("pgn-wallet-amount", "3");
+        ready();
         mining.changes = 1;
         click(window, "pgn-wallet-review-payment");
         review();
