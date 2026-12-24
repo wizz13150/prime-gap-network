@@ -294,7 +294,7 @@ static void view(const QString& path){
      {QMenu* menu=nullptr;for(auto* each:social.findChildren<QMenu*>("pgn-social-context-0"))if(each->isVisible())menu=each;
       bool reply=false;if(menu)for(auto* action:menu->actions())reply|=action->text()=="Reply";check(menu&&reply,"The menu action of a message does not open its menu");if(menu)menu->close();settle();}
      // Reactions under a message: a cell per emoji with its count; a click adds one's own or takes it back, at once
-     // on screen and as a signed message that answers the original; the picker adds any emoji.
+     // on screen; a moment later the run of clicks is one signed message beside the channel; the picker adds any emoji.
      {const QString up=QString::fromUtf8("\U0001F44D"),fire=QString::fromUtf8("\U0001F525"),party=QString::fromUtf8("\U0001F389"),target=records[10].id;
       const auto rowHigh=[&]{return list->visualItemRect(list->item(rowOf(target))).height();};const int plain=rowHigh();
       const auto under=[&]{return T::row(list->model()->index(rowOf(target),0)).reactions;};
@@ -308,10 +308,13 @@ static void view(const QString& path){
       check(under().size()==3&&rowHigh()>plain+20&&!list->reactionRectOf(target,up).isEmpty()&&!list->reactionRectOf(target,fire).isEmpty(),"Reactions are not shown under their message");
       check(list->reactionRectOf(target,QString(QChar(0xE000))).isEmpty()&&list->reactionRectOf(target,up).right()<list->reactionRectOf(target,fire).left(),"An emoji this Horizon cannot draw has a cell, or the cells are not side by side");
       const int before=sent.size();
-      check(press(up)&&sent.size()==before+1&&sent.last().bbcode==social::chatReactMark()+up&&sent.last().parents==QStringList{target},"A click on a reaction does not sign one's own for that message");
-      check(has(up,"3",true),"One's reaction does not show at once");
-      check(press(fire)&&sent.size()==before+2&&sent.last().bbcode==social::chatUnreactMark()+fire&&sent.last().parents==QStringList{target},"A click on one's own reaction does not take it back");
-      check(under().size()==2&&has(up,"3",true),"A reaction taken back, the last of its emoji, stays under the message");
+      check(press(up)&&has(up,"3",true)&&sent.size()==before,"One's reaction does not show at once, or is signed before the reader has finished");
+      check(press(up)&&has(up,"2",false),"A second click does not take one's reaction back at once");
+      social.flushReactions();settle();check(sent.size()==before,"A click and its opposite sign a message");
+      check(press(up)&&press(fire)&&sent.size()==before&&under().size()==2&&has(up,"3",true),"A reaction taken back, the last of its emoji, stays under the message");
+      social.flushReactions();settle();
+      check(sent.size()==before+1&&sent.last().side&&sent.last().channel=="global"&&sent.last().parents.isEmpty()
+          &&sent.last().bbcode==social::chatReactionsText({{target,up,true},{target,fire,false}}),"A run of reactions is not one signed message beside the channel");
       // The node has not heard yet: what the reader asked stays on screen through a refresh.
       social.refresh();settle(80);check(has(up,"3",true)&&!list->reactionRectOf(target,up).isEmpty()&&list->reactionRectOf(target,fire).isEmpty(),"A refresh before the node heard undoes what the reader just did");
       // The node says the same: nothing moves.
@@ -320,9 +323,19 @@ static void view(const QString& path){
       check(click(target,T::ToolReact),"The react action of a message is not on screen");
       auto* picker=static_cast<ui::SocialEmojiPicker*>(social.findChild<QFrame*>("pgn-social-emoji-picker"));check(picker&&picker->isVisible()&&picker->picked,"The react action does not open the emoji picker");
       if(picker&&picker->picked){picker->picked(party);picker->hide();settle();}
-      check(sent.size()==before+3&&sent.last().bbcode==social::chatReactMark()+party&&sent.last().parents==QStringList{target}&&has(party,"1",true),"The emoji chosen in the picker is not the reaction sent and shown");
+      check(sent.size()==before+1&&has(party,"1",true),"The emoji chosen in the picker is not shown at once");
+      settle(1600);check(sent.size()==before+2&&sent.last().side&&sent.last().bbcode==social::chatReactionsText({{target,party,true}}),"A reaction left alone is not signed by itself a moment later");
       // Words are no reaction.
-      social.react(target,"hello",true);check(sent.size()==before+3,"Words were sent as a reaction");
+      social.react(target,"hello",true);social.flushReactions();check(sent.size()==before+2,"Words were sent as a reaction");
+      // A busy message: twenty kinds, each with ten long names and fifty members. The page shows them; it must never
+      // refuse a whole channel because one message is popular.
+      {QVector<social::Reaction> many;QStringList who,names;for(int n=0;n<50;++n){who<<QString("0014%1").arg(n,40,16,QChar('0'));names<<QString("Member with a rather long public name %1").arg(n);}
+       const QString label=QStringList(names.mid(0,10)).join(", ").left(social::ChatReactionLabel-12)+" and 40 more";
+       for(uint code=0x1F600;many.size()<social::ChatReactionKinds;++code)many.append({QString::fromUcs4(reinterpret_cast<const char32_t*>(&code),1),label,QString("50"),false,who,names});
+       records[10].reactions=many;social.refresh();settle(120);
+       check(under().size()==social::ChatReactionKinds&&!social.findChild<QLabel*>("pgn-social-status")->text().contains("Unable"),"A message with twenty kinds of reactions and long names makes the page refuse the channel: "+social.findChild<QLabel*>("pgn-social-status")->text());
+       check(social::validReactions(many)&&[&]{auto more=many;more.append({QString("x"),"Bo",QString("1"),false,{},{}});return !social::validReactions(more);}()
+             &&[&]{auto odd=many;odd[0].names.removeLast();return !social::validReactions(odd);}()&&[&]{auto long_=many;long_[0].label=QString(social::ChatReactionLabel+1,'a');return !social::validReactions(long_);}(),"The bounds of the reactions of a message are not the ones the chat sends");}
       records[10].reactions.reset();social.refresh();settle(80);sent.clear();}   // the trials that follow count what they send themselves
      // A link's card under its message: it takes room, and a click on it opens the link like a click on the link.
      {const QString target=records[10].id;const auto rowHigh=[&]{return list->visualItemRect(list->item(rowOf(target))).height();};const int plain=rowHigh();
@@ -688,7 +701,7 @@ static void linkFlow(const QString& path){
     box->setPlainText("See "+link+" tonight");settle(1100);check(asked.size()==1,"The same link was asked twice");
     told(found);settle();check(bar->isVisible()&&!wait->isVisible()&&words->text().contains("YouTube")&&words->text().contains("A record prime gap"),"The preview that will be sent is not shown above the box");
     send->click();settle();check(sent.size()==1&&sent[0].bbcode.contains(link)&&sent[0].parents.isEmpty()&&!bar->isVisible(),"The message did not go first, or the preview stayed above the box");
-    answer(0,"posted-1");settle();check(sent.size()==2&&sent[1].parents==QStringList{"posted-1"}&&sent[1].channel==sent[0].channel,"The preview does not follow its message as an answer to it");
+    answer(0,"posted-1");settle();check(sent.size()==2&&sent[1].parents==QStringList{"posted-1"}&&sent[1].channel==sent[0].channel&&sent[1].side&&!sent[0].side,"The preview does not follow its message as an answer to it, beside the channel");
     {const auto back=social::preview::decode(sent[1].bbcode);check(back&&back->url==link&&back->title==found.title&&back->description==found.description,"What follows the message is not the preview that was shown");}
     // The cross: this link goes without a preview, and is not asked again while it is being written.
     box->setPlainText("Again "+link);settle(1100);check(asked.size()==2&&bar->isVisible(),"A second message with a link is not prepared");

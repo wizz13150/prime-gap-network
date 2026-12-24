@@ -617,7 +617,10 @@ QWidget* SocialAccessDialog::channelsPage(){
     categoryLabel_=label("CATEGORY","section");box->addWidget(categoryLabel_);roomCategory_=new QComboBox;roomCategory_->setObjectName("pgn-social-channel-category");box->addWidget(roomCategory_);
     writersLabel_=label("WHO WRITES HERE","section");box->addWidget(writersLabel_);
     auto* only=new PillSwitch;only->setText("Only the roles ticked below write here");only->setObjectName("pgn-social-channel-restricted");restricted_=only;box->addWidget(only,0,Qt::AlignLeft);
-    writers_=new QListWidget;writers_->setObjectName("pgn-social-channel-writers");writers_->setAccessibleName("Roles that may write in this channel");box->addWidget(writers_,1);box->addStretch(0);
+    writers_=new QListWidget;writers_->setObjectName("pgn-social-channel-writers");writers_->setAccessibleName("Roles that may write in this channel");box->addWidget(writers_,1);
+    reactorsLabel_=label("WHO REACTS HERE","section");box->addWidget(reactorsLabel_);
+    auto* few=new PillSwitch;few->setText("Only the roles ticked below react here");few->setObjectName("pgn-social-channel-react-restricted");reactRestricted_=few;box->addWidget(few,0,Qt::AlignLeft);
+    reactors_=new QListWidget;reactors_->setObjectName("pgn-social-channel-reactors");reactors_->setAccessibleName("Roles that may react in this channel");box->addWidget(reactors_,1);box->addStretch(0);
     roomNote_=label({},"note");roomNote_->setObjectName("pgn-social-channel-note");box->addWidget(roomNote_);
     auto* bottom=new QHBoxLayout;bottom->setSpacing(8);deleteRoom_=key(QString::fromUtf8("Delete\u2026"),"pgn-social-delete-channel");deleteRoom_->setProperty("pgn_danger",true);bottom->addWidget(deleteRoom_);bottom->addStretch();
     auto* discard=key("Discard","pgn-social-discard-channel");saveRoom_=key("Save changes","pgn-social-save-channel");saveRoom_->setProperty("pgn_primary",true);bottom->addWidget(discard);bottom->addWidget(saveRoom_);box->addLayout(bottom);
@@ -627,7 +630,7 @@ QWidget* SocialAccessDialog::channelsPage(){
         if(roomDirty_||room_.startsWith("@new")){QSignalBlocker guard(rooms_);choose(rooms_,room_);say("Save or discard your changes to this channel first.",true);return;}
         room_=id;loadRoom();});
     connect(roomName_,&QLineEdit::textEdited,this,edited);connect(roomTopic_,&QLineEdit::textEdited,this,edited);
-    connect(roomCategory_,&QComboBox::activated,this,edited);connect(restricted_,&QCheckBox::toggled,this,edited);connect(writers_,&QListWidget::itemChanged,this,edited);
+    connect(roomCategory_,&QComboBox::activated,this,edited);connect(restricted_,&QCheckBox::toggled,this,edited);connect(writers_,&QListWidget::itemChanged,this,edited);connect(reactRestricted_,&QCheckBox::toggled,this,edited);connect(reactors_,&QListWidget::itemChanged,this,edited);
     const auto create=[this](const QString& what){if(roomDirty_){say("Save or discard your changes to this channel first.",true);return;}room_=what;roomDirty_=false;fillRooms();roomName_->setFocus();roomName_->selectAll();};
     connect(newRoom_,&QPushButton::clicked,this,[create]{create("@newc");});connect(newCategory_,&QPushButton::clicked,this,[create]{create("@newg");});
     connect(discard,&QPushButton::clicked,this,[this]{roomDirty_=false;if(room_.startsWith("@new"))room_.clear();say({});fillRooms();});
@@ -662,15 +665,19 @@ void SocialAccessDialog::loadRoom(){
         roomCategory_->clear();roomCategory_->addItem("No category",QString{});for(const auto& each:rules_->orderedCategories())roomCategory_->addItem(each.name,each.id);
         roomCategory_->setCurrentIndex(qMax(0,roomCategory_->findData(group||fresh?QString{}:room.category)));
         const bool only=!group&&!fresh&&room.rules.value("everyone").deny.contains(gov::perm::Send);restricted_->setChecked(only);
-        {QSignalBlocker guard(writers_);writers_->clear();
+        reactRestricted_->setChecked(!group&&!fresh&&room.rules.value("everyone").deny.contains(gov::perm::React));
+        // The same list twice: the roles that write, the roles that react.
+        const auto fill=[&](QListWidget* list,const QString& right){QSignalBlocker guard(list);list->clear();
          for(const auto& role:rules_->orderedRoles()){if(role.id=="everyone")continue;
-            auto* item=new QListWidgetItem(dot(SocialDark::roleColor(role.color,SocialDark::TextMuted)),role.name,writers_);item->setData(IdRole,role.id);item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
-            item->setCheckState(room.rules.value(role.id).allow.contains(gov::perm::Send)?Qt::Checked:Qt::Unchecked);}}
+            auto* item=new QListWidgetItem(dot(SocialDark::roleColor(role.color,SocialDark::TextMuted)),role.name,list);item->setData(IdRole,role.id);item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
+            item->setCheckState(room.rules.value(role.id).allow.contains(right)?Qt::Checked:Qt::Unchecked);}};
+        fill(writers_,gov::perm::Send);fill(reactors_,gov::perm::React);
         roomLoading_=false;
     }
     const bool feed=!group&&!fresh&&room.feed;
     topicLabel_->setVisible(!group);roomTopic_->setVisible(!group);categoryLabel_->setVisible(!group);roomCategory_->setVisible(!group);
     writersLabel_->setVisible(!group&&!feed);restricted_->setVisible(!group&&!feed);writers_->setVisible(!group&&!feed&&restricted_->isChecked());
+    reactorsLabel_->setVisible(!group&&!feed);reactRestricted_->setVisible(!group&&!feed);reactors_->setVisible(!group&&!feed&&reactRestricted_->isChecked());
     roomTitle_->setText(room_.isEmpty()?QString("Choose a channel"):fresh?QString(group?"New category":"New channel"):group?category.name:"# "+room.name);
     checkRoom();
 }
@@ -686,10 +693,12 @@ QJsonObject SocialAccessDialog::roomDecision()const{
     if(fresh)room.id=gov::freshId(name,rules_->rooms.keys());
     if(fresh||room.category!=before.category){int last=0;for(const auto& each:rules_->rooms)if(each.category==room.category&&each.id!=room.id)last=qMax(last,each.position);room.position=qMin(last+10,gov::MaxPosition);}
     room.rules.clear();
-    if(!room.feed&&restricted_->isChecked()){
-        room.rules.insert("everyone",gov::Rule{{},{gov::perm::Send}});
-        for(int row=0;row<writers_->count();++row)if(writers_->item(row)->checkState()==Qt::Checked)room.rules.insert(writers_->item(row)->data(IdRole).toString(),gov::Rule{{gov::perm::Send},{}});
-    }
+    // Each right on its own: refused to everyone, given back to the roles ticked. The rights of a rule stay in order.
+    const auto keep=[&room](QCheckBox* only,QListWidget* list,const QString& right){
+        if(room.feed||!only->isChecked())return;
+        room.rules["everyone"].deny<<right;room.rules["everyone"].deny.sort();
+        for(int row=0;row<list->count();++row)if(list->item(row)->checkState()==Qt::Checked){auto& rule=room.rules[list->item(row)->data(IdRole).toString()];rule.allow<<right;rule.allow.sort();}};
+    keep(restricted_,writers_,gov::perm::Send);keep(reactRestricted_,reactors_,gov::perm::React);
     // A rule applies to what is written from now on: the past of a channel is not hidden when it becomes read only.
     if(room.rules!=before.rules)room.rulesSince=nowMs();
     return gov::ops::room(room);
@@ -697,21 +706,22 @@ QJsonObject SocialAccessDialog::roomDecision()const{
 void SocialAccessDialog::checkRoom(){
     const bool none=room_.isEmpty(),group=room_.startsWith("g:")||room_=="@newg",fresh=room_.startsWith("@new");
     const bool may=!none&&!busy_&&bool(services_.govern)&&rules_->has(identity_.subject,gov::perm::Channels)&&!rules_->muted(identity_.subject,nowMs());
-    roomName_->setEnabled(may);roomTopic_->setEnabled(may);roomCategory_->setEnabled(may);restricted_->setEnabled(may);writers_->setEnabled(may&&restricted_->isChecked());
+    roomName_->setEnabled(may);roomTopic_->setEnabled(may);roomCategory_->setEnabled(may);restricted_->setEnabled(may);writers_->setEnabled(may&&restricted_->isChecked());reactRestricted_->setEnabled(may);reactors_->setEnabled(may&&reactRestricted_->isChecked());
     QString no;
     if(none)no.clear();
     else if(!services_.govern)no="Read only: this Horizon is not connected to the chat yet.";
     else if(!gov::nameText(roomName_->text().trimmed(),32))no="A name of 1 to 32 characters is needed.";
     else no=refused(roomDecision());
     const bool changed=fresh||roomDirty_;saveRoom_->setEnabled(may&&changed&&no.isEmpty());saveRoom_->setToolTip(may&&changed?no:QString{});
-    writers_->setVisible(!group&&restricted_->isVisibleTo(this)&&restricted_->isChecked());
+    writers_->setVisible(!group&&restricted_->isVisibleTo(this)&&restricted_->isChecked());reactors_->setVisible(!group&&reactRestricted_->isVisibleTo(this)&&reactRestricted_->isChecked());
     if(auto* discard=findChild<QPushButton*>("pgn-social-discard-channel"))discard->setEnabled(!busy_&&changed);
     const auto removal=group?gov::ops::removeCategory(room_.mid(2)):gov::ops::removeRoom(room_.mid(2));const auto noRemoval=none||fresh?QString("Nothing to delete."):refused(removal);
     deleteRoom_->setEnabled(!busy_&&!none&&!fresh&&noRemoval.isEmpty());deleteRoom_->setToolTip(noRemoval);
     const bool feed=!group&&!fresh&&rules_->rooms.value(room_.mid(2)).feed;
     const bool problem=!no.isEmpty()&&(changed||!may);
     roomNote_->setText(problem?no:feed?QString("Only the chain writes in this channel. Its name, topic and place can be changed."):restricted_->isChecked()&&!group
-        ?QString("Messages written from now on by anyone else are hidden by every Horizon. Owners and administrators always write."):QString{});
+        ?QString("Messages written from now on by anyone else are hidden by every Horizon. Owners and administrators always write.")
+        :reactRestricted_->isChecked()&&!group?QString("Reactions made from now on by anyone else are not counted by any Horizon. Owners and administrators always react."):QString{});
     roomNote_->setProperty("pgnRole",problem?"problem":"note");roomNote_->style()->unpolish(roomNote_);roomNote_->style()->polish(roomNote_);
     newRoom_->setEnabled(may||(none&&!busy_&&rules_->has(identity_.subject,gov::perm::Channels)));newCategory_->setEnabled(newRoom_->isEnabled());
     const bool order=may&&!fresh&&!roomDirty_;roomUp_->setEnabled(order);roomDown_->setEnabled(order);

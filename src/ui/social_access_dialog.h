@@ -45,8 +45,8 @@ private:
     QComboBox* timeoutFor_{};QLabel *memberName_{},*memberId_{},*memberState_{},*memberNote_{};QWidget* memberCard_{};
     QString member_;bool memberRolesDirty_{};
     // Channels
-    QListWidget *rooms_{},*writers_{};QPushButton *newRoom_{},*newCategory_{},*roomUp_{},*roomDown_{},*saveRoom_{},*deleteRoom_{};
-    QLineEdit *roomName_{},*roomTopic_{};QComboBox* roomCategory_{};QCheckBox* restricted_{};QLabel *roomNote_{},*roomTitle_{},*topicLabel_{},*categoryLabel_{},*writersLabel_{};
+    QListWidget *rooms_{},*writers_{},*reactors_{};QPushButton *newRoom_{},*newCategory_{},*roomUp_{},*roomDown_{},*saveRoom_{},*deleteRoom_{};
+    QLineEdit *roomName_{},*roomTopic_{};QComboBox* roomCategory_{};QCheckBox *restricted_{},*reactRestricted_{};QLabel *roomNote_{},*roomTitle_{},*topicLabel_{},*categoryLabel_{},*writersLabel_{},*reactorsLabel_{};
     QString room_;bool roomDirty_{},roomLoading_{};
     // Sanctions and log
     QTableWidget *sanctions_{},*log_{};QPushButton* lift_{};

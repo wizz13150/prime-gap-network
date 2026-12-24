@@ -351,6 +351,47 @@ static void profilePictures(){
     {QVector<Event> gone{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::removeFace(Eve,20)}),by(Alex,30,{ops::revoke(Bob,"moderator")})};
      need(resolve(gone,Owners).faceShown(Eve,15),"a picture stays down by the word of someone who lost the right");}
 }
+static void reactions(){
+    // The right to react is a channel's own rule, like the right to write, and each is set apart.
+    const QString message(64,'9'),thumb=QString::fromUtf8("\U0001F44D");
+    QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator"),ops::grant(Carl,"moderator"),ops::role(role("og","OG",50,{},"#f2c94c",true)),ops::grant(Dave,"og")})};auto s=resolve(log,Owners);
+    need(s.reactRefusal(Eve,"global",20).isEmpty()&&s.reacts(Eve,"global",20)&&!s.reactRefusal(Eve,"golds",20).isEmpty(),"anyone reacts everywhere but where the chain writes");
+    Room quiet=s.rooms.value("lounge");quiet.rules.insert("everyone",{{},{perm::React}});quiet.rules.insert("og",{{perm::React},{}});quiet.rulesSince=100;
+    Room news=s.rooms.value("mining");news.rules.insert("everyone",{{},{perm::Send}});news.rulesSince=100;
+    need(opError(ops::room(quiet)).isEmpty()&&roomOf(ops::room(quiet)).rules==quiet.rules,"a channel's rule on reactions is not written as it is read");
+    log<<by(Alex,100,{ops::room(quiet),ops::room(news)});s=resolve(log,Owners);
+    need(!s.reactRefusal(Eve,"lounge",200).isEmpty()&&s.sendRefusal(Eve,"lounge",200).isEmpty(),"a channel that keeps reactions to some roles lets everyone react, or stops them writing");
+    need(s.reactRefusal(Dave,"lounge",200).isEmpty()&&s.reactRefusal(Alex,"lounge",200).isEmpty()&&!s.reactRefusal(Bob,"lounge",200).isEmpty(),"the roles named and the owners do not react there, or a role not named does");
+    need(s.reacts(Eve,"lounge",99)&&!s.reacts(Eve,"lounge",100)&&s.reacts(Dave,"lounge",200)&&s.reacts(Alex,"lounge",200),"a reaction made before the rule is lost, or one made after it by someone not named counts");
+    need(s.reactRefusal(Eve,"mining",200).isEmpty()&&!s.sendRefusal(Eve,"mining",200).isEmpty()&&s.reacts(Eve,"mining",200),"a read-only channel refuses reactions though nobody decided so");
+    {Room both=quiet;both.rules["everyone"].deny=QStringList{perm::React,perm::Send};both.rules["og"].allow=QStringList{perm::React,perm::Send};
+     need(opError(ops::room(both)).isEmpty(),"a channel cannot keep both writing and reacting to some roles");
+     Room odd=quiet;odd.rules["everyone"].deny=QStringList{"admin"};need(!opError(ops::room(odd)).isEmpty(),"a channel rule takes a verb that is not one of a channel");}
+    // Sanctions reach reactions: nothing counts from a member banned or timed out when they made it.
+    log<<by(Bob,300,{ops::timeout(Eve,300,400)});s=resolve(log,Owners);
+    need(!s.reactRefusal(Eve,"global",350).isEmpty()&&!s.reacts(Eve,"global",350)&&s.reacts(Eve,"global",299)&&s.reacts(Eve,"global",400),"a timed-out member reacts, or loses the reactions made before");
+    // A moderator takes down the reaction of someone placed below, with "Manage messages".
+    const auto down=ops::removeReaction(message,Eve,thumb,500);
+    need(opError(down).isEmpty()&&!opError(ops::removeReaction(message,Eve,"two words",500)).isEmpty()&&!opError(ops::removeReaction("short",Eve,thumb,500)).isEmpty()&&!opError(ops::removeReaction(message,Eve,thumb,0)).isEmpty(),"the removal of a reaction is not checked as written");
+    need(refusal(s,Bob,down,500).isEmpty()&&refusal(s,Alex,down,500).isEmpty(),"a moderator or an owner cannot take down a member's reaction");
+    need(!refusal(s,Dave,down,500).isEmpty()&&!refusal(s,Eve,ops::removeReaction(message,Dave,thumb,500),500).isEmpty(),"a member without the right takes down a reaction");
+    need(!refusal(s,Bob,ops::removeReaction(message,Carl,thumb,500),500).isEmpty()&&!refusal(s,Bob,ops::removeReaction(message,Alex,thumb,500),500).isEmpty(),"a moderator takes down the reaction of another moderator or of an owner");
+    need(!refusal(s,Bob,ops::removeReaction(message,Bob,thumb,500),500).isEmpty()&&!refusal(s,Bob,ops::removeReaction(message,Eve,thumb,9000000),500).isEmpty(),"one's own reaction, or one not made yet, is taken down by a decision");
+    log<<by(Bob,500,{down});s=resolve(log,Owners);
+    need(s.reactionRemoved(message,Eve,thumb,450)&&s.reactionRemoved(message,Eve,thumb,500),"the reaction a moderator took down still counts");
+    need(!s.reactionRemoved(message,Eve,thumb,501)&&!s.reactionRemoved(message,Dave,thumb,450)&&!s.reactionRemoved(message,Eve,QString::fromUtf8("\U0001F525"),450)&&!s.reactionRemoved(QString(64,'8'),Eve,thumb,450),
+        "taking a reaction down hides the member's next one, someone else's, another emoji or another message");
+    {bool told=false;for(const auto& line:s.log)told|=line.applied&&line.text.contains("removed a reaction");need(told,"the activity log does not tell that a reaction was removed");}
+    // An owner's full picture of the rules carries the removals and the channel's rule.
+    {const auto cut=parts(pictureOps(s,1000));QVector<Event> picture;
+     for(int i=0;i<cut.size();++i){auto e=by(Robert,1000+i,cut[i]);e.snapId="rx";e.snapParts=cut.size();e.snapIndex=i;e.snapAt=1000;picture<<e;}
+     const auto fresh=resolve(picture,Owners);
+     need(fresh.reactionRemoved(message,Eve,thumb,450)&&!fresh.reactionRemoved(message,Eve,thumb,501)&&!fresh.reactRefusal(Eve,"lounge",2000).isEmpty()&&fresh.reactRefusal(Dave,"lounge",2000).isEmpty(),
+         "a newcomer with the picture of the rules alone counts a reaction that was taken down, or forgets who reacts where");}
+    // Rule A: the removal counts only while its author holds the right.
+    {QVector<Event> gone{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::removeReaction(message,Eve,thumb,20)}),by(Alex,30,{ops::revoke(Bob,"moderator")})};
+     need(!resolve(gone,Owners).reactionRemoved(message,Eve,thumb,15),"a reaction stays down by the word of someone who lost the right");}
+}
 static void newcomerAndCutHistory(){
     // A long history, then an owner's Horizon publishes the full picture. A newcomer who only receives the picture
     // sees the same chat as someone who saw everything.
@@ -450,6 +491,6 @@ static void fastEnough(){
 }
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
-    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();newcomerAndCutHistory();olderHorizons();malformed();fastEnough();
+    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();reactions();newcomerAndCutHistory();olderHorizons();malformed();fastEnough();
     std::cout<<"PASS chat governance: owners, roles, channels, sanctions, removals; order, replay, withdrawn rights, newcomers, cut history, older versions, forgery; checks="<<checks<<'\n';
 }

@@ -132,11 +132,13 @@ public:
         if(!messages_)return {};
         for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id)return messages_->previewRect(optionAt(model()->index(r,0)),model()->index(r,0));
         return {};}
+    QString reactionUnder(const QPoint& point)const{return reactionAt(point);}   // the emoji of the reaction drawn at this point of the list; empty when there is none
     QRect reactionRectOf(const QString& id,const QString& emoji)const{   // where a reaction of a message is drawn
         if(!messages_)return {};
         for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id){const auto index=model()->index(r,0);return messages_->reactionRect(optionAt(index),index,emoji);}
         return {};}
     void setCanEdit(bool can){if(messages_&&messages_->canEdit()!=can){messages_->setCanEdit(can);viewport()->update();}}
+    void setCanReact(bool can){if(messages_&&messages_->canReact()!=can){messages_->setCanReact(can);viewport()->update();}}
     QRect toolRectOf(const QString& id,SocialMessageDelegate::Tool tool)const{   // where an action of a message is drawn, for whoever clicks for the user
         if(!messages_)return {};
         for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id){const auto index=model()->index(r,0);const auto option=optionAt(index);

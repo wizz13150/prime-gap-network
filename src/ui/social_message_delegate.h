@@ -52,7 +52,7 @@ class SocialMessageDelegate final:public QStyledItemDelegate {
     mutable bool probed_{};
     QString highlight_;   // the searched words, marked in every body that contains them
     mutable QHash<QString,QPixmap> pictures_;   // the pictures of the link cards already read, by the message that carries them
-    QPoint pointer_{-1,-1};bool canEdit_{};   // where the pointer is in the list; whether one's own messages can be corrected now
+    QPoint pointer_{-1,-1};bool canEdit_{},canReact_{};   // where the pointer is in the list; whether one's own messages can be corrected now; whether the reader may react here
     static QFont face(int pixels,QFont::Weight weight=QFont::Normal){QFont f("Segoe UI");f.setPixelSize(pixels);f.setWeight(weight);return f;}
     int listWidth(const QStyleOptionViewItem& option)const{
         const auto* list=qobject_cast<const QListWidget*>(parent());return list?list->viewport()->width():option.rect.width();
@@ -279,10 +279,12 @@ public:
     static constexpr int ToolSide=28,ToolHigh=24;
     void setPointer(QPoint point){pointer_=point;}
     void setCanEdit(bool can){canEdit_=can;}
+    void setCanReact(bool can){canReact_=can;}
+    bool canReact()const{return canReact_;}
     bool canEdit()const{return canEdit_;}
     QVector<Tool> tools(const social::TimelineRow& message)const{
         if(message.kind!=social::TimelineRow::Kind::Message||message.delivery!=social::Delivery::Published||message.editing>0||message.id.startsWith("pending:"))return {};
-        QVector<Tool> out;if(canEdit_)out<<ToolReact;out<<ToolReply;if(message.own&&canEdit_)out<<ToolEdit;out<<ToolMore;return out;}
+        QVector<Tool> out;if(canReact_)out<<ToolReact;out<<ToolReply;if(message.own&&canEdit_)out<<ToolEdit;out<<ToolMore;return out;}
     static const char* toolName(Tool tool){return tool==ToolReact?"Add reaction":tool==ToolReply?"Reply":tool==ToolEdit?"Edit":tool==ToolMore?"More":"";}
     QRect toolsRect(const QStyleOptionViewItem& option,const QModelIndex& index)const{
         const auto message=row(index);const int count=tools(message).size();if(!count)return {};

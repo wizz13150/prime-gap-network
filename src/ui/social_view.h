@@ -84,7 +84,7 @@ private:
         qint64 leaderboardRankOffset{};
         qint64 utcRefreshAttemptMs{};
         bool threadBusy{};quint64 threadGeneration{};
-        bool canSend{},sending{};QString sendWhy,sendNotice;
+        bool canSend{},canReact{},sending{};QString sendWhy,sendNotice,reactWhy;   // reactWhy: why the reader may not react here, said when they try
     };
     social::Services services_;social::Identity identity_;social::DraftStore store_;social::Drafts drafts_;
     quint64 sendEpoch_{};
@@ -135,6 +135,8 @@ public:
     void setLinkPreviews(bool on);bool linkPreviews()const{return linkPreviews_;}
     // Reactions under a chat message: add or take back one's own, choose one in the emoji picker.
     void react(const QString& id,const QString& emoji,bool on);void toggleReaction(const QString& id,const QString& emoji);void pickReaction(const QString& id,const QRect& spot);
+    // Signs now the reactions the reader chose a moment ago (they wait a little, to travel together).
+    void flushReactions();
     // Opens a web address once the reader agreed. Tests replace it; the default is the system browser.
     std::function<void(const QUrl&)> openLink;
     // Messages waiting: every channel, except the one on screen at its latest message.
@@ -161,6 +163,7 @@ private:
     void linkChanged();void showLink();void sendLinkPreview(const QString& channel,const QString& messageId,const social::LinkPreview& found);
     QHash<QString,QPair<bool,qint64>> reactionsWanted_;   // message + emoji -> what the reader just asked, shown until the node says the same (or a few seconds pass)
     void showWanted(social::Entry& entry)const;
+    QHash<QString,QVector<social::ReactionMark>> reactionsToSend_;QTimer reactTimer_;qint64 reactSince_{};   // by channel: chosen and not signed yet; since when the oldest waits
     QString chatEditId_,chatEditOriginal_,chatEditText_;int chatEditHeight_{};   // one's own message being corrected where it is: its text before, its text now, the room kept
     QPointer<QWidget> editHost_;                                                // the field of that correction, over its row
     void confirmLink(const QString& url);

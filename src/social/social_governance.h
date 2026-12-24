@@ -29,7 +29,7 @@ namespace pgn::social::gov {
 inline const QString& channelId(){static const QString id=QStringLiteral("sys/gov-1");return id;}
 constexpr int Top=std::numeric_limits<int>::max();   // the height of an owner
 constexpr int MaxRoles=50,MaxRooms=48,MaxCategories=16,MaxOps=64,MaxPosition=1000,MaxBody=3800,MaxPins=50;
-constexpr int MaxEvents=6000,MaxDeletions=4000,MaxLog=400,MaxSnapshotParts=64,MaxPictureDeletions=400;
+constexpr int MaxEvents=6000,MaxDeletions=4000,MaxLog=400,MaxSnapshotParts=64,MaxPictureDeletions=400,MaxReactionRemovals=2000;
 constexpr qint64 MaxTimeoutMs=28LL*86400*1000;      // as long as Discord allows
 
 namespace perm {
@@ -39,16 +39,19 @@ inline const QString Admin=QStringLiteral("admin"),Roles=QStringLiteral("roles")
 // channel says otherwise, and every Horizon applies that rule to what it shows; a permission that only the writer's
 // own Horizon could apply would promise more than it does.
 inline const QString Send=QStringLiteral("send");
+// The same for reactions: everyone reacts everywhere unless a channel keeps it to some roles (Discord's "Add
+// Reactions", set per role and per channel).
+inline const QString React=QStringLiteral("react");
 }
 struct Permission{QString id,name,about,group;};
 inline const QVector<Permission>& catalog(){
     static const QVector<Permission> list{
         {perm::Admin,"Administrator","Every permission below, in every channel. Give it with great care.","Advanced"},
         {perm::Roles,"Manage roles","Create, edit, order and give the roles placed below this one. Only permissions the member holds can be passed on.","Community"},
-        {perm::Channels,"Manage channels","Create, rename, order and delete channels and categories, and choose who may write in each.","Community"},
+        {perm::Channels,"Manage channels","Create, rename, order and delete channels and categories, and choose who may write and who may react in each.","Community"},
         {perm::Ban,"Ban members","Ban a member of a lower rank, and delete their messages when banning.","Moderation"},
         {perm::Timeout,"Time out members","Silence a member of a lower rank for a chosen time, 28 days at most.","Moderation"},
-        {perm::Messages,"Manage messages","Remove the messages, and the profile picture, of members of a lower rank.","Moderation"},
+        {perm::Messages,"Manage messages","Remove the messages, the reactions and the profile picture of members of a lower rank.","Moderation"},
         {perm::Pin,"Pin messages","Pin and unpin messages in a channel.","Moderation"},
     };
     return list;
@@ -66,7 +69,7 @@ struct Role{
 struct Rule{QStringList allow,deny;bool operator==(const Rule&)const=default;};
 struct Room{
     QString id,name,topic,category;int position{};bool feed{};
-    QMap<QString,Rule> rules;   // per role: who may write here ("send")
+    QMap<QString,Rule> rules;   // per role: who may write here ("send") and who may react here ("react")
     qint64 rulesSince{};        // the rules apply to messages written from then on
     bool operator==(const Room&)const=default;
 };
@@ -156,6 +159,9 @@ inline QJsonObject removedMessage(const QString& id,QStringList by){by.sort();re
 // A member's profile picture is taken down: the one published until `until`; a later one shows again.
 inline QJsonObject removeFace(const QString& member,qint64 until){return {{"t","noface"},{"m",member},{"until",double(until)}};}
 inline QJsonObject allowFace(const QString& member){return {{"t","noface-"},{"m",member}};}
+// A member's reaction under a message is taken down: the one they made until `until`. They may react again.
+inline QJsonObject removeReaction(const QString& message,const QString& member,const QString& emoji,qint64 until){
+    return {{"t","noreact"},{"id",message},{"m",member},{"e",emoji},{"until",double(until)}};}
 // An owner who renewed their chat code says which code was theirs, and until when: what that code decided until then
 // counts under the new one; after, nothing. "until" is the moment the old code stopped being trusted: the renewal,
 // or earlier if a copy of it was stolen before.
@@ -193,7 +199,7 @@ inline QString opError(const QJsonObject& op){
         const auto rules=op["rules"].toObject();
         for(auto it=rules.begin();it!=rules.end();++it){const auto rule=it.value().toObject();
             if(!idText(it.key())||!it.value().isObject()||rule.size()!=2)return "Invalid channel rule.";
-            const auto allow=permissionList(rule["a"],{perm::Send}),deny=permissionList(rule["d"],{perm::Send});
+            const auto allow=permissionList(rule["a"],{perm::Send,perm::React}),deny=permissionList(rule["d"],{perm::Send,perm::React});
             if(!allow||!deny||(allow->isEmpty()&&deny->isEmpty()))return "Invalid channel rule.";
             for(const auto& p:*allow)if(deny->contains(p))return "A channel rule both allows and refuses the same thing.";}
         return {};
@@ -223,6 +229,13 @@ inline QString opError(const QJsonObject& op){
     }
     if(type=="noface")return fields({"t","m","until"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid removal of a profile picture.";
     if(type=="noface-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid removal of a profile picture.";
+    if(type=="noreact"){
+        if(!fields({"t","id","m","e","until"})||!op["id"].isString()||!messageText(op["id"].toString())||!op["m"].isString()||!memberText(op["m"].toString())
+            ||!op["e"].isString()||!wholeNumber(op["until"],1,maxTime))return "Invalid removal of a reaction.";
+        const auto emoji=op["e"].toString();if(emoji.isEmpty()||emoji.size()>32)return "Invalid removal of a reaction.";
+        for(const auto c:emoji)if(c.unicode()<=0x20||c.unicode()==0x7f||c==QChar('/'))return "Invalid removal of a reaction.";
+        return {};
+    }
     if(type=="oust")return fields({"t","m","from"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["from"],1,maxTime)?QString{}:"Invalid vote about an owner.";
     if(type=="oust-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid vote about an owner.";
     if(type=="heir")return fields({"t","old","until"})&&op["old"].isString()&&memberText(op["old"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid former identity.";
@@ -246,6 +259,7 @@ inline QString opKey(const QJsonObject& op,const QString& author){
     if(type=="heir")return "heir/"+op["old"].toString();
     if(type=="oust")return "oust/"+op["m"].toString()+"/"+author;
     if(type=="noface")return "noface/"+op["m"].toString();
+    if(type=="noreact")return "noreact/"+op["id"].toString()+"/"+op["m"].toString()+"/"+op["e"].toString();
     return {};
 }
 
@@ -280,6 +294,11 @@ inline std::optional<Event> decode(const QString& id,const QString& author,qint6
 struct State {
     QSet<QString> owners;
     QHash<QString,qint64> faceless;                // member -> their profile picture published until then is taken down
+    // message, member and emoji -> the reaction made until then is taken down
+    QHash<QString,qint64> reactless;
+    static QString reactionKey(const QString& message,const QString& member,const QString& emoji){return message+QChar('/')+member+QChar('/')+emoji;}
+    bool reactionRemoved(const QString& message,const QString& member,const QString& emoji,qint64 made)const{
+        const auto down=reactless.constFind(reactionKey(message,member,emoji));return down!=reactless.cend()&&made<=*down;}
     // Is this member's profile picture shown? Not a banned member's, nor one a moderator took down: every Horizon
     // then deletes it from its disk as well.
     bool faceShown(const QString& member,qint64 published)const{
@@ -381,6 +400,23 @@ struct State {
         if(muted(member,now))return "You are timed out until "+QDateTime::fromMSecsSinceEpoch(mutes.value(member).until).toString("d MMM HH:mm")+".";
         if(!allowedIn(member,roomId,perm::Send))return "Your roles do not let you write in this channel.";
         return {};}
+    // Why this member cannot react here now; empty when they can.
+    QString reactRefusal(const QString& member,const QString& roomId,qint64 now)const{
+        const auto room=rooms.constFind(roomId);
+        if(room==rooms.cend())return "This channel no longer exists.";
+        if(room->feed)return "Only the chain writes in this channel.";
+        if(banned(member))return "You are banned from the chat.";
+        if(muted(member,now))return "You are timed out until "+QDateTime::fromMSecsSinceEpoch(mutes.value(member).until).toString("d MMM HH:mm")+".";
+        if(!allowedIn(member,roomId,perm::React))return "Your roles do not let you react in this channel.";
+        return {};}
+    // Does this reaction count? Every Horizon answers the same from the same decisions: not the reaction of a member
+    // who was banned or timed out when they made it, nor of one the channel does not let react, nor one a moderator
+    // took down.
+    bool reacts(const QString& author,const QString& roomId,qint64 made)const{
+        if(owner(author))return true;
+        if(wiped(author,made)||bannedAt(author,made)||muted(author,made))return false;
+        const auto room=rooms.constFind(roomId);
+        return !(room!=rooms.cend()&&!room->feed&&made>=room->rulesSince&&!room->rules.isEmpty()&&!allowedIn(author,roomId,perm::React));}
     bool removed(const QString& message,const QString& author)const{
         const auto it=deletions.constFind(message);if(it==deletions.cend())return false;
         for(const auto& writer:*it){
@@ -490,6 +526,12 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
         if(s.owner(member))return "An owner's picture cannot be removed.";
         if(type=="noface"&&qint64(op["until"].toDouble())>at+60000)return "A picture not published yet cannot be removed.";
         return need(perm::Messages,s.rank(member),"This member is not below you.");}
+    if(type=="noreact"){const auto member=op["m"].toString();
+        if(member==actor)return "Your own reaction is taken back with a click on it.";
+        if(s.owner(member))return "An owner's reaction cannot be removed.";
+        if(qint64(op["until"].toDouble())>at+60000)return "A reaction not made yet cannot be removed.";
+        if(!s.reactless.contains(State::reactionKey(op["id"].toString(),member,op["e"].toString()))&&s.reactless.size()>=MaxReactionRemovals)return "The chat already keeps as many removed reactions as it can.";
+        return need(perm::Messages,s.rank(member),"This member is not below you.");}
     if(type=="oust"||type=="oust-"){const auto target=op["m"].toString();
         if(!s.owner(actor))return "Only an owner votes about an owner.";
         if(!s.ownerNames.contains(target))return "This is not an owner.";
@@ -523,6 +565,7 @@ inline QString describe(const State& s,const QJsonObject& op){
     if(type=="del")return "removed a message";
     if(type=="del-")return "restored a message";
     if(type=="noface")return "removed the profile picture of "+shortMember(op["m"].toString());
+    if(type=="noreact")return "removed a reaction of "+shortMember(op["m"].toString());
     if(type=="noface-")return "allowed again the profile picture of "+shortMember(op["m"].toString());
     if(type=="oust")return "voted to set aside the owner "+shortMember(op["m"].toString());
     if(type=="oust-")return "withdrew their vote against the owner "+shortMember(op["m"].toString());
@@ -548,6 +591,7 @@ inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
     else if(type=="free"){if(op["what"].toString()=="ban")s.bans.remove(op["m"].toString());else s.mutes.remove(op["m"].toString());}
     else if(type=="noface")s.faceless.insert(op["m"].toString(),qint64(op["until"].toDouble()));
     else if(type=="noface-")s.faceless.remove(op["m"].toString());
+    else if(type=="noreact"){auto& until=s.reactless[State::reactionKey(op["id"].toString(),op["m"].toString(),op["e"].toString())];until=qMax(until,qint64(op["until"].toDouble()));}
     else if(type=="wipe")s.wipes.insert(op["m"].toString(),{0,qint64(op["until"].toDouble()),{},event.author});
     else if(type=="wipe-")s.wipes.remove(op["m"].toString());
     else if(type=="del-"){auto it=s.deletions.find(op["id"].toString());if(it!=s.deletions.end()){it->removeAll(event.author);if(it->isEmpty())s.deletions.erase(it);}}
@@ -776,6 +820,12 @@ inline QJsonArray pictureOps(const State& s,qint64 now,int removals=MaxPictureDe
     std::sort(gone.begin(),gone.end(),[](const QPair<qint64,QString>& a,const QPair<qint64,QString>& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
     if(gone.size()>removals)gone.resize(qMax(0,removals));
     for(const auto& message:gone)out.append(ops::removedMessage(message.second,s.deletions.value(message.second)));
+    // Removed reactions: the latest ones, as many as the removed messages.
+    QVector<QPair<qint64,QString>> down;
+    for(auto it=s.reactless.cbegin();it!=s.reactless.cend();++it)down.append({*it,it.key()});
+    std::sort(down.begin(),down.end(),[](const QPair<qint64,QString>& a,const QPair<qint64,QString>& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
+    if(down.size()>removals)down.resize(qMax(0,removals));
+    for(const auto& one:down){const auto part=one.second.split(QChar('/'));if(part.size()==3)out.append(ops::removeReaction(part[0],part[1],part[2],one.first));}
     return out;
 }
 // Decisions cut into messages the relays accept (4000 characters each).

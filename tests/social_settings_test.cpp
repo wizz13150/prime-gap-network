@@ -264,6 +264,14 @@ int main(int argc,char** argv){
         w.click("pgn-social-save-channel");w.arrive();room=world.state->rooms.value("mersenne");
         expect(world.state->allowedIn(mart,"mersenne",gov::perm::Send)&&!world.state->allowedIn(dejan,"mersenne",gov::perm::Send)&&world.state->allowedIn(wizz,"mersenne",gov::perm::Send)&&room.rulesSince>0,"\"Only chosen roles write here\" does not decide what it says");
         expect(w.get<QCheckBox>("pgn-social-channel-restricted")->isChecked()&&w.row("pgn-social-channel-writers","og")->checkState()==Qt::Checked,"A channel's write rule is not shown as saved");
+        // Only chosen roles react there, set apart from who writes: here moderators react and do not write.
+        expect(!w.get<QCheckBox>("pgn-social-channel-react-restricted")->isChecked()&&world.state->allowedIn(dejan,"mersenne",gov::perm::React),"A channel keeps reactions to some roles though nobody decided so");
+        w.get<QCheckBox>("pgn-social-channel-react-restricted")->setChecked(true);auto* reactor=w.row("pgn-social-channel-reactors","moderator");expect(reactor,"Roles are not offered as those who react in a channel");reactor->setCheckState(Qt::Checked);
+        w.click("pgn-social-save-channel");w.arrive();room=world.state->rooms.value("mersenne");
+        expect(room.rules.value("everyone").deny==QStringList({gov::perm::React,gov::perm::Send})&&room.rules.value("moderator").allow==QStringList{gov::perm::React}&&room.rules.value("og").allow==QStringList{gov::perm::Send},"The two rules of a channel are not written each on its own");
+        expect(!world.state->reactRefusal(mart,"mersenne",room.rulesSince+1).isEmpty()&&world.state->reactRefusal(wizz,"mersenne",room.rulesSince+1).isEmpty()&&world.state->allowedIn(mart,"mersenne",gov::perm::Send),"\"Only chosen roles react here\" does not decide what it says");
+        expect(w.get<QCheckBox>("pgn-social-channel-react-restricted")->isChecked()&&w.row("pgn-social-channel-reactors","moderator")->checkState()==Qt::Checked&&w.row("pgn-social-channel-reactors","og")->checkState()==Qt::Unchecked
+            &&w.get<QCheckBox>("pgn-social-channel-restricted")->isChecked()&&w.row("pgn-social-channel-writers","og")->checkState()==Qt::Checked,"A channel's rules are not shown as saved");
         // Rename, reorder.
         w.pick("pgn-social-channel-list","c:mining");w.type("pgn-social-channel-name","rigs");w.click("pgn-social-save-channel");w.arrive();expect(world.state->rooms.value("mining").name=="rigs","A channel cannot be renamed");
         const auto first=gov::siblings(*world.state,"mining").first().id;expect(first=="global","The shipped order is not the starting order");

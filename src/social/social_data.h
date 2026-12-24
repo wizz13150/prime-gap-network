@@ -92,7 +92,7 @@ struct AccessResult {
     Identity identity;QString community,channel,requestId;AccessOutcome outcome{AccessOutcome::Unavailable};
     QString reason,revision;
 };
-struct Reaction { QString id,label;std::optional<QString> count;bool selected{}; };
+struct Reaction { QString id,label;std::optional<QString> count;bool selected{};QStringList who{},names{}; };   // who and names: the members, first to react first (fifty at most)
 // A link's preview, prepared by the member who sent the link (social_link_preview.h): what their Horizon read on the
 // page, signed in a message of theirs that answers the one holding the link. `id` is that message.
 struct LinkPreview { QString id,url,title,description,site;QByteArray jpeg; };
@@ -115,15 +115,21 @@ struct Entry {
 // A member corrects their own message with an ordinary signed message that answers it and starts with this mark.
 // Horizons of this version show the new text in place of the old one; older ones show it as a reply.
 inline QString chatEditMark(){return QStringLiteral("[edit]");}
-// A member reacts to a chat message with an ordinary signed message that answers it and holds only this mark and one
-// emoji; the other mark takes the reaction back. Horizons of this version count the reactions under the message
-// (Reaction: id = the emoji, count, selected = the reader chose it, label = who did); older ones show each as a reply.
+// What is said about the messages travels beside them, in a channel of its own that no rail lists: a member's
+// reactions and the preview of a link. A relay keeps the last 2000 signed messages of all channels together, so each
+// of these must cost as little as it can: written there, it asks no reader for a receipt (half the places), and
+// Horizons older than Beta 145, which only show the channels of their list, show nothing of it.
+inline QString chatSidePrefix(){return QStringLiteral("sys/r/");}
+inline QString chatSideChannel(const QString& room){return chatSidePrefix()+room;}
+// A member's reactions are one signed message beside the channel: this mark, then one word per reaction, "+" or "-"
+// (added, taken back), the emoji, "@", the message. Several reactions travel together. Horizons count them under
+// each message (Reaction: id = the emoji, count, selected = the reader chose it, label and who = who did).
 inline QString chatReactMark(){return QStringLiteral("[react]");}
-// A link's preview is carried by an ordinary signed message of the link's sender that answers theirs and starts with
-// this mark. Horizons of this version show a card under the message; older ones show it as a reply of letters.
+// A link's preview is one signed message of the link's sender, beside the channel, that names theirs as its parent
+// and starts with this mark. Horizons show a card under the message.
 inline QString chatPreviewMark(){return QStringLiteral("[preview]");}
-inline QString chatUnreactMark(){return QStringLiteral("[unreact]");}
 constexpr int ChatReactionKinds=20;   // different emoji under one message: a bound, so that reactions never bury it
+constexpr int ChatReactionLabel=600;  // who reacted, in words: ten names of forty letters, and how many more
 // What may follow the mark: one emoji as it is written (no letter of any alphabet, no space), or the code of a PGN
 // emoji (":gap:").
 inline bool chatReactionText(const QString& text){
@@ -133,8 +139,26 @@ inline bool chatReactionText(const QString& text){
         for(int i=1;i<text.size()-1;++i){const auto c=text.at(i).unicode();if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')))return false;}
         return true;}
     bool picture=false;
-    for(const auto ch:text){const auto c=ch.unicode();if(c<=0x20||c==0x7f||(ch.isLetter()&&c!=0x2139)||c=='['||c==']'||c==':')return false;if(c>=0xa9)picture=true;}   // 0x2139: the "information" emoji is a letter for Unicode
+    for(const auto ch:text){const auto c=ch.unicode();if(c<=0x20||c==0x7f||(ch.isLetter()&&c!=0x2139)||c=='['||c==']'||c==':'||c=='@'||c=='/')return false;if(c>=0xa9)picture=true;}   // 0x2139: the "information" emoji is a letter for Unicode
     return picture;
+}
+struct ReactionMark { QString message,emoji;bool on{}; };
+constexpr int ChatReactionMarks=40;   // reactions in one signed message: 40 of the longest fit in its 4000 characters
+inline QString chatReactionsText(const QVector<ReactionMark>& marks){
+    QStringList words;for(const auto& mark:marks)words<<QString(mark.on?"+":"-")+mark.emoji+QChar('@')+mark.message;
+    return chatReactMark()+words.join(QChar(' '));
+}
+// The reactions a message of the side channel holds; none when anything in it is not a reaction.
+inline QVector<ReactionMark> chatReactions(const QString& text){
+    if(!text.startsWith(chatReactMark()))return {};
+    const auto words=text.mid(chatReactMark().size()).split(QChar(' '));if(words.size()>ChatReactionMarks)return {};
+    QVector<ReactionMark> out;
+    for(const auto& word:words){
+        const int at=int(word.lastIndexOf(QChar('@')));if(at<2||word.size()-at-1!=64||(word.at(0)!=QChar('+')&&word.at(0)!=QChar('-')))return {};
+        const auto message=word.mid(at+1);for(const auto c:message){const auto n=c.unicode();if(!((n>='0'&&n<='9')||(n>='a'&&n<='f')))return {};}
+        const auto emoji=word.mid(1,at-1);if(!chatReactionText(emoji))return {};
+        out.append({message,emoji,word.at(0)==QChar('+')});}
+    return out;
 }
 struct Provenance { QString genesis, source; QDateTime observedUtc; bool authenticated{}; };
 struct Counter { std::optional<QString> value; Provenance provenance; };
@@ -179,7 +203,8 @@ struct ReadRequest { Section section; Identity identity; Window window{Window::A
     bool newer{}; };
 struct SendAvailability {bool allowed{};QString reason;};
 struct ConnectionSummary {QString networkLabel;int connectedPeers{};};
-struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringList parents;};
+// side: a member's reactions or a link's preview, written beside the channel (chatSideChannel) and not in it.
+struct SendRequest {Identity identity;QString channel,requestId,bbcode;QStringList parents;bool side{};};
 // Waiting: not settled, the service keeps sending it and answers again with the final outcome.
 enum class SendOutcome {Accepted,Posted,Rejected,Uncertain,Waiting};
 struct SendResult {Identity identity;QString channel,requestId;SendOutcome outcome{SendOutcome::Uncertain};QString messageId,reason;};
@@ -212,6 +237,7 @@ struct Snapshot {
     std::optional<QVector<Participant>> participants;
     std::optional<AccessSnapshot> access;
     std::optional<SendAvailability> chatSend;
+    std::optional<SendAvailability> chatReact;   // may the reader react in this channel (absent: as they may write)
     std::optional<ConnectionSummary> connection;
     std::optional<LeaderboardPeriod> leaderboardPeriod;
     QVector<Window> leaderboardWindows;
@@ -271,8 +297,12 @@ inline bool validProvenance(const Provenance& p,const Identity& identity,const Q
         &&p.source.size()<=160&&current(p.observedUtc,now);
 }
 inline bool validReactions(const std::optional<QVector<Reaction>>& reactions){
-    if(!reactions)return true;if(reactions->size()>8)return false;QSet<QString> ids;const QRegularExpression decimal("^(0|[1-9][0-9]{0,79})$");
-    for(const auto& r:*reactions){if(r.id.isEmpty()||r.id.size()>80||ids.contains(r.id)||r.label.trimmed().isEmpty()||r.label.size()>40||(r.count&&!decimal.match(*r.count).hasMatch()))return false;ids.insert(r.id);}return true;
+    // As many kinds as a message shows. Under each: the names of the first members, each as long as a name may be, and
+    // who they are (fifty at most). A smaller bound here would refuse the whole page of a busy channel for one message.
+    if(!reactions)return true;if(reactions->size()>ChatReactionKinds)return false;QSet<QString> ids;const QRegularExpression decimal("^(0|[1-9][0-9]{0,79})$");
+    for(const auto& r:*reactions){if(r.id.isEmpty()||r.id.size()>80||ids.contains(r.id)||r.label.trimmed().isEmpty()||r.label.size()>ChatReactionLabel||(r.count&&!decimal.match(*r.count).hasMatch())
+            ||r.who.size()>50||(!r.names.isEmpty()&&r.names.size()!=r.who.size()))return false;
+        for(const auto& one:r.who)if(one.size()>256)return false;for(const auto& one:r.names)if(one.size()>160)return false;ids.insert(r.id);}return true;
 }
 inline QString validate(const Snapshot& v,const ReadRequest& r,QDateTime now=QDateTime::currentDateTimeUtc()) {
     if(!v.authenticated||!v.identity.valid()||v.identity!=r.identity||v.section!=r.section)
