@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -48,6 +49,11 @@ QString lasted(double seconds)
     if (s < 3600) return QStringLiteral("%1 min").arg((s + 30) / 60);
     return QStringLiteral("%1 h %2 min").arg(s / 3600).arg(s % 3600 / 60);
 }
+// Whether the sentence already gives this very number: "2" is not told by "2.4 s".
+bool tellsNumber(const QString& sentence, const QString& number)
+{
+    return QRegularExpression(QStringLiteral("(?<![0-9.])%1(?![0-9]|[.][0-9])").arg(QRegularExpression::escape(number))).match(sentence).hasMatch();
+}
 // The facts recorded with an event, as words: "reason publisher unverified · before that 10 min". The record itself is
 // in the tooltip and in what Ctrl+C copies.
 QString readableDetail(const QString& detail, const QString& sentence)
@@ -65,7 +71,12 @@ QString readableDetail(const QString& detail, const QString& sentence)
         }
         // A delay is told in seconds: "retry in: 2.5 s", not "retry in ms: 2500".
         if (key.endsWith(QLatin1String("_ms")) && i->isDouble()) {
-            parts << key.chopped(3).replace('_', ' ') + ": " + QString::number(i->toDouble() / 1000, 'g', 3) + " s";
+            const auto seconds = QString::number(i->toDouble() / 1000, 'g', 3);
+            if (!tellsNumber(sentence, seconds)) parts << key.chopped(3).replace('_', ' ') + ": " + seconds + " s";
+            continue;
+        }
+        if (key.endsWith(QLatin1String("_s")) && i->isDouble() && i->toDouble() >= 0) {
+            if (const auto time = lasted(i->toDouble()); !sentence.contains(time)) parts << key.chopped(2).replace('_', ' ') + ": " + time;
             continue;
         }
         const auto name = QString(key).replace('_', ' ');
@@ -85,7 +96,8 @@ QString readableDetail(const QString& detail, const QString& sentence)
         QString value = i->isString() ? i->toString() : i->isDouble() ? QString::number(i->toDouble(), 'g', 12) : QString{};
         if (i->isString() && !value.contains(' ')) value.replace('_', ' ');
         // Nothing is said twice: what the sentence already tells is left out.
-        if (QString(sentence).replace(QLatin1Char('_'), QLatin1Char(' ')).contains(value, Qt::CaseInsensitive) || (i->isDouble() && sentence.contains(QString::number(i->toDouble(), 'f', 1)))) continue;
+        if (i->isDouble() ? tellsNumber(sentence, value) || tellsNumber(sentence, QString::number(i->toDouble(), 'f', 1))
+                          : QString(sentence).replace(QLatin1Char('_'), QLatin1Char(' ')).contains(value, Qt::CaseInsensitive)) continue;
         if (!value.trimmed().isEmpty()) parts << name + ": " + value;
     }
     return parts.join(QStringLiteral(" \u00b7 "));

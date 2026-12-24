@@ -110,6 +110,8 @@ int main(int argc, char** argv)
     QCoreApplication::setApplicationName("PGN tabs walk");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
+    QFont::insertSubstitution("monospace", "Consolas");  // the offscreen screen has no "monospace": its replacement cannot be read
+    app.setFont(QFont("Segoe UI", 9));
     app.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}" + HorizonWorkspaceControlStyle());
     if (argc > 1) { folder = QString::fromLocal8Bit(argv[1]); QDir().mkpath(folder); }
     QMainWindow window;
@@ -202,6 +204,12 @@ int main(int argc, char** argv)
                 check(place.height() >= lines, std::string(when) + ": " + (*at)->text(0).toStdString() + " is cut");
             }
             check(proofs >= 5, std::string(when) + ": the proofs are there");
+            check(!fields->horizontalScrollBar()->maximum(), std::string(when) + ": nothing goes beyond the right edge");
+            for (int n = 0; n < fields->topLevelItemCount(); ++n) {
+                auto* item = fields->topLevelItem(n);
+                const auto lines = QFontMetrics(item->font(0)).boundingRect(QRect(0, 0, fields->columnWidth(0) - fields->indentation() - 8, 100000), Qt::TextWordWrap, item->text(0)).height();
+                check(fields->visualItemRect(item).height() >= lines, std::string(when) + ": the name " + item->text(0).toStdString() + " is cut");
+            }
         };
         for (const auto& [name, left, right] : {std::tuple("wide", 700, 860), std::tuple("narrow", 1400, 100)}) {
             sides->setSizes({left, right});
@@ -218,6 +226,7 @@ int main(int argc, char** argv)
             settle();
             clickAt(fields->viewport(), fields->visualItemRect(*at).center() + QPoint(180, 0));
             fields->setCurrentItem(*at, 1);
+            fields->setFocus();  // what a real click does: these clicks do not pass the focus from the inner area to its table
             press(Qt::Key_C, Qt::ControlModifier);
             check(QApplication::clipboard()->text() == hex(875), "Ctrl+C takes the exact block");
         }
@@ -244,8 +253,17 @@ int main(int argc, char** argv)
         for (auto* b : tickets->findChildren<QPushButton*>()) if (b->isVisible() && b->text() == "Refresh") { click(b); break; }
         settle(1800);
         picture(window, "02-no-node");
-        answers = true;
+        const auto refresh = [&] { for (auto* b : tickets->findChildren<QPushButton*>("pgn-work-refresh")) if (b->isVisible()) return click(b); };
+        const auto* summary = see<QLabel>(window, "pgn-work-summary");
+        check(summary->text().contains("does not answer"), "Refresh without a node says that the node does not answer");
         trouble.clear();
+        refresh();
+        settle(1800);
+        check(summary->text().contains("Last tickets known"), "a reading that failed says that the tickets on the screen are the last known");
+        answers = true;
+        refresh();
+        settle(1800);
+        check(summary->text().contains("400 tickets"), "the count is back with the node, even when no ticket changed");
         window.resize(1600, 900);
         settle(300);
     });
@@ -290,6 +308,7 @@ int main(int argc, char** argv)
         picture(window, "05-timeline-short-bubble");
         QToolTip::hideText();
         clickAt(list->viewport(), list->visualItemRect(list->item(0, 2)).center());
+        list->setFocus();  // as above
         press(Qt::Key_C, Qt::ControlModifier);
         check(QApplication::clipboard()->text().contains("in the ZIP report"), "the copy tells what it leaves out");
         click(window, "pgn-timeline-search");
@@ -298,9 +317,12 @@ int main(int argc, char** argv)
         picture(window, "05-timeline-search");
         see<QLineEdit>(window, "pgn-timeline-search")->clear();
         auto* nodes = see(window, "pgn-timeline-track-nodes");
-        clickAt(nodes, QPoint(int(nodes->width() * (1. - 3000000. / 7200000)), 8));
+        clickAt(nodes, QPoint(int(nodes->width() * (1. - 3000000. / 7200000 + .5 / 48)), 8));
         settle(100);
         picture(window, "05-timeline-moment");
+        int seen = 0;
+        for (int row = 0; row < list->rowCount(); ++row) seen += !list->isRowHidden(row);
+        check(seen == 1, "a click on the red mark keeps what happened then");
         tab(window, "Advanced tools");
         settle(150);
         picture(window, "05-tools");
