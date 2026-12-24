@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
 #include <functional>
 #include <limits>
@@ -33,6 +34,7 @@ struct PaymentPlan {
     qint64 fee{};
     QString psbt;      // PGN Core
     QJsonObject quote; // Mining wallet
+    QSet<QString> replaces; // coins ("txid:vout") the signed payment must spend: it takes the place of the one that spends them
     qint64 total() const { qint64 sum = fee; for (const auto& output : outputs) sum += output.amount; return sum; }
 };
 using PlanReply = std::function<void(std::optional<PaymentPlan>, QString error)>;
@@ -154,7 +156,7 @@ inline void planCorePayment(const WalletRequest& request, const PaymentAsk& ask,
         if (!error.isEmpty()) return reply({}, error);
         const auto answer = value.toObject();
         const auto fee = exactAtomicField(answer, "fee");
-        PaymentPlan plan{ask.outputs, fee.value_or(-1), answer.value("psbt").toString(), {}};
+        PaymentPlan plan{ask.outputs, fee.value_or(-1), answer.value("psbt").toString(), {}, {}};
         if (plan.fee < 0 || plan.psbt.isEmpty()) return reply({}, "PGN Core prepared a payment without its fee.");
         if (ask.feeFrom >= 0) {
             auto& pays = plan.outputs[ask.feeFrom].amount;
@@ -185,6 +187,10 @@ inline void signCorePayment(const WalletRequest& request, const PaymentPlan& pla
                 waited.removeOne(std::pair(output.value("scriptPubKey").toObject().value("hex").toString(), exactAtomicField(output, "value").value_or(-1)));
             }
             const auto txid = transaction.value("txid").toString();
+            auto kept = plan.replaces;
+            for (const auto& entry : transaction.value("vin").toArray())
+                kept.remove(entry.toObject().value("txid").toString() + ':' + QString::number(entry.toObject().value("vout").toInteger(-1)));
+            if (!kept.isEmpty()) return reply({}, "The new version doesn't spend the coins of the first one: both could be paid. It was not sent.");
             // Beside what was asked there is at most the change that comes back.
             if (!waited.isEmpty() || txid.size() != 64 || transaction.value("vout").toArray().size() > plan.outputs.size() + 1) return reply({}, "The signed payment is not the one you reviewed.");
             reply({hex, txid}, {});
@@ -203,7 +209,7 @@ inline void planMiningPayment(const WalletRequest& request, const PaymentOutput&
         const auto fee = quote.value("fee_atomic").toString().toLongLong(&valid);
         if (!valid || fee < 0 || quote.value("recipient") != output.address || quote.value("amount_atomic") != asked)
             return reply({}, "The wallet returned an invalid fee quote.");
-        reply(PaymentPlan{{output}, fee, {}, quote}, {});
+        reply(PaymentPlan{{output}, fee, {}, quote, {}}, {});
     });
 }
 inline bool miningCannotCover(const QString& error) { return error.contains("unavailable within the wallet's eight-input limit"); }
