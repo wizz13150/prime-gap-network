@@ -1,27 +1,32 @@
 #pragma once
-#include <string>
-#include <cmath>
 
 // Host side of the Number Lens page bridge that needs no widget: the files the
 // page offers for export and the external links it may open. The embedded
 // browser refuses downloads and new windows, so the host does both itself.
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 
 #include <atomic>
 #include <exception>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
+#include <thread>
+#include <utility>
 
 namespace pgn::ui::number_lens {
 
@@ -44,6 +49,26 @@ struct ExportFile {
     QByteArray bytes;
 };
 
+// Asks the disk a question off the thread of the window. A network drive out of reach holds its caller for a minute: past
+// most milliseconds it is Silent, and its thread is left to end by itself, so that a closing Horizon does not wait either.
+enum class Place { Silent, There, Gone };
+inline void askPlace(QObject* to, std::function<bool()> there, std::function<void(Place)> then, int most = 1000)
+{
+    const auto said = std::make_shared<std::atomic<Place>>(Place::Silent);
+    std::thread([said, there = std::move(there)] { *said = there() ? Place::There : Place::Gone; }).detach();
+    auto* timer = new QTimer(to);
+    QElapsedTimer spent;
+    spent.start();
+    QObject::connect(timer, &QTimer::timeout, to, [timer, said, spent, most, then = std::move(then)] {
+        const auto place = said->load();
+        if (place == Place::Silent && !spent.hasExpired(most)) return;
+        timer->stop();
+        timer->deleteLater();
+        then(place);
+    });
+    timer->start(5);
+}
+
 // Writes a file whole or not at all: the rows go to a temporary file beside it, which takes its name only once every
 // byte is there (QSaveFile). An error, an interruption or a closed Horizon leaves the former file, or none.
 // write returns why the file cannot be whole, or nothing. Returns the same, or nothing once the file is saved.
@@ -51,6 +76,7 @@ struct ExportRun {
     std::atomic<qsizetype> done{0}, total{0};  // rows written, rows in all (0: not known before the end)
     std::atomic_bool stop{false};              // asked by the user or by a closing Horizon
     QString note;                              // what the user must know of the saved file; read once it is written
+    qint64 size = 0;                           // of the saved file; read once it is written
     std::function<bool(qsizetype, qsizetype)> step()
     {
         return [this](qsizetype now, qsizetype all) { done = now; total = all; return !stop; };
@@ -88,8 +114,11 @@ inline QString saveWhole(const QString& path, const ExportWrite& write, ExportRu
     } catch (const std::exception& why) {
         return QString::fromUtf8(why.what());
     }
+    // The last kilobytes wait in memory, and commit() says nothing when they do not fit: they leave before it.
+    const bool whole = out.flush();
+    if (!whole) out.cancelWriting();
     if (out.commit()) return {};  // refused after any write that failed
-    if (out.cut) return QStringLiteral("the disk is full or refuses the file: free some space, or save it elsewhere");
+    if (out.cut || !whole) return QStringLiteral("the disk is full or refuses the file: free some space, or save it elsewhere");
     return refused();
 }
 
@@ -147,61 +176,34 @@ inline std::optional<QUrl> pageLink(const QByteArray& html, const QString& text)
     return std::nullopt;
 }
 
-// The rows a Workbench selection exports (Alex, 21 Dec 2026): [block, report, lower prime, gap] each, checked one by
-// one because they come from the page. The upper prime and the merit are worked out here, never taken from it.
-// A gap of this computer's reports has no block: height -1.
-struct SelectedGap {
-    qint64 height{}, gap{};
-    QString report, lower, upper;
-    double merit{};
+// A list of the page: one of its messages has a maximum size, a list has none. It comes in several, the first one saying
+// what it is, the last one how many rows it holds.
+struct PageList {
+    QJsonObject head;
+    QJsonArray rows;
+    bool missing = false;  // a part did not arrive
 };
-inline std::optional<SelectedGap> selectedGap(const QJsonArray& row)
-{
-    static const QRegularExpression request(QStringLiteral("^[A-Za-z0-9_.:-]{1,96}$")), prime(QStringLiteral("^[1-9][0-9]{0,79}$"));
-    if (row.size() < 4 || !row.at(0).isDouble() || !row.at(3).isDouble()) return std::nullopt;
-    const double height = row.at(0).toDouble(), gap = row.at(3).toDouble();
-    SelectedGap out{row.at(0).toInteger(-1), row.at(3).toInteger(), row.at(1).toString(), row.at(2).toString(), {}, 0};
-    if (height < -1 || height > 1e9 || height != std::floor(height) || gap < 1 || gap > 1e7 || gap != std::floor(gap) ||
-        !request.match(out.report).hasMatch() || !prime.match(out.lower).hasMatch())
-        return std::nullopt;
-    // Upper prime: decimal addition, exact at any size.
-    QByteArray upper = out.lower.toLatin1();
-    qint64 carry = out.gap;
-    for (int i = upper.size() - 1; i >= 0 && carry; --i) {
-        const qint64 digit = (upper[i] - '0') + carry;
-        upper[i] = char('0' + digit % 10);
-        carry = digit / 10;
+class PageLists {
+public:
+    std::optional<PageList> take(const QJsonObject& message)
+    {
+        auto& list = lists_[message.value("event").toString()];
+        if (message.value("first").toBool()) list = {message, {}};
+        for (const auto& row : message.value("rows").toArray()) list.rows.append(row);
+        if (!message.value("last").toBool()) return std::nullopt;
+        auto whole = std::exchange(list, {});
+        whole.missing = whole.rows.size() != message.value("count").toInteger(-1);
+        return whole;
     }
-    if (carry) upper.prepend(QByteArray::number(carry));
-    out.upper = QString::fromLatin1(upper);
-    out.merit = double(gap / std::log(std::stold(out.lower.toStdString())));
-    return out;
-}
-// Both return why the file cannot be whole, or nothing.
-inline QString writeSelectionCsv(const QJsonArray& rows, QIODevice& out, const std::function<bool(qsizetype, qsizetype)>& step = {})
+
+private:
+    std::map<QString, PageList> lists_;
+};
+
+// Explorer cuts its arguments at a comma, even inside a path, unless the path is between quotes.
+inline QString explorerSelect(const QString& nativePath)
 {
-    if (rows.isEmpty()) return QStringLiteral("the selection is empty");
-    out.write("block,report,lower_prime,upper_prime,gap,merit\n");
-    for (qsizetype i = 0; i < rows.size(); ++i) {
-        if (step && !step(i, rows.size())) return QStringLiteral("cancelled");
-        const auto gap = selectedGap(rows.at(i).toArray());
-        if (!gap) return QStringLiteral("a row of the selection is malformed");
-        out.write((gap->height < 0 ? QByteArray() : QByteArray::number(gap->height)) + ',' + gap->report.toLatin1() + ',' + gap->lower.toLatin1() + ',' + gap->upper.toLatin1() +
-                  ',' + QByteArray::number(gap->gap) + ',' + QByteArray::number(gap->merit, 'f', 6) + '\n');
-    }
-    return {};
-}
-inline QString writeSelectionJson(const QJsonArray& rows, const QJsonObject& head, QIODevice& out,
-                                  const std::function<bool(qsizetype, qsizetype)>& step = {})
-{
-    bool whole = true;
-    writeJsonRows(out, head, QStringLiteral("gaps"), rows.size(), [&](qsizetype i) {
-        const auto gap = selectedGap(rows.at(i).toArray());
-        whole = whole && gap;
-        return gap ? QJsonObject{{"block", gap->height < 0 ? QJsonValue() : QJsonValue(gap->height)}, {"report", gap->report}, {"lower_prime", gap->lower}, {"upper_prime", gap->upper},
-                                 {"gap", gap->gap}, {"merit", gap->merit}} : QJsonObject{};
-    }, step);
-    return whole ? QString() : QStringLiteral("a row of the selection is malformed");
+    return QStringLiteral("/select,\"%1\"").arg(nativePath);
 }
 
 }  // namespace pgn::ui::number_lens

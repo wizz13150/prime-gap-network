@@ -1,6 +1,6 @@
 #pragma once
 // Bridge for the null model of the live "Disclosure delays" (channel "nulls", view "delays").
-// The page sends [registration height, delay] for each settled report it draws; Horizon answers with the
+// The page only names its picture: Horizon reads the delays in the reports it holds, however many, and answers with the
 // page's own key.
 
 #include "science/delay_nulls.h"
@@ -15,7 +15,6 @@
 namespace pgn::science {
 
 struct DelayRequest {
-    std::vector<std::pair<std::int64_t, std::int64_t>> reports;
     int generation = 0;
     QString key;
 };
@@ -25,25 +24,28 @@ inline std::optional<DelayRequest> delayRequest(const QJsonObject& message)
     DelayRequest request;
     const auto generation = message.value("generation");
     const auto key = message.value("key").toString();
-    const auto pairs = message.value("pairs").toArray();
-    if (!generation.isDouble() || key.isEmpty() || key.size() > 200 || pairs.isEmpty() ||
-        std::size_t(pairs.size()) > delays::MaxReports) return std::nullopt;
-    for (const auto& value : pairs) {
-        const auto pair = value.toArray();
-        if (pair.size() != 2 || !pair[0].isDouble() || !pair[1].isDouble()) return std::nullopt;
-        const double height = pair[0].toDouble(), delay = pair[1].toDouble();
-        if (height < 0 || delay < 0 || height > 9e15 || delay > 9e15 || height != std::floor(height) || delay != std::floor(delay))
-            return std::nullopt;
-        request.reports.emplace_back(std::int64_t(height), std::int64_t(delay));
-    }
+    if (!generation.isDouble() || key.isEmpty() || key.size() > 200) return std::nullopt;
     request.generation = generation.toInt();
     request.key = key;
     return request;
 }
 
-inline QJsonObject delayNullPacket(const DelayRequest& request, int worlds = nulls::DefaultWorlds, std::uint64_t seed = nulls::DefaultSeed)
+// [registration height, delay in blocks] of every settled report of a disclosure snapshot.
+inline std::vector<std::pair<std::int64_t, std::int64_t>> settledDelays(const QJsonObject& snapshot)
 {
-    const auto result = delays::test(request.reports, worlds, seed);
+    std::vector<std::pair<std::int64_t, std::int64_t>> out;
+    for (const auto& value : snapshot.value("rows").toArray()) {
+        const auto row = value.toObject();
+        const auto registered = row.value("registered").toInteger(-1), settled = row.value("settled").toInteger(-1);
+        if (registered >= 0 && settled >= registered) out.emplace_back(registered, settled - registered);
+    }
+    return out;
+}
+
+inline QJsonObject delayNullPacket(const DelayRequest& request, const std::vector<std::pair<std::int64_t, std::int64_t>>& reports,
+                                   int worlds = nulls::DefaultWorlds, std::uint64_t seed = nulls::DefaultSeed)
+{
+    const auto result = delays::test(reports, worlds, seed);
     const auto row = [](const nulls::Comparison& c, const nulls::Look& look) {
         auto out = comparisonJson(c);
         out.insert("adjusted_sigmas", finiteOrNull(look.adjustedSigmas));

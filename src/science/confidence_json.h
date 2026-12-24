@@ -54,7 +54,6 @@ inline QJsonObject surpriseFor(const QJsonArray& looks)
         const auto p = o.value("p");
         if (!p.isDouble() || !(p.toDouble() > 0) || p.toDouble() > 1) continue;
         in.push_back({o.value("key").toString().left(120), o.value("label").toString().left(200), p.toDouble()});
-        if (in.size() >= 500) break;
     }
     QJsonArray out;
     for (const auto& l : confidence::board(in))

@@ -162,30 +162,57 @@ inline bool keepListedGaps(PublishedGapSnapshot& snapshot, const QJsonArray& row
     return true;
 }
 
-// The same for the page of this computer's reports on screen: each line is found again in its report.
-inline QString writeListedOwnGapsCsv(const OwnReportScan& scan, const QJsonArray& rows, const QString& origin, const QString& width,
-                                     QIODevice& out, const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+// The page of this computer's reports on screen, to find a list of it again the same way. Block -1: not on the chain yet;
+// the height is the last block of its reports.
+inline PublishedGapSnapshot ownGapSnapshot(const OwnReportScan& scan)
 {
-    using namespace published_gaps_detail;
-    QHash<QString, QStringList> lines;
+    PublishedGapSnapshot out;
+    out.height = -1;
     for (const auto& report : scan.reports)
         for (const auto& kept : report.best) {
+            out.height = std::max(out.height, report.chainHeight);
             PublishedGap gap;
+            gap.kind = PublishedGap::Kind::NearMiss;
+            gap.height = report.chainHeight;
+            gap.request = report.request;
             gap.lower = kept.lower;
+            gap.upper = kept.upper;
             gap.gap = kept.gap;
-            lines.insert(report.request + ' ' + kept.lower, {kept.lower, kept.upper, QString::number(kept.gap), QString::number(gapMerit(gap), 'f', 4),
-                                                             ticketNumber(kept.lower, origin, width), report.request});
+            out.gaps.append(std::move(gap));
         }
+    return out;
+}
+
+// The Workbench selection (Alex, 21 Dec 2026), from the gaps Horizon holds: the page only says which ones.
+inline void writeSelectionCsv(const QVector<PublishedGap>& gaps, QIODevice& out,
+                              const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+{
+    out.write("block,report,lower_prime,upper_prime,gap,merit\n");
+    for (qsizetype i = 0; i < gaps.size(); ++i) {
+        if (step && !step(i, gaps.size())) return;
+        const auto& gap = gaps.at(i);
+        out.write(QStringLiteral("%1,%2,%3,%4,%5,%6\n").arg(gap.height < 0 ? QString() : QString::number(gap.height), gap.request, gap.lower, gap.upper,
+                                                            QString::number(gap.gap), QString::number(gapMerit(gap), 'f', 6)).toUtf8());
+    }
+}
+inline QJsonObject selectedGapJson(const PublishedGap& gap)
+{
+    return {{"block", gap.height < 0 ? QJsonValue() : QJsonValue(gap.height)}, {"report", gap.request}, {"lower_prime", gap.lower},
+            {"upper_prime", gap.upper}, {"gap", qint64(gap.gap)}, {"merit", gapMerit(gap)}};
+}
+
+// A list of this computer's gaps, with the columns of the file of all of them.
+inline void writeListedOwnGapsCsv(const QVector<PublishedGap>& gaps, const QString& origin, const QString& width, QIODevice& out,
+                                  const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+{
+    using namespace published_gaps_detail;
     const auto line = [&out](const QStringList& cells) { out.write((csvLine(cells) + QStringLiteral("\r\n")).toUtf8()); };
     line({"Lower prime", "Next prime", "Gap", "Merit", "Ticket number", "Request"});
-    for (qsizetype i = 0; i < rows.size(); ++i) {
-        if (step && !step(i, rows.size())) return QStringLiteral("cancelled");
-        const auto row = rows.at(i).toArray();
-        const auto found = lines.constFind(row.at(1).toString() + ' ' + row.at(2).toString());
-        if (found == lines.cend()) return QStringLiteral("the reports on screen changed: export the list again");
-        line(*found);
+    for (qsizetype i = 0; i < gaps.size(); ++i) {
+        if (step && !step(i, gaps.size())) return;
+        const auto& gap = gaps.at(i);
+        line({gap.lower, gap.upper, QString::number(gap.gap), QString::number(gapMerit(gap), 'f', 4), ticketNumber(gap.lower, origin, width), gap.request});
     }
-    return {};
 }
 
 // Every report of this computer, page after page; the screen shows one page. Returns why the file is not whole, or nothing.

@@ -8,19 +8,24 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #ifdef Q_OS_LINUX
 #include <csignal>
 #include <sys/resource.h>
 #endif
 
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 using namespace pgn;
 
@@ -41,6 +46,34 @@ QByteArray written(const ui::number_lens::ExportWrite& write)
     ui::number_lens::ExportRun run;
     require(out.open(QIODevice::WriteOnly) && write(out, run).isEmpty(), "A file was refused");
     return out.data();
+}
+// A folder on a drive that left home: the window keeps turning, and has its answer after a second at most.
+void checkSilentDrive()
+{
+    using ui::number_lens::Place;
+    const auto ask = [](std::function<bool()> there, int& turns, qint64& spent) {
+        QEventLoop loop;
+        QTimer window;
+        QObject::connect(&window, &QTimer::timeout, &loop, [&turns] { ++turns; });
+        window.start(10);
+        Place got = Place::Silent;
+        int answers = 0;
+        QElapsedTimer clock;
+        clock.start();
+        ui::number_lens::askPlace(&loop, std::move(there), [&](Place place) { got = place; ++answers; spent = clock.elapsed(); QTimer::singleShot(100, &loop, &QEventLoop::quit); });
+        loop.exec();
+        require(answers == 1, "A question to the disk has not one answer");
+        return got;
+    };
+    int turns = 0;
+    qint64 spent = 0;
+    const QTemporaryDir folder;
+    require(ask([at = folder.path()] { return QDir(at).exists(); }, turns, spent) == Place::There && spent < 900, "A folder that is there is not found at once");
+    require(ask([at = folder.filePath("gone")] { return QDir(at).exists(); }, turns, spent) == Place::Gone && spent < 900, "A folder that is gone is not told at once");
+    turns = 0;
+    const auto drive = ask([] { std::this_thread::sleep_for(std::chrono::seconds(4)); return true; }, turns, spent);
+    require(drive == Place::Silent && spent >= 1000 && spent < 3000, "A drive that does not answer is waited for");
+    require(turns > 20, "The window stops while a drive does not answer");
 }
 // A list of one row (braces would copy the row instead).
 QJsonArray one(const QJsonArray& row)
@@ -155,16 +188,23 @@ void checkGaps()
     whole.insert("gaps", QJsonArray{});
     require(file(snapshot) == QJsonDocument(whole).toJson(QJsonDocument::Indented), "The JSON without a gap changed");
 
-    QJsonArray selection;
-    for (int i = 0; i < 60000; ++i) selection.append(QJsonArray{i / 5, hex(i + 1), QString::number(1000003 + i), 100});
-    const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun& run) { return ui::number_lens::writeSelectionCsv(selection, out, run.step()); });
-    require(csv.count('\n') == 60001, "The Workbench selection has a maximum");
-    const auto json = QJsonDocument::fromJson(written([&](QIODevice& out, ui::number_lens::ExportRun& run) {
-        return ui::number_lens::writeSelectionJson(selection, {{"view", "workbench"}}, out, run.step());
-    })).object();
-    require(json.value("view") == "workbench" && json.value("gaps").toArray().size() == 60000 &&
-                json.value("gaps").toArray().last().toObject().value("lower_prime") == "1060002",
-            "The Workbench selection is not whole in JSON");
+    // The Workbench selection: no maximum, the upper prime and the merit of Horizon, no block for a report not on the chain.
+    QVector<science::PublishedGap> selection;
+    for (int i = 0; i < 60000; ++i) {
+        auto gap = chain.gaps[i % 300];
+        gap.height = i / 5;
+        selection.append(gap);
+    }
+    selection[0].lower = "150249027458716157561";
+    selection[0].upper = "150249027458716159087";
+    selection[0].gap = 1526;
+    selection[1].height = -1;
+    const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun& run) { science::writeSelectionCsv(selection, out, run.step()); return QString(); });
+    require(csv.count('\n') == 60001 && csv.startsWith("block,report,lower_prime,upper_prime,gap,merit\n0," + hex(1).toLatin1() + ",150249027458716157561,150249027458716159087,1526,32.84"),
+            "The Workbench selection is not whole");
+    require(csv.contains("\n," + hex(2).toLatin1() + ",1001003,1001105,102,"), "A gap that has no block was given one");
+    const auto json = science::selectedGapJson(selection[1]);
+    require(json.value("block").isNull() && json.value("upper_prime") == "1001105" && json.value("report") == hex(2), "The JSON of a selected gap is wrong");
 
     // A filtered table: its lines, in its order, with the values of the chain; nothing at all once one of them has left it.
     const auto row = [](const science::PublishedGap& gap) { return QJsonArray{gap.height, gap.request, gap.lower, qint64(gap.gap), int(gap.kind == science::PublishedGap::Kind::Gold)}; };
@@ -176,6 +216,9 @@ void checkGaps()
     moved.height = 99;
     listed = chain;
     require(!science::keepListedGaps(listed, one(row(moved))), "A gap that left the chain was written");
+    moved = chain.gaps[7];
+    moved.request = "-1+cmd";  // a guard: a spreadsheet would run it, and only names Horizon holds are written
+    require(!science::keepListedGaps(listed, one(row(moved))), "A name invented by the page was written");
 }
 
 // The screen shows this computer's reports 512 at a time; the file holds them all.
@@ -204,15 +247,19 @@ void checkOwnGaps(const QString& fixtures)
     const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun&) { return science::writeOwnGapsCsv(state.path(), chain, {}, {}, out); });
     require(kept > 0 && csv.count("\r\n") == 1 + reports * kept, "Only a page of this computer's reports was written");
     for (int i = 1; i <= reports; ++i) require(csv.count("\"" + hex(i).toLatin1() + "\"") == kept, "A report is missing or written twice");
-    // The page on screen, filtered: only its chosen lines.
+    // The page on screen, filtered or chosen in the Workbench: only its lines, with the values of the report.
     const auto scan = science::readOwnReports(state.path(), chain);
     const auto& shown = scan.reports.first();
-    QBuffer listed;
-    listed.open(QIODevice::WriteOnly);
-    require(science::writeListedOwnGapsCsv(scan, one(QJsonArray{0, shown.request, shown.best.first().lower, 2, 0}), {}, {}, listed).isEmpty() &&
-                listed.data().count("\r\n") == 2 && listed.data().contains(shown.best.first().upper.toLatin1()),
-            "A filtered list of this computer's gaps is not written as it is shown");
-    require(!science::writeListedOwnGapsCsv(scan, one(QJsonArray{0, shown.request, "4", 2, 0}), {}, {}, listed).isEmpty(), "A gap of no report was written");
+    auto mine = science::ownGapSnapshot(scan);
+    require(mine.height == -1, "Reports that are not on the chain were given a block");
+    require(science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, shown.best.last().lower, qint64(shown.best.last().gap), 0})) &&
+                mine.gaps.size() == 1 && mine.gaps[0].upper == shown.best.last().upper,
+            "A gap of this computer is not found again");
+    const auto listed = written([&](QIODevice& out, ui::number_lens::ExportRun& run) { science::writeListedOwnGapsCsv(mine.gaps, {}, {}, out, run.step()); return QString(); });
+    require(listed.count("\r\n") == 2 && listed.startsWith(csv.left(csv.indexOf("\r\n"))) && csv.contains(listed.mid(listed.indexOf("\r\n") + 2)),
+            "A filtered list of this computer's gaps does not have the lines of the whole file");
+    mine = science::ownGapSnapshot(scan);
+    require(!science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, "7", 4, 0})), "A gap of no report entered the Workbench file");
     const std::atomic_bool stop{true};
     QBuffer cut;
     cut.open(QIODevice::WriteOnly);
@@ -262,8 +309,15 @@ void checkInterrupted()
     small.rlim_cur = 1 << 20;
     setrlimit(RLIMIT_FSIZE, &small);
     const auto full = saveWhole(path, [&](QIODevice& out, ExportRun&) { some(out); return QString(); });
+    // It fills up on the very last bytes, which wait in memory until the file is closed.
+    const auto end = saveWhole(path, [&](QIODevice& out, ExportRun&) {
+        out.write(rows.left((1 << 20) - 100));
+        out.write(rows.left(200));
+        return QString();
+    });
     setrlimit(RLIMIT_FSIZE, &before);
     require(!full.isEmpty() && content(path) == "whole\r\n", "A full disk replaced the former file or passed for a success");
+    require(end.contains("disk is full") && content(path) == "whole\r\n", "The last bytes were lost and the file passed for whole");
 #endif
     // Horizon stopped dead in the middle of the rows.
     QProcess cut;
@@ -287,6 +341,7 @@ int main(int argc, char** argv)
         checkGaps();
         if (argc > 1) checkOwnGaps(QString::fromLocal8Bit(argv[1]));
         checkInterrupted();
+        checkSilentDrive();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL number lens export: " << failure.what() << "\n";
         return 1;

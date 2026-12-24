@@ -39,6 +39,7 @@ const int Tickets = number("PGN_LENS_TICKETS", 4500);
 int Blocks = number("PGN_LENS_BLOCKS", 401);
 QString genesis(64, 'a');
 bool answers = true;  // whether the node answers
+int fallsAt = 0;      // the node stops answering at this block
 int slow = 0;         // milliseconds before each page of tickets
 
 void require(bool ok, const QString& why)
@@ -53,10 +54,10 @@ QJsonObject page(int offset)
 {
     QJsonArray leases, reports, audits;
     for (int i = offset; i < std::min(Tickets, offset + 100); ++i) {
-        const int number = Tickets - i, height = 1 + qint64(number - 1) * Blocks / Tickets;
+        const int number = Tickets - i, height = 1 + qint64(number - 1) * Blocks / Tickets, settled = std::min(Blocks, height + number % 7);
         const auto id = hex(number), start = QString::number(1000000 + number * 1000);
         leases.append(QJsonObject{{"request", id}, {"start", start}, {"end", QString::number(1001000 + number * 1000)},
-                                  {"ticket_number", QString::number(number)}, {"state", "audits_passed"}, {"settlement_height", height}});
+                                  {"ticket_number", QString::number(number)}, {"state", "audits_passed"}, {"settlement_height", settled}});
         reports.append(QJsonObject{{"request_id", id}, {"block", hex(height)}, {"height", height}, {"commitment_height", height}});
         audits.append(QJsonObject{{"request_id", id}, {"audited", true}});
     }
@@ -234,9 +235,15 @@ void run(const QString& coinbase, const QString& reports)
         }, std::move(done), std::move(progress));
     };
     sources.blocks.tip = [](auto reply) { if (answers) reply(Blocks, hex(Blocks), {}); else reply(0, {}, "Connection refused"); };
-    sources.blocks.hashAt = [](int height, auto reply) { reply(hex(height), {}); };
+    sources.blocks.hashAt = [](int height, auto reply) {
+        if (fallsAt && height >= fallsAt) answers = false;
+        if (answers) reply(hex(height), {}); else reply({}, "Connection refused");
+    };
     sources.blocks.blockAt = [coinbase](int height, auto reply) {
-        QTimer::singleShot(0, [=] { reply({height, hex(height), height == 1 ? genesis : hex(height - 1), coinbase}, {}); });
+        QTimer::singleShot(0, [=] {
+            if (fallsAt && height >= fallsAt) answers = false;
+            if (answers) reply({height, hex(height), height == 1 ? genesis : hex(height - 1), coinbase}, {}); else reply({}, "Connection refused");
+        });
     };
     lens.view = ui::createNumberLensViews(std::move(sources));
     require(lens.view, "The page is missing");
@@ -357,6 +364,68 @@ void run(const QString& coinbase, const QString& reports)
     lens.click("#workbench-way");
     lens.wait("!byId('workbench-csv').disabled", "The limits did not come back");
 
+    // The screen is one block behind what Horizon holds: refused in clear words, not written as up to date.
+    lens.js("window.pgnScience.store.chain.meta.height-=1;byId('workbench-q').dispatchEvent(new Event('change'))");
+    lens.click("#workbench-csv");
+    lens.said("Export failed: the list on screen stops at block " + n(Blocks - 1) + " and Horizon has read block " + n(Blocks) + ". Press Refresh");
+    lens.shot("behind");
+    lens.js("window.pgnScience.store.chain.meta.height+=1;byId('workbench-q').dispatchEvent(new Event('change'))");
+    // A value changed in the page never reaches the file: said before a file is named.
+    lens.js("window.pgnScience.store.chain.gaps[0].gap+=2;byId('workbench-q').dispatchEvent(new Event('change'))");
+    lens.click("#workbench-csv");
+    lens.said("Export failed: the list on screen is not the one Horizon holds");
+    require(!lens.unexpected, "A file is named for a list that cannot be written");
+    lens.js("window.pgnScience.store.chain.gaps[0].gap-=2;byId('workbench-q').dispatchEvent(new Event('change'))");
+    // The views that ask Horizon about a long chain, or a long session, get their answer.
+    lens.see("delays");
+    lens.wait("/random orders of these values/.test(document.querySelector('#native-delays .live-view').textContent)", "The delays wait for ever for their comparison with chance");
+    lens.shot("delays");
+    lens.js("(()=>{const o={};for(let i=0;i<400;i++)o['verdict number '+i]={p:0.01+i/1000,worlds:999,sigmas:1};window.pgnLensChannel({channel:'extremes-made-up',status:'ready',stats:o})})()");
+    lens.see("surprise-board");
+    lens.click("#board-refresh");
+    lens.wait("/verdicts computed in this session/.test(byId('board-banner').textContent)&&document.querySelectorAll('#board-body tbody tr').length>=400", "The verdicts of a long session are never corrected");
+    lens.shot("surprise");
+    lens.js("(()=>{const notes=Array.from({length:250},(_,i)=>({view:'ticket-map',title:'Finding '+i,note:'x'.repeat(2000)}));"
+            "localStorage.setItem('pgn-lens-findings:" + genesis + "',JSON.stringify(notes));window.pgnLensChannel({channel:'host',genesis:'" + genesis + "',role:'full_node'})})()");
+    lens.see("findings-notebook");
+    file = lens.choose([&] { lens.click("#notes-export"); }, "Save 250 findings (JSON)");
+    lens.said("Saved 250 findings in " + file);
+    lens.shot("notebook");
+    QFile notebook(lens.folder.filePath(file));
+    require(notebook.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(notebook.readAll()).object().value("findings").toArray().size() == 250, "The notebook is not whole");
+    const auto saved = lens.js("document.querySelector('#export-status button:nth-of-type(1)').textContent").toString();
+    require(saved == "Open file", "The notebook cannot be opened from its line");
+    // A finding too long for one message: nothing is saved, and the line says which one to shorten.
+    lens.js("(()=>{const key='pgn-lens-findings:" + genesis + "',notes=JSON.parse(localStorage.getItem(key)).slice(0,3);notes[1].note='x'.repeat(40000);localStorage.setItem(key,JSON.stringify(notes));"
+            "window.pgnLensChannel({channel:'host',genesis:'" + genesis + "',role:'full_node'})})()");
+    lens.click("#notes-export");
+    lens.said("Finding 2, “Finding 1”, is too long to be saved. Shorten its note");
+    // The same when a part is lost on its way: refused, never saved as whole.
+    lens.js("lensSend('export-findings',{first:true,last:false,rows:[]});lensSend('export-findings',{first:false,last:true,count:2,rows:[{view:'ticket-map',title:'One',note:''}]})");
+    lens.said("Export failed: a part of the list did not reach Horizon");
+    require(!lens.unexpected, "An incomplete notebook is offered as a file");
+    lens.see("surprise-board");
+    lens.js("window.pgnLensChannel({channel:'spirals',centre:'1',status:'ready',schema:'PGN_NUMBER_LENS_SPIRALS_V1',primes:[],stats:{test:{p:.5,worlds:99}}});lensSend('surprise',{first:true,last:false,rows:[]});lensSend('surprise',{first:false,last:true,count:2,rows:[{key:'a',label:'a',p:0.5}]})");
+    lens.wait("/were not corrected together/.test(byId('board-banner').textContent)", "Verdicts that did not all arrive are corrected, or wait for ever");
+    // Asked while the tab is out of sight: answered once it is back.
+    lens.view->hide();
+    lens.js("lensSend('spirals',{centre:'41'})");
+    pause(800);
+    require(!lens.js("Boolean(window.pgnSpiralsData()['41'])").toBool(), "A tab out of sight computes");
+    lens.view->show();
+    lens.wait("window.pgnSpiralsData()['41']?.status==='ready'", "A question asked out of sight is lost");
+    lens.js("lensSend('spirals',{centre:'9e9'})");
+    lens.wait("window.pgnSpiralsData()['9e9']?.status==='unavailable'", "An unknown centre waits for ever");
+    // Two files saved: each line opens its own.
+    lens.see("source-export");
+    file = lens.choose([&] { lens.click(cards + "[data-export=\"firsts-csv\"]"); }, "Save the exact sieve (CSV)");
+    lens.said("Saved " + file);
+    lens.desktop.opened.clear();
+    lens.click("#export-status button:nth-of-type(1)");
+    lens.js("lensSend('export-open',{saved:0})");
+    pause(200);
+    require(lens.desktop.opened == QStringList({lens.folder.filePath(file), lens.folder.filePath(QStringLiteral("pgn-published-gaps-h%1.csv").arg(Blocks))}), "A line opens the file of another one: " + lens.desktop.opened.join(' '));
+
     std::cout << "4. Unforeseen: no node, a cancel, a file taken away" << std::endl;
     lens.see("source-export");
     slow = 60;
@@ -396,9 +465,26 @@ void run(const QString& coinbase, const QString& reports)
         require(text.contains("save under another name") && lens.lines(QFileInfo(locked).fileName()).size() == Tickets + 1, "A locked file is not explained, or was damaged: " + text);
     } else std::cout << "  locked file: not tried here (chattr)" << std::endl;
 
+    // The node falls in the middle of a reading: what was read is shown, and a filtered list of it can leave.
+    Blocks += 48;
+    fallsAt = Blocks - 8;
+    lens.js("lensSend('refresh-extremes',{force:true})");
+    lens.wait("window.pgnScience.store.chain.gaps.length>" + QString::number(gaps), "The gaps read before the node fell are not shown");
+    const int half = lens.js("window.pgnScience.store.chain.meta.height").toInt();
+    gaps = lens.js("window.pgnScience.store.chain.gaps.length").toInt();
+    require(half < Blocks && gaps == 5 * half, "The gaps read before the node fell are not whole");
+    lens.see("workbench-live");
+    lens.wait("byId('workbench-csv').textContent.includes('" + n(gaps) + "')", "The Workbench does not show the gaps read before the node fell");
+    file = lens.choose([&] { lens.click("#workbench-csv"); }, "Save " + n(gaps) + " selected gaps, up to block " + n(half).remove(',') + " (CSV)");
+    lens.said("Saved " + n(gaps) + " gaps in " + file);
+    lens.shot("node-fell");
+    fallsAt = 0;
+    answers = true;
+    lens.see("source-export");
+
     std::cout << "6. Crossing: a new block, another source, a small window" << std::endl;
     Blocks += 1;
-    gaps += 5;
+    gaps = 5 * Blocks;
     file = lens.choose([&] { lens.click(gapsCsv); }, "Save " + n(gaps) + " gaps, up to block " + n(Blocks).remove(',') + " (CSV)");
     lens.said("Saved " + n(gaps) + " gaps in " + file);
     require(lens.lines(file).size() == gaps + 1, "The block found since the reading is not in the file");

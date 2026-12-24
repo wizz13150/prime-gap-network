@@ -18,6 +18,11 @@
 #include <QThreadPool>
 #include <QTimer>
 
+#ifdef Q_OS_LINUX
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
 #include <iostream>
 #include <stdexcept>
 
@@ -543,6 +548,33 @@ void checkKept(const QVector<Fixture>& real)
     file.close();
     require(run(*PublishedGapIndex::create(chain.genesis, chain.source(), {}, path)).error.isEmpty() && chain.blockReads == 42, "a damaged file was used");
     settle();
+#ifdef Q_OS_LINUX
+    // A file that announces more blocks than it can hold: the memory they would take is not reserved.
+    {
+        QByteArray plain;
+        QDataStream out(&plain, QIODevice::WriteOnly);
+        out.setVersion(QDataStream::Qt_6_0);
+        constexpr qint32 announced = 40 << 20;
+        out << chain.genesis.toLatin1() << announced;
+        plain.append(QByteArray(announced, '\0'));
+        const auto body = qCompress(plain, 1);
+        require(file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                    file.write("PGN-PUBLISHED-GAPS-1" + QCryptographicHash::hash(body, QCryptographicHash::Sha256) + body) > 0, "no oversized file");
+        file.close();
+        QFile use("/proc/self/statm");
+        require(use.open(QIODevice::ReadOnly), "the memory in use is unknown");
+        rlimit before{};
+        getrlimit(RLIMIT_AS, &before);
+        auto tight = before;
+        tight.rlim_cur = rlim_t(use.readAll().split(' ').first().toLongLong()) * sysconf(_SC_PAGESIZE) + (rlim_t(1) << 30);
+        setrlimit(RLIMIT_AS, &tight);
+        chain.blockReads = 0;
+        const auto read = run(*PublishedGapIndex::create(chain.genesis, chain.source(), {}, path));
+        settle();
+        setrlimit(RLIMIT_AS, &before);
+        require(read.error.isEmpty() && chain.blockReads == 42, "a file that announces too many blocks was used");
+    }
+#endif
     TestChain other;
     other.genesis = hashOf("another genesis");
     other.extend(real[0].coinbase, "other");

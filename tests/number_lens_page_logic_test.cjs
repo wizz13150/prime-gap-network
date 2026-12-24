@@ -48,21 +48,102 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) { n++; try { new Function(m[1]); } catch (error) { check(false, "script block " + n + " does not parse: " + error.message); } }
   check(n >= 20, "only " + n + " script blocks");
 }
-// The Workbench selection has no maximum, a message to Horizon has one (32,768 characters): the
-// selection leaves in several messages, whole, in order and counted.
+// The notebook and the board of verdicts: what cannot be sent or did not arrive whole is said, never passed over.
 {
   const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
-  const from = html.indexOf("function exportList("), to = html.indexOf("\n}\n", from) + 3;
-  check(from > 0 && to > from, "the page has no export of a list");
-  const drive = new Function("rows", "lensSend", html.slice(from, to) + "exportList(rows, {key: 'workbench-csv'});");
-  for (const count of [1, 60000]) {
-    const picked = Array.from({length: count}, (_, i) => ({height: 1 + i, request: "ab".repeat(32), lower: 150000000000000000001n + BigInt(i), gap: 1500})), sent = [];
-    drive(picked, (event, extra) => sent.push(JSON.stringify({event, ...extra})));
+  const at = html.indexOf('"pgn-lens-findings:"'), from = html.lastIndexOf("<script>", at) + 8, parts = {}, said = [], sent = [];
+  const get = id => parts[id] ??= {dataset: {}, innerHTML: "", hidden: id !== "native-surprise-board", querySelectorAll: () => [], addEventListener(name, run) { this[name] = run; }};
+  const page = {pgnNumber: win.pgnNumber, pgnLensChannel: () => true, addEventListener() {}};
+  const shelf = {getItem: () => JSON.stringify(["short", "x".repeat(40000)].map((note, i) => ({view: "ticket-map", title: "Finding " + i, note})))};
+  new Function("window", "document", "localStorage", "exportAsk", "exportStatus", "sendList", html.slice(from, html.indexOf("</script>", at)))(
+    page, {getElementById: get, addEventListener() {}}, shelf, () => {}, text => said.push(text), (event, rows) => sent.push([event, rows.length]));
+  page.pgnLensChannel({channel: "host", genesis: "ab".repeat(32)});
+  get("notes-export").click();
+  check(!sent.length && /^Finding 2, “Finding 1”, is too long.*Shorten its note/.test(said[0]), "a finding too long is not named: " + said[0] + " " + sent);
+  page.pgnLensChannel({channel: "merits", source: "chain", status: "ready", stats: {run: {p: .5, worlds: 99}}});  // one verdict to correct
+  page.pgnLensChannel({channel: "surprise", status: "failed", error: "a part of the list did not reach Horizon: try again"});
+  check(/not corrected together/.test(get("board-banner").textContent), "verdicts that did not all arrive wait without a word: " + get("board-banner").textContent);
+}
+// The door to Horizon and the line of the files, as the page writes them, on a bare line and a clock moved by hand.
+{
+  const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
+  const piece = (start, end) => { const from = html.indexOf(start), to = html.indexOf(end, from); check(from > 0 && to > from, "the page has no " + start); return html.slice(from, to); };
+  const bare = () => {
+    const node = {children: [], dataset: {}, textContent: "", hidden: false, listeners: {}, contains: () => false, focus() {}, setAttribute() {},
+      append(...more) { this.children.push(...more); }, replaceChildren(...all) { this.children = all; }, addEventListener(name, run) { this.listeners[name] = run; }};
+    return Object.defineProperty(node, "firstChild", {get() { return this.children[0]; }});
+  };
+  const open = () => {
+    const sent = [], clock = [], line = bare(), channels = {};
+    const door = new Function("current", "lensHost", "byId", "document", "window", "setTimeout", "clearTimeout", "lensChannels",
+      piece("const lensSend = ", "const lensChannels") + piece("let exportFrom = ", "// From the button that asked") + piece("function sendList(", "// The embedded browser opens no window") +
+      "return {lensSend, exportAsk, sendList, exportList};")({view: ["residue-maps", "Residue maps"]}, {postMessage: text => sent.push(text)}, () => line, {createElement: bare, activeElement: null},
+      {pgnNumber: new Intl.NumberFormat("en-US")}, (run, after) => clock.push({run, after}), at => { if (at) clock[at - 1] = null; }, channels);
+    return {...door, sent, clock, line, say: packet => channels.export({channel: "export", ...packet}), text: () => line.children[0]?.textContent, press: n => line.children[3].children[n].listeners.click()};
+  };
+  // A list has no maximum, a message to Horizon has one (32,768 characters): the list leaves in several, whole, in order and counted.
+  const whole = (sent, event, count) => {
     const parts = sent.map(text => JSON.parse(text)), got = parts.flatMap(p => p.rows);
-    check(sent.every(text => text.length <= 32768), "a part of the selection is too large for Horizon");
-    check(parts.every((p, i) => p.event === "export-selection" && p.first === (i === 0) && p.last === (i === parts.length - 1)) && parts[0].key === "workbench-csv" && parts.at(-1).count === count, "the parts of the selection are not marked");
-    check(got.length === count && got.every((r, i) => r[0] === 1 + i && r[2] === String(picked[i].lower)), "the selection of " + count + " gaps is not whole");
+    check(sent.every(text => text.length <= 32768), "a part of a list is too large for Horizon: " + event);
+    check(parts.every((p, i) => p.event === event && p.first === (i === 0) && p.last === (i === parts.length - 1)) && parts.at(-1).count === count && got.length === count, "the parts of a list are not marked, or not whole: " + event);
+    return [parts[0], got];
+  };
+  for (const count of [1, 60000]) {
+    const picked = Array.from({length: count}, (_, i) => ({height: 1 + i, request: "ab".repeat(32), lower: 150000000000000000001n + BigInt(i), gap: 1500})), page = open();
+    page.exportList(picked, {key: "workbench-csv", height: 7});
+    const [head, got] = whole(page.sent, "export-selection", count);
+    check(head.key === "workbench-csv" && head.height === 7, "a list does not say what it is, or up to which block it was read");
+    check(got.every((r, i) => r[0] === 1 + i && r[2] === String(picked[i].lower)), "the selection of " + count + " gaps is not in its order");
   }
+  // The notebook and the verdicts of a long session leave the same way.
+  for (const [event, rows] of [["export-findings", Array.from({length: 300}, (_, i) => ({view: "ticket-map", title: "Finding " + i, note: "\n\"".repeat(1000)}))],
+    ["surprise", Array.from({length: 900}, (_, i) => ({key: "extremes|chain||" + i, label: "Extremes per range · current chain · " + i, p: 0.01}))]]) {
+    const page = open();
+    page.sendList(event, rows);
+    whole(page.sent, event, rows.length);
+    check(html.includes('sendList("' + event + '"') && !html.includes('send("' + event + '"'), event + " leaves in one message");
+  }
+  // A message past the maximum is said and does not count as sent.
+  let page = open();
+  check(page.lensSend("any", {text: "x".repeat(40000)}) === false && !page.sent.length && /^“Residue maps” asked .* 40,0\d\d characters, and 32,768 fit.*try again/.test(page.text()), "a message too long is lost in silence, or not explained: " + page.text());
+  // The notebook says how many findings were saved.
+  page = open();
+  page.say({key: "findings", status: "saved", file: "f.json", folder: "C:\\Files", rows: 12, saved: 0});
+  check(/^Saved 12 findings in f\.json/.test(page.text()), "the notebook does not say what it saved: " + page.text());
+  // An export that Horizon does not answer ends, and one that it answers does not.
+  page = open();
+  page.exportAsk(bare());
+  check(page.clock.at(-1)?.after === 15000, "an export without an answer waits for ever");
+  page.clock.at(-1)?.run();
+  check(/did not answer/.test(page.text()), "an export without an answer is not said");
+  page = open();
+  page.exportAsk(bare());
+  page.say({key: "published-csv", status: "naming"});
+  check(page.clock.every(t => t === null) && /^Choose where/.test(page.text()), "the dialog is open and the line still waits for Horizon");
+  // Two files saved one after the other: the keys of the line open its own.
+  for (const saved of [0, 1]) page.say({key: "published-csv", status: "saved", file: saved + ".csv", folder: "C:\\Files", rows: 1, saved});
+  page.press(0); page.press(1);
+  check(page.sent.slice(-2).join() === '{"event":"export-open","saved":1},{"event":"export-folder","saved":1}', "Open file opens another file: " + page.sent.slice(-2));
+
+  // Disclosure delays: a small question, however long the chain. The matrix of the same reports is drawn too.
+  const sent = [], box = {dataset: {view: "delays"}, closest: () => null}, wide = {addEventListener() {}, chrome: {webview: {}}};
+  const live = wide.pgnLive = {status: "ready", generation: 4, meta: {height: 60000, waiting: 0}, origin: 0n, end: 200000n, rows: Array.from({length: 200000}, (_, i) => ({a: BigInt(i), b: BigInt(i + 1), registered: 1 + Math.floor(i / 4), settled: 3 + Math.floor(i / 4) + i % 5}))};
+  Object.assign(wide, {pgnNumber: new Intl.NumberFormat("en-US"), pgnPlace: String, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast});
+  const from = html.lastIndexOf("<script>", html.indexOf("function delays()")) + 8;
+  new Function("window", "document", "byId", "fmt", "lensSend", html.slice(from, html.indexOf("</script>", from)))(wide, {querySelectorAll: () => [box]}, () => bare(), wide.pgnNumber,
+    (event, extra) => { sent.push(JSON.stringify({event, ...extra})); return true; });
+  wide.pgnLiveViews(); wide.pgnLiveViews();
+  check(sent.length === 1 && sent[0].length < 100 && sent[0].includes('"generation":4'), "the delays ask Horizon with " + sent.map(s => s.length) + " characters");
+  check(/200,000/.test(box.innerHTML) && /Comparing with chance/.test(box.innerHTML), "the delays of a long chain are not drawn: " + String(box.innerHTML).slice(0, 200));
+  live.delayNull = {key: JSON.parse(sent[0] || "{}").key, blocks: 3, drift: {}, clustering: {}};
+  wide.pgnLiveViews();
+  check(/Only 3 registration blocks so far; 8 are needed/.test(box.innerHTML), "a chain too short waits for a comparison that will not come");
+  live.delayNull.blocks = 60;
+  wide.pgnLiveViews();
+  check(!/8 are needed/.test(box.innerHTML) && /average delay is the same/.test(box.innerHTML), "sixty blocks are said to be too few");
+  box.dataset.view = "matrix";
+  wide.pgnLiveViews();
+  check(/Bands × block spans/.test(box.innerHTML), "the matrix of a long chain is not drawn: " + String(box.innerHTML).slice(0, 200));
 }
 // Rows of published gaps: [height, kind, request, lower prime, gap]; three of them Gold.
 const rows = []; let seed = 7;
@@ -140,6 +221,59 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
   check(!win.pgnLessons.state().answered, "lesson: a wrong answer is accepted");
   win.pgnLessons.answerNow(best.merit.toFixed(2));
   check(win.pgnLessons.state().answered, "lesson: the right answer is refused");
+
+  // A long chain: 130,000 tickets, each in its block. A list handed over as the arguments of a call stops the browser past
+  // some 100,000 values (Alex, 24 Dec 2026: the matrix and the delays), so every view is drawn from the page itself.
+  {
+    const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8"), N = 130000, W = 1000000000n, O = 1000000000000n;
+    const block = mark => { const at = html.indexOf(mark), from = html.lastIndexOf("<script>", at) + 8; check(at > 0, "the page has no " + mark); return html.slice(from, html.indexOf("</script>", at)); };
+    const start = i => O + BigInt(i) * W, hash = i => i.toString(16).padStart(64, "0");
+    Object.assign(context.pgnLive || win.pgnLive, {status: "ready", generation: 1, end: start(N), origin: O, unit: W, cells: BigInt(N), covered: BigInt(N) * W,
+      meta: {genesis: "ab".repeat(32), range_origin: String(O), ticket_width: String(W), range_limit: "9999999999999999", height: N, waiting: 0, disclosed: N},
+      rows: Array.from({length: N}, (_, i) => ({a: start(i), b: start(i + 1), registered: i + 1, settled: Math.min(N, i + 2 + i % 3), audits: ["passed", "passed"], passed: true, ticket: String(i + 1), request: hash(i), root: hash(i), owner: ""}))});
+    const S = win.pgnScience.store.chain;
+    context.exports = {"firsts-csv": ["firsts.csv", "text/csv", "Gap\n2\n"]};
+    vm.runInContext(block('const C = {mine:'), context, {filename: "number-lens.html"});
+    check(win.pgnScience.store.chain !== S, "the views of the page itself did not load");
+    win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation: 1, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
+      rows: Array.from({length: N}, (_, i) => [i + 1, i % 5 ? "near" : "gold", hash(i), String(start(i) + BigInt(1 + 2 * (i * 7919 % 400000000))), 600 + 2 * (i * 31 % 400)])});
+    let long = 0;
+    for (const id of listed) {
+      context.current = {view: [id]}; bodies[id + "-body"] = undefined;
+      const began = performance.now();
+      try { win.pgnScienceShow(id); } catch (error) { check(false, `${id} with a long chain: ${error.message}`); continue; }
+      const drawnHere = bodies[id + "-body"]?.innerHTML || "", wrong = /could not be drawn: ([^<]*)/.exec(drawnHere);
+      check(!wrong, `${id} with a long chain: ${wrong?.[1]}`);
+      if (drawnHere && !wrong) long++;
+      if (process.env.PGN_LENS_TIMES) console.log(id, Math.round(performance.now() - began), "ms", drawnHere.length);
+    }
+    // Exact checks finds the report of every gap in one walk: none is missing, then exactly the two taken away.
+    const checked = () => { context.current = {view: ["method"]}; win.pgnScienceShow("method"); return /([\d,]+ gaps?) comes? from a ticket whose report is not revealed yet: ([^.]*)/.exec(bodies["method-body"].innerHTML)?.slice(1).join(" · "); };
+    const all = win.pgnLive.rows;
+    check(checked() === undefined, "a gap is said to have no report: " + checked());
+    win.pgnLive.rows = all.filter((r, i) => i !== 6 && i !== N - 1);
+    check(checked() === "2 gaps · ticket 7, ticket " + win.pgnNumber.format(N), "the gaps without a report are not found: " + checked());
+    win.pgnLive.rows = all;
+    // Every report of this computer, in the view of the ceiling.
+    win.pgnLensChannel({channel: "declared", status: "ready", rows: Array.from({length: N}, (_, i) => [hash(i), String(start(i)), "", String(90 + i % 60), Math.min(100, 90 + i % 60)])});
+    context.current = {view: ["cap"]};
+    try { win.pgnScienceShow("cap"); } catch (error) { check(false, "cap with 130,000 reports: " + error.message); }
+    check(/<svg/.test(bodies["cap-body"].innerHTML), "the ceiling is not drawn with 130,000 reports: " + bodies["cap-body"].innerHTML.slice(0, 120));
+    // The two views Horizon feeds with one point per ticket.
+    for (const [mark, show, view] of [["window.pgnMeritsData = ", "pgnMeritsShow", "merits-body"], ["window.pgnScaleLiveShow = ", "pgnScaleLiveShow", "scale-live-body"]]) {
+      const parts = {}, page = {addEventListener() {}, pgnNumber: win.pgnNumber, pgnPlace: win.pgnPlace, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnLensChannel: () => true, pgnLensRole: "full_node"};
+      const get = id => parts[id] ??= Object.assign(element(), {value: /source/.test(id) ? "chain" : ""});
+      new Function("window", "document", "console", block(mark))(page, {getElementById: get, addEventListener() {}, createElement: element}, {error: e => check(false, view + " with a long chain: " + e)});
+      try {
+        page.pgnLensChannel({channel: "merits", schema: "PGN_NUMBER_LENS_MERITS_V1", source: "chain", status: "too_few", tickets: N, mean: [], points: Array.from({length: N}, (_, i) => [i + 1, 20 + i % 90 / 10]),
+          gaps: Array.from({length: N}, (_, i) => 900 + 2 * (i % 90)), lowers: Array.from({length: N}, (_, i) => String(start(i) + 1n))});
+        page[show]();
+      } catch (error) { check(false, view + " with a long chain: " + error.message); }
+      check(/<svg/.test(parts[view]?.innerHTML), view + " is not drawn with a long chain");
+    }
+    check(!/\(\.\.\.live\.rows/.test(html), "the reports are handed over one by one as arguments");
+    check(long >= drawnViews, `only ${long} views are drawn with a long chain`);
+  }
 
   if (failures.length) { console.error(`FAIL number lens page logic: ${failures.length} problems\n- ` + failures.join("\n- ")); process.exit(1); }
   console.log(`PASS number lens page logic: ${drawnViews} views of the common script drawn, chart window and detail, ${lessons.length} lessons`);

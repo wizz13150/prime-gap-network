@@ -141,8 +141,7 @@ inline std::vector<Look> board(std::vector<Look> looks)
     return looks;
 }
 
-// Findings notebook: only known fields, bounded, cleaned; anything else is dropped.
-inline constexpr int MaxFindings = 200;
+// Findings notebook: only known fields, each bounded and cleaned; anything else is dropped.
 inline std::optional<QByteArray> findingsFile(const QJsonArray& findings, QString* error = nullptr)
 {
     const auto fail = [&](const char* why) {
@@ -150,7 +149,6 @@ inline std::optional<QByteArray> findingsFile(const QJsonArray& findings, QStrin
         return std::optional<QByteArray>{};
     };
     if (findings.isEmpty()) return fail("the notebook is empty");
-    if (findings.size() > MaxFindings) return fail("too many findings (200 at most)");
     static const QRegularExpression viewPattern(QStringLiteral("^[a-z][a-z0-9-]{0,40}$")), seedPattern(QStringLiteral("^[0-9]{1,20}$"));
     QJsonArray clean;
     for (const auto& value : findings) {

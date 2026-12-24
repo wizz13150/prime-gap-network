@@ -78,14 +78,20 @@ int main(int argc, char** argv)
                 "the span answer has the wrong shape or missed two clustered blocks");
 
         // Disclosure delays.
-        QJsonArray pairs;
-        for (int h = 0; h < 120; ++h) pairs.append(QJsonArray{h, h / 10 + (h % 3)});
-        const auto delay = delayRequest(QJsonObject{{"generation", 6}, {"key", "k4"}, {"pairs", pairs}});
-        require(delay.has_value() && delay->reports.size() == 120, "delays as the page sends them were refused");
-        require(!delayRequest(QJsonObject{{"generation", 6}, {"key", "k"}, {"pairs", QJsonArray{QJsonArray{1, -2}}}}), "a negative delay was accepted");
-        require(!delayRequest(QJsonObject{{"generation", 6}, {"key", "k"}, {"pairs", QJsonArray{QJsonArray{1.5, 2}}}}), "a fractional height was accepted");
-        require(!delayRequest(QJsonObject{{"generation", 6}, {"key", "k"}, {"pairs", QJsonArray{QJsonArray{1}}}}), "a lone number was accepted");
-        const auto dp = delayNullPacket(*delay, 199);
+        QJsonArray rows;
+        for (int i = 0; i < 60000; ++i) {  // more reports than a message of the page can name
+            const int h = i / 500;
+            rows.append(QJsonObject{{"registered", h}, {"settled", h + h / 10 + (h % 3)}});
+        }
+        rows.append(QJsonObject{{"registered", 5}, {"settled", QJsonValue()}});  // still under audit
+        rows.append(QJsonObject{{"registered", 5}, {"settled", 4}});
+        const auto delay = delayRequest(QJsonObject{{"generation", 6}, {"key", "k4"}});
+        require(delay.has_value(), "delays as the page asks for them were refused");
+        require(!delayRequest(QJsonObject{{"key", "k"}}) && !delayRequest(QJsonObject{{"generation", 6}}), "a request without its reading or its key was accepted");
+        const auto delays = settledDelays(QJsonObject{{"rows", rows}});
+        require(delays.size() == 60000 && delays.back() == std::pair<std::int64_t, std::int64_t>(119, 13), "the settled reports are not all read, or a report under audit is");
+        const auto dp = delayNullPacket(*delay, delays, 199);
+        require(dp.value("reports") == 60000, "the delays of a long chain are cut");
         require(dp.value("view") == "delays" && dp.value("key") == "k4" && dp.value("blocks") == 120 &&
                     dp.value("drift").toObject().value("adjusted_sigmas").toDouble() > 2 && zoneKnown(dp.value("clustering").toObject().value("adjusted_zone")),
                 "the delays answer has the wrong shape or missed a slow drift");
