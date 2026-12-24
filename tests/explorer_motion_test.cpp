@@ -1,4 +1,6 @@
 // The movements of the Block Explorer. Argument: a folder for the pictures.
+#include "ui/explorer_chart.h"
+#include "ui/screen_motion.h"
 #include "ui/explorer_life.h"
 #include "ui/explorer_widgets.h"
 #include "screen_bench.h"
@@ -267,6 +269,71 @@ void cards()
     check(!height.moving() && !pot.moving() && !scale.moving(), "41A, 42A without animations: something moves");
     bench::Quiet::on = false;
 }
+
+// The ranking of the miners, the list of the records, and a chart: a new block changes them, nobody asked.
+void rankings()
+{
+    pgn::ui::ExplorerTable table("ranking", {"#", "Miner", "Golds"});
+    QList<QPair<QString, int>> miners;
+    for (int i = 0; i < 9; ++i) miners << qMakePair(QString("Miner %1").arg(QChar('A' + i)), 90 - 8 * i);
+    const auto fill = [&] { table.setRowCount(int(miners.size())); for (int r = 0; r < miners.size(); ++r) { table.cell(r, 0, QString::number(r + 1), true); table.cell(r, 1, miners[r].first); table.cell(r, 2, QString::number(miners[r].second), true); } };
+    table.setStyleSheet("QTableWidget{background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;}");
+    fill();
+    pgn::ui::screens::RowMoves moves(&table, [&](int row) { return row < miners.size() ? miners[row].first : QString(); });
+    table.resize(620, 340);
+    table.show();
+    bench::pass(60);
+    moves.before();
+    moves.after({}, Qt::yellow);
+    check(!moves.moving(), "miners: the same ranking moves");
+    const auto rise = [&](int from, int to) { moves.before(); auto one = miners.takeAt(from); one.second += 20; miners.insert(to, one); fill(); moves.after({one.first}, QColor("#ffd700")); };
+    rise(5, 2);
+    check(moves.moving() && table.item(2, 1)->text() == "Miner F", "miners: the ranking is not exact at once");
+    moves.hold(200);
+    bench::shot(&table, "45-miners-200");
+    rise(7, 6);
+    bench::Paints paints(&moves);
+    bench::pass(2000);
+    std::cout << "miners: " << paints.count << " paintings, " << paints.mean() << " ms each, worst " << paints.worst / 1e6 << " ms" << std::endl;
+    check(!moves.moving() && !moves.isVisible(), "miners: the movement does not end");
+    bench::Quiet::on = true;
+    rise(4, 1);
+    check(!moves.moving(), "miners: something moves without animations");
+    bench::Quiet::on = false;
+
+    using Chart = pgn::ui::ExplorerChart;
+    Chart chart;
+    const auto series = [](int blocks) { Chart::Series s; s.name = "Merit"; s.floorName = "Difficulty"; s.shape = Chart::Shape::Dots; s.fromZero = false; s.text = [](double v) { return QString::number(v, 'f', 1); };
+        for (int i = 0; i < blocks; ++i) { Chart::Point p; p.height = i + 1; p.time = 1766500000 + i * 1200; p.value = 22.5 + (i * 7919 % 100) / 22.; p.floor = 22.4; s.points << p; } return s; };
+    chart.resize(900, 300);
+    chart.show();
+    chart.present(series(40));
+    bench::pass(60);
+    check(!chart.moving(), "chart: the first picture moves");
+    chart.present(series(40));
+    check(!chart.moving(), "chart: the same blocks move");
+    chart.present(series(41));
+    check(chart.moving(), "chart: a new block does not move the time");
+    chart.hold(250);
+    bench::shot(&chart, "25-chart-250");
+    chart.present(series(42));
+    bench::Paints drawn(&chart);
+    bench::pass(1600);
+    std::cout << "chart: " << drawn.count << " paintings, " << drawn.mean() << " ms each" << std::endl;
+    const auto end = bench::shot(&chart, "25-chart-end");
+    Chart plain;
+    plain.resize(chart.size());
+    plain.show();
+    plain.present(series(42));
+    check(!chart.moving() && bench::shot(&plain) == end, "chart: the last image is not the plain one");
+    drawn.reset();
+    bench::pass(1000);
+    check(!drawn.count, "chart: at rest it is painted again");
+    auto other = series(43);
+    other.name = "Coins paid";
+    chart.present(other);
+    check(!chart.moving(), "chart: another chart slides in");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -277,6 +344,7 @@ int main(int argc, char** argv)
     threeColumns();
     arrival();
     cards();
+    rankings();
     std::cout << (bench::failed ? "FAILED" : "PASS") << " explorer motion" << std::endl;
     return bench::failed != 0;
 }
