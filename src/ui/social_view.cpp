@@ -1027,6 +1027,7 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
                 if(social::chainCardChannel(weak->currentChannel()))weak->renderChat();
             }
             cache=snapshot;
+            if(request.window==social::Window::AllTime&&snapshot.leaderboardPeriod&&weak->onMinersSoFar)weak->onMinersSoFar(snapshot.leaderboardPeriod->total);
             cache->access.reset();
             weak->saveLeaderboard(*cache);
             weak->rebuildChainCards();  // names of new miners, from this reading

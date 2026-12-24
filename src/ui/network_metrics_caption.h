@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/network_power.h"
 #include "wallet/network_metrics_snapshot.h"
 #include <QDateTime>
 #include <QTimeZone>
@@ -30,24 +31,19 @@ inline QString networkMetricsCaption(const QJsonObject& snapshot,const QString& 
  if(!error.isEmpty())return QString("Network metrics unavailable · %1%2").arg(error,
    snapshot.isEmpty()?QString{}:QString(" · last verified snapshot retained"));
  const auto gold=networkGoldCount(snapshot);
- if(!gold)return "Network · Gold block count unavailable · Chain hashrate unavailable";
- auto caption=QString("Network · Gold blocks %1").arg(*gold);
+ const auto cards=snapshot.value("power_now");
+ const auto power=" · Network power "+networkPowerText(cards.isDouble()?std::optional<double>(cards.toDouble()):std::nullopt);
+ if(!gold)return "Network · Gold block count unavailable"+power;
+ auto caption=QString("Network · Gold blocks %1").arg(*gold)+power;
  const auto last=snapshot.value("points").toArray().last().toObject();
- const auto window=last.value("window_seconds").toInteger();
  const auto timestamp=last.value("time");
- const auto positions=last.value("reported_positions");
- if(last.value("height").toInteger()<=0||window<=0||!pgn::wallet::metricInteger(timestamp)
-    ||timestamp.toInteger()<=0||!pgn::wallet::metricPositions(positions))
-     return caption+" · Chain hashrate unavailable";
+ if(last.value("height").toInteger()<=0||!pgn::wallet::metricInteger(timestamp)||timestamp.toInteger()<=0)return caption;
  const auto end=tipMs>0.?QDateTime::fromMSecsSinceEpoch(qRound64(tipMs),QTimeZone::utc())
                        :QDateTime::fromSecsSinceEpoch(timestamp.toInteger(),QTimeZone::utc());
- if(!end.isValid())return caption+" · Chain hashrate unavailable";
- const auto age=end.secsTo(now);
+ if(!end.isValid())return caption;
  const auto date=utc?QLocale::c().toString(end,"d MMM HH:mm")+" UTC":QLocale::c().toString(end.toLocalTime(),"d MMM HH:mm");
- caption+=QString(age>=window?" · Historical chain hashrate through %1"
-                              :" · Chain hashrate through %1").arg(date);
- if(positions.toString()=="0")caption+=" · No positions reported in the latest chain window";
- return caption;
+ // Said apart from the power: a block may be long to come while every card works.
+ return caption+QString(end.secsTo(now)>=std::max<qint64>(600,last.value("window_seconds").toInteger())?" · no block since %1":" · last block %1").arg(date);
 }
 inline QString networkMetricsTechnicalTip(const QJsonObject& snapshot) {
  const auto height=snapshot.value("height").toInteger(-1);

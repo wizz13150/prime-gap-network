@@ -1,21 +1,21 @@
-"""A26H. Wallet captions distinguish a timestamped zero from missing data."""
+"""A26H. Wallet captions distinguish a zero from missing data, and never wait for a block to say the power."""
 import unittest
 from incident_mining_screen import readings
 
 
 class WalletRate(unittest.TestCase):
-    def test_zero_is_a_dated_reading(self):
+    def test_the_power_is_the_one_of_the_cards_whatever_the_block_brings(self):
         rates = readings()['rates']
-        for key in ('normal', 'zero'):
-            self.assertIn('through 4 Dec 21:15 UTC', rates[key])
+        for key in ('normal', 'zero', 'missing'):  # the reports of the last block: some, none, not told
+            self.assertIn('Network power 2 Tpos/s', rates[key])
+            self.assertIn('last block 4 Dec 21:15 UTC', rates[key])
             self.assertNotIn('unavailable', rates[key])
-        self.assertIn('No positions reported', rates['zero'])
-        self.assertNotIn('No positions reported', rates['normal'])
+        self.assertIn('Network power 0 pos/s', rates['nobody'])
 
-    def test_an_absent_count_or_timestamp_never_becomes_zero(self):
-        for key in ('missing', 'undated'):
+    def test_an_absent_reading_or_timestamp_never_becomes_zero(self):
+        rates = readings()['rates']
+        for key in ('unread', 'null'):
             with self.subTest(key=key):
-                caption = readings()['rates'][key]
-                self.assertIn('Chain hashrate unavailable', caption)
-                self.assertNotIn('No positions reported', caption)
-                self.assertNotIn('through', caption)
+                self.assertIn('Network power no reading', rates[key])
+                self.assertNotIn('0 pos/s', rates[key])
+        self.assertNotIn('last block', rates['undated'])

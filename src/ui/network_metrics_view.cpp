@@ -112,8 +112,25 @@ void NetworkMetricsHub::notifySubscribers(){
     if(!gatewaySearch_.isEmpty()&&gatewaySearchTip_==snapshot.value("bestblockhash").toString()
        &&gatewaySearchAge_.isValid()&&gatewaySearchAge_.elapsed()<45000)
         snapshot.insert("gateway_recent_search",gatewaySearch_);
+    addPower(snapshot);
     const auto error=error_;
     for(const auto& item:subscribers)if(item.owner)item.receive(snapshot,error);
+}
+void NetworkMetricsHub::addPower(QJsonObject& snapshot)const{
+    const auto points=snapshot.value("points").toArray();
+    if(!readPower||points.isEmpty())return;
+    // As many readings as the Core gives points, at round times: the curve does not move when the clock does.
+    const auto now=QDateTime::currentSecsSinceEpoch(),first=std::min(now,points.first().toObject().value("time").toInteger());
+    const auto step=std::max<qint64>(1,(now-first+254)/255);
+    std::vector<qint64> times;
+    for(auto at=(first+step-1)/step*step;at<now;at+=step)times.push_back(at);
+    times.push_back(now);
+    const auto power=readPower(times);
+    QJsonArray readings;
+    for(std::size_t i=0;i<times.size()&&i<power.size();++i)
+        readings.append(QJsonObject{{"time",times[i]},{"seconds",step},{"rate",power[i]?QJsonValue(*power[i]):QJsonValue(QJsonValue::Null)}});
+    snapshot.insert("power",readings);
+    snapshot.insert("power_now",readings.last().toObject().value("rate"));
 }
 void NetworkMetricsHub::setFinestSpan(int seconds){
     if(seconds==3600||seconds==86400)finestSpan_=seconds;
@@ -172,7 +189,7 @@ public:
         }
         whole_=new ChartChip("All");
         whole_->setObjectName("pgn-network-metrics-span-all");
-        whole_->setToolTip("The chain from its first block. Difficulty is known for every block; the node gives the search rate for the last 7 days.");
+        whole_->setToolTip("The chain from its first block. Difficulty is known for every block; the network power is read for the last 7 days.");
         connect(whole_,&QPushButton::clicked,this,[this]{choose(604800,true);});
         row->addWidget(whole_);
         row->addSpacing(8);
@@ -180,8 +197,9 @@ public:
         auto* smooth=new ChartChip("Average");
         smooth->setObjectName("pgn-wallet-network-chart-smooth");
         // On by default (Alex, 10 Dec 2026: "j'aime beaucoup la moyenne… mets-la par défaut").
-        smooth->setToolTip("Dashed line: the average hashrate (network search rate), over the span written above the chart. "
-                           "The measured points never change. The difficulty does not follow this line: it rises when Golds are "
+        smooth->setToolTip("Dashed line: the network power averaged over the hour before. "
+                           "The network power is what the graphics cards at work compute: the ranges each miner started in an hour, "
+                           "divided by that time. It does not wait for a block. The difficulty does not follow this line: it rises when Golds are "
                            "found faster than one every 10 minutes and falls back, never below its floor, when they are slower.");
         connect(smooth,&QPushButton::toggled,chart_,[this](bool on){chart_->setSmoothed(on);});
         smooth->setChecked(true);chart_->setSmoothed(true);
@@ -202,7 +220,7 @@ public:
 
         auto* again=new ChartChip("Refresh",false);
         again->setObjectName("pgn-wallet-network-chart-refresh");
-        again->setToolTip("Read the hashrate and the difficulty again now.");
+        again->setToolTip("Read the network power and the difficulty again now.");
         // The first reading, a period just chosen and the one asked for are told; the silent refresh is not.
         connect(again,&QPushButton::clicked,this,[this]{asked_=true;if(hub_)hub_->refresh();});
         new LoadingOutline(again,[this]{
@@ -243,27 +261,27 @@ private:
         const bool changed=force||snapshot_!=value||error_!=error;
         if(snapshot_.value("points")!=value.value("points")
            ||snapshot_.value("span_seconds")!=value.value("span_seconds")
-           ||snapshot_.value("window_seconds")!=value.value("window_seconds"))
+           ||snapshot_.value("window_seconds")!=value.value("window_seconds")
+           ||snapshot_.value("power")!=value.value("power"))
             chart_->setSnapshot(value);
         chart_->setBlockDifficulty(hub_->blockDifficulty());
         snapshot_=value;error_=error;
         syncPeriods();
-        auto caption=networkMetricsCaption(value,error,QDateTime::currentDateTimeUtc(),chart_->utc(),chart_->tipTimeMs());
+        const auto caption=networkMetricsCaption(value,error,QDateTime::currentDateTimeUtc(),chart_->utc(),chart_->tipTimeMs());
+        auto tip=networkMetricsTechnicalTip(value);
         const auto recent=value.value("gateway_recent_search").toObject();
         const auto coverage=recent.value("coverage_seconds");
         if(error.isEmpty()&&recent.value("scope")=="gateway_signed_search_reports"
            &&recent.value("window_seconds")==600&&pgn::wallet::metricInteger(coverage,600)
            &&pgn::wallet::metricInteger(recent.value("reports"))
            &&pgn::wallet::metricPositions(recent.value("reported_positions"))){
-            if(coverage.toInteger()==600){
-                const auto rate=reportedRateText(recent.value("reported_positions").toString(),600);
-                caption+=QString(" · Gateway reports %1 over 10 min").arg(rate);
-            }else{
-                caption+=QString(" · Gateway sample warming up (%1 / 600 s)").arg(coverage.toInteger());
-            }
+            // Reports arrive in bursts: their count is a detail of the node, never a second power beside the first.
+            tip+=coverage.toInteger()==600
+                ?QString("\nReports this node received in the last 10 min: %1").arg(reportedRateText(recent.value("reported_positions").toString(),600))
+                :QString("\nReports this node received: counting since %1 s").arg(coverage.toInteger());
         }
         if(status_->text()!=caption)status_->setText(caption);
-        status_->setToolTip(networkMetricsTechnicalTip(value));
+        if(status_->toolTip()!=tip)status_->setToolTip(tip);
         const auto style=statusStyle(!error.isEmpty());
         if(status_->styleSheet()!=style)status_->setStyleSheet(style);
         setProperty("pgn_network_metrics_snapshot",value);setProperty("pgn_network_metrics_error",error);

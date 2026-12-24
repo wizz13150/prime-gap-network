@@ -146,6 +146,8 @@ public:
     // Messages waiting: every channel, except the one on screen at its latest message.
     int unreadTotal()const;
     std::function<void(int)> unreadTotalChanged;
+    // The miners of the ranking since the start of the chain, each time it is read.
+    std::function<void(qint64)> onMinersSoFar;
 private:
     int unreadTotal_{};
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;

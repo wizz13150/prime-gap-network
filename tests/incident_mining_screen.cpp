@@ -36,6 +36,7 @@ QJsonObject snapshot(int height, const QString& hash, int miners) {
 
 QJsonObject walletRates() {
     auto packet=snapshot(42,hashA,2);
+    packet.insert("power_now",2e12);
     auto point=packet.value("points").toArray().last().toObject();
     const auto now=QDateTime::fromString("2026-12-04T21:16:00Z",Qt::ISODate);
     const auto read=[&] {
@@ -48,8 +49,15 @@ QJsonObject walletRates() {
     point.remove("reported_positions");
     const auto missing=read();
     point.insert("reported_positions","0");
-    point.remove("time");
-    return {{"normal",normal},{"zero",zero},{"missing",missing},{"undated",read()}};
+    const auto time=point.take("time");
+    const auto undated=read();
+    point.insert("time",time);
+    packet.insert("power_now",0);
+    const auto nobody=read();
+    packet.insert("power_now",QJsonValue::Null);
+    const auto null=read();
+    packet.remove("power_now");
+    return {{"normal",normal},{"zero",zero},{"missing",missing},{"undated",undated},{"nobody",nobody},{"null",null},{"unread",read()}};
 }
 
 class Reply final : public QNetworkReply {
@@ -80,6 +88,7 @@ struct InMemoryFeed {
     QJsonValue m_auditBacklog;
     std::function<void(qint64,const QString&)> onHead;
     std::function<void(const QJsonObject&)> onMetrics;
+    std::function<void(QJsonObject)> onNetworkSummary;
     /* READY */
     /* HEAD */
     /* METRICS */
@@ -155,6 +164,8 @@ QJsonObject connection() {
     auto* lightStatus=&feed;
     const auto installedGenesis=genesis;
     /* SUBSCRIBE */
+    observeMiningNetworkTip(miningResults,genesis,hashA,42);
+    presentMiningNetworkPower(miningResults,2e12,3);
     QJsonObject result;
     result.insert("startUtc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     for(bool address:{false,true}){

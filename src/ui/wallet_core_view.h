@@ -60,4 +60,7 @@ void openAuditExplorerDialog(QWidget* owner,const std::function<QWidget*(QWidget
 std::optional<pgn::wallet::GoldBlockReading> walletGoldBlockReading(const QWidget*,const pgn::wallet::ChainObservation&,const QDateTime&);
 void bindWalletNetworkMetrics(QWidget*,QWidget* owner,std::function<void(const QJsonObject&,const QString&)>);
 void observeWalletGatewaySearch(QWidget*,const QString& tip,const QJsonObject&);
+// The graph of this wallet, null for another widget.
+class NetworkMetricsHub;
+NetworkMetricsHub* walletNetworkMetrics(QWidget*);
 }

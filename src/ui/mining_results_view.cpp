@@ -410,6 +410,7 @@ public:
     }
     void networkTicketCounts(qint64 total,qint64 confirmed){sessionSummary_->presentNetworkTicketCounts(total,confirmed);}
     void networkGoldState(const QJsonObject& state){sessionSummary_->presentNetworkGoldState(state);}
+    void networkPower(std::optional<double> power,qint64 minersSoFar){sessionSummary_->presentNetworkPower(power,minersSoFar);}
     void observeNetworkTip(const QString& genesis,const QString& hash,qint64 height){sessionSummary_->observeNetworkTip(genesis,hash,height);}
     void recordEligibility(const QJsonArray& pairs){QSet<QString> keys;for(const auto& value:pairs){const auto pair=value.toObject();keys.insert(pair.value("lower_prime").toString()+":"+QString::number(pair.value("gap").toInt()));}if(keys==eligibleRecords_)return;eligibleRecords_=std::move(keys);fill(best_,latest_.best);fill(recent_,latest_.recent);}
     void ticketData(const QJsonObject& packet){
@@ -462,6 +463,7 @@ void presentMiningProductivity(QWidget* widget,const QJsonArray& devices,const Q
 void presentMiningNetworkMetrics(QWidget* widget,const QJsonObject& metrics,const QString& genesis){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->networkMetrics(metrics,genesis);}
 void presentMiningNetworkTicketCounts(QWidget* widget,qint64 total,qint64 confirmed){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->networkTicketCounts(total,confirmed);}
 void presentMiningNetworkGoldState(QWidget* widget,const QJsonObject& state){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->networkGoldState(state);}
+void presentMiningNetworkPower(QWidget* widget,std::optional<double> power,qint64 minersSoFar){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->networkPower(power,minersSoFar);}
 void observeMiningNetworkTip(QWidget* widget,const QString& genesis,const QString& hash,qint64 height){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->observeNetworkTip(genesis,hash,height);}
 void presentMiningResultsIndex(QWidget* widget,const QJsonObject& packet){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->index(packet);}
 }

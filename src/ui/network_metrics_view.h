@@ -31,6 +31,9 @@ public:
     bool hasSnapshot()const{return !snapshot_.isEmpty();}
     // The shortest period this source can answer: 86400 by default, 3600 for a local node.
     void setFinestSpan(int seconds);
+    // The power of the cards at work at each of these times (network_power_feed.h). Every snapshot then carries it as
+    // "power", at regular times up to now, and "power_now".
+    std::function<std::vector<std::optional<double>>(const std::vector<qint64>&)> readPower;
     int finestSpan()const{return finestSpan_;}
     // Difficulty of every block, read from the node's header archive when one exists.
     // Views draw it in place of the sampled difficulty; without it nothing changes.
@@ -40,6 +43,7 @@ public:
 private:
     bool eventFilter(QObject*,QEvent*) override;
     void notifySubscribers();
+    void addPower(QJsonObject& snapshot)const;
     struct Subscriber {QPointer<QWidget> owner;std::function<void(const QJsonObject&,const QString&)> receive;};
     Reader reader_;QTimer timer_;QJsonObject snapshot_;QString error_;std::vector<Subscriber> subscribers_;
     QElapsedTimer lastDispatch_;
