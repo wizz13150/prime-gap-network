@@ -18,6 +18,8 @@ public:
     explicit MinerDuel(QWidget* parent=nullptr):QWidget(parent){setObjectName("pgn-explorer-duel");setMinimumHeight(190);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);setMouseTracking(true);}
     void present(Side a,Side b,QVector<Line> lines){sides_[0]=std::move(a);sides_[1]=std::move(b);lines_=std::move(lines);QStringList said;for(const auto& l:lines_)said<<QString("%1: %2 and %3").arg(l.label,l.text[0],l.text[1]);setAccessibleName(QString("%1 against %2. %3").arg(sides_[0].name,sides_[1].name,said.join(". ")));update();}
     void setEmptyText(const QString& text){empty_=text;lines_.clear();update();}
+    // The longest bar, out of the room a side has: it leaves enough for the longest figure, so an amount is never cut.
+    double longestBar(double room)const{double figure=0;const QFontMetrics bold(ChartTextFont(13,true));for(const auto& l:lines_)for(const auto& text:l.text)figure=std::max(figure,double(bold.horizontalAdvance(text)));return std::clamp(room-figure-4,0.,room*.62);}
     static QColor ink(int side){return QColor(side?"#ba9aee":"#69efc5");}
 protected:
     void mouseMoveEvent(QMouseEvent* e)override{at_=e->position().x();update();}
@@ -26,8 +28,9 @@ protected:
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(QColor("#17434d"),1));p.setBrush(QColor("#061b22"));p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),8,8);p.setBrush(Qt::NoBrush);
         if(lines_.isEmpty()){p.setFont(ChartTextFont(14));p.setPen(QColor("#9fc4c4"));p.drawText(rect().adjusted(24,24,-24,-24),Qt::AlignCenter|Qt::TextWordWrap,empty_);return;}
         const bool wide=width()>=760;const double board=wide?std::min(620.,width()*.5):width();const double row=std::min(30.,(height()-38.)/lines_.size()),mid=board/2,label=118,most=mid-label/2-16;
+        const double reach=longestBar(most);
         for(int i=0;i<lines_.size();++i){const auto& l=lines_[i];const double y=8+row*i;const double top=std::max(l.size[0],l.size[1]);p.setFont(ChartTextFont(12));p.setPen(QColor("#9fc4c4"));p.drawText(QRectF(mid-label/2,y,label,row),Qt::AlignCenter,l.label);
-            for(int s=0;s<2;++s){const double share=top>0?l.size[s]/top:0.,long_=share*most*.62;const bool wins=l.size[0]!=l.size[1]&&l.size[s]>0&&(l.lowWins?l.size[s]<l.size[1-s]||l.size[1-s]<=0:l.size[s]>l.size[1-s]);auto bar=ink(s);bar.setAlpha(wins?150:60);const double x=s?mid+label/2:mid-label/2-long_;
+            for(int s=0;s<2;++s){const double share=top>0?l.size[s]/top:0.,long_=share*reach;const bool wins=l.size[0]!=l.size[1]&&l.size[s]>0&&(l.lowWins?l.size[s]<l.size[1-s]||l.size[1-s]<=0:l.size[s]>l.size[1-s]);auto bar=ink(s);bar.setAlpha(wins?150:60);const double x=s?mid+label/2:mid-label/2-long_;
                 p.setPen(Qt::NoPen);p.setBrush(bar);p.drawRoundedRect(QRectF(x,y+row*.22,long_,row*.56),3,3);p.setBrush(Qt::NoBrush);p.setFont(ChartTextFont(13,wins));p.setPen(QColor(wins?"#e8fffb":"#9fc4c4"));
                 if(s)p.drawText(QRectF(mid+label/2+long_+8,y,most-long_,row),Qt::AlignLeft|Qt::AlignVCenter,l.text[s]);else p.drawText(QRectF(8,y,mid-label/2-long_-16,row),Qt::AlignRight|Qt::AlignVCenter,l.text[s]);}}
         p.setFont(ChartTextFont(12));p.setPen(QColor("#9fc4c4"));p.drawText(QRectF(8,height()-26,board-16,18),Qt::AlignCenter,"Bright bar and white figure: ahead on that line");

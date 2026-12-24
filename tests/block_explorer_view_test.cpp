@@ -226,5 +226,9 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
   burst.findChild<QPushButton*>("pgn-explorer-next")->click();app.processEvents();require(pending.size()>=60,"The addresses of the miners at work are not asked");const auto all=std::move(pending);pending.clear();looked=0;for(const auto& one:all)one();require(looked==0,"Each address that comes in writes every name again");QElapsedTimer wait;wait.start();while(wait.elapsed()<250)app.processEvents(QEventLoop::AllEvents,20);
   require(sceneOf(burst,"pgn-explorer-live-scene")->name("0014"+QString("1").rightJustified(40,'0'))=="Papa & Maman","The name of a contact is not shown as the user typed it");
  }
+ { // The comparison of two miners on a narrow page: the longest bar and the longest amount fit side by side.
+  MinerDuel duel;duel.present({"A",{}},{"B",{}},{{"Received",{QString::fromUtf8("\u2248 90,795.86"),QString::fromUtf8("\u2248 106,427.76")},{90795.86,106427.76},false}});const double room=164;
+  require(duel.longestBar(room)>0&&duel.longestBar(room)+QFontMetrics(ChartTextFont(13,true)).horizontalAdvance(QString::fromUtf8("\u2248 106,427.76"))<=room,"The longest bar cuts the amount beside it");
+ }
  std::cout<<"PASS explorer: latest intent wins, stable refresh/selection, exact amounts, non-skipping paging, compact/wide layout and destroyed-view callback safety\n";
 }
