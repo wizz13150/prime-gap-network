@@ -47,6 +47,26 @@ int main(int argc, char** argv)
         lists.take(part("export-selection", true, false, {}, 0));
         require(lists.take(part("export-selection", false, true, {3}, 3))->missing, "A list without one of its parts passed for a whole one");
 
+        // A page out of sight for hours leaves one question of each sort, the last one, and its lists whole.
+        HiddenQuestions hidden;
+        for (int hour = 0; hour < 1000; ++hour) {
+            hidden.keep({{"event", "nulls-table"}, {"key", QString::number(hour)}});
+            hidden.keep({{"event", "refresh-extremes"}, {"force", hour == 0}});
+        }
+        for (int n = 0; n < 2; ++n) {
+            hidden.keep(part("export-selection", true, false, {}, 0));
+            hidden.keep({{"event", "export"}, {"key", n ? "published-csv" : "disclosures-csv"}});
+            hidden.keep(part("export-selection", false, false, {n, 2}, 3));
+            hidden.keep(part("export-selection", false, true, {3}, 3));
+        }
+        const auto waiting = hidden.take();
+        require(waiting.size() == 6 && waiting[0].value("key") == "999" && waiting[1].value("force").toBool(), "The questions of a hidden page pile up, or the last one is lost");
+        require(waiting[3].value("key") == "published-csv", "The file asked last is not the one that waits");
+        std::optional<PageList> back;
+        for (const auto& message : waiting) if (message.contains("rows")) back = lists.take(message);
+        require(back && !back->missing && back->rows == QJsonArray{1, 2, 3}, "A list asked while hidden does not come back whole");
+        require(hidden.take().isEmpty(), "A question of a hidden page is asked twice");
+
         require(explorerSelect("C:\\Dupont, Marie\\gaps.csv") == "/select,\"C:\\Dupont, Marie\\gaps.csv\"", "A comma in the path would cut it for Explorer");
 
         require(pageLink(page, "https://doi.org/10.1/x?a=1&b=2").has_value(), "A link written in the page was refused");

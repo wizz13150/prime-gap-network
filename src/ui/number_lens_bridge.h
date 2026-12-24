@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QList>
 #include <QObject>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -198,6 +199,27 @@ public:
 
 private:
     std::map<QString, PageList> lists_;
+};
+
+// What the page asks while its tab is out of sight. Each question comes from one view, which waits for its last answer only:
+// the last question of each sort is kept, in the order asked. A list in several parts is one question, kept whole.
+class HiddenQuestions {
+public:
+    void keep(QJsonObject message)
+    {
+        const auto event = message.value("event");
+        if (const bool part = message.contains("rows"); !part || message.value("first").toBool())
+            asked_.removeIf([&](const QJsonObject& old) {
+                if (old.value("event") != event) return false;
+                if (old.value("force").toBool()) message["force"] = true;  // a reading asked by hand stays one
+                return true;
+            });
+        asked_.append(message);
+    }
+    QList<QJsonObject> take() { return std::exchange(asked_, {}); }
+
+private:
+    QList<QJsonObject> asked_;
 };
 
 // Explorer cuts its arguments at a comma, even inside a path, unless the path is between quotes.
