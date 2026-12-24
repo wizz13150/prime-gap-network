@@ -317,6 +317,8 @@ class CompactGoldRosettes:
                                    AND length(entry)<=? LIMIT 512""",
                                (self.gateway.genesis, *requests, MAX_GOLD_SCRIPT_BYTES))
             remaining = 2 * MAX_GOLD_SCRIPT_BYTES
+            starts = self._start_targets()  # a ticket may have started with a lower target than the present one
+            lowest = min(target for _, target in starts) if starts else self._seen[1]
             for source in (claims, early):
                 for entry, in source:
                     if type(entry) is not bytes:
@@ -330,7 +332,7 @@ class CompactGoldRosettes:
                         continue
                     if not bindings.get(scope):
                         continue
-                    if source is early and self._seen[1] and _below_window(entry, self._seen[1]):
+                    if source is early and lowest and _below_window(entry, lowest):
                         continue
                     group = pairs.setdefault(scope, {})
                     if pair in group or len(group) >= 128:
@@ -623,7 +625,8 @@ class CompactGoldRosettes:
 
     def _audited(self, head, requests):
         """The requests whose audit a block of this branch carries, each with the height of the block that took its
-        report: Core judges their near misses from then on, with the Gold target of that block. Core
+        report and, once it judges them, the target of the start of the ticket: Core judges their near misses from then
+        on, with that target, or with the one of that block before the rule (ticket_start_target.py). Core
         lists the audit of a Gold under its request, and the one of a ticket without a Gold under a key of its own
         (planned_gold_settlement asks both too): fifty requests a call, Core's own batch bound being a hundred.
         A node cut off for an hour archives the report before it sees that block: its owner is read there then."""
@@ -652,12 +655,16 @@ class CompactGoldRosettes:
             for row in rows:
                 if type(row) is dict and row.get("audited") is True and row.get("request_id") in keys:
                     jobs = row.get("jobs") or [{}]
-                    audited[keys[row["request_id"]]] = jobs[0].get("issued")
+                    audited[keys[row["request_id"]]] = jobs[0].get("issued"), row.get("ticket_target_q16")
         return audited
 
     def _target_q16(self, block):
         target = self.gateway._call("getblockheader", [block]).get("merit_target_q16")
         return target if type(target) is int and target > 3 * 65536 else None
+
+    def _start_targets(self):
+        read = getattr(self.gateway, "ticket_targets", None)
+        return read() if read is not None else None
 
     def _see_target(self, head):
         if self._seen[0] != head:
@@ -670,9 +677,10 @@ class CompactGoldRosettes:
         the native limit nor holds two claims of one near miss; one claim refused leaves the others through (_qualified).
         """
         genesis, rows, processed, small, targets = self.gateway.genesis, [], [], 0, {None: None}
-        for request, height in audited.items():
-            if height not in targets:
+        for request, (height, started) in audited.items():
+            if started is None and height not in targets:
                 targets[height] = self._target_q16(self.gateway._call("getblockhash", [height]))
+            target = targets[height] if started is None else started
             with closing(sqlite3.connect(self.database)) as db:
                 wires = [wire for wire, in db.execute("""SELECT entry FROM compact_gold_rosette_early
                                                          WHERE genesis=? AND request=? ORDER BY rowid""",
@@ -684,7 +692,7 @@ class CompactGoldRosettes:
                 if key is None or key in keys:
                     continue
                 keys.add(key)
-                if targets[height] and _below_window(wire, targets[height]):
+                if target and _below_window(wire, target):
                     small += 1
                     continue
                 try:

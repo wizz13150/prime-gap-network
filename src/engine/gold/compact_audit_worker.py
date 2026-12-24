@@ -901,7 +901,8 @@ class CompactAuditHandoff:
             start, end = int(computed["start"]), int(computed["end"])
             numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
             # The chain judges them with the target of the block that takes the report, not known yet: every gap that
-            # any target may still pay is handed over, and the node keeps those of that block (_below_window).
+            # any target may still pay is handed over, and the node keeps those of that block (_below_window). Once the
+            # target of the start of the ticket judges them, it is the sealed one: every near miss lies under it.
             lowest = min((numerator, denominator), GOLD_FLOOR, key=lambda target: Fraction(*target))
             work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
             claims = []

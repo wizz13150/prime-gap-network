@@ -119,6 +119,7 @@ struct NativeReportAudit {
     std::string owner_reveal;
     bool compact_gold_proof{};
     std::optional<int32_t> planned_lane{};
+    std::optional<int32_t> ticket_start{}; // the block whose next target judges its gaps (ticket_start_target.h), else the one of its audit
     bool AllCommitted()const{return jobs[0]&&jobs[1]&&jobs[0]->stage!=NativeAuditJob::Assigned&&jobs[1]->stage!=NativeAuditJob::Assigned;}
     bool Audited()const{return jobs[0]&&jobs[1]&&jobs[0]->stage==NativeAuditJob::Passed&&jobs[1]->stage==NativeAuditJob::Passed&&details_root.has_value();}
 };

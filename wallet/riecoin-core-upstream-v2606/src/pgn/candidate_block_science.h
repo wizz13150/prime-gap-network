@@ -22,6 +22,10 @@ struct NativeBlockScienceBudget {
 };
 std::optional<CScript> BuildCandidateBlockScienceEnvelope(const CandidateBlockScienceProof&,const NativeBlockScienceBudget&);
 bool NativeGoldFollowupsActive(const uint256&,const CBlockIndex&,const NativeBlockScienceBudget&);
+// `science`, the policy of the block on top of `parent`, with the target that judges the gaps of this reservation.
+std::optional<ChainSciencePolicy> ReadTicketSciencePolicy(const CCoinsView&,const CBlockIndex& parent,
+    const NativeRequestHistoryArchive&,const NativeBlockScienceBudget&,const NativeCandidateReservation&,
+    const ChainSciencePolicy& science);
 std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsView&,const CBlockIndex&,
     const NativeRequestHistoryArchive&,const ChainRangePolicy&,const NativeBlockScienceBudget&,
     const NativeAuditLedger&,const uint256& request,const Digest& report_root);

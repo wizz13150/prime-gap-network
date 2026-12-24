@@ -507,6 +507,13 @@ if(BUILD_TESTS)
   add_test(NAME gold-hourly-target COMMAND pgn-gold-hourly-target-test)
 endif()
 
+# The block whose target judges all the gaps of a ticket.
+add_executable(pgn-ticket-start-target-test EXCLUDE_FROM_ALL pgn/ticket_start_target_test.cpp)
+target_link_libraries(pgn-ticket-start-target-test PRIVATE core_interface riecoin_node univalue)
+if(BUILD_TESTS)
+  add_test(NAME ticket-start-target COMMAND pgn-ticket-start-target-test)
+endif()
+
 # The steady Gold target (not active yet): needs Boost.Multiprecision only.
 add_executable(pgn-gold-steady-target-test EXCLUDE_FROM_ALL pgn/gold_steady_target_test.cpp)
 target_link_libraries(pgn-gold-steady-target-test PRIVATE core_interface)

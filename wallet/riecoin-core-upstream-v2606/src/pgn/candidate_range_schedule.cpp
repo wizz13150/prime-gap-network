@@ -2,6 +2,7 @@
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/candidate_range_reader.h>
 #include <pgn/branch_index.h>
+#include <pgn/ticket_start_target.h>
 #include <pgn/native_report_audit.h>
 #include <coins.h>
 #include <chain.h>
@@ -119,7 +120,8 @@ CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView& v
     NativeCandidateReservation reservation{parent.GetBlockHash(),policy.Id(),ticket,
         NativeCandidateReservation::PlannedRange{{ToHash(ticket),start,end-start,100},claim.owner,
             plan->AnchorHeight(),parent.nHeight,plan->Anchor(),parent.GetBlockHash(),
-            NativeCandidateReservation::CompactGoldSource::StagedClaim}};
+            NativeCandidateReservation::CompactGoldSource::StagedClaim,{},
+            claim.lease ? TicketStartBlock(GoldChainRulesFor(policy.Chain()),parent,claim.lease->deadline) : std::nullopt}};
     return {CandidateReservationVerdict::BoundToNativeHistory,std::move(reservation),{}};
 }
 
@@ -161,7 +163,9 @@ CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoin
 
     NativeCandidateReservation result{parent.GetBlockHash(),policy.Id(),report.commitment.ticket,
         NativeCandidateReservation::PlannedRange{row.range,row.owner,challenge->nHeight,report.height,
-            challenge->GetBlockHash(),report.block,NativeCandidateReservation::CompactGoldSource::AuditedFollowup,*physical}};
+            challenge->GetBlockHash(),report.block,NativeCandidateReservation::CompactGoldSource::AuditedFollowup,*physical,
+            claim->lease && opening->pprev ? TicketStartBlock(GoldChainRulesFor(policy.Chain()),*opening->pprev,claim->lease->deadline)
+                                           : std::nullopt}};
     if (!NativeCandidateReservationAtParent(view,parent,policy,result))
         return {CandidateReservationVerdict::InvalidParent,{},{}};
     return {CandidateReservationVerdict::BoundToNativeHistory,std::move(result),{}};

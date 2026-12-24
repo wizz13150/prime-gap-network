@@ -165,6 +165,18 @@ std::optional<NativeCandidateReservation> ReadAuditedGoldFollowup(const CCoinsVi
     return DeriveNativeAuditedGoldFollowupReservation(view,parent,ranges,history,budget.schedule.archive,
         budget.signature,projected,request,report_root).reservation;
 }
+std::optional<ChainSciencePolicy> ReadTicketSciencePolicy(const CCoinsView& view,const CBlockIndex& parent,
+    const NativeRequestHistoryArchive& history,const NativeBlockScienceBudget& budget,
+    const NativeCandidateReservation& reservation,const ChainSciencePolicy& science)
+{
+    const auto started=reservation.TicketStart();
+    if (!started || *started==parent.nHeight) return science;
+    const auto* block=parent.GetAncestor(*started);
+    if (!block) return {};
+    const auto start=ReadChainSciencePolicy(view,*block,history,budget.schedule.archive,budget.policy,&budget.schedule,
+        &budget.signature,ReplayCacheStorage::MemoryOnly,&parent).policy;
+    return start ? std::optional{science.WithTargetOf(*start)} : std::nullopt;
+}
 bool HasNativeCandidateBlockScienceEnvelope(const CBlock& block){
     if(block.vtx.empty()||!block.vtx.front())return false;
     for(const auto& output:block.vtx.front()->vout){
@@ -420,7 +432,9 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         if (!next_ticket_plan || (installs_handover && *next_ticket_plan==parent.nHeight+1))
             return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
     }
-    auto checked=VerifyNativeProfiledScience(view,parent,*ranges.policy,*policy.policy,*reservation,
+    const auto judged=ReadTicketSciencePolicy(view,parent,history,budget,*reservation,*policy.policy);
+    if(!judged)return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
+    auto checked=VerifyNativeProfiledScience(view,parent,*ranges.policy,*judged,*reservation,
         proof->report_root,proof->signature,proof->evidence,budget.signature,
         proof->gold_membership?&*proof->gold_membership:nullptr);
     if(!checked.candidate)return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};

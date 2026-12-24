@@ -5,6 +5,7 @@
 #include <consensus/merkle.h>
 #include <pgn/gold_rosette_claim_wire.h>
 #include <pgn/gold_rosette_report.h>
+#include <pgn/ticket_start_target.h>
 #include <sync.h>
 
 #include <map>
@@ -121,6 +122,13 @@ inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, cons
    const auto& audit_chain=policy.policy->Chain();
    const auto request=batch_member ? compact_gold_audit::EarlyReportAuditKey(audit_chain,
        compact_gold_audit::TicketAuditSubject(audited.request,audited.owner)) : audited.request;
+   if (const auto rules=GoldChainRulesFor(audit_chain); row && audited.lease && rules.ticket_target_from>0) {
+       const auto fact=coins.GetPgnFact(batch_member ? compact_gold_audit::AutonomousTicketDepositKey(audit_chain,audited) :
+                                                       compact_gold_audit::GoldPhysicalClaimKey(audit_chain,audited.range));
+       const auto* placed=fact ? BranchIndex(tip,manager.m_blockman.LookupBlockIndex(fact->block)) : nullptr;
+       if (!placed || !placed->pprev) return false;
+       row->ticket_start=TicketStartBlock(rules,*placed->pprev,audited.lease->deadline);
+   }
    if(!row || !NativeAuditReportQualified(ledger,*row) || !ledger.emplace(request,std::move(*row)).second)
       return false;
   }
