@@ -7,7 +7,6 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QHash>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,6 +14,7 @@
 #include <QJsonParseError>
 #include <QList>
 #include <QObject>
+#include <QPair>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -218,29 +218,27 @@ public:
     Kept keep(QJsonObject message)
     {
         const auto event = message.value("event").toString();
+        const auto op = message.value("op").toInteger();  // every part of a list says which request it belongs to
         const bool part = message.contains("rows"), first = !part || message.value("first").toBool();
         if (first) {
-            dropped_.remove(event);
-            ++asks_;
+            dropped_.remove({event, op});
             if (!file(event) && !event.startsWith("export-"))
                 removeIf([&](const Asked& old) {
                     if (old.event != event) return false;
                     if (old.message.value("force").toBool()) message["force"] = true;  // a reading asked by hand stays one
                     return true;
                 });
-            if (part) lists_[event] = asks_;
-        } else if (dropped_.contains(event)) return Kept::Dropped;
-        const auto ask = part ? lists_.value(event) : asks_;
+        } else if (dropped_.contains({event, op})) return Kept::Dropped;
         const auto size = QJsonDocument(message).toJson(QJsonDocument::Compact).size() + 200;
         if (size_ + size > most_ && (part || event.startsWith("export"))) {
             if (part) {
-                removeIf([ask](const Asked& old) { return old.ask == ask; });
-                dropped_.insert(event);
+                removeIf([&](const Asked& old) { return old.event == event && old.op == op; });
+                dropped_.insert({event, op});
             }
             return Kept::Full;
         }
         size_ += size;
-        asked_.append({event, ask, size, message});
+        asked_.append({event, op, size, message});
         return Kept::Yes;
     }
     QList<QJsonObject> take()
@@ -255,7 +253,7 @@ public:
 private:
     struct Asked {
         QString event;
-        qint64 ask;  // the parts of a list share it
+        qint64 op;
         qsizetype size;
         QJsonObject message;
     };
@@ -268,9 +266,7 @@ private:
         });
     }
     qsizetype most_, size_ = 0;
-    qint64 asks_ = 0;
-    QHash<QString, qint64> lists_;
-    QSet<QString> dropped_;
+    QSet<QPair<QString, qint64>> dropped_;
     QList<Asked> asked_;
 };
 
