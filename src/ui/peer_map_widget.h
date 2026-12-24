@@ -212,6 +212,8 @@ struct PeerFacts {
     qint64 connectedAt{}, sent{}, received{};
     std::optional<double> pingMs, bestPingMs;
     qint64 protocol{-1}, commonBlock{-1}, announcedHeight{-1};
+    // The highest block this peer has. What Core counts in common can stay behind for hours while its blocks do arrive.
+    qint64 reached() const { return commonBlock < 0 ? -1 : std::max(commonBlock, announcedHeight); }
     qint64 lastBlockAt{}, blockBytesSent{}; // when this peer last handed over a new block; block data sent to it
     bool syncing{};
     bool workNegotiated{}, workKnown{}; // workKnown: getpgnworkpeers was read
@@ -725,7 +727,7 @@ private:
                 sent_ = peerAddBytes(sent_, qMax<qint64>(0, peer.sent - past->sent));
             }
         qint64 height = -1;
-        for (const auto& peer : peers_) height = std::max(height, peer.commonBlock);
+        for (const auto& peer : peers_) height = std::max(height, peer.reached());
         const bool newBlock = comparable && commonHeight_ >= 0 && height > commonHeight_;
         commonHeight_ = height;
         if (!comparable) { block_ = -1; return 0; }
@@ -734,7 +736,7 @@ private:
         QSet<qint64> hasBefore;
         if (newBlock) block_ = height;
         else if (block_ >= 0 && (height != block_ || now_ - checkedAt_ > 60)) block_ = -1;
-        else if (block_ >= 0) for (const auto& peer : was) if (peer.commonBlock >= block_) hasBefore.insert(peer.id);
+        else if (block_ >= 0) for (const auto& peer : was) if (peer.reached() >= block_) hasBefore.insert(peer.id);
         // More than 20 peers on a side: they take their place at once, as before; only the packets move.
         const auto inbound = std::count_if(peers_.begin(), peers_.end(), [](const auto& peer) { return peer.inbound; });
         const bool crowd = std::max<qint64>(inbound, qint64(peers_.size()) - inbound) > 20;
@@ -750,7 +752,7 @@ private:
             }
             int turn = 0;
             for (const auto& peer : peers_) {
-                if (peer.commonBlock < block_ || hasBefore.contains(peer.id)) continue;
+                if (peer.reached() < block_ || hasBefore.contains(peer.id)) continue;
                 const auto* past = same(peer);
                 const bool fromHere = past && !given.contains(peer.id) && peer.blockBytesSent > past->blockBytesSent;
                 const int leaves = (newBlock ? blockArrived_ + 250 : 0) + std::min(turn, 6) * 120;
@@ -898,7 +900,7 @@ private:
         if (block_ < 0) return 0;
         if (const auto at = newChecks_.constFind(id); at != newChecks_.constEnd()) return motion::part(ms, *at, *at + 300);
         const auto peer = std::find_if(peers_.begin(), peers_.end(), [id](const auto& p) { return p.id == id; });
-        return peer != peers_.end() && peer->commonBlock >= block_ ? 1. : 0.;
+        return peer != peers_.end() && peer->reached() >= block_ ? 1. : 0.;
     }
 
     // ---- Drawing ----
@@ -1034,7 +1036,7 @@ private:
         if (block_ < 0) return;
         int have = 0, known = 0;
         for (const auto& peer : peers_)
-            if (peer.commonBlock >= 0) { ++known; have += peer.commonBlock >= block_; }
+            if (peer.reached() >= 0) { ++known; have += peer.reached() >= block_; }
         line(38, QColor(0xe8, 0xff, 0xfb), QStringLiteral("Block %1").arg(block_), secondary,
              QStringLiteral("%1 of %2 peer%3 %4 it").arg(have).arg(known).arg(known == 1 ? "" : "s", known == 1 ? "has" : "have"));
     }

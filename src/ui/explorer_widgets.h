@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 #include <QStyle>
 #include <cmath>
+#include <algorithm>
 #include <functional>
 
 namespace pgn::ui {
@@ -40,7 +41,8 @@ inline void explorerLink(QTableWidgetItem* item,const QString& link){
 // Beside the address, the piece of key that a shared name carries says nothing more: "Rob 10df31f4…c46dbf" is "Rob" there.
 inline QString explorerOwnName(const QString& name){
     const auto space=name.lastIndexOf(QLatin1Char(' '));const auto key=name.mid(space+1);const auto dots=std::max(key.indexOf(QStringLiteral("…")),key.indexOf(QStringLiteral("...")));
-    if(space<=0||dots<4)return name;auto own=name.left(space);while(own.endsWith(QLatin1Char(' '))||own.endsWith(QStringLiteral("·")))own.chop(1);return own.isEmpty()?name:own;
+    const auto hex=[](QStringView part){return std::all_of(part.begin(),part.end(),[](QChar c){return QStringLiteral("0123456789abcdef").contains(c);});};
+    if(space<=0||dots<4||!hex(QStringView(key).left(dots))||!hex(QStringView(key).mid(dots+(key.at(dots)==QLatin1Char('.')?3:1))))return name;auto own=name.left(space);while(own.endsWith(QLatin1Char(' '))||own.endsWith(QStringLiteral("·")))own.chop(1);return own.isEmpty()?name:own;
 }
 inline constexpr int ExplorerNameRole=Qt::UserRole+46;    // the name in that text, when the address follows it
 // A miner in a column too narrow: the name whole, then the address cut once in its middle; without room for a piece of it that

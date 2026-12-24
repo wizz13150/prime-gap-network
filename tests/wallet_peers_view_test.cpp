@@ -38,6 +38,7 @@ static void facts(){
  const auto exchanged=peerFacts(mixed,nullptr);
  require(exchanged.receivedBy==PeerExchangeBytes{500,300,20,10,8,4}&&exchanged.sentBy==PeerExchangeBytes{100,7,0,0,0,0},"Exchanges are sorted into the wrong kinds");
  require(exchanged.workSent==60&&exchanged.role==PeerRole::FullNode,"Chat bytes were counted as Work");
+ auto behind=core(9,false);behind.insert("synced_blocks",987);behind.insert("pgn_announced_height",1003);require(peerFacts(behind,nullptr).reached()==1003,"A peer that announces block 1003 is shown at block 987");
  auto noisy=core(8,false);noisy.insert("pingtime",-1);noisy.insert("minping","fast");noisy.insert("version","x");noisy.insert("synced_blocks",QJsonValue());
  const auto quiet=peerFacts(noisy,nullptr);require(!quiet.pingMs&&!quiet.bestPingMs&&quiet.protocol<0&&quiet.commonBlock<0,"Malformed optional fields were trusted");
  require(peerDurationText(59)=="59 s"&&peerDurationText(12*60)=="12 min"&&peerDurationText(3*3600+12*60)=="3 h 12 min"&&peerDurationText(2*86400+4*3600)=="2 d 4 h","Time connected is badly worded");
