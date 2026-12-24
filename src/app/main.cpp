@@ -2773,6 +2773,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const bool cardWorkersLive=!paired&&issuerFreeChain&&pgn::app::workerTicketsFrom(installedGenesis)>0;
    cardWorkers->beforeLaunch=lightWorker->beforeLaunch;cardWorkers->preparingCheckMs=lightWorker->preparingCheckMs;
    cardWorkers->onDiagnostic=[](const QString& id,const QString& event,const QJsonObject& detail){
+    if(event=="packet")return;  // progress: it would push the line of a card that stops out of the log
     QJsonObject line{{"device",id},{"event",event}};
     for(const auto* field:{"pid","code","crashed","asked_to_stop","delay_ms"})if(detail.contains(field))line.insert(field,detail.value(field));
     pgn::diagnostics::recordEvent("miner_card_process",line);
