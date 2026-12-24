@@ -543,6 +543,18 @@ private:
         p.setBrush(color);
         p.drawEllipse(at, radius, radius);
     }
+public:
+    // What a miner did in the block, whole at any width: the words before the numbers go first (the gold rosette beside them
+    // says the same), then the letters get smaller. No number is ever cut.
+    static QString laneLine(QFont& font, const QStringList& numbers, bool finder, int room)
+    {
+        const auto fits = [&](const QString& text) { return QFontMetrics(font).horizontalAdvance(text) <= room; };
+        auto last = numbers.join(" · ");
+        if (finder) for (const auto* said : {"found the Gold", "Gold"}) if (const auto text = (QStringList{said} + numbers).join(" · "); fits(text) || numbers.isEmpty()) { last = text; break; }
+        for (int size = font.pixelSize() - 1; !fits(last) && size >= 8; --size) font.setPixelSize(size);
+        return last;
+    }
+private:
     void drawLane(QPainter& p, const LaneBox& l, int t) const
     {
         box(p, l.box, !l.owner.isEmpty() && hover_ == "m" + l.owner, QColor("#17434d"));
@@ -563,10 +575,11 @@ private:
             QStringList said;
             if (l.tickets.size()) said << QString("%1 ticket%2").arg(l.tickets.size()).arg(l.tickets.size() > 1 ? "s" : "");
             if (l.audits) said << QString("%1 audit%2").arg(l.audits).arg(l.audits > 1 ? "s" : "");
-            if (finder) said.prepend("found the Gold");
             p.setPen(QColor(finder ? "#e6cf5a" : "#9fc4c4"));
-            const double wide = in.width() - (finder ? 22 : 0);
-            p.drawText(QRectF(in.left(), in.top() + 18, wide, 17), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(said.join(" · "), Qt::ElideRight, int(wide)));
+            QFont small = p.font();
+            const auto line = laneLine(small, said, finder, int(in.width() - (finder ? 22 : 0)));
+            p.setFont(small);
+            p.drawText(QRectF(in.left(), in.top() + 18, in.width(), 17), Qt::AlignLeft | Qt::AlignVCenter, line);
             return;
         }
         if (l.tickets.isEmpty()) {

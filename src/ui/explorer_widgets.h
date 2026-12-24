@@ -37,6 +37,26 @@ inline void explorerLink(QTableWidgetItem* item,const QString& link){
     if(link.isEmpty())item->setData(Qt::ForegroundRole,QVariant{});else item->setForeground(QColor("#69efc5"));
 }
 
+inline constexpr int ExplorerNameRole=Qt::UserRole+46;    // the name in that text, when the address follows it
+// A miner in a column too narrow: the name whole, then the address cut once in its middle; without room for a piece of it that
+// is worth reading, the name alone. Never two cuts side by side.
+inline QString explorerMinerLine(const QFontMetrics& font,const QString& text,const QString& name,int room){
+    if(font.horizontalAdvance(text)<=room)return text;const auto at=name.isEmpty()?-1:text.indexOf(name);if(at<0)return font.elidedText(text,Qt::ElideMiddle,room);
+    const auto end=at+name.size(),you=text.indexOf(QStringLiteral("  · "),end);const auto head=text.left(end),tail=you<0?QString():text.mid(you),dot=QStringLiteral(" · ");
+    auto address=text.mid(end,you<0?-1:you-end);if(address.startsWith(dot))address.remove(0,dot.size());
+    const int left=room-font.horizontalAdvance(head+dot+tail);const bool cut=name.contains(QStringLiteral("…"))||name.contains(QStringLiteral("..."));
+    if(!cut&&!address.isEmpty()&&!address.contains(QStringLiteral("…"))&&left>=font.horizontalAdvance(QStringLiteral("0000…0000")))return head+dot+font.elidedText(address,Qt::ElideMiddle,left)+tail;
+    if(font.horizontalAdvance(head+tail)<=room)return head+tail;
+    return font.elidedText(head,cut?Qt::ElideNone:Qt::ElideRight,room);
+}
+class ExplorerMinerDelegate final:public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+protected:
+    void initStyleOption(QStyleOptionViewItem* o,const QModelIndex& index)const override{QStyledItemDelegate::initStyleOption(o,index);
+        if(o->rect.width()<=0||!index.data(ExplorerMinerRole).isValid())return;const auto* style=o->widget?o->widget->style():QApplication::style();const int margin=2*(style->pixelMetric(QStyle::PM_FocusFrameHMargin,nullptr,o->widget)+1);
+        o->text=explorerMinerLine(o->fontMetrics,o->text,index.data(ExplorerNameRole).toString(),std::min(o->rect.width(),style->subElementRect(QStyle::SE_ItemViewItemText,o,o->widget).width())-margin);}
+};
 class ExplorerTable final:public QTableWidget {
 public:
     std::function<void(QString)> onLink;
@@ -128,7 +148,7 @@ private:
         // After this event: the link may fill this very table again.
         QMetaObject::invokeMethod(this,[this,link]{if(onLink)onLink(link);},Qt::QueuedConnection);return true;}
     // The whole address of a miner, even when the cell shows its name or cuts it.
-    static QString copied(const QTableWidgetItem* it){return it->data(ExplorerMinerRole).isValid()?it->toolTip().section('\n',0,0):it->text();}
+    static QString copied(const QTableWidgetItem* it){return it->data(ExplorerMinerRole).isValid()?it->toolTip().section('\n',it->data(ExplorerNameRole).toString().isEmpty()?0:1).section('\n',0,0):it->text();}
     static void copy(const QTableWidgetItem* it){QApplication::clipboard()->setText(copied(it));}
     int at()const{return int(light_.at()*(gold_?LightMs:SlideMs));}
     QRect band()const{const int last=std::min(lit_,rowCount())-1;return last<0?QRect():QRect(0,rowViewportPosition(0),viewport()->width(),rowViewportPosition(last)+rowHeight(last)-rowViewportPosition(0));}
