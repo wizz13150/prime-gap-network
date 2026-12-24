@@ -112,6 +112,7 @@ class MiningResultsView final:public QWidget {
     MiningSessionSummary* sessionSummary_;QLabel *heading_,*detail_,*state_,*legend_;
     QString scopeKey()const{return QStringLiteral("ticket");}
     QString scopeLabel()const{return QStringLiteral("Selected ticket");}
+    QHash<QTableWidget*,EmptyHint*> hints_;
     QTableWidget *best_,*recent_,*gapStatistics_,*meritStatistics_;QLabel *gapTitle_{},*meritTitle_{};QWidget *bestHeader_{},*recentHeader_{};
     QSet<QString> eligibleRecords_;QHash<QString,double> rowTargets_;bool mixedTargets_{};
     science::MiningScopeArchive sessionArchive_,localArchive_,ticketArchive_{QString{},true};
@@ -169,10 +170,6 @@ class MiningResultsView final:public QWidget {
         const QSize badgeSize(std::max(9,badgeHeight*24/28),badgeHeight);
         if(table->iconSize()!=badgeSize)table->setIconSize(badgeSize);
         QSet<QString> visibleBest;for(int i=0;i<std::min(fittedRows_,int(latest_.best.size()));++i){const auto& row=latest_.best[i];visibleBest.insert(row.lower+":"+QString::number(row.gap));}
-        if(auto* hint=table->viewport()->findChild<QLabel*>("pgn-empty-hint")){
-            hint->setText("The gaps found by this computer appear here while it computes a range.");
-            hint->setVisible(records.isEmpty());
-        }
         const bool audit=direct_&&directPacket_.value("work_role")=="audit";
         for(int i=0;i<std::min(fittedRows_,int(records.size()));++i){const auto& row=records[i];const bool eligible=!audit&&eligibleRecords_.contains(row.lower+":"+QString::number(row.gap));const QStringList values{(eligible?QString("★ "):QString{})+QString::number(row.gap),QString::number(row.merit.toDouble(),'f',4),row.lower};
             const QString pair=row.lower+":"+QString::number(row.gap);
@@ -193,6 +190,7 @@ class MiningResultsView final:public QWidget {
             }}
         for(int row=std::min(fittedRows_,int(records.size()));row<table->rowCount();++row)
             for(int c=0;c<table->columnCount();++c)delete table->takeItem(row,c);
+        if(auto* hint=hints_.value(table))hint->refresh();
         if(table==best_){QJsonArray rows;for(int i=0;i<std::min(fittedRows_,int(records.size()));++i){const auto& row=records[i];rows.append(QJsonObject{{"lower_prime",row.lower},{"gap",int(row.gap)},{"merit",row.merit.toDouble()}});}setProperty("pgn_visible_best",QJsonObject{{"ticket_id",presentedDirect_.value("ticket")},{"target_merit",target_?QJsonValue(*target_):QJsonValue{}},{"rows",rows}});}
         bool restored=false;if(!selected.isEmpty())for(int row=0;row<table->rowCount();++row)if(table->item(row,0)&&table->item(row,0)->data(Qt::UserRole).toString()==selected){table->setCurrentCell(row,0);table->selectRow(row);restored=true;break;}if(!restored){table->clearSelection();table->setCurrentCell(-1,-1);}
         table->setMinimumHeight(0);table->verticalHeader()->setMinimumSectionSize(1);
@@ -341,7 +339,9 @@ public:
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;border:0;background:none;}"
             "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none;}");
         panel("BEST · largest gaps",best_);panel("RECENT · latest gaps",recent_);
-        for(auto* table:{best_,recent_})new EmptyHint(table,{},[]{return false;}); // fill() knows whether its rows are blank
+        // Their blank rows stay: the first one tells whether a gap was found. The sentence survives a resize of the window.
+        for(auto* table:{best_,recent_})hints_.insert(table,new EmptyHint(table,"The gaps found by this computer appear here while it computes a range.",
+            [table]{const auto* first=table->item(0,0);return !first||first->text().isEmpty();}));
         new EmptyHint(gapStatistics_,"The sizes of the gaps found.");new EmptyHint(meritStatistics_,"The merits of the gaps found.");
         auto* statistics=new QGroupBox("STATISTICS · selected scope");statistics->setObjectName("pgn-results-statistics");auto* statLayout=new QHBoxLayout(statistics);statLayout->setContentsMargins(6,12,6,6);statLayout->setSpacing(8);auto* distributions=new QWidget;distributions->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);distributions->setMinimumSize(110,0);auto* column=new QVBoxLayout(distributions);column->setContentsMargins(0,0,0,0);column->setSpacing(4);
         const auto section=[&](const QString& title,QTableWidget* table){auto* header=new QHBoxLayout;auto* name=new QLabel(title);name->setStyleSheet("color:#69d9d0;font-size:10px;font-weight:600;");name->setMinimumWidth(0);name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);name->setToolTip(title);header->addWidget(name,1);auto* count=new QLabel("COUNT");count->setStyleSheet("color:#93bab6;font-size:9px;");header->addWidget(count);column->addLayout(header);table->horizontalHeader()->hide();column->addWidget(table,table==gapStatistics_?8:10);(table==gapStatistics_?gapTitle_:meritTitle_)=name;};
@@ -356,7 +356,7 @@ public:
     }
     ~MiningResultsView()override{if(cancel_)cancel_->store(true);}
     bool eventFilter(QObject* watched,QEvent* event)override{
-        if((watched==best_->viewport()||watched==recent_->viewport())&&event->type()==QEvent::Resize&&!fittingQueued_){fittingQueued_=true;QTimer::singleShot(0,this,[this]{fittingQueued_=false;const int count=std::clamp(std::min(best_->viewport()->height(),recent_->viewport()->height())/26,3,100);const bool changed=count!=fittedRows_;fittedRows_=count;setProperty("pgn_results_fitted_rows",count);if(changed)refresh();else{fill(best_,latest_.best);fill(recent_,latest_.recent);}});}
+        if((watched==best_->viewport()||watched==recent_->viewport())&&event->type()==QEvent::Resize&&!fittingQueued_){fittingQueued_=true;QTimer::singleShot(0,this,[this]{fittingQueued_=false;const int count=std::clamp(std::min(best_->viewport()->height(),recent_->viewport()->height())/26,3,100);const bool changed=count!=fittedRows_;fittedRows_=count;setProperty("pgn_results_fitted_rows",count);if(changed)refresh();if(!changed||latest_.best.isEmpty()){fill(best_,latest_.best);fill(recent_,latest_.recent);}});} // empty lists too use their whole width
 
         if((watched==gapStatistics_->viewport()||watched==meritStatistics_->viewport())&&event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{fitStatistics();});
         return QWidget::eventFilter(watched,event);

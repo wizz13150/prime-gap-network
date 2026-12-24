@@ -45,12 +45,21 @@ int main(int argc,char** argv){
     try{
         std::unique_ptr<QWidget> view(pgn::ui::createMiningResultsView(temp.path()));view->show();
         auto* best=view->findChild<QTableWidget*>("pgn-results-best");auto* recent=view->findChild<QTableWidget*>("pgn-results-recent");need(best&&recent,"missing real result tables");
+        // Before the first gap: the sentence stays through a resize, and the headers use the whole width.
+        for(const auto& size:{QSize(1380,900),QSize(1920,900)}){
+            view->resize(size);settle(view.get());
+            for(auto* table:{best,recent}){
+                auto* hint=table->viewport()->findChild<QLabel*>("pgn-empty-hint");need(hint&&hint->isVisible()&&!hint->text().isEmpty(),"an empty list says nothing");
+                int width=0;for(int c=0;c<3;++c)width+=table->columnWidth(c);need(std::abs(width-table->viewport()->width())<=1,"an empty list leaves its headers in a corner");
+            }
+        }
         int least=1000,most=0;
         for(const auto& size:{QSize(800,280),QSize(1060,300),QSize(1060,600),QSize(1380,900),QSize(1920,900),QSize(800,280)}){
             for(const auto& lower:{QString("160696461657079905863"),QString("19807040628566084398385988493")}){
                 view->resize(size);auto data=packet(lower);pgn::ui::presentMiningTicketData(view.get(),data);settle(view.get());
                 const int count=view->property("pgn_results_fitted_rows").toInt();need(count>=3&&count<=100,"unbounded fitted result count");least=std::min(least,count);most=std::max(most,count);
                 need(best->rowCount()==count&&recent->rowCount()==count,"unequal visible result counts");
+                for(auto* table:{best,recent})need(!table->viewport()->findChild<QLabel*>("pgn-empty-hint")->isVisible(),"the sentence of an empty list covers its gaps");
                 for(auto* table:{best,recent}){
                     int width=0,height=0;for(int c=0;c<3;++c)width+=table->columnWidth(c);for(int r=0;r<count;++r)height+=table->rowHeight(r);
                     if(width>table->viewport()->width())need(table->horizontalScrollBar()->isVisible()&&table->horizontalScrollBar()->maximum()>0,"wide values inaccessible in compact window");
