@@ -807,6 +807,10 @@ void WalletAccountPanel::presentRequests()
             };
             setWalletRole(requestState_, state.settled && !state.probable ? "good" : "attention");
             requestState_->setText(requestWords_());
+        } else if (before != paidBefore_.cend() && *before > state.paid + state.settled) { // the good news is no longer true
+            requestWords_ = {};
+            setWalletRole(requestState_, "attention");
+            requestState_->setText("A payment that had arrived" + (one.note.isEmpty() ? QString{} : " for " + one.note) + " is no longer there: the network took it back.");
         }
         paidBefore_.insert(one.id, state.paid + state.settled);
     }
@@ -1460,6 +1464,8 @@ void WalletAccountPanel::resetDisplayedWallet()
     unansweredShown_ = 0;
     unanswered_->hide();
     news_->hide();
+    requestWords_ = {}; // a sum of the former wallet does not come back with the others
+    requestState_->clear();
     leaving_.clear();
     tabs_->setTabText(tabs_->indexOf(historyPage_), "History");
     entries_.clear();
