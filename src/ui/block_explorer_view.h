@@ -1028,7 +1028,7 @@ class BlockExplorerView final:public QWidget {
     void verifyRestored(quint64 token){
         const QPointer<BlockExplorerView> guard(this);
         services_.call("getblockhash",{rw_.ledger->height()},[guard,token](QJsonValue value,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;rw.reading=false;
-            if(error.isEmpty()&&value.toString()==rw.ledger->hash()){rw.restored=rw.astray=false;guard->rewardsRead();guard->startRewards();return;}
+            if(error.isEmpty()&&value.toString()==rw.ledger->hash()){rw.restored=rw.astray=false;guard->presentRewardsProgress();guard->rewardsRead();guard->startRewards();return;}
             // Another branch: nothing of the one kept stays on the screen, and the chain is read again.
             if(error.isEmpty()){guard->resetRewards();guard->dropShown();guard->startRewards();return;}
             rw.problem="Rewards: "+NodePresence::plain(error);guard->presentRewardsProgress();});

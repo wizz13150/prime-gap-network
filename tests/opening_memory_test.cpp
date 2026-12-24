@@ -232,7 +232,10 @@ void catchingUp(){
     for(const char branch:{'a','b'}){node.answers=false;node.branch='a';auto* view=new BlockExplorerView(node.services(),nullptr,"test");Window window(view);openKept(*view,Genesis);view->wantRewards();view->findChild<QPushButton*>(mode("miners"))->click();play(300);
         auto* list=view->findChild<QTableWidget*>("pgn-explorer-miners");check(list->rowCount()>0,"nothing kept is shown before the node answers");
         node.answers=true;node.tip=35;node.branch=branch;node.coinbases=0;view->presentSnapshot(node.snapshot());play(500);
-        check((list->rowCount()>0)==(branch=='a'),branch=='a'?"a node still catching up empties what is kept":"a node on another branch leaves what was kept on the screen");check(node.coinbases==0,"a node still catching up reads the chain again");node.tip=40;}
+        check((list->rowCount()>0)==(branch=='a'),branch=='a'?"a node still catching up empties what is kept":"a node on another branch leaves what was kept on the screen");check(node.coinbases==0,"a node still catching up reads the chain again");node.tip=40;
+        // At the height of what is kept there is no new block to read: the words of a reading must leave all the same.
+        if(branch=='a'){view->presentSnapshot(node.snapshot());play(800);QStringList said;for(auto* label:view->findChildren<QLabel*>())said<<label->text();
+            check(node.coinbases==0&&said.filter("reading the rewards").isEmpty()&&!said.filter("next Gold fills it").isEmpty(),"the pot says that the rewards are still being read, when they are");}}
 }
 }
 
