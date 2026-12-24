@@ -379,9 +379,9 @@ int main(int argc, char** argv)
         check(!button->isEnabled() && button->text().contains("still starting"), "the button says that the node still starts");
         picture(window, "restart-starting");
         readBox("restart-refused");
-        state("rejected", "Core executable fingerprint mismatch; not launched");
+        state("rejected", "The node program changed since Horizon opened, so it was not started. Close Horizon and open it again.");
         settle(300);
-        check(button->isEnabled() && box.contains("fingerprint mismatch"), "a refusal is told at once and gives the button back");
+        check(button->isEnabled() && box.contains("Close Horizon and open it again"), "a refusal is told at once and gives the button back");
         readBox("restart-stopped");
         state("stopped", "The disk is full. The node starts again by itself once 1 GB is free; your wallet is safe.");
         start(60000, 60000);

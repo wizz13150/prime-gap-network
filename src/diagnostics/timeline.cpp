@@ -200,6 +200,9 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::System, d.value("free_gb").toDouble() < 5 ? Tone::Watch : Tone::Normal,
                 QStringLiteral("Free space %1 GB").arg(d.value("free_gb").toDouble(), 0, 'f', 1)};
     if (kind == "session_start") return {G::System, Tone::Normal, QStringLiteral("Horizon started")};
+    if (kind == "open_again_after_windows_restart")
+        return {G::System, Tone::Normal, d.value("asked").toBool() ? QStringLiteral("Horizon opens again by itself after a Windows update")
+                                                                   : QStringLiteral("Horizon stays closed after a Windows update")};
     if (kind == "session_end") return {G::System, Tone::Normal, QStringLiteral("Horizon closed normally")};
     if (kind == "startup") return {G::System, Tone::Normal, QStringLiteral("Horizon finished starting")};
     if (kind == "first_run") return {G::System, Tone::Normal, with(QStringLiteral("First start"), text(d, "outcome"))};

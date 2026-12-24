@@ -78,7 +78,7 @@ inline QString doctorMeta(const QList<Check>& checks, const QString& role, qint6
 {
     const auto n = pgn::diagnostics::countChecks(checks);
     QStringList parts;
-    parts << QStringLiteral("%1 OK").arg(n.ok);
+    if (n.ok + n.watch + n.problem) parts << QStringLiteral("%1 OK").arg(n.ok);  // before the first answer: no figure at all
     if (n.watch) parts << QStringLiteral("%1 to watch").arg(n.watch);
     if (n.problem) parts << QStringLiteral("%1 problem%2").arg(n.problem).arg(n.problem > 1 ? "s" : "");
     if (n.notMeasured) parts << QStringLiteral("%1 not measured").arg(n.notMeasured);

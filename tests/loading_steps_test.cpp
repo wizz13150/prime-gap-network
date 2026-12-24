@@ -304,9 +304,9 @@ int main(int argc, char** argv)
         state("starting");
         follow(refused, &node, 60000);
         spin(60);
-        state("rejected", "Core executable fingerprint mismatch; not launched");
+        state("rejected", "The node program was not started");
         spin(60);
-        check(refused.failed && refused.ends == QStringList{"Core executable fingerprint mismatch; not launched"}, "a refusal ends the wait at once, with its reason");
+        check(refused.failed && refused.ends == QStringList{"The node program was not started"}, "a refusal ends the wait at once, with its reason");
         state("stopped", "The disk is full.");
         follow(stopped, &node, 60000);
         spin(100);

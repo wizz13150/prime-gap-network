@@ -223,7 +223,7 @@ CoreRuntime::CoreRuntime(QString root,QObject* parent,bool testnet,QString direc
   profile_=preparation.profile;if(!preparation.notice.isEmpty())report(preparation.notice);
   managedUpgradePending_=preparation.ownedUpgradePending;
   const QString digest=preparation.digest;
-  if(digest.compare(profile_.executableSha256,Qt::CaseInsensitive)!=0){failStart("Core executable fingerprint mismatch; not launched");return;}
+  if(digest.compare(profile_.executableSha256,Qt::CaseInsensitive)!=0){failStart("The node program changed since Horizon opened, so it was not started. Close Horizon and open it again.");return;}
   // The intent survives a crash between detachment and durable ownership.
   // A valid live owner can settle it; an unknown child cannot justify retry.
   QFile intent(runtimeDirectory_+"/wallet-launch-intent.json");
