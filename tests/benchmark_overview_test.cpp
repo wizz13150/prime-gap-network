@@ -59,6 +59,27 @@ int main(int argc, char** argv)
         need(steady, "the RTX 3080 on beta73 is steady, typical 1.84 billion, latest 01:00");
         need(varies, "the laptop card varies by 20 %");
         need(few, "a single measurement asks for two more");
+
+        // One mark: the card against itself, and nothing invented.
+        using pgn::ui::benchmarkNote;
+        const auto card = [](const QString& name, const QString& id, const QString& engine, double rate, int hour) {
+            auto r = receipt(name, engine, rate, QString("2026-12-09T%1:00:00.000Z").arg(hour, 2, 10, QLatin1Char('0')));
+            auto p = r.value("profile").toObject(); p.insert("gpu_uuid", id); r.insert("profile", p); return r;
+        };
+        need(benchmarkNote({}).card.isEmpty(), "nothing measured: no mark");
+        const auto first = benchmarkNote({card("RTX 3080", "a", "e1", 1e9, 1)});
+        need(first.mark.isEmpty() && first.verdict.startsWith("First measurement") && first.details.size() == 1, "a first measurement has no mark");
+        QJsonArray runs{card("RTX 3080", "a", "e1", 1.00e9, 1), card("RTX 3080", "a", "e1", 1.02e9, 3), card("RTX 3080", "a", "e1", 0.98e9, 2)};
+        auto same = runs; same.prepend(card("RTX 3080", "a", "e1", 1.02e9, 5));
+        need(benchmarkNote(same).mark == "1020" && benchmarkNote(same).trend == 0 && benchmarkNote(same).verdict == "As fast as usual", "two percent is no gain");
+        auto slow = runs; slow.prepend(card("RTX 3080", "a", "e1", 0.8e9, 5)); slow.append(card("RTX 3080", "b", "e1", 0.4e9, 4));
+        const auto fell = benchmarkNote(slow);
+        need(fell.mark == "800" && fell.trend == -1 && fell.verdict == "20.0 % slower than usual", fell.verdict.toStdString());
+        need(fell.details.size() == 3 && fell.details[1].contains("its 3 earlier measurements") && fell.details[2] == "2.00 times the speed of the RTX 3080 of this computer", "the twin card is another card");
+        auto engine = runs; engine.prepend(card("RTX 3080", "a", "e2", 1.1e9, 6));
+        need(benchmarkNote(engine).mark == "1100" && benchmarkNote(engine).details[1].contains("another version of the engine"), "another engine is said");
+        engine.prepend(card("RTX 3080", "a", "e2", 1.1e9, 7));
+        need(benchmarkNote(engine).mark == "1000" && benchmarkNote(engine).details[1].contains("its 1 earlier measurement") && !benchmarkNote(engine).details[1].contains("another"), "then the same engine is enough");
     } catch (const std::exception& error) {
         std::cerr << "FAIL benchmark overview after " << checks << " checks: " << error.what() << "\n";
         return 1;
