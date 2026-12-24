@@ -259,6 +259,9 @@ void checkOwnGaps(const QString& fixtures)
     require(listed.count("\r\n") == 2 && listed.startsWith(csv.left(csv.indexOf("\r\n"))) && csv.contains(listed.mid(listed.indexOf("\r\n") + 2)),
             "A filtered list of this computer's gaps does not have the lines of the whole file");
     mine = science::ownGapSnapshot(scan);
+    int last = -1;
+    for (const auto& report : scan.reports) if (!report.best.isEmpty()) last = std::max(last, report.chainHeight);
+    require(last > 0 && mine.height == last, "The list of this computer does not say up to which block it goes");
     require(!science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, "7", 4, 0})), "A gap of no report entered the Workbench file");
     const std::atomic_bool stop{true};
     QBuffer cut;
