@@ -841,6 +841,7 @@ private:
         else if(partialTickets())
             summary_->setFacts(QString("At least %1 tickets on the network").arg(totalTickets()));
         else summary_->setFacts(hiddenStages_.isEmpty()&&query.isEmpty()?QString("%1 tickets on the network").arg(totalTickets()):QString("%1 shown · %2 tickets").arg(table_->rowCount()).arg(totalTickets()));
+        if(stale_)tellStale();
         tellEmpty(exactLookup&&!exactReady?QString{}: // the search line is moving
             exactReady&&!exactError_.isEmpty()?NodePresence::plain(exactError_):
             mine_&&exactReady?QString("Ticket %1 is not one of yours.\nAll tickets looks for it on the whole network.").arg(number):
@@ -1063,6 +1064,14 @@ private:
         tellEmpty(trouble.isEmpty()?QString("The tickets appear as soon as the node has the latest block."):trouble+".");
         return true;
     }
+    // The rows on the screen are older than the last reading: said until one succeeds. A number looked up keeps its own words.
+    bool stale_{};int failedReads_{};QString staleWhy_;
+    void tellStale(){
+        if(numberReader_&&!exactWorkTicketNumber(search_->text()).isEmpty())return;
+        const auto trouble=nodeTrouble?nodeTrouble():QString{};
+        summary_->setFacts(trouble.isEmpty()?QString::fromUtf8("Last tickets known \u00b7 trying again"):QString(trouble).replace(", ",QString::fromUtf8(" \u00b7 ")),{},
+            trouble.isEmpty()?staleWhy_:QString("The last tickets known are shown."));
+    }
     // What the tab is still reading, in the order it is needed. The first opening names every step until the last one is
     // done; later only what the user asked for is named, never the silent refresh every few seconds.
     static constexpr int OpeningLimitMs=120000; // an hour no node knows must not keep the button busy for ever
@@ -1149,10 +1158,15 @@ private:
         if(!error.isEmpty()){
             guard->exactTicketCache_.clear();guard->presentStatus(error,true);guard->firstReadFailed_=guard->blank();
             if(guard->firstReadFailed_&&!guard->mine_)guard->summary_->setFacts(guard->snapshot_.isEmpty()?QString::fromUtf8("Tickets cannot be read yet \u00b7 trying again"):QString::fromUtf8("Last tickets known \u00b7 trying again"));
-            if(guard->mine_)guard->summary_->setFacts(guard->snapshot_.isEmpty()?"Retry My tickets":"Last view · retry");
+            if(guard->mine_&&guard->snapshot_.isEmpty())guard->summary_->setFacts("Retry My tickets");
+            // The rows on the screen get old: told at once to who pressed Refresh or when the node is known to be gone,
+            // else at the second failure in a row. One silent reading that fails says nothing.
+            if(!guard->blank()&&(++guard->failedReads_>1||guard->asked_||(guard->nodeTrouble&&!guard->nodeTrouble().isEmpty()))){
+                guard->stale_=true;guard->staleWhy_=NodePresence::plain(error);guard->tellStale();}
             return;
         }
-        guard->firstReadFailed_=false;
+        guard->firstReadFailed_=false;guard->failedReads_=0;
+        const bool wasStale=guard->stale_;guard->stale_=false;
         const auto total=state.value("active_lease_count").toInteger(-1);
         if(guard->waitingForHead(state))return;
         if(page>0&&total>=0&&page>=total){
@@ -1188,9 +1202,9 @@ private:
         const bool exact=guard->numberReader_&&!exactWorkTicketNumber(guard->search_->text()).isEmpty();
         const bool retryTimes=!guard->missingBlockTimes_.isEmpty();
         guard->missingBlockTimes_.clear();
-        if(exact&&(changed||retryExact))guard->searchChanged(true);
+        if(exact&&(changed||retryExact||wasStale))guard->searchChanged(true);
         // A new block that changes nothing on this page draws nothing again (Alex, 22 Dec 2026): its evidence is checked below.
-        else if((changed&&!tipOnly)||retryTimes)guard->render();
+        else if((changed&&!tipOnly)||retryTimes||wasStale)guard->render();
         // Rosettes reach this node after their report, while the rows stay the same (Alex, 22 Dec 2026).
         else if(!exact)guard->askWaitingRosettes(guard->waitingPage_);
         if(turned&&!exact)guard->table_->verticalScrollBar()->setValue(0);
@@ -1316,7 +1330,7 @@ public:
         refreshButton->setIcon(refreshArrow(QColor("#d7fff5")));refreshButton->setIconSize({14,14});refreshButton->setFixedHeight(22);
         refreshButton->setStyleSheet("QPushButton{min-height:0;min-width:0;background:#0d3a40;border:1px solid #2b8a7c;border-radius:7px;color:#d7fff5;font:600 12px 'Segoe UI';padding:0 12px 0 9px;} QPushButton:hover{background:#12525a;} QPushButton:pressed{background:#082d31;}");
         search_->addAction(searchGlass(),QLineEdit::LeadingPosition);
-        scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new FactLine;summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new FactLine;summary_->setObjectName("pgn-work-summary");summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
@@ -1358,6 +1372,8 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
         };
         for(auto* tree:{details_,evidenceDraft_.get()})
             connect(tree->model(),&QAbstractItemModel::rowsInserted,tree,[tree,styleEvidence](const QModelIndex& parent,int first,int last){styleEvidence(tree,parent,first,last);});
+        // The names grow like the values, and the second column never goes beyond the right edge of a narrow panel.
+        details_->setItemDelegateForColumn(0,new EvidenceValueDelegate(details_,0));details_->header()->setMinimumSectionSize(40);
         details_->setItemDelegateForColumn(1,new EvidenceValueDelegate(details_,1));
         new EmptyHint(details_,"Choose a ticket in the table: its range, its report, its Gold and its two audits show here.\nEsc or a second click closes it.");
         content_->addWidget(details_);content_->setStretchFactor(0,2);content_->setStretchFactor(1,1);content_->setSizes({850,420});if(atlas_){workspace_->setStretchFactor(0,0);workspace_->setStretchFactor(1,1);workspace_->setSizes({200,650});}

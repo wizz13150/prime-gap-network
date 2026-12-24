@@ -29,7 +29,10 @@ public:
     {
         auto wide = option;
         wide.features |= QStyleOptionViewItem::WrapText;
-        wide.rect = QRect(0, 0, qMax(40, view_->columnWidth(index.column()) - 4), 100000);  // 4: the padding of a row, and a little more
+        int before = 4;  // the padding of a row, and a little more
+        if (index.column() == view_->treePosition() || (index.column() == 0 && view_->treePosition() < 0))  // the names stand after the indentation
+            for (auto at = index; at.isValid(); at = at.parent()) before += view_->indentation();
+        wide.rect = QRect(0, 0, qMax(40, view_->columnWidth(index.column()) - before), 100000);
         return QStyledItemDelegate::sizeHint(wide, index);
     }
     // More than sixteen characters without a space may break every eight.

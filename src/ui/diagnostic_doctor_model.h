@@ -102,6 +102,7 @@ inline QString doctorGroupSummary(const QList<Check>& checks, CheckGroup group)
         waiting += c.state == CheckState::Waiting;
         unknown += c.state == CheckState::NotMeasured;
     }
+    if (checks.isEmpty()) return QStringLiteral("Not checked yet");  // before the first run
     if (!applies) return QStringLiteral("Nothing to check here");
     QString text = ok == applies ? QStringLiteral("All %1 OK").arg(applies) : QStringLiteral("%1 of %2 OK").arg(ok).arg(applies);
     if (problem) text += QStringLiteral(" · %1 problem%2").arg(problem).arg(problem > 1 ? "s" : "");
@@ -124,7 +125,9 @@ inline DoctorHeadline doctorHeadline(const QList<Check>& checks)
     const int measured = n.ok + n.watch + n.problem;
     if (!checks.isEmpty() && !applies)
         return {"grey", "No applicable checks", "Nothing to check here", {}, {}, {}};
-    if (checks.isEmpty() || (!n.problem && measured * 3 < applies))
+    if (checks.isEmpty())
+        return {"grey", "Checking…", "Checking…", QStringLiteral("The results show here as soon as they are measured."), {}, {}};
+    if (!n.problem && measured * 3 < applies)
         return {"grey", "Checking…", "Checking…", QStringLiteral("%1 of %2 checks measured so far.").arg(measured).arg(applies), {}, {}};
     for (const auto& c : checks) {
         if (c.state != CheckState::Problem) continue;

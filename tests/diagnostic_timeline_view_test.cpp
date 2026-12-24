@@ -123,6 +123,11 @@ int main(int argc, char** argv)
             QKeyEvent take(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
             QApplication::sendEvent(rows, &take);
             need(QApplication::clipboard()->text().contains("fact_15") && QApplication::clipboard()->text().contains("in the ZIP report"), "the copy has all the facts, and tells those that were left out");
+            // Seconds are told as a duration; a number is left out only when the sentence gives that very number.
+            const QJsonArray slow{at(now - 20000, "interface_wait", {{"longest_ms", 2400}, {"times", 2}, {"after_open_s", 90}})};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(slow), timelineTracks(slow, now), now);
+            const auto waited = rows->item(0, 2)->text().section('\n', 1);
+            need(waited == QString::fromUtf8("after open: 2 min \u00b7 times: 2"), "a wait of the window: its hour and its count, the longest is in the sentence");
             // Many short facts: the lines beyond the height are counted.
             QJsonObject many;
             for (int n = 0; n < 60; ++n) many.insert(QStringLiteral("fact_%1").arg(n, 2, 10, QLatin1Char('0')), n);
