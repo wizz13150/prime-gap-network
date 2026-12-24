@@ -254,6 +254,11 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     win.pgnLive.rows = all.filter((r, i) => i !== 6 && i !== N - 1);
     check(checked() === "2 gaps · ticket 7, ticket " + win.pgnNumber.format(N), "the gaps without a report are not found: " + checked());
     win.pgnLive.rows = all;
+    // Every report of this computer, in the view of the ceiling.
+    win.pgnLensChannel({channel: "declared", status: "ready", rows: Array.from({length: N}, (_, i) => [hash(i), String(start(i)), "", String(90 + i % 60), Math.min(100, 90 + i % 60)])});
+    context.current = {view: ["cap"]};
+    try { win.pgnScienceShow("cap"); } catch (error) { check(false, "cap with 130,000 reports: " + error.message); }
+    check(/<svg/.test(bodies["cap-body"].innerHTML), "the ceiling is not drawn with 130,000 reports: " + bodies["cap-body"].innerHTML.slice(0, 120));
     // The two views Horizon feeds with one point per ticket.
     for (const [mark, show, view] of [["window.pgnMeritsData = ", "pgnMeritsShow", "merits-body"], ["window.pgnScaleLiveShow = ", "pgnScaleLiveShow", "scale-live-body"]]) {
       const parts = {}, page = {addEventListener() {}, pgnNumber: win.pgnNumber, pgnPlace: win.pgnPlace, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnLensChannel: () => true, pgnLensRole: "full_node"};

@@ -5,22 +5,27 @@
 // browser refuses downloads and new windows, so the host does both itself.
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 
 #include <atomic>
 #include <exception>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <thread>
 #include <utility>
 
 namespace pgn::ui::number_lens {
@@ -44,6 +49,26 @@ struct ExportFile {
     QByteArray bytes;
 };
 
+// Asks the disk a question off the thread of the window. A network drive out of reach holds its caller for a minute: past
+// most milliseconds it is Silent, and its thread is left to end by itself, so that a closing Horizon does not wait either.
+enum class Place { Silent, There, Gone };
+inline void askPlace(QObject* to, std::function<bool()> there, std::function<void(Place)> then, int most = 1000)
+{
+    const auto said = std::make_shared<std::atomic<Place>>(Place::Silent);
+    std::thread([said, there = std::move(there)] { *said = there() ? Place::There : Place::Gone; }).detach();
+    auto* timer = new QTimer(to);
+    QElapsedTimer spent;
+    spent.start();
+    QObject::connect(timer, &QTimer::timeout, to, [timer, said, spent, most, then = std::move(then)] {
+        const auto place = said->load();
+        if (place == Place::Silent && !spent.hasExpired(most)) return;
+        timer->stop();
+        timer->deleteLater();
+        then(place);
+    });
+    timer->start(5);
+}
+
 // Writes a file whole or not at all: the rows go to a temporary file beside it, which takes its name only once every
 // byte is there (QSaveFile). An error, an interruption or a closed Horizon leaves the former file, or none.
 // write returns why the file cannot be whole, or nothing. Returns the same, or nothing once the file is saved.
@@ -51,6 +76,7 @@ struct ExportRun {
     std::atomic<qsizetype> done{0}, total{0};  // rows written, rows in all (0: not known before the end)
     std::atomic_bool stop{false};              // asked by the user or by a closing Horizon
     QString note;                              // what the user must know of the saved file; read once it is written
+    qint64 size = 0;                           // of the saved file; read once it is written
     std::function<bool(qsizetype, qsizetype)> step()
     {
         return [this](qsizetype now, qsizetype all) { done = now; total = all; return !stop; };

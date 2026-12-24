@@ -960,27 +960,29 @@ private:
         // Out of the message of the page: the second click of a double click is then heard while the first is answered.
         if (exportPlans_.size() == 1) QTimer::singleShot(0, this, [this] { nameFiles(); });
     }
+    // Offered in the folder of the last file, or in Documents when it is gone or out of reach.
     void nameFiles() {
-        const QPointer<LensHost> owner(this);
-        while (owner && !exportPlans_.isEmpty()) {
-            const auto next = exportPlans_.first();
-            const auto path = chooseFile(next);
-            if (!owner) return;
-            exportPlans_.removeFirst();
-            if (path.isEmpty()) present({{"channel", "export"}, {"key", next.key}, {"status", "cancelled"}});
-            else runExport(next, path);
-        }
+        const auto documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        const auto last = QSettings().value(ExportFolder).toString();
+        if (last.isEmpty()) return nameFile(documents);
+        number_lens::askPlace(this, [last] { return QDir(last).exists(); },
+                              [this, last, documents](number_lens::Place place) { nameFile(place == number_lens::Place::There ? last : documents); });
     }
-
-    // Offered in the folder of the last file, or in Documents.
-    QString chooseFile(const ExportPlan& plan) {
-        const auto place = QStringLiteral("numberLens/exportFolder");
-        const auto last = QSettings().value(place).toString();
-        const QDir folder(!last.isEmpty() && QDir(last).exists() ? last : QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    void nameFile(const QString& folder) {
+        const QPointer<LensHost> owner(this);
+        const auto next = exportPlans_.first();
+        const auto path = chooseFile(next, folder);
+        if (!owner) return;
+        exportPlans_.removeFirst();
+        if (path.isEmpty()) present({{"channel", "export"}, {"key", next.key}, {"status", "cancelled"}});
+        else runExport(next, path);
+        if (!exportPlans_.isEmpty()) nameFiles();
+    }
+    QString chooseFile(const ExportPlan& plan, const QDir& folder) {
         const bool csv = plan.fileName.endsWith(".csv");
         const auto path = QFileDialog::getSaveFileName(window(), QStringLiteral("Save %1 (%2)").arg(plan.what, csv ? "CSV" : "JSON"),
                                                        folder.filePath(plan.fileName), csv ? QStringLiteral("CSV (*.csv)") : QStringLiteral("JSON (*.json)"));
-        if (!path.isEmpty()) QSettings().setValue(place, QFileInfo(path).absolutePath());
+        if (!path.isEmpty()) QSettings().setValue(ExportFolder, QFileInfo(path).absolutePath());
         return path;
     }
 
@@ -1008,12 +1010,16 @@ private:
                 exportPaths_.append(file.absoluteFilePath());
                 reply.insert("rows", qint64(run->total ? run->total : run->done));
                 reply.insert("folder", QDir::toNativeSeparators(file.absolutePath()));
-                reply.insert("size", QLocale(QLocale::English, QLocale::UnitedStates).formattedDataSize(file.size(), 1, QLocale::DataSizeTraditionalFormat));
+                reply.insert("size", QLocale(QLocale::English, QLocale::UnitedStates).formattedDataSize(run->size, 1, QLocale::DataSizeTraditionalFormat));
                 reply.insert("note", (note + run->note).trimmed());
             } else reply.insert("error", error.left(300));
             present(reply);
         });
-        watcher->setFuture(QtConcurrent::run([path, write = plan.write, run] { return number_lens::saveWhole(path, write, *run); }));
+        watcher->setFuture(QtConcurrent::run([path, write = plan.write, run] {
+            const auto error = number_lens::saveWhole(path, write, *run);
+            if (error.isEmpty()) run->size = QFileInfo(path).size();
+            return error;
+        }));
     }
 
     // A file saved since Horizon started, by the number its line carries: opened by the program of its kind, or shown in
@@ -1021,11 +1027,15 @@ private:
     void openExport(int saved, bool folder) {
         const auto path = exportPaths_.value(saved);
         if (path.isEmpty()) return;
+        number_lens::askPlace(this, [path] { return QFileInfo::exists(path); }, [this, path, saved, folder](number_lens::Place place) { openPlace(path, saved, folder, place); });
+    }
+    void openPlace(const QString& path, int saved, bool folder, number_lens::Place place) {
         const QFileInfo file(path);
         const auto lost = [this, &file, saved](const QString& error) {
             present({{"channel", "export"}, {"status", "lost"}, {"saved", saved}, {"error", error}, {"folder", QDir::toNativeSeparators(file.absolutePath())}});
         };
-        if (!file.exists()) return lost(QStringLiteral("The file %1 is no longer there").arg(file.fileName()));
+        if (place == number_lens::Place::Silent) return lost(QStringLiteral("The drive of %1 does not answer: connect it, then try again").arg(file.fileName()));
+        if (place == number_lens::Place::Gone) return lost(QStringLiteral("The file %1 is no longer there").arg(file.fileName()));
         if (!folder) {
             if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) lost(QStringLiteral("No program of this computer opens %1").arg(file.fileName()));
             return;
@@ -1043,6 +1053,7 @@ private:
         if (const auto url = number_lens::pageLink(pageBytes(), text)) QDesktopServices::openUrl(*url);
     }
 
+    static constexpr auto ExportFolder = "numberLens/exportFolder";
     NumberLensSources sources_;
     QJsonObject data_, snapshot_;
     QJsonObject explored_, shown_;  // ticket registry: the explored range, and what the page shows of it

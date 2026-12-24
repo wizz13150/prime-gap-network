@@ -6012,7 +6012,7 @@ show(location.hash.slice(1));
     const rows = declared.rows.filter(r => Array.isArray(r) && big.test(r[1]) && big.test(r[3]) && Number.isSafeInteger(r[4]))
       .map(r => ({start: r[1], at: BigInt(r[1]), declared: Number(r[3]), kept: r[4]})).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
     if (!rows.length) return verdict("No report of this computer on this chain.");
-    const total = sum(rows.map(r => r.declared)), kept = sum(rows.map(r => r.kept)), n = rows.length, top = Math.max(...rows.map(r => r.declared)), full = rows.filter(r => r.kept >= 100).length;
+    const total = sum(rows.map(r => r.declared)), kept = sum(rows.map(r => r.kept)), n = rows.length, top = window.pgnMost(rows.map(r => r.declared)), full = rows.filter(r => r.kept >= 100).length;
     const points = key => rows.map((r, i) => ({x: i + 1, y: r[key], t: "Report " + n0(i + 1) + " of " + n0(n) + " · " + n0(r.declared) + " gaps declared, " + n0(r.kept) + " kept"}));
     const high = points("declared"), low = points("kept");
     return verdict(n0(kept) + " of " + n0(total) + " declared gaps are kept in the lists: " + pct(total ? kept / total : 0) + ".") +

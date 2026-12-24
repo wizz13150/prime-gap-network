@@ -8,19 +8,24 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #ifdef Q_OS_LINUX
 #include <csignal>
 #include <sys/resource.h>
 #endif
 
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 using namespace pgn;
 
@@ -41,6 +46,34 @@ QByteArray written(const ui::number_lens::ExportWrite& write)
     ui::number_lens::ExportRun run;
     require(out.open(QIODevice::WriteOnly) && write(out, run).isEmpty(), "A file was refused");
     return out.data();
+}
+// A folder on a drive that left home: the window keeps turning, and has its answer after a second at most.
+void checkSilentDrive()
+{
+    using ui::number_lens::Place;
+    const auto ask = [](std::function<bool()> there, int& turns, qint64& spent) {
+        QEventLoop loop;
+        QTimer window;
+        QObject::connect(&window, &QTimer::timeout, &loop, [&turns] { ++turns; });
+        window.start(10);
+        Place got = Place::Silent;
+        int answers = 0;
+        QElapsedTimer clock;
+        clock.start();
+        ui::number_lens::askPlace(&loop, std::move(there), [&](Place place) { got = place; ++answers; spent = clock.elapsed(); QTimer::singleShot(100, &loop, &QEventLoop::quit); });
+        loop.exec();
+        require(answers == 1, "A question to the disk has not one answer");
+        return got;
+    };
+    int turns = 0;
+    qint64 spent = 0;
+    const QTemporaryDir folder;
+    require(ask([at = folder.path()] { return QDir(at).exists(); }, turns, spent) == Place::There && spent < 900, "A folder that is there is not found at once");
+    require(ask([at = folder.filePath("gone")] { return QDir(at).exists(); }, turns, spent) == Place::Gone && spent < 900, "A folder that is gone is not told at once");
+    turns = 0;
+    const auto drive = ask([] { std::this_thread::sleep_for(std::chrono::seconds(4)); return true; }, turns, spent);
+    require(drive == Place::Silent && spent >= 1000 && spent < 3000, "A drive that does not answer is waited for");
+    require(turns > 20, "The window stops while a drive does not answer");
 }
 // A list of one row (braces would copy the row instead).
 QJsonArray one(const QJsonArray& row)
@@ -308,6 +341,7 @@ int main(int argc, char** argv)
         checkGaps();
         if (argc > 1) checkOwnGaps(QString::fromLocal8Bit(argv[1]));
         checkInterrupted();
+        checkSilentDrive();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL number lens export: " << failure.what() << "\n";
         return 1;
