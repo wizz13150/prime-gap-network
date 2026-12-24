@@ -351,6 +351,53 @@ static void profilePictures(){
     {QVector<Event> gone{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::removeFace(Eve,20)}),by(Alex,30,{ops::revoke(Bob,"moderator")})};
      need(resolve(gone,Owners).faceShown(Eve,15),"a picture stays down by the word of someone who lost the right");}
 }
+static void reactions(){
+    // The right to react is a channel's own rule, like the right to write, and each is set apart.
+    const QString message(64,'9'),thumb=QString::fromUtf8("\U0001F44D");
+    QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator"),ops::grant(Carl,"moderator"),ops::role(role("og","OG",50,{},"#f2c94c",true)),ops::grant(Dave,"og")})};auto s=resolve(log,Owners);
+    need(s.reactRefusal(Eve,"global",20).isEmpty()&&s.reacts(Eve,"global",20)&&!s.reactRefusal(Eve,"golds",20).isEmpty(),"anyone reacts everywhere but where the chain writes");
+    Room quiet=s.rooms.value("lounge");quiet.rules.insert("everyone",{{},{perm::React}});quiet.rules.insert("og",{{perm::React},{}});quiet.rulesSince=100;quiet.reactSince=100;
+    Room news=s.rooms.value("mining");news.rules.insert("everyone",{{},{perm::Send}});news.rulesSince=100;
+    need(opError(ops::room(quiet)).isEmpty()&&roomOf(ops::room(quiet)).rules==quiet.rules,"a channel's rule on reactions is not written as it is read");
+    log<<by(Alex,100,{ops::room(quiet),ops::room(news)});s=resolve(log,Owners);
+    need(!s.reactRefusal(Eve,"lounge",200).isEmpty()&&s.sendRefusal(Eve,"lounge",200).isEmpty(),"a channel that keeps reactions to some roles lets everyone react, or stops them writing");
+    need(s.reactRefusal(Dave,"lounge",200).isEmpty()&&s.reactRefusal(Alex,"lounge",200).isEmpty()&&!s.reactRefusal(Bob,"lounge",200).isEmpty(),"the roles named and the owners do not react there, or a role not named does");
+    need(s.reacts(Eve,"lounge",99)&&!s.reacts(Eve,"lounge",100)&&s.reacts(Dave,"lounge",200)&&s.reacts(Alex,"lounge",200),"a reaction made before the rule is lost, or one made after it by someone not named counts");
+    need(s.reactRefusal(Eve,"mining",200).isEmpty()&&!s.sendRefusal(Eve,"mining",200).isEmpty()&&s.reacts(Eve,"mining",200),"a read-only channel refuses reactions though nobody decided so");
+    // Each rule has its own start: deciding later who writes does not bring back the reactions the other rule left out.
+    {auto old=ops::room(quiet);old.remove("rr");need(opError(old).isEmpty()&&roomOf(old).reactSince==quiet.rulesSince,"a channel written with one start for both rules is refused, or its rule on reactions starts at another time");
+     Room shut=quiet;shut.rules["everyone"].deny=QStringList{perm::React,perm::Send};shut.rulesSince=250;
+     need(roomOf(ops::room(shut)).rulesSince==250&&roomOf(ops::room(shut)).reactSince==100,"the two starts of a channel's rules are not written each on its own");
+     auto more=log;more<<by(Alex,250,{ops::room(shut)});const auto then=resolve(more,Owners);
+     need(!then.reacts(Eve,"lounge",200)&&then.reacts(Eve,"lounge",99),"deciding who writes in a channel brought back the reactions made where their author could not react");}
+    {Room both=quiet;both.rules["everyone"].deny=QStringList{perm::React,perm::Send};both.rules["og"].allow=QStringList{perm::React,perm::Send};
+     need(opError(ops::room(both)).isEmpty(),"a channel cannot keep both writing and reacting to some roles");
+     Room odd=quiet;odd.rules["everyone"].deny=QStringList{"admin"};need(!opError(ops::room(odd)).isEmpty(),"a channel rule takes a verb that is not one of a channel");}
+    // Sanctions reach reactions: nothing counts from a member banned or timed out when they made it.
+    log<<by(Bob,300,{ops::timeout(Eve,300,400)});s=resolve(log,Owners);
+    need(!s.reactRefusal(Eve,"global",350).isEmpty()&&!s.reacts(Eve,"global",350)&&s.reacts(Eve,"global",299)&&s.reacts(Eve,"global",400),"a timed-out member reacts, or loses the reactions made before");
+    // A moderator takes down the reaction of someone placed below, with "Manage messages".
+    const auto down=ops::removeReaction(message,Eve,thumb,500);
+    need(opError(down).isEmpty()&&!opError(ops::removeReaction(message,Eve,"two words",500)).isEmpty()&&!opError(ops::removeReaction("short",Eve,thumb,500)).isEmpty()&&!opError(ops::removeReaction(message,Eve,thumb,0)).isEmpty(),"the removal of a reaction is not checked as written");
+    need(refusal(s,Bob,down,500).isEmpty()&&refusal(s,Alex,down,500).isEmpty(),"a moderator or an owner cannot take down a member's reaction");
+    need(!refusal(s,Dave,down,500).isEmpty()&&!refusal(s,Eve,ops::removeReaction(message,Dave,thumb,500),500).isEmpty(),"a member without the right takes down a reaction");
+    need(!refusal(s,Bob,ops::removeReaction(message,Carl,thumb,500),500).isEmpty()&&!refusal(s,Bob,ops::removeReaction(message,Alex,thumb,500),500).isEmpty(),"a moderator takes down the reaction of another moderator or of an owner");
+    need(!refusal(s,Bob,ops::removeReaction(message,Bob,thumb,500),500).isEmpty()&&!refusal(s,Bob,ops::removeReaction(message,Eve,thumb,9000000),500).isEmpty(),"one's own reaction, or one not made yet, is taken down by a decision");
+    log<<by(Bob,500,{down});s=resolve(log,Owners);
+    need(s.reactionRemoved(message,Eve,thumb,450)&&s.reactionRemoved(message,Eve,thumb,500),"the reaction a moderator took down still counts");
+    need(!s.reactionRemoved(message,Eve,thumb,501)&&!s.reactionRemoved(message,Dave,thumb,450)&&!s.reactionRemoved(message,Eve,QString::fromUtf8("\U0001F525"),450)&&!s.reactionRemoved(QString(64,'8'),Eve,thumb,450),
+        "taking a reaction down hides the member's next one, someone else's, another emoji or another message");
+    {bool told=false;for(const auto& line:s.log)told|=line.applied&&line.text.contains("removed a reaction");need(told,"the activity log does not tell that a reaction was removed");}
+    // An owner's full picture of the rules carries the removals and the channel's rule.
+    {const auto cut=parts(pictureOps(s,1000));QVector<Event> picture;
+     for(int i=0;i<cut.size();++i){auto e=by(Robert,1000+i,cut[i]);e.snapId="rx";e.snapParts=cut.size();e.snapIndex=i;e.snapAt=1000;picture<<e;}
+     const auto fresh=resolve(picture,Owners);
+     need(fresh.reactionRemoved(message,Eve,thumb,450)&&!fresh.reactionRemoved(message,Eve,thumb,501)&&!fresh.reactRefusal(Eve,"lounge",2000).isEmpty()&&fresh.reactRefusal(Dave,"lounge",2000).isEmpty(),
+         "a newcomer with the picture of the rules alone counts a reaction that was taken down, or forgets who reacts where");}
+    // Rule A: the removal counts only while its author holds the right.
+    {QVector<Event> gone{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::removeReaction(message,Eve,thumb,20)}),by(Alex,30,{ops::revoke(Bob,"moderator")})};
+     need(!resolve(gone,Owners).reactionRemoved(message,Eve,thumb,15),"a reaction stays down by the word of someone who lost the right");}
+}
 static void newcomerAndCutHistory(){
     // A long history, then an owner's Horizon publishes the full picture. A newcomer who only receives the picture
     // sees the same chat as someone who saw everything.
@@ -448,8 +495,203 @@ static void fastEnough(){
 #endif
     need(s.deletions.size()==3000&&ms<allowed,"3000 decisions over 40 roles resolve in well under two seconds");
 }
+// What the audit of 24 Dec 2026 asked for: a role is given only by someone who holds what it carries; a decision
+// stands by the rights of its author on the day it was taken; an owner's withdrawn vote stays their latest word;
+// lifting a sanction does not show what it hid; a later version's unknown right does not make the rest unread.
+static void rightsOnTheDay(){
+    // 1. Giving a role passes its permissions on.
+    QVector<Event> log{by(Alex,10,{ops::role(role("manager","Manager",150,{perm::Roles})),ops::role(role("helper","Helper",50,{})),ops::grant(Ann,"manager")})};
+    const auto give=by(Ann,20,{ops::grant(Bob,"moderator")}),plain=by(Ann,21,{ops::grant(Bob,"helper")}),self=by(Ann,22,{ops::grant(Ann,"moderator")});
+    log<<give<<plain<<self;
+    auto s=resolve(log,Owners);
+    need(s.level(Bob,perm::Ban)<0&&refusedInLog(s,give.id),"a manager of roles who cannot ban does not give a role that bans, even placed below their own");
+    need(s.rank(Bob)==50&&!refusedInLog(s,plain.id),"a role that carries nothing they lack is given as before");
+    need(s.level(Ann,perm::Ban)<0&&s.level(Ann,perm::Messages)<0&&refusedInLog(s,self.id),"nor do they give it to themselves");
+    need(!refusal(s,Ann,ops::grant(Carl,"moderator"),30).isEmpty()&&refusal(s,Ann,ops::grant(Carl,"helper"),30).isEmpty()&&refusal(s,Alex,ops::grant(Carl,"moderator"),30).isEmpty(),"the interface is told the same; an owner gives any role");
+    need(refusal(s,Ann,ops::revoke(Bob,"moderator"),30).isEmpty(),"taking a role away passes nothing on: the rank is enough");
+    log<<by(Alex,30,{ops::role(role("watch","Watch",40,{perm::Ban}))});
+    const auto raise=by(Ann,31,{ops::role(role("watch","Watch",140,{perm::Ban}))});log<<raise;
+    s=resolve(log,Owners);
+    need(s.roles.value("watch").position==40&&refusedInLog(s,raise.id),"a role that bans is not raised by someone who cannot ban");
+    // 2. A role received later brings nothing back to life.
+    const auto early=by(Carl,100,{ops::ban(Eve,"",100)}),asked=by(Carl,101,{ops::removeMessage(message(7))});
+    QVector<Event> late{early,asked,by(Alex,200,{ops::grant(Carl,"moderator")})};
+    auto t=resolve(late,Owners);
+    need(t.level(Carl,perm::Ban)==100&&!t.banned(Eve)&&refusedInLog(t,early.id),"a ban signed before its author became a moderator does not count once they are one");
+    need(!t.removed(message(7),Dave),"nor the removal of a message they asked for before");
+    late<<by(Carl,300,{ops::ban(Eve,"",300),ops::removeMessage(message(7))});t=resolve(late,Owners);
+    need(t.banned(Eve)&&t.removed(message(7),Dave),"decided again as a moderator, both count");
+    late<<by(Alex,400,{ops::revoke(Carl,"moderator")});t=resolve(late,Owners);
+    need(!t.banned(Eve)&&!t.removed(message(7),Dave),"and a right taken away still takes its decisions with it");
+    late<<by(Alex,500,{ops::grant(Carl,"moderator")});t=resolve(late,Owners);
+    need(t.banned(Eve)&&t.removed(message(7),Dave),"what was decided with the right counts again when the right comes back: held that day, held today");
+    // 3. An owner's withdrawn vote is their latest word.
+    const auto yes=by(Alex,500,{ops::oust(Ben,500)}),no=by(Alex,600,{ops::unoust(Ben)}),second=by(Robert,550,{ops::oust(Ben,550)});
+    const auto v=resolve({yes,no},Owners);
+    need(v.votes.isEmpty()&&v.words.size()==1&&v.words[0].event==no.id&&!v.words[0].standing&&v.words[0].target==Ben&&v.words[0].voter==Alex,"a withdrawn vote is told as the owner's latest word, with the message that carries it");
+    need(resolve({yes,second},Owners).ousted.contains(Ben)&&!resolve({yes,no,second},Owners).ousted.contains(Ben),"which is why it is kept: the older vote alone would set the owner aside");
+    {const auto w=resolve({yes,second},Owners);bool both=false;for(const auto& word:w.words)both|=word.event==second.id&&word.standing;need(w.words.size()==2&&both,"standing votes are words too");}
+    // 6. Lifting a sanction does not show what it hid.
+    QVector<Event> sanctions{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,1000,{ops::ban(Eve,"",1000)}),by(Bob,2000,{ops::lift(Eve,true)})};
+    auto p=resolve(sanctions,Owners);
+    need(!p.banned(Eve)&&p.sendRefusal(Eve,"global",2500).isEmpty(),"a lifted ban lets the member write again");
+    need(!p.shows(message(1),Eve,"global",1500)&&p.shows(message(2),Eve,"global",2500)&&p.shows(message(3),Eve,"global",500),"what they wrote while banned stays hidden; before and after shows");
+    sanctions<<by(Bob,3000,{ops::timeout(Eve,3000,9000)})<<by(Bob,4000,{ops::lift(Eve,false)})<<by(Bob,10000,{ops::timeout(Eve,10000,11000)})<<by(Bob,20000,{ops::timeout(Eve,20000,21000)});
+    p=resolve(sanctions,Owners);
+    need(!p.shows(message(1),Eve,"global",3500)&&p.shows(message(1),Eve,"global",5000),"a timeout ended early hid what it covered until it was ended, not after");
+    need(!p.shows(message(1),Eve,"global",10500)&&p.shows(message(1),Eve,"global",15000)&&!p.shows(message(1),Eve,"global",20500),"a timeout that is over stays in force for what was written then, when another replaces it");
+    need(!p.reacts(Eve,"global",3500)&&p.reacts(Eve,"global",5000),"the reactions made then follow the same rule");
+    {const auto all=pictureOps(p,30000);bool carried=false;for(const auto op:all)carried|=op.toObject().value("t")=="past";
+     const auto cut=parts(all);QVector<Event> picture;for(int i=0;i<cut.size();++i){auto e=by(Alex,30000+i,cut[i]);e.snapId="pp";e.snapParts=cut.size();e.snapIndex=i;e.snapAt=30000;picture<<e;}
+     const auto fresh=resolve(picture,Owners);
+     need(carried&&fresh.snapshotAt==30000&&!fresh.shows(message(1),Eve,"global",1500)&&!fresh.shows(message(1),Eve,"global",3500)&&!fresh.shows(message(1),Eve,"global",20500)&&fresh.shows(message(1),Eve,"global",15000),
+          "an owner's picture carries the times members were silenced: a newcomer hides the same messages");}
+    {QStringList lost;const auto kept=preserving(sanctions,Owners,Alex,QJsonArray{ops::revoke(Bob,"moderator")},40000,&lost);
+     int spans=0;for(const auto op:kept)spans+=op.toObject().value("t")=="past";
+     QJsonArray all=kept;all.append(ops::revoke(Bob,"moderator"));auto after=sanctions;after<<by(Alex,40000,all);const auto q=resolve(after,Owners);
+     need(spans>=4&&lost.isEmpty()&&q.level(Bob,perm::Ban)<0&&!q.shows(message(1),Eve,"global",1500)&&!q.shows(message(1),Eve,"global",3500)&&!q.shows(message(1),Eve,"global",10500)&&!q.shows(message(1),Eve,"global",20500)&&q.shows(message(1),Eve,"global",15000),
+          "when the moderator who sanctioned loses the role, the one who takes it away keeps the silenced times under their own name");
+     auto bare=sanctions;bare<<by(Alex,40000,{ops::revoke(Bob,"moderator")});
+     need(resolve(bare,Owners).shows(message(1),Eve,"global",1500),"(without that, they would fall with the moderator's other decisions)");}
+    {auto half=by(Alex,50000,{ops::grant(Dave,"moderator")});half.snapId="half";half.snapParts=2;half.snapIndex=0;half.snapAt=50000;
+     auto whole=sanctions;whole<<half;const auto h=resolve(whole,Owners);
+     need(h.incomplete&&h.snapshotAt==0&&h.level(Dave,perm::Ban)<0&&!p.incomplete,"an owner's picture that arrived in part changes nothing yet, and the chat is told as incomplete until the rest arrives");}
+    // 7. A later version's unknown right is ignored alone.
+    const QString head=QStringLiteral("PGN-GOV/1\n");const auto text=[&](const QJsonObject& body){return head+QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));};
+    {QJsonObject scout=ops::role(role("scout","Scout",60,{perm::Pin}));auto perms=scout["perms"].toArray();perms.append("fly");scout["perms"]=perms;scout["badge"]="star";
+     const auto read=decode(message(900),Alex,50,text({{"v",1},{"ops",QJsonArray{QJsonObject{{"t","teleport"},{"m",Eve}},scout}},{"later","x"}}));
+     need(read&&read->ops.size()==1&&roleOf(read->ops[0].toObject()).id=="scout"&&roleOf(read->ops[0].toObject()).perms==QStringList{perm::Pin}&&!read->ops[0].toObject().contains("badge"),
+          "a decision of an unknown kind, an unknown permission and an unknown field are left aside; the role and the permission this version knows are read");
+     need(!decode(message(901),Alex,50,text({{"v",1},{"ops",QJsonArray{QJsonObject{{"t","teleport"},{"m",Eve}}}}})),"a message that holds nothing this version reads is ignored");
+     need(!decode(message(902),Alex,50,text({{"v",2},{"ops",QJsonArray{scout}}})),"another version of the whole format is not guessed at");
+     Room quiet{"lounge","Lounge",{},{},10};quiet.rules.insert("everyone",Rule{{},{perm::Send}});
+     QJsonObject room=ops::room(quiet);auto rules=room["rules"].toObject();auto everyone=rules["everyone"].toObject();auto deny=everyone["d"].toArray();deny.append("speak");everyone["d"]=deny;rules["everyone"]=everyone;
+     rules["moderator"]=QJsonObject{{"a",QJsonArray{"speak"}},{"d",QJsonArray{}}};room["rules"]=rules;
+     const auto channel=decode(message(903),Alex,50,text({{"v",1},{"ops",QJsonArray{room}}}));
+     need(channel&&channel->ops.size()==1&&roomOf(channel->ops[0].toObject()).rules.size()==1&&roomOf(channel->ops[0].toObject()).rules.value("everyone").deny==QStringList{perm::Send},
+          "a channel keeps the rules this version knows; a verb it does not know says nothing here");}
+}
+// What the independent reading of the audit's corrections found (24 Dec 2026, 6 h 20): a past time kept hidden is an
+// owner's decision; an owner's picture carries the height each removal was asked from; members without the right
+// can neither fill the table of removals, nor push a moderator's removal out of a picture, nor block a message.
+static void removalsHold(){
+    const auto nobody=[](int n){return "0014"+QString("%1").arg(n+0x1000,40,16,QChar('0'));};
+    const auto pictured=[](const State& s,qint64 at,const char* id){
+        const auto cut=parts(pictureOps(s,at));QVector<Event> picture;
+        for(int i=0;i<cut.size();++i){auto e=by(Alex,at+1+i,cut[i]);e.snapId=id;e.snapParts=cut.size();e.snapIndex=i;e.snapAt=at;picture<<e;}
+        return resolve(picture,Owners);};
+    // A. Only an owner keeps a past time hidden.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,20,{ops::past(Dave,1,30)})};
+     auto s=resolve(log,Owners);
+     need(s.shows(message(1),Dave,"global",15)&&!refusal(s,Bob,ops::past(Dave,1,30),40).isEmpty(),"a moderator cannot hide for ever what a member wrote in the past: only an owner keeps a past time hidden");
+     log<<by(Alex,50,{ops::past(Dave,1,30)});s=resolve(log,Owners);
+     need(!s.shows(message(1),Dave,"global",15)&&s.shows(message(1),Dave,"global",35),"an owner keeps a past sanction's time hidden");}
+    // B. Through an owner's picture, a removal keeps the height of its day.
+    {QVector<Event> log{by(Alex,5,{ops::grant(Bob,"moderator")}),by(Dave,10,{ops::removeMessage(message(5))}),by(Bob,12,{ops::removeMessage(message(6))}),by(Alex,20,{ops::grant(Dave,"moderator")})};
+     const auto s=resolve(log,Owners);
+     need(!s.removed(message(5),Eve)&&s.removed(message(5),Dave)&&s.removed(message(6),Eve)&&s.level(Dave,perm::Messages)==100,"a removal asked before its author had the right removes nobody else's message");
+     const auto fresh=pictured(s,30,"rb");
+     need(fresh.snapshotAt==30&&fresh.level(Dave,perm::Messages)==100&&!fresh.removed(message(5),Eve)&&fresh.removed(message(5),Dave),"read from an owner's picture, a removal asked before its author had the right is applied as if they had had it");
+     need(fresh.removed(message(6),Eve),"read from an owner's picture, a moderator's removal no longer counts");
+     // A picture that does not say the heights gives none.
+     auto bare=by(Alex,41,{QJsonObject{{"t","del"},{"id",message(5)},{"by",QJsonArray{Dave}}},ops::grant(Dave,"moderator")});bare.snapId="bare";bare.snapParts=1;bare.snapIndex=0;bare.snapAt=40;
+     const auto old=resolve({bare},Owners);
+     need(old.snapshotAt==40&&!old.removed(message(5),Eve)&&old.removed(message(5),Dave),"a picture that does not say from which height a removal was asked lets it count from its author's present height");}
+    // C. Eight members without the right do not keep a moderator from removing a message.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")})};
+     for(int n=0;n<MaxRemovalWriters+2;++n)log<<by(nobody(n),20+n,{ops::removeMessage(message(6))});
+     log<<by(Bob,40,{ops::removeMessage(message(6))});
+     auto s=resolve(log,Owners);
+     need(s.removed(message(6),Eve)&&s.deletions.value(message(6)).size()==MaxRemovalWriters+1,"members without the right, asking first, keep a moderator from removing a message");
+     log<<by(Bob,50,{ops::restoreMessage(message(6))});s=resolve(log,Owners);
+     need(!s.removed(message(6),Eve)&&s.removed(message(6),nobody(0))&&s.weakDeletions==1,"a moderator's removal taken back leaves the message removed for others");}
+    // C. A member without the right removes a bounded number of messages, and is told so.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")})};
+     for(int n=0;n<MaxWeakRemovals+5;++n)log<<by(Dave,100+n,{ops::removeMessage(message(1000+n))});
+     auto s=resolve(log,Owners);int mine=0;for(auto it=s.deletions.cbegin();it!=s.deletions.cend();++it)mine+=it->contains(Dave);
+     need(mine==MaxWeakRemovals&&s.weakAsked.value(Dave)==MaxWeakRemovals&&!s.deletions.contains(message(1000+MaxWeakRemovals)),"a member without the right fills the table of removals with as many as they sign");
+     need(!refusal(s,Dave,ops::removeMessage(message(5000)),9000).isEmpty()&&refusal(s,Bob,ops::removeMessage(message(5000)),9000).isEmpty()&&refusal(s,Eve,ops::removeMessage(message(5000)),9000).isEmpty(),"past their number of removals a member is not told, or someone else is refused");
+     log<<by(Dave,2000,{ops::restoreMessage(message(1000))});s=resolve(log,Owners);
+     need(refusal(s,Dave,ops::removeMessage(message(5000)),9000).isEmpty()&&s.weakAsked.value(Dave)==MaxWeakRemovals-1,"a removal taken back does not give its place back");}
+    // C. The table full of such removals still takes a moderator's, and an owner's picture carries it first.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")}),by(Bob,50,{ops::removeMessage(message(7))})};
+     qint64 at=100;for(int who=0;who<MaxWeakDeletions/MaxWeakRemovals;++who)for(int n=0;n<MaxWeakRemovals;++n)log<<by(nobody(who),at++,{ops::removeMessage(message(100000+who*1000+n))});
+     log<<by(nobody(99),at++,{ops::removeMessage(message(900000))})<<by(Bob,at++,{ops::removeMessage(message(8))});
+     const auto s=resolve(log,Owners);
+     need(s.weakDeletions==MaxWeakDeletions&&!s.deletions.contains(message(900000)),"the room of the removals signed without the right has no end");
+     need(s.removed(message(8),Eve)&&s.removed(message(7),Eve),"a table full of removals signed without the right refuses a moderator's");
+     bool oldest=false,latest=false;int carried=0;
+     for(const auto op:pictureOps(s,at,MaxPictureDeletions)){const auto o=op.toObject();if(o.value("t")!="del")continue;++carried;oldest|=o.value("id")==message(7);latest|=o.value("id")==message(8);}
+     need(carried==MaxPictureDeletions&&oldest&&latest,"removals signed without the right push a moderator's out of an owner's picture");}
+    // More sanctions than a member keeps: the oldest time leaves, nothing written between two is hidden for it.
+    {QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator")})};
+     for(int n=0;n<MaxPastSpans+3;++n)log<<by(Bob,1000+n*100,{ops::ban(Dave,"",1000+n*100)})<<by(Bob,1050+n*100,{ops::lift(Dave,true)});
+     const auto s=resolve(log,Owners);
+     need(s.past.value(Dave).size()==MaxPastSpans&&s.shows(message(1),Dave,"global",1075)&&!s.shows(message(1),Dave,"global",1000+(MaxPastSpans+2)*100+20)&&s.shows(message(1),Dave,"global",1020),
+          "past the number of times kept for a member, what was written between two sanctions is hidden");}
+}
+// The method the audit asked for: the same decisions reach several Horizons in orders drawn at random, some of them
+// twice, each Horizon stopping at moments drawn at random to compute, save and forget what an owner's picture
+// replaces, exactly as the service does. At the end all of them must hold the same chat as a Horizon that read
+// everything in order. (Matrix reaches this by judging each decision against the ones it names as its authority and
+// by sorting what conflicts; here the decisions are sorted by date then by name, and a picture closes the past.)
+struct Horizon{
+    QHash<QString,Event> known;State state=resolve({},Owners);
+    void receive(const Event& e){
+        if(known.contains(e.id))return;
+        const bool vote=carriesVote(e)&&Owners.contains(e.author);
+        if(!vote&&(e.snapParts>0?e.snapAt<state.snapshotAt:e.time<=state.snapshotAt))return;   // what a picture already replaced is not read
+        known.insert(e.id,e);}
+    void think(){
+        state=resolve(QVector<Event>(known.cbegin(),known.cend()),Owners);
+        QSet<QString> words;for(const auto& word:state.words)words.insert(word.event);
+        for(auto it=known.begin();it!=known.end();){
+            const bool part=it->snapParts>0&&state.snapshotAt>0&&it->snapAt==state.snapshotAt&&it->snapId==state.snapshotId&&state.owners.contains(it->author);
+            const bool old=state.snapshotAt>0&&!part&&(it->snapParts>0?it->snapAt<state.snapshotAt:it->time<=state.snapshotAt)&&!words.contains(it.key());
+            if(old)it=known.erase(it);else ++it;}}
+};
+static QByteArray told(const State& s){
+    QStringList lines;for(const auto op:pictureOps(s,1000000,MaxPictureDeletions))lines<<QString::fromUtf8(QJsonDocument(op.toObject()).toJson(QJsonDocument::Compact));
+    for(const auto& word:s.words)lines<<"word "+word.voter+word.target+word.event+(word.standing?"+":"-");
+    for(auto it=s.ousted.cbegin();it!=s.ousted.cend();++it)lines<<"ousted "+it.key()+QString::number(it->from);
+    for(const auto& code:s.owners)lines<<"owner "+code;
+    for(const auto& who:{Ann,Bob,Carl,Dave,Eve})lines<<"levels "+who+QString::number(s.level(who,perm::Ban))+"/"+QString::number(s.level(who,perm::Roles))+"/"+QString::number(s.rank(who))
+        +(s.removed(message(1),Eve)?" r":" -")+(s.shows(message(2),who,"global",75)?" s":" -")+(s.shows(message(3),who,"global",260)?" s":" -");
+    lines.sort();return lines.join('\n').toUtf8();
+}
+static void everyoneAgrees(){
+    QVector<Event> all;
+    const auto pictured=[&](const QString& author,qint64 at,const QString& id){
+        QVector<Event> until;for(const auto& e:all)if(e.snapParts>0?e.snapAt<=at:e.time<=at)until<<e;
+        const auto cut=parts(pictureOps(resolve(until,Owners),at));
+        for(int i=0;i<cut.size();++i){auto e=by(author,at+1+i,cut[i]);e.snapId=id;e.snapParts=cut.size();e.snapIndex=i;e.snapAt=at;all<<e;}};
+    Room lounge{"lounge","Lounge",{},{},10};lounge.rules.insert("everyone",Rule{{},{perm::Send}});lounge.rulesSince=90;lounge.reactSince=90;
+    all<<by(Alex,10,{ops::role(role("helper","Helper",50,{})),ops::grant(Ann,"administrator"),ops::grant(Bob,"moderator")})
+       <<by(Bob,20,{ops::ban(Eve,"spam",20)})<<by(Carl,30,{ops::ban(Dave,"",30)})<<by(Ann,40,{ops::grant(Carl,"moderator")})
+       <<by(Carl,50,{ops::timeout(Dave,50,100000)})<<by(Bob,60,{ops::removeMessage(message(1))})<<by(Robert,70,{ops::oust(Ben,70)})
+       <<by(Bob,80,{ops::lift(Eve,true)})<<by(Alex,90,{ops::room(lounge)})<<by(Robert,100,{ops::unoust(Ben)})
+       <<by(Ann,110,{ops::revoke(Bob,"moderator")})<<by(Carl,120,{ops::lift(Dave,false)});
+    pictured(Alex,125,"one");
+    all<<by(Bob,140,{ops::ban(Dave,"",140)})<<by(Carl,150,{ops::ban(Eve,"again",150)})<<by(Alex,160,{ops::oust(Ben,160)})<<by(Robert,170,{ops::oust(Ben,170)})
+       <<by(Ben,180,{ops::grant(Dave,"administrator")})<<by(Alex,190,{ops::unoust(Ben)})<<by(Ann,200,{ops::removeRole("helper")})<<by(Carl,210,{ops::wipe(Eve,205)});
+    pictured(Robert,215,"two");
+    all<<by(Carl,230,{ops::restore(Eve)})<<by(Ann,240,{ops::grant(Dave,"helper")})<<by(Carl,250,{ops::timeout(Dave,250,300)})<<by(Carl,270,{ops::lift(Eve,true)})
+       <<by(Alex,280,{ops::pin("global",message(2))})<<by(Bob,290,{ops::removeMessage(message(2))})<<by(Ann,300,{ops::grant(Bob,"moderator")});
+    const auto reference=resolve(all,Owners);const auto wanted=told(reference);
+    need(reference.snapshotAt==215&&!reference.banned(Eve)&&!reference.shows(message(9),Eve,"global",160)&&reference.level(Bob,perm::Ban)==100,"the trial's history ends as written: second picture in force, ban lifted, its time kept, role given back");
+    std::mt19937 dice(20261224);int thoughts=0;
+    for(int trial=0;trial<60;++trial)for(int machine=0;machine<3;++machine){
+        QVector<Event> post=all;post+=all;std::shuffle(post.begin(),post.end(),dice);
+        Horizon h;for(const auto& e:post){h.receive(e);if(dice()%6==0){h.think();++thoughts;}}
+        h.think();
+        if(told(h.state)!=wanted){std::cerr<<"FAIL a Horizon that read the same decisions in another order ends with another chat (trial "<<trial<<")\n--- wanted\n"<<wanted.constData()<<"\n--- got\n"<<told(h.state).constData()<<'\n';std::exit(1);}
+        // Everything once more, after the end: nothing a picture replaced comes back.
+        for(const auto& e:all)h.receive(e);h.think();
+        need(told(h.state)==wanted,"the same decisions, in any order, twice, with stops: every Horizon ends with the same chat");}
+    need(thoughts>500,"the Horizons of the trial did stop on the way");
+}
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
-    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();newcomerAndCutHistory();olderHorizons();malformed();fastEnough();
+    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();reactions();newcomerAndCutHistory();olderHorizons();malformed();rightsOnTheDay();removalsHold();everyoneAgrees();fastEnough();
     std::cout<<"PASS chat governance: owners, roles, channels, sanctions, removals; order, replay, withdrawn rights, newcomers, cut history, older versions, forgery; checks="<<checks<<'\n';
 }

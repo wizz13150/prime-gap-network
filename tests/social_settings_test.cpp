@@ -4,6 +4,8 @@
 // With --render <folder>, saves a picture of every page.
 #include "social/social_governance.h"
 #include "ui/social_access_dialog.h"
+#include <QHeaderView>
+#include <QThread>
 #include <QApplication>
 #include <QPainter>
 #include <QMenu>
@@ -170,6 +172,8 @@ int main(int argc,char** argv){
         expect(w.get<QPushButton>("pgn-social-unban")->isVisible()&&!w.get<QPushButton>("pgn-social-ban")->isVisible(),"A banned member is still offered a ban instead of its lifting");
         // The same sanction, seen and lifted from the list of bans.
         w.page(3);auto* table=w.get<QTableWidget>("pgn-social-sanctions");expect(table->rowCount()==1&&table->item(0,0)->text()=="gapfan"&&table->item(0,1)->text()=="Ban"&&table->item(0,4)->text()=="advertising","The bans in force are not listed");
+        // The page was filled while the roles were shown: its header still goes to the end of the table.
+        expect(table->horizontalHeader()->length()>=table->viewport()->width()-2,"The header of the bans stops before the end of the table");
         table->selectRow(0);QApplication::processEvents();w.click("pgn-social-lift");w.arrive();expect(!world.state->banned(guest)&&table->rowCount()==0,"A ban cannot be lifted from the list");
         w.page(4);auto* log=w.get<QTableWidget>("pgn-social-log");bool named=false;for(int r=0;r<log->rowCount();++r)named|=log->item(r,2)->text().contains("gapfan");
         expect(log->rowCount()>=6&&log->item(0,1)->text()=="Wizz"&&named,"The log does not tell who decided what, latest first, with names");
@@ -249,6 +253,26 @@ int main(int argc,char** argv){
         w.dialog->openMember(member('e'));w.click("pgn-social-ban");QApplication::processEvents();sure=nullptr;for(auto* box:w.dialog->findChildren<QMessageBox*>("pgn-social-confirm"))if(box->isVisible())sure=box;expect(sure,"Banning asks nothing");
         sure->findChild<QPushButton*>("pgn-social-confirm-yes")->click();w.arrive();expect(slips.state->banned(member('e'))&&!slips.state->wipes.contains(member('e')),"A ban without the box removed the member's messages");
     }
+    // ---- A removed message is put back from its line of the log, by the one who removed it and nobody else.
+    {
+        World chat({wizz,rob,ben});fill(chat);const QString mine(64,'1'),theirs(64,'2');
+        chat.decide(wizz,{gov::ops::removeMessage(mine)});chat.decide(dejan,{gov::ops::removeMessage(theirs)});
+        Opened w(chat,wizz);w.page(4);auto* log=w.get<QTableWidget>("pgn-social-log");auto* restore=w.get<QPushButton>("pgn-social-restore-message");
+        const auto lineOf=[&](const QString& id){for(int r=0;r<log->rowCount();++r)if(log->item(r,0)->data(Qt::UserRole).toString()==id)return r;return -1;};
+        const int own=lineOf(mine),other=lineOf(theirs);
+        expect(own>=0&&other>=0&&log->item(own,1)->text()=="Wizz"&&log->item(own,2)->text().startsWith("removed a message")&&log->item(other,1)->text()=="Dejan"&&log->item(other,2)->text().startsWith("removed a message"),"The log does not list the removed messages with who removed them");
+        expect(restore->isVisibleTo(w.dialog.get())&&!restore->isEnabled()&&!restore->toolTip().isEmpty(),"A message can be restored before its line is chosen, or the window does not say what to do");
+        log->selectRow(other);QApplication::processEvents();
+        expect(!restore->isEnabled()&&restore->toolTip().contains("Only the one who removed"),"A message removed by someone else is offered back, or the window does not say why not");
+        log->selectRow(lineOf(QString{}));QApplication::processEvents();expect(!restore->isEnabled(),"A line that removes no message offers to restore one");
+        const int asked=chat.asked.size();log->selectRow(own);QApplication::processEvents();w.click("pgn-social-restore-message");
+        expect(chat.asked.size()==asked+1&&!chat.asked.last().preview&&chat.asked.last().decisions.size()==1&&chat.asked.last().decisions[0].toObject().value("t").toString()=="del-"
+            &&chat.asked.last().decisions[0].toObject().value("id").toString()==mine,"Restoring a message does not sign the decision that takes its removal back");
+        w.arrive();expect(!chat.state->deletions.contains(mine)&&chat.state->deletions.contains(theirs),"A restored message is still removed, or another one came back with it");
+        const int kept=log->currentRow();
+        expect(log->item(0,2)->text().startsWith("restored a message")&&kept>0&&log->item(kept,0)->data(Qt::UserRole).toString()==mine&&log->item(kept,2)->text().startsWith("removed a message"),"The log does not tell that the message was restored, or lost the chosen line");
+        expect(!restore->isEnabled()&&restore->toolTip().contains("already taken back"),"A removal already taken back is still offered");
+    }
     // ---- Channels and categories.
     {
         Opened w(world,wizz);w.page(2);auto* rooms=w.get<QListWidget>("pgn-social-channel-list");const int shipped=rooms->count();
@@ -264,6 +288,16 @@ int main(int argc,char** argv){
         w.click("pgn-social-save-channel");w.arrive();room=world.state->rooms.value("mersenne");
         expect(world.state->allowedIn(mart,"mersenne",gov::perm::Send)&&!world.state->allowedIn(dejan,"mersenne",gov::perm::Send)&&world.state->allowedIn(wizz,"mersenne",gov::perm::Send)&&room.rulesSince>0,"\"Only chosen roles write here\" does not decide what it says");
         expect(w.get<QCheckBox>("pgn-social-channel-restricted")->isChecked()&&w.row("pgn-social-channel-writers","og")->checkState()==Qt::Checked,"A channel's write rule is not shown as saved");
+        // Only chosen roles react there, set apart from who writes: here moderators react and do not write.
+        expect(!w.get<QCheckBox>("pgn-social-channel-react-restricted")->isChecked()&&world.state->allowedIn(dejan,"mersenne",gov::perm::React),"A channel keeps reactions to some roles though nobody decided so");
+        const qint64 writeSince=room.rulesSince;QThread::msleep(3);
+        w.get<QCheckBox>("pgn-social-channel-react-restricted")->setChecked(true);auto* reactor=w.row("pgn-social-channel-reactors","moderator");expect(reactor,"Roles are not offered as those who react in a channel");reactor->setCheckState(Qt::Checked);
+        w.click("pgn-social-save-channel");w.arrive();room=world.state->rooms.value("mersenne");
+        expect(room.rules.value("everyone").deny==QStringList({gov::perm::React,gov::perm::Send})&&room.rules.value("moderator").allow==QStringList{gov::perm::React}&&room.rules.value("og").allow==QStringList{gov::perm::Send},"The two rules of a channel are not written each on its own");
+        expect(room.rulesSince==writeSince&&room.reactSince>writeSince,"Changing who reacts in a channel moved the start of the rule on who writes (what that rule hid would come back)");
+        expect(!world.state->reactRefusal(mart,"mersenne",room.rulesSince+1).isEmpty()&&world.state->reactRefusal(wizz,"mersenne",room.rulesSince+1).isEmpty()&&world.state->allowedIn(mart,"mersenne",gov::perm::Send),"\"Only chosen roles react here\" does not decide what it says");
+        expect(w.get<QCheckBox>("pgn-social-channel-react-restricted")->isChecked()&&w.row("pgn-social-channel-reactors","moderator")->checkState()==Qt::Checked&&w.row("pgn-social-channel-reactors","og")->checkState()==Qt::Unchecked
+            &&w.get<QCheckBox>("pgn-social-channel-restricted")->isChecked()&&w.row("pgn-social-channel-writers","og")->checkState()==Qt::Checked,"A channel's rules are not shown as saved");
         // Rename, reorder.
         w.pick("pgn-social-channel-list","c:mining");w.type("pgn-social-channel-name","rigs");w.click("pgn-social-save-channel");w.arrive();expect(world.state->rooms.value("mining").name=="rigs","A channel cannot be renamed");
         const auto first=gov::siblings(*world.state,"mining").first().id;expect(first=="global","The shipped order is not the starting order");

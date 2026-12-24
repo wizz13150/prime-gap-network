@@ -121,7 +121,7 @@ int main(int argc,char** argv){
     world.say(dejan,QString::fromUtf8(":gold: :theorem: \U0001F44F"),2);
     // Reactions under two messages, as the node counts them.
     for(const auto& said:std::as_const(world.messages)){
-        if(said.body.startsWith("Well done!"))world.under[said.id]={{QString::fromUtf8("\U0001F389"),"Rob44444uk, Benxy, Dejan",QString("3"),false},{QString::fromUtf8("\U0001F44D"),"ATH, mart",QString("2"),false}};
+        if(said.body.startsWith("Well done!"))world.under[said.id]={{QString::fromUtf8("\U0001F389"),"Rob44444uk, Benxy, Dejan",QString("3"),false,{rob,ben,dejan},{"Rob44444uk","Benxy","Dejan"}},{QString::fromUtf8("\U0001F44D"),"ATH, mart",QString("2"),false,{ath,mart},{"ATH","mart"}}};
         if(said.body.startsWith("Thanks! Happy"))world.under[said.id]={{QString::fromUtf8("\U0001F525"),"You, Dejan, ATH, Benxy",QString("4"),true},{":gold:","Rob44444uk",QString("1"),false},{":gap:","mart, Dejan",QString("2"),false}};}
     world.messages.last().parents={world.messages[world.messages.size()-2].id};   // an answer: the excerpt above it shows its emoji as pictures too
     const QString spam=world.messages[4].id,pinned=world.messages[0].id;
@@ -132,19 +132,24 @@ int main(int argc,char** argv){
     Services services;
     services.read=[&](ReadRequest request,Services::Reply done){if(request.section==Section::Chat)done(world.chat(request),{});else done({},"Not part of these pictures");};
     services.govern=[&](GovernRequest request,std::function<void(GovernResult)> done){
-        if(!request.preview){world.decide(request.identity.subject,request.decisions);for(const auto op:request.decisions)asked<<op.toObject().value("t").toString();}
+        if(!request.preview){world.decide(request.identity.subject,request.decisions);for(const auto op:request.decisions)asked<<op.toObject().value("t").toString();
+            // A reaction taken down by a moderator: it leaves the count, as the node would say a moment later.
+            for(const auto op:request.decisions){const auto o=op.toObject();if(o.value("t").toString()!="noreact")continue;auto& list=world.under[o.value("id").toString()];
+                for(int n=0;n<list.size();++n){if(list[n].id!=o.value("e").toString())continue;const int at=int(list[n].who.indexOf(o.value("m").toString()));if(at<0)break;
+                    list[n].who.removeAt(at);list[n].names.removeAt(at);list[n].label=(list[n].selected?QString("You, "):QString{})+list[n].names.join(", ");list[n].count=QString::number(list[n].count.value_or("1").toInt()-1);
+                    if(list[n].count==QString("0"))list.remove(n);break;}}}
         done({request.identity,request.requestId,true,{},{}});};
     // An edit: the new text answers the message and starts with the mark, as the service folds it.
     services.linkPreview=[&](QString,std::function<void(std::optional<LinkPreview>)> done){world.linkTold=std::move(done);};   // the page answers when the capture says so
     services.sendChat=[&](SendRequest request,std::function<void(SendResult)> done){
         if(request.bbcode.startsWith(chatEditMark())&&!request.parents.isEmpty())world.edits.insert(request.parents.first(),request.bbcode.mid(chatEditMark().size()).trimmed());
-        else if((request.bbcode.startsWith(chatReactMark())||request.bbcode.startsWith(chatUnreactMark()))&&!request.parents.isEmpty()){   // the reader's own reaction, counted as the node would
-            const bool on=request.bbcode.startsWith(chatReactMark());const auto emoji=request.bbcode.mid((on?chatReactMark():chatUnreactMark()).size());auto& list=world.under[request.parents.first()];int found=-1;
+        else if(request.side&&!chatReactions(request.bbcode).isEmpty())for(const auto& mark:chatReactions(request.bbcode)){   // the reader's own reactions, counted as the node would
+            const bool on=mark.on;const auto emoji=mark.emoji;auto& list=world.under[mark.message];int found=-1;
             for(int n=0;n<list.size();++n)if(list[n].id==emoji)found=n;
             if(on&&found<0)list.append({emoji,"You",QString("1"),true});
-            else if(on&&!list[found].selected){list[found].selected=true;list[found].count=QString::number(list[found].count.value_or("0").toInt()+1);}
+            else if(on&&!list[found].selected){list[found].selected=true;list[found].count=QString::number(list[found].count.value_or("0").toInt()+1);list[found].label="You, "+list[found].label;}
             else if(!on&&found>=0&&list[found].selected){const int left=list[found].count.value_or("1").toInt()-1;if(left<=0)list.remove(found);else{list[found].selected=false;list[found].count=QString::number(left);}}}
-        else world.say(request.identity.subject,request.bbcode,0);
+        else if(!request.side)world.say(request.identity.subject,request.bbcode,0);   // a preview travels beside the channel: no message more
         asked<<"sent";done({request.identity,request.channel,request.requestId,SendOutcome::Posted,QString(64,'9'),{}});};
     ui::SocialView view(temp.filePath("drafts.json"),services);view.resize(1366,768);view.show();view.setIdentity({QString(64,'a'),wizz});view.selectSection(Section::Chat);
     for(int i=0;i<20;++i)app.processEvents();
@@ -258,21 +263,33 @@ int main(int argc,char** argv){
      const QPointF p=at.center(),global=list->viewport()->mapToGlobal(p);
      QMouseEvent press(QEvent::MouseButtonPress,p,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&press);
      QMouseEvent release(QEvent::MouseButtonRelease,p,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&release);for(int i=0;i<20;++i)app.processEvents();
-     need(asked.last()=="sent","A click on a reaction signs nothing");list->clearSelection();list->setCurrentItem(nullptr);
+     const int signedBefore=int(asked.count("sent"));view.flushReactions();for(int i=0;i<20;++i)app.processEvents();
+     need(asked.count("sent")==signedBefore+1&&asked.last()=="sent","A click on a reaction signs nothing, or signs before the reader has finished");list->clearSelection();list->setCurrentItem(nullptr);
      QHoverEvent over(QEvent::HoverMove,p,global,QPointF(-1,-1));QApplication::sendEvent(list->viewport(),&over);
      QMouseEvent move(QEvent::MouseMove,p,global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(list->viewport(),&move);for(int i=0;i<10;++i)app.processEvents();
-     save("chat-22-reactions");}
+     save("chat-22-reactions");
+     // A moderator takes down someone else's reaction: a right click on the cell, then the member's name.
+     {const QPoint spot=chat->reactionRectOf(target,thumb).center();QContextMenuEvent event(QContextMenuEvent::Mouse,spot,list->viewport()->mapToGlobal(spot));QApplication::sendEvent(list->viewport(),&event);for(int i=0;i<10;++i)app.processEvents();
+      QMenu* opened=nullptr;for(auto* each:view.findChildren<QMenu*>("pgn-social-context-0"))if(each->isVisible())opened=each;need(opened,"A right click on a reaction opens no menu");
+      QMenu* whose=nullptr;QAction* entry=nullptr;for(auto* action:opened->actions())if(action->menu()&&action->menu()->objectName()=="pgn-social-remove-reaction"){whose=action->menu();entry=action;}
+      need(whose&&whose->actions().size()==2&&whose->actions()[0]->text()=="ATH"&&whose->actions()[1]->text()=="mart","The menu of a reaction does not name the members a moderator may take it from");
+      opened->setActiveAction(entry);whose->popup(opened->mapToGlobal(opened->actionGeometry(entry).topRight()));whose->setActiveAction(whose->actions()[1]);for(int i=0;i<10;++i)app.processEvents();
+      save("chat-26-retirer-une-reaction",{opened,whose});
+      const int decided=int(asked.size());whose->actions()[1]->trigger();whose->hide();opened->hide();for(int i=0;i<30;++i)app.processEvents();
+      need(asked.size()>decided&&asked.contains("noreact"),"Choosing a member in the menu of a reaction decides nothing");
+      bool gone=false;for(const auto& r:world.under.value(target))if(r.id==thumb)gone=!r.who.contains(mart)&&r.who.contains(ath);need(gone,"The reaction a moderator took down still counts");
+      view.refresh();for(int i=0;i<20;++i)app.processEvents();save("chat-27-reaction-retiree");}}
     // A link's card under its message.
     {QString linked;for(const auto& said:std::as_const(world.messages))if(said.body.contains("https://www.youtube.com/"))linked=said.id;
      auto* chat=static_cast<ui::SocialChatList*>(list);for(int r=0;r<list->count();++r)if(list->item(r)->data(Qt::UserRole).toString()==linked)list->scrollToItem(list->item(r),QAbstractItemView::PositionAtCenter);
      for(int i=0;i<10;++i)app.processEvents();need(!chat->previewRectOf(linked).isEmpty()&&list->viewport()->rect().intersects(chat->previewRectOf(linked)),"The card of a link is not on screen");
      QEvent away(QEvent::Leave);QApplication::sendEvent(list->viewport(),&away);for(int i=0;i<10;++i)app.processEvents();   // the pointer is on no message
      save("chat-23-apercu-de-lien");list->scrollToBottom();for(int i=0;i<10;++i)app.processEvents();
-     // The same card being prepared, then ready above the box, before the message is sent.
+     // A link being written: one line says that its preview will be added at sending; no page is asked before.
      auto* draft=view.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");auto* bar=view.findChild<QWidget*>("pgn-social-link-bar");need(draft&&bar,"The box has no place for a link's preview");
      draft->setPlainText("Worth watching before tonight: https://www.youtube.com/watch?v=PGNgap41");QElapsedTimer clock;clock.start();while(clock.elapsed()<1500&&!bar->isVisible())app.processEvents();
-     need(bar->isVisible()&&world.linkTold,"The page of the link is not being read");clock.restart();while(clock.elapsed()<700)app.processEvents();save("chat-24-apercu-lecture-de-la-page");
-     world.linkTold(world.cards.value(linked));world.linkTold=nullptr;clock.restart();while(clock.elapsed()<700)app.processEvents();save("chat-25-apercu-avant-envoi");
+     clock.restart();while(clock.elapsed()<1500)app.processEvents();
+     need(bar->isVisible()&&!world.linkTold,"The line about a link's preview is missing, or the page of a link is asked before its message is sent");save("chat-24-apercu-annonce-avant-envoi");
      draft->clear();clock.restart();while(clock.elapsed()<1100)app.processEvents();need(!bar->isVisible(),"The preview stays above an empty box");}
     // The actions on the message under the pointer: answer, correct one's own, the rest of its menu.
     {auto* chat=static_cast<ui::SocialChatList*>(list);QString mine;for(int r=0;r<list->count();++r)if(list->item(r)->data(ui::AuthorIdRole).toString()==wizz&&!list->item(r)->data(Qt::UserRole).toString().startsWith("pending:"))mine=list->item(r)->data(Qt::UserRole).toString();

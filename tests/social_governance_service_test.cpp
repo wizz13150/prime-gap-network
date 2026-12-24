@@ -12,6 +12,7 @@
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QThread>
@@ -350,6 +351,32 @@ int main(int argc,char** argv){
    expect(waitFor([&]{const auto g=chat(service,mineNow).governance;return g->roles.contains("og")&&!g->owner(owner);}),"What the old code had decided is not taken over by the new one");
    service.stop();
   }
+  // More miners in the ranking than the registry of names reads (500): the owners are found all the same, by the
+  // identity written in Horizon, and a code that two miners claim speaks for neither.
+  {
+   QTemporaryDir room;expect(room.isValid(),"No folder for the crowded ranking");
+   auto crowded=mined;crowded.decisionsFile=room.filePath("decisions.json");int pagesAsked=0;bool claimedTwice=false;
+   const auto wide=[&](ReadRequest request,Services::Reply done){
+    ++pagesAsked;const int total=620,first=request.cursor.toInt(),last=qMin(total,first+qMax(1,request.limit));
+    Snapshot s;s.identity=request.identity;s.section=request.section;s.window=request.window;s.authenticated=true;s.source="Trial registry";s.observedUtc=QDateTime::currentDateTimeUtc();
+    const Provenance from{request.identity.genesis,"Trial registry",QDateTime::currentDateTimeUtc(),true};
+    for(int i=first;i<last;++i){Miner m;m.id=QString("%1").arg(i+16,64,16,QChar('0'));m.name=QString("Miner %1").arg(i);
+     PublicIdentity p;p.operatorId=m.id;p.displayName="Somebody";p.aliasesComplete=true;p.provenance=from;
+     p.signingScripts=i==580?QStringList{anchor,owner}:i==610&&claimedTwice?QStringList{owner}:QStringList{"0014"+QString("%1").arg(i+16,40,16,QChar('0'))};
+     if(i==42)p.aliasesComplete=false;   // one miner whose list of codes is not complete stops nothing
+     m.publicIdentity=p;s.miners.append(m);}
+    if(last<total)s.nextCursor=QString::number(last);
+    LeaderboardPeriod period;period.anchor=QString(64,'c');period.height=10;period.total=total;s.leaderboardPeriod=period;done(s,{});};
+   {Node other;CoreSocialService service(crowded,other.crypto(),other.rpc(),room.filePath("outbox.json"));service.leaderboard=wide;service.start();
+    expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(owner)&&v.governance->ownerOf(owner)==anchor;},40000),"With more miners than the registry of names reads, the owners written in Horizon are not found");
+    expect(pagesAsked>=7&&!chat(service,me).governance->owner(stranger)&&!chat(service,me).governance->owner("0014"+QString("%1").arg(16,40,16,QChar('0'))),"The owners of a crowded ranking are not exactly the codes of the miner written in Horizon");
+    service.stop();}
+   claimedTwice=true;QTemporaryDir second;expect(second.isValid(),"No second folder for the crowded ranking");crowded.decisionsFile=second.filePath("decisions.json");
+   {Node other;CoreSocialService service(crowded,other.crypto(),other.rpc(),second.filePath("outbox.json"));service.leaderboard=wide;service.start();
+    expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(anchor);},40000),"The owner miner of a crowded ranking is not found when one of its codes is disputed");
+    expect(!chat(service,me).governance->owner(owner),"A chat code that two miners claim speaks for an owner");
+    service.stop();}
+  }
  }
  // ---- Profile pictures: chosen from a file, signed, carried by the node, kept on disk, read back from there. ----
  {
@@ -557,49 +584,123 @@ int main(int argc,char** argv){
    service.stop();
   }
  }
- // Reactions under a message: counted for each emoji from each member's latest word, never listed as messages,
- // never counted as unread; a banned member's count for nothing; the reader's own are told apart.
+ // Reactions under a message: written beside the channel, several in one signed message; counted for each emoji
+ // from each member's latest word, never listed as messages, never unread, and no reader signs a receipt for them; a
+ // banned member's count for nothing; the reader's own are told apart; a moderator takes down someone else's.
  {Node relay;QTemporaryDir place;expect(place.isValid(),"No folder for the reactions");
   const QString ann="0014"+QString(40,'a'),bob="0014"+QString(40,'b'),cat="0014"+QString(40,'c');
   CoreSocialContext reader{{relay.genesis,ann},"fixture-A",QString(32,'a'),"global","Isolated test"};reader.owners={ann};reader.ownerMiners.clear();reader.decisionsFile=place.filePath("chat/decisions.json");
-  const qint64 t=QDateTime::currentMSecsSinceEpoch()-600000;const QString up=QString::fromUtf8("\U0001F44D"),fire=QString::fromUtf8("\U0001F525");
+  const qint64 t=QDateTime::currentMSecsSinceEpoch()-600000;const QString up=QString::fromUtf8("\U0001F44D"),fire=QString::fromUtf8("\U0001F525"),side=chatSideChannel("global");
   const auto first=eventBy(relay,bob,"global","A new maximal gap",t),second=eventBy(relay,cat,"global","Well done",t+1000);relay.add(first);relay.add(second);
-  const QString target=idOf(first);
-  relay.add(eventBy(relay,bob,"global",chatReactMark()+up,t+2000,{target}));
-  relay.add(eventBy(relay,cat,"global",chatReactMark()+up,t+3000,{target}));
-  relay.add(eventBy(relay,cat,"global",chatReactMark()+fire,t+4000,{target}));
-  relay.add(eventBy(relay,cat,"global",chatReactMark()+":gap:",t+5000,{target}));
-  const auto words=eventBy(relay,cat,"global",chatReactMark()+" hello there",t+6000,{target});relay.add(words);   // words after the mark: an ordinary answer
-  relay.add(eventBy(relay,bob,"global",chatReactMark()+fire,t+7000));                                             // answers nothing: an ordinary message
+  const QString target=idOf(first),other=idOf(second);
+  const auto marks=[](std::initializer_list<ReactionMark> list){return chatReactionsText(QVector<ReactionMark>(list));};
+  relay.add(eventBy(relay,bob,side,marks({{target,up,true}}),t+2000));
+  // Five reactions in one signed message; on the second message one is added and taken back: the last word wins.
+  relay.add(eventBy(relay,cat,side,marks({{target,up,true},{target,fire,true},{target,":gap:",true},{other,fire,true},{other,fire,false}}),t+3000));
+  const auto words=eventBy(relay,cat,"global",marks({{target,up,true}}),t+6000);relay.add(words);          // written in the channel itself: an ordinary message
+  relay.add(eventBy(relay,bob,side,marks({{target,fire,true}})+" hello",t+7000));                           // not only reactions: nothing of it counts
+  relay.add(eventBy(relay,bob,side,"Just words beside the channel",t+7500));
+  // Dated two minutes before the message it is put on (a way to slip under a ban or a rule decided since): not counted.
+  relay.add(eventBy(relay,cat,side,marks({{target,QString::fromUtf8("\u2B50"),true}}),t-120000));
   expect(chatReactionText(up)&&chatReactionText(":gap:")&&!chatReactionText("hello")&&!chatReactionText(up+" x")&&!chatReactionText(":Gap:")&&!chatReactionText("")&&!chatReactionText("[b]")&&!chatReactionText(QString::fromUtf8("\u00e9t\u00e9")),"What may be a reaction is not told from words");
+  {const auto read=chatReactions(marks({{target,up,true},{other,":gap:",false}}));
+   expect(read.size()==2&&read[0].message==target&&read[0].emoji==up&&read[0].on&&read[1].message==other&&read[1].emoji==":gap:"&&!read[1].on,"Reactions written together do not read back as they were");
+   QVector<ReactionMark> many;for(int n=0;n<ChatReactionMarks;++n)many.append({target,up.repeated(16),true});   // the longest a reaction may be
+   expect(chatReactionsText(many).size()<=4000&&chatReactions(chatReactionsText(many)).size()==ChatReactionMarks,"As many reactions as one message may hold do not fit in it");
+   many.append({target,up,true});
+   expect(chatReactions(chatReactionsText(many)).isEmpty()&&chatReactions(chatReactMark()).isEmpty()&&chatReactions(chatReactMark()+"+"+up+"@short").isEmpty()&&chatReactions(chatReactMark()+up+"@"+target).isEmpty()&&chatReactions("+"+up+"@"+target).isEmpty(),"A message that is not only reactions reads as reactions");}
   CoreSocialService service(reader,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
-  expect(waitFor([&]{return chat(service,reader.identity).entries.size()==4;},8000),"Reactions are listed as messages, or an answer that only looks like one is hidden");
+  expect(waitFor([&]{return chat(service,reader.identity).entries.size()==3;},8000),"Reactions are listed as messages, or a message of the channel that looks like reactions is hidden");
   const auto under=[](const Snapshot& snap,const QString& id){for(const auto& e:snap.entries)if(e.id==id)return e.reactions.value_or(QVector<Reaction>{});return QVector<Reaction>{};};
+  expect(waitFor([&]{return under(chat(service,reader.identity),target).size()==3;},8000),"Reactions written beside the channel are not under their message");
   auto s=chat(service,reader.identity);auto list=under(s,target);
-  expect(list.size()==3&&list[0].id==up&&list[0].count==QString("2")&&!list[0].selected&&list[1].id==fire&&list[1].count==QString("1")&&list[2].id==":gap:","Reactions are not counted per emoji, in the order they came");
-  expect(list.size()==3&&list[0].label.contains(", ")&&!list[0].label.contains("You")&&under(s,idOf(second)).isEmpty()&&shown(s,idOf(words)),"Who reacted is not told, or a message nobody reacted to has reactions");
-  // Unread: the two messages, the answer in words and the lone mark count; the four reactions do not.
+  expect(list.size()==3&&list[0].id==up&&list[0].count==QString("2")&&!list[0].selected&&list[1].id==fire&&list[1].count==QString("1")&&list[2].id==":gap:","Reactions are not counted per emoji, in the order they came (those signed together: in the order they were clicked)");
+  expect(list.size()==3&&list[0].label.contains(", ")&&!list[0].label.contains("You")&&list[0].who==QStringList{bob,cat}&&list[0].names.size()==2&&under(s,other).isEmpty()&&shown(s,idOf(words)),"Who reacted is not told, or a reaction taken back in the same message counts");
+  expect(s.chatReact&&s.chatReact->allowed,"An owner cannot react");
+  // Unread: the three messages count; nothing written beside the channel does.
   {ReadRequest request{Section::Chat,reader.identity};request.channel="mining";request.readMarks.insert("global",t-1);Snapshot seen;bool answered=false;
    service.services().read(request,[&](Snapshot got,QString){seen=std::move(got);answered=true;});waitFor([&]{return answered;},4000);
    int waiting=-1;if(seen.channels)for(const auto& room:*seen.channels)if(room.id=="global")waiting=room.unread;
-   expect(waiting==4,"Reactions count as unread messages");}
-  // The reader reacts, as the screen does: a signed message that answers the original.
-  const auto send=[&](const QString& text,const QString& request){auto sent=std::make_shared<bool>(false);service.services().sendChat({reader.identity,"global",request,text,{target}},[sent](SendResult r){if(r.outcome==SendOutcome::Posted||r.outcome==SendOutcome::Accepted)*sent=true;});return waitFor([sent]{return *sent;},8000);};
-  expect(send(chatReactMark()+up,"11111111-1111-4111-8111-111111111111"),"A reaction cannot be sent");
+   expect(waiting==3,"Reactions count as unread messages");}
+  // Receipts: one for each message of the channel, none for what is written beside it.
+  const auto receipts=[&relay,&side](bool beside){int n=0;for(const auto& r:relay.rows){const auto m=r.toObject().value("canonical_message").toString().toUtf8();if(!m.startsWith("PGN/SOCIAL/RECEIPT/1\n"))continue;
+    const bool there=QJsonDocument::fromJson(m.mid(m.indexOf('\n')+1)).object().value("channel").toString()==side;if(there==beside)++n;}return n;};
+  expect(waitFor([&]{return receipts(false)==3;},15000),"A message of the channel gets no reader's receipt");
+  QThread::msleep(200);QCoreApplication::processEvents();expect(receipts(true)==0,"A reader signs a receipt for reactions: each one would take two places of a relay");
+  // The reader reacts, as the screen does: one signed message beside the channel.
+  const auto send=[&](const QString& text,const QString& request){auto sent=std::make_shared<bool>(false);service.services().sendChat({reader.identity,"global",request,text,{},true},[sent](SendResult r){if(r.outcome==SendOutcome::Posted||r.outcome==SendOutcome::Accepted)*sent=true;});return waitFor([sent]{return *sent;},8000);};
+  expect(send(marks({{target,up,true}}),"11111111-1111-4111-8111-111111111111"),"A reaction cannot be sent");
   expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return !now.isEmpty()&&now[0].count==QString("3")&&now[0].selected;},8000),"The reader's reaction is not counted or not told apart");
-  list=under(chat(service,reader.identity),target);expect(!list.isEmpty()&&list[0].label.contains("You")&&chat(service,reader.identity).entries.size()==4,"The reader is not named among those who reacted, or the reaction became a message");
+  list=under(chat(service,reader.identity),target);expect(!list.isEmpty()&&list[0].label.contains("You")&&chat(service,reader.identity).entries.size()==3,"The reader is not named among those who reacted, or the reaction became a message");
+  {bool there=false;for(const auto& r:relay.rows){const auto m=r.toObject().value("canonical_message").toString().toUtf8();const auto o=QJsonDocument::fromJson(m.mid(m.indexOf('\n')+1)).object();there|=o.value("sender_script").toString()==ann&&o.value("channel").toString()==side&&o.value("parents").toArray().isEmpty();}
+   expect(there,"The reader's reaction is not written beside the channel");}
+  // Beside a channel, only reactions and previews: words are refused there before anything is signed.
+  {const int before=relay.submitted;bool refused=false;service.services().sendChat({reader.identity,"global","33333333-3333-4333-8333-333333333333","Hidden words",{},true},[&](SendResult r){refused=r.outcome==SendOutcome::Rejected;});
+   expect(waitFor([&]{return refused;},4000)&&relay.submitted==before,"Words can be sent beside a channel, where nobody reads them");}
   // Taking it back: the latest word of a member on an emoji is the one that counts.
-  QThread::msleep(5);expect(send(chatUnreactMark()+up,"22222222-2222-4222-8222-222222222222"),"A reaction cannot be taken back");
+  QThread::msleep(5);expect(send(marks({{target,up,false}}),"22222222-2222-4222-8222-222222222222"),"A reaction cannot be taken back");
   expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return !now.isEmpty()&&now[0].count==QString("2")&&!now[0].selected;},8000),"A reaction taken back still counts");
-  relay.add(eventBy(relay,cat,"global",chatUnreactMark()+fire,QDateTime::currentMSecsSinceEpoch(),{target}));
-  expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return now.size()==2&&now[0].id==up&&now[1].id==":gap:";},8000),"An emoji nobody keeps stays under the message");
+  relay.add(eventBy(relay,cat,side,marks({{target,fire,false}}),QDateTime::currentMSecsSinceEpoch()));
+  expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return now.size()==2&&now[0].id==up&&now[1].id==":gap:";},15000),"An emoji nobody keeps stays under the message");
+  // A moderator takes down someone else's reaction: no Horizon counts it any more. The member may react again later.
+  {const qint64 at=QDateTime::currentMSecsSinceEpoch();
+   expect(!govern(service,reader.identity,{gov::ops::removeReaction(target,ann,up,at)}).accepted,"One's own reaction is removed by a decision instead of a click");
+   expect(govern(service,reader.identity,{gov::ops::removeReaction(target,bob,up,at)}).accepted,"An owner cannot remove a member's reaction");
+   expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return now.size()==2&&now[0].id==up&&now[0].count==QString("1")&&now[0].who==QStringList{cat}&&now[1].id==":gap:";},15000),"A reaction a moderator removed still counts, or the reactions changed places");
+   QThread::msleep(20);relay.add(eventBy(relay,bob,side,marks({{target,up,true}}),QDateTime::currentMSecsSinceEpoch()));
+   expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return !now.isEmpty()&&now[0].id==up&&now[0].count==QString("2");},15000),"A member whose reaction was removed cannot react again");}
   // A member banned with their messages deleted: their reactions go with them.
   {const qint64 at=QDateTime::currentMSecsSinceEpoch();expect(govern(service,reader.identity,{gov::ops::ban(cat,{},at),gov::ops::wipe(cat,at)}).accepted,"An owner cannot ban");}
   expect(waitFor([&]{const auto now=under(chat(service,reader.identity),target);return now.size()==1&&now[0].id==up&&now[0].count==QString("1");},8000),"The reactions of a member whose messages were deleted still count");
+  // The right to react, set for a channel: from then on only the roles named there react; what was there stays.
+  {auto room=chat(service,reader.identity).governance->rooms.value("global");const qint64 at=QDateTime::currentMSecsSinceEpoch();
+   room.rules.insert("everyone",gov::Rule{{},{gov::perm::React}});room.reactSince=at;
+   expect(govern(service,reader.identity,{gov::ops::room(room)}).accepted,"An owner cannot keep the reactions of a channel to some roles");
+   const QString star=QString::fromUtf8("\u2B50");
+   QThread::msleep(20);relay.add(eventBy(relay,bob,side,marks({{target,star,true}}),QDateTime::currentMSecsSinceEpoch()));
+   const auto after=eventBy(relay,bob,"global","Still writing",QDateTime::currentMSecsSinceEpoch());relay.add(after);
+   expect(waitFor([&]{return shown(chat(service,reader.identity),idOf(after));},8000),"A channel closed to reactions is closed to messages too");
+   QThread::msleep(300);QCoreApplication::processEvents();auto now=chat(service,reader.identity);auto left=under(now,target);
+   expect(left.size()==1&&left[0].id==up&&left[0].count==QString("1")&&left[0].who==QStringList{bob},"A reaction made where its author may not react counts, or the ones made before the rule left");
+   expect(now.chatReact&&now.chatReact->allowed&&now.chatSend&&now.chatSend->allowed,"An owner no longer reacts where reactions are kept to some roles");
+   // The owner still reacts there, and it counts.
+   relay.add(eventBy(relay,ann,side,marks({{target,star,true}}),QDateTime::currentMSecsSinceEpoch()));
+   expect(waitFor([&]{const auto got=under(chat(service,reader.identity),target);return got.size()==2&&got[1].id==star&&got[1].selected;},8000),"An owner's reaction does not count where reactions are kept to some roles");}
   // More kinds than a message may hold: the first ones stay.
-  {const qint64 at=QDateTime::currentMSecsSinceEpoch();int n=0;
-   for(uint code=0x1F600;n<ChatReactionKinds+5;++code,++n)relay.add(eventBy(relay,bob,"global",chatReactMark()+QString::fromUcs4(reinterpret_cast<const char32_t*>(&code),1),at+n,{target}));
-   expect(waitFor([&]{return under(chat(service,reader.identity),target).size()==ChatReactionKinds;},8000),"A message holds more kinds of reactions than it may");}
+  {const qint64 at=QDateTime::currentMSecsSinceEpoch();QVector<ReactionMark> kinds;int n=0;
+   for(uint code=0x1F600;n<ChatReactionKinds+5;++code,++n)kinds.append({target,QString::fromUcs4(reinterpret_cast<const char32_t*>(&code),1),true});
+   relay.add(eventBy(relay,ann,side,chatReactionsText(kinds),at));
+   expect(waitFor([&]{const auto got=under(chat(service,reader.identity),target);return got.size()==ChatReactionKinds&&got[0].id==up;},8000),"A message holds more kinds of reactions than it may, or the first ones left");}
+  // Two clocks that disagree by half a minute: a reaction dated a little before its message still counts.
+  {relay.add(eventBy(relay,ann,side,marks({{target,":gap:",true}}),t-30000));   // a kind the reader never used: the oldest date puts it first
+   expect(waitFor([&]{const auto got=under(chat(service,reader.identity),target);return !got.isEmpty()&&got[0].id==":gap:"&&got[0].selected;},8000),"A reaction dated half a minute before its message, as a clock that runs behind dates it, is not counted");}
+  service.stop();
+ }
+ // Reactions in number: 3000 reactions by 75 members are 75 signed messages beside the channel, no receipt, and no
+ // message of the channel leaves this Horizon. (One signed message and one receipt each, as first written, were
+ // 6000 places on a relay that keeps 2000 for all channels together.)
+ {Node relay;QTemporaryDir place;expect(place.isValid(),"No folder for the many reactions");
+  const QString ann="0014"+QString(40,'a'),bob="0014"+QString(40,'b');
+  CoreSocialContext reader{{relay.genesis,ann},"fixture-A",QString(32,'a'),"global","Isolated test"};reader.owners={ann};reader.ownerMiners.clear();reader.decisionsFile=place.filePath("chat/decisions.json");
+  const qint64 t=QDateTime::currentMSecsSinceEpoch()-900000;const QString up=QString::fromUtf8("\U0001F44D"),side=chatSideChannel("global");
+  QStringList ids;for(int n=0;n<400;++n){const auto m=eventBy(relay,bob,"global",QString("Message %1").arg(n),t+n);relay.add(m);ids<<idOf(m);}
+  for(int member=0;member<75;++member){const QString who="0014"+QString("%1").arg(member+1,40,16,QChar('0'));QVector<ReactionMark> run;
+   for(int k=0;k<ChatReactionMarks;++k)run.append({ids[(member*ChatReactionMarks+k)%ids.size()],up,true});
+   relay.add(eventBy(relay,who,side,chatReactionsText(run),t+1000+member));}
+  CoreSocialService service(reader,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+  const auto all=[&]{int messages=0,reactions=0;QString cursor;
+   for(int page=0;page<8;++page){const auto got=chat(service,reader.identity,"global",cursor,100);messages+=int(got.entries.size());
+    for(const auto& e:got.entries)if(e.reactions)for(const auto& r:*e.reactions)reactions+=r.count.value_or("0").toInt();
+    if(got.nextCursor.isEmpty())break;cursor=got.nextCursor;}
+   return QPair<int,int>{messages,reactions};};
+  expect(waitFor([&]{return all()==QPair<int,int>{400,3000};},40000),"After 3000 reactions a message is missing, or reactions are");
+  int besideRows=0,besideReceipts=0;for(const auto& r:relay.rows){const auto m=r.toObject().value("canonical_message").toString().toUtf8();
+   if(QJsonDocument::fromJson(m.mid(m.indexOf('\n')+1)).object().value("channel").toString()!=side)continue;if(m.startsWith("PGN/SOCIAL/RECEIPT/1\n"))++besideReceipts;else ++besideRows;}
+  expect(besideRows==75&&besideReceipts==0,"3000 reactions take more than 75 places of a relay");
+  // How long the interface waits for one read of that channel (the read is answered on its thread): the shortest of twenty.
+  {qint64 best=-1;for(int n=0;n<20;++n){QElapsedTimer one;one.start();const auto got=chat(service,reader.identity,"global",{},100);const qint64 took=one.nsecsElapsed()/1000;if(got.entries.size()==100&&(best<0||took<best))best=took;}
+   std::printf("MEASURE one read of a channel of 400 messages under 3000 reactions: %lld microseconds\n",static_cast<long long>(best));std::fflush(stdout);
+   expect(best>=0&&best<100000,"Reading a channel under 3000 reactions holds the interface more than a tenth of a second");}
   service.stop();
  }
  // Link previews: the title, the description and a small picture a member's own Horizon read for a link of theirs.
@@ -607,7 +708,7 @@ int main(int argc,char** argv){
  {Node relay;QTemporaryDir place;expect(place.isValid(),"No folder for the previews");
   const QString ann="0014"+QString(40,'a'),bob="0014"+QString(40,'b'),cat="0014"+QString(40,'c');
   CoreSocialContext reader{{relay.genesis,ann},"fixture-A",QString(32,'a'),"global","Isolated test"};reader.owners={ann};reader.ownerMiners.clear();reader.decisionsFile=place.filePath("chat/decisions.json");
-  const qint64 t=QDateTime::currentMSecsSinceEpoch()-600000;const QString link="https://www.youtube.com/watch?v=abc123";
+  const qint64 t=QDateTime::currentMSecsSinceEpoch()-1500000;const QString link="https://www.youtube.com/watch?v=abc123",side=chatSideChannel("global");
   LinkPreview told;told.url=link;told.title="A record prime gap, explained";told.description="How the gap of merit 41 was found and checked.";told.site="YouTube";told.jpeg=QByteArray("\xff\xd8\xff\xe0",4)+QByteArray(900,'x');
   const QString carried=preview::encode(told);const auto back=preview::decode(carried);
   expect(!carried.isEmpty()&&carried.size()<=4000&&back&&back->url==link&&back->title==told.title&&back->description==told.description&&back->site==told.site&&back->jpeg==told.jpeg,"A preview does not come back as it was written");
@@ -622,10 +723,11 @@ int main(int argc,char** argv){
    expect(preview::holds("see "+link+" now",link)&&preview::holds("[url="+link+"]video[/url]",link)&&!preview::holds("see "+link+"extra",link)&&!preview::holds("nothing",link)&&preview::firstLink("a http://x.org b "+link+" c")==link&&preview::firstLink("no link").isEmpty(),"A link is not found in its message as a whole");
    expect(preview::holds("Watch "+link+".",link)&&preview::holds("("+link+"), right?",link)&&preview::firstLink("So ("+link+"), right?")==link&&!preview::holds("Watch "+link+".",link+"."),"A link is not cut as the conversation shows it");}
   const auto first=eventBy(relay,bob,"global","Look at this: "+link,t),second=eventBy(relay,cat,"global","No link in this one",t+1000),third=eventBy(relay,cat,"global","Mine: "+link,t+1500);relay.add(first);relay.add(second);relay.add(third);
-  relay.add(eventBy(relay,bob,"global",carried,t+2000,{idOf(first)}));     // by the author, for the link shown: holds
-  relay.add(eventBy(relay,bob,"global",carried,t+2500,{idOf(third)}));     // under someone else's message: nothing
-  relay.add(eventBy(relay,cat,"global",carried,t+3000,{idOf(second)}));    // the message shows no such link: nothing
-  auto other=told;other.title="Something else entirely";relay.add(eventBy(relay,cat,"global",preview::encode(other),t+3500,{idOf(first)}));   // someone else's words under bob's message: nothing
+  relay.add(eventBy(relay,bob,side,carried,t+2000,{idOf(first)}));     // by the author, for the link shown, beside the channel: holds
+  relay.add(eventBy(relay,bob,side,carried,t+2500,{idOf(third)}));     // under someone else's message: nothing
+  relay.add(eventBy(relay,cat,side,carried,t+3000,{idOf(second)}));    // the message shows no such link: nothing
+  auto other=told;other.title="Something else entirely";relay.add(eventBy(relay,cat,side,preview::encode(other),t+3500,{idOf(first)}));   // someone else's words under bob's message: nothing
+  relay.add(eventBy(relay,cat,side,carried,t+1500+11*60*1000,{idOf(third)}));   // by the author, but long after the message: a card is not changed days later
   const auto noise=eventBy(relay,cat,"global",chatPreviewMark()+"bm90IGEgcHJldmlldw==",t+4000,{idOf(first)});relay.add(noise);   // the mark without a preview: an ordinary message, seen by all
   CoreSocialService service(reader,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
   expect(waitFor([&]{return chat(service,reader.identity).entries.size()==4;},8000),"Previews are listed as messages, or a message that only bears their mark is hidden");
@@ -644,5 +746,108 @@ int main(int argc,char** argv){
   service.stop();
  }
  Q_UNUSED(late);
+ // ---- The search goes through the whole history kept on this computer, not only through the messages on screen:
+ // latest first, whatever the case, in one channel, fifty at most, and never what the rules hide. ----
+ {
+  QTemporaryDir place;expect(place.isValid(),"No temporary folder for the search");
+  const QString file=place.filePath("chat/chat-history.jsonl");
+  const auto kept=[&file]{QFile f(file);return f.open(QIODevice::ReadOnly)?int(f.readAll().count('\n')):0;};
+  CoreSocialContext keeper{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};keeper.owners={owner};keeper.ownerMiners.clear();keeper.decisionsFile=place.filePath("chat/decisions.json");
+  Node relay;CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+  expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open for the search");
+  expect(bool(service.services().searchChat),"The service offers no search of the history kept on this computer");
+  // The service says so while it reads its file, or writes it again: the search is then asked again, as the page does.
+  const auto search=[&](const QString& channel,const QString& text,int limit=50){
+   ChatSearchResult out;
+   for(int tries=0;tries<200;++tries){
+    auto got=std::make_shared<ChatSearchResult>();auto answered=std::make_shared<int>(0);
+    service.services().searchChat({channel,text,limit},[got,answered](ChatSearchResult result){*got=std::move(result);++*answered;});
+    expect(waitFor([answered]{return *answered>0;},8000)&&*answered==1,"A search is not answered, or is answered twice");
+    out=*got;if(out.error.isEmpty())break;waitFor([]{return false;},50);}
+   return out;};
+  const auto base=now()-600000;QStringList fillers;
+  const auto needle=eventBy(relay,og,"mining","The Twin Prime gap of block 7",base),plain=eventBy(relay,og,"mining","nothing to see",base+1),elsewhere=eventBy(relay,og,"global","twin prime, in another channel",base+2);
+  const auto slip=eventBy(relay,og,"mining","a tpyo here",base+3);
+  relay.add(needle);relay.add(plain);relay.add(elsewhere);relay.add(slip);
+  relay.add(eventBy(relay,og,"mining",chatEditMark()+"a corrected twin prime",base+4,{idOf(slip)}));
+  for(int i=0;i<60;++i){const auto m=eventBy(relay,stranger,"mining",QString("filler twin prime %1").arg(i),base+100+i);fillers<<idOf(m);relay.add(m);}
+  expect(waitFor([&]{return kept()==65;},30000),"The messages to search were not written on this computer");
+  auto found=search("mining","twin prime");
+  expect(found.error.isEmpty()&&found.hits.size()==50&&found.more,"A search does not stop at fifty messages, or does not say that older ones may match");
+  expect(found.hits.first().id==fillers[59]&&found.hits.first().authorId==stranger&&!found.hits.first().author.isEmpty()&&found.hits.first().excerpt=="filler twin prime 59"
+      &&found.hits.first().createdUtc.toMSecsSinceEpoch()==base+159&&found.hits.last().id==fillers[10],"The messages found are not the latest ones first, with their author, their date and their text");
+  found=search("mining","TWIN PRIME GAP");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(needle)&&found.hits[0].authorId==og&&found.hits[0].excerpt=="The Twin Prime gap of block 7"&&!found.more,"An old message is not found whatever the case of the words, or is found with others");
+  found=search("mining","filler",3);
+  expect(found.hits.size()==3&&found.more&&found.hits[0].id==fillers[59]&&found.hits[2].id==fillers[57],"A search does not stop at the number of messages asked");
+  found=search("mining","filler twin prime 5");
+  expect(found.hits.size()==11&&!found.more,"A search that reached the first message of the channel says that more may match");
+  found=search("global","twin prime");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(elsewhere),"A search leaves its channel, or misses the message of another one");
+  // A corrected message is found by what it says now, under the message itself; a correction is never a result.
+  found=search("mining","corrected twin");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(slip)&&found.hits[0].excerpt=="a corrected twin prime","A corrected message is not found by its latest text");
+  expect(search("mining","tpyo").hits.isEmpty(),"A corrected message is still found by words it no longer shows");
+  // A later "correction" signed by someone else takes nothing from the author's own.
+  relay.add(eventBy(relay,stranger,"mining",chatEditMark()+"words of somebody else",base+5,{idOf(slip)}));
+  expect(waitFor([&]{return kept()==66;},30000),"The correction signed by someone else was not written on this computer");
+  found=search("mining","corrected twin");
+  expect(found.hits.size()==1&&found.hits[0].id==idOf(slip)&&search("mining","words of somebody else").hits.isEmpty(),"A correction signed by someone else hides the author's own from the search, or is found as the message");
+  expect(search("mining","   ").hits.isEmpty()&&search("mining","no such words anywhere").hits.isEmpty(),"A search with nothing to find found something");
+  // What an owner removed is never found again; the others still are.
+  expect(govern(service,keeper.identity,{gov::ops::removeMessage(idOf(needle))}).accepted,"An owner cannot remove a message kept on this computer");
+  expect(waitFor([&]{return search("mining","twin prime gap").hits.isEmpty();},20000),"A removed message is still found by the search");
+  found=search("mining","nothing to see");expect(found.hits.size()==1&&found.hits[0].id==idOf(plain),"Removing one message hid another one from the search");
+  service.stop();
+ }
+ // ---- A removed message takes its correction with it, on the screen and in the file kept on this computer, and
+ // the correction never comes back alone: it holds the whole corrected text of the message. ----
+ {
+  QTemporaryDir place;expect(place.isValid(),"No temporary folder for the removed correction");
+  const QString file=place.filePath("chat/chat-history.jsonl");
+  const auto holds=[&file](const QString& words){QFile f(file);return f.open(QIODevice::ReadOnly)&&f.readAll().contains(words.toUtf8().toBase64());};
+  CoreSocialContext keeper{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};keeper.owners={owner};keeper.ownerMiners.clear();keeper.decisionsFile=place.filePath("chat/decisions.json");
+  const auto base=QDateTime::currentMSecsSinceEpoch()-600000;const QString corrected=chatEditMark()+"my corrected secret words";
+  Node relay;
+  const auto first=eventBy(relay,og,"mining","my first words",base),fix=eventBy(relay,og,"mining",corrected,base+1,{idOf(first)}),other=eventBy(relay,og,"mining","still here",base+2);
+  {CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+   expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open for the removed correction");
+   relay.add(first);relay.add(fix);relay.add(other);
+   expect(waitFor([&]{return holds("my first words")&&holds(corrected)&&holds("still here");},30000),"A message and its correction were not written on this computer");
+   expect(govern(service,keeper.identity,{gov::ops::removeMessage(idOf(first))}).accepted,"An owner cannot remove a corrected message");
+   expect(waitFor([&]{return !holds("my first words")&&!holds(corrected)&&holds("still here");},20000),"The correction of a removed message stays in the file kept on this computer, with the whole text of the message");
+   service.stop();}
+  // Another day: the relay has forgotten the message itself and still hands out its correction.
+  Node later;later.add(fix);later.add(other);
+  CoreSocialService again(keeper,later.crypto(),later.rpc(),place.filePath("outbox-2.json"));again.start();
+  expect(waitFor([&]{return shown(chat(again,keeper.identity,"mining"),idOf(other));},20000),"The chat did not read the relay again");
+  const auto alone=[&]{const auto page=chat(again,keeper.identity,"mining");for(const auto& e:page.entries)if(e.id==idOf(fix)||e.body.contains("corrected secret"))return true;return false;};
+  expect(waitFor([&]{return !alone();},20000),"The correction of a removed message shows alone once this computer no longer holds the message");
+  waitFor([]{return false;},1500);
+  expect(!alone(),"The correction of a removed message came back on the screen a moment later");
+  expect(waitFor([&]{return !holds(corrected);},20000),"The correction of a removed message is written again on this computer when a relay hands it out");
+  again.stop();
+ }
+ // ---- The file kept on this computer never passes its limit: the limit holds at every message added, in weight
+ // too, and it is the oldest messages that leave. ----
+ {
+  QTemporaryDir place;expect(place.isValid(),"No temporary folder for the weight of the history");
+  const QString file=place.filePath("chat/chat-history.jsonl");
+  const auto holds=[&file](const QString& words){QFile f(file);return f.open(QIODevice::ReadOnly)&&f.readAll().contains(words.toUtf8().toBase64());};
+  CoreSocialContext keeper{{node.genesis,owner},"fixture-A",QString(32,'a'),"global","Isolated test"};keeper.owners={owner};keeper.ownerMiners.clear();keeper.decisionsFile=place.filePath("chat/decisions.json");
+  keeper.historyBytes=24000;
+  Node relay;CoreSocialService service(keeper,relay.crypto(),relay.rpc(),place.filePath("outbox.json"));service.start();
+  expect(waitFor([&]{return chat(service,keeper.identity).authenticated;}),"The chat did not open for the weight of the history");
+  const auto base=QDateTime::currentMSecsSinceEpoch()-600000;const auto words=[](int n){return QString("weighty message %1 ").arg(n)+QString(300,'x');};
+  for(int n=0;n<30;++n)relay.add(eventBy(relay,og,"mining",words(n),base+n));
+  expect(waitFor([&]{return holds(words(29));},30000),"The first heavy messages were not written on this computer");
+  for(int n=30;n<90;++n)relay.add(eventBy(relay,og,"mining",words(n),base+n));
+  expect(waitFor([&]{const auto size=QFileInfo(file).size();return holds(words(89))&&size>0&&size<=24000;},40000),"The file kept on this computer passes its limit of weight while messages arrive");
+  waitFor([]{return false;},800);
+  expect(QFileInfo(file).size()<=24000&&holds(words(89))&&holds(words(80))&&!holds(words(0))&&!holds(words(20)),"Past its limit of weight, the file does not let its oldest messages go, or loses the latest");
+  const auto page=chat(service,keeper.identity,"mining");bool latest=false;for(const auto& e:page.entries)latest|=e.body.startsWith("weighty message 89 ");
+  expect(latest,"The latest message is no longer shown once the file has let its oldest messages go");
+  service.stop();
+ }
  std::printf("social governance service: %d checks passed\n",checks);return 0;
 }

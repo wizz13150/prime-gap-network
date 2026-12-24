@@ -1068,7 +1068,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto seenWorkPage=std::make_shared<bool>(false);
   // Until this node's service answers, the Core's page is completed by the last one the service gave (Alex, 22 Dec 2026).
   const auto lastWorkPage=std::make_shared<pgn::ui::RememberedWorkPage>(pgn::app::mutableDataRoot(root)+"/runtime/last-ticket-page.json",true);
-  const auto workReader=[&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
+  // A page of the Core of this computer, completed by the last one its service gave. Nobody else is asked.
+  const auto localPage=[&inspectWallet,lastWorkPage,goldOnlyTestnet](int offset,std::function<void(QJsonObject,QString)> done){
+   pgn::ui::readWalletTicketPage(inspectWallet,offset,[offset,lastWorkPage,goldOnlyTestnet,done=std::move(done)](QJsonObject page,QString error){
+    // The kept page is read from the disk beside the interface, once; the Core's page waits for it and is then shown.
+    if(goldOnlyTestnet&&offset==0&&error.isEmpty()){lastWorkPage->whenRead([lastWorkPage,page,done]{done(lastWorkPage->complete(page,QDateTime::currentSecsSinceEpoch()),{});});return;}
+    done(std::move(page),std::move(error));
+   });
+  };
+  const auto workReader=[localPage,&inspectWallet,&window,useLocalCore,goldOnlyTestnet,workGateway=goldOnlyTestnet?gatewayStatus:lightStatus,
                          seenWorkPage,lastWorkPage]
       (int offset,const QString& id,std::function<void(QJsonObject,QString)> consume,bool newestOnly=false){
    // Said to the diagnostics: which source served the page, and why the gateway did not when it did not.
@@ -1077,12 +1085,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     shell->setProperty("pgn_work_page_source",QString::fromLatin1(source));
     shell->setProperty("pgn_work_page_reason",reason);
    };
-   const auto local=[&inspectWallet,offset,id,lastWorkPage,goldOnlyTestnet](std::function<void(QJsonObject,QString)> done){
-    if(id.isEmpty())pgn::ui::readWalletTicketPage(inspectWallet,offset,[offset,lastWorkPage,goldOnlyTestnet,done=std::move(done)](QJsonObject page,QString error){
-     // The kept page is read from the disk beside the interface, once; the Core's page waits for it and is then shown.
-     if(goldOnlyTestnet&&offset==0&&error.isEmpty()){lastWorkPage->whenRead([lastWorkPage,page,done]{done(lastWorkPage->complete(page,QDateTime::currentSecsSinceEpoch()),{});});return;}
-     done(std::move(page),std::move(error));
-    });
+   const auto local=[localPage,&inspectWallet,offset,id,lastWorkPage](std::function<void(QJsonObject,QString)> done){
+    if(id.isEmpty())localPage(offset,std::move(done));
     else pgn::ui::readWalletTicketDetails(inspectWallet,id,[id,lastWorkPage,done=std::move(done)](QJsonObject ticket,QString error){
      if(!error.isEmpty())if(auto kept=lastWorkPage->ticket(id);!kept.isEmpty()){done(std::move(kept),{});return;}
      done(std::move(ticket),std::move(error));
@@ -1133,6 +1137,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto positions=frame.value("positions").toVariant().toString();
    return frame.value("work_role")=="search"&&!positions.isEmpty()&&positions!="0"?frame.value("request_id").toString():QString{};};
   networkWork->latestPageReader=[workReader](int offset,auto done){workReader(offset,{},std::move(done),true);};
+  // The Explorer shows every ticket in progress: one reading of the whole list, never a reading of it for each page.
+  networkWork->wholeListReader=[workGateway=goldOnlyTestnet?gatewayStatus:lightStatus](int most,qint64 held,std::function<bool()> heard,std::function<void(QJsonObject,QString)> done){
+   if(!workGateway||!workGateway->ready())return false;workGateway->readWorkList(most,held,std::move(heard),std::move(done));return true;};
+  if(useLocalCore)networkWork->localPageReader=localPage;
   if(useLocalCore&&!goldOnlyTestnet)networkWork->setTicketNumberReader([&inspectWallet](const QString& number,auto done,auto summary){pgn::ui::readWalletTicketNumber(inspectWallet,number,std::move(done),std::move(summary));});
   else if(useLocalCore||lightStatus)networkWork->setTicketNumberReader([&inspectWallet,useLocalCore,lightStatus,workReader](const QString& number,auto done,auto summary){
    pgn::wallet::readTicketNumberFromAtlas(number,{},
@@ -1620,7 +1628,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // A link's preview: the page of a link the member writes is read once, on this computer, for the listed sites only
  // (ui/social_link_page.h); the readers of the message never contact the site.
  {const QPointer<pgn::ui::SocialLinkFetcher> linkFetcher(new pgn::ui::SocialLinkFetcher(pgn::ui::linkNetwork(new QNetworkAccessManager(qApp)),pgn::ui::SocialLinkFetcher::DeadlineMs,qApp));
-  socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};}
+  socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};
+  socialServices.linkPreviewStop=[linkFetcher]{if(linkFetcher)linkFetcher->stop();};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
  // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
  // conversation and in the members column, on every computer that shares this chat identity.
@@ -1652,7 +1661,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::BlockExplorerView::PublicRecords list;const auto known=pgn::science::readRecordReference(file);if(!known.valid())return list;list.readAt=QDateTime::fromString(known.observedUtc,Qt::ISODateWithMs);list.source=known.sourceUrl;
    for(auto it=known.starts.cbegin();it!=known.starts.cend();++it)if(it.value().size()>1){list.merits.insert(it.key(),pgn::ui::rewards::detail::merit(it.key(),it.value()));list.starts.insert(it.key(),it.value());}
    return list;};
-  if(networkWork)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int offset,auto done){if(work&&work->latestPageReader)work->latestPageReader(offset,std::move(done));else done({},"the page of tickets is closed");};
+  if(networkWork)explorer->readWorkList=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int most,qint64 held,std::function<bool()> heard,pgn::ui::BlockExplorerServices::Reply done){return work&&work->wholeListReader&&work->wholeListReader(most,held,std::move(heard),std::move(done));};
+  if(networkWork&&networkWork->localPageReader)explorer->readWork=[work=QPointer<pgn::ui::NetworkWorkView>(networkWork)](int offset,pgn::ui::BlockExplorerServices::Reply done){if(work&&work->localPageReader)work->localPageReader(offset,std::move(done));else done({},"no verified node answers yet");};
   if(networkWork){
    // The merits, rosettes and Gold blocks of a page are read in one go beside the interface (Alex, 22 Dec 2026).
    networkWork->readRewardsBatch=[weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QStringList& numbers,const QStringList& requests,std::function<void(pgn::ui::NetworkWorkView::RewardsBatch)> done){

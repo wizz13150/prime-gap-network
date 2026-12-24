@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wallet/wallet_refusals.h"
 #include "app/horizon_c3_executor.h"
 #include <QDir>
 #include <QFileInfo>
@@ -18,6 +19,8 @@ namespace pgn::app {
 
 class HorizonLightWallet final : public QObject {
 public:
+    // "commitPayment" and "retryPayment" join to a failure what the wallet's program says it holds: {"pending": bool}, a
+    // signed payment without an answer. Nothing is joined when the program stopped without a word.
     using Reply = std::function<void(QJsonValue, QString)>;
     // Adjusts the environment of each operation on this computer. An issuer-free full node
     // names its own gateway, which it provisions after Horizon starts (plan 81).
@@ -47,7 +50,7 @@ public:
         });
         connect(&m_process, &QProcess::readyReadStandardError, this, [this] { m_process.readAllStandardError(); });
         connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart) finish({}, tr("Could not start the protected wallet provider."));
+            if (error == QProcess::FailedToStart) finish({{"pending", false}}, tr("Could not start the protected wallet provider."));
         });
         connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int, QProcess::ExitStatus exit) {
@@ -96,12 +99,14 @@ public:
 
     void request(const QString& method, const QJsonArray& args, Reply reply)
     {
+        // A payment that was not even asked cannot have left.
+        const QJsonValue unasked = method == "commitPayment" ? QJsonObject{{"pending", false}} : QJsonValue{};
         if (afterIdle) {
-            reply({}, tr("The wallet is closing."));
+            reply(unasked, tr("The wallet is closing."));
             return;
         }
         if (!QFileInfo(m_process.program()).isExecutable()) {
-            reply({}, tr("The protected wallet provider is unavailable."));
+            reply(unasked, tr("The protected wallet provider is unavailable."));
             return;
         }
         if (method == "getwalletinfo" || method == "getbalances" ||
@@ -111,7 +116,7 @@ public:
             return;
         }
         if (busy()) {
-            reply({}, tr("The wallet is already handling a request."));
+            reply(unasked, tr(pgn::wallet::refusal::MiningBusy));
             return;
         }
         QJsonObject payload;
@@ -233,7 +238,8 @@ private:
             } else {
                 const auto key = (operation == "create" || operation == "identity") ? "address"
                                  : operation == "quote" ? "quote" : "txid";
-                reply(result.value(key), error);
+                const bool payment = operation == "pay" || operation == "retry";
+                reply(error.isEmpty() || !payment ? result.value(key) : result.contains("pending") ? QJsonValue(QJsonObject{{"pending", result.value("pending")}}) : QJsonValue{}, error);
             }
         }
         if (afterIdle) QTimer::singleShot(0, this, std::exchange(afterIdle, {}));

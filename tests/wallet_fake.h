@@ -1,21 +1,40 @@
 #pragma once
+#include "wallet/wallet_refusals.h"
+#include <algorithm>
 #include "wallet/exact_rpc_money.h"
 #include <QDateTime>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include "wallet/address_check.h"
 #include <functional>
 
 // A PGN Core wallet made of answers: no Core, no key, no network.
 struct FakeCore {
     using Done = std::function<void(QJsonValue, QString)>;
-    QString name = "PGN", tip = "tip1", sendError, feeError, silence; // silence: this method never answers
+    QString name = "PGN", tip = "tip1", sendError, feeError, silence, failure; // silence: this method never answers; failure: it answers with an error
     bool reachable = true, locked{}, waits{}; // waits: the answer to a payment comes when the test calls `held`
     Done held;
+    QJsonArray coins, inputs; // of listunspent; those asked by the last payment
     qint64 trusted = 128463517420194LL, pending = 0, immature = 1714285714286LL, fee = 15300;
     QJsonArray entries;
     QJsonArray addresses;
     QList<QJsonArray> sent;
     QStringList asked;
+    // How a payment goes: a passphrase to give, an answer that gets lost (Leaves: the payment is gone; Vanishes: it is not).
+    enum class Loss { None, Leaves, Vanishes } loss{};
+    QString passphrase = "open sesame";
+    bool open{};
+    QJsonObject options; // of the last payment prepared
+    struct Draft { QList<std::pair<QString, qint64>> outputs; qint64 fee{}; };
+    QHash<QString, Draft> drafts;
+    bool relayed{};    // another node has asked for the waiting payments
+    QStringList known; // transactions of the wallet
+    QStringList evicted; // of the wallet, and no longer held by the node
+    QString inMempool; // one that the node holds and the wallet does not know
+    int forgets{};     // so many answers "unknown" before the right one
+    std::function<QString(const QString&)> spell = [](const QString& address) { return address; }; // how this Core writes an address
+    static QString txidOf(const QString& draft) { return draft.sliced(5).rightJustified(64, '7'); }
     static QJsonObject exact(const QJsonObject& fields) { return {{"_pgn_atomic", fields}}; }
     static QJsonObject entry(const QString& category, qint64 amount, const QString& address, qint64 time, int confirmations, const QString& txid)
     {
@@ -24,10 +43,12 @@ struct FakeCore {
         return {{"category", category}, {"address", address}, {"time", time}, {"confirmations", confirmations}, {"txid", txid}, {"vout", 0},
                 {"blockhash", confirmations > 0 ? QString("0000a1b2c3d4e5f6").repeated(4) : QString()}, {"blockheight", 900 - confirmations}, {"_pgn_atomic", money}};
     }
+    QList<std::pair<QString, qint64>> paidTo(int at) const { return drafts[sent[at][0].toString()].outputs; } // what really left
     void answer(const QString& method, const QJsonArray& args, const Done& done)
     {
         asked.append(method);
         if (method == silence) return;
+        if (method == failure) return done({}, "Core RPC read failed");
         if (!reachable) return done({}, "Core RPC read failed (1): Connection refused");
         if (method == "getwalletinfo") {
             QJsonObject info{{"walletname", name}, {"txcount", entries.size()}, {"private_keys_enabled", true}, {"lastprocessedblock", QJsonObject{{"hash", tip}, {"height", 900}}}};
@@ -41,17 +62,149 @@ struct FakeCore {
             for (int i = args[2].toInt(); i < std::min<int>(int(entries.size()), args[2].toInt() + args[1].toInt()); ++i) page.append(entries[i]);
             return done(page, {});
         }
+        if (method == "signmessage") return locked && !open ? done({}, "Core RPC error (-13): Error: Please enter the wallet passphrase with walletpassphrase first.") : done("signed:" + args[0].toString().left(12) + ':' + args[1].toString(), {});
+        if (method == "verifymessage") return done(args[1].toString() == "signed:" + args[0].toString().left(12) + ':' + args[2].toString(), {});
+        if (method == "listunspent") return done(coins, {});
         if (method == "listreceivedbyaddress") return done(addresses, {});
         if (method == "validateaddress") return done(QJsonObject{{"isvalid", true}}, {});
-        if (method == "walletcreatefundedpsbt") return feeError.isEmpty() ? done(exact({{"fee", QString::number(fee)}}), {}) : done({}, feeError);
-        if (method == "sendtoaddress") {
+        if (method == "walletcreatefundedpsbt") {
+            if (!feeError.isEmpty()) return done({}, feeError);
+            options = args[3].toObject();
+            Draft draft;
+            // An ordinary payment weighs 141 bytes, and 31 more for each further recipient.
+            draft.fee = options.contains("fee_rate") ? qint64(options.value("fee_rate").toString().toDouble() * (110 + 31 * args[1].toArray().size())) : fee;
+            qint64 sum = 0;
+            for (const auto& entry : args[1].toArray()) {
+                const auto output = entry.toObject();
+                draft.outputs.append({output.keys().first(), pgn::wallet::parsePgnTransfer(output.begin().value().toString()).value_or(0)});
+                sum += draft.outputs.last().second;
+            }
+            if (const auto from = options.value("subtractFeeFromOutputs").toArray(); !from.isEmpty()) draft.outputs[from.first().toInt()].second -= draft.fee;
+            else sum += draft.fee;
+            inputs = args[0].toArray();
+            qint64 most = inputs.isEmpty() ? trusted : 0;
+            for (const auto& input : inputs) for (const auto& coin : coins)
+                if (coin.toObject().value("txid") == input.toObject().value("txid")) most += pgn::wallet::exactAtomicField(coin.toObject(), "amount").value_or(0);
+            if (sum > most) return done({}, "Core RPC error (-4): Insufficient funds");
+            const auto id = "draft" + QString::number(0xd0000 + drafts.size(), 16);
+            drafts.insert(id, draft);
+            auto answer = exact({{"fee", QString::number(draft.fee)}});
+            answer.insert("psbt", id);
+            return done(answer, {});
+        }
+        if (method == "walletpassphrase") {
+            open = args[0].toString() == passphrase;
+            return open ? done(QJsonValue::Null, {}) : done({}, "Core RPC error (-14): Error: The wallet passphrase entered was incorrect.");
+        }
+        if (method == "walletprocesspsbt") {
+            if (locked && !open) return done({}, "Core RPC error (-13): Error: Please enter the wallet passphrase with walletpassphrase first.");
+            return done(QJsonObject{{"psbt", args[0]}, {"complete", true}, {"hex", args[0]}}, {});
+        }
+        if (method == "decoderawtransaction") {
+            QJsonArray outputs;
+            const auto line = [&](const QString& to, qint64 amount) {
+                auto output = exact({{"value", QString::number(amount)}});
+                // Like the real Core: the script, and the address in its other spelling.
+                const auto script = pgn::wallet::addressScript(to, pgn::core::PgnTestnetAddressPolicy());
+                output.insert("scriptPubKey", QJsonObject{{"address", script.isEmpty() ? to : spell(to)}, {"hex", script}});
+                outputs.append(output);
+            };
+            line("change", 1);
+            for (const auto& [to, amount] : drafts[args[0].toString()].outputs) line(to, amount);
+            return done(QJsonObject{{"txid", txidOf(args[0].toString())}, {"vout", outputs}}, {});
+        }
+        if (method == "sendrawtransaction") {
             sent.append(args);
             if (waits) { held = done; return; }
             if (!sendError.isEmpty()) return done({}, sendError);
-            const auto txid = QString::number(0xabc000 + sent.size(), 16).rightJustified(64, '7');
-            entries.prepend(entry("send", -pgn::wallet::parsePgnTransfer(args[1].toString()).value_or(0), args[0].toString(), QDateTime::currentSecsSinceEpoch(), 0, txid));
-            tip += "+";
-            return done(txid, {});
+            const auto id = args[0].toString();
+            if (loss != Loss::Vanishes) {
+                known.append(txidOf(id));
+                for (const auto& [to, amount] : drafts[id].outputs) { entries.prepend(entry("send", -amount, spell(to), QDateTime::currentSecsSinceEpoch(), 0, txidOf(id))); trusted -= amount; }
+                trusted -= drafts[id].fee;
+                tip += "+";
+            }
+            if (loss != Loss::None) return done({}, "Core RPC read failed (4): Socket operation timed out");
+            return done(txidOf(id), {});
+        }
+        if (method == "gettransaction")
+            return forgets-- <= 0 && known.contains(args[0].toString()) ? done(QJsonObject{{"txid", args[0]}, {"confirmations", 0}}, {}) : done({}, "Core RPC error (-5): Invalid or non-wallet transaction id");
+        if (method == "getmempoolentry") {
+            const auto txid = args[0].toString();
+            const bool here = known.contains(txid) || inMempool == txid || std::ranges::any_of(entries, [&](const QJsonValue& one) { return one.toObject().value("txid") == txid; });
+            return here && !evicted.contains(txid) ? done(QJsonObject{{"unbroadcast", !relayed}}, {}) : done({}, "Core RPC error (-5): Transaction not in mempool");
+        }
+        if (method == "getmempoolinfo") return done(QJsonObject{{"mempoolminfee", 0.000001}, {"minrelaytxfee", 0.000001}}, {});
+        done({}, "Unexpected " + method);
+    }
+    // A block arrives: every coin has one confirmation more, and a reward is released at its 101st.
+    void block()
+    {
+        for (qsizetype i = 0; i < entries.size(); ++i) {
+            auto one = entries[i].toObject();
+            const int confirmations = one.value("confirmations").toInt() + 1;
+            one.insert("confirmations", confirmations);
+            if (one.value("category") == "immature" && confirmations >= 101) {
+                one.insert("category", "generate");
+                const auto amount = pgn::wallet::exactAtomicField(one, "amount").value_or(0);
+                trusted += amount;
+                immature -= amount;
+            }
+            entries[i] = one;
+        }
+        tip += "+";
+    }
+    std::function<void(const QString&, const QJsonArray&, Done)> request()
+    {
+        return [this](const QString& method, const QJsonArray& args, Done done) { answer(method, args, done); };
+    }
+};
+// A Mining wallet made of answers: coins of equal size, eight at most in one payment.
+struct FakeMining {
+    using Done = FakeCore::Done;
+    int coins = 5;
+    qint64 coin = 1714285714286LL;
+    int busy = 0;         // so many quotes find it reading the chain
+    int changes = 0;      // so many commits find that a block has arrived since the quote
+    bool silent{}, saved{}; // silent: signed and saved, and no answer from the network
+    enum class Stop { None, BeforeSigning, AfterSending } stop{}; // its program ends without a word
+    QList<QJsonObject> paid;
+    QString last; // the payment it keeps: the last one it signed
+    QJsonArray entries; // it knows blocks only: a payment is here once confirmed
+    static QJsonValue holds(bool payment) { return QJsonObject{{"pending", payment}}; }
+    qint64 balance() const { return coins * coin; }
+    static qint64 feeOf(qint64 inputs) { return (20000 * (200 + (inputs - 1) * 69) + 999) / 1000; }
+    void answer(const QString& method, const QJsonArray& args, const Done& done)
+    {
+        if (method == "getwalletinfo") return done(QJsonObject{{"account_status", "Wallet keys protected on this computer"}, {"payment_pending", saved}}, {});
+        if (method == "getbalances") return done(QJsonObject{{"mine", FakeCore::exact({{"trusted", QString::number(balance())}, {"immature", "0"}})}}, {});
+        if (method == "listreceivedbyaddress") return done(QJsonArray{QJsonObject{{"address", "tpgn1qmining"}, {"_pgn_atomic", QJsonObject{{"amount", "0"}}}}}, {});
+        if (method == "listtransactions") return done(entries, {});
+        if (method == "quotePayment") {
+            if (busy > 0) { --busy; return done({}, pgn::wallet::refusal::MiningBusy); }
+            if (saved) return done({}, "Retry the saved payment before creating another.");
+            const auto amount = args[1].toString().toLongLong();
+            for (int inputs = 1; inputs <= std::min(coins, 8); ++inputs)
+                if (amount + feeOf(inputs) <= inputs * coin)
+                    return done(QJsonObject{{"recipient", args[0]}, {"amount_atomic", args[1]}, {"fee_atomic", QString::number(feeOf(inputs))}, {"inputs", inputs}}, {});
+            return done({}, "The amount and fee are unavailable within the wallet's eight-input limit.");
+        }
+        if (method == "commitPayment") {
+            if (changes > 0) { --changes; return done(holds(saved), "The network changed. Review the payment again."); }
+            if (saved) return done(holds(true), "Retry the saved payment before creating another.");
+            if (stop == Stop::BeforeSigning) return done({}, "The wallet operation was interrupted.");
+            paid.append(args[0].toObject());
+            static int signedPayments = 0xf00; // no two payments ever have the same number, whatever the wallet
+            last = QString::number(++signedPayments, 16).rightJustified(64, '5');
+            if (silent) { saved = true; return done(holds(true), "Payment saved. Retry to check or relay the same transaction."); }
+            if (stop == Stop::AfterSending) return done({}, "The wallet operation was interrupted.");
+            return done(last, {});
+        }
+        if (method == "retryPayment") {
+            if (last.isEmpty()) return done(holds(false), "There is no saved payment to retry.");
+            if (silent) return done(holds(true), "Payment saved. Retry to check or relay the same transaction.");
+            saved = false;
+            return done(last, {});
         }
         done({}, "Unexpected " + method);
     }

@@ -75,6 +75,7 @@ QListWidget#pgn-social-settings-nav::item:selected{background:#0d4948;color:#fff
 QTableWidget{background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-radius:10px;font:13px 'Segoe UI';outline:0;}
 QTableWidget::item{padding:2px 8px;}
 QTableWidget::item:selected{background:#1c525b;color:#ffffff;border:0;}
+QHeaderView{background:#0a2a30;border:0;}
 QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-bottom:1px solid #17434d;padding:6px 8px;}
 QScrollArea,QWidget#pgn-social-settings-scroll{background:transparent;border:0;}
 QScrollBar:vertical{background:transparent;width:10px;margin:0;}
@@ -110,8 +111,10 @@ QTableWidget* grid(const QStringList& headers,const char* name){
     out->horizontalHeader()->setFixedHeight(28);out->horizontalHeader()->setStretchLastSection(true);out->horizontalHeader()->setHighlightSections(false);out->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
     out->setShowGrid(false);out->setAlternatingRowColors(true);out->setEditTriggers(QAbstractItemView::NoEditTriggers);out->setSelectionBehavior(QAbstractItemView::SelectRows);out->setSelectionMode(QAbstractItemView::SingleSelection);out->setWordWrap(false);
     return out;}
+// Columns as wide as what they hold; the last one takes what is left. (Asking the last one its own width too left a
+// blank, white end to the header when the page was filled while another page of the window was shown.)
+void fit(QTableWidget* table){for(int c=0;c+1<table->columnCount();++c)table->resizeColumnToContents(c);}
 // What people wrote is read as text in a tooltip too, never as markup.
-QString plainTip(const QString& value){return value.isEmpty()?QString{}:"<qt>"+value.toHtmlEscaped().replace("\n","<br/>")+"</qt>";}
 void put(QTableWidget* table,int row,int column,const QString& value,const QString& tip={}){auto* item=new QTableWidgetItem(value);item->setToolTip(plainTip(tip.isEmpty()?value:tip));table->setItem(row,column,item);}
 qint64 nowMs(){return QDateTime::currentMSecsSinceEpoch();}
 QString when(qint64 ms){return QDateTime::fromMSecsSinceEpoch(ms).toString("d MMM HH:mm");}
@@ -135,6 +138,9 @@ SocialAccessDialog::SocialAccessDialog(social::Identity identity,Rules rules,QVe
     nav_=new QListWidget;nav_->setObjectName("pgn-social-settings-nav");nav_->setFixedWidth(184);nav_->setAccessibleName("Pages of the chat settings");
     nav_->addItems({"Roles","Members","Channels","Bans & timeouts","Activity log"});side->addWidget(nav_,1);
     standing_=label({},"note");standing_->setObjectName("pgn-social-settings-standing");standing_->setFixedWidth(184);side->addWidget(standing_);
+    // Said when it is so: an owner's full copy of the rules has reached this Horizon in part only.
+    partial_=label("The chat's rules are still arriving: an owner's full copy has not reached this Horizon whole yet. Roles, channels or bans may be missing here for a moment.","note");
+    partial_->setObjectName("pgn-social-settings-partial");partial_->setFixedWidth(184);partial_->hide();side->addWidget(partial_);
     auto* about=label("Every change is signed by your wallet and checked again by every Horizon.","note");about->setFixedWidth(184);side->addWidget(about);
     root->addLayout(side);
     auto* body=new QVBoxLayout;body->setSpacing(10);pages_=new QStackedWidget;
@@ -153,6 +159,7 @@ void SocialAccessDialog::setRules(Rules rules,QVector<social::Participant> peopl
     const bool moved=settling_&&rules&&rules!=settledFrom_;
     rules_=rules?std::move(rules):std::make_shared<const gov::State>(gov::defaults({}));people_=std::move(people);
     names_.clear();shown_.clear();for(const auto& person:people_)names_.insert(person.id,person.name);
+    if(partial_)partial_->setVisible(rules_->incomplete);
     if(moved)settled();else refresh();
 }
 void SocialAccessDialog::openMember(const QString& id){
@@ -617,7 +624,10 @@ QWidget* SocialAccessDialog::channelsPage(){
     categoryLabel_=label("CATEGORY","section");box->addWidget(categoryLabel_);roomCategory_=new QComboBox;roomCategory_->setObjectName("pgn-social-channel-category");box->addWidget(roomCategory_);
     writersLabel_=label("WHO WRITES HERE","section");box->addWidget(writersLabel_);
     auto* only=new PillSwitch;only->setText("Only the roles ticked below write here");only->setObjectName("pgn-social-channel-restricted");restricted_=only;box->addWidget(only,0,Qt::AlignLeft);
-    writers_=new QListWidget;writers_->setObjectName("pgn-social-channel-writers");writers_->setAccessibleName("Roles that may write in this channel");box->addWidget(writers_,1);box->addStretch(0);
+    writers_=new QListWidget;writers_->setObjectName("pgn-social-channel-writers");writers_->setAccessibleName("Roles that may write in this channel");box->addWidget(writers_,1);
+    reactorsLabel_=label("WHO REACTS HERE","section");box->addWidget(reactorsLabel_);
+    auto* few=new PillSwitch;few->setText("Only the roles ticked below react here");few->setObjectName("pgn-social-channel-react-restricted");reactRestricted_=few;box->addWidget(few,0,Qt::AlignLeft);
+    reactors_=new QListWidget;reactors_->setObjectName("pgn-social-channel-reactors");reactors_->setAccessibleName("Roles that may react in this channel");box->addWidget(reactors_,1);box->addStretch(0);
     roomNote_=label({},"note");roomNote_->setObjectName("pgn-social-channel-note");box->addWidget(roomNote_);
     auto* bottom=new QHBoxLayout;bottom->setSpacing(8);deleteRoom_=key(QString::fromUtf8("Delete\u2026"),"pgn-social-delete-channel");deleteRoom_->setProperty("pgn_danger",true);bottom->addWidget(deleteRoom_);bottom->addStretch();
     auto* discard=key("Discard","pgn-social-discard-channel");saveRoom_=key("Save changes","pgn-social-save-channel");saveRoom_->setProperty("pgn_primary",true);bottom->addWidget(discard);bottom->addWidget(saveRoom_);box->addLayout(bottom);
@@ -627,7 +637,7 @@ QWidget* SocialAccessDialog::channelsPage(){
         if(roomDirty_||room_.startsWith("@new")){QSignalBlocker guard(rooms_);choose(rooms_,room_);say("Save or discard your changes to this channel first.",true);return;}
         room_=id;loadRoom();});
     connect(roomName_,&QLineEdit::textEdited,this,edited);connect(roomTopic_,&QLineEdit::textEdited,this,edited);
-    connect(roomCategory_,&QComboBox::activated,this,edited);connect(restricted_,&QCheckBox::toggled,this,edited);connect(writers_,&QListWidget::itemChanged,this,edited);
+    connect(roomCategory_,&QComboBox::activated,this,edited);connect(restricted_,&QCheckBox::toggled,this,edited);connect(writers_,&QListWidget::itemChanged,this,edited);connect(reactRestricted_,&QCheckBox::toggled,this,edited);connect(reactors_,&QListWidget::itemChanged,this,edited);
     const auto create=[this](const QString& what){if(roomDirty_){say("Save or discard your changes to this channel first.",true);return;}room_=what;roomDirty_=false;fillRooms();roomName_->setFocus();roomName_->selectAll();};
     connect(newRoom_,&QPushButton::clicked,this,[create]{create("@newc");});connect(newCategory_,&QPushButton::clicked,this,[create]{create("@newg");});
     connect(discard,&QPushButton::clicked,this,[this]{roomDirty_=false;if(room_.startsWith("@new"))room_.clear();say({});fillRooms();});
@@ -662,15 +672,19 @@ void SocialAccessDialog::loadRoom(){
         roomCategory_->clear();roomCategory_->addItem("No category",QString{});for(const auto& each:rules_->orderedCategories())roomCategory_->addItem(each.name,each.id);
         roomCategory_->setCurrentIndex(qMax(0,roomCategory_->findData(group||fresh?QString{}:room.category)));
         const bool only=!group&&!fresh&&room.rules.value("everyone").deny.contains(gov::perm::Send);restricted_->setChecked(only);
-        {QSignalBlocker guard(writers_);writers_->clear();
+        reactRestricted_->setChecked(!group&&!fresh&&room.rules.value("everyone").deny.contains(gov::perm::React));
+        // The same list twice: the roles that write, the roles that react.
+        const auto fill=[&](QListWidget* list,const QString& right){QSignalBlocker guard(list);list->clear();
          for(const auto& role:rules_->orderedRoles()){if(role.id=="everyone")continue;
-            auto* item=new QListWidgetItem(dot(SocialDark::roleColor(role.color,SocialDark::TextMuted)),role.name,writers_);item->setData(IdRole,role.id);item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
-            item->setCheckState(room.rules.value(role.id).allow.contains(gov::perm::Send)?Qt::Checked:Qt::Unchecked);}}
+            auto* item=new QListWidgetItem(dot(SocialDark::roleColor(role.color,SocialDark::TextMuted)),role.name,list);item->setData(IdRole,role.id);item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
+            item->setCheckState(room.rules.value(role.id).allow.contains(right)?Qt::Checked:Qt::Unchecked);}};
+        fill(writers_,gov::perm::Send);fill(reactors_,gov::perm::React);
         roomLoading_=false;
     }
     const bool feed=!group&&!fresh&&room.feed;
     topicLabel_->setVisible(!group);roomTopic_->setVisible(!group);categoryLabel_->setVisible(!group);roomCategory_->setVisible(!group);
     writersLabel_->setVisible(!group&&!feed);restricted_->setVisible(!group&&!feed);writers_->setVisible(!group&&!feed&&restricted_->isChecked());
+    reactorsLabel_->setVisible(!group&&!feed);reactRestricted_->setVisible(!group&&!feed);reactors_->setVisible(!group&&!feed&&reactRestricted_->isChecked());
     roomTitle_->setText(room_.isEmpty()?QString("Choose a channel"):fresh?QString(group?"New category":"New channel"):group?category.name:"# "+room.name);
     checkRoom();
 }
@@ -686,32 +700,41 @@ QJsonObject SocialAccessDialog::roomDecision()const{
     if(fresh)room.id=gov::freshId(name,rules_->rooms.keys());
     if(fresh||room.category!=before.category){int last=0;for(const auto& each:rules_->rooms)if(each.category==room.category&&each.id!=room.id)last=qMax(last,each.position);room.position=qMin(last+10,gov::MaxPosition);}
     room.rules.clear();
-    if(!room.feed&&restricted_->isChecked()){
-        room.rules.insert("everyone",gov::Rule{{},{gov::perm::Send}});
-        for(int row=0;row<writers_->count();++row)if(writers_->item(row)->checkState()==Qt::Checked)room.rules.insert(writers_->item(row)->data(IdRole).toString(),gov::Rule{{gov::perm::Send},{}});
-    }
+    // Each right on its own: refused to everyone, given back to the roles ticked. The rights of a rule stay in order.
+    const auto keep=[&room](QCheckBox* only,QListWidget* list,const QString& right){
+        if(room.feed||!only->isChecked())return;
+        room.rules["everyone"].deny<<right;room.rules["everyone"].deny.sort();
+        for(int row=0;row<list->count();++row)if(list->item(row)->checkState()==Qt::Checked){auto& rule=room.rules[list->item(row)->data(IdRole).toString()];rule.allow<<right;rule.allow.sort();}};
+    keep(restricted_,writers_,gov::perm::Send);keep(reactRestricted_,reactors_,gov::perm::React);
     // A rule applies to what is written from now on: the past of a channel is not hidden when it becomes read only.
-    if(room.rules!=before.rules)room.rulesSince=nowMs();
+    // Each of the two rules has its own start: changing who reacts does not bring back what the rule on who writes hid.
+    const auto part=[](const gov::Room& of,const QString& right){QMap<QString,int> out;
+        for(auto it=of.rules.cbegin();it!=of.rules.cend();++it)if(const int how=(it->allow.contains(right)?1:0)|(it->deny.contains(right)?2:0))out.insert(it.key(),how);
+        return out;};
+    const qint64 now=nowMs();
+    if(part(room,gov::perm::Send)!=part(before,gov::perm::Send))room.rulesSince=now;
+    if(part(room,gov::perm::React)!=part(before,gov::perm::React))room.reactSince=now;
     return gov::ops::room(room);
 }
 void SocialAccessDialog::checkRoom(){
     const bool none=room_.isEmpty(),group=room_.startsWith("g:")||room_=="@newg",fresh=room_.startsWith("@new");
     const bool may=!none&&!busy_&&bool(services_.govern)&&rules_->has(identity_.subject,gov::perm::Channels)&&!rules_->muted(identity_.subject,nowMs());
-    roomName_->setEnabled(may);roomTopic_->setEnabled(may);roomCategory_->setEnabled(may);restricted_->setEnabled(may);writers_->setEnabled(may&&restricted_->isChecked());
+    roomName_->setEnabled(may);roomTopic_->setEnabled(may);roomCategory_->setEnabled(may);restricted_->setEnabled(may);writers_->setEnabled(may&&restricted_->isChecked());reactRestricted_->setEnabled(may);reactors_->setEnabled(may&&reactRestricted_->isChecked());
     QString no;
     if(none)no.clear();
     else if(!services_.govern)no="Read only: this Horizon is not connected to the chat yet.";
     else if(!gov::nameText(roomName_->text().trimmed(),32))no="A name of 1 to 32 characters is needed.";
     else no=refused(roomDecision());
     const bool changed=fresh||roomDirty_;saveRoom_->setEnabled(may&&changed&&no.isEmpty());saveRoom_->setToolTip(may&&changed?no:QString{});
-    writers_->setVisible(!group&&restricted_->isVisibleTo(this)&&restricted_->isChecked());
+    writers_->setVisible(!group&&restricted_->isVisibleTo(this)&&restricted_->isChecked());reactors_->setVisible(!group&&reactRestricted_->isVisibleTo(this)&&reactRestricted_->isChecked());
     if(auto* discard=findChild<QPushButton*>("pgn-social-discard-channel"))discard->setEnabled(!busy_&&changed);
     const auto removal=group?gov::ops::removeCategory(room_.mid(2)):gov::ops::removeRoom(room_.mid(2));const auto noRemoval=none||fresh?QString("Nothing to delete."):refused(removal);
     deleteRoom_->setEnabled(!busy_&&!none&&!fresh&&noRemoval.isEmpty());deleteRoom_->setToolTip(noRemoval);
     const bool feed=!group&&!fresh&&rules_->rooms.value(room_.mid(2)).feed;
     const bool problem=!no.isEmpty()&&(changed||!may);
     roomNote_->setText(problem?no:feed?QString("Only the chain writes in this channel. Its name, topic and place can be changed."):restricted_->isChecked()&&!group
-        ?QString("Messages written from now on by anyone else are hidden by every Horizon. Owners and administrators always write."):QString{});
+        ?QString("Messages written from now on by anyone else are hidden by every Horizon. Owners and administrators always write.")
+        :reactRestricted_->isChecked()&&!group?QString("Reactions made from now on by anyone else are not counted by any Horizon. Owners and administrators always react."):QString{});
     roomNote_->setProperty("pgnRole",problem?"problem":"note");roomNote_->style()->unpolish(roomNote_);roomNote_->style()->polish(roomNote_);
     newRoom_->setEnabled(may||(none&&!busy_&&rules_->has(identity_.subject,gov::perm::Channels)));newCategory_->setEnabled(newRoom_->isEnabled());
     const bool order=may&&!fresh&&!roomDirty_;roomUp_->setEnabled(order);roomDown_->setEnabled(order);
@@ -774,25 +797,48 @@ void SocialAccessDialog::fillSanctions(){
         if(member==selected)sanctions_->selectRow(row);};
     for(auto it=rules_->bans.cbegin();it!=rules_->bans.cend();++it)add(it.key(),*it,true);
     for(auto it=rules_->mutes.cbegin();it!=rules_->mutes.cend();++it)if(it->until>now)add(it.key(),*it,false);
-    sanctions_->resizeColumnsToContents();
+    fit(sanctions_);
     const int row=sanctions_->currentRow();const auto* item=row<0?nullptr:sanctions_->item(row,0);
     lift_->setEnabled(!busy_&&item&&refused(gov::ops::lift(item->data(IdRole).toString(),item->data(IdRole+1).toBool())).isEmpty());
 }
 QWidget* SocialAccessDialog::logPage(){
     auto* page=new QWidget;auto* box=column(page,0,8);box->addWidget(label("WHAT WAS DECIDED, LATEST FIRST","section"));
     log_=grid({"When","Who","Decision"},"pgn-social-log");box->addWidget(log_,1);
-    box->addWidget(label("Every line is a decision signed by its author. A refused line was signed by someone who did not, or no longer, hold the right it needs: no Horizon applies it. Removed messages are not listed.","note"));
+    auto* bottom=new QHBoxLayout;bottom->addWidget(label("Every line is a decision signed by its author. A refused line was signed by someone who did not, or no longer, hold the right it needs: no Horizon applies it. A message removed or restored by someone who manages messages is listed too.","note"),1);
+    restoreMessage_=key("Restore the message","pgn-social-restore-message");bottom->addWidget(restoreMessage_);box->addLayout(bottom);
+    connect(log_,&QTableWidget::itemSelectionChanged,this,[this]{checkLog();});
+    connect(restoreMessage_,&QPushButton::clicked,this,[this]{const int row=log_->currentRow();const auto* item=row<0?nullptr:log_->item(row,0);const auto id=item?item->data(IdRole).toString():QString{};
+        if(!id.isEmpty())decide({gov::ops::restoreMessage(id)},"Restoring the message",false);});
     return page;
+}
+// A removed message is put back from its line. The rules let each member take back their own removal only, and the
+// message shows again unless someone else removed it too: the button says so instead of offering what would be refused.
+void SocialAccessDialog::checkLog(){
+    const int row=log_->currentRow();const auto* item=row<0?nullptr:log_->item(row,0);QString no;
+    if(!item)no="Choose a line.";
+    else if(const auto id=item->data(IdRole).toString();id.isEmpty())no="Choose the line of a removed message.";
+    else if(item->data(IdRole+1).toString()!=identity_.subject)no="Only the one who removed a message can restore it.";
+    else if(!rules_->deletions.value(id).contains(identity_.subject))no="Your removal of this message was already taken back.";
+    else no=refused(gov::ops::restoreMessage(id));
+    restoreMessage_->setEnabled(!busy_&&no.isEmpty());restoreMessage_->setToolTip(no);
 }
 void SocialAccessDialog::fillLog(){
     // The log names members by the two ends of their identity; show their name when it is known.
     QHash<QString,QString> shortNames;for(const auto& id:everyone())shortNames.insert(gov::shortMember(id),name(id));
     static const QRegularExpression token(QString::fromUtf8("0014[0-9a-f]{4}\u2026[0-9a-f]{6}"));
+    // The chosen line stays chosen while the chat reads again. A line is known by its decision and its place among
+    // the lines of that decision, counted from the latest: the oldest lines leave a full log, never the latest.
+    const auto* chosenLine=log_->currentRow()<0?nullptr:log_->item(log_->currentRow(),0);const auto selected=chosenLine?chosenLine->data(IdRole+2).toString():QString{};
+    QHash<QString,int> seen;
     QSignalBlocker guard(log_);log_->setRowCount(0);
     for(int i=rules_->log.size()-1;i>=0;--i){const auto& line=rules_->log[i];const int row=log_->rowCount();log_->insertRow(row);
         auto words=line.text;for(auto match=token.globalMatch(line.text);match.hasNext();){const auto found=match.next().captured(0);if(shortNames.contains(found))words.replace(found,shortNames.value(found));}
         put(log_,row,0,when(line.time));put(log_,row,1,name(line.author),line.author);put(log_,row,2,words);
-        if(!line.applied)for(int c=0;c<3;++c)log_->item(row,c)->setForeground(SocialDark::color(SocialDark::TextMuted));}
-    log_->resizeColumnsToContents();
+        // For a removed message: which one and who asked, so that the button under the table can take it back.
+        const auto mark=line.event+"/"+QString::number(seen[line.event]++);
+        log_->item(row,0)->setData(IdRole,line.message);log_->item(row,0)->setData(IdRole+1,line.author);log_->item(row,0)->setData(IdRole+2,mark);
+        if(!line.applied)for(int c=0;c<3;++c)log_->item(row,c)->setForeground(SocialDark::color(SocialDark::TextMuted));
+        if(!selected.isEmpty()&&mark==selected)log_->selectRow(row);}
+    fit(log_);checkLog();
 }
 }

@@ -22,6 +22,15 @@
 // away cannot slip in a decision "dated from before". What that person did rightfully is taken over, at the moment the
 // right is removed, under the signature of whoever removes it (preserving()).
 //
+// And (rule B) a decision counts only if its author ALREADY held that right on the day of the decision: a role given
+// later brings nothing back to life. So a decision stands by the lower of two heights: the one its author acted from
+// that day, and the one they still act from now.
+//
+// What survives when a right is taken away: every decision still in force that the one who takes it away may decide
+// too is signed again under their name, in the same message (preserving(); the interface names what cannot be kept
+// before anything is sent). The times a member was silenced are kept the same way, so that what they wrote then
+// stays hidden. Everything else that person decided falls.
+//
 // A right acts from the height of the highest role that carries it, and reaches only what stands strictly below:
 // authority therefore always comes from above, and the state is computed from the top down without any loop.
 namespace pgn::social::gov {
@@ -29,7 +38,11 @@ namespace pgn::social::gov {
 inline const QString& channelId(){static const QString id=QStringLiteral("sys/gov-1");return id;}
 constexpr int Top=std::numeric_limits<int>::max();   // the height of an owner
 constexpr int MaxRoles=50,MaxRooms=48,MaxCategories=16,MaxOps=64,MaxPosition=1000,MaxBody=3800,MaxPins=50;
-constexpr int MaxEvents=6000,MaxDeletions=4000,MaxLog=400,MaxSnapshotParts=64,MaxPictureDeletions=400;
+// Removals asked by members without the right to manage messages (each one's own messages) have their own, smaller
+// room: they can neither fill the table of the moderators' removals nor push these out of an owner's picture.
+constexpr int MaxWeakDeletions=2000,MaxWeakRemovals=200,MaxRemovalWriters=8;
+constexpr int MaxEvents=6000,MaxDeletions=4000,MaxLog=400,MaxSnapshotParts=64,MaxPictureDeletions=400,MaxReactionRemovals=2000;
+constexpr int MaxPastMembers=2000,MaxPastSpans=32,MaxPicturePast=600;   // the times members were silenced before
 constexpr qint64 MaxTimeoutMs=28LL*86400*1000;      // as long as Discord allows
 
 namespace perm {
@@ -39,16 +52,19 @@ inline const QString Admin=QStringLiteral("admin"),Roles=QStringLiteral("roles")
 // channel says otherwise, and every Horizon applies that rule to what it shows; a permission that only the writer's
 // own Horizon could apply would promise more than it does.
 inline const QString Send=QStringLiteral("send");
+// The same for reactions: everyone reacts everywhere unless a channel keeps it to some roles (Discord's "Add
+// Reactions", set per role and per channel).
+inline const QString React=QStringLiteral("react");
 }
 struct Permission{QString id,name,about,group;};
 inline const QVector<Permission>& catalog(){
     static const QVector<Permission> list{
         {perm::Admin,"Administrator","Every permission below, in every channel. Give it with great care.","Advanced"},
         {perm::Roles,"Manage roles","Create, edit, order and give the roles placed below this one. Only permissions the member holds can be passed on.","Community"},
-        {perm::Channels,"Manage channels","Create, rename, order and delete channels and categories, and choose who may write in each.","Community"},
+        {perm::Channels,"Manage channels","Create, rename, order and delete channels and categories, and choose who may write and who may react in each.","Community"},
         {perm::Ban,"Ban members","Ban a member of a lower rank, and delete their messages when banning.","Moderation"},
         {perm::Timeout,"Time out members","Silence a member of a lower rank for a chosen time, 28 days at most.","Moderation"},
-        {perm::Messages,"Manage messages","Remove the messages, and the profile picture, of members of a lower rank.","Moderation"},
+        {perm::Messages,"Manage messages","Remove the messages, the reactions and the profile picture of members of a lower rank.","Moderation"},
         {perm::Pin,"Pin messages","Pin and unpin messages in a channel.","Moderation"},
     };
     return list;
@@ -66,13 +82,16 @@ struct Role{
 struct Rule{QStringList allow,deny;bool operator==(const Rule&)const=default;};
 struct Room{
     QString id,name,topic,category;int position{};bool feed{};
-    QMap<QString,Rule> rules;   // per role: who may write here ("send")
-    qint64 rulesSince{};        // the rules apply to messages written from then on
+    QMap<QString,Rule> rules;   // per role: who may write here ("send") and who may react here ("react")
+    qint64 rulesSince{};        // who writes here: applies to messages written from then on
+    qint64 reactSince{};        // who reacts here: applies to reactions made from then on (changing one rule leaves the past of the other as it was)
     bool operator==(const Room&)const=default;
 };
 struct Category{QString id,name;int position{};bool operator==(const Category&)const=default;};
 struct Sanction{qint64 since{},until{};QString reason,by;};
-struct LogLine{qint64 time{};QString author,text;bool applied{};QString event;};
+struct LogLine{qint64 time{};QString author,text;bool applied{};QString event;
+    QString message;   // for a message removed or put back: which one, so that the log can offer to take the removal back
+};
 // One signed decision as it travelled: its author is the key that signed it.
 struct Event{
     QString id,author;qint64 time{};QJsonArray ops;
@@ -136,7 +155,7 @@ inline QJsonObject room(const Room& r){
     QJsonObject rules;
     for(auto it=r.rules.cbegin();it!=r.rules.cend();++it){auto allow=it->allow,deny=it->deny;allow.sort();deny.sort();
         if(!allow.isEmpty()||!deny.isEmpty())rules.insert(it.key(),QJsonObject{{"a",QJsonArray::fromStringList(allow)},{"d",QJsonArray::fromStringList(deny)}});}
-    return {{"t","room"},{"id",r.id},{"name",r.name},{"topic",r.topic},{"cat",r.category},{"pos",r.position},{"rules",rules},{"rs",double(r.rulesSince)}};
+    return {{"t","room"},{"id",r.id},{"name",r.name},{"topic",r.topic},{"cat",r.category},{"pos",r.position},{"rules",rules},{"rs",double(r.rulesSince)},{"rr",double(r.reactSince)}};
 }
 inline QJsonObject removeRoom(const QString& id){return {{"t","room-"},{"id",id}};}
 inline QJsonObject category(const Category& c){return {{"t","cat"},{"id",c.id},{"name",c.name},{"pos",c.position}};}
@@ -144,6 +163,9 @@ inline QJsonObject removeCategory(const QString& id){return {{"t","cat-"},{"id",
 inline QJsonObject ban(const QString& member,const QString& reason,qint64 since){return {{"t","ban"},{"m",member},{"why",reason},{"from",double(since)}};}
 inline QJsonObject timeout(const QString& member,qint64 since,qint64 until){return {{"t","mute"},{"m",member},{"from",double(since)},{"until",double(until)}};}
 inline QJsonObject lift(const QString& member,bool ban){return {{"t","free"},{"m",member},{"what",ban?"ban":"mute"}};}
+// A time during which a member was silenced (a ban since lifted, a timeout over or ended early): what they wrote then
+// stays hidden. Horizon writes it by itself, in an owner's picture and when a right is taken away.
+inline QJsonObject past(const QString& member,qint64 since,qint64 until){return {{"t","past"},{"m",member},{"from",double(since)},{"until",double(until)}};}
 // Everything a member wrote up to `until` is removed, and stays removed when a ban is lifted (the box ticked when
 // banning, as in Discord); restore() takes that back.
 inline QJsonObject wipe(const QString& member,qint64 until){return {{"t","wipe"},{"m",member},{"until",double(until)}};}
@@ -152,10 +174,15 @@ inline QJsonObject removeMessage(const QString& id){return {{"t","del"},{"id",id
 // Taking one's own removal back: the message shows again unless someone else removed it too.
 inline QJsonObject restoreMessage(const QString& id){return {{"t","del-"},{"id",id}};}
 // In an owner's picture only: the removal as it was asked, with the names of those who asked.
-inline QJsonObject removedMessage(const QString& id,QStringList by){by.sort();return {{"t","del"},{"id",id},{"by",QJsonArray::fromStringList(by)}};}
+inline QJsonObject removedMessage(const QString& id,QStringList by,const QHash<QString,int>& from={}){by.sort();
+    QJsonArray heights;for(const auto& who:by)heights.append(from.value(who,-1));
+    return {{"t","del"},{"id",id},{"by",QJsonArray::fromStringList(by)},{"h",heights}};}
 // A member's profile picture is taken down: the one published until `until`; a later one shows again.
 inline QJsonObject removeFace(const QString& member,qint64 until){return {{"t","noface"},{"m",member},{"until",double(until)}};}
 inline QJsonObject allowFace(const QString& member){return {{"t","noface-"},{"m",member}};}
+// A member's reaction under a message is taken down: the one they made until `until`. They may react again.
+inline QJsonObject removeReaction(const QString& message,const QString& member,const QString& emoji,qint64 until){
+    return {{"t","noreact"},{"id",message},{"m",member},{"e",emoji},{"until",double(until)}};}
 // An owner who renewed their chat code says which code was theirs, and until when: what that code decided until then
 // counts under the new one; after, nothing. "until" is the moment the old code stopped being trusted: the renewal,
 // or earlier if a copy of it was stolen before.
@@ -186,14 +213,14 @@ inline QString opError(const QJsonObject& op){
         return fields({"t","m","r"})&&op["m"].isString()&&memberText(op["m"].toString())&&op["r"].isString()&&idText(op["r"].toString())
             &&op["r"].toString()!="everyone"?QString{}:"Invalid role assignment.";
     if(type=="room"){
-        if(!fields({"t","id","name","topic","cat","pos","rules","rs"})||!op["id"].isString()||!idText(op["id"].toString())||!op["name"].isString()
+        if(!(fields({"t","id","name","topic","cat","pos","rules","rs"})||fields({"t","id","name","topic","cat","pos","rules","rs","rr"}))||(op.contains("rr")&&!wholeNumber(op["rr"],0,maxTime))||!op["id"].isString()||!idText(op["id"].toString())||!op["name"].isString()
             ||!nameText(op["name"].toString(),32)||!op["topic"].isString()||!nameText(op["topic"].toString(),120,true)||!op["cat"].isString()
             ||!(op["cat"].toString().isEmpty()||idText(op["cat"].toString()))||!wholeNumber(op["pos"],0,MaxPosition)
             ||!wholeNumber(op["rs"],0,maxTime)||!op["rules"].isObject()||op["rules"].toObject().size()>MaxRoles)return "Invalid channel.";
         const auto rules=op["rules"].toObject();
         for(auto it=rules.begin();it!=rules.end();++it){const auto rule=it.value().toObject();
             if(!idText(it.key())||!it.value().isObject()||rule.size()!=2)return "Invalid channel rule.";
-            const auto allow=permissionList(rule["a"],{perm::Send}),deny=permissionList(rule["d"],{perm::Send});
+            const auto allow=permissionList(rule["a"],{perm::Send,perm::React}),deny=permissionList(rule["d"],{perm::Send,perm::React});
             if(!allow||!deny||(allow->isEmpty()&&deny->isEmpty()))return "Invalid channel rule.";
             for(const auto& p:*allow)if(deny->contains(p))return "A channel rule both allows and refuses the same thing.";}
         return {};
@@ -209,20 +236,31 @@ inline QString opError(const QJsonObject& op){
         &&op["until"].toDouble()-op["from"].toDouble()<=double(MaxTimeoutMs)?QString{}:"Invalid timeout.";
     if(type=="free")return fields({"t","m","what"})&&op["m"].isString()&&memberText(op["m"].toString())
         &&(op["what"].toString()=="ban"||op["what"].toString()=="mute")?QString{}:"Invalid sanction lift.";
+    if(type=="past")return fields({"t","m","from","until"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["from"],0,maxTime)
+        &&wholeNumber(op["until"],1,maxTime)&&op["until"].toDouble()>op["from"].toDouble()?QString{}:"Invalid past sanction.";
     if(type=="wipe")return fields({"t","m","until"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid removal of a member's messages.";
     if(type=="wipe-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid removal of a member's messages.";
     if(type=="del-")return fields({"t","id"})&&op["id"].isString()&&messageText(op["id"].toString())?QString{}:"Invalid message removal.";
     if(type=="del"){
         if(!op["id"].isString()||!messageText(op["id"].toString()))return "Invalid message removal.";
         if(fields({"t","id"}))return {};
-        if(!fields({"t","id","by"})||!op["by"].isArray())return "Invalid message removal.";
+        if(!(fields({"t","id","by"})||fields({"t","id","by","h"}))||!op["by"].isArray()||(op.contains("h")&&!op["h"].isArray()))return "Invalid message removal.";
         const auto by=op["by"].toArray();QString last;
-        if(by.isEmpty()||by.size()>8)return "Invalid message removal.";
+        if(op.contains("h")){const auto heights=op["h"].toArray();if(heights.size()!=by.size())return "Invalid message removal.";
+            for(const auto height:heights)if(!wholeNumber(height,-1,Top))return "Invalid message removal.";}
+        if(by.isEmpty()||by.size()>2*MaxRemovalWriters)return "Invalid message removal.";
         for(const auto who:by){if(!who.isString()||!memberText(who.toString())||who.toString()<=last)return "Invalid message removal.";last=who.toString();}
         return {};
     }
     if(type=="noface")return fields({"t","m","until"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid removal of a profile picture.";
     if(type=="noface-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid removal of a profile picture.";
+    if(type=="noreact"){
+        if(!fields({"t","id","m","e","until"})||!op["id"].isString()||!messageText(op["id"].toString())||!op["m"].isString()||!memberText(op["m"].toString())
+            ||!op["e"].isString()||!wholeNumber(op["until"],1,maxTime))return "Invalid removal of a reaction.";
+        const auto emoji=op["e"].toString();if(emoji.isEmpty()||emoji.size()>32)return "Invalid removal of a reaction.";
+        for(const auto c:emoji)if(c.unicode()<=0x20||c.unicode()==0x7f||c==QChar('/'))return "Invalid removal of a reaction.";
+        return {};
+    }
     if(type=="oust")return fields({"t","m","from"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["from"],1,maxTime)?QString{}:"Invalid vote about an owner.";
     if(type=="oust-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid vote about an owner.";
     if(type=="heir")return fields({"t","old","until"})&&op["old"].isString()&&memberText(op["old"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid former identity.";
@@ -240,12 +278,14 @@ inline QString opKey(const QJsonObject& op,const QString& author){
     if(type=="ban")return "ban/"+op["m"].toString();
     if(type=="mute")return "mute/"+op["m"].toString();
     if(type=="free")return op["what"].toString()+"/"+op["m"].toString();
+    if(type=="past")return "past/"+op["m"].toString()+"/"+QString::number(qint64(op["from"].toDouble()));
     if(type=="wipe")return "wipe/"+op["m"].toString();
     if(type=="del")return "del/"+op["id"].toString()+"/"+author;
     if(type=="pin")return "pin/"+op["c"].toString()+"/"+op["id"].toString();
     if(type=="heir")return "heir/"+op["old"].toString();
     if(type=="oust")return "oust/"+op["m"].toString()+"/"+author;
     if(type=="noface")return "noface/"+op["m"].toString();
+    if(type=="noreact")return "noreact/"+op["id"].toString()+"/"+op["m"].toString()+"/"+op["e"].toString();
     return {};
 }
 
@@ -255,17 +295,52 @@ inline QString encode(const QJsonArray& ops,const QString& snapId={},int snapPar
     if(snapParts>0)body.insert("snap",QJsonObject{{"id",snapId},{"n",snapParts},{"i",snapIndex},{"at",double(snapAt)}});
     return QStringLiteral("PGN-GOV/1\n")+QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
-// Nothing when the text is not exactly a set of decisions this version understands: it is then ignored as a whole.
+// What this version reads of a decision written by a later one: the fields it knows, without the permissions and the
+// channel verbs it does not know. Nothing when the kind of decision itself is unknown: that decision alone is then
+// left aside, never the others signed with it.
+inline std::optional<QJsonObject> readable(const QJsonObject& op){
+    static const QHash<QString,QStringList> known{
+        {"role",{"id","name","color","pos","perms","hoist"}},{"role-",{"id"}},{"grant",{"m","r"}},{"grant-",{"m","r"}},
+        {"room",{"id","name","topic","cat","pos","rules","rs","rr"}},{"room-",{"id"}},{"cat",{"id","name","pos"}},{"cat-",{"id"}},
+        {"ban",{"m","why","from"}},{"mute",{"m","from","until"}},{"free",{"m","what"}},{"past",{"m","from","until"}},
+        {"wipe",{"m","until"}},{"wipe-",{"m"}},{"del",{"id","by","h"}},{"del-",{"id"}},{"noface",{"m","until"}},{"noface-",{"m"}},
+        {"noreact",{"id","m","e","until"}},{"oust",{"m","from"}},{"oust-",{"m"}},{"heir",{"old","until"}},{"pin",{"c","id"}},{"pin-",{"c","id"}}};
+    const auto type=op.value("t").toString();const auto fields=known.constFind(type);if(fields==known.cend())return {};
+    QJsonObject out{{"t",type}};for(const auto& name:*fields)if(op.contains(name))out.insert(name,op.value(name));
+    if(type=="role"&&out.value("perms").isArray()){
+        QJsonArray perms;for(const auto p:out.value("perms").toArray())if(!p.isString()||knownPermission(p.toString()))perms.append(p);
+        out.insert("perms",perms);}
+    if(type=="room"&&out.value("rules").isObject()){
+        QJsonObject rules;const auto given=out.value("rules").toObject();
+        for(auto it=given.begin();it!=given.end();++it){
+            const auto rule=it.value().toObject();
+            if(!it.value().isObject()||!rule.value("a").isArray()||!rule.value("d").isArray()){rules.insert(it.key(),it.value());continue;}   // badly written: refused as a whole, as before
+            QJsonObject kept;
+            for(const auto& side:{QStringLiteral("a"),QStringLiteral("d")}){
+                QJsonArray verbs;for(const auto v:rule.value(side).toArray())if(!v.isString()||v.toString()==perm::Send||v.toString()==perm::React)verbs.append(v);
+                kept.insert(side,verbs);}
+            const bool unknownOnly=kept.value("a").toArray().isEmpty()&&kept.value("d").toArray().isEmpty()&&(!rule.value("a").toArray().isEmpty()||!rule.value("d").toArray().isEmpty());
+            if(!unknownOnly)rules.insert(it.key(),kept);}   // a rule made only of verbs this version does not know says nothing here
+        out.insert("rules",rules);}
+    return out;
+}
+// The decisions a signed text holds, as far as this version reads them. A decision of an unknown kind, or badly
+// written, is left aside alone; an unknown field, permission or channel verb is ignored and the rest of the decision
+// counts. Nothing when the text is not a set of decisions at all, or holds none that this version reads.
 inline std::optional<Event> decode(const QString& id,const QString& author,qint64 time,const QString& text){
     const QString head=QStringLiteral("PGN-GOV/1\n");
     if(!messageText(id)||!memberText(author)||time<=0||text.size()>4000||!text.startsWith(head))return {};
     const auto bytes=text.mid(head.size()).toUtf8();QJsonParseError parse;const auto document=QJsonDocument::fromJson(bytes,&parse);
     if(parse.error!=QJsonParseError::NoError||!document.isObject()||document.toJson(QJsonDocument::Compact)!=bytes)return {};
     const auto body=document.object();
-    if(body.value("v").toInt()!=1||!body.value("ops").isArray()||body.size()!=(body.contains("snap")?3:2))return {};
-    Event event{id,author,time,body.value("ops").toArray()};
-    if(event.ops.isEmpty()||event.ops.size()>MaxOps)return {};
-    for(const auto op:event.ops)if(!op.isObject()||!opError(op.toObject()).isEmpty())return {};
+    if(body.value("v").toInt()!=1||!body.value("ops").isArray())return {};
+    const auto given=body.value("ops").toArray();
+    if(given.isEmpty()||given.size()>MaxOps)return {};
+    Event event{id,author,time,{}};
+    for(const auto value:given){
+        if(!value.isObject())return {};
+        const auto op=readable(value.toObject());if(op&&opError(*op).isEmpty())event.ops.append(*op);}
+    if(event.ops.isEmpty()&&!body.contains("snap"))return {};   // a part of a picture counts as a part even when nothing in it is read here
     if(body.contains("snap")){
         const auto snap=body.value("snap").toObject();
         if(snap.size()!=4||!snap["id"].isString()||!idText(snap["id"].toString())||!wholeNumber(snap["n"],1,MaxSnapshotParts)
@@ -280,6 +355,11 @@ inline std::optional<Event> decode(const QString& id,const QString& author,qint6
 struct State {
     QSet<QString> owners;
     QHash<QString,qint64> faceless;                // member -> their profile picture published until then is taken down
+    // message, member and emoji -> the reaction made until then is taken down
+    QHash<QString,qint64> reactless;
+    static QString reactionKey(const QString& message,const QString& member,const QString& emoji){return message+QChar('/')+member+QChar('/')+emoji;}
+    bool reactionRemoved(const QString& message,const QString& member,const QString& emoji,qint64 made)const{
+        const auto down=reactless.constFind(reactionKey(message,member,emoji));return down!=reactless.cend()&&made<=*down;}
     // Is this member's profile picture shown? Not a banned member's, nor one a moderator took down: every Horizon
     // then deletes it from its disk as well.
     bool faceShown(const QString& member,qint64 published)const{
@@ -287,11 +367,35 @@ struct State {
         const auto down=faceless.constFind(member);return down==faceless.cend()||published>*down;}
     // Owners: who each code speaks for, and who was set aside by two of the others.
     struct Ousted{qint64 from{},at{};QStringList voters;QString heir;bool operator==(const Ousted&)const=default;};
-    struct Vote{QString voter,by,target,event;qint64 from{},time{};bool operator==(const Vote&)const=default;};   // voter and target: owners; by: the code that signed
+    struct Vote{QString voter,by,target,event;qint64 from{},time{};bool standing{true};bool operator==(const Vote&)const=default;};   // voter and target: owners; by: the code that signed
     QHash<QString,QString> ownerCodes;             // every code named as an owner's, set aside or not -> its owner
     QSet<QString> ownerNames;                      // the owners, by the name that never changes
     QHash<QString,Ousted> ousted;                  // owner -> set aside from when, by whom
     QVector<Vote> votes;                           // the votes standing now
+    // The latest word of each owner about each other owner, a withdrawn vote included. The signed messages that carry
+    // them are kept for ever by every Horizon: an older vote received again then never counts.
+    QVector<Vote> words;
+    // member -> the times they were silenced before (a ban since lifted, a timeout over or ended). What they wrote
+    // then stays hidden: lifting a sanction lets the member write again, it does not show what the sanction hid.
+    QHash<QString,QVector<Sanction>> past;
+    // message -> who asked to remove it -> the height their permission acted from on that day (rule B).
+    QHash<QString,QHash<QString,int>> askedFrom;
+    // How many removals each member without the right holds, and how many messages only such members asked to remove.
+    QHash<QString,int> weakAsked;int weakDeletions{};
+    bool strongRemoval(const QString& message)const{const auto from=askedFrom.constFind(message);if(from==askedFrom.cend())return false;for(const int height:*from)if(height>0)return true;return false;}
+    void lessWeak(const QString& who){const auto it=weakAsked.find(who);if(it!=weakAsked.end()&&--*it<=0)weakAsked.erase(it);}
+    void remember(const QString& member,qint64 since,qint64 until){
+        if(until<=since||(!past.contains(member)&&past.size()>=MaxPastMembers))return;
+        auto& list=past[member];list.append({since,until,{},{}});
+        std::sort(list.begin(),list.end(),[](const Sanction& a,const Sanction& b){return a.since!=b.since?a.since<b.since:a.until<b.until;});
+        for(int i=0;i+1<list.size();){if(list[i+1].since<=list[i].until){list[i].until=qMax(list[i].until,list[i+1].until);list.removeAt(i+1);}else ++i;}
+        // More than a member keeps: the oldest leaves. Nothing written between two sanctions is ever hidden for it.
+        while(list.size()>MaxPastSpans)list.removeFirst();
+    }
+    bool silencedAt(const QString& member,qint64 at)const{
+        if(owner(member))return false;const auto it=past.constFind(member);if(it==past.cend())return false;
+        for(const auto& span:*it)if(at>=span.since&&at<span.until)return true;
+        return false;}
     QString ownerOf(const QString& code)const{return ownerCodes.value(code);}
     struct Former{qint64 until{};QString heir;bool operator==(const Former&)const=default;};
     QHash<QString,Former> formers;                 // an owner's former code -> until when it counted, and whose it was
@@ -309,6 +413,9 @@ struct State {
     QMap<QString,Reg> regs;
     QVector<LogLine> log;
     qint64 latest{},snapshotAt{};QString snapshotId;int events{};
+    // An owner's picture later than the one in force has reached this Horizon in part only: decisions may be missing
+    // here until its other parts arrive. The interface says so.
+    bool incomplete{};
 
     bool owner(const QString& member)const{return owners.contains(member);}
     bool banned(const QString& member)const{return !owner(member)&&bans.contains(member);}
@@ -326,13 +433,21 @@ struct State {
     bool everyoneHas(const QString& permission)const{
         const auto it=roles.constFind(QStringLiteral("everyone"));
         return it!=roles.cend()&&(it->perms.contains(permission)||it->perms.contains(perm::Admin));}
-    // The height a permission acts from for this member, -1 without it.
+    // The height a permission acts from in the roles this member holds at this very moment, -1 without it.
+    int heldNow(const QString& member,const QString& permission)const{
+        int best=-1;const auto held=grants.constFind(member);if(held==grants.cend())return best;
+        for(const auto& id:*held){const auto it=roles.constFind(id);
+            if(it!=roles.cend()&&(it->perms.contains(permission)||it->perms.contains(perm::Admin)))best=qMax(best,it->position);}
+        return best;}
+    // The height a permission acts from for this member, -1 without it: the lower of what they hold at this moment
+    // (while the decisions are read in order: on the day of the decision, rule B) and what they still hold at the
+    // end (`levels`, rule A).
     int level(const QString& member,const QString& permission)const{
         if(owner(member))return Top;
         if(bans.contains(member))return -1;
         int best=everyoneHas(permission)?0:-1;
         const auto it=levels.constFind(member);
-        if(it!=levels.cend())best=qMax(best,qMax(it->value(permission,-1),it->value(perm::Admin,-1)));
+        if(it!=levels.cend())best=qMax(best,qMin(heldNow(member,permission),qMax(it->value(permission,-1),it->value(perm::Admin,-1))));
         return best;}
     bool has(const QString& member,const QString& permission)const{return level(member,permission)>=0;}
     // The roles a member shows, highest first.
@@ -381,17 +496,36 @@ struct State {
         if(muted(member,now))return "You are timed out until "+QDateTime::fromMSecsSinceEpoch(mutes.value(member).until).toString("d MMM HH:mm")+".";
         if(!allowedIn(member,roomId,perm::Send))return "Your roles do not let you write in this channel.";
         return {};}
+    // Why this member cannot react here now; empty when they can.
+    QString reactRefusal(const QString& member,const QString& roomId,qint64 now)const{
+        const auto room=rooms.constFind(roomId);
+        if(room==rooms.cend())return "This channel no longer exists.";
+        if(room->feed)return "Only the chain writes in this channel.";
+        if(banned(member))return "You are banned from the chat.";
+        if(muted(member,now))return "You are timed out until "+QDateTime::fromMSecsSinceEpoch(mutes.value(member).until).toString("d MMM HH:mm")+".";
+        if(!allowedIn(member,roomId,perm::React))return "Your roles do not let you react in this channel.";
+        return {};}
+    // Does this reaction count? Every Horizon answers the same from the same decisions: not the reaction of a member
+    // who was banned or timed out when they made it, nor of one the channel does not let react, nor one a moderator
+    // took down.
+    bool reacts(const QString& author,const QString& roomId,qint64 made)const{
+        if(owner(author))return true;
+        if(wiped(author,made)||bannedAt(author,made)||muted(author,made)||silencedAt(author,made))return false;
+        const auto room=rooms.constFind(roomId);
+        return !(room!=rooms.cend()&&!room->feed&&made>=room->reactSince&&!room->rules.isEmpty()&&!allowedIn(author,roomId,perm::React));}
     bool removed(const QString& message,const QString& author)const{
         const auto it=deletions.constFind(message);if(it==deletions.cend())return false;
+        const auto from=askedFrom.constFind(message);
         for(const auto& writer:*it){
             if(writer==author||owner(writer))return true;
-            if(!owner(author)&&level(writer,perm::Messages)>rank(author))return true;}
+            // Someone above the author, on the day they asked and still today.
+            if(!owner(author)&&qMin(level(writer,perm::Messages),from==askedFrom.cend()?-1:from->value(writer,-1))>rank(author))return true;}
         return false;}
     // Is this message shown? Every Horizon answers the same from the same decisions.
     bool shows(const QString& message,const QString& author,const QString& roomId,qint64 created)const{
         if(removed(message,author))return false;
         if(owner(author))return true;
-        if(wiped(author,created)||bannedAt(author,created)||muted(author,created))return false;
+        if(wiped(author,created)||bannedAt(author,created)||muted(author,created)||silencedAt(author,created))return false;
         const auto room=rooms.constFind(roomId);
         if(room!=rooms.cend()&&!room->feed&&created>=room->rulesSince&&!room->rules.isEmpty()&&!allowedIn(author,roomId,perm::Send))return false;
         return true;}
@@ -404,7 +538,7 @@ inline Role roleOf(const QJsonObject& op){
 }
 inline Room roomOf(const QJsonObject& op){
     Room r{op["id"].toString(),op["name"].toString(),op["topic"].toString(),op["cat"].toString(),op["pos"].toInt()};
-    r.rulesSince=qint64(op["rs"].toDouble());const auto rules=op["rules"].toObject();
+    r.rulesSince=qint64(op["rs"].toDouble());r.reactSince=op.contains("rr")?qint64(op["rr"].toDouble()):r.rulesSince;const auto rules=op["rules"].toObject();
     for(auto it=rules.begin();it!=rules.end();++it){Rule rule;const auto o=it.value().toObject();
         for(const auto p:o["a"].toArray())rule.allow<<p.toString();for(const auto p:o["d"].toArray())rule.deny<<p.toString();r.rules.insert(it.key(),rule);}
     return r;
@@ -440,7 +574,8 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
         if(existing==s.roles.cend()&&s.roles.size()>=MaxRoles)return "There are already as many roles as the chat allows.";
         const int height=qMax(wanted.position,existing==s.roles.cend()?0:existing->position);
         if(auto no=need(perm::Roles,height,"This role is not below your own.");!no.isEmpty())return no;
-        if(!s.owner(actor))for(const auto& p:wanted.perms)if((existing==s.roles.cend()||!existing->perms.contains(p))&&s.level(actor,p)<=wanted.position)
+        // A permission is given, or raised with its role, only by someone who holds it from higher still.
+        if(!s.owner(actor))for(const auto& p:wanted.perms)if((existing==s.roles.cend()||!existing->perms.contains(p)||wanted.position>existing->position)&&s.level(actor,p)<=wanted.position)
             return "You can only give a permission you hold yourself, to a role below yours.";
         return {};
     }
@@ -453,7 +588,12 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
     if(type=="grant"||type=="grant-"){
         const auto existing=s.roles.constFind(op["r"].toString());
         if(existing==s.roles.cend())return type=="grant"?QString("This role no longer exists."):need(perm::Roles,0,"This role is not below your own.");
-        return need(perm::Roles,existing->position,"This role is not below your own.");
+        if(auto no=need(perm::Roles,existing->position,"This role is not below your own.");!no.isEmpty())return no;
+        // Giving a role passes on every permission it carries: each must be one the giver holds from above that role,
+        // whoever receives it, the giver included. (Taking a role away passes nothing on.)
+        if(type=="grant"&&!s.owner(actor))for(const auto& p:existing->perms)if(s.level(actor,p)<=existing->position)
+            return "This role carries a permission you do not hold yourself: only someone who holds it can give this role.";
+        return {};
     }
     if(type=="room"){
         const auto id=op["id"].toString();
@@ -482,13 +622,31 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
         if(type=="ban"&&qint64(op["from"].toDouble())>at+60000)return "This ban does not start now.";
         return need(ban?perm::Ban:perm::Timeout,s.rank(member),"This member is not below you.");
     }
+    if(type=="past"){const auto member=op["m"].toString();
+        if(member==actor)return "This cannot be done to yourself.";
+        if(s.owner(member))return "An owner cannot be sanctioned.";
+        if(qint64(op["until"].toDouble())>at+60000)return "A time not yet over cannot be kept as past.";
+        // Owners only. Nothing takes a past time back, and it may start at any date: signed by a moderator, it would
+        // hide for ever all that a member ever wrote. A sanction itself leaves its time behind without this decision.
+        return s.owner(actor)?QString{}:QString("Only an owner keeps a past sanction's time hidden.");}
     // Judged when the message is shown: its author, or someone above its author. Only an owner's picture may say
     // who asked: anyone else speaks for themselves.
-    if(type=="del")return op.contains("by")?QString("Only an owner's picture names who removed a message."):QString{};
+    if(type=="del"){
+        if(op.contains("by"))return "Only an owner's picture names who removed a message.";
+        // Without the right to manage messages one removes one's own messages: a bounded number of them.
+        if(!s.owner(actor)&&s.heldNow(actor,perm::Messages)<=0&&!s.deletions.value(op["id"].toString()).contains(actor)&&s.weakAsked.value(actor)>=MaxWeakRemovals)
+            return "You removed many messages lately: this one cannot be removed for now.";
+        return {};}
     if(type=="del-")return {};
     if(type=="noface"||type=="noface-"){const auto member=op["m"].toString();
         if(s.owner(member))return "An owner's picture cannot be removed.";
         if(type=="noface"&&qint64(op["until"].toDouble())>at+60000)return "A picture not published yet cannot be removed.";
+        return need(perm::Messages,s.rank(member),"This member is not below you.");}
+    if(type=="noreact"){const auto member=op["m"].toString();
+        if(member==actor)return "Your own reaction is taken back with a click on it.";
+        if(s.owner(member))return "An owner's reaction cannot be removed.";
+        if(qint64(op["until"].toDouble())>at+60000)return "A reaction not made yet cannot be removed.";
+        if(!s.reactless.contains(State::reactionKey(op["id"].toString(),member,op["e"].toString()))&&s.reactless.size()>=MaxReactionRemovals)return "The chat already keeps as many removed reactions as it can.";
         return need(perm::Messages,s.rank(member),"This member is not below you.");}
     if(type=="oust"||type=="oust-"){const auto target=op["m"].toString();
         if(!s.owner(actor))return "Only an owner votes about an owner.";
@@ -518,11 +676,13 @@ inline QString describe(const State& s,const QJsonObject& op){
     if(type=="ban")return "banned "+shortMember(op["m"].toString())+(op["why"].toString().isEmpty()?QString{}:" ("+op["why"].toString()+")");
     if(type=="mute")return "timed out "+shortMember(op["m"].toString())+" until "+QDateTime::fromMSecsSinceEpoch(qint64(op["until"].toDouble())).toString("d MMM HH:mm");
     if(type=="free")return (op["what"].toString()=="ban"?"lifted the ban of ":"ended the timeout of ")+shortMember(op["m"].toString());
+    if(type=="past")return "kept hidden what "+shortMember(op["m"].toString())+" wrote while silenced";
     if(type=="wipe")return "removed the messages of "+shortMember(op["m"].toString());
     if(type=="wipe-")return "restored the messages of "+shortMember(op["m"].toString());
     if(type=="del")return "removed a message";
     if(type=="del-")return "restored a message";
     if(type=="noface")return "removed the profile picture of "+shortMember(op["m"].toString());
+    if(type=="noreact")return "removed a reaction of "+shortMember(op["m"].toString());
     if(type=="noface-")return "allowed again the profile picture of "+shortMember(op["m"].toString());
     if(type=="oust")return "voted to set aside the owner "+shortMember(op["m"].toString());
     if(type=="oust-")return "withdrew their vote against the owner "+shortMember(op["m"].toString());
@@ -534,6 +694,7 @@ inline QString describe(const State& s,const QJsonObject& op){
 namespace detail {
 inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
     const auto type=op.value("t").toString();const auto key=opKey(op,event.author);const bool remove=type.endsWith('-')||type=="free";
+    const qint64 decided=s.regs.value(key).time;   // when what this decision replaces was decided
     s.regs.insert(key,{event.time,event.id,index,event.author,op,!remove});
     if(type=="role"){auto role=roleOf(op);if(role.id=="everyone"){role.name="Everyone";role.color.clear();role.hoist=false;}s.roles.insert(role.id,role);s.removedRoles.remove(role.id);}
     else if(type=="role-"){const auto old=s.roles.constFind(op["id"].toString());if(old!=s.roles.cend())s.removedRoles.insert(old->id,*old);s.roles.remove(op["id"].toString());}
@@ -543,19 +704,62 @@ inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
     else if(type=="room-"){const auto old=s.rooms.constFind(op["id"].toString());if(old!=s.rooms.cend())s.removedRooms.insert(old->id,*old);s.rooms.remove(op["id"].toString());s.pins.remove(op["id"].toString());}
     else if(type=="cat")s.categories.insert(op["id"].toString(),{op["id"].toString(),op["name"].toString(),op["pos"].toInt()});
     else if(type=="cat-")s.categories.remove(op["id"].toString());
-    else if(type=="ban")s.bans.insert(op["m"].toString(),{qint64(op["from"].toDouble()),0,op["why"].toString(),event.author});
-    else if(type=="mute")s.mutes.insert(op["m"].toString(),{qint64(op["from"].toDouble()),qint64(op["until"].toDouble()),{},event.author});
-    else if(type=="free"){if(op["what"].toString()=="ban")s.bans.remove(op["m"].toString());else s.mutes.remove(op["m"].toString());}
+    // A sanction that ends or is replaced leaves the time it covered behind it: what the member wrote then stays
+    // hidden. Its end is the date of the decision that ends it, never earlier than the sanction itself was decided:
+    // a clock running behind cannot make the hidden time empty.
+    else if(type=="ban"){
+        const auto member=op["m"].toString();Sanction next{qint64(op["from"].toDouble()),0,op["why"].toString(),event.author};
+        if(const auto old=s.bans.constFind(member);old!=s.bans.cend())next.since=qMin(next.since,old->since);   // banned again without a lift: from the first day
+        s.bans.insert(member,next);}
+    else if(type=="mute"){
+        const auto member=op["m"].toString();const Sanction next{qint64(op["from"].toDouble()),qint64(op["until"].toDouble()),{},event.author};
+        if(const auto old=s.mutes.constFind(member);old!=s.mutes.cend())s.remember(member,old->since,qMin(old->until,next.since));
+        s.mutes.insert(member,next);}
+    else if(type=="free"){
+        const auto member=op["m"].toString();const qint64 end=qMax(event.time,decided);
+        if(op["what"].toString()=="ban"){if(const auto old=s.bans.constFind(member);old!=s.bans.cend())s.remember(member,old->since,end);s.bans.remove(member);}
+        else{if(const auto old=s.mutes.constFind(member);old!=s.mutes.cend())s.remember(member,old->since,qMin(old->until,end));s.mutes.remove(member);}}
+    else if(type=="past")s.remember(op["m"].toString(),qint64(op["from"].toDouble()),qint64(op["until"].toDouble()));
     else if(type=="noface")s.faceless.insert(op["m"].toString(),qint64(op["until"].toDouble()));
     else if(type=="noface-")s.faceless.remove(op["m"].toString());
+    else if(type=="noreact"){auto& until=s.reactless[State::reactionKey(op["id"].toString(),op["m"].toString(),op["e"].toString())];until=qMax(until,qint64(op["until"].toDouble()));}
     else if(type=="wipe")s.wipes.insert(op["m"].toString(),{0,qint64(op["until"].toDouble()),{},event.author});
     else if(type=="wipe-")s.wipes.remove(op["m"].toString());
-    else if(type=="del-"){auto it=s.deletions.find(op["id"].toString());if(it!=s.deletions.end()){it->removeAll(event.author);if(it->isEmpty())s.deletions.erase(it);}}
+    else if(type=="del-"){
+        const auto id=op["id"].toString();const auto it=s.deletions.find(id);
+        if(it!=s.deletions.end()&&it->contains(event.author)){
+            const bool strong=s.strongRemoval(id);
+            if(s.askedFrom.value(id).value(event.author,-1)<=0)s.lessWeak(event.author);
+            it->removeAll(event.author);
+            if(const auto from=s.askedFrom.find(id);from!=s.askedFrom.end()){from->remove(event.author);if(from->isEmpty())s.askedFrom.erase(from);}
+            if(it->isEmpty()){s.deletions.erase(it);if(!strong)--s.weakDeletions;}
+            else if(strong&&!s.strongRemoval(id))++s.weakDeletions;}}
     else if(type=="del"){
-        if(!s.deletions.contains(op["id"].toString())&&s.deletions.size()>=MaxDeletions)return;
-        auto& writers=s.deletions[op["id"].toString()];
-        QStringList asking{event.author};if(op.contains("by")){asking.clear();for(const auto who:op["by"].toArray())asking<<who.toString();}
-        for(const auto& who:asking)if(!writers.contains(who)&&writers.size()<8)writers<<who;}
+        const auto id=op["id"].toString();const bool pictured=op.contains("by");
+        QStringList asking{event.author};const auto told=op["h"].toArray();
+        if(pictured){asking.clear();for(const auto who:op["by"].toArray())asking<<who.toString();}
+        for(int n=0;n<asking.size();++n){
+            const auto& who=asking[n];
+            // The height each one asks from (rule B): the one of the day they asked, so that a role received later
+            // does not make this removal count. An owner's picture carries that height as it was; read from a picture
+            // that does not say it, a removal is worth what its own author may do, nothing against anyone else.
+            const int today=s.owner(who)?Top:s.bans.contains(who)?-1:qMax(s.everyoneHas(perm::Messages)?0:-1,s.heldNow(who,perm::Messages));
+            const int height=!pictured?today:n<told.size()?qBound(-1,told[n].toInt(-1),int(Top)):-1;
+            const bool strong=height>0;   // a height of 0 removes nobody else's message
+            auto entry=s.deletions.find(id);const bool exists=entry!=s.deletions.end(),was=exists&&s.strongRemoval(id);
+            if(exists&&entry->contains(who)){
+                auto& held=s.askedFrom[id][who];
+                if(height>held){if(held<=0&&strong){s.lessWeak(who);if(!was)--s.weakDeletions;}held=height;}
+                continue;}
+            // Those who may remove other people's messages and those who only remove their own are counted apart:
+            // neither the table, nor the names kept for one message, can be filled by members without the right.
+            int same=0;if(exists){const auto from=s.askedFrom.value(id);for(const auto& writer:*entry)if((from.value(writer,-1)>0)==strong)++same;}
+            if(same>=MaxRemovalWriters)continue;
+            if(strong){if(!exists&&s.deletions.size()-s.weakDeletions>=MaxDeletions)continue;}
+            else if(s.weakAsked.value(who)>=MaxWeakRemovals||(!exists&&s.weakDeletions>=MaxWeakDeletions))continue;
+            s.deletions[id]<<who;s.askedFrom[id].insert(who,height);
+            if(!strong){++s.weakAsked[who];if(!exists)++s.weakDeletions;}
+            else if(exists&&!was)--s.weakDeletions;}}
     else if(type=="pin"){auto& list=s.pins[op["c"].toString()];if(!list.contains(op["id"].toString()))list<<op["id"].toString();}
     else if(type=="pin-"){auto it=s.pins.find(op["c"].toString());if(it!=s.pins.end()){it->removeAll(op["id"].toString());if(it->isEmpty())s.pins.erase(it);}}
 }
@@ -569,9 +773,13 @@ inline State replay(const State& base,const QVector<Event>& events,const QHash<Q
             const auto op=event.ops[i].toObject();
             // A timed-out member decides nothing while the timeout runs.
             auto no=!snapshot&&s.muted(event.author,event.time)?QString("Timed out."):refusal(s,event.author,op,event.time);
-            if(keepLog&&!op.value("t").toString().startsWith("del")){
+            // A removed message is in the log when a moderator asked: anyone may sign a removal of any message (it
+            // counts only against a member placed lower), and those of a member without the permission would fill
+            // the log with lines that changed nothing.
+            const bool removal=op.value("t").toString().startsWith("del");
+            if(keepLog&&(!removal||s.level(event.author,perm::Messages)>=0)){
                 if(s.log.size()>=MaxLog)s.log.removeFirst();
-                s.log.append({event.time,event.author,no.isEmpty()?describe(s,op):describe(s,op)+QStringLiteral(" \u2014 refused: ")+no,no.isEmpty(),event.id});}
+                s.log.append({event.time,event.author,no.isEmpty()?describe(s,op):describe(s,op)+QStringLiteral(" \u2014 refused: ")+no,no.isEmpty(),event.id,removal?op.value("id").toString():QString{}});}
             if(no.isEmpty()){apply(s,event,i,op);counted=true;}
         }
         // Only a decision that counted moves the clock of the chat: a date made up by someone without any right
@@ -645,9 +853,10 @@ inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHas
             out.from=qMin(out.from,voter->from);out.voters<<voter.key();if(out.heir.isEmpty()||voter->by<out.heir)out.heir=voter->by;}
         ousted.insert(pick,out);
     }
-    QVector<State::Vote> votes;
-    for(auto target=words.cbegin();target!=words.cend();++target)for(auto voter=target->cbegin();voter!=target->cend();++voter)
-        if(voter->standing&&!ousted.contains(voter.key()))votes.append({voter.key(),voter->by,target.key(),voter->id,voter->from,voter->time});
+    QVector<State::Vote> votes,said;
+    for(auto target=words.cbegin();target!=words.cend();++target)for(auto voter=target->cbegin();voter!=target->cend();++voter){
+        said.append({voter.key(),voter->by,target.key(),voter->id,voter->from,voter->time,voter->standing});
+        if(voter->standing&&!ousted.contains(voter.key()))votes.append({voter.key(),voter->by,target.key(),voter->id,voter->from,voter->time});}
     QSet<QString> owners=named;
     if(!ousted.isEmpty()){
         for(const auto& code:named)if(ousted.contains(ownerOf(code)))owners.remove(code);
@@ -673,6 +882,8 @@ inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHas
         if(picture.wanted<=0||picture.parts.size()!=picture.wanted)continue;
         if(!latest||picture.at>latest->at||(picture.at==latest->at&&picture.author+picture.id>latest->author+latest->id))latest=&picture;
     }
+    bool partial=false;
+    for(const auto& picture:pictures)if((picture.wanted<=0||picture.parts.size()!=picture.wanted)&&picture.at>(latest?latest->at:0))partial=true;
     State base=defaults(owners);
     if(latest){
         base=State{};base.owners=owners;base.snapshotAt=latest->at;base.snapshotId=latest->id;
@@ -708,7 +919,7 @@ inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHas
         threshold=next;
     }
     auto state=detail::replay(base,events,levels,true);state.formers=std::move(formers);
-    state.votes=std::move(votes);return state;
+    state.votes=std::move(votes);state.words=std::move(said);state.incomplete=partial;return state;
 }
 
 // ---- Taking a decision. ----
@@ -733,9 +944,18 @@ inline QJsonArray preserving(const QVector<Event>& known,const QSet<QString>& ow
         const bool weaker=type=="del"&&it->writer!=actor&&!before.owner(it->writer)
             &&after.level(it->writer,perm::Messages)<before.level(it->writer,perm::Messages);
         if(now!=after.regs.cend()&&now->present&&now->op==it->op&&!weaker)continue;
-        if(type=="mute"&&qint64(it->op["until"].toDouble())<=at)continue;
+        // A timeout already over is kept as the time it covered: what was written then stays hidden.
+        if(type=="mute"&&qint64(it->op["until"].toDouble())<=at){
+            const auto span=ops::past(it->op["m"].toString(),qint64(it->op["from"].toDouble()),qint64(it->op["until"].toDouble()));
+            if(!after.silencedAt(it->op["m"].toString(),qint64(it->op["from"].toDouble()))&&!keys.contains(opKey(span,actor))){keep.append(span);keys<<opKey(span,actor);}
+            continue;}
         keep.append(it->op);keys<<it.key();
     }
+    // The times members were silenced before, when the decision would forget them.
+    for(auto member=before.past.cbegin();member!=before.past.cend();++member)for(const auto& span:*member){
+        bool still=false;for(const auto& now:after.past.value(member.key()))still|=now.since<=span.since&&now.until>=span.until;
+        const auto op=ops::past(member.key(),span.since,span.until);
+        if(!still&&!before.owner(member.key())&&!keys.contains(opKey(op,actor))){keep.append(op);keys<<opKey(op,actor);}}
     if(keep.isEmpty())return keep;
     // In one decision the order counts: a category before its channels, a role before who holds it.
     {QVector<QJsonObject> ordered;for(const auto op:keep)ordered<<op.toObject();
@@ -762,7 +982,14 @@ inline QJsonArray pictureOps(const State& s,qint64 now,int removals=MaxPictureDe
     for(const auto& room:s.rooms)out.append(ops::room(room));
     for(auto it=s.grants.cbegin();it!=s.grants.cend();++it)for(const auto& role:*it)if(s.roles.contains(role))out.append(ops::grant(it.key(),role));
     for(auto it=s.bans.cbegin();it!=s.bans.cend();++it)out.append(ops::ban(it.key(),it->reason,it->since));
-    for(auto it=s.mutes.cbegin();it!=s.mutes.cend();++it)if(it->until>now)out.append(ops::timeout(it.key(),it->since,it->until));
+    // The times members were silenced before: the latest ones, as many as a picture carries. A timeout already over
+    // is one of them.
+    {struct Span{qint64 since{},until{};QString member;};QVector<Span> spans;
+     for(auto it=s.mutes.cbegin();it!=s.mutes.cend();++it){if(it->until>now)out.append(ops::timeout(it.key(),it->since,it->until));else spans.append({it->since,it->until,it.key()});}
+     for(auto it=s.past.cbegin();it!=s.past.cend();++it)for(const auto& span:*it)spans.append({span.since,span.until,it.key()});
+     std::sort(spans.begin(),spans.end(),[](const Span& a,const Span& b){return a.until!=b.until?a.until>b.until:a.since!=b.since?a.since>b.since:a.member<b.member;});
+     if(spans.size()>MaxPicturePast)spans.resize(MaxPicturePast);
+     for(const auto& span:spans)out.append(ops::past(span.member,span.since,span.until));}
     for(auto it=s.wipes.cbegin();it!=s.wipes.cend();++it)out.append(ops::wipe(it.key(),it->until));
     for(auto it=s.faceless.cbegin();it!=s.faceless.cend();++it)out.append(ops::removeFace(it.key(),*it));
     for(auto it=s.pins.cbegin();it!=s.pins.cend();++it)for(const auto& id:*it)out.append(ops::pin(it.key(),id));
@@ -771,11 +998,20 @@ inline QJsonArray pictureOps(const State& s,qint64 now,int removals=MaxPictureDe
     // no longer on any relay.
     QHash<QString,qint64> when;
     for(auto it=s.regs.cbegin();it!=s.regs.cend();++it)if(it.key().startsWith("del/")&&it->present){auto& time=when[it->op["id"].toString()];time=qMax(time,it->time);}
-    QVector<QPair<qint64,QString>> gone;
-    for(auto it=s.deletions.cbegin();it!=s.deletions.cend();++it)if(!it->isEmpty()&&when.value(it.key())>now-30LL*86400*1000)gone.append({when.value(it.key()),it.key()});
-    std::sort(gone.begin(),gone.end(),[](const QPair<qint64,QString>& a,const QPair<qint64,QString>& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
+    // Those asked by someone who may remove other people's messages come first: removals that members sign for
+    // their own messages, however many, never push a moderator's out of the picture. Each name travels with the
+    // height it asked from on its day, taken as it is by whoever reads the picture.
+    struct Gone{bool strong{};qint64 time{};QString id;};QVector<Gone> gone;
+    for(auto it=s.deletions.cbegin();it!=s.deletions.cend();++it)if(!it->isEmpty()&&when.value(it.key())>now-30LL*86400*1000)gone.append({s.strongRemoval(it.key()),when.value(it.key()),it.key()});
+    std::sort(gone.begin(),gone.end(),[](const Gone& a,const Gone& b){return a.strong!=b.strong?a.strong:a.time!=b.time?a.time>b.time:a.id<b.id;});
     if(gone.size()>removals)gone.resize(qMax(0,removals));
-    for(const auto& message:gone)out.append(ops::removedMessage(message.second,s.deletions.value(message.second)));
+    for(const auto& message:gone)out.append(ops::removedMessage(message.id,s.deletions.value(message.id),s.askedFrom.value(message.id)));
+    // Removed reactions: the latest ones, as many as the removed messages.
+    QVector<QPair<qint64,QString>> down;
+    for(auto it=s.reactless.cbegin();it!=s.reactless.cend();++it)down.append({*it,it.key()});
+    std::sort(down.begin(),down.end(),[](const QPair<qint64,QString>& a,const QPair<qint64,QString>& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
+    if(down.size()>removals)down.resize(qMax(0,removals));
+    for(const auto& one:down){const auto part=one.second.split(QChar('/'));if(part.size()==3)out.append(ops::removeReaction(part[0],part[1],part[2],one.first));}
     return out;
 }
 // Decisions cut into messages the relays accept (4000 characters each).

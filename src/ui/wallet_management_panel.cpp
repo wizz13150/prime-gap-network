@@ -1,4 +1,5 @@
 #include "ui/wallet_management_panel.h"
+#include "ui/wallet_style.h"
 #include <QCheckBox>
 #include <QDir>
 #include <QFileDialog>
@@ -11,6 +12,8 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSet>
 #include <QResizeEvent>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -96,7 +99,7 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  auto* chosen=new QHBoxLayout;select_=new QPushButton("Show in Wallet");select_->setObjectName("pgn-wallet-select");load_=new QPushButton("Open");load_->setObjectName("pgn-wallet-load");load_->setToolTip("Open this wallet in PGN Core.");
  close_=new QPushButton("Close");close_->setObjectName("pgn-wallet-close");backup_=new QPushButton("Back up wallet…");backup_->setObjectName("pgn-wallet-manage-back-up");
  for(auto* button:{select_,load_,close_,backup_})chosen->addWidget(button);chosen->addStretch();walletBox->addLayout(chosen);
- auto* actions=new QHBoxLayout;create_=new QPushButton("Create wallet…");create_->setObjectName("pgn-wallet-create");open_=new QToolButton;open_->setText("Open another wallet…");open_->setObjectName("pgn-wallet-open");open_->setPopupMode(QToolButton::InstantPopup);auto* menu=new QMenu(open_);auto* folder=menu->addAction("Open wallet folder…");auto* file=menu->addAction("Open wallet .dat file…");menu->addSeparator();auto* watch=menu->addAction("Watch addresses (read only)…");watch->setObjectName("pgn-wallet-watch");open_->setMenu(menu);
+ auto* actions=new QHBoxLayout;create_=new QPushButton("Create wallet…");create_->setObjectName("pgn-wallet-create");open_=new QToolButton;open_->setText("Open another wallet…");open_->setObjectName("pgn-wallet-open");open_->setPopupMode(QToolButton::InstantPopup);auto* menu=new QMenu(open_);auto* folder=menu->addAction("Open wallet folder…");auto* file=menu->addAction("Open wallet .dat file…");auto* restore=menu->addAction("Restore from a backup…");restore->setObjectName("pgn-wallet-restore");menu->addSeparator();auto* watch=menu->addAction("Watch addresses (read only)…");watch->setObjectName("pgn-wallet-watch");open_->setMenu(menu);
  actions->addWidget(create_);actions->addWidget(open_);actions->addWidget(reload_);actions->addStretch();walletBox->addLayout(actions);
  mining_=new QLabel("Your Mining wallet isn't in this list: its key is protected apart on this computer. No backup made here contains it, and Horizon can't back it up yet.");
  mining_->setObjectName("pgn-wallet-manage-mining");mining_->setWordWrap(true);mining_->setStyleSheet("color:#ffd9a6;background:#1a1408;border-left:3px solid #ffad4a;padding:7px 12px;");mining_->hide();walletGroupBox->addWidget(mining_);
@@ -128,6 +131,17 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  connect(applySetup_,&QPushButton::clicked,this,[this,apply]{apply(configured_);});
  connect(existingSetup_,&QPushButton::clicked,this,[this,apply]{const auto path=QFileDialog::getExistingDirectory(this,"Open existing PGN Core data folder",directory_->text());if(path.isEmpty())return;directory_->setText(path);apply(true);});
  connect(cancelChange_,&QPushButton::clicked,this,[this]{if(onCancelChange)onCancelChange();});
+ chooseBackup=[this]{return QFileDialog::getOpenFileName(this,"Choose the backup of a PGN Core wallet",{},"Wallet backup (*.dat *.bak *.sqlite);;All files (*)");};
+ nameRestored=[this](const QString& suggested){bool okay=false;
+  const auto name=QInputDialog::getText(this,"Restore a wallet","Name of the restored wallet (letters, digits, _ or -).\nThe backup file stays as it is, and no wallet already here is replaced.",QLineEdit::Normal,suggested,&okay);return okay?name.trimmed():QString{};};
+ connect(restore,&QAction::triggered,this,[this]{
+  const auto path=chooseBackup();if(path.isEmpty())return;
+  // The name of the file, made into a wallet name nobody uses here yet.
+  auto base=QFileInfo(path).completeBaseName();base.replace(QRegularExpression("[^A-Za-z0-9_-]+"),"-");base.remove(QRegularExpression("^-+|-+$"));base=base.left(48);if(base.isEmpty()||base=="wallet")base="restored";
+  QSet<QString> used;for(const auto& row:manager_->wallets())used.insert(row.toObject().value("name").toString().toLower());
+  auto suggested=base;for(int i=2;used.contains(suggested.toLower());++i)suggested=base+"-"+QString::number(i);
+  const auto name=nameRestored(suggested);if(!name.isEmpty())manager_->restore(name,path);
+ });
  connect(create_,&QPushButton::clicked,this,[this]{bool okay=false;const auto name=QInputDialog::getText(this,"Create PGN wallet","Wallet name (letters, digits, _ or -)",QLineEdit::Normal,{},&okay);if(okay)manager_->create(name.trimmed());});
  connect(folder,&QAction::triggered,this,[this]{const auto path=QFileDialog::getExistingDirectory(this,"Open existing PGN wallet folder",manager_->walletDirectory());if(!path.isEmpty())manager_->open(path);});
  // Task WA: a wallet with no private key that only watches public addresses (another computer's mining address).
@@ -205,7 +219,7 @@ void WalletManagementPanel::refresh(){
    if(row.value("displayed").toBool())uses.append("Shown in Wallet");
    if(row.value("service").toBool())uses.append("Mining and audits");
    const QStringList cells{name.isEmpty()?QString("(default wallet)"):name,row.value("loaded").toBool()?"Open":"Closed",uses.join(" · ")};
-   for(int column=0;column<3;++column){auto* item=wallets_->item(at,column);if(!item)wallets_->setItem(at,column,item=new QTableWidgetItem);if(item->text()!=cells[column])item->setText(cells[column]);item->setToolTip(cells[column]);
+   for(int column=0;column<3;++column){auto* item=wallets_->item(at,column);if(!item)wallets_->setItem(at,column,item=new QTableWidgetItem);if(item->text()!=cells[column])item->setText(cells[column]);item->setToolTip(plainTip(cells[column]));
     if(column==0)item->setData(Qt::UserRole,name);if(column==1)item->setForeground(row.value("loaded").toBool()?QColor("#69efc5"):QColor("#9fc4c4"));}
    if(had&&name==previous)chosen=at;if(name==manager_->displayWallet())displayed=at;
   }

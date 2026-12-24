@@ -7,14 +7,17 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QHash>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QList>
 #include <QObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QUrl>
@@ -75,6 +78,7 @@ inline void askPlace(QObject* to, std::function<bool()> there, std::function<voi
 struct ExportRun {
     std::atomic<qsizetype> done{0}, total{0};  // rows written, rows in all (0: not known before the end)
     std::atomic_bool stop{false};              // asked by the user or by a closing Horizon
+    qint64 op = 0;                             // the number of the request, which every answer about it carries
     QString note;                              // what the user must know of the saved file; read once it is written
     qint64 size = 0;                           // of the saved file; read once it is written
     std::function<bool(qsizetype, qsizetype)> step()
@@ -198,6 +202,76 @@ public:
 
 private:
     std::map<QString, PageList> lists_;
+};
+
+// What the page asks while its tab is out of sight, in the order asked. A reading or a comparison is waited for by one view, which
+// needs its last answer only: the last question of each sort is kept. Every file asked is kept, and a list in several parts whole.
+// A question that would take more memory than Held is dropped whole and said at once (Full).
+class HiddenQuestions {
+public:
+    enum class Kept { Yes, Full, Dropped };  // Dropped: the rest of a list already said to be too much
+    static constexpr qsizetype Held = 64 * 1024 * 1024;  // characters: some 600,000 gaps
+    explicit HiddenQuestions(qsizetype most = Held) : most_(most) {}
+
+    static bool file(const QString& event) { return event == "export" || event == "export-findings" || event == "export-selection"; }
+
+    Kept keep(QJsonObject message)
+    {
+        const auto event = message.value("event").toString();
+        const bool part = message.contains("rows"), first = !part || message.value("first").toBool();
+        if (first) {
+            dropped_.remove(event);
+            ++asks_;
+            if (!file(event) && !event.startsWith("export-"))
+                removeIf([&](const Asked& old) {
+                    if (old.event != event) return false;
+                    if (old.message.value("force").toBool()) message["force"] = true;  // a reading asked by hand stays one
+                    return true;
+                });
+            if (part) lists_[event] = asks_;
+        } else if (dropped_.contains(event)) return Kept::Dropped;
+        const auto ask = part ? lists_.value(event) : asks_;
+        const auto size = QJsonDocument(message).toJson(QJsonDocument::Compact).size() + 200;
+        if (size_ + size > most_ && (part || event.startsWith("export"))) {
+            if (part) {
+                removeIf([ask](const Asked& old) { return old.ask == ask; });
+                dropped_.insert(event);
+            }
+            return Kept::Full;
+        }
+        size_ += size;
+        asked_.append({event, ask, size, message});
+        return Kept::Yes;
+    }
+    QList<QJsonObject> take()
+    {
+        QList<QJsonObject> all;
+        for (const auto& one : std::as_const(asked_)) all.append(one.message);
+        asked_.clear();
+        size_ = 0;
+        return all;
+    }
+
+private:
+    struct Asked {
+        QString event;
+        qint64 ask;  // the parts of a list share it
+        qsizetype size;
+        QJsonObject message;
+    };
+    template <class Which> void removeIf(Which which)
+    {
+        asked_.removeIf([&](const Asked& old) {
+            if (!which(old)) return false;
+            size_ -= old.size;
+            return true;
+        });
+    }
+    qsizetype most_, size_ = 0;
+    qint64 asks_ = 0;
+    QHash<QString, qint64> lists_;
+    QSet<QString> dropped_;
+    QList<Asked> asked_;
 };
 
 // Explorer cuts its arguments at a comma, even inside a path, unless the path is between quotes.

@@ -14,9 +14,13 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLocale>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSet>
+#include <QSettings>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTimer>
 #include <QStyle>
@@ -27,6 +31,34 @@
 // The small pieces the Wallet pages share: cards, notes, an address one can compare, an amount one can read.
 namespace pgn::ui {
 
+// Somebody looks over the shoulder: one press covers every sum of the wallet, and the choice stays until it is undone.
+// What the user types or reviews in Send stays in clear: nobody can approve a sum that is not seen.
+inline bool& walletAmountsHidden()
+{
+    static bool hidden = QSettings().value("wallet/hide_amounts", false).toBool();
+    return hidden;
+}
+inline QString shownMoney(const QString& text) { return walletAmountsHidden() ? QStringLiteral("\u2022\u2022\u2022\u2022") : text; }
+// The cells keep their sums, for the search and the export; only the screen is covered.
+class WalletMoneyDelegate : public QStyledItemDelegate {
+public:
+    WalletMoneyDelegate(QSet<int> money, QObject* parent) : QStyledItemDelegate(parent), money_(std::move(money)) {}
+    bool helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option, const QModelIndex& index) override
+    {
+        return walletAmountsHidden() || QStyledItemDelegate::helpEvent(event, view, option, index); // the tips tell sums too
+    }
+
+protected:
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (money_.contains(index.column())) option->text = shownMoney(option->text);
+    }
+
+private:
+    const QSet<int> money_;
+};
+
 // Groups of four, every other one quieter, so two addresses can be compared piece by piece
 // (bitcoin.design/guide/glossary/address). Copies always take the plain address, never this text.
 inline QString walletAddressHtml(const QString& address)
@@ -36,6 +68,13 @@ inline QString walletAddressHtml(const QString& address)
         html += QStringLiteral("<span style='color:%1'>%2</span> ")
                     .arg((at / 4) % 2 ? QStringLiteral("#8fb9ba") : QStringLiteral("#e8fffb"), address.mid(at, 4).toHtmlEscaped());
     return html.trimmed();
+}
+// An address is always shown whole (Alex, 24 Dec 2026): where the line is too short for it, it goes on below.
+inline QString walletBreakable(const QString& address)
+{
+    QString text;
+    for (qsizetype at = 0; at < address.size(); at += 4) text += (at ? QString(QChar(0x200b)) : QString{}) + address.mid(at, 4);
+    return text;
 }
 // The whole coins large with their thousands apart, the ten decimals smaller: the size of a sum is read at a glance
 // (bitcoin.design/guide/designing-products/units-and-symbols).
@@ -67,9 +106,13 @@ inline QString WalletPanelStyle()
         "QLabel[walletRole=\"chip-attention\"]{color:#ffad4a;border-color:#6b4a1f;}"
         "QLabel[walletRole=\"note\"]{color:#ffd9a6;background:#1a1408;border:0;border-left:3px solid #ffad4a;padding:7px 12px;}"
         "QLabel[walletRole=\"note-good\"]{color:#bdf5e2;background:#062420;border:0;border-left:3px solid #69efc5;padding:7px 12px;}"
-        "QCheckBox{background:transparent;}"
+        "QCheckBox{background:transparent;font:13px 'Segoe UI';color:#c9eee7;}"
         "QTabBar::tab{min-width:120px;}" // the pages of a wallet all show in a window 960 pixels wide
         "QPushButton[walletRole=\"link\"]{border:0;min-height:20px;padding:0 2px;color:#69efc5;}"
+        "QPushButton[walletRole=\"choice\"]{border-radius:12px;min-height:22px;padding:0 12px;border:1px solid #23474b;color:#9fc4c4;background:transparent;}"
+        "QPushButton[walletRole=\"choice\"]:hover{color:#e8fffb;border-color:#2a737e;}"
+        "QPushButton[walletRole=\"choice\"]:checked{color:#e8fffb;border-color:#69efc5;background:#0a2f2e;}"
+        "QPushButton[walletRole=\"link\"]:checked{color:#04161b;background:#69efc5;border-radius:4px;}"
         "QPushButton[walletRole=\"link\"]:hover{color:#e8fffb;background:transparent;}"
         "QWidget[walletPlain=\"true\"]{background:transparent;}"
         // border:0 makes every cell keep the padding, so a chosen row does not move its text.
@@ -118,6 +161,7 @@ inline QTableWidget* walletTable(const QStringList& labels, const QSet<int>& rig
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setTabKeyNavigation(false);
+    table->setItemDelegate(new WalletMoneyDelegate(rightAligned, table));
     return table;
 }
 inline QString walletWhen(qint64 seconds)
@@ -128,6 +172,13 @@ inline QString walletWhen(qint64 seconds)
     const auto time = when.toString(QStringLiteral("HH:mm"));
     return days == 0 ? QStringLiteral("Today ") + time : days == 1 ? QStringLiteral("Yesterday ") + time
                                                                   : when.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+}
+// A clock time today or tomorrow, a day further on: a wait is said in time, never in blocks.
+inline QString walletClockWords(qint64 seconds)
+{
+    const auto at = QDateTime::fromSecsSinceEpoch(seconds).toLocalTime();
+    const auto days = QDate::currentDate().daysTo(at.date());
+    return days == 0 ? QStringLiteral("about ") + at.toString("HH:mm") : days == 1 ? QStringLiteral("tomorrow about ") + at.toString("HH:mm") : QStringLiteral("about ") + QLocale(QLocale::English).toString(at, "d MMM HH:mm");
 }
 // A date shown as people say it and sorted as time.
 class WalletWhenItem final : public QTableWidgetItem {
@@ -239,16 +290,21 @@ inline void bindWalletCopy(QPushButton* button, std::function<QString()> text)
 class WalletPaymentReview final : public QDialog {
 public:
     static constexpr int DelaySeconds = 3;
-    struct Payment {
-        QString wallet, recipient, unit;
+    struct Output {
+        QString address;
         qint64 amount{};
-        std::optional<qint64> fee; // empty: the wallet can't say it beforehand
-        bool feeIsEstimate{};
         QString name;    // of the contact this address belongs to; empty: not in the address book
         QPixmap badge;
         bool firstTime{}; // Horizon never paid this address
         QString twin;     // "the one of Robert", when the address could be taken for it
         QString waiting;  // "12.5 tPGN, today 14:20", when a payment to this address had no answer and may have left
+    };
+    struct Payment {
+        QString wallet, unit;
+        QList<Output> outputs;
+        qint64 fee{};
+        QString note;
+        qint64 amount() const { qint64 sum = 0; for (const auto& output : outputs) sum += output.amount; return sum; }
     };
     WalletPaymentReview(const Payment& payment, QWidget* parent) : QDialog(parent)
     {
@@ -257,58 +313,101 @@ public:
         setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
         setModal(true);
         setFixedWidth(580);
+        const bool several = payment.outputs.size() > 1;
+        const auto sum = payment.amount();
+        const auto money = [&payment](qint64 value) { return wallet::formatAtomicPgn(value) + " " + payment.unit; };
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(24, 20, 24, 18);
         box->setSpacing(12);
-        auto* title = walletLabel("Send this payment?");
+        auto* title = walletLabel(several ? QString("Send this payment to %1 recipients?").arg(payment.outputs.size()) : QString("Send this payment?"));
         title->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
         box->addWidget(title);
-        auto* amount = new QLabel(walletAmountHtml(payment.amount, payment.unit, 30, 18));
+        auto* amount = new QLabel(walletAmountHtml(sum, payment.unit, 30, 18));
         amount->setObjectName("pgn-wallet-review-amount");
         amount->setStyleSheet(walletMonoStyle(30));
         box->addWidget(amount);
-        auto* facts = new WalletFacts;
         // The name helps, the address decides: it is always whole, right under the name.
-        if (!payment.name.isEmpty()) {
-            auto* contact = new QHBoxLayout;
-            auto* badge = new QLabel;
-            badge->setPixmap(payment.badge);
-            contact->addWidget(badge);
-            auto* name = walletLabel(payment.name);
-            name->setObjectName("pgn-wallet-review-name");
-            name->setTextFormat(Qt::PlainText);
-            name->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
-            contact->addWidget(name, 1);
-            box->addLayout(contact);
+        auto* people = new QWidget;
+        people->setProperty("walletPlain", true);
+        auto* list = new QVBoxLayout(people);
+        list->setContentsMargins(0, 0, 0, 0);
+        list->setSpacing(several ? 12 : 8);
+        QStringList twins, waiting;
+        int strangers = 0;
+        for (const auto& output : payment.outputs) {
+            if (!output.name.isEmpty() || several) {
+                auto* contact = new QHBoxLayout;
+                contact->setSpacing(10);
+                if (!output.badge.isNull()) {
+                    auto* badge = new QLabel;
+                    badge->setPixmap(output.badge);
+                    contact->addWidget(badge);
+                }
+                auto* name = walletLabel(output.name.isEmpty() ? QString("Not in your contacts") : output.name);
+                name->setObjectName("pgn-wallet-review-name");
+                name->setTextFormat(Qt::PlainText);
+                name->setStyleSheet(output.name.isEmpty() ? "color:#9fc4c4;" : "font:600 16px 'Segoe UI';color:#e8fffb;");
+                contact->addWidget(name, 1);
+                if (several) {
+                    auto* part = new QLabel(money(output.amount));
+                    part->setStyleSheet(walletMonoStyle(13));
+                    contact->addWidget(part);
+                }
+                list->addLayout(contact);
+            }
+            auto* address = walletLabel(walletAddressHtml(output.address), "value");
+            address->setObjectName("pgn-wallet-review-recipient");
+            address->setAccessibleName("To");
+            address->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            address->setStyleSheet(walletMonoStyle(several ? 14 : 16));
+            list->addWidget(address);
+            if (!output.twin.isEmpty()) twins.append(output.twin);
+            if (!output.waiting.isEmpty()) waiting.append(output.waiting);
+            strangers += output.firstTime;
         }
-        auto* recipient = facts->add("To", walletAddressHtml(payment.recipient));
-        recipient->setObjectName("pgn-wallet-review-recipient");
-        recipient->setStyleSheet(walletMonoStyle(16));
+        if (payment.outputs.size() > 3) {
+            auto* scroll = new QScrollArea;
+            scroll->setFrameShape(QFrame::NoFrame);
+            scroll->setStyleSheet("QScrollArea{background:transparent;border:0;}");
+            scroll->setWidgetResizable(true);
+            scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            scroll->setWidget(people);
+            scroll->setFixedHeight(232);
+            box->addWidget(scroll);
+        } else box->addWidget(people);
+        auto* facts = new WalletFacts;
         auto* from = facts->add("From", payment.wallet);
         from->setObjectName("pgn-wallet-review-wallet");
         from->setTextFormat(Qt::PlainText);
-        const auto money = [&payment](qint64 value) { return wallet::formatAtomicPgn(value) + " " + payment.unit; };
-        const QString about = payment.feeIsEstimate ? QStringLiteral("About ") : QString{};
-        facts->add("Network fee", payment.fee ? about + money(*payment.fee) : QStringLiteral("Calculated by the wallet when it sends"))
-            ->setObjectName("pgn-wallet-review-fee");
-        if (payment.fee) facts->add("Total", about + money(payment.amount + *payment.fee))->setObjectName("pgn-wallet-review-total");
+        const bool heavy = payment.fee > sum / 10;
+        auto* fee = facts->add("Network fee", money(payment.fee) + (heavy ? " · high for this amount" : ""));
+        fee->setObjectName("pgn-wallet-review-fee");
+        if (heavy) setWalletRole(fee, "attention");
+        facts->add("Total", money(sum + payment.fee))->setObjectName("pgn-wallet-review-total");
+        if (!payment.note.isEmpty()) {
+            auto* note = facts->add("Your note", payment.note);
+            note->setObjectName("pgn-wallet-review-note");
+            note->setTextFormat(Qt::PlainText);
+        }
         box->addWidget(facts);
-        auto* warning = walletLabel(!payment.twin.isEmpty()
-            ? "Careful: this address starts and ends like " + payment.twin + ", but it is another one. Swindlers make such addresses to be copied by mistake."
-            : !payment.waiting.isEmpty() ? QString("A payment can't be taken back. Compare the address with the one you were given.")
-            : payment.firstTime ? QString("First payment from Horizon to this address. A payment can't be taken back: compare every letter with the address you were given.")
-                                : QString("A payment can't be taken back. Compare the address with the one you were given."), "note");
+        auto* warning = walletLabel(!twins.isEmpty()
+            ? (several ? QString("Careful: an address starts and ends like ") : QString("Careful: this address starts and ends like ")) + twins.join(", ") + ", but it is another one. Swindlers make such addresses to be copied by mistake."
+            : !waiting.isEmpty() ? QString("A payment can't be taken back. Compare the address with the one you were given.")
+            : strangers == 1 && several ? QString("One of these addresses was never paid from Horizon. A payment can't be taken back: compare every letter with the address you were given.")
+            : strangers && several ? QString("%1 of these addresses were never paid from Horizon. A payment can't be taken back: compare every letter with the addresses you were given.").arg(strangers)
+            : strangers ? QString("First payment from Horizon to this address. A payment can't be taken back: compare every letter with the address you were given.")
+                        : QString("A payment can't be taken back. Compare the address with the one you were given."), "note");
         warning->setObjectName("pgn-wallet-review-warning");
         warning->setTextFormat(Qt::PlainText);
         box->addWidget(warning);
-        if (!payment.twin.isEmpty()) {
+        if (!twins.isEmpty()) {
             compared_ = new QCheckBox("I compared the whole address, letter by letter");
             compared_->setObjectName("pgn-wallet-review-compared");
             connect(compared_, &QCheckBox::toggled, this, [this] { count(); });
             box->addWidget(compared_);
         }
-        if (!payment.waiting.isEmpty()) {
-            auto* twice = walletLabel("You could pay twice: a payment to this address had no answer (" + payment.waiting + ") and may have left. Look for it in History first.", "note");
+        if (!waiting.isEmpty()) {
+            auto* twice = walletLabel("You could pay twice: a payment to this address had no answer (" + waiting.join("; ") + ") and may have left. Look for it in History first.", "note");
             twice->setObjectName("pgn-wallet-review-waiting");
             twice->setTextFormat(Qt::PlainText);
             box->addWidget(twice);

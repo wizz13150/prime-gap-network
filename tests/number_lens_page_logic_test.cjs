@@ -70,7 +70,7 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   const piece = (start, end) => { const from = html.indexOf(start), to = html.indexOf(end, from); check(from > 0 && to > from, "the page has no " + start); return html.slice(from, to); };
   const bare = () => {
     const node = {children: [], dataset: {}, textContent: "", hidden: false, listeners: {}, contains: () => false, focus() {}, setAttribute() {},
-      append(...more) { this.children.push(...more); }, replaceChildren(...all) { this.children = all; }, addEventListener(name, run) { this.listeners[name] = run; }};
+      append(...more) { this.children.push(...more); for (const child of more) child.parent = this; }, remove() { this.parent.children = this.parent.children.filter(c => c !== this); }, replaceChildren(...all) { this.children = all; }, addEventListener(name, run) { this.listeners[name] = run; }};
     return Object.defineProperty(node, "firstChild", {get() { return this.children[0]; }});
   };
   const open = () => {
@@ -79,7 +79,7 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
       piece("const lensSend = ", "const lensChannels") + piece("let exportFrom = ", "// From the button that asked") + piece("function sendList(", "// The embedded browser opens no window") +
       "return {lensSend, exportAsk, sendList, exportList};")({view: ["residue-maps", "Residue maps"]}, {postMessage: text => sent.push(text)}, () => line, {createElement: bare, activeElement: null},
       {pgnNumber: new Intl.NumberFormat("en-US")}, (run, after) => clock.push({run, after}), at => { if (at) clock[at - 1] = null; }, channels);
-    return {...door, sent, clock, line, say: packet => channels.export({channel: "export", ...packet}), text: () => line.children[0]?.textContent, press: n => line.children[3].children[n].listeners.click()};
+    return {...door, sent, clock, line, say: packet => channels.export({channel: "export", ...packet}), lines: () => line.children.map(l => l.children[0]?.textContent), text: () => line.children.at(-1)?.children[0]?.textContent, press: (n, at = -1) => line.children.at(at).children[3].children[n].listeners.click()};
   };
   // A list has no maximum, a message to Horizon has one (32,768 characters): the list leaves in several, whole, in order and counted.
   const whole = (sent, event, count) => {
@@ -115,15 +115,34 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   page.exportAsk(bare());
   check(page.clock.at(-1)?.after === 15000, "an export without an answer waits for ever");
   page.clock.at(-1)?.run();
-  check(/did not answer/.test(page.text()), "an export without an answer is not said");
+  check(/has not answered yet/.test(page.text()) && !/no file/i.test(page.text()), "an export without an answer is not said, or the page claims what it cannot know");
   page = open();
-  page.exportAsk(bare());
-  page.say({key: "published-csv", status: "naming"});
+  page.say({key: "published-csv", op: page.exportAsk(bare()), status: "naming"});
   check(page.clock.every(t => t === null) && /^Choose where/.test(page.text()), "the dialog is open and the line still waits for Horizon");
   // Two files saved one after the other: the keys of the line open its own.
   for (const saved of [0, 1]) page.say({key: "published-csv", status: "saved", file: saved + ".csv", folder: "C:\\Files", rows: 1, saved});
   page.press(0); page.press(1);
-  check(page.sent.slice(-2).join() === '{"event":"export-open","saved":1},{"event":"export-folder","saved":1}', "Open file opens another file: " + page.sent.slice(-2));
+  check(page.sent.slice(-2).join() === '{"event":"export-open","saved":1,"op":0},{"event":"export-folder","saved":1,"op":0}', "Open file opens another file: " + page.sent.slice(-2));
+  // A file being written never speaks for the one asked after it, in whatever order Horizon answers.
+  page = open();
+  const a = page.exportAsk(bare());
+  page.say({key: "published-csv", op: a, status: "writing", file: "a.csv", done: 1, total: 9});
+  const b = page.exportAsk(bare());
+  page.say({key: "disclosures-csv", op: b, status: "naming"});
+  page.say({key: "published-csv", op: a, status: "writing", file: "a.csv", done: 5, total: 9});
+  check(page.lines().join("|") === "Writing a.csv|Choose where to save the file…", "the progress of a file takes the place of another one: " + page.lines().join("|"));
+  page.press(0, 0);
+  check(page.sent.at(-1) === JSON.stringify({event: "export-cancel", op: a}), "Cancel does not say which file: " + page.sent.at(-1));
+  page.say({key: "published-csv", op: a, status: "saved", file: "a.csv", folder: "C:\\Files", rows: 9, saved: 0});
+  page.say({key: "disclosures-csv", op: b, status: "writing", file: "b.csv"});
+  check(/^Saved 9 gaps in a\.csv/.test(page.lines()[0]) && page.lines()[1] === "Writing b.csv", "the end of a file takes the place of another one: " + page.lines().join("|"));
+  // A new request takes the place of what is over, not of what is being written; a double click leaves one line.
+  const c = page.exportAsk(bare()), d = page.exportAsk(bare());
+  page.say({key: "firsts-csv", op: c, status: "joined"}); page.say({key: "firsts-csv", op: d, status: "naming"});
+  check(page.lines().join("|") === "Writing b.csv|Choose where to save the file…", "lines pile up, or a file being written loses its own: " + page.lines().join("|"));
+  page.say({key: "firsts-csv", op: d, status: "cancelled"}); page.say({key: "disclosures-csv", op: b, status: "cancelled"});
+  page.clock.filter(Boolean).forEach(t => t.run());
+  check(page.line.hidden && !page.lines().length, "a line that is over stays: " + page.lines().join("|"));
 
   // Disclosure delays: a small question, however long the chain. The matrix of the same reports is drawn too.
   const sent = [], box = {dataset: {view: "delays"}, closest: () => null}, wide = {addEventListener() {}, chrome: {webview: {}}};
@@ -238,27 +257,70 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation: 1, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
       rows: Array.from({length: N}, (_, i) => [i + 1, i % 5 ? "near" : "gold", hash(i), String(start(i) + BigInt(1 + 2 * (i * 7919 % 400000000))), 600 + 2 * (i * 31 % 400)])});
     let long = 0;
+    // The tickets are joined to their gaps once per reading, and no view changes their order.
+    const joined = win.pgnScience.ticketRows(), places = joined.map(r => r.t).join();
+    // A screen has some thousand columns of pixels: no picture holds one shape per ticket, and no list one line per ticket.
+    const marks = text => (String(text || "").match(/<(rect|circle|path|option)\b/g) || []).length;
     for (const id of listed) {
+      for (const name of Object.keys(svgs)) delete svgs[name];
+      bodies["micro-ticket"] = undefined;
       context.current = {view: [id]}; bodies[id + "-body"] = undefined;
       const began = performance.now();
       try { win.pgnScienceShow(id); } catch (error) { check(false, `${id} with a long chain: ${error.message}`); continue; }
       const drawnHere = bodies[id + "-body"]?.innerHTML || "", wrong = /could not be drawn: ([^<]*)/.exec(drawnHere);
       check(!wrong, `${id} with a long chain: ${wrong?.[1]}`);
       if (drawnHere && !wrong) long++;
+      const most = Math.max(marks(drawnHere), marks(bodies["micro-ticket"]?.innerHTML), ...Object.values(svgs).map(svg => marks(svg?.innerHTML)));
+      check(most <= 12000, `${id} with a long chain: ${most} shapes or lines in one picture`);
       if (process.env.PGN_LENS_TIMES) console.log(id, Math.round(performance.now() - began), "ms", drawnHere.length);
     }
+    // Any ticket of a long chain is reached by its number; one without a gap is said, and the last one stays.
+    const reach = number => { context.current = {view: ["ticket-microscope"]}; (bodies["micro-number"] ??= element()).value = number; win.pgnScienceShow("ticket-microscope"); return bodies["ticket-microscope-body"].innerHTML; };
+    check(reach("129000").includes("Ticket 129,000 ·") && bodies["micro-ticket"].innerHTML.includes('value="129000"') && !bodies["micro-number"].value, "a ticket is not reached by its number");
+    check(/Ticket 999,999 has no published gap\. Ticket 129,000 stays/.test(reach("999999")), "an unknown ticket is not said, or loses the one on screen");
+    check(win.pgnScience.ticketRows() === joined && joined.length === N, "the list of tickets is built again without a new reading");
+    check(joined.map(r => r.t).join() === places, "a view changes the order of the tickets for the others");
     // Exact checks finds the report of every gap in one walk: none is missing, then exactly the two taken away.
     const checked = () => { context.current = {view: ["method"]}; win.pgnScienceShow("method"); return /([\d,]+ gaps?) comes? from a ticket whose report is not revealed yet: ([^.]*)/.exec(bodies["method-body"].innerHTML)?.slice(1).join(" · "); };
     const all = win.pgnLive.rows;
     check(checked() === undefined, "a gap is said to have no report: " + checked());
     win.pgnLive.rows = all.filter((r, i) => i !== 6 && i !== N - 1);
     check(checked() === "2 gaps · ticket 7, ticket " + win.pgnNumber.format(N), "the gaps without a report are not found: " + checked());
+    check(win.pgnScience.ticketRows().length === N - 2, "the list of tickets does not follow a new reading");
     win.pgnLive.rows = all;
     // Every report of this computer, in the view of the ceiling.
     win.pgnLensChannel({channel: "declared", status: "ready", rows: Array.from({length: N}, (_, i) => [hash(i), String(start(i)), "", String(90 + i % 60), Math.min(100, 90 + i % 60)])});
     context.current = {view: ["cap"]};
     try { win.pgnScienceShow("cap"); } catch (error) { check(false, "cap with 130,000 reports: " + error.message); }
     check(/<svg/.test(bodies["cap-body"].innerHTML), "the ceiling is not drawn with 130,000 reports: " + bodies["cap-body"].innerHTML.slice(0, 120));
+    // The pointer over a long chain: the point found is the one a direct count finds, no point is read again while the window
+    // stays the same, and one place is worked out per picture however often the pointer moves.
+    {
+      const at = html.indexOf("const REACH = 14"), cut = html.slice(at, html.indexOf("let last = null;", at)), follow = html.slice(html.indexOf("let last = null;", at), html.indexOf("function follow(ev)", at));
+      check(at > 0 && follow.length > 50, "the page has no index of its points");
+      let read = 0;
+      const pts = Array.from({length: N}, (_, i) => { const x = i * 7919 % N, y = i * 31 % 400; return {get x() { read++; return x; }, get y() { return y; }}; });
+      const o = {w: 980, h: 390, pts}, d = {x: [0, N], y: [0, 400]}, X = v => 60 + (v - d.x[0]) / (d.x[1] - d.x[0]) * 900, Y = v => 350 - (v - d.y[0]) / (d.y[1] - d.y[0]) * 330;
+      const near = new Function("frame", "locate", cut + "return nearest;")(() => ({o, d, X, Y}), (svg, ev) => ev);
+      const direct = (x, y) => { let found = null, far = 14 ** 2; for (const p of pts) { const e = (X(p.x) - x) ** 2 + (Y(p.y) - y) ** 2; if (e < far) { far = e; found = p; } } return found; };
+      const same = () => { for (let i = 0; i < 40; i++) { const x = i * 97 % 980, y = i * 53 % 390; if (near({dataset: {}}, [x, y]) !== direct(x, y)) return false; } return true; };
+      check(same(), "the point under the pointer is not the closest one");
+      read = 0; near({dataset: {}}, [500, 200]);
+      check(read === 0, "a move of the pointer reads " + read + " points again");
+      d.x = [1000, 1300];
+      check(same(), "after a zoom, the point under the pointer is not the closest one");
+      const frames = [], heard = {}, done = [];
+      new Function("document", "requestAnimationFrame", "follow", follow)({addEventListener: (name, run) => { heard[name] = run; }}, run => frames.push(run), ev => done.push(ev));
+      for (let i = 1; i < 50; i++) heard.pointermove(i);
+      check(frames.length === 1 && !done.length, "every move of the pointer is worked out");
+      heard.pointerup(); frames[0]();
+      check(done.join() === "49", "the last place of the pointer is lost, or worked out twice: " + done);
+    }
+    // Two readings with as many tickets, not the same ones: the list of the microscope follows.
+    const three = (generation, tickets) => { win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
+      rows: tickets.map(t => [t, "gold", hash(t), String(start(t - 1) + 1n), 900])}); context.current = {view: ["ticket-microscope"]}; win.pgnScienceShow("ticket-microscope"); return (bodies["micro-ticket"].innerHTML.match(/value="\d+"/g) || []).join(); };
+    const before = three(2, [1, 2, 3]), after = three(3, [1, 2, 5]);
+    check(before.includes('"3"') && after.includes('"5"') && !after.includes('"3"'), "the microscope keeps the tickets of the reading before: " + before + " then " + after);
     // The two views Horizon feeds with one point per ticket.
     for (const [mark, show, view] of [["window.pgnMeritsData = ", "pgnMeritsShow", "merits-body"], ["window.pgnScaleLiveShow = ", "pgnScaleLiveShow", "scale-live-body"]]) {
       const parts = {}, page = {addEventListener() {}, pgnNumber: win.pgnNumber, pgnPlace: win.pgnPlace, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnLensChannel: () => true, pgnLensRole: "full_node"};

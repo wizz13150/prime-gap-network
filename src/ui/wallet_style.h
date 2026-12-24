@@ -2,6 +2,11 @@
 #include <QString>
 
 namespace pgn::ui {
+// A tooltip shows a text that looks like HTML as HTML. A name, a note or an answer of the node is shown as it is written.
+inline QString plainTip(const QString& text)
+{
+    return text.isEmpty() ? QString{} : QStringLiteral("<span style='white-space:pre-wrap'>") + text.toHtmlEscaped() + QStringLiteral("</span>");
+}
 // The wallet's own look, on Horizon's colours.
 //
 // One accent (mint #69efc5) marks what to do next: the single filled button of

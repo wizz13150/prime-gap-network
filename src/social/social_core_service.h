@@ -19,6 +19,8 @@ struct CoreSocialContext {
     QSet<QString> owners{chatOwners()};            // chat codes that are owners by themselves
     QSet<QString> ownerMiners{chatOwnerMiners()};  // miners that are owners: the chain says which codes speak for them
     QString decisionsFile{};
+    // The most the file of the conversations may weigh on this computer; beyond it, its oldest quarter leaves.
+    qint64 historyBytes{96LL*1024*1024};
 };
 enum class CoreSocialCall { SubmitEvent, ReadEvents, ReadPeers };
 using CoreSocialRpcReply=std::function<void(QJsonValue,QString)>;

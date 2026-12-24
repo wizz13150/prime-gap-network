@@ -15,7 +15,11 @@ inline void followRestartedNode(QPushButton* button, QWidget* window, const QWid
             button->setToolTip(why);
             button->setEnabled(true);
         }
-        if (failed && window && !window->property("pgn_closing").toBool()) QMessageBox::warning(window, QStringLiteral("Restart node"), why);
+        if (!failed || !window || window->property("pgn_closing").toBool()) return;
+        QMessageBox box(QMessageBox::Warning, QStringLiteral("Restart node"), {}, QMessageBox::Ok, window);
+        box.setTextFormat(Qt::PlainText);  // the reason comes from another program
+        box.setText(why);
+        box.exec();
     };
     if (!error.isEmpty() || !button) return back(error, !error.isEmpty());
     button->setText(QStringLiteral("Node still starting\u2026"));

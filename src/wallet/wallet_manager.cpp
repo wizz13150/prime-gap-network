@@ -149,6 +149,22 @@ void WalletManager::load(const QString& name){
  for(const auto& row:wallets_)if(row.toObject().value("name")==name){if(row.toObject().value("loaded").toBool()){changed("This wallet is already loaded.");return;}operate("loadwallet",name,false);return;}
  changed("Refresh and choose a wallet from the available list, or use Open wallet.");
 }
+void WalletManager::restore(const QString& name,const QString& backup){
+ if(const auto error=validateNewWalletName(name);!error.isEmpty()){changed(error);return;}
+ for(const auto& row:wallets_)if(row.toObject().value("name").toString().compare(name,Qt::CaseInsensitive)==0){changed("A wallet named "+name+" is already here. Give the restored one another name: no wallet is ever replaced.");return;}
+ const QFileInfo info(backup);QFile file(info.absoluteFilePath());
+ if(!info.isFile()||!file.open(QIODevice::ReadOnly)){changed("This backup file can't be read. Nothing was restored.");return;}
+ if(file.read(16)!=QByteArray("SQLite format 3\0",16)){changed("This file is not a PGN Core wallet backup. Nothing was restored.");return;}
+ file.close();if(!begin())return;const auto token=epoch_;const QPointer<WalletManager> weak(this);
+ transport_("restorewallet",{name,QDir::fromNativeSeparators(info.canonicalFilePath()),true},{},[weak,token,name](QJsonValue value,QString error){
+  if(!weak||weak->epoch_!=token)return;weak->busy_=false;
+  // Without an answer the copy may be made all the same: the list read next tells it.
+  weak->notice_=!error.isEmpty()?(error.startsWith("Core RPC error (")?"Nothing was restored. "+error:"Core did not answer in time. Look in this list: the wallet appears once it is restored. "+error)
+   :value.toObject().value("name")!=name?QString("Core did not confirm the name of the restored wallet. Look in this list before you try again.")
+   :"Wallet "+name+" is restored from its backup. Select it to display its balances and history. The backup file is unchanged.";
+  weak->refresh();
+ });
+}
 void WalletManager::operate(const QString& method,const QString& name,bool create){
  if(!begin())return;const auto token=epoch_;const QPointer<WalletManager> weak(this);
  // PGN Core fork: parameter 5 is load_on_startup, parameter 6 external_signer.

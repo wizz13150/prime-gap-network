@@ -4,6 +4,7 @@
 #include "wallet/address_check.h"
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QDir>
 #include <QElapsedTimer>
@@ -46,7 +47,7 @@ inline void until(const std::function<bool()>& done, int milliseconds, const std
 }
 template <class T = QWidget> T* see(QWidget& root, const char* name)
 {
-    for (auto* found : root.findChildren<T*>(name)) if (found->isVisible()) return found;
+    for (auto* found : root.findChildren<QWidget*>(name)) if (auto* it = dynamic_cast<T*>(found); it && found->isVisible()) return it;
     throw std::runtime_error(std::string("not on screen: ") + name);
 }
 inline bool visible(QWidget& root, const char* name)
@@ -77,7 +78,8 @@ inline void clickAt(QWidget* widget, QPoint at, Qt::MouseButton button = Qt::Lef
     }
     settle();
 }
-inline void click(QWidget* widget) { clickAt(widget, widget->rect().center()); }
+// A box answers on its square and its words, not on the empty rest of its row.
+inline void click(QWidget* widget) { clickAt(widget, qobject_cast<QCheckBox*>(widget) ? QPoint(10, widget->height() / 2) : widget->rect().center()); }
 inline void click(QWidget& root, const char* name) { click(see(root, name)); }
 inline void tab(QWidget& root, const QString& title)
 {
@@ -134,6 +136,24 @@ inline void picture(QWidget& window, const QString& name)
     }
     p.end();
     need(image.save(QDir(folder).filePath(QString("%1-%2.png").arg(++pictures, 2, 10, QChar('0')).arg(name))), "picture saved");
+}
+// The other spelling of the same address, the one Core prints ("tpgnf…" for "tpgn1q…").
+inline QString otherSpelling(const QString& address)
+{
+    const auto policy = pgn::core::PgnTestnetAddressPolicy();
+    const auto& version = policy.keyhash_alias->version;
+    auto bytes = QByteArray(reinterpret_cast<const char*>(version.data()), qsizetype(version.size())) + QByteArray::fromHex(pgn::wallet::addressScript(address, policy).sliced(4).toLatin1());
+    bytes += QCryptographicHash::hash(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256), QCryptographicHash::Sha256).first(4);
+    static const QByteArray alphabet("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz");
+    QByteArray digits;
+    for (const char byte : bytes) {
+        int carry = quint8(byte);
+        for (qsizetype i = digits.size() - 1; i >= 0; --i) { carry += 256 * digits[i]; digits[i] = char(carry % 58); carry /= 58; }
+        while (carry) { digits.prepend(char(carry % 58)); carry /= 58; }
+    }
+    QString text;
+    for (const char digit : digits) text += QChar(alphabet[digit]);
+    return text;
 }
 // An address that is right on the testnet, made of a number: nobody owns it.
 inline QString address(quint64 seed, const QByteArray& start = {}, const QByteArray& end = {})

@@ -69,11 +69,13 @@ inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input,con
   else if(category=="generate")type="Mining reward";
   else if(category=="immature")type="Immature reward";
   else if(category=="orphan")type="Orphaned reward";
-  const auto amount=wallet::exactAtomicField(row,"amount");const auto address=row.value("address").toString(),known=nameOf&&!address.isEmpty()?nameOf(address):QString(),label=known.isEmpty()?row.value("label").toString():known;
-  const QStringList cells{when?instant.toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,label.isEmpty()?address:address.isEmpty()?label:label+" · "+address,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
+  const auto amount=wallet::exactAtomicField(row,"amount");const auto address=row.value("address").toString(),known=nameOf&&!address.isEmpty()?nameOf(address):QString(),name=known.isEmpty()?row.value("label").toString():known,note=row.value("note").toString();
+  // The name and what the user wrote about it; without them the address, whole. The panel beside always gives it.
+  const auto label=name.isEmpty()||note.isEmpty()?name+note:name+" · "+note;
+  const QStringList cells{when?instant.toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,label.isEmpty()?address:label,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
   QString tooltip="Transaction: "+row.value("txid").toString();if(when)tooltip+="\nUTC: "+instant.toUTC().toString(Qt::ISODate);if(const auto fee=wallet::exactAtomicField(row,"fee"))tooltip+="\nFee: "+wallet::formatAtomicPgn(*fee);if(internal)tooltip+="\nCore reports the debit and credit separately; both entries are retained.";
   const auto identity=output+":"+category;
-  for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(HistoryWhen,when);item->setData(HistoryIdentity,identity);item->setData(HistoryKind,int(walletEntryKind(row)));item->setData(HistorySearch,QString(cells.join(' ')+' '+row.value("txid").toString()+' '+row.value("label").toString()+' '+row.value("note").toString()).toLower());item->setData(HistoryEntry,row);}
+  for(int c=0;c<cells.size();++c){auto* item=table->item(i,c);if(!item){item=new QTableWidgetItem;table->setItem(i,c,item);}if(item->text()!=cells[c])item->setText(cells[c]);item->setToolTip(tooltip);if(c==0){item->setData(HistoryWhen,when);item->setData(HistoryIdentity,identity);item->setData(HistoryKind,int(walletEntryKind(row)));item->setData(HistorySearch,QString(cells.join(' ')+' '+address+' '+row.value("txid").toString()+' '+row.value("label").toString()+' '+row.value("note").toString()).toLower());item->setData(HistoryEntry,row);}
    if(c==3){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setForeground(walletEntryColor(row));}
    if(c==4)item->setForeground(row.value("confirmations").toInteger()<1?QColor("#ffad4a"):QColor("#9fc4c4"));}
   if(identity==selected)selectedRow=i;
