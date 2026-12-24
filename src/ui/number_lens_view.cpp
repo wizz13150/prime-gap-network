@@ -97,8 +97,8 @@ protected:
         else if (event == "nulls-delays") analyseDelayNulls(message);
         else if (event == "export") saveExport(message.value("key").toString(), message.value("held").toBool());
         else if (event == "export-cancel") cancelExports();
-        else if (event == "export-open") openExport(false);
-        else if (event == "export-folder") openExport(true);
+        else if (event == "export-open") openExport(message.value("saved").toInt(-1), false);
+        else if (event == "export-folder") openExport(message.value("saved").toInt(-1), true);
         else if (event == "open-link") openLink(message.value("url").toString());
         else if (event == "corpus-build") buildCorpus();
         else if (event == "corpus-cancel") { if (corpus_) corpus_->cancel(); }
@@ -114,9 +114,13 @@ protected:
         else if (event == "spirals") analyseSpirals(message.value("centre").toString());
         else if (event == "shapes-sieve") analyseSieveShapes();
         else if (event == "lineup") analyseLineup(message.value("kind").toString(), message.value("seed").toString());
-        else if (event == "surprise") present(science::surpriseFor(message.value("looks").toArray()));
-        else if (event == "export-selection") collectSelection(message);
-        else if (event == "export-findings") saveFindings(message.value("findings").toArray());  // Start here: only the reports of this computer
+        else if (event == "surprise" || event == "export-selection" || event == "export-findings") {
+            const auto list = lists_.take(message);
+            if (!list) return;  // more of it is coming
+            if (event == "surprise") present(science::surpriseFor(list->rows));
+            else if (event == "export-selection") writeList(*list);
+            else saveFindings(list->rows);
+        }
     }
 
     // Extremes per ticket: read both sources, analyse each on a worker thread.
@@ -347,11 +351,13 @@ protected:
         runNullJob(QStringLiteral("disclosure-span"), [request = *request] { return science::spanNullPacket(request); });
     }
 
-    // Disclosure delays: the page sends [registration height, delay] per settled report.
+    // Disclosure delays: of the reports the page shows, which are those held here.
     void analyseDelayNulls(const QJsonObject& message) {
         auto request = science::delayRequest(message);
         if (!request || request->generation != generation_) return;
-        runNullJob(QStringLiteral("delays"), [request = std::move(*request)] { return science::delayNullPacket(request); });
+        runNullJob(QStringLiteral("delays"), [request = std::move(*request), snapshot = snapshot_] {
+            return science::delayNullPacket(request, science::settledDelays(snapshot));
+        });
     }
 
     // Numerical and chain order against chance: 999 worlds with the same blocks in a random order.
@@ -762,9 +768,9 @@ private:
     void saveExport(const QString& key, bool held) {
         const bool reports = key.startsWith("disclosures-"), gaps = key.startsWith("published-");
         if (!held && ((reports && sources_.disclosures) || (gaps && sources_.fullNode && sources_.blocks.tip))) {
+            present({{"channel", "export"}, {"key", key}, {"status", "reading"}});
             if (exportsWaiting_.contains(key)) return;
             exportsWaiting_.append(key);
-            present({{"channel", "export"}, {"key", key}, {"status", "reading"}});
             if (gaps) readChainExtremes();
             else {
                 disclosed_.invalidate();
@@ -875,30 +881,39 @@ private:
         writeBytes(key, file->fileName, QStringLiteral("the exact sieve"), file->bytes);
     }
 
-    // A list of the page, exactly as it is shown: the Workbench selection, or a filtered table. A message of the page has a
-    // maximum size, a list has none: it comes in several, the first one saying what it is.
-    void collectSelection(const QJsonObject& message) {
-        if (message.value("first").toBool()) {
-            selection_ = {};
-            selectionHead_ = message;
+    // A list of the page, exactly as it is shown: the Workbench selection, or a filtered table. The page says which gaps, in
+    // which order; everything written about them is what Horizon holds.
+    void writeList(const number_lens::PageList& list) {
+        const auto key = list.head.value("key").toString();
+        if (list.rows.isEmpty()) return refuse(key, "the list is empty");
+        if (list.missing) return refuse(key, "a part of the list is missing: try again");
+        const bool workbench = key == "workbench-csv" || key == "workbench-json";
+        const bool own = workbench ? list.head.value("source") == "own" : key == "own-gaps-csv";
+        const auto held = own ? science::ownGapSnapshot(ownScan_) : gapIndex_ ? gapIndex_->snapshot() : science::PublishedGapSnapshot{};
+        if (const int seen = list.head.value("height").toInt(); !own && seen != held.height)
+            return refuse(key, QStringLiteral("the list on screen was read up to block %1 and Horizon now holds block %2. "
+                                              "Wait until the screen shows it, then export again").arg(seen).arg(held.height));
+        if (!workbench) return writeExport(key, false, list.rows);
+        const bool csv = key.endsWith("-csv");
+        int height = held.height;
+        if (own) {  // the last block of its reports; none while no report is on the chain
+            height = -1;
+            for (const auto& gap : held.gaps) height = std::max(height, gap.height);
         }
-        for (const auto& row : message.value("rows").toArray()) selection_.append(row);
-        if (!message.value("last").toBool()) return;
-        const auto rows = std::exchange(selection_, {});
-        const auto head = std::exchange(selectionHead_, {});
-        const auto key = head.value("key").toString();
-        if (rows.isEmpty()) return refuse(key, "the list is empty");
-        if (rows.size() != message.value("count").toInteger()) return refuse(key, "a part of the list is missing: try again");
-        if (key != "workbench-csv" && key != "workbench-json") return writeExport(key, false, rows);
-        const bool csv = key.endsWith("-csv"), own = head.value("source") == "own";
-        const auto height = head.value("height").toInteger(-1);  // the reports of this computer carry no block
+        const auto count = list.rows.size();
         const auto upTo = height < 0 ? QString() : QStringLiteral(", up to block %1").arg(height);
         const QJsonObject about{{"schema", "PGN_NUMBER_LENS_SELECTION_V1"}, {"genesis", sources_.genesis}, {"source", own ? "own" : "chain"},
-                                {"height", height < 0 ? QJsonValue() : QJsonValue(height)}, {"view", head.value("view").toString().left(400)}};
-        writeFile({key, QStringLiteral("pgn-workbench-%1%2-%3-gaps.%4").arg(own ? "your-reports" : "chain", height < 0 ? QString() : QStringLiteral("-h%1").arg(height)).arg(rows.size()).arg(csv ? "csv" : "json"),
-                   counted(rows.size(), "selected gap") + upTo, {},
-                   [csv, rows, about](QIODevice& out, number_lens::ExportRun& run) {
-                       return csv ? number_lens::writeSelectionCsv(rows, out, run.step()) : number_lens::writeSelectionJson(rows, about, out, run.step());
+                                {"height", height < 0 ? QJsonValue() : QJsonValue(height)}, {"view", list.head.value("view").toString().left(400)}};
+        writeFile({key, QStringLiteral("pgn-workbench-%1%2-%3-gaps.%4").arg(own ? "your-reports" : "chain", height < 0 ? QString() : QStringLiteral("-h%1").arg(height)).arg(count).arg(csv ? "csv" : "json"),
+                   counted(count, "selected gap") + upTo, {},
+                   [csv, own, held, rows = list.rows, about](QIODevice& out, number_lens::ExportRun& run) {
+                       auto kept = held;
+                       if (!science::keepListedGaps(kept, rows))
+                           return own ? QStringLiteral("the reports on screen changed: export the list again") : QStringLiteral("the chain changed: export the list again");
+                       if (csv) science::writeSelectionCsv(kept.gaps, out, run.step());
+                       else number_lens::writeJsonRows(out, about, QStringLiteral("gaps"), kept.gaps.size(),
+                                                       [&kept](qsizetype i) { return science::selectedGapJson(kept.gaps.at(i)); }, run.step());
+                       return QString();
                    }});
     }
 
@@ -923,6 +938,7 @@ private:
     // The user names the file, then a worker thread writes it: the window never waits for the rows. One file is named at
     // a time: the same one asked twice (a double click) is asked once, another one waits its turn.
     void writeFile(const ExportPlan& plan) {
+        present({{"channel", "export"}, {"key", plan.key}, {"status", "naming"}});
         for (const auto& other : std::as_const(exportPlans_)) if (other.key == plan.key) return;
         exportPlans_.append(plan);
         // Out of the message of the page: the second click of a double click is then heard while the first is answered.
@@ -972,7 +988,8 @@ private:
             QJsonObject reply{{"channel", "export"}, {"key", key}, {"status", error.isEmpty() ? "saved" : run->stop ? "cancelled" : "failed"},
                               {"file", file.fileName()}};
             if (error.isEmpty()) {
-                exportPath_ = file.absoluteFilePath();
+                reply.insert("saved", exportPaths_.size());
+                exportPaths_.append(file.absoluteFilePath());
                 reply.insert("rows", qint64(run->total ? run->total : run->done));
                 reply.insert("folder", QDir::toNativeSeparators(file.absolutePath()));
                 reply.insert("size", QLocale(QLocale::English, QLocale::UnitedStates).formattedDataSize(file.size(), 1, QLocale::DataSizeTraditionalFormat));
@@ -983,20 +1000,25 @@ private:
         watcher->setFuture(QtConcurrent::run([path, write = plan.write, run] { return number_lens::saveWhole(path, write, *run); }));
     }
 
-    // The last file saved: opened by the program of its kind, or shown in its folder.
-    void openExport(bool folder) {
-        if (exportPath_.isEmpty()) return;
-        const QFileInfo file(exportPath_);
-        const auto lost = [this, &file](const QString& error) {
-            present({{"channel", "export"}, {"status", "lost"}, {"error", error}, {"folder", QDir::toNativeSeparators(file.absolutePath())}});
+    // A file saved since Horizon started, by the number its line carries: opened by the program of its kind, or shown in
+    // its folder.
+    void openExport(int saved, bool folder) {
+        const auto path = exportPaths_.value(saved);
+        if (path.isEmpty()) return;
+        const QFileInfo file(path);
+        const auto lost = [this, &file, saved](const QString& error) {
+            present({{"channel", "export"}, {"status", "lost"}, {"saved", saved}, {"error", error}, {"folder", QDir::toNativeSeparators(file.absolutePath())}});
         };
         if (!file.exists()) return lost(QStringLiteral("The file %1 is no longer there").arg(file.fileName()));
         if (!folder) {
-            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(exportPath_))) lost(QStringLiteral("No program of this computer opens %1").arg(file.fileName()));
+            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) lost(QStringLiteral("No program of this computer opens %1").arg(file.fileName()));
             return;
         }
 #ifdef Q_OS_WIN
-        if (QProcess::startDetached("explorer.exe", {"/select,", QDir::toNativeSeparators(exportPath_)})) return;
+        QProcess explorer;
+        explorer.setProgram(QStringLiteral("explorer.exe"));
+        explorer.setNativeArguments(number_lens::explorerSelect(QDir::toNativeSeparators(path)));
+        if (explorer.startDetached()) return;
 #endif
         QDesktopServices::openUrl(QUrl::fromLocalFile(file.absolutePath()));
     }
@@ -1011,8 +1033,7 @@ private:
     QElapsedTimer attempted_, disclosed_;
     int generation_{};
     std::map<QString, int> rowTurns_;  // reports, gaps: the latest reading sent to the page
-    QJsonArray selection_;             // a list of the page still arriving, and what its first message says of it
-    QJsonObject selectionHead_;
+    number_lens::PageLists lists_;     // the lists of the page still arriving
     std::map<QString, NullSlot> nullJobs_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
@@ -1033,7 +1054,7 @@ private:
     QStringList exportsWaiting_;  // files asked while their blocks are being read
     QList<ExportPlan> exportPlans_;  // the file being named, and those that wait for it
     QList<std::shared_ptr<number_lens::ExportRun>> exportRuns_;  // files being written
-    QString exportPath_;          // the last file saved
+    QStringList exportPaths_;     // the files saved since Horizon started
     bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
 };
@@ -1135,9 +1156,12 @@ protected:
 
     void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString& text,
                                   int, const QString& source) override {
-        if (QUrl(source).adjusted(QUrl::RemoveFragment) != lensUrl || !text.startsWith(lensMessage) ||
-            text.size() > lensMessage.size() + 32768 || !message)
+        if (QUrl(source).adjusted(QUrl::RemoveFragment) != lensUrl || !text.startsWith(lensMessage) || !message)
             return;
+        if (text.size() > lensMessage.size() + 32768) {  // the limit of Windows: the page never goes past it
+            qWarning("Number Lens: a message of %lld characters was refused", static_cast<long long>(text.size()));
+            return;
+        }
         const auto json = QJsonDocument::fromJson(text.mid(lensMessage.size()).toUtf8()).object();
         if (!json.isEmpty()) message(json);
     }
@@ -1164,7 +1188,7 @@ public:
         bridge.setSourceCode(QStringLiteral(R"JS(
             window.chrome = window.chrome || {};
             window.chrome.webview = {postMessage(message) {
-                if (typeof message === 'string' && message.length <= 32768)
+                if (typeof message === 'string')
                     console.info('pgn-number-lens:message:' + message);
             }};
             //# sourceURL=qrc:/number-lens.html

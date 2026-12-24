@@ -21,7 +21,6 @@
 
 namespace pgn::science::delays {
 
-inline constexpr std::size_t MaxReports = 50000;
 inline constexpr std::size_t MinBlocks = 8;
 
 struct Blocks {
@@ -73,7 +72,7 @@ inline DelayTest test(const std::vector<std::pair<std::int64_t, std::int64_t>>& 
 {
     DelayTest out;
     out.reports = int(reports.size());
-    if (reports.empty() || reports.size() > MaxReports) return out;
+    if (reports.empty()) return out;
     const auto blocks = byBlock(reports);
     out.blocks = int(blocks.means.size());
     if (blocks.means.size() < MinBlocks) return out;

@@ -430,7 +430,13 @@ window.pgnNumber = {format: v => typeof v === "bigint" ? v >= 1000000000000n ? w
 const payload = JSON.parse(byId("lens-data").textContent);
 const {groups, data, exports} = payload;
 const lensHost = window.chrome?.webview;
-const lensSend = (event, extra = {}) => lensHost?.postMessage(JSON.stringify({event, ...extra}));
+// False when nothing left. Horizon takes messages of 32,768 characters at most: a longer one is said, never lost in silence.
+const lensSend = (event, extra = {}) => {
+  const text = JSON.stringify({event, ...extra});
+  if (text.length > 32768) { exportStatus("This request is too long for Horizon and was not sent.", "missing", [["close", "Close"]]); return false; }
+  lensHost?.postMessage(text);
+  return Boolean(lensHost);
+};
 const lensChannels = {};
 window.pgnLensChannel = packet => lensChannels[packet?.channel]?.(packet) ?? false;
 // The "Lessons" sub-tab: ten views that teach one method each, drawn from the same real data as the others.
@@ -447,7 +453,7 @@ const liveKeys = new Set(["fingerprint-live","disclosure-span","two-orders","del
 // the words before it are, once. Buttons: [event or "close", label, more].
 let exportFrom = null;  // the button that asked for the file: the keyboard goes from it to the line, and back
 function exportStatus(text, kind = "live", keys = [], done = 0, total = 0, unit = "rows") {
-  const status = byId("export-status"), held = status.contains(document.activeElement), names = keys.map(k => k[1]).join();
+  const status = byId("export-status"), held = status.contains(document.activeElement), names = JSON.stringify(keys);
   status.dataset.kind = kind;
   if (!status.firstChild || status.dataset.keys !== names) {
     const words = document.createElement("span"), far = document.createElement("span"), bar = document.createElement("progress"), row = document.createElement("div");
@@ -474,15 +480,22 @@ function exportStatus(text, kind = "live", keys = [], done = 0, total = 0, unit 
   clearTimeout(exportStatus.timer);
   if (text && !keys.length && !text.endsWith("…")) exportStatus.timer = setTimeout(() => { status.hidden = true; }, 7000);
 }
+// Horizon answers at once, to open its dialog or to say why not; if it ever does not, the line says it.
+function exportAsk(from) {
+  exportFrom = from;
+  exportStatus("Asking Horizon for the file…");
+  exportStatus.timer = setTimeout(() => exportStatus("Horizon did not answer: no file was written. Try again.", "missing", [["close", "Close"]]), 15000);
+}
 lensChannels.export = packet => {
-  const n = window.pgnNumber, done = Number(packet.done) || 0, total = Number(packet.total) || 0, rows = Number(packet.rows) || 0, key = String(packet.key || "");
+  const saved = {saved: packet.saved}, n = window.pgnNumber, done = Number(packet.done) || 0, total = Number(packet.total) || 0, rows = Number(packet.rows) || 0, key = String(packet.key || "");
   const unit = key.startsWith("disclosures-") ? "report" : "gap", count = v => n.format(v) + " " + unit + (v === 1 ? "" : "s"), close = ["close", "Close"], cancel = [["export-cancel", "Cancel"]];
   const dot = text => String(text).trim().replace(/\.$/, "") + ".", error = String(packet.error || "the file could not be written");
-  if (packet.status === "reading") exportStatus("Reading the newest blocks before the file is written", "live", cancel, done, total, unit === "gap" ? "blocks" : "reports");
+  if (packet.status === "naming") exportStatus("Choose where to save the file…");
+  else if (packet.status === "reading") exportStatus("Reading the newest blocks before the file is written", "live", cancel, done, total, unit === "gap" ? "blocks" : "reports");
   else if (packet.status === "writing") exportStatus("Writing the file", "live", cancel, done, total, unit + "s");
-  else if (packet.status === "saved") exportStatus("Saved " + (rows ? count(rows) + " in " : "") + packet.file + (packet.size ? " (" + packet.size + ")" : "") + ", folder " + dot(packet.folder) + (packet.note ? " " + dot(packet.note) : ""), packet.note ? "missing" : "live", [["export-open", "Open file"], ["export-folder", "Show in folder"], close]);
+  else if (packet.status === "saved") exportStatus("Saved " + (rows ? count(rows) + " in " : "") + packet.file + (packet.size ? " (" + packet.size + ")" : "") + ", folder " + dot(packet.folder) + (packet.note ? " " + dot(packet.note) : ""), packet.note ? "missing" : "live", [["export-open", "Open file", saved], ["export-folder", "Show in folder", saved], close]);
   else if (packet.status === "cancelled") exportStatus("Export cancelled: no file was written.");
-  else if (packet.status === "lost") exportStatus(dot(error) + " Folder: " + dot(packet.folder), "missing", [["export-folder", "Show in folder"], close]);
+  else if (packet.status === "lost") exportStatus(dot(error) + " Folder: " + dot(packet.folder), "missing", [["export-folder", "Show in folder", saved], close]);
   else if (packet.held > 0) exportStatus("Export failed: " + dot(error) + " No file was written. Horizon already holds everything up to block " + n.format(packet.held) + ".", "missing", [["export", "Save up to block " + n.format(packet.held), {key, held: true}], close]);
   else exportStatus("Export failed: " + dot(error) + " No file was written or replaced.", "missing", [close]);
   return true;
@@ -497,19 +510,21 @@ document.addEventListener("keydown", ev => {
   else return;
   ev.preventDefault();
 });
-// A list leaves for a file exactly as it is shown. Horizon takes messages of 32,768 characters at most: a list leaves in
-// as many as it needs, after a first one that says what it is.
-function exportList(gaps, about) {
-  lensSend("export-selection", {first: true, last: false, rows: [], ...about});
+// A message to Horizon has a maximum, a list has none: it leaves in as many messages as it needs, after a first one that
+// says what it is; the last one says how many rows it holds.
+function sendList(event, rows, about = {}) {
+  lensSend(event, {...about, first: true, last: false, rows: []});
   let part = [], size = 0;
-  const leave = last => { lensSend("export-selection", {first: false, last, count: gaps.length, rows: part}); part = []; size = 0; };
-  for (const g of gaps) {
-    const row = [g.height, String(g.request), String(g.lower), g.gap, g.gold ? 1 : 0], length = JSON.stringify(row).length + 1;
+  const leave = last => { lensSend(event, {first: false, last, count: rows.length, rows: part}); part = []; size = 0; };
+  for (const row of rows) {
+    const length = JSON.stringify(row).length + 1;
     if (size + length > 32000) leave(false);
     part.push(row); size += length;
   }
   leave(true);
 }
+// A list leaves for a file exactly as it is shown: which gaps, in which order. Horizon writes what it holds of them.
+const exportList = (gaps, about) => sendList("export-selection", gaps.map(g => [g.height, String(g.request), String(g.lower), g.gap, g.gold ? 1 : 0]), about);
 // The embedded browser opens no window: Horizon opens references in the system browser.
 function openLinksOutside(doc) {
   doc.addEventListener("click", ev => {
@@ -920,9 +935,8 @@ document.addEventListener("click",ev => {
   if (!button) return;
   if (lensHost) {
     const list = button.dataset.listed ? window.pgnListed : null;
-    exportFrom = button;
-    exportStatus("Choose where to save the file…");
-    if (list) exportList(list, {key: button.dataset.export});
+    exportAsk(button);
+    if (list) exportList(list, {key: button.dataset.export, height: window.pgnScience.store.chain.meta?.height});
     else lensSend("export", {key: button.dataset.export});
     return;
   }
@@ -1652,19 +1666,10 @@ show(location.hash.slice(1));
       '<rect width="' + W + '" height="' + H + '" rx="6" fill="#081b20"/><path d="M40 210H950" stroke="#6c8e8d"/>' + bars +
       '<text class="axis strong" x="44" y="26">Reports by delay · blocks from registration to audit settlement</text></svg>';
     // Against chance: one value per registration block (mean of log(1 + delay)); Horizon shuffles them 999 times.
-    const settledRows = live.rows.filter(row => row.settled !== null && row.settled >= row.registered);
-    let delayHash = 2166136261;
-    const pairs = settledRows.slice(0, 50000).map(row => {
-      delayHash = Math.imul(delayHash ^ row.registered, 16777619) >>> 0;
-      delayHash = Math.imul(delayHash ^ (row.settled - row.registered), 16777619) >>> 0;
-      return [row.registered, row.settled - row.registered];
-    });
-    const delayKey = live.generation + ":" + pairs.length + ":" + delayHash.toString(16);
+    // Horizon holds the same reports: the page only names them, by their reading.
+    const delayKey = "delays:" + live.generation;
     const delayChance = live.delayNull?.key === delayKey ? live.delayNull : null;
-    if (!delayChance && window.chrome?.webview && live.delayAsked !== delayKey && pairs.length) {
-      live.delayAsked = delayKey;
-      lensSend("nulls-delays", {generation: live.generation, key: delayKey, pairs});
-    }
+    if (!delayChance && values.length && live.delayAsked !== delayKey && lensSend("nulls-delays", {generation: live.generation, key: delayKey})) live.delayAsked = delayKey;
     const drift = chanceRow(delayChance?.drift), clustering = chanceRow(delayChance?.clustering);
     const delayTokens = [];
     if (drift) delayTokens.push([chanceSigned(drift), "Drift over the chain against chance · " + drift.zone + " · r = " + drift.observed.toFixed(2)]);
@@ -1681,10 +1686,11 @@ show(location.hash.slice(1));
     const delayNote = drift && clustering ? note("Chance here: " + esc(delayChance.model) + ". Reports registered in the same block are often audited together, so each of the " +
       fmt.format(delayChance.blocks) + " registration blocks counts once, by the mean of log(1 + delay) of its reports. 999 random orders of these values over the same heights (fixed seed); " +
       "blue boxes hold 95% of them." + (drift.floor || clustering.floor ? " \u2265 or \u2264 means no random order went as far, the true distance may be larger." : "")) :
-      pairs.length && pairs.every(p => p[1] === pairs[0][1]) ? note("Every delay is the same: there is nothing to compare with chance.") :
-      window.chrome?.webview && pairs.length ? note("Comparing with chance: Horizon is shuffling the block delays.") : "";
+      values.length && values.every(v => v === values[0]) ? note("Every delay is the same: there is nothing to compare with chance.") :
+      delayChance ? note("Too few registration blocks to compare with chance yet: " + fmt.format(delayChance.blocks) + ", and 8 are needed.") :
+      live.delayAsked === delayKey ? note("Comparing with chance: Horizon is shuffling the block delays.") : "";
     return tokens([[fmt.format(values.length), "Settled reports"], [fmt.format(median(values)), "Median delay (blocks)"],
-      [fmt.format(quantile(values, 0.9)), "9 in 10 within (blocks)"], [fmt.format(values.length ? Math.max(...values) : 0), "Longest delay (blocks)"],
+      [fmt.format(quantile(values, 0.9)), "9 in 10 within (blocks)"], [fmt.format(values.reduce((most, v) => Math.max(most, v), 0)), "Longest delay (blocks)"],
       [fmt.format(live.meta.waiting || 0), "Still under audit"], ...delayTokens]) + delayVerdict +
       '<div class="plate"><div class="viz-scroll">' + svg + '</div></div>' + delayRulers +
       note("A delay of 0 means the report and both audits were settled in the same block. Reports still under audit are not in the chart.") + delayNote + footer();
@@ -2862,7 +2868,7 @@ show(location.hash.slice(1));
   function askBoard() {
     const all = [...looks.values()];
     board = {status: "loading", count: all.length};
-    if (all.length) send("surprise", {looks: all.map(l => ({key: l.key, label: l.label, p: l.p}))});
+    if (all.length) sendList("surprise", all.map(l => ({key: l.key, label: l.label, p: l.p})));
     drawBoard();
   }
   function drawBoard() {
@@ -2908,8 +2914,8 @@ show(location.hash.slice(1));
   }
   el.notesExport.addEventListener("click", () => {
     if (!notes.length) return say(el.notesBanner, "missing", "Nothing to export yet.");
-    say(el.notesBanner, "live", "Horizon checks the notebook, then asks where to save it…");
-    send("export-findings", {findings: notes});
+    exportAsk(el.notesExport);
+    sendList("export-findings", notes);
   });
 
   const previous = window.pgnLensChannel;
@@ -2929,11 +2935,6 @@ show(location.hash.slice(1));
     if (packet?.channel === "surprise") {
       board = packet;
       if (shown() === "surprise-board") drawBoard();
-      return true;
-    }
-    if (packet?.channel === "export" && packet.key === "findings") {
-      say(el.notesBanner, packet.status === "saved" ? "live" : "missing", packet.status === "saved" ? "Saved as " + (packet.file || "a file") + "." :
-        packet.status === "cancelled" ? "Export cancelled." : "Not saved: " + (packet.error || "unknown error") + ".");
       return true;
     }
     return previous(packet);
@@ -4927,7 +4928,7 @@ show(location.hash.slice(1));
     drawSweep(inClass, floor);
     drawChain(all, new Set(inClass));
     drawTable(single ? [single] : inClass, m);
-    top = most(gs.map(g => g.height));
+    top = read.meta?.height ?? most(gs.map(g => g.height));  // your reports name no block of the chain read
     byId("workbench-code").textContent = viewCode(top);
     labels(top);
   }
@@ -4963,8 +4964,7 @@ show(location.hash.slice(1));
   pick.clear.addEventListener("click", () => { brush = null; cls = null; single = null; draw(); });
   pick.way.addEventListener("click", () => way?.());
   for (const kind of ["csv", "json"]) pick[kind].addEventListener("click", () => {
-    exportFrom = pick[kind];
-    exportStatus("Choose where to save the file…");
+    exportAsk(pick[kind]);
     exportList(rows, {key: "workbench-" + kind, source: pick.source.value, height: top, view: viewCode(top)});
   });
   pane.querySelectorAll("th[data-key]").forEach(th => th.addEventListener("click", () => { const k = th.dataset.key; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; draw(); }));

@@ -155,16 +155,23 @@ void checkGaps()
     whole.insert("gaps", QJsonArray{});
     require(file(snapshot) == QJsonDocument(whole).toJson(QJsonDocument::Indented), "The JSON without a gap changed");
 
-    QJsonArray selection;
-    for (int i = 0; i < 60000; ++i) selection.append(QJsonArray{i / 5, hex(i + 1), QString::number(1000003 + i), 100});
-    const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun& run) { return ui::number_lens::writeSelectionCsv(selection, out, run.step()); });
-    require(csv.count('\n') == 60001, "The Workbench selection has a maximum");
-    const auto json = QJsonDocument::fromJson(written([&](QIODevice& out, ui::number_lens::ExportRun& run) {
-        return ui::number_lens::writeSelectionJson(selection, {{"view", "workbench"}}, out, run.step());
-    })).object();
-    require(json.value("view") == "workbench" && json.value("gaps").toArray().size() == 60000 &&
-                json.value("gaps").toArray().last().toObject().value("lower_prime") == "1060002",
-            "The Workbench selection is not whole in JSON");
+    // The Workbench selection: no maximum, the upper prime and the merit of Horizon, no block for a report not on the chain.
+    QVector<science::PublishedGap> selection;
+    for (int i = 0; i < 60000; ++i) {
+        auto gap = chain.gaps[i % 300];
+        gap.height = i / 5;
+        selection.append(gap);
+    }
+    selection[0].lower = "150249027458716157561";
+    selection[0].upper = "150249027458716159087";
+    selection[0].gap = 1526;
+    selection[1].height = -1;
+    const auto csv = written([&](QIODevice& out, ui::number_lens::ExportRun& run) { science::writeSelectionCsv(selection, out, run.step()); return QString(); });
+    require(csv.count('\n') == 60001 && csv.startsWith("block,report,lower_prime,upper_prime,gap,merit\n0," + hex(1).toLatin1() + ",150249027458716157561,150249027458716159087,1526,32.84"),
+            "The Workbench selection is not whole");
+    require(csv.contains("\n," + hex(2).toLatin1() + ",1001003,1001105,102,"), "A gap that has no block was given one");
+    const auto json = science::selectedGapJson(selection[1]);
+    require(json.value("block").isNull() && json.value("upper_prime") == "1001105" && json.value("report") == hex(2), "The JSON of a selected gap is wrong");
 
     // A filtered table: its lines, in its order, with the values of the chain; nothing at all once one of them has left it.
     const auto row = [](const science::PublishedGap& gap) { return QJsonArray{gap.height, gap.request, gap.lower, qint64(gap.gap), int(gap.kind == science::PublishedGap::Kind::Gold)}; };
@@ -176,6 +183,9 @@ void checkGaps()
     moved.height = 99;
     listed = chain;
     require(!science::keepListedGaps(listed, one(row(moved))), "A gap that left the chain was written");
+    moved = chain.gaps[7];
+    moved.request = "-1+cmd";  // a spreadsheet would run it
+    require(!science::keepListedGaps(listed, one(row(moved))), "A name invented by the page was written");
 }
 
 // The screen shows this computer's reports 512 at a time; the file holds them all.
@@ -213,6 +223,13 @@ void checkOwnGaps(const QString& fixtures)
                 listed.data().count("\r\n") == 2 && listed.data().contains(shown.best.first().upper.toLatin1()),
             "A filtered list of this computer's gaps is not written as it is shown");
     require(!science::writeListedOwnGapsCsv(scan, one(QJsonArray{0, shown.request, "4", 2, 0}), {}, {}, listed).isEmpty(), "A gap of no report was written");
+    // The same list in the Workbench: the values are those of the report.
+    auto mine = science::ownGapSnapshot(scan);
+    require(science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, shown.best.last().lower, qint64(shown.best.last().gap), 0})) &&
+                mine.gaps.size() == 1 && mine.gaps[0].upper == shown.best.last().upper,
+            "A gap of this computer is not found again");
+    mine = science::ownGapSnapshot(scan);
+    require(!science::keepListedGaps(mine, one(QJsonArray{shown.chainHeight, shown.request, "7", 4, 0})), "A gap of no report entered the Workbench file");
     const std::atomic_bool stop{true};
     QBuffer cut;
     cut.open(QIODevice::WriteOnly);

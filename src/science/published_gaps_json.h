@@ -162,6 +162,42 @@ inline bool keepListedGaps(PublishedGapSnapshot& snapshot, const QJsonArray& row
     return true;
 }
 
+// The page of this computer's reports on screen, to find a list of it again the same way. Block -1: not on the chain yet.
+inline PublishedGapSnapshot ownGapSnapshot(const OwnReportScan& scan)
+{
+    PublishedGapSnapshot out;
+    for (const auto& report : scan.reports)
+        for (const auto& kept : report.best) {
+            PublishedGap gap;
+            gap.kind = PublishedGap::Kind::NearMiss;
+            gap.height = report.chainHeight;
+            gap.request = report.request;
+            gap.lower = kept.lower;
+            gap.upper = kept.upper;
+            gap.gap = kept.gap;
+            out.gaps.append(std::move(gap));
+        }
+    return out;
+}
+
+// The Workbench selection (Alex, 21 Dec 2026), from the gaps Horizon holds: the page only says which ones.
+inline void writeSelectionCsv(const QVector<PublishedGap>& gaps, QIODevice& out,
+                              const std::function<bool(qsizetype done, qsizetype total)>& step = {})
+{
+    out.write("block,report,lower_prime,upper_prime,gap,merit\n");
+    for (qsizetype i = 0; i < gaps.size(); ++i) {
+        if (step && !step(i, gaps.size())) return;
+        const auto& gap = gaps.at(i);
+        out.write(QStringLiteral("%1,%2,%3,%4,%5,%6\n").arg(gap.height < 0 ? QString() : QString::number(gap.height), gap.request, gap.lower, gap.upper,
+                                                            QString::number(gap.gap), QString::number(gapMerit(gap), 'f', 6)).toUtf8());
+    }
+}
+inline QJsonObject selectedGapJson(const PublishedGap& gap)
+{
+    return {{"block", gap.height < 0 ? QJsonValue() : QJsonValue(gap.height)}, {"report", gap.request}, {"lower_prime", gap.lower},
+            {"upper_prime", gap.upper}, {"gap", qint64(gap.gap)}, {"merit", gapMerit(gap)}};
+}
+
 // The same for the page of this computer's reports on screen: each line is found again in its report.
 inline QString writeListedOwnGapsCsv(const OwnReportScan& scan, const QJsonArray& rows, const QString& origin, const QString& width,
                                      QIODevice& out, const std::function<bool(qsizetype done, qsizetype total)>& step = {})

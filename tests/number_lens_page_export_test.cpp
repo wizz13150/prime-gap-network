@@ -53,10 +53,10 @@ QJsonObject page(int offset)
 {
     QJsonArray leases, reports, audits;
     for (int i = offset; i < std::min(Tickets, offset + 100); ++i) {
-        const int number = Tickets - i, height = 1 + qint64(number - 1) * Blocks / Tickets;
+        const int number = Tickets - i, height = 1 + qint64(number - 1) * Blocks / Tickets, settled = std::min(Blocks, height + number % 7);
         const auto id = hex(number), start = QString::number(1000000 + number * 1000);
         leases.append(QJsonObject{{"request", id}, {"start", start}, {"end", QString::number(1001000 + number * 1000)},
-                                  {"ticket_number", QString::number(number)}, {"state", "audits_passed"}, {"settlement_height", height}});
+                                  {"ticket_number", QString::number(number)}, {"state", "audits_passed"}, {"settlement_height", settled}});
         reports.append(QJsonObject{{"request_id", id}, {"block", hex(height)}, {"height", height}, {"commitment_height", height}});
         audits.append(QJsonObject{{"request_id", id}, {"audited", true}});
     }
@@ -356,6 +356,41 @@ void run(const QString& coinbase, const QString& reports)
     lens.shot("workbench-none");
     lens.click("#workbench-way");
     lens.wait("!byId('workbench-csv').disabled", "The limits did not come back");
+
+    // The screen is one block behind what Horizon holds: refused in clear words, not written as up to date.
+    lens.js("window.pgnScience.store.chain.meta.height-=1;byId('workbench-q').dispatchEvent(new Event('change'))");
+    lens.click("#workbench-csv");
+    lens.said("Export failed: the list on screen was read up to block");
+    lens.shot("behind");
+    lens.js("window.pgnScience.store.chain.meta.height+=1;byId('workbench-q').dispatchEvent(new Event('change'))");
+    // A value changed in the page never reaches the file.
+    lens.js("window.pgnScience.store.chain.gaps[0].gap+=2;byId('workbench-q').dispatchEvent(new Event('change'))");
+    lens.choose([&] { lens.click("#workbench-csv"); }, "Save " + n(gaps) + " selected gaps, up to block " + n(Blocks).remove(',') + " (CSV)");
+    lens.said("Export failed: the chain changed");
+    lens.js("window.pgnScience.store.chain.gaps[0].gap-=2;byId('workbench-q').dispatchEvent(new Event('change'))");
+    // The views that ask Horizon about a long chain, or a long session, get their answer.
+    lens.see("delays");
+    lens.wait("/random orders of these values/.test(document.querySelector('#native-delays .live-view').textContent)", "The delays wait for ever for their comparison with chance");
+    lens.shot("delays");
+    lens.js("(()=>{const o={};for(let i=0;i<400;i++)o['verdict number '+i]={p:0.01+i/1000,worlds:999,sigmas:1};window.pgnLensChannel({channel:'extremes-made-up',status:'ready',stats:o})})()");
+    lens.see("surprise-board");
+    lens.click("#board-refresh");
+    lens.wait("/verdicts computed in this session/.test(byId('board-banner').textContent)&&document.querySelectorAll('#board-body tbody tr').length>=400", "The verdicts of a long session are never corrected");
+    lens.shot("surprise");
+    lens.js("(()=>{const notes=Array.from({length:250},(_,i)=>({view:'ticket-map',title:'Finding '+i,note:'x'.repeat(2000)}));"
+            "localStorage.setItem('pgn-lens-findings:" + genesis + "',JSON.stringify(notes));window.pgnLensChannel({channel:'host',genesis:'" + genesis + "',role:'full_node'})})()");
+    lens.see("findings-notebook");
+    file = lens.choose([&] { lens.click("#notes-export"); }, "Save 250 findings (JSON)");
+    lens.said("Saved " + file);
+    lens.shot("notebook");
+    QFile notebook(lens.folder.filePath(file));
+    require(notebook.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(notebook.readAll()).object().value("findings").toArray().size() == 250, "The notebook is not whole");
+    // Two files saved: each line opens its own.
+    lens.desktop.opened.clear();
+    lens.click("#export-status button:nth-of-type(1)");
+    lens.js("lensSend('export-open',{saved:0})");
+    pause(200);
+    require(lens.desktop.opened == QStringList({lens.folder.filePath(file), lens.folder.filePath(QStringLiteral("pgn-published-gaps-h%1.csv").arg(Blocks))}), "A line opens the file of another one: " + lens.desktop.opened.join(' '));
 
     std::cout << "4. Unforeseen: no node, a cancel, a file taken away" << std::endl;
     lens.see("source-export");

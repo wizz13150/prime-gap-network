@@ -48,21 +48,76 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) { n++; try { new Function(m[1]); } catch (error) { check(false, "script block " + n + " does not parse: " + error.message); } }
   check(n >= 20, "only " + n + " script blocks");
 }
-// The Workbench selection has no maximum, a message to Horizon has one (32,768 characters): the
-// selection leaves in several messages, whole, in order and counted.
+// The door to Horizon and the line of the files, as the page writes them, on a bare line and a clock moved by hand.
 {
   const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
-  const from = html.indexOf("function exportList("), to = html.indexOf("\n}\n", from) + 3;
-  check(from > 0 && to > from, "the page has no export of a list");
-  const drive = new Function("rows", "lensSend", html.slice(from, to) + "exportList(rows, {key: 'workbench-csv'});");
-  for (const count of [1, 60000]) {
-    const picked = Array.from({length: count}, (_, i) => ({height: 1 + i, request: "ab".repeat(32), lower: 150000000000000000001n + BigInt(i), gap: 1500})), sent = [];
-    drive(picked, (event, extra) => sent.push(JSON.stringify({event, ...extra})));
+  const piece = (start, end) => { const from = html.indexOf(start), to = html.indexOf(end, from); check(from > 0 && to > from, "the page has no " + start); return html.slice(from, to); };
+  const bare = () => {
+    const node = {children: [], dataset: {}, textContent: "", hidden: false, listeners: {}, contains: () => false, focus() {}, setAttribute() {},
+      append(...more) { this.children.push(...more); }, replaceChildren(...all) { this.children = all; }, addEventListener(name, run) { this.listeners[name] = run; }};
+    return Object.defineProperty(node, "firstChild", {get() { return this.children[0]; }});
+  };
+  const open = () => {
+    const sent = [], clock = [], line = bare(), channels = {};
+    const door = new Function("lensHost", "byId", "document", "window", "setTimeout", "clearTimeout", "lensChannels",
+      piece("const lensSend = ", "const lensChannels") + piece("let exportFrom = ", "// From the button that asked") + piece("function sendList(", "// The embedded browser opens no window") +
+      "return {lensSend, exportAsk, sendList, exportList};")({postMessage: text => sent.push(text)}, () => line, {createElement: bare, activeElement: null},
+      {pgnNumber: new Intl.NumberFormat("en-US")}, (run, after) => clock.push({run, after}), at => { if (at) clock[at - 1] = null; }, channels);
+    return {...door, sent, clock, line, say: packet => channels.export({channel: "export", ...packet}), text: () => line.children[0]?.textContent, press: n => line.children[3].children[n].listeners.click()};
+  };
+  // A list has no maximum, a message to Horizon has one (32,768 characters): the list leaves in several, whole, in order and counted.
+  const whole = (sent, event, count) => {
     const parts = sent.map(text => JSON.parse(text)), got = parts.flatMap(p => p.rows);
-    check(sent.every(text => text.length <= 32768), "a part of the selection is too large for Horizon");
-    check(parts.every((p, i) => p.event === "export-selection" && p.first === (i === 0) && p.last === (i === parts.length - 1)) && parts[0].key === "workbench-csv" && parts.at(-1).count === count, "the parts of the selection are not marked");
-    check(got.length === count && got.every((r, i) => r[0] === 1 + i && r[2] === String(picked[i].lower)), "the selection of " + count + " gaps is not whole");
+    check(sent.every(text => text.length <= 32768), "a part of a list is too large for Horizon: " + event);
+    check(parts.every((p, i) => p.event === event && p.first === (i === 0) && p.last === (i === parts.length - 1)) && parts.at(-1).count === count && got.length === count, "the parts of a list are not marked, or not whole: " + event);
+    return [parts[0], got];
+  };
+  for (const count of [1, 60000]) {
+    const picked = Array.from({length: count}, (_, i) => ({height: 1 + i, request: "ab".repeat(32), lower: 150000000000000000001n + BigInt(i), gap: 1500})), page = open();
+    page.exportList(picked, {key: "workbench-csv", height: 7});
+    const [head, got] = whole(page.sent, "export-selection", count);
+    check(head.key === "workbench-csv" && head.height === 7, "a list does not say what it is, or up to which block it was read");
+    check(got.every((r, i) => r[0] === 1 + i && r[2] === String(picked[i].lower)), "the selection of " + count + " gaps is not in its order");
   }
+  // The notebook and the verdicts of a long session leave the same way.
+  for (const [event, rows] of [["export-findings", Array.from({length: 300}, (_, i) => ({view: "ticket-map", title: "Finding " + i, note: "\n\"".repeat(1000)}))],
+    ["surprise", Array.from({length: 900}, (_, i) => ({key: "extremes|chain||" + i, label: "Extremes per range · current chain · " + i, p: 0.01}))]]) {
+    const page = open();
+    page.sendList(event, rows);
+    whole(page.sent, event, rows.length);
+    check(html.includes('sendList("' + event + '"') && !html.includes('send("' + event + '"'), event + " leaves in one message");
+  }
+  // A message past the maximum is said and does not count as sent.
+  let page = open();
+  check(page.lensSend("any", {text: "x".repeat(40000)}) === false && !page.sent.length && /too long/.test(page.text()), "a message too long is lost in silence");
+  // An export that Horizon does not answer ends, and one that it answers does not.
+  page = open();
+  page.exportAsk(bare());
+  check(page.clock.at(-1)?.after === 15000, "an export without an answer waits for ever");
+  page.clock.at(-1)?.run();
+  check(/did not answer/.test(page.text()), "an export without an answer is not said");
+  page = open();
+  page.exportAsk(bare());
+  page.say({key: "published-csv", status: "naming"});
+  check(page.clock.every(t => t === null) && /^Choose where/.test(page.text()), "the dialog is open and the line still waits for Horizon");
+  // Two files saved one after the other: the keys of the line open its own.
+  for (const saved of [0, 1]) page.say({key: "published-csv", status: "saved", file: saved + ".csv", folder: "C:\\Files", rows: 1, saved});
+  page.press(0); page.press(1);
+  check(page.sent.slice(-2).join() === '{"event":"export-open","saved":1},{"event":"export-folder","saved":1}', "Open file opens another file: " + page.sent.slice(-2));
+
+  // Disclosure delays: a small question, however long the chain.
+  const sent = [], box = {dataset: {view: "delays"}, closest: () => null}, wide = {addEventListener() {}, chrome: {webview: {}}};
+  const live = wide.pgnLive = {status: "ready", generation: 4, meta: {height: 60000, waiting: 0}, rows: Array.from({length: 200000}, (_, i) => ({registered: 1 + Math.floor(i / 4), settled: 3 + Math.floor(i / 4) + i % 5}))};
+  Object.assign(wide, {pgnNumber: new Intl.NumberFormat("en-US"), pgnPlace: String});
+  const from = html.lastIndexOf("<script>", html.indexOf("function delays()")) + 8;
+  new Function("window", "document", "byId", "fmt", "lensSend", html.slice(from, html.indexOf("</script>", from)))(wide, {querySelectorAll: () => [box]}, () => bare(), wide.pgnNumber,
+    (event, extra) => { sent.push(JSON.stringify({event, ...extra})); return true; });
+  wide.pgnLiveViews(); wide.pgnLiveViews();
+  check(sent.length === 1 && sent[0].length < 100 && sent[0].includes('"generation":4'), "the delays ask Horizon with " + sent.map(s => s.length) + " characters");
+  check(/200,000/.test(box.innerHTML) && /Comparing with chance/.test(box.innerHTML), "the delays of a long chain are not drawn: " + String(box.innerHTML).slice(0, 200));
+  live.delayNull = {key: JSON.parse(sent[0] || "{}").key, blocks: 3, drift: {}, clustering: {}};
+  wide.pgnLiveViews();
+  check(/Too few registration blocks/.test(box.innerHTML), "a chain too short waits for a comparison that will not come");
 }
 // Rows of published gaps: [height, kind, request, lower prime, gap]; three of them Gold.
 const rows = []; let seed = 7;
