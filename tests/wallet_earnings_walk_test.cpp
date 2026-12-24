@@ -7,6 +7,7 @@
 #include "wallet_fake.h"
 #include "wallet_human.h"
 #include <QMainWindow>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QTemporaryDir>
 using namespace human;
@@ -140,6 +141,8 @@ int main(int argc, char** argv)
         QElapsedTimer clock;
         clock.start();
         need(pgn::wallet::readEarnings(file, genesis, {scriptOf(mine)})->hours.size() > 900, "twenty thousand rewards");
+        const auto quarters = pgn::wallet::readEarnings(file, genesis, {scriptOf(mine)})->hours;
+        need(std::ranges::all_of(quarters, [](const auto& one) { return one.hour % 900 == 0; }) && std::ranges::any_of(quarters, [](const auto& one) { return one.hour % 3600 == 1800; }), "kept by quarters: a day may turn at half past in universal time");
         std::cout << "READ 20 000 rewards in " << clock.elapsed() << " ms, beside the interface\n";
         read();
         tab(window, "Earnings");
@@ -154,7 +157,7 @@ int main(int argc, char** argv)
         click(window, "pgn-wallet-hide-amounts");
         tab(window, "Earnings");
         settle();
-        need(text("pgn-wallet-earned-month").contains("\u2022") && !chart->accessibleDescription().contains("17"), "covered with the other sums");
+        need(text("pgn-wallet-earned-month").contains("\u2022") && !chart->accessibleDescription().contains(QRegularExpression("[0-9][.][0-9]")) && chart->accessibleDescription().contains("\u2022"), "covered with the other sums");
         picture(window, "earnings-covered");
         panel->resetDisplayedWallet();
         settle(50);

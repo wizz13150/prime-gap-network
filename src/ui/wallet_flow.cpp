@@ -88,6 +88,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
             if (payments.size() == MostPayments) { ++more_; continue; }
             Payment one;
             one.txid = txid;
+            one.out = entry.value("vout").toInt();
             one.incoming = category == "receive";
             one.confirmations = confirmations;
             one.amount = std::abs(amount);
@@ -105,7 +106,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
     }
     // What has just arrived stays a moment at the end of its way.
     for (const auto& before : payments_) {
-        if (std::ranges::any_of(payments, [&](const Payment& one) { return one.txid == before.txid && one.incoming == before.incoming; })) continue;
+        if (std::ranges::any_of(payments, [&](const Payment& one) { return one.is(before); })) continue;
         if (confirmed.value(before.txid) < (before.incoming ? 1 : PaymentDepth) || payments.size() == MostPayments) continue;
         if (before.step == Step::Settled && now - before.movedAt > ArrivalMs) continue;
         auto one = before;
@@ -140,7 +141,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
     for (const auto& old : rewards_)
         if (std::ranges::any_of(reading.entries, [&](const QJsonObject& entry) { return entry.value("txid") == old.txid && entry.value("category") == "generate"; })) landed += old.amount;
     for (auto& one : payments) {
-        const auto before = std::ranges::find_if(payments_, [&](const Payment& old) { return old.txid == one.txid && old.incoming == one.incoming; });
+        const auto before = std::ranges::find_if(payments_, [&](const Payment& old) { return old.is(one); });
         // In a block, it goes on to the end with each block that covers it.
         one.place_ = one.step == Step::InBlock ? std::lerp(stepPlace(Step::InBlock), 1., double(one.confirmations - 1) / (PaymentDepth - 1)) : stepPlace(one.step);
         const bool same = before != payments_.end() && before->place_ == one.place_;

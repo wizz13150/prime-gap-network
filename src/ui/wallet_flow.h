@@ -34,8 +34,10 @@ public:
     enum class Step { Sent, Seen, InBlock, Settled };
     struct Payment {
         QString txid, to, address; // to: the name of the contact, empty when it has none
-        int color = 7, confirmations{};
+        int color = 7, confirmations{}, out{};
         qint64 amount{}, time{};
+        // One transaction may bring several coins, or pay several people: each has its own way.
+        bool is(const Payment& other) const { return txid == other.txid && incoming == other.incoming && out == other.out && address == other.address; }
         bool incoming{}, probable{}; // probable: Horizon matched the recipient by the amount and the hour
         Step step{Step::Sent};
         double from{}, place_{};

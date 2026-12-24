@@ -12,6 +12,8 @@
 #include "wallet/payment_plan.h"
 #include "wallet_fake.h"
 #include "wallet_human.h"
+#include <cstdlib>
+#include <new>
 #include <QElapsedTimer>
 #include <QCheckBox>
 #include <QDir>
@@ -38,6 +40,7 @@ void check(bool good, const std::string& what)
 }
 void part(const char* name, const std::function<void()>& play)
 {
+    if (const auto only = qEnvironmentVariable("PGN_WALK_ONLY"); !only.isEmpty() && !QString(name).contains(only)) return;
     try { play(); } catch (const std::exception& fault) { ++failures; std::cout << "LACKS " << name << ": " << fault.what() << std::endl; }
     for (int i = 0; i < 3 && QApplication::activeModalWidget(); ++i) { QApplication::activeModalWidget()->close(); settle(); }
     std::cout << "PART " << name << " done" << std::endl;
@@ -45,6 +48,17 @@ void part(const char* name, const std::function<void()>& play)
 QJsonObject exact(const QJsonObject& fields) { return {{"_pgn_atomic", fields}}; }
 }
 
+// A computer without memory: the allocation chosen fails, once, as HorizonApplication lets it pass.
+static int memoryLeft = -1, memoryAsked = 0;
+void* operator new(std::size_t size)
+{
+    ++memoryAsked;
+    if (memoryLeft > 0 && --memoryLeft == 0) { memoryLeft = -1; throw std::bad_alloc(); }
+    if (void* place = std::malloc(size ? size : 1)) return place;
+    throw std::bad_alloc();
+}
+void operator delete(void* place) noexcept { std::free(place); }
+void operator delete(void* place, std::size_t) noexcept { std::free(place); }
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -208,6 +222,7 @@ int main(int argc, char** argv)
         review();
         const auto known = journal.payments("core:PGN", 50).size(), asked = journal.addresses().size();
         const auto leaves = journal.begin({0, {}, "core:other", QDateTime::currentDateTime(), {}, {}, {{robert, 5}}}), refused = journal.begin({0, {}, "core:other", QDateTime::currentDateTime(), {}, {}, {{robert, 6}}});
+        check(journal.payments("core:other", 5).size() == 2, "two payments leave");
         check(hold("BEGIN EXCLUSIVE"), "and holds it");
         QElapsedTimer held;
         held.start();
@@ -223,6 +238,7 @@ int main(int argc, char** argv)
         check(held.elapsed() < 4000, "five pages opened while the file is held (" + std::to_string(held.elapsed()) + " ms)");
         check(!journal.settle(leaves, QString(64, '7')), "the answer of a payment can't be written either");
         journal.drop(refused);
+        check(journal.unanswered("core:other").isEmpty() && journal.payments("core:other", 5).size() == 1 && journal.payments("core:other", 5).first().txid == QString(64, '7'), "but neither is said to have had no answer");
         check(hold("ROLLBACK"), "the file is free again");
         journal.writeOwed();
         check(journal.unanswered("core:other").isEmpty() && journal.payment(QString(64, '7')) && journal.payment(QString(64, '7'))->id == leaves && !journal.payment(QString(64, '7'))->guessed, "and what became of these two payments is written then, not forgotten");
@@ -398,6 +414,15 @@ int main(int argc, char** argv)
         act();
         sending->lostAfterSeconds = patience;
         check(above().contains("never left") && journal.unanswered("mining").isEmpty(), "Mining wallet: what it keeps is older, so this one was never signed");
+        // What it keeps was paid three days ago, before Horizon wrote payments down: only the wallet's history knows it.
+        const auto former = std::exchange(mining.last, QString(64, 'c'));
+        mining.entries.append(FakeCore::entry("send", -90000000000LL, {}, QDateTime::currentDateTime().addDays(-3).toSecsSinceEpoch(), 400, mining.last));
+        const auto unsigned_ = journal.begin({0, {}, "mining", QDateTime::currentDateTime().addSecs(-1800), {}, {}, {{robert, 30000000000LL}}});
+        panel->refreshWallet();
+        settle(150);
+        act();
+        check(unsigned_ && above().contains("never left") && journal.unanswered("mining").isEmpty(), "Mining wallet: an old payment known by its history alone proves it too");
+        mining.last = former;
         panel->selectProvider(core.request(), [] { return true; }, false);
         panel->refreshWallet();
         settle(150);
@@ -465,6 +490,7 @@ int main(int argc, char** argv)
         mining.entries.append(FakeCore::entry("send", -70000000000LL, {}, QDateTime::currentSecsSinceEpoch(), 1, QString(64, '8')));
         panel->refreshWallet();
         settle(150);
+        tab(window, "Send"); // where it is said
         const auto told = static_cast<WalletNotice*>(see(window, "pgn-wallet-lost-notice"))->text();
         check(told.contains("probably left") && !told.contains("did leave") && journal.payment(QString(64, '8'))->id == alone, "a payment matched by its amount is said to have probably left, no more");
         const auto line = [&] { auto* table = see<QTableWidget>(window, "pgn-wallet-transactions"); for (int i = 0; i < table->rowCount(); ++i) if (table->item(i, 0)->data(pgn::ui::HistoryEntry).toJsonObject().value("txid") == QString(64, '8')) { table->selectRow(i); return table->item(i, 2)->text(); } return QString(); };
@@ -494,6 +520,74 @@ int main(int argc, char** argv)
         check(raw == 0 && shown >= 2, "every tooltip shows it as it is written (" + std::to_string(raw) + " raw, " + std::to_string(shown) + " right)");
         book.remove(odd);
         fill(robert, "1");
+    });
+    part("no memory left while a payment is answered", [&] {
+        FakeMining mining;
+        auto* page = static_cast<WalletSendPage*>(panel->findChild<QWidget*>("pgn-wallet-send-page"));
+        const auto patience = page->unheardMs;
+        for (const auto* what : {"PGN Core", "PGN Core, no answer", "PGN Core, refused", "Mining"}) {
+            const bool light = QString(what) == "Mining", unknown = QString(what).endsWith("no answer"), refused = QString(what).endsWith("refused");
+            const char* const leaving = light ? "commitPayment" : "sendrawtransaction";
+            // How many times the answer asks for memory is counted first; then each of them fails in its turn. An ordinary
+            // run takes twelve of them, spread; PGN_WALK_EVERY takes them all (some minutes).
+            int cut = 0, wrong = 0, places = 0, tried = 0;
+            const bool every = qEnvironmentVariableIsSet("PGN_WALK_EVERY");
+            bool thrown = false, unheard = false;
+            const auto real = light ? mining.request() : core.request();
+            panel->selectProvider([&, real](const QString& method, const QJsonArray& args, auto done) {
+                if (method != leaving) return real(method, args, done);
+                real(method, args, [&, done](QJsonValue value, QString error) {
+                    if (unknown) error = "Core RPC read failed (4): timed out";
+                    if (refused) error = "Core RPC error (-26): min relay fee not met";
+                    if (unheard) { thrown = true; return; }
+                    memoryLeft = cut ? cut : -1;
+                    memoryAsked = 0;
+                    try { done(value, error); } catch (const std::bad_alloc&) { thrown = true; }
+                    memoryLeft = -1;
+                    if (!cut) places = memoryAsked;
+                });
+            }, [] { return true; }, light);
+            panel->refreshWallet();
+            settle(100);
+            const auto left = [&] { return light ? qsizetype(mining.paid.size()) : qsizetype(core.sent.size()); };
+            for (cut = 0; cut <= places; cut += !cut || every ? 1 : std::max(1, places / 12)) {
+                thrown = false;
+                unheard = false;
+                const auto before = left();
+                const auto waiting = journal.unanswered(light ? "mining" : "core:PGN").size(), written = journal.payments(light ? "mining" : "core:PGN", 5000).size();
+                send(robert, "0.05");
+                const bool full = !field(window, "pgn-wallet-amount")->text().isEmpty() && see<QPushButton>(window, "pgn-wallet-review-payment")->isEnabled();
+                panel->refreshWallet();
+                settle(40);
+                const bool again = !field(window, "pgn-wallet-amount")->text().isEmpty(), told = !message().isEmpty() || visible(window, "pgn-wallet-lost-notice");
+                const bool kept = journal.payments(light ? "mining" : "core:PGN", 5000).size() + journal.unanswered(light ? "mining" : "core:PGN").size() > written + waiting;
+                // A payment refused may stay in the form: nothing left.
+                if (left() != before + 1 || (!refused && (full || again || !kept)) || !told) { ++wrong; std::cout << what << " cut " << cut << ": left " << left() - before << " full " << full << " again " << again << " kept " << kept << " told " << told << " [" << message().toStdString() << "]\n"; }
+                tried += thrown;
+                for (const auto& one : journal.unanswered(light ? "mining" : "core:PGN")) journal.drop(one.id); // else the next review asks twice before paying Robert again
+                if (cut == 1) picture(window, QString("memory-%1").arg(QString(what).remove(' ').remove(',')));
+                fill({}, {});
+            }
+            // And the answer that never comes at all.
+            unheard = true;
+            const auto before = left();
+            fill({}, {});
+            send(robert, "0.05");
+            check(see<QPushButton>(window, "pgn-wallet-review-payment")->text().startsWith("Sending") && !see<QPushButton>(window, "pgn-wallet-review-payment")->isEnabled(), "an answer is waited for");
+            page->unheardMs = 0;
+            panel->refreshWallet();
+            settle(60);
+            check(left() == before + 1 && field(window, "pgn-wallet-amount")->text().isEmpty() && (message().contains("may") || visible(window, "pgn-wallet-lost-notice")), "and not for ever: the payment is said to be in doubt, the form is empty");
+            page->unheardMs = patience;
+            unheard = false;
+            for (const auto& one : journal.unanswered(light ? "mining" : "core:PGN")) journal.drop(one.id);
+            check(places > 5 && tried > 5 && !wrong, std::string(what) + ": cut at " + std::to_string(tried) + " of " + std::to_string(places) + " places, the payment left once, is written down, is told, and the form can't send it again (" + std::to_string(wrong) + " wrong)");
+        }
+        page->unheardMs = patience;
+        for (const auto* key : {"mining", "core:PGN"}) for (const auto& one : journal.unanswered(key)) journal.drop(one.id);
+        panel->selectProvider(core.request(), [] { return true; }, false);
+        panel->refreshWallet();
+        settle(150);
     });
     part("Retry pressed again", [&] {
         FakeMining mining;

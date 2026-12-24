@@ -48,6 +48,7 @@ struct RequestState {
     qint64 last{};   // when the latest coins of it arrived
     bool paid{};     // the whole amount is there
     bool settled{};  // and every coin of it is in a block
+    bool probable{}; // the wallet does not tell when it first saw these coins: they may have been sent before the request
 };
 // Coins count once: with several requests on one address, the oldest is paid first.
 QList<RequestState> requestStates(const QList<PaymentRequest>& requests, QList<Receipt> receipts);

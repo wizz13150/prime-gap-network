@@ -147,14 +147,18 @@ int main(int argc, char** argv)
 
         // 4. The unexpected: coins received, a node that stops.
         core.entries.prepend(FakeCore::entry("receive", 870000000000LL, mine, now, 0, QString(64, '8')));
-        core.pending = 870000000000LL;
+        { auto second = FakeCore::entry("receive", 10000000000LL, mine, now, 0, QString(64, '8')); second.insert("vout", 1); core.entries.prepend(second); }
+        core.pending = 880000000000LL;
         core.tip += "+";
         read();
         at(2500, "coins-coming-in");
+        const auto incoming = [&] { return std::ranges::count_if(flow->model().payments(), &WalletFlowModel::Payment::incoming); };
+        need(incoming() == 2, "two coins of one transaction are two coins");
         core.pending = 0;
-        core.trusted += 870000000000LL;
+        core.trusted += 880000000000LL;
         core.block();
         read();
+        need(incoming() == 2 && flow->model().arrival() && flow->model().arrival()->amount == 880000000000LL, "both arrive");
         need(flow->model().arrival().has_value(), "coins received light the balance once they are in a block");
         at(900, "coins-received");
         core.reachable = false;
