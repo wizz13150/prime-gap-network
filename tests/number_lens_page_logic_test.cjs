@@ -70,7 +70,7 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   const piece = (start, end) => { const from = html.indexOf(start), to = html.indexOf(end, from); check(from > 0 && to > from, "the page has no " + start); return html.slice(from, to); };
   const bare = () => {
     const node = {children: [], dataset: {}, textContent: "", hidden: false, listeners: {}, contains: () => false, focus() {}, setAttribute() {},
-      append(...more) { this.children.push(...more); }, replaceChildren(...all) { this.children = all; }, addEventListener(name, run) { this.listeners[name] = run; }};
+      append(...more) { this.children.push(...more); for (const child of more) child.parent = this; }, remove() { this.parent.children = this.parent.children.filter(c => c !== this); }, replaceChildren(...all) { this.children = all; }, addEventListener(name, run) { this.listeners[name] = run; }};
     return Object.defineProperty(node, "firstChild", {get() { return this.children[0]; }});
   };
   const open = () => {
@@ -79,7 +79,7 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
       piece("const lensSend = ", "const lensChannels") + piece("let exportFrom = ", "// From the button that asked") + piece("function sendList(", "// The embedded browser opens no window") +
       "return {lensSend, exportAsk, sendList, exportList};")({view: ["residue-maps", "Residue maps"]}, {postMessage: text => sent.push(text)}, () => line, {createElement: bare, activeElement: null},
       {pgnNumber: new Intl.NumberFormat("en-US")}, (run, after) => clock.push({run, after}), at => { if (at) clock[at - 1] = null; }, channels);
-    return {...door, sent, clock, line, say: packet => channels.export({channel: "export", ...packet}), text: () => line.children[0]?.textContent, press: n => line.children[3].children[n].listeners.click()};
+    return {...door, sent, clock, line, say: packet => channels.export({channel: "export", ...packet}), lines: () => line.children.map(l => l.children[0]?.textContent), text: () => line.children.at(-1)?.children[0]?.textContent, press: (n, at = -1) => line.children.at(at).children[3].children[n].listeners.click()};
   };
   // A list has no maximum, a message to Horizon has one (32,768 characters): the list leaves in several, whole, in order and counted.
   const whole = (sent, event, count) => {
@@ -117,13 +117,32 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   page.clock.at(-1)?.run();
   check(/has not answered yet/.test(page.text()) && !/no file/i.test(page.text()), "an export without an answer is not said, or the page claims what it cannot know");
   page = open();
-  page.exportAsk(bare());
-  page.say({key: "published-csv", status: "naming"});
+  page.say({key: "published-csv", op: page.exportAsk(bare()), status: "naming"});
   check(page.clock.every(t => t === null) && /^Choose where/.test(page.text()), "the dialog is open and the line still waits for Horizon");
   // Two files saved one after the other: the keys of the line open its own.
   for (const saved of [0, 1]) page.say({key: "published-csv", status: "saved", file: saved + ".csv", folder: "C:\\Files", rows: 1, saved});
   page.press(0); page.press(1);
-  check(page.sent.slice(-2).join() === '{"event":"export-open","saved":1},{"event":"export-folder","saved":1}', "Open file opens another file: " + page.sent.slice(-2));
+  check(page.sent.slice(-2).join() === '{"event":"export-open","saved":1,"op":0},{"event":"export-folder","saved":1,"op":0}', "Open file opens another file: " + page.sent.slice(-2));
+  // A file being written never speaks for the one asked after it, in whatever order Horizon answers.
+  page = open();
+  const a = page.exportAsk(bare());
+  page.say({key: "published-csv", op: a, status: "writing", file: "a.csv", done: 1, total: 9});
+  const b = page.exportAsk(bare());
+  page.say({key: "disclosures-csv", op: b, status: "naming"});
+  page.say({key: "published-csv", op: a, status: "writing", file: "a.csv", done: 5, total: 9});
+  check(page.lines().join("|") === "Writing a.csv|Choose where to save the file…", "the progress of a file takes the place of another one: " + page.lines().join("|"));
+  page.press(0, 0);
+  check(page.sent.at(-1) === JSON.stringify({event: "export-cancel", op: a}), "Cancel does not say which file: " + page.sent.at(-1));
+  page.say({key: "published-csv", op: a, status: "saved", file: "a.csv", folder: "C:\\Files", rows: 9, saved: 0});
+  page.say({key: "disclosures-csv", op: b, status: "writing", file: "b.csv"});
+  check(/^Saved 9 gaps in a\.csv/.test(page.lines()[0]) && page.lines()[1] === "Writing b.csv", "the end of a file takes the place of another one: " + page.lines().join("|"));
+  // A new request takes the place of what is over, not of what is being written; a double click leaves one line.
+  const c = page.exportAsk(bare()), d = page.exportAsk(bare());
+  page.say({key: "firsts-csv", op: c, status: "joined"}); page.say({key: "firsts-csv", op: d, status: "naming"});
+  check(page.lines().join("|") === "Writing b.csv|Choose where to save the file…", "lines pile up, or a file being written loses its own: " + page.lines().join("|"));
+  page.say({key: "firsts-csv", op: d, status: "cancelled"}); page.say({key: "disclosures-csv", op: b, status: "cancelled"});
+  page.clock.filter(Boolean).forEach(t => t.run());
+  check(page.line.hidden && !page.lines().length, "a line that is over stays: " + page.lines().join("|"));
 
   // Disclosure delays: a small question, however long the chain. The matrix of the same reports is drawn too.
   const sent = [], box = {dataset: {view: "delays"}, closest: () => null}, wide = {addEventListener() {}, chrome: {webview: {}}};
@@ -274,6 +293,34 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     context.current = {view: ["cap"]};
     try { win.pgnScienceShow("cap"); } catch (error) { check(false, "cap with 130,000 reports: " + error.message); }
     check(/<svg/.test(bodies["cap-body"].innerHTML), "the ceiling is not drawn with 130,000 reports: " + bodies["cap-body"].innerHTML.slice(0, 120));
+    // The pointer over a long chain: the point found is the one a direct count finds, no point is read again while the window
+    // stays the same, and one place is worked out per picture however often the pointer moves.
+    {
+      const at = html.indexOf("const REACH = 14"), cut = html.slice(at, html.indexOf("let last = null;", at)), follow = html.slice(html.indexOf("let last = null;", at), html.indexOf("function follow(ev)", at));
+      check(at > 0 && follow.length > 50, "the page has no index of its points");
+      let read = 0;
+      const pts = Array.from({length: N}, (_, i) => { const x = i * 7919 % N, y = i * 31 % 400; return {get x() { read++; return x; }, get y() { return y; }}; });
+      const o = {w: 980, h: 390, pts}, d = {x: [0, N], y: [0, 400]}, X = v => 60 + (v - d.x[0]) / (d.x[1] - d.x[0]) * 900, Y = v => 350 - (v - d.y[0]) / (d.y[1] - d.y[0]) * 330;
+      const near = new Function("frame", "locate", cut + "return nearest;")(() => ({o, d, X, Y}), (svg, ev) => ev);
+      const direct = (x, y) => { let found = null, far = 14 ** 2; for (const p of pts) { const e = (X(p.x) - x) ** 2 + (Y(p.y) - y) ** 2; if (e < far) { far = e; found = p; } } return found; };
+      const same = () => { for (let i = 0; i < 40; i++) { const x = i * 97 % 980, y = i * 53 % 390; if (near({dataset: {}}, [x, y]) !== direct(x, y)) return false; } return true; };
+      check(same(), "the point under the pointer is not the closest one");
+      read = 0; near({dataset: {}}, [500, 200]);
+      check(read === 0, "a move of the pointer reads " + read + " points again");
+      d.x = [1000, 1300];
+      check(same(), "after a zoom, the point under the pointer is not the closest one");
+      const frames = [], heard = {}, done = [];
+      new Function("document", "requestAnimationFrame", "follow", follow)({addEventListener: (name, run) => { heard[name] = run; }}, run => frames.push(run), ev => done.push(ev));
+      for (let i = 1; i < 50; i++) heard.pointermove(i);
+      check(frames.length === 1 && !done.length, "every move of the pointer is worked out");
+      heard.pointerup(); frames[0]();
+      check(done.join() === "49", "the last place of the pointer is lost, or worked out twice: " + done);
+    }
+    // Two readings with as many tickets, not the same ones: the list of the microscope follows.
+    const three = (generation, tickets) => { win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
+      rows: tickets.map(t => [t, "gold", hash(t), String(start(t - 1) + 1n), 900])}); context.current = {view: ["ticket-microscope"]}; win.pgnScienceShow("ticket-microscope"); return (bodies["micro-ticket"].innerHTML.match(/value="\d+"/g) || []).join(); };
+    const before = three(2, [1, 2, 3]), after = three(3, [1, 2, 5]);
+    check(before.includes('"3"') && after.includes('"5"') && !after.includes('"3"'), "the microscope keeps the tickets of the reading before: " + before + " then " + after);
     // The two views Horizon feeds with one point per ticket.
     for (const [mark, show, view] of [["window.pgnMeritsData = ", "pgnMeritsShow", "merits-body"], ["window.pgnScaleLiveShow = ", "pgnScaleLiveShow", "scale-live-body"]]) {
       const parts = {}, page = {addEventListener() {}, pgnNumber: win.pgnNumber, pgnPlace: win.pgnPlace, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnLensChannel: () => true, pgnLensRole: "full_node"};

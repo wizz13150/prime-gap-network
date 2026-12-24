@@ -28,6 +28,7 @@
 
 #include <QColor>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -36,6 +37,7 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QPushButton>
 #include <QLocale>
@@ -83,14 +85,24 @@ protected:
         if (std::exchange(extremesWanted_, false)) refreshExtremes(false);
     }
     // A page out of sight still asks: its questions wait until the tab is back. A file asked just before the tab was left is
-    // answered at once, so that the page does not say that nothing came: its dialog opens at the return.
+    // answered at once, so that the page does not say that nothing came: its dialog opens at the return. A cancel never waits.
     void receive(const QJsonObject& message) {
-        if (isVisible() || !shownOnce_) return handle(message);
-        hidden_.keep(message);
         const auto event = message.value("event").toString();
-        const bool file = event == "export" || event == "export-findings" || event == "export-selection";
-        if (file && (message.value("first").toBool() || !message.contains("rows")))
-            present({{"channel", "export"}, {"key", event == "export-findings" ? QStringLiteral("findings") : message.value("key").toString()}, {"status", "naming"}});
+        if (isVisible() || !shownOnce_ || event == "export-cancel") return handle(message);
+        const bool first = message.value("first").toBool() || !message.contains("rows");
+        if (first && number_lens::HiddenQuestions::file(event)) hiddenAsks_[event] = askOf(message);
+        switch (hidden_.keep(message)) {
+        case number_lens::HiddenQuestions::Kept::Yes:
+            if (first && number_lens::HiddenQuestions::file(event)) present(about(hiddenAsks_[event], "naming"));
+            break;
+        case number_lens::HiddenQuestions::Kept::Full: {
+            const auto much = QStringLiteral("too much already waits for this tab to be back in front. Come back to it, then try again");
+            if (number_lens::HiddenQuestions::file(event)) refuse(hiddenAsks_[event], much);
+            else if (event == "surprise") present({{"channel", "surprise"}, {"status", "failed"}, {"error", much}});
+            break;
+        }
+        case number_lens::HiddenQuestions::Kept::Dropped: break;
+        }
     }
     void shownAgain() {
         for (const auto& message : hidden_.take()) handle(message);
@@ -107,10 +119,10 @@ protected:
         else if (event == "nulls-lags") analyseLagNulls(message);
         else if (event == "nulls-span") analyseSpanNulls(message);
         else if (event == "nulls-delays") analyseDelayNulls(message);
-        else if (event == "export") saveExport(message.value("key").toString(), message.value("held").toBool());
-        else if (event == "export-cancel") cancelExports();
-        else if (event == "export-open") openExport(message.value("saved").toInt(-1), false);
-        else if (event == "export-folder") openExport(message.value("saved").toInt(-1), true);
+        else if (event == "export") saveExport(askOf(message), message.value("held").toBool());
+        else if (event == "export-cancel") cancelExport(message.value("op").toInteger());
+        else if (event == "export-open") openExport(message.value("op").toInteger(), message.value("saved").toInt(-1), false);
+        else if (event == "export-folder") openExport(message.value("op").toInteger(), message.value("saved").toInt(-1), true);
         else if (event == "open-link") openLink(message.value("url").toString());
         else if (event == "corpus-build") buildCorpus();
         else if (event == "corpus-cancel") { if (corpus_) corpus_->cancel(); }
@@ -131,10 +143,10 @@ protected:
             if (!list) return;  // more of it is coming
             const auto lost = QStringLiteral("a part of the list did not reach Horizon: try again");
             if (list->missing && event == "surprise") present({{"channel", "surprise"}, {"status", "failed"}, {"error", lost}});
-            else if (list->missing) refuse(event == "export-findings" ? QStringLiteral("findings") : list->head.value("key").toString(), lost);
+            else if (list->missing) refuse(askOf(list->head), lost);
             else if (event == "surprise") present(science::surpriseFor(list->rows));
             else if (event == "export-selection") writeList(*list);
-            else saveFindings(list->rows);
+            else saveFindings(askOf(list->head), list->rows);
         }
     }
 
@@ -545,8 +557,8 @@ protected:
         present({{"channel", "reading"}, {"what", what}, {"busy", busy}, {"read", read}, {"total", total}});
         const auto family = what == "gaps" ? QStringLiteral("published-") : QStringLiteral("disclosures-");
         if (busy && total && (what == "gaps" || what == "reports"))
-            for (const auto& key : std::as_const(exportsWaiting_))
-                if (key.startsWith(family)) present({{"channel", "export"}, {"key", key}, {"status", "reading"}, {"done", read}, {"total", total}});
+            for (const auto& ask : std::as_const(exportsWaiting_))
+                if (ask.key.startsWith(family)) present(about(ask, "reading", {{"done", read}, {"total", total}}));
     }
 
     // Rows by the thousand: their packets are built on a worker thread, then leave one per turn of the event loop, so the
@@ -794,15 +806,38 @@ private:
         return data_;
     }
 
+    // A file the page asks for: which one, and the number of the request. Every answer carries both, so that the page never
+    // takes a file still being written for the one asked after it.
+    struct ExportAsk {
+        QString key;
+        qint64 op = 0;
+    };
+    static ExportAsk askOf(const QJsonObject& message) {
+        return {message.value("event") == "export-findings" ? QStringLiteral("findings") : message.value("key").toString(), message.value("op").toInteger()};
+    }
+    static QJsonObject about(const ExportAsk& ask, const QString& status, QJsonObject packet = {}) {
+        packet.insert("channel", "export");
+        packet.insert("key", ask.key);
+        packet.insert("op", ask.op);
+        packet.insert("status", status);
+        return packet;
+    }
+    // The same file asked twice (a double click) is one file: the later request speaks for both.
+    void join(ExportAsk& waiting, const ExportAsk& later) {
+        if (waiting.op != later.op) present(about(waiting, "joined"));
+        waiting = later;
+    }
+
     // A file of the chain always holds its newest block: the blocks found since the last read are read first (Alex,
     // 23 Dec 2026). When they cannot be read, nothing is saved by itself: one file without them would pass for the whole
     // chain. The page then offers what Horizon already holds, by its last block (held).
-    void saveExport(const QString& key, bool held) {
-        const bool reports = key.startsWith("disclosures-"), gaps = key.startsWith("published-");
+    void saveExport(const ExportAsk& ask, bool held) {
+        const bool reports = ask.key.startsWith("disclosures-"), gaps = ask.key.startsWith("published-");
         if (!held && ((reports && sources_.disclosures) || (gaps && sources_.fullNode && sources_.blocks.tip))) {
-            present({{"channel", "export"}, {"key", key}, {"status", "reading"}});
-            if (exportsWaiting_.contains(key)) return;
-            exportsWaiting_.append(key);
+            present(about(ask, "reading"));
+            for (auto& waiting : exportsWaiting_)
+                if (waiting.key == ask.key) return join(waiting, ask);
+            exportsWaiting_.append(ask);
             if (gaps) readChainExtremes();
             else {
                 disclosed_.invalidate();
@@ -810,49 +845,51 @@ private:
             }
             return;
         }
-        writeExport(key, held);
+        writeExport(ask, held);
     }
 
     void releaseExports(const QString& family, const QString& error) {
         const QPointer<LensHost> owner(this);
-        for (const auto& key : QStringList(exportsWaiting_)) {
-            if (!key.startsWith(family)) continue;
-            exportsWaiting_.removeAll(key);
+        for (const auto& ask : std::exchange(exportsWaiting_, {})) {
+            if (!ask.key.startsWith(family)) {
+                exportsWaiting_.append(ask);
+                continue;
+            }
             if (!error.isEmpty()) {
                 const auto gaps = gapIndex_ ? gapIndex_->snapshot() : science::PublishedGapSnapshot{};
                 const qint64 height = family == "published-" ? gaps.gaps.isEmpty() ? 0 : gaps.height : snapshot_.value("height").toInteger();
-                present({{"channel", "export"}, {"key", key}, {"status", "failed"}, {"held", height},
-                         {"error", QStringLiteral("the newest blocks could not be read (%1)").arg(error.left(200))}});
+                present(about(ask, "failed", {{"held", height}, {"error", QStringLiteral("the newest blocks could not be read (%1)").arg(error.left(200))}}));
                 continue;
             }
             // Out of the reader's own answer: choosing the file waits for the user.
-            QTimer::singleShot(0, this, [owner, key] { if (owner) owner->writeExport(key); });
+            QTimer::singleShot(0, this, [owner, ask] { if (owner) owner->writeExport(ask); });
         }
     }
 
     // One file to write: its name, what the user is told before choosing where it goes, and its writer.
     struct ExportPlan {
-        QString key, fileName, what, note;
+        ExportAsk ask;
+        QString fileName, what, note;
         number_lens::ExportWrite write;
+        QByteArray holds;  // what tells two lists of the same key apart
     };
     static QString grouped(qint64 number) { return QLocale(QLocale::English, QLocale::UnitedStates).toString(number); }
     static QString counted(qint64 count, const QString& thing) { return grouped(count) + ' ' + thing + (count == 1 ? "" : "s"); }
-    void refuse(const QString& key, const QString& error) {
-        present({{"channel", "export"}, {"key", key}, {"status", "failed"}, {"error", error}});
-    }
+    void refuse(const ExportAsk& ask, const QString& error) { present(about(ask, "failed", {{"error", error}})); }
 
     // listed: the gaps of a list of the page, when only they are asked for.
-    void writeExport(const QString& key, bool held = false, const science::PublishedGapSnapshot* listed = nullptr) {
+    void writeExport(const ExportAsk& ask, bool held = false, const science::PublishedGapSnapshot* listed = nullptr, const QByteArray& holds = {}) {
+        const auto& key = ask.key;
         const auto kind = key.endsWith("-json") ? QStringLiteral("json") : QStringLiteral("csv");
         const bool csv = kind == "csv";
         const auto newer = [held](qint64 height) {
             return held ? QStringLiteral("Blocks after %1 could not be read and are not in the file. ").arg(height) : QString();
         };
         if (key == "disclosures-csv" || key == "disclosures-json") {
-            if (snapshot_.isEmpty()) return refuse(key, "no revealed reports are loaded yet");
+            if (snapshot_.isEmpty()) return refuse(ask, "no revealed reports are loaded yet");
             const auto height = snapshot_.value("height").toInteger();
             const auto count = snapshot_.value("rows").toArray().size();
-            writeFile({key, QStringLiteral("pgn-revealed-reports-h%1.%2").arg(height).arg(kind),
+            writeFile({ask, QStringLiteral("pgn-revealed-reports-h%1.%2").arg(height).arg(kind),
                        QStringLiteral("%1, up to block %2").arg(counted(count, "report")).arg(height), newer(height),
                        [csv, snapshot = snapshot_](QIODevice& out, number_lens::ExportRun& run) {
                            const auto rows = snapshot.value("rows").toArray();
@@ -865,16 +902,16 @@ private:
         }
         const auto origin = snapshot_.value("range_origin").toString(), width = snapshot_.value("ticket_width").toString();
         if (key == "own-gaps-csv") {
-            if (ownScan_.reports.isEmpty()) return refuse(key, "no gap is loaded yet");
+            if (ownScan_.reports.isEmpty()) return refuse(ask, "no gap is loaded yet");
             if (listed) {
-                writeFile({key, QStringLiteral("pgn-your-gaps-%1-listed.csv").arg(listed->gaps.size()), counted(listed->gaps.size(), "listed gap"), {},
+                writeFile({ask, QStringLiteral("pgn-your-gaps-%1-listed.csv").arg(listed->gaps.size()), counted(listed->gaps.size(), "listed gap"), {},
                            [gaps = listed->gaps, origin, width](QIODevice& out, number_lens::ExportRun& run) {
                                science::writeListedOwnGapsCsv(gaps, origin, width, out, run.step());
                                return QString();
-                           }});
+                           }, holds});
                 return;
             }
-            writeFile({key, QStringLiteral("pgn-your-gaps.csv"), QStringLiteral("every gap of your reports"), {},
+            writeFile({ask, QStringLiteral("pgn-your-gaps.csv"), QStringLiteral("every gap of your reports"), {},
                        [state = sources_.minerState, genesis = sources_.genesis, origin, width](QIODevice& out, number_lens::ExportRun& run) {
                            qsizetype skipped = 0;
                            const auto why = science::writeOwnGapsCsv(state, genesis, origin, width, out, &run.stop, &skipped, run.step());
@@ -885,12 +922,12 @@ private:
         }
         if (key == "published-csv" || key == "published-json") {
             const auto gaps = listed ? *listed : gapIndex_ ? gapIndex_->snapshot() : science::PublishedGapSnapshot{};
-            if (gaps.gaps.isEmpty()) return refuse(key, "no gap is loaded yet");
+            if (gaps.gaps.isEmpty()) return refuse(ask, "no gap is loaded yet");
             // Blocks nobody can read: the name of the file says it too, for whoever receives it.
             const auto lost = gaps.unreadableHeights.size();
             const auto part = listed ? QStringLiteral("-%1-listed").arg(gaps.gaps.size()) : lost ? QStringLiteral("-incomplete") : QString();
             const auto what = counted(gaps.gaps.size(), listed ? "listed gap" : "gap");
-            writeFile({key, QStringLiteral("pgn-published-gaps-h%1%2.%3").arg(gaps.height).arg(part, kind),
+            writeFile({ask, QStringLiteral("pgn-published-gaps-h%1%2.%3").arg(gaps.height).arg(part, kind),
                        QStringLiteral("%1, up to block %2").arg(what).arg(gaps.height) +
                            (lost ? QStringLiteral(", %1 missing").arg(counted(lost, "unreadable block")) : QString()),
                        newer(gaps.height) + (lost ? QStringLiteral("Blocks whose gaps could not be read, not in the file: %1. ").arg(lost) : QString()),
@@ -901,80 +938,89 @@ private:
                            else number_lens::writeJsonRows(out, head, QStringLiteral("gaps"), gaps.gaps.size(),
                                                            [&](qsizetype i) { return science::publishedGapJson(gaps.gaps.at(i), origin, width); }, run.step());
                            return QString();
-                       }});
+                       }, holds});
             return;
         }
         const auto file = number_lens::pageExport(data(), key);
-        if (!file) return refuse(key, "this export is not available");
-        writeBytes(key, file->fileName, QStringLiteral("the exact sieve"), file->bytes);
+        if (!file) return refuse(ask, "this export is not available");
+        writeBytes(ask, file->fileName, QStringLiteral("the exact sieve"), file->bytes);
     }
 
     // A list of the page, exactly as it is shown: the Workbench selection, or a filtered table. The page says which gaps, in
     // which order; everything written about them is what Horizon sent to the screen. Checked before a file is named.
     void writeList(const number_lens::PageList& list) {
-        const auto key = list.head.value("key").toString();
-        if (list.rows.isEmpty()) return refuse(key, "the list is empty");
+        const auto ask = askOf(list.head);
+        const auto key = ask.key;
+        if (list.rows.isEmpty()) return refuse(ask, "the list is empty");
         const bool workbench = key == "workbench-csv" || key == "workbench-json";
         const bool own = workbench ? list.head.value("source") == "own" : key == "own-gaps-csv";
         const auto sent = own ? science::ownGapSnapshot(ownScan_) : shownGaps_;
         if (const int seen = list.head.value("height").toInt(); !own && seen != sent.height)
-            return refuse(key, QStringLiteral("the list on screen stops at block %1 and Horizon has read block %2. Press Refresh, then export again")
+            return refuse(ask, QStringLiteral("the list on screen stops at block %1 and Horizon has read block %2. Press Refresh, then export again")
                                    .arg(grouped(seen), grouped(sent.height)));
-        using Listed = std::optional<science::PublishedGapSnapshot>;
+        struct Listed {
+            std::optional<science::PublishedGapSnapshot> gaps;
+            QByteArray holds;
+        };
         auto* watcher = new QFutureWatcher<Listed>(this);
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, key, workbench, head = list.head] {
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, ask, workbench, head = list.head] {
             const auto listed = watcher->result();
             watcher->deleteLater();
-            if (!listed) refuse(key, "the list on screen is not the one Horizon holds. Press Refresh, then export again");
-            else if (workbench) writeSelection(head, *listed);
-            else writeExport(key, false, &*listed);
+            if (!listed.gaps) refuse(ask, "the list on screen is not the one Horizon holds. Press Refresh, then export again");
+            else if (workbench) writeSelection(ask, head, *listed.gaps, listed.holds + head.value("view").toString().toUtf8());
+            else writeExport(ask, false, &*listed.gaps, listed.holds);
         });
         watcher->setFuture(QtConcurrent::run([sent, rows = list.rows]() -> Listed {
             auto listed = sent;
-            return science::keepListedGaps(listed, rows) ? Listed(std::move(listed)) : std::nullopt;
+            if (!science::keepListedGaps(listed, rows)) return {};
+            return {std::move(listed), QCryptographicHash::hash(QJsonDocument(rows).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256)};
         }));
     }
 
-    void writeSelection(const QJsonObject& head, const science::PublishedGapSnapshot& listed) {
+    void writeSelection(const ExportAsk& ask, const QJsonObject& head, const science::PublishedGapSnapshot& listed, const QByteArray& holds) {
         const auto key = head.value("key").toString();
         const bool csv = key.endsWith("-csv"), own = head.value("source") == "own", placed = listed.height >= 0;
         const auto count = listed.gaps.size();
         const QJsonObject about{{"schema", "PGN_NUMBER_LENS_SELECTION_V1"}, {"genesis", sources_.genesis}, {"source", own ? "own" : "chain"},
                                 {"height", placed ? QJsonValue(listed.height) : QJsonValue()}, {"view", head.value("view").toString().left(400)}};
-        writeFile({key, QStringLiteral("pgn-workbench-%1%2-%3-gaps.%4").arg(own ? "your-reports" : "chain", placed ? QStringLiteral("-h%1").arg(listed.height) : QString()).arg(count).arg(csv ? "csv" : "json"),
+        writeFile({ask, QStringLiteral("pgn-workbench-%1%2-%3-gaps.%4").arg(own ? "your-reports" : "chain", placed ? QStringLiteral("-h%1").arg(listed.height) : QString()).arg(count).arg(csv ? "csv" : "json"),
                    counted(count, "selected gap") + (placed ? QStringLiteral(", up to block %1").arg(listed.height) : QString()), {},
                    [csv, gaps = listed.gaps, about](QIODevice& out, number_lens::ExportRun& run) {
                        if (csv) science::writeSelectionCsv(gaps, out, run.step());
                        else number_lens::writeJsonRows(out, about, QStringLiteral("gaps"), gaps.size(),
                                                        [&gaps](qsizetype i) { return science::selectedGapJson(gaps.at(i)); }, run.step());
                        return QString();
-                   }});
+                   }, holds});
     }
 
     // Findings notebook: the page's pinned findings, checked and cleaned before anything is written.
-    void saveFindings(const QJsonArray& findings) {
+    void saveFindings(const ExportAsk& ask, const QJsonArray& findings) {
         QString error;
         const auto bytes = science::confidence::findingsFile(findings, &error);
-        if (!bytes) return refuse("findings", error);
-        writeBytes("findings", QStringLiteral("pgn-number-lens-findings.json"), counted(findings.size(), "finding"), *bytes, findings.size());
+        if (!bytes) return refuse(ask, error);
+        writeBytes(ask, QStringLiteral("pgn-number-lens-findings.json"), counted(findings.size(), "finding"), *bytes, findings.size());
     }
 
     // count: what the saved line counts, 0 for nothing.
-    void writeBytes(const QString& key, const QString& fileName, const QString& what, const QByteArray& bytes, qsizetype count = 0) {
-        writeFile({key, fileName, what, {}, [bytes, count](QIODevice& out, number_lens::ExportRun& run) { out.write(bytes); run.done = count; return QString(); }});
+    void writeBytes(const ExportAsk& ask, const QString& fileName, const QString& what, const QByteArray& bytes, qsizetype count = 0) {
+        writeFile({ask, fileName, what, {}, [bytes, count](QIODevice& out, number_lens::ExportRun& run) { out.write(bytes); run.done = count; return QString(); }, bytes});
     }
 
-    void cancelExports() {
-        for (const auto& key : std::exchange(exportsWaiting_, {}))
-            present({{"channel", "export"}, {"key", key}, {"status", "cancelled"}});
-        for (const auto& run : std::as_const(exportRuns_)) run->stop = true;
+    void cancelExport(qint64 op) {
+        exportsWaiting_.removeIf([&](const ExportAsk& ask) {
+            if (ask.op != op) return false;
+            present(about(ask, "cancelled"));
+            return true;
+        });
+        for (const auto& run : std::as_const(exportRuns_)) if (run->op == op) run->stop = true;
     }
 
     // The user names the file, then a worker thread writes it: the window never waits for the rows. One file is named at
     // a time: the same one asked twice (a double click) is asked once, another one waits its turn.
     void writeFile(const ExportPlan& plan) {
-        present({{"channel", "export"}, {"key", plan.key}, {"status", "naming"}});
-        for (const auto& other : std::as_const(exportPlans_)) if (other.key == plan.key) return;
+        present(about(plan.ask, "naming"));
+        for (auto& other : exportPlans_)
+            if (other.ask.key == plan.ask.key && other.fileName == plan.fileName && other.holds == plan.holds) return join(other.ask, plan.ask);
         exportPlans_.append(plan);
         // Out of the message of the page: the second click of a double click is then heard while the first is answered.
         if (exportPlans_.size() == 1) QTimer::singleShot(0, this, [this] { nameFiles(); });
@@ -989,11 +1035,10 @@ private:
     }
     void nameFile(const QString& folder) {
         const QPointer<LensHost> owner(this);
-        const auto next = exportPlans_.first();
-        const auto path = chooseFile(next, folder);
+        const auto path = chooseFile(ExportPlan(exportPlans_.first()), folder);
         if (!owner) return;
-        exportPlans_.removeFirst();
-        if (path.isEmpty()) present({{"channel", "export"}, {"key", next.key}, {"status", "cancelled"}});
+        const auto next = exportPlans_.takeFirst();  // asked again meanwhile, it answers the later request
+        if (path.isEmpty()) present(about(next.ask, "cancelled"));
         else runExport(next, path);
         if (!exportPlans_.isEmpty()) nameFiles();
     }
@@ -1007,23 +1052,23 @@ private:
 
     void runExport(const ExportPlan& plan, const QString& path) {
         const auto run = std::make_shared<number_lens::ExportRun>();
+        run->op = plan.ask.op;
         exportRuns_.append(run);
-        const auto tell = [this, key = plan.key, run] {
-            present({{"channel", "export"}, {"key", key}, {"status", "writing"}, {"done", qint64(run->done)}, {"total", qint64(run->total)}});
+        const auto tell = [this, ask = plan.ask, name = QFileInfo(path).fileName(), run] {
+            present(about(ask, "writing", {{"file", name}, {"done", qint64(run->done)}, {"total", qint64(run->total)}}));
         };
         tell();
         auto* watcher = new QFutureWatcher<QString>(this);
         auto* progress = new QTimer(watcher);
         connect(progress, &QTimer::timeout, this, tell);
         progress->start(500);
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, progress, key = plan.key, note = plan.note, path, run] {
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, progress, ask = plan.ask, note = plan.note, path, run] {
             const auto error = watcher->result();
             progress->stop();
             watcher->deleteLater();
             exportRuns_.removeAll(run);
             const QFileInfo file(path);
-            QJsonObject reply{{"channel", "export"}, {"key", key}, {"status", error.isEmpty() ? "saved" : run->stop ? "cancelled" : "failed"},
-                              {"file", file.fileName()}};
+            auto reply = about(ask, error.isEmpty() ? "saved" : run->stop ? "cancelled" : "failed", {{"file", file.fileName()}});
             if (error.isEmpty()) {
                 reply.insert("saved", exportPaths_.size());
                 exportPaths_.append(file.absoluteFilePath());
@@ -1043,15 +1088,15 @@ private:
 
     // A file saved since Horizon started, by the number its line carries: opened by the program of its kind, or shown in
     // its folder.
-    void openExport(int saved, bool folder) {
+    void openExport(qint64 op, int saved, bool folder) {
         const auto path = exportPaths_.value(saved);
         if (path.isEmpty()) return;
-        number_lens::askPlace(this, [path] { return QFileInfo::exists(path); }, [this, path, saved, folder](number_lens::Place place) { openPlace(path, saved, folder, place); });
+        number_lens::askPlace(this, [path] { return QFileInfo::exists(path); }, [this, path, op, saved, folder](number_lens::Place place) { openPlace(path, op, saved, folder, place); });
     }
-    void openPlace(const QString& path, int saved, bool folder, number_lens::Place place) {
+    void openPlace(const QString& path, qint64 op, int saved, bool folder, number_lens::Place place) {
         const QFileInfo file(path);
-        const auto lost = [this, &file, saved](const QString& error) {
-            present({{"channel", "export"}, {"status", "lost"}, {"saved", saved}, {"error", error}, {"folder", QDir::toNativeSeparators(file.absolutePath())}});
+        const auto lost = [this, &file, op, saved](const QString& error) {
+            present({{"channel", "export"}, {"op", op}, {"status", "lost"}, {"saved", saved}, {"error", error}, {"folder", QDir::toNativeSeparators(file.absolutePath())}});
         };
         if (place == number_lens::Place::Silent) return lost(QStringLiteral("The drive of %1 does not answer: connect it, then try again").arg(file.fileName()));
         if (place == number_lens::Place::Gone) return lost(QStringLiteral("The file %1 is no longer there").arg(file.fileName()));
@@ -1081,6 +1126,7 @@ private:
     std::map<QString, int> rowTurns_;  // reports, gaps: the latest reading sent to the page
     number_lens::PageLists lists_;     // the lists of the page still arriving
     number_lens::HiddenQuestions hidden_;  // what the page asked while its tab was out of sight
+    QHash<QString, ExportAsk> hiddenAsks_;  // the file each of these lists is for
     std::map<QString, NullSlot> nullJobs_;
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
@@ -1099,7 +1145,7 @@ private:
     bool ownPaged_{};
     QElapsedTimer extremesAsked_;
     bool ready_{}, busy_{}, readingDisclosures_{}, chainWaiting_{}, gapsShown_{};
-    QStringList exportsWaiting_;  // files asked while their blocks are being read
+    QList<ExportAsk> exportsWaiting_;  // files asked while their blocks are being read
     QList<ExportPlan> exportPlans_;  // the file being named, and those that wait for it
     QList<std::shared_ptr<number_lens::ExportRun>> exportRuns_;  // files being written
     QStringList exportPaths_;     // the files saved since Horizon started

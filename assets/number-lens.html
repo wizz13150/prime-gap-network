@@ -136,7 +136,7 @@ footer{display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap;margin
 .truth[data-kind=live]{color:#b8fbe5;background:#0d2e2a;border:1px solid #3c7068}
 .truth[data-kind=missing]{color:#ffc6bf;background:#2b1513;border:1px solid #84453f}
 #extremes-tools{margin:0 0 10px}#extremes-body table td .meta{font-size:.72rem}
-#export-status{position:fixed;right:14px;bottom:12px;z-index:3;max-width:min(520px,90vw);margin:0}#export-status span{overflow-wrap:anywhere}#export-status progress{display:block;width:100%;height:5px;margin:8px 0 2px;accent-color:#69efc5}#export-status div:not(:empty){margin-top:8px;display:flex;flex-wrap:wrap;gap:8px}
+#export-status{position:fixed;right:14px;bottom:12px;z-index:3;max-width:min(520px,90vw);margin:0}#export-status span{overflow-wrap:anywhere}#export-status progress{display:block;width:100%;height:5px;margin:8px 0 2px;accent-color:#69efc5}#export-status section{border:0;background:none}#export-status section+section{margin-top:10px;padding-top:10px;border-top:1px solid #2a4d58}#export-status div:not(:empty){margin-top:8px;display:flex;flex-wrap:wrap;gap:8px}
 
 /* Rail, family pages and view header from the mockup of 9 Dec 2026 (etudes-9dec/number-lens-maquette.html). */
 .shell.railed{display:grid;grid-template-columns:224px minmax(0,1fr);gap:14px;align-items:start}
@@ -438,7 +438,7 @@ const lensHost = window.chrome?.webview;
 const lensSend = (event, extra = {}) => {
   const text = JSON.stringify({event, ...extra});
   if (text.length > 32768) {
-    exportStatus("“" + (current?.view[1] || "This view") + "” asked Horizon for too much at once: " + window.pgnNumber.format(text.length) + " characters, and 32,768 fit. Nothing was sent. Choose a smaller part of the data, then try again.", "missing", [["close", "Close"]]);
+    exportStatus("“" + (current?.view[1] || "This view") + "” asked Horizon for too much at once: " + window.pgnNumber.format(text.length) + " characters, and 32,768 fit. Nothing was sent. Choose a smaller part of the data, then try again.", "missing", [["close", "Close"]], 0, 0, "rows", 0);
     return false;
   }
   lensHost?.postMessage(text);
@@ -456,62 +456,78 @@ const lessonKeys = ["range-atlas","folded-territory","ticket-microscope","fixtur
 }
 // Views refreshed by the script of the revealed reports.
 const liveKeys = new Set(["fingerprint-live","disclosure-span","two-orders","delays","matrix-live"]);
-// A line with a button stays until it is answered; the others leave by themselves. The moving count is not read aloud:
-// the words before it are, once. Buttons: [event or "close", label, more].
+// One line per file asked, the newest last. Every request has a number (op) and every answer of Horizon carries it, so that a
+// file being written never speaks for another one. A line with a button stays until it is answered; the others leave by
+// themselves. The moving count is not read aloud: the words before it are, once. Buttons: [event or "close", label, more].
 let exportFrom = null;  // the button that asked for the file: the keyboard goes from it to the line, and back
-function exportStatus(text, kind = "live", keys = [], done = 0, total = 0, unit = "rows") {
-  const status = byId("export-status"), held = status.contains(document.activeElement), names = JSON.stringify(keys);
-  status.dataset.kind = kind;
-  if (!status.firstChild || status.dataset.keys !== names) {
-    const words = document.createElement("span"), far = document.createElement("span"), bar = document.createElement("progress"), row = document.createElement("div");
+let exportTurn = Date.now();  // never the number of a file asked before the page was loaded again
+function exportStatus(text, kind = "live", keys = [], done = 0, total = 0, unit = "rows", op = exportTurn) {
+  const status = byId("export-status"), names = JSON.stringify(keys);
+  const paint = () => { status.dataset.kind = [...status.children].some(l => l.dataset.kind === "missing") ? "missing" : "live"; status.hidden = !status.children.length; };
+  const leave = line => { clearTimeout(line.timer); line.remove(); paint(); };
+  let line = [...status.children].find(l => l.dataset.op === String(op));
+  if (!text) { if (line) leave(line); return; }
+  if (!line) { line = document.createElement("section"); line.dataset.op = String(op); status.append(line); }
+  line.dataset.kind = kind;
+  if (!line.firstChild || line.dataset.keys !== names) {
+    const words = document.createElement("span"), far = document.createElement("span"), bar = document.createElement("progress"), row = document.createElement("div"), held = line.contains(document.activeElement);
     far.setAttribute("aria-hidden", "true"); bar.setAttribute("aria-hidden", "true");
     row.append(...keys.map(([event, label, more]) => {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
       button.addEventListener("click", () => {
-        if (event === "close") { status.hidden = true; exportFrom?.focus(); } else lensSend(event, more);
+        if (event === "close") { leave(line); exportFrom?.focus(); } else lensSend(event, {...more, op});
       });
       return button;
     }));
-    status.replaceChildren(words, far, bar, row);
-    status.dataset.keys = names;
+    line.replaceChildren(words, far, bar, row);
+    line.dataset.keys = names;
     if (held) exportFrom?.focus();
   }
-  const [words, far, bar] = status.children, n = window.pgnNumber;
+  const [words, far, bar] = line.children, n = window.pgnNumber;
   if (words.textContent !== text) words.textContent = text;
   far.textContent = total ? " · " + n.format(done) + " of " + n.format(total) + " " + unit : done ? " · " + n.format(done) + " " + unit : "";
   bar.hidden = !total;
   if (total) { bar.max = total; bar.value = done; }
-  status.hidden = !text;
-  clearTimeout(exportStatus.timer);
-  if (text && !keys.length && !text.endsWith("…")) exportStatus.timer = setTimeout(() => { status.hidden = true; }, 7000);
+  paint();
+  clearTimeout(line.timer);
+  const passing = !keys.length && !text.endsWith("…");
+  line.timer = passing ? setTimeout(() => leave(line), 7000) : 0;
+  line.dataset.over = passing || keys.some(([event]) => event === "close") ? "1" : "";  // nothing more is expected
 }
-// Horizon answers at once, to open its dialog or to say why not; if it ever does not, the line says it.
+// Horizon answers at once, to open its dialog or to say why not; if it ever does not, the line says it. A new request takes
+// the place of the lines that are over, never of a file still being written. Returns the number of the request.
 function exportAsk(from) {
+  const status = byId("export-status"), op = ++exportTurn;
   exportFrom = from;
+  for (const line of [...status.children]) if (line.dataset.over) { clearTimeout(line.timer); line.remove(); }
   exportStatus("Asking Horizon for the file…");
-  exportStatus.timer = setTimeout(() => exportStatus("Horizon has not answered yet. If no window opens, try again.", "missing", [["close", "Close"]]), 15000);
+  [...status.children].at(-1).timer = setTimeout(() => exportStatus("Horizon has not answered yet. If no window opens, try again.", "missing", [["close", "Close"]], 0, 0, "rows", op), 15000);
+  return op;
 }
 lensChannels.export = packet => {
   const saved = {saved: packet.saved}, n = window.pgnNumber, done = Number(packet.done) || 0, total = Number(packet.total) || 0, rows = Number(packet.rows) || 0, key = String(packet.key || "");
   const unit = key.startsWith("disclosures-") ? "report" : key === "findings" ? "finding" : "gap", count = v => n.format(v) + " " + unit + (v === 1 ? "" : "s"), close = ["close", "Close"], cancel = [["export-cancel", "Cancel"]];
   const dot = text => String(text).trim().replace(/\.$/, "") + ".", error = String(packet.error || "the file could not be written");
-  if (packet.status === "naming") exportStatus("Choose where to save the file…");
-  else if (packet.status === "reading") exportStatus("Reading the newest blocks before the file is written", "live", cancel, done, total, unit === "gap" ? "blocks" : "reports");
-  else if (packet.status === "writing") exportStatus("Writing the file", "live", cancel, done, total, unit + "s");
-  else if (packet.status === "saved") exportStatus("Saved " + (rows ? count(rows) + " in " : "") + packet.file + (packet.size ? " (" + packet.size + ")" : "") + ", folder " + dot(packet.folder) + (packet.note ? " " + dot(packet.note) : ""), packet.note ? "missing" : "live", [["export-open", "Open file", saved], ["export-folder", "Show in folder", saved], close]);
-  else if (packet.status === "cancelled") exportStatus("Export cancelled: no file was written.");
-  else if (packet.status === "lost") exportStatus(dot(error) + " Folder: " + dot(packet.folder), "missing", [["export-folder", "Show in folder", saved], close]);
-  else if (packet.held > 0) exportStatus("Export failed: " + dot(error) + " No file was written. Horizon already holds everything up to block " + n.format(packet.held) + ".", "missing", [["export", "Save up to block " + n.format(packet.held), {key, held: true}], close]);
-  else exportStatus("Export failed: " + dot(error) + " No file was written or replaced.", "missing", [close]);
+  const op = Number(packet.op) || 0, say = (text, kind, keys, far = 0, all = 0, what = "rows") => exportStatus(text, kind, keys, far, all, what, op);
+  if (packet.status === "joined") exportStatus("", "live", [], 0, 0, "rows", op);  // asked twice: the later request speaks for both
+  else if (packet.status === "naming") say("Choose where to save the file…");
+  else if (packet.status === "reading") say("Reading the newest blocks before the file is written", "live", cancel, done, total, unit === "gap" ? "blocks" : "reports");
+  else if (packet.status === "writing") say("Writing " + (packet.file || "the file"), "live", cancel, done, total, unit + "s");
+  else if (packet.status === "saved") say("Saved " + (rows ? count(rows) + " in " : "") + packet.file + (packet.size ? " (" + packet.size + ")" : "") + ", folder " + dot(packet.folder) + (packet.note ? " " + dot(packet.note) : ""), packet.note ? "missing" : "live", [["export-open", "Open file", saved], ["export-folder", "Show in folder", saved], close]);
+  else if (packet.status === "cancelled") say("Export cancelled: no file was written.");
+  else if (packet.status === "lost") say(dot(error) + " Folder: " + dot(packet.folder), "missing", [["export-folder", "Show in folder", saved], close]);
+  else if (packet.held > 0) say("Export failed: " + dot(error) + " No file was written. Horizon already holds everything up to block " + n.format(packet.held) + ".", "missing", [["export", "Save up to block " + n.format(packet.held), {key, held: true}], close]);
+  else say("Export failed: " + dot(error) + " No file was written or replaced.", "missing", [close]);
   return true;
 };
 // From the button that asked, Tab enters the line and Shift+Tab leaves it; Escape cancels the file or closes the line.
 document.addEventListener("keydown", ev => {
   const status = byId("export-status"), keys = status.hidden ? [] : [...status.querySelectorAll("button")], at = document.activeElement;
   if (!keys.length || !(at === exportFrom || status.contains(at))) return;
-  if (ev.key === "Escape") { exportFrom?.focus(); keys.at(-1).click(); }
+  const own = [...((status.contains(at) ? at.closest("section") : status.lastElementChild)?.querySelectorAll("button") || [])];
+  if (ev.key === "Escape" && own.length) { exportFrom?.focus(); own.at(-1).click(); }
   else if (ev.key === "Tab" && !ev.shiftKey && at === exportFrom) keys[0].focus();
   else if (ev.key === "Tab" && ev.shiftKey && at === keys[0]) exportFrom?.focus();
   else return;
@@ -531,7 +547,7 @@ function sendList(event, rows, about = {}) {
   leave(true);
 }
 // A list leaves for a file exactly as it is shown: which gaps, in which order. Horizon writes what it holds of them.
-const exportList = (gaps, about) => sendList("export-selection", gaps.map(g => [g.height, String(g.request), String(g.lower), g.gap, g.gold ? 1 : 0]), about);
+const exportList = (gaps, about) => sendList("export-selection", gaps.map(g => [g.height, String(g.request), String(g.lower), g.gap, g.gold ? 1 : 0]), {op: exportTurn, ...about});
 // The embedded browser opens no window: Horizon opens references in the system browser.
 function openLinksOutside(doc) {
   doc.addEventListener("click", ev => {
@@ -942,9 +958,9 @@ document.addEventListener("click",ev => {
   if (!button) return;
   if (lensHost) {
     const list = button.dataset.listed ? window.pgnListed : null;
-    exportAsk(button);
+    const op = exportAsk(button);
     if (list) exportList(list, {key: button.dataset.export, height: window.pgnScience.store.chain.meta?.height});
-    else lensSend("export", {key: button.dataset.export});
+    else lensSend("export", {key: button.dataset.export, op});
     return;
   }
   if (!exports[button.dataset.export]) return;
@@ -2924,10 +2940,10 @@ show(location.hash.slice(1));
   }
   el.notesExport.addEventListener("click", () => {
     if (!notes.length) return say(el.notesBanner, "missing", "Nothing to export yet.");
-    exportAsk(el.notesExport);
+    const op = exportAsk(el.notesExport);
     const long = notes.findIndex(n => JSON.stringify(n).length > 32000);  // more than one message to Horizon holds
     if (long >= 0) return exportStatus("Finding " + (long + 1) + ", “" + String(notes[long].title || notes[long].view).slice(0, 80) + "”, is too long to be saved. Shorten its note, then export again.", "missing", [["close", "Close"]]);
-    sendList("export-findings", notes);
+    sendList("export-findings", notes, {op});
   });
 
   const previous = window.pgnLensChannel;
@@ -5655,13 +5671,36 @@ show(location.hash.slice(1));
     const hit = nearest(svg, ev);
     if (hit?.gap) window.pgnPinGap(hit.gap); else if (hit?.go) hit.go();
   });
-  function nearest(svg, ev) {
-    const {o, X, Y} = frame(svg.dataset.chart), [x, y] = locate(svg, ev);
-    let found = null, far = 14 ** 2;
-    for (const p of o.pts) { const e = (X(p.x) - x) ** 2 + (Y(p.y) - y) ** 2; if (e < far) { far = e; found = p; } }
-    return found;
+  // The points of a picture, sorted once per window into squares as wide as the reach of the pointer: the closest one is then in
+  // the square under the pointer or in one of the eight around it, however long the chain.
+  const REACH = 14, sorted = new WeakMap();
+  function squares({o, d, X, Y}) {
+    const base = [...d.x, ...d.y, o.w, o.h].join(), held = sorted.get(o);
+    if (held?.base === base && held.pts === o.pts) return held;
+    const wide = Math.ceil(o.w / REACH) + 2, high = Math.ceil(o.h / REACH) + 2, first = new Int32Array(wide * high).fill(-1), next = new Int32Array(o.pts.length), xs = new Float64Array(o.pts.length), ys = new Float64Array(o.pts.length);
+    for (let i = o.pts.length - 1; i >= 0; i--) {
+      const x = xs[i] = X(o.pts[i].x), y = ys[i] = Y(o.pts[i].y), a = Math.floor(x / REACH) + 1, b = Math.floor(y / REACH) + 1;
+      if (!(a >= 0 && a < wide && b >= 0 && b < high)) continue;  // further from the picture than the pointer reaches
+      next[i] = first[b * wide + a]; first[b * wide + a] = i;
+    }
+    const made = {base, pts: o.pts, wide, high, first, next, xs, ys};
+    sorted.set(o, made);
+    return made;
   }
-  document.addEventListener("pointermove", ev => {
+  function nearest(svg, ev) {
+    const at = frame(svg.dataset.chart), [x, y] = locate(svg, ev), {wide, high, first, next, xs, ys} = squares(at), a = Math.floor(x / REACH) + 1, b = Math.floor(y / REACH) + 1;
+    let found = -1, far = REACH ** 2;
+    for (let row = Math.max(0, b - 1); row <= Math.min(high - 1, b + 1); row++) for (let col = Math.max(0, a - 1); col <= Math.min(wide - 1, a + 1); col++)
+      for (let i = first[row * wide + col]; i >= 0; i = next[i]) { const e = (xs[i] - x) ** 2 + (ys[i] - y) ** 2; if (e < far || e === far && i < found) { far = e; found = i; } }
+    return found < 0 ? null : at.o.pts[found];
+  }
+  // The pointer moves more often than the screen is drawn: only its last place is worked out, once per picture. A button pressed or
+  // released first settles the place still waiting.
+  let last = null;
+  const settle = () => { const ev = last; last = null; if (ev) follow(ev); };
+  document.addEventListener("pointermove", ev => { if (!last) requestAnimationFrame(settle); last = ev; });
+  for (const type of ["pointerdown", "pointerup"]) document.addEventListener(type, settle, true);
+  function follow(ev) {
     const svg = ev.target.closest?.("svg[data-chart]");
     if (drag) {
       const at = document.querySelector('svg[data-chart="' + drag.id + '"]');
@@ -5688,7 +5727,7 @@ show(location.hash.slice(1));
     const [px, py] = locate(svg, ev), inside = px >= L && px <= o.w - RIGHT && py >= TOP && py <= o.h - BOTTOM;
     if (cross) { cross.setAttribute("visibility", inside ? "visible" : "hidden"); if (inside) cross.setAttribute("d", "M" + px.toFixed(1) + " " + TOP + "V" + (o.h - BOTTOM) + "M" + L + " " + py.toFixed(1) + "H" + (o.w - RIGHT)); }
     if (readout) { const [vx, vy] = toData(id, [px, py]); readout.textContent = inside ? o.xl + " " + label(vx, o.xf) + " · " + o.yl + " " + label(vy, o.yf) : ""; }
-  });
+  }
   // A chart holds some 900 by 350 pixels whatever the length of the chain. Two marks at the same tenth of a pixel are one on the
   // picture: each place is drawn once, and nothing outside the window. mark: the place of an item, and what draws it there.
   const once = (list, mark) => {
@@ -5854,7 +5893,8 @@ show(location.hash.slice(1));
     const typedTicket = Number(value("micro-number", "")) || 0, keep = [typedTicket, ui.ticket, Number(select.value)].find(v => v && s.byTicket.has(v)) ?? best(s).ticket ?? all[0];
     const long = all.length > 2000, place = long ? all.indexOf(keep) : 0, first = long ? Math.max(0, place - 500) : 0, lines = long ? all.slice(first, place + 501) : all;
     const made = s.source + all.length + ":" + first + ":" + lines.length;
-    if (select.dataset.for !== made) { select.innerHTML = lines.map(t => '<option value="' + t + '">Ticket ' + n0(t) + " · " + plural(s.byTicket.get(t).length, "gap") + "</option>").join(""); select.dataset.for = made; }
+    // The same number of tickets does not make the same tickets: every reading has its own list.
+    if (select.dataset.for !== made || select.reading !== s.byTicket) { select.reading = s.byTicket; select.innerHTML = lines.map(t => '<option value="' + t + '">Ticket ' + n0(t) + " · " + plural(s.byTicket.get(t).length, "gap") + "</option>").join(""); select.dataset.for = made; }
     select.value = String(keep); ui.ticket = 0;
     let lost = ""; const any = byId("micro-any"), number = byId("micro-number"); if (any) any.hidden = !long;
     if (typedTicket && typedTicket !== keep) lost = "Ticket " + n0(typedTicket) + " has no published gap. Ticket " + n0(keep) + " stays on screen.";
