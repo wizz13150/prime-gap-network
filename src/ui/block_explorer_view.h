@@ -33,7 +33,9 @@
 #include "ui/explorer_life.h"
 #include "ui/kept_explorer.h"
 #include "ui/network_power.h"
+#include "ui/chain_catch_up.h"
 #include "ui/explorer_widgets.h"
+#include "ui/node_presence.h"
 #include "ui/compute_lease_presentation.h"
 #include "ui/reward_store.h"
 #include "ui/waiting_rosettes.h"
@@ -394,7 +396,7 @@ class BlockExplorerView final:public QWidget {
     }
     bool liveOpen()const{return side_&&side_->currentIndex()==1;}
     // The block being built, on the right: what the network is doing now.
-    void openLive(){++detailGeneration_;detailBusy_=false;openPage(BlocksPage);{const QSignalBlocker quiet(blocks_);blocks_->clearSelection();}side_->setCurrentIndex(1);nextBlock_->setChecked(true);presentWork();askWork();say("What your node sees now. Every movement is something it reported.");}
+    void openLive(){pageOpened_.clear();++detailGeneration_;detailBusy_=false;openPage(BlocksPage);{const QSignalBlocker quiet(blocks_);blocks_->clearSelection();}side_->setCurrentIndex(1);nextBlock_->setChecked(true);presentWork();askWork();say("What your node sees now. Every movement is something it reported.");}
     void openDetail(){if(side_->currentIndex()!=0)side_->setCurrentIndex(0);nextBlock_->setChecked(false);}
     bool blocksOnScreen()const{return isVisible()&&stack_->currentIndex()==BlocksPage;}
     // The node is asked while this page is on screen, less often when it answers slowly, and never twice at once.
@@ -460,7 +462,7 @@ class BlockExplorerView final:public QWidget {
     // missing: why the tickets are not all there; empty when they are.
     void workRead(const QJsonObject& page,const QString& error,const QString& missing){
         workBusy_=false;const bool whole=missing.isEmpty();workPause(page.value("leases").toArray().size()>WorkPageRows);
-        workProblem_=error.isEmpty()?QString():work_.isEmpty()?"The work in progress cannot be read: "+error:page.value("slow").toBool()?nodeSlow():page.value("answered").toBool()?nodeRefuses():nodeSilent();
+        workProblem_=error.isEmpty()?QString():work_.isEmpty()?"The work in progress cannot be read: "+NodePresence::plain(error):page.value("slow").toBool()?nodeSlow():page.value("answered").toBool()?nodeRefuses():nodeSilent();
         if(error.isEmpty()){
             // Another source, or one node more or less: tickets come and go, and nothing happened to them.
             if(const auto nodes=page.value("nodes").toString();nodes!=workNodes_){workNodes_=nodes;live_->forget();}
@@ -625,7 +627,7 @@ class BlockExplorerView final:public QWidget {
     static QString readable(const QString& error){
         if(error.startsWith("Core RPC error (-5)"))return "No block or transaction of this chain has this identifier";
         if(error.startsWith("Core RPC error (-8)"))return "This chain has no block at this height yet";
-        return error;
+        return NodePresence::plain(error);
     }
     // What was asked and did not open: one sentence says why, under the row that was clicked and at the foot of the page. It stays
     // until the node answers, and the list goes back to the block that is really open.
@@ -633,7 +635,7 @@ class BlockExplorerView final:public QWidget {
     void notOpened(const QString& error){
         // Only what is said when no node answers. Any other reason, a missing index or an unknown height, keeps its own words.
         static const QRegularExpression silent("^(Verified Core |Core is unavailable|Core RPC (unavailable|read failed|cookie|audit read timed out|inspection exceeded))");const bool starts=error.startsWith("Core RPC error (-28)");
-        if(!starts&&!silent.match(error).hasMatch()){say(readable(error),true);return;}
+        if(!starts&&!silent.match(error).hasMatch()){say(readable(error),!NodePresence::expected(error));return;}
         notOpened_=wanted_+(starts||nodeStarting_?" cannot open now: your node is starting. Try again once it is ready.":" cannot open now: your node does not answer. Try again once it is back.");say(notOpened_,true);
         const QSignalBlocker selection(blocks_);const int row=blocks_->currentRow();const auto open=liveOpen()?QString():selected_.value("hash").toString();blocks_->clearSelection();
         for(int i=0;i<blocks_->rowCount();++i)if(const auto* item=blocks_->item(i,5);item&&!open.isEmpty()&&item->text()==open)blocks_->selectRow(i);
@@ -940,7 +942,7 @@ class BlockExplorerView final:public QWidget {
         if(!rw_.policy){
             services_.call("getblock",{rw_.genesis,2},[guard,token](QJsonValue value,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;rw.reading=false;
                 const auto hex=value.toObject().value("tx").toArray().first().toObject().value("hex").toString();
-                if(!error.isEmpty()||hex.isEmpty()){rw.problem=error.isEmpty()?QString("The genesis block carries no reward policy"):error;guard->presentRewardsProgress();return;}
+                if(!error.isEmpty()||hex.isEmpty()){rw.problem=error.isEmpty()?QString("The genesis block carries no reward policy"):NodePresence::plain(error);guard->presentRewardsProgress();return;}
                 rw.policy=rewards::policyFromGenesis(QByteArray::fromHex(hex.toLatin1()));
                 if(!rw.policy){rw.problem="This chain's reward policy is unreadable";guard->presentRewardsProgress();return;}
                 if(!rw.restored)rw.ledger=std::make_unique<rewards::Ledger>(*rw.policy);guard->openRewardStore(QByteArray::fromHex(hex.toLatin1()));});return;}
@@ -1010,14 +1012,14 @@ class BlockExplorerView final:public QWidget {
             if(error.isEmpty()&&value.toString()==rw.ledger->hash()){rw.restored=rw.astray=false;guard->rewardsRead();guard->startRewards();return;}
             // Another branch: nothing of the one kept stays on the screen, and the chain is read again.
             if(error.isEmpty()){guard->resetRewards();guard->dropShown();guard->startRewards();return;}
-            rw.problem="Rewards: "+error;guard->presentRewardsProgress();});
+            rw.problem="Rewards: "+NodePresence::plain(error);guard->presentRewardsProgress();});
     }
     void readTickets(quint64 token){
         const QPointer<BlockExplorerView> guard(this);
         // The node lists the newest reports first: a page that reaches the reports of an earlier pass ends this one.
         // A report the last pass did not bring (retried) has the whole list read once.
         services_.tickets(rw_.ticketOffset,[guard,token](QJsonObject page,QString error){if(!guard||guard->rewardsGeneration_!=token)return;auto& rw=guard->rw_;
-            if(!error.isEmpty()){rw.reading=false;rw.problem="Tickets unavailable: "+error;guard->presentRewardsProgress();return;}
+            if(!error.isEmpty()){rw.reading=false;rw.problem="Tickets unavailable: "+NodePresence::plain(error);guard->presentRewardsProgress();return;}
             // Read and kept beside the interface: an update has this list read whole once, 46 pages on 551f12d3.
             using Step=rewards::RewardStore::ReportsStep;const auto next=[guard,token](Step step){if(!guard||guard->rewardsGeneration_!=token)return;
                 if(!step.kept)return guard->storeFailed();if(!step.done){guard->rw_.ticketOffset=step.next;guard->readTickets(token);return;}guard->rw_.ticketsRead=true;guard->nextRewardBlock(token);};
@@ -1625,16 +1627,21 @@ public:
             guard->fillRewards(false);guard->refreshMinerCells();});
     }
     void showAddress(const QString& script,const QString& label){openPage(RewardsPage);setQuery(label,script,{});say("Address "+addresses_.value(script,label)+" · every reward it received from a Gold block");}
-    void showTicket(const QString& number){++detailGeneration_;detailBusy_=false;openPage(RewardsPage);setQuery("Ticket "+number,{},number);say("Ticket "+number+" · every coin it was paid");}
+    void showTicket(const QString& number){pageOpened_.clear();++detailGeneration_;detailBusy_=false;openPage(RewardsPage);setQuery("Ticket "+number,{},number);say("Ticket "+number+" · every coin it was paid");}
     void inspectHash(const QString& hash){leave();openPage(BlocksPage);openHash(hash);}
     void inspectTransaction(const QString& txid,const QString& blockHash={},int offset=0){leave();openPage(BlocksPage);openTransaction(txid,blockHash,offset);}
 private:
-    void openHash(const QString& hash){wanted_="This block";for(int row=0;row<blocks_->rowCount();++row)if(const auto* item=blocks_->item(row,5);item&&item->text()==hash&&blocks_->item(row,0))wanted_="Block "+blocks_->item(row,0)->text();const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
-    void openTransaction(const QString& txid,const QString& blockHash={},int offset=0){const auto token=++detailGeneration_;detailBusy_=true;transactionRequest(txid.trimmed().toLower(),blockHash.toLower(),token,offset);}
+    // The block this page opened by itself: while the node reads the chain the page goes on to the newest one, until the
+    // reader opens something.
+    QString pageOpened_;ChainCatchUp catchUp_;bool behind_{};
+    void openNewest(const QString& hash){openHash(hash);pageOpened_=hash;}
+    void openHash(const QString& hash){pageOpened_.clear();wanted_="This block";for(int row=0;row<blocks_->rowCount();++row)if(const auto* item=blocks_->item(row,5);item&&item->text()==hash&&blocks_->item(row,0))wanted_="Block "+blocks_->item(row,0)->text();const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
+    void openTransaction(const QString& txid,const QString& blockHash={},int offset=0){pageOpened_.clear();const auto token=++detailGeneration_;detailBusy_=true;transactionRequest(txid.trimmed().toLower(),blockHash.toLower(),token,offset);}
 public:
     void inspect(const QString& query){rowOpened_=false;
         // A shared text pasted whole: the hash it carries is what to open.
         static const QRegularExpression carried("\\b[0-9a-f]{64}\\b",QRegularExpression::CaseInsensitiveOption);const auto text=query.trimmed().size()>64&&carried.match(query).hasMatch()?carried.match(query).captured():explorerTyped(query);bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
+        pageOpened_.clear();
         static const QRegularExpression ticket("^(?:#|ticket\\s*)(\\d{1,9})$",QRegularExpression::CaseInsensitiveOption);
         if(ok&&number>=0){wanted_=QString("Block %1").arg(number);leave();openPage(BlocksPage);const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.height(number,[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});return;}
         if(const auto m=ticket.match(text);m.hasMatch()){leave();showTicket(m.captured(1));return;}
@@ -1669,7 +1676,7 @@ public:
     }
     // kept: the last snapshot of the session before, shown until the node answers. Nothing is asked of the node for it.
     void presentSnapshot(QJsonObject value,QString error={},bool kept=false){
-        if(!error.isEmpty()){say(notOpened_.isEmpty()?error:notOpened_,true);presentAbsence(error);nodeQuiet();return;}
+        if(!error.isEmpty()){say(notOpened_.isEmpty()?NodePresence::plain(error):notOpened_,!notOpened_.isEmpty()||!NodePresence::expected(error));presentAbsence(NodePresence::plain(error));nodeQuiet();return;}
         // The node speaks: what was kept gives way, and no block is said to have just arrived because this page had not seen it.
         const bool replaces=!kept&&std::exchange(keptShown_,false);
         if(replaces){tip_=seenTip_=toldTip_=listedTop_=-1;if(scope_==Scope::Everyone&&!keptBlock_.isEmpty()&&selected_.value("hash")==keptBlock_&&!detailBusy_&&!liveOpen())openNewest_=true;}
@@ -1680,7 +1687,7 @@ public:
         if(scope_!=Scope::Everyone){snapshot_=value;if(std::exchange(openNewest_,false))everyone_->click();else{if(!kept)followChain(value);
             // The node just came back: the card on the right opens the newest block, it does not wait for a click.
             const auto newest=value.value("blocks").toArray().first().toObject().value("hash").toString();
-            if(!kept&&!absent_->isHidden()&&!newest.isEmpty()&&selected_.isEmpty()&&selectedTransaction_.isEmpty()&&!detailBusy_)openHash(newest);}return;}
+            if(!kept&&!absent_->isHidden()&&!newest.isEmpty()&&selected_.isEmpty()&&selectedTransaction_.isEmpty()&&!detailBusy_)openNewest(newest);}return;}
         // Read further down, the list waits: the card above says how many blocks are new, and the top of the list brings them.
         if(!replaces&&followLatest_&&!value.contains("tip_height")&&blocks_->isVisible()&&blocks_->verticalScrollBar()->value()>0&&value.value("height").toInt()>pageTop_&&!snapshot_.isEmpty()){listHeld_=true;followChain(value);return;}
         auto rows=value.value("blocks").toArray();if(rows.size()>25){say("Block page exceeds its verified bound",true);return;}
@@ -1707,7 +1714,10 @@ public:
             blockPager_->setPages(current,pages,tip>=0);blockPageTotal_->setText(tip<0?QString{}:pages==1?QStringLiteral("1 page"):explorerNumber(pages)+" pages");}
         summary_->setText("Gold closes a mining epoch. Coordination records carry tickets and audits.");if(selectedTransaction_.isEmpty()&&!detailBusy_)say("Verified chain snapshot · "+value.value("observed_utc").toString());
         if(kept){noteSeen();presentWork();return;}keepSoon();
-        if(((selected_.isEmpty()&&selectedTransaction_.isEmpty()&&!detailBusy_)||std::exchange(openNewest_,false))&&!rows.isEmpty())openHash(rows.first().toObject().value("hash").toString());
+        const auto top=rows.isEmpty()?QJsonObject{}:rows.first().toObject();const auto topHash=top.value("hash").toString();
+        const bool reading=catchUp_.observe(top.value("height").toInteger(-1),top.value("time").toInteger(),ms(),today());behind_=behind_||reading;
+        const bool goesOn=behind_&&!pageOpened_.isEmpty()&&!detailBusy_&&selected_.value("hash")!=topHash;if(!reading&&!detailBusy_)behind_=false;
+        if(((selected_.isEmpty()&&selectedTransaction_.isEmpty()&&!detailBusy_)||std::exchange(openNewest_,false)||goesOn)&&!rows.isEmpty())openNewest(topHash);
         noteSeen();followChain(value);
     }
     // The node does not answer and nothing was read yet: say it where the blocks will be, and what happens next.

@@ -6,6 +6,7 @@
 #include "ui/audit_status_presentation.h"
 #include "ui/position_range_item.h"
 #include "wallet/core_runtime.h"
+#include "ui/node_presence.h"
 #include <QWidget>
 #include <QTableWidget>
 #include <QTreeWidget>
@@ -271,8 +272,9 @@ private:
             if(page!=guard->offset_||generation!=guard->searchGeneration_){guard->refresh();return;}
             guard->searchProgress_->setActive(false);
             if (!error.isEmpty()) {
-                guard->status_->setText("Audit state unavailable · " + error);
-                guard->status_->setStyleSheet("color:#ffbd69");
+                guard->status_->setText("Audit state unavailable · " + NodePresence::plain(error));
+                guard->status_->setToolTip(error);
+                guard->status_->setStyleSheet(NodePresence::expected(error) ? "color:#8dccff" : "color:#ffbd69");
                 return;
             }
             auto reports=snapshot.value("reports").toArray();

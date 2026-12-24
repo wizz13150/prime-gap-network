@@ -4,6 +4,7 @@
 #include "ui/position_formats.h"
 #include "ui/public_profile_store.h"
 #include "wallet/ticket_atlas_snapshot.h"
+#include "ui/node_presence.h"
 #include <QWidget>
 #include <QPainter>
 #include <QMouseEvent>
@@ -243,7 +244,7 @@ private:
                 const auto& kept=guard->snapshot_;
                 const auto last=kept.isEmpty()?QString{}:
                     QStringLiteral(" · showing last map at block %1").arg(kept.value("height").toInteger())+overlaps(kept);
-                guard->status_->setText("Atlas unavailable"+last+" · "+error);
+                guard->status_->setText("Atlas unavailable"+last+" · "+NodePresence::plain(error));
                 guard->setProperty("pgn_ticket_atlas_error",error);
             }
             else{
