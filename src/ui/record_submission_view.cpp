@@ -1,6 +1,7 @@
 #include "app/horizon_user_paths.h"
 #include "ui/record_submission_view.h"
 #include "ui/loading_outline.h"
+#include "ui/record_title.h"
 #include "science/record_submissions.h"
 #include "science/record_reference_refresh.h"
 #include <QApplication>
@@ -33,7 +34,7 @@
 namespace pgn::ui {
 namespace {
 class RecordSubmissionView final:public QWidget {
-    QString root_,referenceFile_;QPlainTextEdit* text_;QLabel* status_;QPushButton *copy_,*refresh_;QToolButton* expand_;
+    QString root_,referenceFile_;QPlainTextEdit* text_;QLabel* status_;QPushButton *copy_,*refresh_;RecordTitle* expand_;QStringList sizes_;bool titled_{};
     QFutureWatcher<science::RecordSubmissions> work_;QTimer timer_;
     std::shared_ptr<std::atomic_bool> cancelled_=std::make_shared<std::atomic_bool>(false);
     bool again_{},ticketMode_{},ticketDataKnown_{},manualBusy_{},referenceAsked_{},published_{},eligibilityPublished_{};
@@ -91,7 +92,7 @@ public:
     RecordSubmissionView(QString root,QWidget* parent,bool ticketMode):QWidget(parent),root_(std::move(root)),ticketMode_(ticketMode){
         setObjectName("pgn-record-submissions");setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Maximum);
         auto* box=new QVBoxLayout(this);box->setContentsMargins(10,5,10,5);box->setSpacing(4);
-        auto* row=new QHBoxLayout;expand_=new QToolButton;expand_->setObjectName("pgn-expand-record-submissions");expand_->setText("RECORDS TO SUBMIT");expand_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);expand_->setCheckable(true);expand_->setCursor(Qt::PointingHandCursor);expand_->setStyleSheet("font-weight:600;color:#69efc5");row->addWidget(expand_);
+        auto* row=new QHBoxLayout;expand_=new RecordTitle(this);expand_->setObjectName("pgn-expand-record-submissions");expand_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);expand_->setCheckable(true);expand_->setCursor(Qt::PointingHandCursor);expand_->setStyleSheet("font-weight:600;color:#69efc5");row->addWidget(expand_);
         status_=new QLabel("Record reference pending");status_->setObjectName("pgn-record-submission-status");status_->setWordWrap(true);row->addWidget(status_,1);
         refresh_=new QPushButton("Check records");copy_=new QPushButton("Copy all");copy_->setEnabled(false);
         refresh_->setObjectName("pgn-check-record-submissions");
@@ -119,7 +120,11 @@ public:
             if(text_->toPlainText()!=result.text)text_->setPlainText(result.text);copy_->setEnabled(!result.text.isEmpty());
             QString caption=result.records.isEmpty()&&!result.pending?QString("No admissible records · reference %1").arg(result.referenceUtc.left(10)):QString("%1 verified candidate(s) · reference %2%3").arg(result.records.size()).arg(result.referenceUtc.left(10),result.pending?QString(" · %1 awaiting verification").arg(result.pending):QString{});
             QStringList sizes;for(const auto& line:result.text.split('\n',Qt::SkipEmptyParts))sizes.append(line.section(' ',0,0));
-            expand_->setText(sizes.isEmpty()?QStringLiteral("RECORDS TO SUBMIT"):QString("%1 RECORDS · %2").arg(result.records.size()).arg(sizes.join(", ")));
+            const auto first=result.text.section('\n',0,0).split(' ',Qt::SkipEmptyParts);
+            expand_->present(sizes.isEmpty()?QString(RecordTitle::Nothing):sizes.size()==1&&first.size()>1?QString("1 RECORD · gap %1, merit %2").arg(first[0],first[1]):
+                QString("%1 RECORDS · %2").arg(result.records.size()).arg(sizes.join(", ")),
+                titled_&&std::any_of(sizes.cbegin(),sizes.cend(),[this](const QString& size){return !sizes_.contains(size);}));
+            sizes_=sizes;titled_=true;  // the first check is a reading, not a discovery
             status_->setToolTip(result.referenceUrl+"\nCompared against the dated first-known-occurrence list. Gold merit alone is not record eligibility.");
             if(!referenceNotice_.isEmpty()){caption+=" · saved reference";status_->setToolTip(status_->toolTip()+"\n"+referenceNotice_);}
             setStatus(caption);

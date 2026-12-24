@@ -43,10 +43,21 @@ public:
         if (state != Is::Absent) return {};
         return why.isEmpty() ? QStringLiteral("The node is not running") : QString::fromUtf8("The node is not running \u00b7 ") + why.left(120);
     }
-    // What a failed reading says on the screen; its exact words stay in the tooltip.
+    // The height reached while this computer's node still reads the chain, -1 once it has it whole. The footer keeps it:
+    // one node, one truth for every screen.
+    static inline qint64 reading = -1;
+    // What a failed reading says on the screen; its exact words stay in the tooltip. What a view wrote before them is kept.
     static QString plain(const QString& error)
     {
-        return error.startsWith(QLatin1String("Core RPC")) ? QStringLiteral("The node is busy and answers late. Refresh asks again.") : error;
+        const auto at = error.indexOf(QLatin1String("Core RPC"));
+        if (at < 0) return error;
+        return error.left(at) + (reading >= 0 ? QStringLiteral("Your node is still reading the chain \u00b7 block %1").arg(reading)
+                                              : QStringLiteral("The node is busy and answers late. Refresh asks again."));
+    }
+    // Not a fault to show in orange: the node is still reading the chain, or Horizon itself ended the reading (code 5).
+    static bool expected(const QString& error)
+    {
+        return error.contains(QLatin1String("Core RPC")) && (reading >= 0 || error.contains(QLatin1String("Core RPC read failed (5)")));
     }
 
 private:

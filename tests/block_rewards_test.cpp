@@ -235,10 +235,15 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       for(const auto& country:{QLocale(QLocale::German,QLocale::Germany),QLocale(QLocale::French,QLocale::France)})for(const int listed:{1500,1300}){QLocale::setDefault(country);
        BlockExplorerView view(services,nullptr,"test");view.worldRecords=[&,listed]{BlockExplorerView::PublicRecords list;list.readAt=read;for(const int gap:{1300,1500}){const QString start=gap==listed?"150000000000000000001":"150000000000000000007";list.starts.insert(gap,start);list.merits.insert(gap,rewards::detail::merit(gap,start)*(1-1e-13));}return list;};
        view.resize(1380,900);view.show();view.wantRewards();view.presentSnapshot(emptyPage(tip));settle(view);view.findChild<QPushButton*>("pgn-explorer-mode-records")->click();auto* table=view.findChild<QTableWidget*>("pgn-explorer-records");auto* source=view.findChild<QLabel*>("pgn-explorer-records-source");
+       const auto whole=[](QTableWidget* list,int column){for(int row=0;row<list->rowCount();++row)if(list->sizeHintForIndex(list->model()->index(row,column)).width()>list->columnWidth(column))return false;return list->rowCount()>0;};
        require(static_cast<ExplorerTable*>(table)->emptyText().startsWith("Reading"),"a chain that has Golds is said to have none while its page is read");
        const auto expected=listed==1500?QString("129 Golds of this chain beat it."):QString("1 Gold of this chain beats it.");QElapsedTimer clock;clock.start();while(!source->text().contains(expected)&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,10);
        require(table->rowCount()==100&&source->text().contains(expected),"the Golds that beat the public list are those of one page");require(source->text().contains("24 December 2026 at 01:05"),"the date of the public list changes with the country");
-       require(table->item(0,4)->text().startsWith(listed==1500?"in the list":"beats it")&&table->item(1,4)->text().startsWith(listed==1500?"beats it":"in the list"),"a Gold of the public list beats itself");}
+       require(table->item(0,4)->text().startsWith(listed==1500?"in the list":"beats it")&&table->item(1,4)->text().startsWith(listed==1500?"beats it":"in the list"),"a Gold of the public list beats itself");
+       require(whole(table,8),"an hour of the Records list is cut");
+       auto* list=view.findChild<QTableWidget*>("pgn-explorer-rewards");list->setFont(QFont("Segoe UI",15));view.findChild<QPushButton*>("pgn-explorer-mode-rewards")->click();clock.restart();while(!list->rowCount()&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,10);
+       require(whole(list,1),"an hour of the Rewards list is cut");
+       if(argc>1&&listed==1500){view.grab().save(QString::fromLocal8Bit(argv[1])+"/explorer-rewards.png");view.findChild<QPushButton*>("pgn-explorer-mode-records")->click();QApplication::processEvents();view.grab().save(QString::fromLocal8Bit(argv[1])+"/explorer-records.png");}}
       QLocale::setDefault(was);qInstallMessageHandler(before);require(!warned,"a text has fewer places than values");
       require(sqlite3_exec(raw,"DELETE FROM award WHERE position>=500",nullptr,nullptr,nullptr)==SQLITE_OK,"fixture end");sqlite3_close(raw);}
      // While the chain is read for the first time, nobody is said to have found nothing.

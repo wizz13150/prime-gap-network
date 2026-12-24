@@ -109,12 +109,15 @@ public:
 private:
     QHash<QString,double> m_peaks;
 };
+inline QLinearGradient glass(const QRectF& pod,bool active){
+    QLinearGradient ground(pod.topLeft(),pod.bottomRight());
+    ground.setColorAt(0.,active?QColor(6,47,43,255):QColor(4,35,36,255));
+    ground.setColorAt(1.,QColor(2,10,21,255));return ground;
+}
 inline void frame(QPainter& painter,const QRectF& pod,const QColor& color,bool active){
     if(active){painter.setBrush(Qt::NoBrush);painter.setPen(QPen(alpha(color,32),7));
         painter.drawRoundedRect(pod.adjusted(-3,-3,3,3),20,20);}
-    QLinearGradient glass(pod.topLeft(),pod.bottomRight());
-    glass.setColorAt(0.,active?QColor(6,47,43,255):QColor(4,35,36,255));
-    glass.setColorAt(1.,QColor(2,10,21,255));painter.setBrush(glass);
+    painter.setBrush(glass(pod,active));
     painter.setPen(QPen(alpha(color,active?210:105),active?1.6:1.0));
     painter.drawRoundedRect(pod,17,17);
 }

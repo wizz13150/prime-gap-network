@@ -1,0 +1,475 @@
+// The gestures of the Wallet: each one starts from a fact, never from the first reading; none runs behind another page,
+// without the animations of the system or while the sums are covered; the last image is the exact one. The cost of each
+// is measured: how many times it paints, how long an image takes, and that nothing paints once it is over.
+// Usage: pgn-wallet-motion-test [folder for the pictures]
+#include "ui/network_metrics_view.h"
+#include "ui/render/horizon_workspace_style.h"
+#include "ui/wallet_account_panel.h"
+#include "ui/wallet_motion.h"
+#include "wallet_fake.h"
+#include "wallet_human.h"
+#include <QMainWindow>
+#include <QSettings>
+#include <QProxyStyle>
+#include <QTemporaryDir>
+using namespace human;
+using namespace pgn::ui;
+
+namespace {
+struct System : QProxyStyle { // its setting "no animations"
+    bool on = true;
+    int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget, QStyleHintReturn* data) const override
+    {
+        return hint == SH_Widget_Animation_Duration ? (on ? 200 : 0) : QProxyStyle::styleHint(hint, option, widget, data);
+    }
+};
+struct Paints : QObject { // how many times a widget is painted
+    int count{};
+    explicit Paints(QWidget* on) : QObject(on) { on->installEventFilter(this); }
+    bool eventFilter(QObject*, QEvent* event) override { count += event->type() == QEvent::Paint; return false; }
+};
+// Played to its end: the pictures it took, then the second after it, where there must be none.
+void cost(const char* what, QWidget* on, const std::function<bool()>& moving)
+{
+    Paints paints(on);
+    QElapsedTimer clock;
+    clock.start();
+    while (moving() && clock.elapsed() < 6000) settle(5);
+    const int played = paints.count;
+    const auto took = clock.elapsed();
+    settle(60);
+    paints.count = 0;
+    settle(1000);
+    std::cout << "COST " << what << ": " << played << " pictures in " << took << " ms, " << paints.count << " in the second after\n";
+    need(paints.count == 0, std::string("at rest: ") + what);
+}
+void drawn(const char* what, QWidget* widget, const QRegion& part = {}) // part: what moves; else all of it
+{
+    QImage canvas(widget->size(), QImage::Format_ARGB32_Premultiplied);
+    QElapsedTimer clock;
+    clock.start();
+    for (int i = 0; i < 60; ++i) widget->render(&canvas, {}, part);
+    const double each = double(clock.nsecsElapsed()) / 60e6;
+    std::cout << "DRAWN " << what << " in " << each << " ms, " << widget->width() << "x" << widget->height() << "\n";
+    need(each < 4, std::string("less than 4 ms: ") + what);
+}
+WalletRoll* rollOf(QWidget* label)
+{
+    for (auto* child : label->children()) if (auto* roll = dynamic_cast<WalletRoll*>(child)) return roll;
+    throw std::runtime_error("no figures that roll here");
+}
+QImage still(QWidget* widget)
+{
+    QImage image(widget->size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    widget->render(&image);
+    return image;
+}
+}
+
+int main(int argc, char** argv)
+{
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QTemporaryDir home;
+    qputenv("PGN_HORIZON_HOME", home.path().toUtf8());
+    QApplication app(argc, argv);
+    auto* system = new System;
+    app.setStyle(system);
+    app.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}" + HorizonWorkspaceControlStyle());
+    if (argc > 1) { folder = QString::fromLocal8Bit(argv[1]); QDir().mkpath(folder); }
+    const auto robert = address(1), stranger = address(4), mine = address(60);
+    FakeCore core;
+    core.spell = [](const QString& address) { return otherSpelling(address); };
+    core.addresses = {QJsonObject{{"address", mine}, {"label", "Savings"}, {"amount", 0}, {"txids", QJsonArray{}}}};
+    QMainWindow window;
+    try {
+        NetworkMetricsHub hub([](int, auto done) { done({}, "no network here"); });
+        auto* panel = new WalletAccountPanel(core.request(), [] { return true; }, &hub, true, false, nullptr);
+        window.setCentralWidget(panel);
+        window.resize(1440, 860);
+        window.show();
+        window.activateWindow();
+        const auto read = [&] { panel->refreshWallet(); settle(60); };
+        need(pgn::wallet::AddressBook::shared(true).save({"Robert", robert, {}, 0, {}}).isEmpty(), "Robert is a contact");
+        read();
+        const auto message = [&] { return visible(window, "pgn-wallet-send-message") ? see<QLabel>(window, "pgn-wallet-send-message")->text() : QString(); };
+
+        // ---- 8A. The button tells the payment --------------------------------------------------------------------
+        tab(window, "Send");
+        settle(200);
+        auto* send = dynamic_cast<WalletSendButton*>(see(window, "pgn-wallet-review-payment"));
+        const auto fill = [&](const char* amount) { click(window, "pgn-payee-0"); type(amount); settle(500); };
+        const auto confirm = [&] {
+            press(Qt::Key_Return);
+            until([&] { return QApplication::activeModalWidget(); }, 3000, "the review opens");
+            auto* go = dynamic_cast<WalletCountdownButton*>(see(*QApplication::activeModalWidget(), "pgn-wallet-review-send"));
+            need(go && go->movement().moving() && !go->isEnabled(), "the three seconds are drawn");
+            if (pictures == 0) { go->movement().hold(1500); picture(window, "8-three-seconds"); go->movement().finish(); }
+            until([&] { return go->isEnabled(); }, 5000, "Send opens after three seconds");
+            click(go);
+        };
+        need(send->shown() == "Review payment…" && !send->movement().moving(), "nothing is told before a payment");
+        fill("12.5");
+        core.silence = "walletprocesspsbt"; // the wallet takes its time to sign
+        confirm();
+        need(send->text() == "Signing…" && send->shown() == "Signing…" && send->movement().moving(), "signing, said and drawn");
+        send->movement().hold(700);
+        picture(window, "8-signing");
+        send->movement().finish();
+        settle(500);
+        need(send->shown() == "Signing…" && core.sent.isEmpty() && !message().contains("sent"), "no answer: it stays at the signature, and nothing says that it left");
+        drawn("8A button", send);
+        // Another wallet comes on screen: the button is a button again, at once.
+        core.silence.clear();
+        panel->resetDisplayedWallet();
+        settle(100);
+        need(send->shown() == "Review payment…" && !send->movement().moving(), "the story of a wallet leaves with it");
+        fill("12.5");
+        core.waits = true; // the node takes its time to answer
+        confirm();
+        need(send->text() == "Sending…" && core.sent.size() == 1, "the page is at once at the truth");
+        need(send->shown() == "Signing…", "the button gives each step the time to be read, and is never ahead");
+        until([&] { return send->shown() == "Sending…"; }, 2000, "then it says that the payment is leaving");
+        send->movement().hold(520);
+        picture(window, "8-sending");
+        send->movement().finish();
+        settle(1500);
+        need(send->shown() == "Sending…" && !message().contains("sent"), "without the answer of the node, nobody is told that it left");
+        core.waits = false;
+        core.sent.removeLast();
+        const auto draft = "draft" + QString::number(0xd0000 + core.drafts.size() - 1, 16);
+        core.answer("sendrawtransaction", {draft}, core.held);
+        need(message().startsWith("Payment sent to Robert"), "the words are there at once");
+        until([&] { return send->shown() == "Payment sent"; }, 2000, "and the button follows");
+        send->movement().hold(300);
+        picture(window, "8-sent");
+        send->movement().play(520, QEasingCurve::Linear); // held for its picture: played again
+        cost("8A sent", send, [&] { return send->movement().moving(); });
+        need(send->text() == "Review payment…" && !send->isEnabled(), "under it, the button is what it always was");
+        fill("3");
+        need(send->shown() == "Review payment…" && send->isEnabled(), "the first key of the next payment gives the button back");
+        core.sendError = "Core RPC error (-25): " + QString("bad-txns-inputs-missingorspent ").repeated(12);
+        confirm();
+        need(send->shown() == "Not sent" && send->isEnabled() && message().contains("Nothing was sent"), "a refusal stops it where it is, and the button answers already");
+        send->movement().hold(400);
+        picture(window, "8-refused");
+        send->movement().play(1500, QEasingCurve::Linear);
+        cost("8A refused", send, [&] { return send->movement().moving(); });
+        need(send->shown() == "Review payment…", "then it is the button again");
+        // The whole words of the node, one click away.
+        need(visible(window, "pgn-wallet-error-details") && !visible(window, "pgn-wallet-error-text"), "the details are proposed, not imposed");
+        click(window, "pgn-wallet-error-details");
+        need(see<QLabel>(window, "pgn-wallet-error-text")->text() == core.sendError, "whole");
+        click(window, "pgn-wallet-error-copy");
+        need(QApplication::clipboard()->text() == core.sendError, "and copied whole");
+        picture(window, "error-details");
+        click(window, "pgn-wallet-error-details");
+        need(!visible(window, "pgn-wallet-error-text"), "closed again");
+        core.sendError.clear();
+        click(window, "pgn-wallet-amount");
+        confirm();
+        settle(20);
+        send->movement().hold(500);
+        tab(window, "Balances");
+        settle(50);
+        need(send->shown() == "Payment sent" && !send->movement().moving(), "behind another page it is at its end at once");
+        system->on = false;
+        tab(window, "Send");
+        fill("4");
+        press(Qt::Key_Return);
+        until([&] { return QApplication::activeModalWidget(); }, 3000, "the review opens");
+        until([&] { return see(*QApplication::activeModalWidget(), "pgn-wallet-review-send")->isEnabled(); }, 5000, "Send opens");
+        need(!dynamic_cast<WalletCountdownButton*>(see(*QApplication::activeModalWidget(), "pgn-wallet-review-send"))->movement().moving(), "without animations no contour turns");
+        click(*QApplication::activeModalWidget(), "pgn-wallet-review-send");
+        need(send->shown() == "Payment sent" && !send->movement().moving(), "without animations: the last image at once");
+        system->on = true;
+
+        // ---- 9A. The payment on its way, to its six confirmations -------------------------------------------------
+        tab(window, "Balances");
+        auto* flow = static_cast<WalletFlowView*>(see(window, "pgn-wallet-flow"));
+        qint64 instant = 1'000'000;
+        flow->setClock([&] { return instant; });
+        const auto at = [&](qint64 after, const char* name) { instant += after; flow->update(); settle(20); if (name) picture(window, name); };
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        core.entries = {};
+        core.immature = 0;
+        const auto reward = [&](int confirmations, qint64 amount) {
+            core.entries.append(FakeCore::entry("immature", amount, mine, now - confirmations * 540, confirmations, QString::number(0xa000 + core.entries.size(), 16).rightJustified(64, '1')));
+            core.immature += amount;
+        };
+        for (const int confirmations : {12, 38, 63, 99}) reward(confirmations, confirmations % 2 ? 388571400000LL : 85714000000LL);
+        panel->resetDisplayedWallet();
+        read();
+        need(!flow->model().moving(instant), "the first reading moves nothing");
+        at(0, "32-at-rest");
+        core.entries.prepend(FakeCore::entry("send", -125000000000LL, otherSpelling(robert), now, 0, QString(64, 'c')));
+        core.tip += "+";
+        read();
+        const auto way = [&] { return flow->model().payments().first(); };
+        need(way().isNew && way().step == WalletFlowModel::Step::Sent && flow->model().moving(instant), "it has just left");
+        at(420, "9-signed-ring");
+        at(520, "9-leaves");
+        at(5000, nullptr);
+        need(!flow->model().moving(instant), "then it waits for a fact");
+        core.relayed = true;
+        core.tip += "+";
+        read(); // the question about the payment is answered in the same reading
+        need(way().step == WalletFlowModel::Step::Seen, "another node has asked for it");
+        at(820, "9-seen-goes");
+        at(600, "9-seen-lit");
+        at(5000, nullptr);
+        core.block();
+        read();
+        need(way().step == WalletFlowModel::Step::InBlock && way().confirmations == 1 && way().confirmedBefore == 0, "in a block");
+        at(880, "9-block-closes");
+        at(4000, "9-one-confirmation");
+        core.block(); // and the reward of 99 is at 101
+        read();
+        need(way().confirmations == 2 && flow->model().ripe().size() == 1, "one more block; a reward is ripe");
+        at(200, "9-second-block");
+        at(150, "32-ring-closed");
+        at(650, "32-to-the-balance");
+        need(flow->model().arrival().has_value(), "it enters the balance");
+        at(9000, nullptr);
+        core.block(); core.block(); core.block();
+        read();
+        need(way().confirmations == 5 && way().confirmedBefore == 2, "three blocks between two readings");
+        at(420, "9-three-at-once");
+        at(9000, nullptr);
+        core.block();
+        read();
+        need(way().step == WalletFlowModel::Step::Settled, "settled");
+        at(620, "9-settled-check");
+        at(2000, "9-settled");
+        at(9000, nullptr);
+        drawn("9A picture", flow);
+        // A block taken back by the network: the count is right at once, and nothing is celebrated.
+        core.entries[0] = [&] { auto one = core.entries[0].toObject(); one.insert("confirmations", 3); return one; }();
+        core.tip += "+";
+        read();
+        need(way().confirmations == 3 && way().step == WalletFlowModel::Step::InBlock, "a reorganisation takes confirmations back");
+        at(200, "9-taken-back");
+        at(9000, nullptr);
+        // Covered: nothing moves, and nothing tells that something changed.
+        click(window, "pgn-wallet-hide-amounts");
+        core.block();
+        read();
+        settle(150); // the image that was due
+        need(flow->interval() == 0, "covered: no clock");
+        { const auto first = still(flow); instant += 300; need(first == still(flow), "covered: the picture is still"); }
+        picture(window, "9-covered");
+        click(window, "pgn-wallet-hide-amounts");
+        // At its real pace, for its cost.
+        QElapsedTimer real;
+        core.entries = {core.entries[0]};
+        { auto one = core.entries[0].toObject(); one.insert("confirmations", 4); core.entries[0] = one; }
+        core.immature = 0;
+        panel->resetDisplayedWallet();
+        real.start();
+        flow->setClock([&] { return instant + real.elapsed(); });
+        read();
+        settle(200);
+        need(flow->interval() == 0, "a payment held by its block is still: no clock at all");
+        core.block();
+        read();
+        cost("9A one more block", flow, [&] { return flow->interval() > 0; });
+
+        // ---- 31A. The balance rolls, and says why -----------------------------------------------------------------
+        flow->setClock([&] { return instant; });
+        auto* balance = see<QLabel>(window, "pgn-wallet-balance-available");
+        auto* cause = static_cast<WalletBalanceCause*>(window.findChild<QWidget*>("pgn-wallet-balance-cause"));
+        auto* roll = rollOf(balance);
+        const auto plain = [&] { return balance->accessibleName(); };
+        core.entries = {};
+        core.immature = 0;
+        reward(100, 388571400000LL);
+        panel->resetDisplayedWallet();
+        read();
+        need(!roll->movement().moving() && !cause->isVisible(), "the first reading of a balance is no event");
+        const auto former = plain();
+        const auto matured = core.entries[0].toObject().value("blockheight").toInteger();
+        core.block();
+        read();
+        need(plain() != former && roll->movement().moving(), "the new sum is there at once, and its figures roll");
+        need(cause->isVisible() && cause->words() == QString("reward matured \u00b7 block %1").arg(matured), "with its reason");
+        roll->movement().hold(300);
+        cause->movement().finish();
+        picture(window, "31-rolls");
+        roll->movement().play(620, QEasingCurve::Linear);
+        cost("31A figures", balance, [&] { return roll->movement().moving(); });
+        picture(window, "31-reason");
+        drawn("31A balance", balance);
+        settle(6200);
+        need(!cause->isVisible(), "after six seconds the reason has gone");
+        // A payment to somebody: said with their name; two things at once: counted.
+        core.trusted -= 25000015300LL; // with its fee
+        core.entries.prepend(FakeCore::entry("send", -25000000000LL, robert, now, 0, QString(64, 'e')));
+        core.tip += "+";
+        read();
+        need(cause->isVisible() && cause->words() == "payment sent to Robert", "a payment is said with the name of the contact");
+        core.trusted += 80000000000LL;
+        for (const auto* id : {"f", "9"}) core.entries.prepend(FakeCore::entry("receive", 40000000000LL, mine, now, 1, QString(id).repeated(64)));
+        core.tip += "+";
+        read();
+        need(cause->words() == "2 payments received", "two at once are one movement");
+        core.trusted += 777;
+        core.tip += "+";
+        read();
+        need(cause->isVisible() && cause->words().isEmpty(), "what the entries do not explain is not explained");
+        roll->movement().finish();
+        core.trusted += 777;
+        click(window, "pgn-wallet-hide-amounts");
+        core.tip += "+";
+        read();
+        need(!roll->movement().moving() && !cause->isVisible(), "covered, nothing moves and nothing is said");
+        click(window, "pgn-wallet-hide-amounts");
+        need(!roll->movement().moving(), "uncovering is no event");
+
+        // ---- 33A. The six small blocks; 32A. The ring of a reward, in History --------------------------------------
+        core.entries = {};
+        core.immature = 0;
+        reward(63, 85714000000LL);
+        core.entries.append(FakeCore::entry("receive", 400000000000LL, mine, now - 60, 0, QString(64, 'a')));
+        core.entries.append(FakeCore::entry("send", -125000000000LL, robert, now - 120, 2, QString(64, 'b')));
+        core.entries.append(FakeCore::entry("receive", 32500000000LL, mine, now - 9000, 14, QString(64, 'd')));
+        panel->resetDisplayedWallet();
+        read();
+        const auto history = [&] { for (auto* bar : window.findChildren<QTabBar*>()) for (int i = 0; i < bar->count(); ++i) if (bar->isVisible() && bar->tabText(i).startsWith("History")) return clickAt(bar, bar->tabRect(i).center()); };
+        history(); // its name counts what arrived
+        settle(300);
+        auto* table = see<QTableWidget>(window, "pgn-wallet-transactions");
+        auto* states = static_cast<WalletDayDelegate*>(table->itemDelegate());
+        const int wide = table->columnWidth(4);
+        need(!states->movement().moving(), "the first reading of the history moves nothing");
+        picture(window, "33-at-rest");
+        core.block();
+        read();
+        need(states->movement().moving() && table->item(0, 4)->text() == "Confirmed \u00b7 1", "one block: one movement for all the lines");
+        states->movement().hold(200);
+        picture(window, "33-one-block");
+        core.block(); core.block(); core.block();
+        read();
+        states->movement().hold(560);
+        picture(window, "33-three-more");
+        states->movement().play(1720, QEasingCurve::Linear);
+        cost("33A lines", table->viewport(), [&] { return states->movement().moving(); });
+        picture(window, "33-after");
+        need(table->columnWidth(4) == wide, "the columns do not move when a payment settles");
+        core.block(); core.block();
+        read();
+        states->movement().finish();
+        need(table->item(0, 4)->text() == "Confirmed \u00b7 6" && table->columnWidth(4) == wide, "settled");
+        core.block();
+        read();
+        need(states->movement().moving(), "the reward goes on");
+        states->movement().finish();
+        core.entries = {core.entries[1]};
+        core.tip += "+";
+        read();
+        core.block();
+        read();
+        need(!states->movement().moving(), "a settled line is calm");
+        drawn("33A history", table->viewport());
+
+        // ---- 34A. What has just been earned falls on the bar of its day --------------------------------------------
+        constexpr qint64 coin = 10000000000LL;
+        auto* page = panel->earnings();
+        rewards::RewardStore store;
+        int height = 0;
+        const QString genesis(64, 'a'), file = home.path() + "/aaaaaaaaaaaaaaaa-rewards.sqlite";
+        const auto pay = [&](int daysAgo, rewards::Kind kind, qint64 coins) {
+            rewards::BlockRewards block;
+            block.height = ++height;
+            block.hash = QString::number(height, 16).rightJustified(64, '0');
+            block.time = QDateTime(QDate::currentDate().addDays(-daysAgo), QTime(0, 1)).toSecsSinceEpoch();
+            block.gold = kind == rewards::Kind::Gold;
+            rewards::Award award;
+            award.height = height;
+            award.block = block.hash;
+            award.time = block.time;
+            award.kind = kind;
+            award.coin = coins;
+            award.owner = pgn::wallet::checkAddress(mine, true).script;
+            award.request = QString::number(height);
+            block.awards.append(award);
+            need(store.add(block, 1, {}), "the store takes the block");
+        };
+        need(store.open(home.path(), genesis, "policy"), "the store of the Explorer");
+        for (int day = 12; day >= 0; --day) { pay(day, rewards::Kind::Gold, (20 + day * 7 % 30) * coin); pay(day, rewards::Kind::Audit, 6 * coin); }
+        page->source = [&] { return std::pair(file, genesis); };
+        tab(window, "Earnings");
+        const auto earned = [&] { page->refresh(); until([&] { return !page->reading(); }, 5000, "the blocks are read"); settle(30); };
+        earned();
+        auto* chart = static_cast<EarningsChart*>(see(window, "pgn-wallet-earnings-chart"));
+        auto* today = see<QLabel>(window, "pgn-wallet-earned-today");
+        need(!chart->animating() && !rollOf(today)->movement().moving(), "the first reading of the earnings moves nothing");
+        picture(window, "34-at-rest");
+        settle(1100); // the file tells its last writing to the second
+        const auto had = today->text();
+        pay(0, rewards::Kind::Gold, 38 * coin);
+        earned();
+        need(chart->animating() && today->text() != had && rollOf(today)->movement().moving(), "a new reward: its piece falls, and today's sum is there already");
+        chart->movement().hold(480);
+        rollOf(today)->movement().hold(200);
+        picture(window, "34-falls");
+        chart->movement().hold(1000);
+        rollOf(today)->movement().finish();
+        picture(window, "34-lands");
+        chart->movement().hold(1700);
+        picture(window, "34-melts");
+        drawn("34A bars", chart, chart->moving());
+        chart->movement().play(EarningsChart::LandMs, QEasingCurve::Linear);
+        cost("34A bars", chart, [&] { return chart->animating(); });
+        click(window, "pgn-wallet-earned-step-1");
+        need(!chart->animating(), "another step of time is no event");
+        click(window, "pgn-wallet-earned-step-0");
+        tab(window, "Balances");
+        settle(1100);
+        pay(0, rewards::Kind::Audit, 3 * coin);
+        earned();
+        tab(window, "Earnings");
+        need(!chart->animating(), "behind another page nothing falls, then or later");
+
+        // ---- 35A. The amount asked fills -------------------------------------------------------------------------
+        tab(window, "Receive");
+        settle(200);
+        core.entries = {};
+        panel->resetDisplayedWallet();
+        read();
+        const auto ask = [&](const char* amount, const char* why) { click(window, "pgn-wallet-ask-amount"); type(amount); click(window, "pgn-wallet-ask-note"); type(why); click(window, "pgn-wallet-copy-link"); settle(50); };
+        ask("40", "for the graphics card");
+        ask("100", "half now, half later");
+        auto* asked = see<QTableWidget>(window, "pgn-wallet-requests");
+        auto* amounts = static_cast<WalletRequestDelegate*>(asked->itemDelegate());
+        need(asked->rowCount() == 2 && !amounts->movement().moving(), "a new request is no event");
+        picture(window, "35-waiting");
+        const auto came = [&](qint64 sum, int confirmations, QChar id) { core.entries.append(FakeCore::entry("receive", sum, mine, QDateTime::currentSecsSinceEpoch() + 1, confirmations, QString(64, id))); core.tip += "+"; read(); };
+        came(40 * coin, 0, '4');
+        need(amounts->movement().moving(), "the coins are seen: it fills");
+        amounts->movement().hold(420);
+        picture(window, "35-fills");
+        amounts->movement().finish();
+        picture(window, "35-arrived");
+        core.block();
+        read();
+        need(amounts->movement().moving(), "a block has them: it turns");
+        amounts->movement().hold(350);
+        picture(window, "35-turns");
+        amounts->movement().play(1400, QEasingCurve::Linear);
+        cost("35A requests", asked->viewport(), [&] { return amounts->movement().moving(); });
+        came(50 * coin, 1, '5');
+        amounts->movement().finish();
+        picture(window, "35-in-a-block");
+        core.tip += "+";
+        read();
+        need(!amounts->movement().moving(), "the same again is no event");
+        drawn("35A requests", asked->viewport());
+        // MORE
+    } catch (const std::exception& fault) {
+        std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";
+        try { picture(window, "FAILED"); } catch (...) {}
+        std::cerr.flush();
+        std::_Exit(1);
+    }
+    std::cout << "PASS " << checks << " checks: the gestures of the wallet" << std::endl;
+}

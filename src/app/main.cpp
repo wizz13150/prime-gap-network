@@ -10,6 +10,7 @@
 #include "app/horizon_first_run.h"
 #include "app/horizon_first_run_core.h"
 #include "ui/first_run_overlay.h"
+#include "ui/first_start_card.h"
 #include "wallet/existing_wallet_discovery.h"
 #include "wallet/managed_core_profile.h"
 #include "app/horizon_light_configuration.h"
@@ -102,6 +103,7 @@
 #include "ui/render/horizon_native_frame.h"
 #include "ui/render/horizon_primary_navigation.h"
 #include "ui/render/horizon_notification_dot.h"
+#include "ui/render/primary_tab_light.h"
 #include "ui/archive_browser.h"
 #include "ui/wallet_core_view.h"
 #include "ui/block_explorer_view.h"
@@ -115,6 +117,7 @@
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
+#include "ui/chain_catch_up.h"
 #include "ui/restart_node_button.h"
 #include "ui/remembered_work_page.h"
 #include "ui/audit_animation_view.h"
@@ -934,7 +937,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    walletButton->setToolTip(tooltip);
    walletButton->setProperty("pgn_core_online",online);
   };
-  const auto displayNetwork=[networkSummary,displayGoldTestnetHead,displayWalletConnection,networkObservation,testnetMode,goldOnlyTestnet,lightStatus,&inspectWallet]{
+  const auto catchUp=std::make_shared<pgn::ui::ChainCatchUp>();
+  const auto displayNetwork=[networkSummary,displayGoldTestnetHead,displayWalletConnection,networkObservation,catchUp,testnetMode,goldOnlyTestnet,lightStatus,&inspectWallet]{
+   pgn::ui::NodePresence::reading=-1;
    if(lightStatus){
     const auto height=lightStatus->height();
     const auto issue=lightStatus->issue();
@@ -975,8 +980,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return;
    }
    const auto peers=anchor->peers?QString::number(*anchor->peers):QStringLiteral("—");
-   const bool idleChain=condition==Condition::Current&&anchor->nativePeerCaughtUp&&anchor->oldTipAt(now);
-   const bool syncing=condition==Condition::Syncing;
+   const bool reading=catchUp->observe(anchor->height,anchor->tipTime.value_or(0),now.toMSecsSinceEpoch(),now.toSecsSinceEpoch());
+   const bool idleChain=!reading&&condition==Condition::Current&&anchor->nativePeerCaughtUp&&anchor->oldTipAt(now);
+   const bool syncing=condition==Condition::Syncing||(reading&&condition==Condition::Current);
+   pgn::ui::NodePresence::reading=syncing?anchor->height:-1;
    const auto state=condition==Condition::NoPeers?QStringLiteral("NO PEERS"):
      condition==Condition::PeersUnknown?QStringLiteral("PEER STATUS UNAVAILABLE"):
      condition==Condition::SyncUnknown?QStringLiteral("SYNC UNKNOWN"):
@@ -1033,6 +1040,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   pgn->setMinimumWidth(0);pgn->setFixedWidth(need);walletButton->setFixedWidth(need);socialButton->setFixedWidth(need);
   socialNotification->move(need-socialNotification->width()-3,3);};
  sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
+ for(auto* tab:{walletButton,socialButton})new pgn::ui::PrimaryTabLight(tab);
  auto* identity=new QLabel("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");identity->setStyleSheet("color:#7dacb5;font:8px monospace;");identity->setWordWrap(true);identity->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);topBox->addWidget(identity,1);
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
@@ -3838,6 +3846,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     ready->stop();ready->deleteLater();if(showWallet){major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();}else{pgn->setChecked(true);tabs->setCurrentWidget(community);}
    });ready->start();});
  }
+ // Only after the assistant of a first start: the same steps, now followed for real (model 47A).
+ if(firstRunWindow)new pgn::ui::FirstStartCard(major,useLocalCore,[&window,canvas,inspectWallet,useLocalCore]{return pgn::ui::readFirstStart(&window,canvas,inspectWallet,useLocalCore,QSettings());});
  markStartup(5,"Opening the main window");
  QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork]{
   markStartup(6,"Interface ready");

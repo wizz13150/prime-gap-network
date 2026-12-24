@@ -2,6 +2,7 @@
 #include "ui/wallet_style.h"
 #include "ui/loading_outline.h"
 #include "ui/peer_map_widget.h"
+#include "ui/node_presence.h"
 #include <QButtonGroup>
 #include <QDateTime>
 #include <QFrame>
@@ -167,7 +168,7 @@ public:
     ids.insert(id);
    }
   }
-  if(!error.isEmpty()){status_->setText("Refresh failed: "+error.left(240)+(haveSnapshot_?" · Showing the previous snapshot":""));setProperty("pgn_peers_stale",true);return;}
+  if(!error.isEmpty()){status_->setText("Refresh failed: "+NodePresence::plain(error).left(240)+(haveSnapshot_?" · Showing the previous snapshot":""));setProperty("pgn_peers_stale",true);return;}
   snapshot_=peers;
   const auto selected=table_->currentRow()>=0?table_->item(table_->currentRow(),0)->data(Qt::DisplayRole).toLongLong():map_->selectedPeer();
   filling_=true;table_->setSortingEnabled(false);table_->setRowCount(peers.size());
@@ -189,17 +190,17 @@ public:
   if(!kept){table_->clearSelection();table_->setCurrentCell(-1,-1);}
   filling_=false;
   haveSnapshot_=true;const auto count=peers.size()==1?QString("1 connected peer"):QString("%1 connected peers").arg(peers.size());status_->setText(count+QString(" · Updated %1 UTC").arg(QDateTime::currentDateTimeUtc().toString("HH:mm:ss")));setProperty("pgn_peers_stale",false);setProperty("pgn_peer_count",peers.size());
-  rebuildMap();map_->setSelectedPeer(selected);
+  rebuildMap(true);map_->setSelectedPeer(selected);
  }
 protected:
  void showEvent(QShowEvent* event)override{QWidget::showEvent(event);refresh();}
 private:
  qint64 now()const{return clock_?clock_():QDateTime::currentSecsSinceEpoch();}
  void finishRead(){busy_=false;refresh_->setEnabled(true);}
- void rebuildMap(){
+ void rebuildMap(bool reading=false){
   facts_.clear();const auto work=workKnown_?&workPeers_:nullptr;
   for(const auto& value:snapshot_)facts_.push_back(peerFacts(value.toObject(),work));
-  map_->setPeers(facts_,now());presentRoles();presentLegend();presentDetail(map_->focusedPeer());
+  map_->setPeers(facts_,now(),reading);presentRoles();presentLegend();presentDetail(map_->focusedPeer());
  }
  void presentRoles(){
   const bool sorting=table_->isSortingEnabled(),filling=filling_;filling_=true;table_->setSortingEnabled(false);
@@ -275,7 +276,7 @@ private:
    +row("Connected",peerDurationText(t-f.connectedAt)+" · since "+QDateTime::fromSecsSinceEpoch(f.connectedAt,QTimeZone("UTC")).toString("yyyy-MM-dd HH:mm")+" UTC")
    +row("Horizon",peerHorizonText(f))+row("Client",peerClientText(f)+(f.protocol>0?QString(" · protocol %1").arg(f.protocol):QString()));
   if(f.role!=PeerRole::LightMiner){
-   QString chain=f.commonBlock>=0?QString("Block %1 in common").arg(f.commonBlock):QString("No block in common yet");
+   QString chain=f.commonBlock>=0?QString("Block %1 in common").arg(f.commonBlock):QString("Common height unknown");
    if(f.announcedHeight>=0)chain+=QString(" · announces %1").arg(f.announcedHeight);if(f.syncing)chain+=" · syncing";
    rows+=row("Chain",chain);
   }

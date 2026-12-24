@@ -159,8 +159,7 @@ int main(int argc, char** argv)
         settle();
         need(text("pgn-wallet-earned-month").contains("\u2022") && !chart->accessibleDescription().contains(QRegularExpression("[0-9][.][0-9]")) && chart->accessibleDescription().contains("\u2022"), "covered with the other sums");
         picture(window, "earnings-covered");
-        panel->resetDisplayedWallet();
-        settle(50);
+        panel->resetDisplayedWallet(); // looked at before the next read answers: this test's next wallet is the same one
         need(text("pgn-wallet-earned-today") == QString(QChar(0x2014)), "the sums of a wallet leave with it");
     } catch (const std::exception& fault) {
         std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";

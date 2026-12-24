@@ -4,6 +4,7 @@
 #include "ui/position_formats.h"
 #include "ui/public_profile_store.h"
 #include "wallet/ticket_atlas_snapshot.h"
+#include "ui/node_presence.h"
 #include <QWidget>
 #include <QPainter>
 #include <QMouseEvent>
@@ -69,6 +70,7 @@ private:
     // The tickets the table shows now: a ticket taken since the last block is here before the Core knows it.
     std::optional<std::pair<Int,Int>> tableBounds_;
     static constexpr int ActiveTicketsShown=1000; // twice the draw of a new ticket (self_reservations.py POOL)
+    std::optional<Int> newestSeen_;bool tableWhole_{true};
     std::optional<Int> settledFrom_; // a few tickets before the first missing one (Robert, 20 Dec 2026)
     int embeddedPanSequence_{};
     // Ticket by ticket around the pointer, 512 at a time: a bin does not say which of its tickets nobody took
@@ -190,7 +192,12 @@ private:
             // the 500 lowest free ones: the view looks no further than twice that, and the old tickets above stay one
             // click away. It ends at the newest ticket found there, not at that limit (Alex, 24 Dec 2026).
             const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width")),reach=*settledFrom_+width*ActiveTicketsShown;
-            if(width>0&&bounds->second>reach)bounds->second=newestTicketEnd(*settledFrom_,reach).value_or(reach);
+            if(width>0&&bounds->second>reach){
+                // Another page, a filter or a number searched hides tickets that are still there: the end already seen stays.
+                auto end=newestTicketEnd(*settledFrom_,reach);
+                if(!tableWhole_&&newestSeen_&&*newestSeen_>*settledFrom_&&*newestSeen_<=reach&&(!end||*newestSeen_>*end))end=newestSeen_;
+                newestSeen_=end;bounds->second=end.value_or(reach);
+            }
         }
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin"));
         const Int limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
@@ -237,7 +244,7 @@ private:
                 const auto& kept=guard->snapshot_;
                 const auto last=kept.isEmpty()?QString{}:
                     QStringLiteral(" · showing last map at block %1").arg(kept.value("height").toInteger())+overlaps(kept);
-                guard->status_->setText("Atlas unavailable"+last+" · "+error);
+                guard->status_->setText("Atlas unavailable"+last+" · "+NodePresence::plain(error));
                 guard->setProperty("pgn_ticket_atlas_error",error);
             }
             else{
@@ -454,8 +461,9 @@ public:
         else if(followActive_)fitActiveArea(false);
     }
     // rows: {request,start,end,ticket_number,stage} of the table page, stage from ticketStageForTicket.
-    void setTableStages(const QJsonArray& rows,const QString& genesis){
-        if(rows==tableStages_&&genesis==tableStagesGenesis_)return;
+    // `whole`: the first page of all the tickets, with nothing filtered out of it.
+    void setTableStages(const QJsonArray& rows,const QString& genesis,bool whole=true){
+        tableWhole_=whole;if(rows==tableStages_&&genesis==tableStagesGenesis_)return;
         // Counted for the replay of a new block: the bar is told only what changed (Alex, 22 Dec 2026).
         setProperty("pgn_ticket_atlas_table_stages_sent",property("pgn_ticket_atlas_table_stages_sent").toInt()+1);
         tableStages_=rows;tableStagesGenesis_=genesis;tableStageOf_.clear();

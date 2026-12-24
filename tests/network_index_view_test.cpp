@@ -16,6 +16,7 @@
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <iostream>
+#include "paints_at_rest.h"
 
 static int failures = 0;
 static void check(bool okay, const QString& label) {
@@ -84,7 +85,59 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     dialog.show();
     QApplication::processEvents();
     auto* view = dynamic_cast<NetworkIndexView*>(dialog.findChild<QWidget*>("pgn-network-index-picture"));
-    check(view && view->picture().live && view->moving(), "a live reading with requests moves");
+    check(view && view->picture().live && !view->moving(), "the first reading is simply there");
+    if (view) {
+        dialog.present(fluid, 15000);
+        check(!view->moving(), "the same reading shown again, older, moves nothing");
+        dialog.present(fluid, 0);
+        check(view->requestsMotion().moving() && !view->changeMotion().moving(), "a new reading sends its requests along the links, once");
+        view->requestsMotion().finish();
+        auto fuller = fluid;
+        auto capacity = fuller.value("capacity").toObject();
+        capacity.insert("work_used", 40);
+        fuller.insert("capacity", capacity);
+        auto more = fuller.value("nodes").toArray();
+        auto first = more.at(0).toObject(), places = first.value("places").toObject();
+        places.insert("work", QJsonArray{places.value("work").toArray().at(1).toInt() / 2, places.value("work").toArray().at(1)});
+        first.insert("places", places);
+        more.replace(0, first);
+        auto other = first;
+        other.insert("owner", "0c857e60");
+        other.insert("own", false);
+        more.append(other);
+        fuller.insert("nodes", more);
+        fuller.insert("state", "busy");
+        dialog.present(fuller, 0);
+        check(view->changeMotion().moving(), "new figures move");
+        view->changeMotion().hold(230);
+        view->requestsMotion().hold(1300);
+        if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-dialogue.png"));
+        const auto cost = [&](const char* what) {
+            QImage image(view->size(), QImage::Format_ARGB32_Premultiplied);
+            QElapsedTimer spent;
+            spent.start();
+            for (int i = 0; i < 100; ++i) view->render(&image, {}, what[0] == 'm' ? QRegion(20, 92, 600, 400) : QRegion(view->rect()));
+            std::cout << "network window, " << what << ": " << spent.nsecsElapsed() / 100 / 1000 << " us each" << std::endl;
+        };
+        cost("everything changes");
+        view->changeMotion().finish();
+        cost("map while requests cross");
+        if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-requetes.png"));
+        view->requestsMotion().finish();
+        const auto rest = dialog.grab().toImage();
+        check(PaintsAtRest::during(view, 1000) == 0, "the network window is painted at rest");
+        NetworkIndexDialog fresh(nullptr);
+        fresh.resize(dialog.size());
+        fresh.present(fuller, 0);
+        fresh.show();
+        QApplication::processEvents();
+        check(!view->moving() && fresh.grab().toImage() == rest, "at rest the picture is the one of a first reading");
+        dialog.present(fluid, 0);
+        view->changeMotion().hold(150);
+        if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-dialogue-2.png"));
+        view->changeMotion().finish();
+        view->requestsMotion().finish();
+    }
     check(dialog.accessibleDescription().contains("53 of 72 connections are free"), "the picture is also said in words");
     if (!view) return;
     // A full node's owner chooses how many Light Miners it accepts; the engine reads the same file (light_frames.py).
@@ -224,9 +277,20 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
     check(label->height() >= 26 && label->height() <= top->contentsRect().height(), "network control has a full-height target");
     const int width = label->width();
     if (!captures.isEmpty()) top->grab().save(QDir(captures).filePath("libelle-inconnu.png"));
+    auto* word = static_cast<HorizonGatewayLabel*>(label);
     for (const auto* state : {"fluid", "busy", "saturated", "unknown"}) {
         const QString name = QString::fromLatin1(state);
         selector->setNetworkIndex(cases.value(name).toObject());
+        // Model 11A: the first level is simply there, the next ones move, and the same one again does not.
+        check(word->motion().moving() == (name != "fluid"), "the level moves only when a reading changes it: " + name);
+        for (const int ms : {120, 260}) if (word->motion().moving()) {
+            word->motion().hold(ms);
+            if (!captures.isEmpty()) top->grab().save(QDir(captures).filePath(QStringLiteral("niveau-%1-%2.png").arg(name).arg(ms)));
+        }
+        word->motion().finish();
+        selector->setNetworkIndex(cases.value(name).toObject());
+        check(!word->motion().moving(), "the same level again moves nothing: " + name);
+        if (name == "busy") check(PaintsAtRest::during(label, 1000) == 0, "the level is painted at rest");
         if (name == "fluid") check(selector->networkLightPlaces().contains("10 / 36"), "network occupancy alongside the local peers");
         check(label->text() == "Network · " + networkIndexStateName(name), "the label shows " + name);
         check(label->accessibleName() == label->text(), "the label is named for " + name);
@@ -234,6 +298,16 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         check(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()),
               "the word is never cut for " + name);
         check(label->width() == width, "the control stays put for " + name);
+        const auto drawn = label->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const double scale = drawn.devicePixelRatio();
+        const auto empty = [&](int x) { for (int y = 6; y < label->height() - 6; ++y) if (drawn.pixel(int(x * scale), int(y * scale)) != drawn.pixel(int(x * scale), int(6 * scale))) return false; return true; };
+        int air = 0;
+        while (air < 20 && empty(20 + air)) ++air;
+        check(air >= 6 && !empty(18), "six pixels between the bars and the word for " + name);
+        int right = 0;
+        while (right < 40 && empty(label->width() - 4 - right)) ++right;
+        check(right >= 3, "the word keeps clear of the border for " + name);
+        if (!captures.isEmpty()) label->grab().save(QDir(captures).filePath("barres-" + name + ".png"));
         QMouseEvent release(QEvent::MouseButtonRelease, QPointF(4, 4), label->mapToGlobal(QPointF(4, 4)), Qt::LeftButton,
                             Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(label, &release);

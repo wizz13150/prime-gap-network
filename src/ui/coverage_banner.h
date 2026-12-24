@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/motion_marks.h"
 #include "ui/scientific_coverage_presentation.h"
 #include <QFontMetrics>
 #include <QHelpEvent>
@@ -50,10 +51,18 @@ public:
     static constexpr int BandHeight=68;
     explicit CoverageBanner(QWidget* parent=nullptr):QLabel(parent){
         setFixedHeight(BandHeight);setAlignment(Qt::AlignCenter);setText("The progress of the search shows here as soon as the node gives it");
+        motion_.onStep=[this]{if(!motion_.moving())update();else if(!pace_.skip(motion_))update(movingPart());};
         setStyleSheet("QLabel#pgn-scientific-coverage{font:13px 'Segoe UI';color:#9fc4c4;background:transparent;border:0;}");
     }
     void present(const ScientificCoveragePresentation& coverage){
+        // Tickets confirmed since the last reading (Alex, 24 Dec 2026, choice 24A): their digits roll and the bar of the
+        // window slides to its new end. The first reading, another window or a shorter chain take their place at once.
+        const bool grew=coverage_.available&&coverage.available&&coverage.confirmedTickets>coverage_.confirmedTickets;
+        const bool same=coverage_.available&&coverage.available&&coverage.confirmedTickets==coverage_.confirmedTickets&&coverage.firstMissing==coverage_.firstMissing&&coverage.rangeDone==coverage_.rangeDone;
+        if(!same)motion_.finish();
+        if(grew){before_=coverage_;if(coverage.rangeFrom!=before_.rangeFrom||coverage.rangeDone<before_.rangeDone)before_.rangeDone=coverage.rangeDone;}
         coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);update();
+        if(grew)motion_.play(Glide,QEasingCurve::Linear);
     }
     // What each part shows, in plain words and nothing else (Alex, 20 Dec 2026).
     QString explain(int x)const{
@@ -77,17 +86,22 @@ protected:
             p.setPen(QColor("#1f5a5c"));p.setBrush(depth);p.drawRoundedRect(frame,9,9);
             if(coverage_.available){
                 const auto [left,range,right,tickets,counters]=places();
-                drawDomain(p,Margin,left);drawRange(p,range,right);
+                if(event->region().intersects(QRect(0,0,range-Gap/2,height())))drawDomain(p,Margin,left);
+                drawRange(p,range,right);
                 const auto rule=[&](int x){QLinearGradient line(x,8,x,height()-8);line.setColorAt(0,QColor(44,107,102,0));line.setColorAt(.5,QColor(62,140,134,170));line.setColorAt(1,QColor(44,107,102,0));p.fillRect(QRect(x,8,1,height()-16),line);};
                 rule(range-Gap/2);
                 if(counters){
                     rule(tickets-Gap/2);
-                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink){
+                    const double rolled=motion::part(motion_.at()*Glide,0,Roll);
+                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink,const QString& old){
                         // A billion tickets fits at full size; beyond, the figure shrinks rather than being cut (Alex, 20 Dec 2026).
                         int size=25;while(size>11&&wide(figure(size),value)>counters/2-14)--size;
-                        put(p,x,HeadLine,title,heading(),ink);put(p,x,52,value,figure(size),Bright);};
-                    cell(tickets,"CONFIRMED TICKETS",QString::number(coverage_.confirmedTickets),Title);
-                    cell(tickets+counters/2,"FIRST MISSING TICKET",coverage_.firstMissing,"#f3c66b");
+                        put(p,x,HeadLine,title,heading(),ink);
+                        if(rolled>=1||old==value){put(p,x,52,value,figure(size),Bright);return;}
+                        p.setFont(figure(size));const QFontMetricsF metrics(p.font());
+                        motion::rollText(p,QRectF(x,52-metrics.ascent(),counters/2,metrics.height()),old,value,rolled,QColor(Bright));};
+                    cell(tickets,"CONFIRMED TICKETS",QString::number(coverage_.confirmedTickets),Title,QString::number(before_.confirmedTickets));
+                    cell(tickets+counters/2,"FIRST MISSING TICKET",coverage_.firstMissing,"#f3c66b",before_.firstMissing);
                 }
                 return;
             }
@@ -95,7 +109,14 @@ protected:
         QLabel::paintEvent(event);
     }
 private:
-    static constexpr int Margin=18,Gap=48;
+    static constexpr int Margin=18,Gap=48,Roll=400,Glide=900;
+    ScientificCoveragePresentation before_;motion::Motion motion_{this};motion::Pace pace_;
+    // The bar of the window until it stands, and the two counters while their digits roll.
+    QRegion movingPart()const{
+        const auto at=places();QRegion part(at.range-2,BarTop-4,at.right+4,BarHeight+8);
+        if(at.counters&&motion_.at()*Glide<Roll+80)part+=QRect(at.tickets,HeadLine+6,at.counters,height()-HeadLine-8);
+        return part;
+    }
     struct Places{int left,range,right,tickets,counters;};
     Places places()const{
         const int counters=width()>=1000?std::clamp(width()/4,300,340):0,room=width()-2*Margin-Gap-(counters?Gap+counters:0),left=int(room*.58),right=room-left,range=Margin+left+Gap;
@@ -132,10 +153,15 @@ private:
         head(p,x,width,"CURRENT WINDOW","",c.rangePercent);
         const QRectF bar(x+.5,BarTop+.5,width-1,BarHeight-1);const auto shape=rounded(bar,BarHeight/2.0);
         p.fillPath(shape,QColor("#0a2c33"));
-        if(c.rangeDone>0){
-            const QRectF done(bar.left(),bar.top(),std::max<double>(BarHeight,bar.width()*c.rangeDone),bar.height());
+        static const auto curve=motion::standard();
+        const double shown=motion_.moving()?motion::between(before_.rangeDone,c.rangeDone,motion::eased(curve,motion_.at())):c.rangeDone;
+        if(shown>0){
+            const QRectF done(bar.left(),bar.top(),std::max<double>(BarHeight,bar.width()*shown),bar.height());
             QLinearGradient light(done.topLeft(),done.topRight());light.setColorAt(0,QColor("#1c7f70"));light.setColorAt(1,QColor("#69efc5"));
             p.fillPath(rounded(done,BarHeight/2.0),light);
+            // The light falls on the part just won.
+            if(motion_.moving()&&before_.rangeDone<c.rangeDone){
+                p.save();p.setClipPath(shape);motion::drawGlow(p,{done.right()-4,done.center().y()},26,QColor("#d9fff1"),.9*motion::bump(motion_.at(),0,1));p.restore();}
         }
         p.setPen(QColor("#1b555c"));p.setBrush(Qt::NoBrush);p.drawPath(shape);
         facts(p,x,width,{"From",c.rangeFrom},{"Consecutive tickets",QString("%1 / %2").arg(c.rangeTickets).arg(c.rangeTotal)},{"To",c.rangeTo});

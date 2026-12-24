@@ -74,6 +74,23 @@ int main(int argc,char** argv){QApplication app(argc,argv);QFont font("Segoe UI"
  view->inspect(txid);auto obsoleteBlock=details.back();view->inspectHash(b);details.back()(block(101,b),{});const auto ignoredCount=txReplies.size();obsoleteBlock({},"Core RPC error (-5): Block not found");require(txReplies.size()==ignoredCount,"Superseded block query started a stale transaction request");
  view->inspectTransaction(txid,a);auto obsoleteTx=txReplies.back();require(txBlocks.back()==a,"Explicit transaction block anchor lost");view->inspectHash(b);details.back()(block(101,b),{});obsoleteTx(txFixture(txid,a),{});require(view->property("pgn_explorer_selected_block").toJsonObject().value("hash")==b&&view->property("pgn_explorer_selected_transaction").toJsonObject().isEmpty(),"Late transaction overwrote newer block selection");
  view->inspect(txid);auto cancelled=details.back();view->inspect("invalid");const auto cancelCount=txReplies.size();cancelled({},"Core RPC error (-5): Block not found");require(txReplies.size()==cancelCount,"Invalid new query did not invalidate old pending query");
+{ // While the node reads the chain, the page nobody touched follows the newest block; a block the reader opened stays.
+  qint64 clock=1000;const auto hashOf=[](int height){return QString::number(height,16).rightJustified(64,'0');};std::vector<std::pair<QString,std::function<void(QJsonObject,QString)>>> asked;
+  BlockExplorerServices late{[&](QString hash,auto done){asked.push_back({hash,std::move(done)});},[&](int,auto done){asked.push_back({"height",std::move(done)});},[](int,auto){}};
+  BlockExplorerView reader(late);reader.clock=[&]{return clock;};reader.resize(1380,900);reader.show();
+  const auto comes=[&](int height){auto value=page(height,hashOf(height));auto rows=value.value("blocks").toArray();for(int below=height-1;below>height-12&&below>0;--below){auto row=block(below,hashOf(below));row["nTx"]=1;rows.append(row);}value["blocks"]=rows;reader.presentSnapshot(value);};
+  const auto answer=[&]{const auto last=asked.back();bool ok=false;last.second(block(last.first.toInt(&ok,16),last.first),{});};
+  const auto shown=[&]{return reader.property("pgn_explorer_selected_block").toJsonObject().value("height").toInt();};
+  comes(20);answer();require(shown()==20,"The first block of the page did not open");
+  clock+=4000;comes(300);comes(320);require(asked.back().first==hashOf(300),"A block still being opened was dropped for another");answer();clock+=4000;comes(946);answer();require(shown()==946,"The page stayed on an old block while the chain was read");
+  auto* list=reader.findChild<QTableWidget*>("pgn-native-network-blocks");require(list->item(0,0)->text()=="946"&&list->selectionModel()->selectedRows().size()==1&&list->selectionModel()->selectedRows().front().row()==0,"The newest block is not the one selected");
+  reader.presentSnapshot({},"Core RPC read failed (5): Operation canceled");auto* said=reader.findChild<QLabel*>("pgn-explorer-status");require(!said->text().contains("RPC")&&!said->styleSheet().contains("#ffad4a"),"A read ended by Horizon is shown as a fault");
+  NodePresence::reading=980;reader.presentSnapshot({},"Core RPC read failed (5): Operation canceled");require(said->text().contains("still reading the chain")&&said->text().contains("980"),"The height reached is not said");
+  if(argc>1){app.processEvents();reader.grab().save(QString::fromLocal8Bit(argv[1])+"/explorer-reading.png");}NodePresence::reading=-1;
+  clock+=90000;comes(994);answer();require(shown()==994,"The last blocks of the reading were not followed");
+  clock+=80000;comes(995);if(asked.back().first==hashOf(995))answer();clock+=80000;const auto calls=asked.size();comes(996);require(asked.size()==calls,"A block found later moved the page");
+  reader.inspectHash(hashOf(900));answer();clock+=1000;comes(1100);clock+=1000;comes(1200);require(shown()==900&&asked.back().first==hashOf(900),"A block the reader opened was taken away");
+ }
  view->inspect(txid);const auto noFallback=txReplies.size();details.back()({},"Core connection changed");require(txReplies.size()==noFallback,"Transport/epoch failure was misclassified as missing block");
  view->inspectTransaction(txid);txReplies.back()({},"Historical transaction lookup needs the Core transaction index");require(view->findChild<QLabel*>("pgn-explorer-status")->text().contains("transaction index")&&view->property("pgn_explorer_selected_block").toJsonObject().value("hash")==b,"Missing index erased last valid detail or hid the error");
  view->inspectTransaction(txid);auto destroyedTx=txReplies.back();view->inspectHash(a);auto afterDestruction=details.back();delete view;app.processEvents();afterDestruction(block(100,a),{});destroyedTx(txFixture(txid,a),{});
