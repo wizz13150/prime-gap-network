@@ -350,6 +350,12 @@ public:
             const double phaseStep =
                 (0.0022 + 0.0218 * m_activityAnimationRatio) * elapsedScale;
             m_phase = std::fmod(m_phase + phaseStep, 1.0);
+            // No card at work: the image stays the same until a reading comes, and a reading paints by itself.
+            // Once a second is then enough, for the ages.
+            const bool still = property("pgn_compact_mining").toBool() && !minerActive && !underMouse() &&
+                               property("pgn_mining_startup_step").toString().isEmpty();
+            m_stillFrames = still ? m_stillFrames + 1 : 0;
+            if (still && m_stillFrames % 8 != 1) return;
             update();
         });
         m_animation.start();
@@ -7453,6 +7459,7 @@ private:
     qreal m_deviceDragAnchor{0.0};
     bool m_draggingDevices{false};
     qreal m_phase{0.0};
+    int m_stillFrames{0};
     double m_activityAnimationRatio{0.0};
     bool m_legacyR4Mode{false};
     QHash<QString, qreal> m_producerPhases;
