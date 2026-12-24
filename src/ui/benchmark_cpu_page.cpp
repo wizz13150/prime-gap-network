@@ -5,6 +5,7 @@
 #include "mining/benchmark_score.h"
 #include "mining/benchmark_workload.h"
 #include "ui/benchmark_overview.h"
+#include "ui/benchmark_pass_steps.h"
 #include "ui/empty_hint.h"
 
 #include <QCoreApplication>
@@ -155,7 +156,10 @@ public:
         progress_->setObjectName("pgn-benchmark-cpu-progress");
         progress_->setTextVisible(false);
         progress_->setMaximumHeight(6);
+        progress_->hide();  // the boxes below say as much, and more: one for each pass
         box->addWidget(progress_);
+        steps_ = new BenchmarkPassSteps;
+        box->addWidget(steps_);
 
         rate_ = new QLabel;
         rate_->setObjectName("pgn-benchmark-cpu-rate");
@@ -240,6 +244,7 @@ private:
         meaning_->clear();
         progress_->setRange(0, 6);
         progress_->setValue(0);
+        steps_->begin(6);
         setProperty("pgn_benchmark_cpu_outcome", QString());
         runner_->start(cpuPlan(*workload_));
         refresh();
@@ -251,6 +256,7 @@ private:
                          QString::number(p.seconds, 'f', 2), positionsPerSecondText(p.rate), "Right"});
         progress_->setMaximum(std::max(progress_->maximum(), p.index + 1));
         progress_->setValue(p.index + 1);
+        steps_->add(p.rate, positionsPerSecondText(p.rate));
     }
 
     void finished(const CpuRunOutcome& o)
@@ -274,6 +280,7 @@ private:
             outcome = present(o) ? "saved" : "error";
         }
         progress_->setValue(progress_->maximum());
+        if (outcome != "saved") steps_->stop();
         setProperty("pgn_benchmark_cpu_outcome", outcome);
         refresh();
         yielding_ = false;   // after refresh(): the reason above stays on screen until the next change
@@ -288,6 +295,7 @@ private:
             return false;
         }
         rate_->setText(positionsPerSecondText(t.rate));
+        steps_->finish(t.rate, t.valid, percent(t.spreadPercent) + " %");
         const auto spread = QString::fromUtf8("± ") + percent(t.spreadPercent) + " %";
         steadiness_->setText(
             (t.valid ? QStringLiteral("Steady: the passes agree within %1 (%2 passes).").arg(spread).arg(t.kept)
@@ -359,6 +367,7 @@ private:
     QPushButton *run_ = nullptr, *stop_ = nullptr;
     QLabel *phase_ = nullptr, *rate_ = nullptr, *steadiness_ = nullptr, *meaning_ = nullptr;
     QProgressBar* progress_ = nullptr;
+    BenchmarkPassSteps* steps_ = nullptr;
     QTableWidget *passes_ = nullptr, *history_ = nullptr;
 };
 

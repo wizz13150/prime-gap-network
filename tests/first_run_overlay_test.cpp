@@ -420,7 +420,19 @@ void finishing()
          !a.answers.extraCorpusWanted && a.answers.existingCoreFolder.isEmpty(), "with exactly the chosen answers");
     need(a.card->finished() && !a.card->leaving(), "the card is finished");
     need(a.text("pgn-first-run-launch-title") == "Starting your Light Miner" && !a.shown(a.next) && !a.shown(a.back), "the starting screen takes over");
+    const auto* thread = a.find<pgn::ui::LaunchThread>("pgn-first-run-launch-thread");
+    using State = pgn::ui::LaunchThread::State;
+    const auto shoot = [&](const char* name) { if (const auto folder = qEnvironmentVariable("PGN_SHOTS"); !folder.isEmpty()) a.window->grab().save(folder + "/" + name + ".png"); };
+    need(thread->steps().size() == 5 && thread->steps()[0].state == State::Running, "nothing is checked before it is done");
+    for (int i = 1; i < 5; ++i) need(thread->steps()[i].state == State::Pending && thread->steps()[i].says.startsWith("Pending"), "a step to come says Pending");
+    shoot("depart-1");
     a.card->setLaunchStep("Building the interface");
+    need(thread->steps()[0].state == State::Done && thread->steps()[1].state == State::Running && thread->steps()[2].state == State::Pending,
+         "the choices are written, Horizon opens, the wallet is still to come");
+    shoot("depart-2");
+    settle();
+    for (auto* widget : a.card->findChildren<QWidget*>())
+        if (widget->isVisibleTo(a.card)) need(a.card->rect().contains(QRect(widget->mapTo(a.card, QPoint(0, 0)), widget->size())), "the starting screen fits");
     need(a.text("pgn-first-run-launch-detail") == "Building the interface", "it shows the real start steps");
     a.card->addLaunchNotice("Your name could not be saved. Choose it again from PROFILE.");
     need(a.shown(a.find<QLabel>("pgn-first-run-launch-notice")) && a.text("pgn-first-run-launch-notice").contains("PROFILE"), "and any problem");
@@ -638,6 +650,7 @@ void accessibility()
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    if (argc > 1) qputenv("PGN_SHOTS", argv[1]);  // a folder for the pictures of the starting screen
     try {
         opening();
         roles();

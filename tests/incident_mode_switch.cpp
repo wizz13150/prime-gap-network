@@ -160,6 +160,10 @@ int probe(const QString& mode){
         QJsonObject{{"id",small},{"implementation_architecture",86},{"memory_total_bytes","8589934592"}}}}};
     QString profileGpu;
     QProcessEnvironment environment;
+    // One card mining through the main worker: no card has a worker of its own here.
+    const bool cardWorkersLive=false;
+    struct NoCardWorkers {QString rememberedAttached(){return {};}bool running(const QString&){return false;}} noCardWorkers;
+    auto* cardWorkers=&noCardWorkers;
     /* PICK */
     struct Device {QString deviceId;} adapter{profileGpu};
     auto* device=&adapter;

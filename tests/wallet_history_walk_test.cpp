@@ -94,7 +94,7 @@ int main(int argc, char** argv)
         settle();
         need(table->item(0, 2)->text().startsWith("Robert \u00b7 Bread"), "the note is in the list beside the name");
         click(window, "pgn-wallet-entry-note");
-        type(" again");
+        press(Qt::Key_End); type(" again");
         row(1);
         settle();
         need(pgn::wallet::PaymentJournal::shared(true).note(sent(1)) == "Bread, and =the rest again" && field("pgn-wallet-entry-note")->text().isEmpty() && table->item(0, 2)->text().contains("the rest again"), "leaving the line keeps the note, in the table too, and the next entry has its own");
@@ -249,7 +249,7 @@ int main(int argc, char** argv)
         for (int i = 0; i < 1200; ++i) core.entries.append(FakeCore::entry(i % 3 ? "generate" : "send", i % 3 ? 100000000000LL : -500000000LL, i % 3 ? mine : otherSpelling(i == 1197 ? address(9) : stranger), at(60 + i / 6, i % 6 * 60), 1000 + i, sent(1000 + i)));
         panel->resetDisplayedWallet(); // as Horizon opens: the searches above had asked for all of it
         read();
-        need(visible(window, "pgn-wallet-history-older") && table->rowCount() == 100, "the first hundred are read at once");
+        need(visible(window, "pgn-wallet-history-older") && table->rowCount() == 50 && panel->property("pgn_wallet_history_rows").toInt() == 100, "the first hundred are read at once, on two pages");
         core.failure = "listtransactions";
         click(window, "pgn-wallet-history-older");
         settle(60);
@@ -258,10 +258,21 @@ int main(int argc, char** argv)
         click(window, "pgn-wallet-history-older");
         settle(60);
         QSet<QString> listed;
-        for (int i = 0; i < table->rowCount(); ++i) listed.insert(table->item(i, 0)->data(HistoryEntry).toJsonObject().value("txid").toString());
+        const auto list = [&] { for (int i = 0; i < table->rowCount(); ++i) listed.insert(table->item(i, 0)->data(HistoryEntry).toJsonObject().value("txid").toString()); };
+        const auto txidAt = [&](int row) { return table->item(row, 0)->data(HistoryEntry).toJsonObject().value("txid").toString(); };
+        list();
+        need(table->rowCount() == 50 && listed.size() == 50 && see<QLineEdit>(window, "pgn-work-page-input")->text() == "3" && !listed.contains(core.entries[0].toObject().value("txid").toString()), "the older ones are on the page shown");
+        picture(window, "second-page");
+        click(window, "pgn-work-page-last");
+        list();
+        click(window, "pgn-work-page-first");
+        list();
+        need(txidAt(0) == core.entries[0].toObject().value("txid").toString(), "and the newest on the first page");
+        click(window, "pgn-work-page-next");
+        list();
         int absent = 0;
         for (int i = 0; i < 200; ++i) absent += !listed.contains(core.entries[i].toObject().value("txid").toString());
-        need(table->rowCount() == 200 && !absent, "and asked again: no page is jumped over");
+        need(listed.size() == 200 && !absent, "and asked again: no page is jumped over");
         QElapsedTimer clock;
         clock.start();
         click(window, "pgn-wallet-history-search");
@@ -273,9 +284,32 @@ int main(int argc, char** argv)
         clock.restart();
         press(Qt::Key_Delete);
         std::cout << "SHOWN again in " << clock.elapsed() << " ms\n";
-        need(table->rowCount() == 500 && text("pgn-wallet-history-status").contains("1207 entries \u00b7 the first 500 are listed"), "the table takes five hundred at a time, and says so");
-        click(window, "pgn-wallet-history-older");
-        need(table->rowCount() == 1000, "and more when asked");
+        until([&] { return table->rowCount() == 50 && text("pgn-wallet-history-status").contains("1207 entries \u00b7 whole history"); }, 2000, "a page of the whole history, and it says so");
+        click(window, "pgn-work-page-last");
+        const auto oldest = [&] { qint64 first = std::numeric_limits<qint64>::max(); for (const auto& one : core.entries) first = std::min(first, one.toObject().value("time").toInteger()); return first; }();
+        const auto whenAt = [&](int row) { return table->item(row, 0)->data(HistoryWhen).toLongLong(); };
+        need(table->rowCount() == 7 && whenAt(6) == oldest, "the last page ends with the first payment");
+        picture(window, "last-page");
+        // The order is the one of all pages.
+        const auto header = [&](int column) { auto* bar = table->horizontalHeader(); clickAt(bar->viewport(), QPoint(bar->sectionViewportPosition(column) + 12, bar->height() / 2)); };
+        const auto amounts = [&] { QList<qint64> all; for (const auto& one : core.entries) all.append(pgn::wallet::exactAtomicField(one.toObject(), "amount").value_or(0)); std::sort(all.begin(), all.end()); return all; }();
+        const auto amountAt = [&](int row) { return pgn::wallet::exactAtomicField(table->item(row, 0)->data(HistoryEntry).toJsonObject(), "amount").value_or(0); };
+        header(3);
+        until([&] { return text("pgn-wallet-history-status").contains("largest amount first"); }, 2000, "sorted by amount");
+        need(amountAt(0) == amounts.last() && text("pgn-wallet-history-status").contains("1207 entries \u00b7 whole history"), "the largest of the whole history first");
+        picture(window, "by-amount");
+        header(3);
+        until([&] { return text("pgn-wallet-history-status").contains("smallest amount first"); }, 2000, "turned round");
+        need(amountAt(0) == amounts.first(), "the smallest of the whole history first");
+        click(window, "pgn-work-page-last");
+        need(amountAt(table->rowCount() - 1) == amounts.last(), "and the largest at the very end");
+        header(0);
+        until([&] { return text("pgn-wallet-history-status").contains("newest first"); }, 2000, "by date again");
+        header(0);
+        until([&] { return text("pgn-wallet-history-status").contains("oldest first"); }, 2000, "from the first day");
+        need(whenAt(0) == oldest, "the first payment of all");
+        header(0);
+        until([&] { return text("pgn-wallet-history-status").contains("newest first"); }, 2000, "the usual order");
         for (const auto size : {QSize(960, 555), QSize(1280, 640), QSize(1920, 920)}) {
             window.resize(size);
             settle(100);
@@ -307,7 +341,7 @@ int main(int argc, char** argv)
         const auto measure = [&](const char* what, auto act, auto done, int patience) {
             longest = 0;
             beat.start();
-            heart.start(5);
+            heart.start(1);
             clock.restart();
             act();
             until(done, patience, what);
@@ -325,9 +359,14 @@ int main(int argc, char** argv)
         tab(window, "History");
         click(window, "pgn-wallet-history-search");
         measure("all of it read", [&] { type("no such word"); }, [&] { return rows() == size; }, 120000);
-        measure("the search cleared", [&] { press(Qt::Key_A, Qt::ControlModifier); press(Qt::Key_Delete); }, [&] { return table->rowCount() == 500; }, 5000);
+        measure("the search cleared", [&] { press(Qt::Key_A, Qt::ControlModifier); press(Qt::Key_Delete); }, [&] { return table->rowCount() == 50; }, 5000);
         measure("only what was sent", [&] { click(window, "pgn-wallet-history-kind-2"); }, [&] { return text("pgn-wallet-history-status").startsWith(QString("%1 of ").arg(size / 50)); }, 5000);
-        measure("all kinds again", [&] { click(window, "pgn-wallet-history-kind-0"); }, [&] { return table->rowCount() == 500; }, 5000);
+        measure("all kinds again", [&] { click(window, "pgn-wallet-history-kind-0"); }, [&] { return !text("pgn-wallet-history-status").contains(" of "); }, 5000);
+        const auto newest = whenAt(0), first = [&] { qint64 least = newest; for (const auto& one : many) least = std::min(least, one.toObject().value("time").toInteger()); return least; }();
+        measure("the next page", [&] { click(window, "pgn-work-page-next"); }, [&] { return see<QLineEdit>(window, "pgn-work-page-input")->text() == "2" && whenAt(0) < newest; }, 5000);
+        measure("the last page", [&] { click(window, "pgn-work-page-last"); }, [&] { return whenAt(table->rowCount() - 1) == first; }, 5000);
+        measure("by amount", [&] { header(3); }, [&] { return text("pgn-wallet-history-status").contains("largest amount first"); }, 5000);
+        measure("by date", [&] { header(0); }, [&] { return text("pgn-wallet-history-status").contains("newest first"); }, 5000);
         auto* period = see<QComboBox>(window, "pgn-wallet-history-period");
         measure("the last days only", [&] { period->setCurrentIndex(int(HistoryPeriod::Week)); }, [&] { return text("pgn-wallet-history-status").contains(" of "); }, 5000);
         measure("all dates again", [&] { period->setCurrentIndex(int(HistoryPeriod::All)); }, [&] { return !text("pgn-wallet-history-status").contains(" of "); }, 5000);

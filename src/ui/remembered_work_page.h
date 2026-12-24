@@ -6,12 +6,14 @@
 #include "wallet/public_work_merge.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSet>
+#include <QThread>
 #include <QThreadPool>
 #include <atomic>
 #include <functional>
@@ -27,27 +29,43 @@ public:
     // on a loaded PC it held the whole window (Alex, 22 Dec 2026).
     explicit RememberedWorkPage(QString file,bool beside=false):file_(std::move(file)),beside_(beside){}
 
-    // The first page, as the service gave it. Written at most every 30 s, and only when its tickets changed.
+    // The first page, as the service gave it. Written at most every 30 s, and only when what it shows changed: a ticket, one of
+    // its audits, the count of the network. The last page given is kept in hand: flush() writes it when Horizon closes.
     bool keep(const QJsonObject& page,qint64 now){
         // A write beside the interface that failed: the page is offered again at this reading, not half a minute later.
-        if(failed_->exchange(false)){kept_=0;leases_={};}
+        if(failed_->exchange(false)){kept_=0;face_={};}
         const auto leases=page.value("leases").toArray();
-        if(leases.isEmpty()||page.value("genesis").toString().isEmpty()||(kept_>0&&now>=kept_&&now-kept_<EverySeconds)||leases==leases_)return false;
+        if(leases.isEmpty()||page.value("genesis").toString().isEmpty())return false;
+        offered_=page;offeredAt_=now;
+        if((kept_>0&&now>=kept_&&now-kept_<EverySeconds)||faceOf(page)==face_)return false;
         if(beside_){
             // One write at a time: while the last one waits for the disk, this page is offered again at the next reading.
             if(writing_->exchange(true))return false;
-            kept_=now;leases_=leases;
-            QThreadPool::globalInstance()->start([file=file_,page,writing=writing_,failed=failed_]{if(!write(file,page))failed->store(true);writing->store(false);});
+            kept_=now;face_=faceOf(page);
+            QThreadPool::globalInstance()->start([file=file_,page,now,writing=writing_,failed=failed_]{if(!write(file,page,now))failed->store(true);writing->store(false);});
             return true;
         }
-        if(!write(file_,page))return false;
-        kept_=now;leases_=leases;
+        if(!write(file_,page,now))return false;
+        kept_=now;face_=faceOf(page);
         return true;
     }
-    static bool write(const QString& path,const QJsonObject& page){
+    // Horizon closes: the next opening shows this very page, not one half a minute older (Alex, 24 Dec 2026). The window is
+    // gone, so this one write is done here; a write already under way is given two seconds.
+    bool flush(){
+        if(offered_.isEmpty()||(faceOf(offered_)==face_&&!failed_->load()))return false;
+        QElapsedTimer waited;waited.start();
+        while(writing_->load()&&waited.elapsed()<2000)QThread::msleep(5);
+        if(writing_->load()||!write(file_,offered_,offeredAt_))return false;
+        face_=faceOf(offered_);kept_=offeredAt_;failed_->store(false);
+        return true;
+    }
+    static bool write(const QString& path,const QJsonObject& page,qint64 now=0){
         QJsonObject kept{{"schema","PGN_LAST_TICKET_PAGE_V2"},{"genesis",page.value("genesis")},{"leases",page.value("leases")},
             {"reports",page.value("reports")},{"audits",page.value("audits")}};
         addCoverage(kept,page);
+        // How many tickets the network had, and when the node said it.
+        for(const auto* key:{"active_lease_count","ticket_count_minimum"})if(page.contains(QLatin1String(key)))kept.insert(QLatin1String(key),page.value(QLatin1String(key)));
+        if(now>0)kept.insert("seen_at",now);
         const auto bytes=QJsonDocument(kept).toJson(QJsonDocument::Compact);
         if(bytes.size()>MostBytes)return false;
         QDir().mkpath(QFileInfo(path).path());
@@ -106,6 +124,7 @@ public:
         if(leases.isEmpty())return {};
         shown_=QJsonObject{{"genesis",genesis},{"leases",leases},{"reports",reports},{"audits",audits}};
         addCoverage(shown_,last_);
+        for(const auto* key:{"active_lease_count","ticket_count_minimum","seen_at"})if(last_.contains(QLatin1String(key)))shown_.insert(QLatin1String(key),last_.value(QLatin1String(key)));
         return shown_;
     }
     // The page of the Core, completed. The page itself when nothing usable is kept.
@@ -162,8 +181,11 @@ public:
     }
 private:
     static QString ticketOf(const QJsonObject& lease){return lease.value("ticket_number").toString();}
+    static QJsonArray faceOf(const QJsonObject& page){return {page.value("leases"),page.value("reports"),page.value("audits"),page.value("active_lease_count"),page.value("ticket_count_minimum")};}
     QString file_;
-    QJsonArray leases_;
+    QJsonArray face_;
+    QJsonObject offered_;
+    qint64 offeredAt_{};
     QJsonObject last_,shown_;
     bool read_{},beside_{};
     QList<std::function<void()>> pending_;

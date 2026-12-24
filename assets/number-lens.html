@@ -369,13 +369,26 @@ tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{backg
 .svg-tools.zoom>*{display:none}
 .svg-tools.zoom>[data-zoom=all]:not([disabled]),.svg-tools.zoom>[data-svgz=all]:not([disabled]){display:block;position:absolute;right:10px;top:10px;padding:5px 12px;border:1px solid #2a6d68;border-radius:6px;background:#0c2c32;color:#d8f3ee;font:12.5px "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .svg-tools.zoom>[data-zoom=all]:hover,.svg-tools.zoom>[data-svgz=all]:hover{border-color:#63dfb3}
+/* A picture over the whole tab. */
+.svg-tools.zoom>[data-enlarge]{display:block;position:absolute;right:10px;top:10px}
+.svg-tools.zoom:has(>[data-enlarge])>[data-svgz=all]:not([disabled]){right:82px}
+[data-enlarge]{padding:2px 9px;border:1px solid #27525b;border-radius:4px;background:#0b252c;color:#a7c8d1;font:11px "Segoe UI",system-ui,sans-serif;cursor:pointer}
+[data-enlarge]:hover,[data-enlarge]:focus-visible{border-color:#63dfb3;color:#e8fffb}
+.lens-large-open{overflow:hidden}
+.lens-large{position:fixed!important;inset:0;z-index:40;margin:0!important;padding:12px;max-width:none!important;overflow:auto;border-radius:0;background:#061b22}
+.lens-large .svg-tools.zoom+.viz-scroll{max-width:none!important}
+.lens-large .svg-tools.zoom+.viz-scroll>svg,.lens-large .svg-tools.zoom+svg{display:block;width:min(100%,max(var(--lens-least),calc((100vh - var(--lens-around) - 24px)*var(--lens-ratio))))!important;min-width:0;max-width:none!important;height:auto;margin:0 auto}
+.range-error{flex:1 0 100%;margin:4px 0 0;color:#ffb762;font-size:12px}.range-error[hidden]{display:none}
+.range input[aria-invalid=true]{border-color:#ffb762}
 /* The menu folds into a thin strip. */
 #lens-rail .rail-fold{width:28px;min-height:26px;justify-content:center;padding:0;margin:0 0 4px auto;color:#93b8c4}
 .shell.railed.rail-folded{grid-template-columns:40px minmax(0,1fr)}
 .rail-folded #lens-rail{padding:6px 4px;overflow:hidden}
 .rail-folded #lens-rail-list{display:none}
 .rail-folded #lens-rail .rail-fold{margin:0 auto}.rail-folded #lens-rail .rail-fold svg{transform:scaleX(-1)}
-</style><style>.pgn-boot main.shell{visibility:hidden}</style><script>// The browser paints its first markup (title band and the old top tabs)
+</style><style>.pgn-boot main.shell{visibility:hidden}
+.lens-reading .pane:not([hidden]) .plate:has(svg[role="img"]){background-image:linear-gradient(var(--green),var(--green));background-repeat:no-repeat;background-size:var(--lens-read,0%) 3px;transition:background-size .25s linear}
+.lens-read .pane:not([hidden]) .plate:has(svg[role="img"]){animation:lens-read-end .5s ease-in forwards}@keyframes lens-read-end{from{background-size:100% 3px}to{background-size:100% 0}}</style><script>// The browser paints its first markup (title band and the old top tabs)
 // long before the scripts at the end turn it into the hosted layout with its rail (W4, Alex 9 Dec). Inside
 // Horizon the shell stays hidden on the dark background until the whole page is parsed; a browser shows it at once.
 (() => { const root = document.documentElement; if (typeof window.chrome?.webview?.postMessage !== "function") return;
@@ -2150,7 +2163,7 @@ show(location.hash.slice(1));
       ", which keeps the density 1/ln x; its tail is sampled over 20,000 windows. Null models simulate as many maxima as there are ranges, with the same seed every time."];
     if (p.source === "chain")
       out.push("A near miss is published when its merit reaches the target minus 3. Each range's list is read as complete above the smallest published gap (" +
-        count(c.publication_floor) + "): for r above what its report published, the fit uses that floor. Claims arrive over several blocks, so ranges with a gap published in the last " +
+        count(c.publication_floor) + "): for r above what its report published, the fit uses that floor. The gaps of a range are published over several blocks, so ranges with a gap published in the last " +
         (c.recent_blocks || 20) + " blocks are left out.");
     out.push('References: <a href="https://arxiv.org/abs/1401.6959">Kourbatov 2014, Gumbel limit in Cramér\'s model</a> · ' +
       '<a href="https://cs.uwaterloo.ca/journals/JIS/VOL16/Kourbatov/kourbatov3.html">Kourbatov 2013</a> · ' +
@@ -4917,9 +4930,7 @@ show(location.hash.slice(1));
   function drawTable(list, m) {
     const k = sortKey, cmp = k === "lower" ? (a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : 0) : k === "mod" ? (a, b) => a.gap % m - b.gap % m : (a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0);
     rows = [...list].sort((a, b) => cmp(a, b) * sortDir);
-    const shown = rows.slice(0, 400);
-    byId("workbench-rows").innerHTML = shown.map(g => `<tr><td>${placed(g) ? fmt.format(g.height) : "—"}</td><td>${g.request}</td><td class="hot">${g.merit.toFixed(3)}</td><td>${fmt.format(g.gap)}</td><td>${g.gap % m}</td><td>${g.lower}</td></tr>`).join("") +
-      (rows.length > 400 ? `<tr><td colspan="6" class="quiet">${fmt.format(rows.length - 400)} more rows in the CSV export</td></tr>` : "");
+    window.pgnLensList(byId("workbench-rows"), rows, g => `<tr><td>${placed(g) ? fmt.format(g.height) : "—"}</td><td>${g.request}</td><td class="hot">${g.merit.toFixed(3)}</td><td>${fmt.format(g.gap)}</td><td>${g.gap % m}</td><td>${g.lower}</td></tr>`);
     byId("workbench-table-head").textContent = `${fmt.format(rows.length)} gaps${cls !== null ? ` with g ≡ ${cls} (mod ${m})` : ""}${brush ? ` · ranges whose largest merit is ${brush[0].toFixed(2)}–${brush[1].toFixed(2)}` : ""}${single ? " · one gap picked" : ""} · click a header to sort`;
   }
   // One line that names the view exactly: data, chain height, every setting and the selection.
@@ -4945,6 +4956,7 @@ show(location.hash.slice(1));
     for (const e of [pick.blo, pick.bhi]) { e.disabled = gs.length > 0 && !placed(gs[0]); e.title = e.disabled ? "Your reports carry no block." : ""; }
     if (!gs.length) {  // nothing of the source shown before may stay on screen, or leave in the file
       rows = [];
+      window.pgnLensList(byId("workbench-rows"), rows);
       labels(0);
       for (const drawn of pane.querySelectorAll('svg[id], tbody, [id$="-head"], #workbench-code')) drawn.textContent = "";
       return;
@@ -5468,9 +5480,9 @@ show(location.hash.slice(1));
     charts[id] = {h: 300, w: WIDE, pts: [], ...o}; charts[id].h = Math.round(charts[id].h * (o.w && o.w < WIDE ? 1.25 : 1.3));
     if (charts[id].pts.some(p => p.gap && mine(p.gap)) && o.keys) charts[id].keys = [...o.keys, [C.mine, "Found on this computer, ringed"]];
     restoreZoom(id);
-    return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '</div>' +
+    return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '<button type="button" data-enlarge aria-pressed="false">Enlarge</button></div>' +
       '<div class="range" data-range="' + id + '" role="group" aria-label="Choose the window shown"><span class="axis-name">' + esc(o.xl) + '</span>' + field("x0", "from") + field("x1", "to") +
-      '<span class="axis-name">' + esc(o.yl) + '</span>' + field("y0", "from") + field("y1", "to") + '<button type="button" data-range-apply>Show this window</button><span class="count" aria-live="polite"></span></div>' +
+      '<span class="axis-name">' + esc(o.yl) + '</span>' + field("y0", "from") + field("y1", "to") + '<button type="button" data-range-apply>Show this window</button><span class="count" aria-live="polite"></span><p class="range-error" role="alert" hidden></p></div>' +
       '<div class="svg-tools zoom" role="group" aria-label="Zoom the chart">' +
       '<button type="button" data-zoom="left" aria-label="Move left">←</button><button type="button" data-zoom="right" aria-label="Move right">→</button>' +
       '<button type="button" data-zoom="up" aria-label="Move up">↑</button><button type="button" data-zoom="down" aria-label="Move down">↓</button>' +
@@ -5530,7 +5542,7 @@ show(location.hash.slice(1));
     // The window bar always says what the window is, in the units of the axes.
     const bar = head.querySelector(".range");
     if (bar) {
-      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = shown(name, v, o, d); }
+      for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = input.written = shown(name, v, o, d); }
       const inside = within(o.pts, X).reduce((n, p) => n + (p.x >= d.x[0] && p.x <= d.x[1] && p.y >= d.y[0] && p.y <= d.y[1] ? 1 : 0), 0);
       bar.querySelector(".count").textContent = o.pts.length ? n0(inside) + " of " + n0(o.pts.length) + " points in this window" + (whole ? "" : " · zoomed") : "";
     }
@@ -5603,7 +5615,11 @@ show(location.hash.slice(1));
     touched(id); paint(id);
   }
   const reset = id => { delete zooms[id]; touched(id); paint(id); };
-  const number = text => { const v = Number(String(text).replace(/[,\s  ]/g, "")); return String(text).trim() && Number.isFinite(v) ? v : null; };
+  // 1.5e20, 1,5e20, 1.5 × 10^20 and 10^20 say the same as the number in full.
+  const number = text => {
+    const s = String(text).replace(/\s/g, "").replace(/(?:^|[x×*·])10\^\+?(?=\d)/i, m => (m[0] === "1" ? "1" : "") + "e").replace(/^(\d),(?!\d{3}e)(?=\d+e)/i, "$1.").replace(/,/g, ""), v = Number(s);
+    return s && Number.isFinite(v) ? v : null;
+  };
   // Values the reader can read: the lower end rounded down and the upper end up, to two or three figures of the window.
   const shown = (name, v, o, d) => {
     const x = name[0] === "x", log = x ? o.xlog : o.ylog, up = name[1] === "1";
@@ -5618,8 +5634,26 @@ show(location.hash.slice(1));
   function apply(id) {
     const bar = document.querySelector('[data-range="' + id + '"]'), {d, o} = frame(id);
     if (!bar) return;
-    const read = (name, was) => { const v = number(bar.querySelector('[name="' + name + '"]').value); return v === null ? was : (name[0] === "x" ? o.xlog : o.ylog) ? Math.log10(Math.max(v, 1e-9)) : v; };
-    view(id, [read("x0", d.x[0]), read("x1", d.x[1])], [read("y0", d.y[0]), read("y1", d.y[1])]);
+    const log = name => name[0] === "x" ? o.xlog : o.ylog, box = name => bar.querySelector('[name="' + name + '"]'), wrong = bar.querySelector(".range-error");
+    // A window that cannot be shown is refused with its reason, and the picture stays as it is.
+    const refuse = (names, why) => { for (const name of names) box(name).setAttribute?.("aria-invalid", "true"); if (wrong) { wrong.textContent = why; wrong.hidden = false; } box(names[0]).focus?.(); };
+    for (const name of ["x0", "x1", "y0", "y1"]) box(name).removeAttribute?.("aria-invalid");
+    if (wrong) wrong.hidden = true;
+    const want = {};
+    for (const name of ["x0", "x1", "y0", "y1"]) {
+      const text = String(box(name).value).trim(), v = number(text), axis = name[0] === "x" ? o.xl : o.yl;
+      if (text && v === null) return refuse([name], axis + ": “" + text.slice(0, 40) + "” is not a number. Write it in full or as 1.5e20.");
+      if (v !== null && log(name) && v <= 0) return refuse([name], axis + ": this scale starts above zero.");
+      // A box left as the page wrote it keeps the exact end of the window: the text is rounded, the window is not.
+      const now = d[name[0]][name[1]];
+      want[name] = v === null || text === box(name).written ? now : log(name) ? Math.log10(v) : v;
+    }
+    for (const axis of ["x", "y"]) {
+      const a = want[axis + "0"], b = want[axis + "1"], full = o[axis], name = axis === "x" ? o.xl : o.yl, end = i => shown(axis + i, full[i], o, {x: o.x, y: o.y});
+      if (a >= b) return refuse([axis + "0", axis + "1"], name + ": the first value must be below the second one.");
+      if (b <= full[0] || a >= full[1]) return refuse([axis + "0", axis + "1"], name + ": nothing to show there. This chart goes from " + end(0) + " to " + end(1) + ".");
+    }
+    view(id, [want.x0, want.x1], [want.y0, want.y1]);
   }
   // For the lessons: what the window is, and a way to set it.
   window.pgnLensChart = {
@@ -5824,7 +5858,40 @@ show(location.hash.slice(1));
   const Most = 20000, shownGaps = s => s.gaps.length > Most ? [...s.gaps].sort((a, b) => b.merit - a.merit).slice(0, Most) : s.gaps;
   const cut = s => s.gaps.length > Most ? meta("The " + n0(Most) + " highest merits of " + n0(s.gaps.length) + " gaps are drawn; the figures use all of them.") : "";
   const gapRow = (g, rank) => '<tr data-lower="' + g.lower + '" tabindex="0" class="' + [window.pgnLensPin?.lower === g.lower ? "pin-row" : "", g.gold ? "gold-row" : "", mine(g) ? "mine-row" : ""].join(" ").trim() + '"><td>' + rank + "</td><td>" + code(g.lower) + "</td><td>" + code(g.q) + "</td><td>" + n0(g.gap) + "</td><td>" + f2(g.merit) + "</td><td>" + (g.ticket ? n0(g.ticket) : "—") + "</td><td>" + (g.own ? "—" : n0(g.height)) + "</td><td>" + (g.own ? "Yours" : g.gold ? "Gold" : "Near miss") + "</td></tr>";
-  const table = (heads, rows, name) => '<div class="table-scroll" tabindex="0" aria-label="' + esc(name) + '"><table><thead><tr>' + heads.map(h => '<th scope="col">' + h + "</th>").join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+  // With line, rows are the items themselves and line(item, place) writes one: only what is near the screen is written.
+  const table = (heads, rows, name, line) => {
+    const key = line && rows.length > Lines ? lists.push([rows, line]) : 0, first = key ? "" : (line ? rows.map(line) : rows).join("");
+    return '<div class="table-scroll" tabindex="0" aria-label="' + esc(name) + '"><table><thead><tr>' + heads.map(h => '<th scope="col">' + h + "</th>").join("") + "</tr></thead><tbody" + (key ? ' data-list="' + (key - 1) + '"' : "") + ">" + first + "</tbody></table></div>";
+  };
+  // A list of any length: blocks of a hundred lines, written when they come near the screen; the others keep their exact
+  // height, empty. The scroll bar, the End key and the order are those of the whole list.
+  const Lines = 100, lists = [];
+  function fillList(first, items, line) {
+    const table = first.closest("table"), heads = [...table.querySelectorAll("thead th")], blocks = [];
+    const size = i => Math.min(Lines, items.length - i * Lines);
+    const write = i => {
+      const b = blocks[i]; b.innerHTML = items.slice(i * Lines, (i + 1) * Lines).map((x, j) => line(x, i * Lines + j)).join(""); b.written = true;
+      if (items.length > Lines) for (const h of heads) { const w = h.offsetWidth; if (w > (parseFloat(h.style.minWidth) || 0)) h.style.minWidth = w + "px"; }  // no column moves while reading
+    };
+    const empty = (i, height) => { blocks[i].innerHTML = '<tr aria-hidden="true"><td colspan="' + heads.length + '" style="height:' + height + 'px;padding:0;border:0"></td></tr>'; blocks[i].written = false; };
+    first.watch?.disconnect(); first.watch = null;
+    for (const old of table.querySelectorAll("tbody.next-lines")) old.remove();
+    for (const h of heads) h.style.minWidth = "";
+    blocks.push(first); write(0);
+    if (items.length <= Lines) return;
+    const tall = first.offsetHeight / size(0) || 28, all = document.createDocumentFragment();
+    for (let i = 1; i * Lines < items.length; i++) { blocks.push(document.createElement("tbody")); blocks[i].className = "next-lines"; empty(i, tall * size(i)); all.append(blocks[i]); }
+    table.append(all);
+    blocks.forEach((b, i) => { b.place = i; });
+    const watch = first.watch = new IntersectionObserver(seen => {
+      if (!table.isConnected) { watch.disconnect(); return; }
+      for (const {target: b, isIntersecting: near, boundingClientRect: box} of seen)
+        if (near && !b.written) write(b.place);
+        else if (!near && b.written && box.height && !b.contains(document.activeElement)) empty(b.place, box.height);
+    }, {rootMargin: "1500px 0px", scrollMargin: "1500px 0px"});
+    for (const b of blocks) watch.observe(b);
+  }
+  window.pgnLensList = fillList;  // the Workbench lists its gaps the same way
   const GapHeads = ["#", "Lower prime p", "Next prime q", "Gap", "Merit", "Ticket", "Block", "Published as"];
 
   // Chance model of one ticket (Cramér): its N primes each start a gap of merit ≥ m with probability e^-m, so the best merit M
@@ -5966,7 +6033,7 @@ show(location.hash.slice(1));
           note: () => { const b = cb; return (model ? "Chance for a listed ticket (it holds a Gold gap; about " + (100 * b.share).toFixed(1) + " % of its " + sciN(primesIn(t, g)) + " primes searched): the best merit has median " + f2(b.mid) + "; 90 % of listed tickets lie between " : "Chance (Cramér model): the best merit among the " + sciN(primesIn(t, g)) + " primes of a range has median " + f2(b.mid) + "; 90 % of ranges lie between ") + f2(b.low) + " and " + f2(b.high) + " (pink band). This range's best merit is " + f2(top) + "."; }}, keys: [[C.data, "Near miss"], [C.gold, "Gold gap"]],
         xf: v => v >= 1e12 ? (v / 1e12).toFixed(0) + " T" : v >= 1e9 ? (v / 1e9).toFixed(1) + " G" : n0(Math.round(v)), draw: (X, Y, d) => pts.map(p => '<path d="M' + X(p.x).toFixed(1) + " " + Y(d.y[0]).toFixed(1) + "V" + Y(p.y).toFixed(1) + '" stroke="' + (p.gap.gold ? C.gold : C.data) + '" stroke-width="' + Math.max(1.4, X(p.x + p.gap.gap) - X(p.x)).toFixed(1) + '"/>').join("") + dots(pts.filter(p => !p.gap.gold), X, Y, 3, C.data) + dots(pts.filter(p => p.gap.gold), X, Y, 4.5, C.gold)}) +
       '<section class="aside"><dl class="pairs"><dt>Interval [start, end)</dt><dd>' + spot(start) + " → " + spot(start + g.w) + "</dd>" + (row ? "<dt>Audits</dt><dd>" + esc(row.audits.join(" / ")) + (row.settled === null ? "" : " · settled in block " + n0(row.settled)) + "</dd>" + (row.root ? "<dt>Report root</dt><dd>" + code(row.root) + "</dd>" : "") : "") + "</dl></section>" +
-      table(GapHeads, gaps.map((x, i) => gapRow(x, i + 1)), "Gaps of this range");
+      table(GapHeads, gaps, "Gaps of this range", (x, i) => gapRow(x, n0(i + 1)));
   }};
 
   views["fixture-records"] = {needs: "gaps", draw(s) {
@@ -6314,7 +6381,10 @@ show(location.hash.slice(1));
     if (view.needs === "gaps" && s.source === "own") for (const [from, to] of own) html = html.replaceAll(from, to);
     for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-csv"],#native-' + id + ' .tools [data-export="own-gaps-csv"]')) if (id !== "provenance") b.dataset.export = ui.src === "own" ? "own-gaps-csv" : "published-csv";
     for (const b of document.querySelectorAll("#native-" + id + ' .tools [data-export="published-json"]')) b.hidden = ui.src === "own";
+    for (const old of body.querySelectorAll("tbody[data-list]")) old.watch?.disconnect();
     body.innerHTML = html; body.dataset.state = missing ? "waiting" : "drawn";
+    for (const list of body.querySelectorAll("tbody[data-list]")) fillList(list, ...lists[list.dataset.list]);
+    lists.length = 0;
     exportLabels(id);
     let say = null; if (!missing) try { say = wanted || verdicts[id]?.(s) || fromLine(body); } catch (error) { console.error(error); } wanted = null; banner(id, say);
     for (const svg of body.querySelectorAll("svg[data-chart]")) paint(svg.dataset.chart);
@@ -6360,6 +6430,30 @@ show(location.hash.slice(1));
     const o = store.own, say = (x, where, wait) => x.status === "ready" ? plural(x.gaps.length, "gap") + " in " + plural(x.byTicket.size, "ticket") + where : x.status === "unavailable" ? x.error || "Not available here." : wait;
     set("card-gaps", say(c, ", with both primes, merit and block.", "Reading the blocks of the chain…")); { const e = byId("card-gaps-block"); if (e) { e.hidden = c.status !== "ready"; if (c.status === "ready") set("card-gaps-block", "Read up to block " + n0(c.meta.height) + ". A file always reads the newest blocks first."); } } set("card-own", o.status === "ready" && !o.gaps.length ? "No gap of this computer yet. Those of your first mined range will come here." : say(o, " of this computer.", "Reading your reports…"));
   }
+  // Every published gap at its merit, in the order of the blocks, under the line of the record.
+  let climbed = null;   // a better gap just came: {at, lower, from}
+  const race = s => {
+    const top = best(s); if (!top || s.gaps.length < 2) return "";
+    const low = floor(s), first = s.gaps.reduce((m, g) => Math.min(m, g.height), Infinity), span = s.gaps.reduce((m, g) => Math.max(m, g.height), 0) - first;
+    const X = (g, i) => 12 + 350 * (span ? (g.height - first) / span : i / (s.gaps.length - 1)), Y = m => 92 - 72 * (m - low) / Math.max(.01, top.merit - low), dots = new Set();
+    s.gaps.forEach((g, i) => { if (g !== top) dots.add(Math.round(X(g, i)) + " " + Math.round(Y(g.merit))); });  // one dot for each place of the picture, however long the chain
+    const x = X(top, s.gaps.indexOf(top)).toFixed(1), was = climbed?.lower === top.lower ? Y(Math.max(low, climbed.from)) - 20 : 0;
+    return '<svg id="start-race" data-rise="' + was.toFixed(1) + '" viewBox="0 0 440 104" role="img" aria-label="Every published gap at its merit; the best one is on the line"><rect width="440" height="104" rx="6" fill="' + C.plate + '"/><path d="' + [...dots].map(d => "M" + d + "h0").join("") + '" stroke="' + C.data + '" stroke-opacity=".6" stroke-width="3.6" stroke-linecap="round"/><path class="record" d="M12 20H362" stroke="' + C.gold + '" stroke-width="1.2" stroke-dasharray="4 4"/><circle class="glow" cx="' + x + '" cy="20" r="18" fill="' + C.gold + '" opacity="0"/><circle class="best" cx="' + x + '" cy="20" r="4.6" fill="' + C.gold + '"><title>Merit ' + f2(top.merit) + " \u00b7 gap " + n0(top.gap) + '</title></circle><text class="axis" x="374" y="17">MERIT</text><text class="axis strong was" x="374" y="37" opacity="0">' + (was ? f2(climbed.from) : "") + '</text><text class="axis strong now" x="374" y="37" fill="' + C.gold + '">' + f2(top.merit) + "</text></svg>";
+  };
+  // A better gap was just published: it climbs from the crowd past the old record, and the line follows it.
+  function climb() {
+    const svg = byId("start-race"), now = performance.now(), rise = Number(svg?.dataset?.rise);
+    if (!climbed || now - climbed.at > 1900 || !window.pgnLively?.()) return;
+    const move = (e, frames, duration, delay = 0) => { if (e?.animate) e.animate(frames, {duration, delay, easing: "cubic-bezier(.2,0,0,1)", fill: "backwards"}).currentTime = now - climbed.at; };
+    move(byId("band-merit"), [{color: C.gold}, {color: C.gold, offset: .4}, {}], 1800);
+    if (!rise) return;
+    const part = name => svg.querySelector("." + name);
+    move(part("best"), [{transform: "translateY(72px)"}, {transform: "none"}], 900);
+    move(part("record"), [{transform: "translateY(" + rise + "px)", stroke: "#cfe0e6"}, {transform: "none"}], 500, 650);
+    move(part("glow"), [{opacity: 0}, {opacity: .45}, {opacity: 0}], 1300, 500);
+    move(part("was"), [{opacity: 1, transform: "none"}, {opacity: 0, transform: "translateY(-12px)"}], 420);
+    move(part("now"), [{opacity: 0, transform: "translateY(12px)"}, {opacity: 1, transform: "none"}], 420);
+  }
   function startGap() {
     const host = byId("start-gap"); if (!host || byId("native-start").hidden) return;
     // Never another gap in the place of the best one, nor "no gap yet", while the chain is still being read (Alex, 23 Dec 2026).
@@ -6370,7 +6464,8 @@ show(location.hash.slice(1));
     }
     const s = store.chain.gaps.length ? store.chain : store.own, g = s.gaps.length ? best(s) : null, e = data.firstPairs.at(-1);
     const x = g || {lower: String(e.p), q: e.q, gap: e.d, merit: e.d / Math.log(e.p), ln: Math.log(e.p)}, before = x.ln, X = v => 60 + v / x.gap * 320;
-    host.innerHTML = '<svg viewBox="0 0 440 96" role="img" aria-label="The best gap, to scale"><rect width="440" height="96" rx="6" fill="' + C.plate + '"/><path d="M14 52H426" stroke="' + C.line + '"/><rect x="60" y="38" width="320" height="28" fill="' + C.gold + '" fill-opacity=".18" stroke="' + C.gold + '"/><rect x="60" y="72" width="' + Math.max(2, X(before) - 60).toFixed(1) + '" height="5" fill="' + C.data + '"/><text class="axis" x="' + (X(before) + 6).toFixed(1) + '" y="80">an average gap: ' + Math.round(before) + '</text><circle cx="60" cy="52" r="5" fill="' + C.data + '"/><circle cx="380" cy="52" r="5" fill="' + C.data + '"/><text class="axis strong" x="220" y="27" text-anchor="middle">' + n0(x.gap) + " · merit " + f2(x.merit) + "</text></svg><p>" + (g ? s === store.own ? "Your best gap: " : "The best gap of the chain: " : "A gap of the exact sieve: ") + n0(x.gap - 1) + " composite numbers in a row after the prime " + code(x.lower) + ". Merit is the length divided by the average gap there.</p>";
+    host.innerHTML = '<svg viewBox="0 0 440 96" role="img" aria-label="The best gap, to scale"><rect width="440" height="96" rx="6" fill="' + C.plate + '"/><path d="M14 52H426" stroke="' + C.line + '"/><rect x="60" y="38" width="320" height="28" fill="' + C.gold + '" fill-opacity=".18" stroke="' + C.gold + '"/><rect x="60" y="72" width="' + Math.max(2, X(before) - 60).toFixed(1) + '" height="5" fill="' + C.data + '"/><text class="axis" x="' + (X(before) + 6).toFixed(1) + '" y="80">an average gap: ' + Math.round(before) + '</text><circle cx="60" cy="52" r="5" fill="' + C.data + '"/><circle cx="380" cy="52" r="5" fill="' + C.data + '"/><text class="axis strong" x="220" y="27" text-anchor="middle">' + n0(x.gap) + " · merit " + f2(x.merit) + "</text></svg>" + (g ? race(s) : "") + "<p>" + (g ? s === store.own ? "Your best gap: " : "The best gap of the chain: " : "A gap of the exact sieve: ") + n0(x.gap - 1) + " composite numbers in a row after the prime " + code(x.lower) + ". Merit is the length divided by the average gap there.</p>";
+    climb();
     const t = byId("start-tests"); if (!t) return;
     { const rows = s.gaps.length && grid() ? tests(s).filter(v => num(v.z)) : [], loud = rows.filter(v => zone(v.fixed) !== "ordinary"), far = rows.reduce((a, b) => !a || Math.abs(b.z) > Math.abs(a.z) ? b : a, null), top = s.gaps.length ? best(s) : null;
       banner("start", far ? {tone: loud.length ? "check" : "chance", text: loud.length ? n0(loud.length) + " of " + n0(rows.length) + (loud.length === 1 ? " checks differs" : " checks differ") + " from random primes: " + loud.map(v => v.name.toLowerCase()).join("; ") : "All " + n0(rows.length) + " checks agree with random primes", sub: usedGaps(s) + " " + checkRule(rows.length), facts: [[top ? f2(top.merit) : "—", "Best merit"], [n0(s.gaps.length), "Published gaps"], [signed(far.z), "Largest difference"]]} : null); } const list = s.gaps.length && grid() ? tests(s).filter(v => num(v.z)) : [], far = list.reduce((a, b) => !a || Math.abs(b.z) > Math.abs(a.z) ? b : a, null);
@@ -6398,7 +6493,11 @@ show(location.hash.slice(1));
     }
     if (packet && typeof packet.channel === "string" && packet.status !== "loading") seen.set(packet.channel + "|" + (packet.source || packet.view || ""), {status: packet.status, tickets: packet.tickets});
     if (packet?.channel === "published") {
-      const ok = accept(packet);
+      const chain = store.chain, had = chain.gaps, on = chain.meta?.genesis, ok = accept(packet);
+      if (chain.gaps !== had && had.length && chain.gaps.length && chain.meta?.genesis === on) {
+        const old = best({gaps: had}), top = best(chain);
+        if (top.merit > old.merit) { climbed = {at: performance.now(), lower: top.lower, from: old.merit}; requestAnimationFrame(climb); }
+      }
       if (!ui.chosen) ui.src = store.chain.status === "unavailable" && store.own.gaps.length ? "own" : "chain";
       previous(packet); schedule(); return ok;
     }
@@ -6605,7 +6704,7 @@ show(location.hash.slice(1));
       bar.className = "svg-tools zoom"; bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Zoom the picture");
       bar.innerHTML = '<button type="button" data-svgz="left" aria-label="Move left">←</button><button type="button" data-svgz="right" aria-label="Move right">→</button>' +
         '<button type="button" data-svgz="up" aria-label="Move up">↑</button><button type="button" data-svgz="down" aria-label="Move down">↓</button>' +
-        '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Reset view</button>' +
+        '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Reset view</button><button type="button" data-enlarge aria-pressed="false">Enlarge</button>' +
         '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · double-click shows everything</span>';
       const holder = svg.closest(".viz-scroll") || svg;
       holder.before(bar);
@@ -6681,6 +6780,39 @@ show(location.hash.slice(1));
     close.closest(".picked").remove();
   });
 
+  // ---- Any picture over the whole tab, with its own zoom, its values and its notes. Escape, the same key or another view brings it back.
+  let large = null;  // {pane, place, from}: found again when a new block draws the view again
+  const bars = pane => [...pane.querySelectorAll(".svg-tools.zoom")], frameOf = bar => bar.closest(".plate") || bar.parentElement;
+  // The key of a common chart stands on its title line; the others have it in the corner of the picture.
+  const enlargeKey = bar => bar?.querySelector("[data-enlarge]") || bar?.closest("[data-plate]")?.querySelector("[data-enlarge]"), barOf = key => key.closest(".svg-tools") || key.closest("[data-plate]").querySelector(".svg-tools.zoom");
+  const shape = () => {
+    const bar = large && !large.pane.hidden ? bars(large.pane)[large.place] : null, frame = bar && frameOf(bar);
+    for (const old of document.querySelectorAll(".lens-large")) if (old !== frame) old.classList.remove("lens-large");
+    for (const b of document.querySelectorAll('[data-enlarge][aria-pressed="true"]')) if (barOf(b) !== bar) { b.setAttribute("aria-pressed", "false"); b.textContent = "Enlarge"; }
+    document.documentElement.classList.toggle("lens-large-open", !!frame);
+    if (!frame) { large = null; return; }
+    if (frame.classList.contains("lens-large")) return;
+    const holder = bar.nextElementSibling, svg = holder.matches("svg") ? holder : holder.querySelector("svg"), key = enlargeKey(bar);
+    const [, , w, h] = svg.dataset.lensBox ? JSON.parse(svg.dataset.lensBox) : viewBoxOf(svg);
+    // A picture taller than the tab (one row under the other) never gets smaller than it was in the page.
+    frame.style.setProperty("--lens-least", svg.getBoundingClientRect().width + "px"); frame.style.setProperty("--lens-ratio", w / h); frame.classList.add("lens-large");
+    // What stands around the picture keeps its room; the picture takes the rest, and never less than a third of the tab.
+    frame.style.setProperty("--lens-around", Math.min(innerHeight * 2 / 3, frame.scrollHeight - svg.getBoundingClientRect().height) + "px");
+    key.setAttribute("aria-pressed", "true"); key.textContent = "Close";
+  };
+  const enlarge = bar => {
+    const back = large;
+    large = bar ? {pane: paneOf(bar), place: bars(paneOf(bar)).indexOf(bar), at: scrollY} : null;
+    unhot(); shape();
+    if (large) { enlargeKey(bar).focus(); return; }
+    if (!back || back.pane.hidden) return;
+    scrollTo(0, back.at); enlargeKey(bars(back.pane)[back.place])?.focus({preventScroll: true});
+  };
+  document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-enlarge]"); if (b) enlarge(b.getAttribute("aria-pressed") === "true" ? null : barOf(b)); });
+  document.addEventListener("keydown", ev => { if (ev.key === "Escape" && large) { ev.preventDefault(); ev.stopPropagation(); enlarge(null); } }, true);
+  // The keyboard stays in what is on screen.
+  document.addEventListener("focusin", ev => { const frame = document.querySelector(".lens-large"); if (frame && !frame.contains(ev.target)) frame.querySelector('[data-enlarge][aria-pressed="true"]')?.focus(); });
+
   // ---- 3. Settings kept from one opening to the next, per chain.
   const skip = /^(micro-ticket|micro-number|section-gap|proof-gap|live-row|records-find|registry-bin)$/;
   const controls = pane => [...pane.querySelectorAll("select[id], input[id]")].filter(c => !skip.test(c.id) && c.type !== "search" && c.type !== "text" && c.type !== "hidden");
@@ -6746,7 +6878,7 @@ show(location.hash.slice(1));
   };
   // ---- Follow the panes.
   const touch = queued(pane => {
-    enhance(pane); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
+    enhance(pane); if (large?.pane === pane) shape(); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
     const id = kept()?.name("x");
     if (pane.hidden || !id || pane.dataset.lensRestored === id) return;
     // Options of some lists arrive with the data: ask again on the next changes, ten times at most.
@@ -7005,6 +7137,70 @@ show(location.hash.slice(1));
     list: () => lessons.map(l => ({id: l.id, family: l.family, title: l.title, steps: l.steps.length})),
     start: begin, answerNow: text => answer(text), state: () => ({lesson: st.lesson?.id || null, i: st.i, answered: st.answered, done: st.lesson ? stepState().done : false}),
     check: () => lessons.map(l => ({id: l.id, steps: l.steps.map((s, k) => { try { return {k, view: s.view, need: s.need ? s.need() : true, say: !!s.say(), expect: s.ask ? s.ask.expect() : null, after: s.after ? !!s.after() : null}; } catch (e) { return {k, error: String(e.message || e)}; } })})),
+  };
+})();
+</script><script>// What a reading changes is seen to change. A thin line on the charts follows what was really read; then the bars go from
+// their old height to the new one. The picture is exact from the start: only the look of the bars travels. Nothing moves
+// at the first reading, under the pointer, on a hidden page, or when Windows asks for fewer animations.
+(() => {
+  const Rise = 600, Apart = 35, Spread = 700, root = document.documentElement;
+  window.pgnLively = () => !document.hidden && typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion:reduce)").matches;
+  const page = () => document.querySelector('[id^="native-"].pane:not([hidden])');
+  // The bars of a chart stand on the same line; its frame and the squares of a map do not count.
+  const bars = svg => {
+    const feet = new Map();
+    for (const e of svg.querySelectorAll("rect[x][y]")) {
+      const [x, y, h] = ["x", "y", "height"].map(k => Number(e.getAttribute(k))), foot = Math.round(y + h);
+      if (h >= 0 && !e.closest("defs")) (feet.get(foot) || feet.set(foot, []).get(foot)).push({e, x: Math.round(x), h, foot});
+    }
+    const most = [...feet.values()].reduce((a, b) => b.length > a.length ? b : a, []);
+    return most.length >= 3 && most.length <= 400 ? most : [];
+  };
+  const charts = host => { const seen = new Map(); for (const svg of host.querySelectorAll("svg[viewBox]")) seen.set((svg.dataset.chart || svg.getAttribute("aria-label")) + "|" + svg.getAttribute("viewBox"), svg); return seen; };
+  const known = new Set(), done = new WeakSet();
+  let news = null;
+  function rise() {
+    if (!news || page() !== news.host) return;
+    const now = performance.now(), drawn = charts(news.host);
+    for (const [name, was] of news.was) {
+      const svg = drawn.get(name);
+      if (!svg || svg === was.svg || done.has(svg)) continue;
+      done.add(svg);
+      const drawnBars = bars(svg);
+      if (drawnBars.filter(b => was.tall.has(b.x)).length * 2 < was.tall.size) continue;  // another window of numbers: these are not the same bars
+      const moved = drawnBars.map(b => ({...b, from: was.tall.get(b.x) ?? 0})).filter(b => b.foot === was.foot && b.h > 0 && Math.abs(b.h - b.from) > .5);
+      if (!moved.length || svg.matches(":hover")) continue;
+      // Drawn again while its bars still travel: they go on from where they were.
+      was.at ??= now;
+      const apart = Math.min(Apart, Spread / moved.length);
+      moved.forEach(({e, h, from}, i) => {
+        e.style.transformBox = "fill-box"; e.style.transformOrigin = "50% 100%";
+        e.animate([{transform: "scaleY(" + from / h + ")"}, {fill: "#c9fff0", offset: .45}, {transform: "none"}], {duration: Rise, delay: i * apart, easing: "cubic-bezier(.2,0,0,1)", fill: "backwards"}).currentTime = now - was.at;
+      });
+    }
+  }
+  const reads = {};
+  let last = 0;
+  function line() {
+    const on = Object.values(reads).filter(r => r.total > 0), total = on.reduce((s, r) => s + r.total, 0);
+    if (total) { clearTimeout(last); last = 0; root.style.setProperty("--lens-read", (100 * on.reduce((s, r) => s + Math.min(r.read, r.total), 0) / total).toFixed(1) + "%"); root.classList.remove("lens-read"); root.classList.add("lens-reading"); }
+    else if (root.classList.contains("lens-reading") && !last) {
+      root.style.setProperty("--lens-read", "100%"); root.classList.add("lens-read");
+      last = setTimeout(() => { last = 0; root.classList.remove("lens-reading", "lens-read"); root.style.removeProperty("--lens-read"); }, 520);
+    }
+  }
+  const previous = window.pgnLensChannel;
+  window.pgnLensChannel = packet => {
+    if (packet?.channel === "reading" && packet.what !== "registry") { if (packet.busy === true) reads[packet.what] = {read: Number(packet.read) || 0, total: Number(packet.total) || 0}; else delete reads[packet.what]; line(); }
+    if (packet?.status !== "ready" || !window.pgnLively()) return previous(packet);
+    const key = [packet.channel, packet.source, packet.view].join("|"), host = page(), now = performance.now();
+    if (known.has(key) && host && (!news || news.host !== host || now > news.until))
+      news = {host, was: new Map([...charts(host)].map(([name, svg]) => { const b = bars(svg); return [name, {svg, foot: b[0]?.foot, tall: new Map(b.map(x => [x.x, x.h]))}]; }).filter(([, w]) => w.tall.size))};
+    if (news) news.until = now + Rise + Spread;
+    known.add(key);
+    const result = previous(packet);
+    if (news) { rise(); requestAnimationFrame(rise); }  // some views draw at once, others at the next image
+    return result;
   };
 })();
 </script></body></html>

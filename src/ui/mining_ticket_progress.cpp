@@ -222,6 +222,12 @@ protected:
   QJsonArray workTokens,reportHits;
   QHash<QString,QPointF> reportPositions;
   const QPointF queueFront = chainPort + QPointF(-12,0);
+  // 19A: the reports settled in this session stay as small golden blocks at the end of the thread.
+  const QPointF threadEnd(box.right()-3,center.y());
+  const int settled=std::min(report_marks::Kept,int(std::count_if(rail_->landings_.cbegin(),rail_->landings_.cend(),[now](const auto& one){
+   return one.audited&&one.visualAt>=0&&now>=one.visualAt+RosetteValidationMs;})));
+  for(int i=0;i<settled;++i)report_marks::kept(painter,report_marks::keptAt(threadEnd,i),1.);
+  struct {QPointF at;QString text;QColor color;qint64 since{-1};} said;
   const auto visible = [now](const auto& entry) {
    return (entry.complete || entry.confirmed) &&
           (entry.visualAt<0 || (entry.audited&&now < entry.visualAt + RosetteValidationMs));
@@ -246,26 +252,39 @@ protected:
    // The rosette becomes a block the moment its report is seen in a block.
    const double merge=entry.blockAt>=0?ease((now-entry.blockAt)/double(RosetteMorphMs)):0.;
    const double blue=validating?ease((push-.36)/.64):0.;
-   const QPointF position=holding+QPointF(push*29,RosetteRestOffset*(1.-merge));
+   // It leaves towards its place at the end of the thread.
+   const QPointF place=report_marks::keptAt(threadEnd,std::min(settled,report_marks::Kept-1));
+   const QPointF position=holding+(validating?(place-holding)*push:QPointF(push*29,0))+QPointF(0,RosetteRestOffset*(1.-merge));
+   const qint64 since=std::max({entry.complete?entry.born:qint64(-1),entry.blockAt,entry.audited?entry.visualAt:qint64(-1)});
+   const double grown=since>=0&&now>=since?report_marks::grown(now-since):1.;
    const auto visualKey=reportVisualKey(entry.request,entry.ticket);
    const double scale=reportVisualScale(visualKey);
    const double opacity=validating?1.-ease((push-.76)/.24):1.;
    // Green as soon as the audits pass, even while an earlier block still leaves.
-   const QColor state=validating?blend(QColor("#95ffca"),QColor("#58c8ff"),blue):
+   const QColor state=validating?blend(QColor("#95ffca"),QColor("#ffd700"),blue):
                       entry.audited?QColor("#95ffca"):entry.confirmed?QColor("#69c9e4"):QColor("#b4cec8");
    painter.save();
    painter.setOpacity(opacity);
    if(blue>0.){
     QRadialGradient glow(position,22);
-    glow.setColorAt(0,faded(QColor("#3caeff"),int(215*blue)));
-    glow.setColorAt(.48,faded(QColor("#3caeff"),int(95*blue)));
-    glow.setColorAt(1,QColor(60,174,255,0));
+    glow.setColorAt(0,faded(QColor("#ffd700"),int(120*blue)));
+    glow.setColorAt(.48,faded(QColor("#ffd700"),int(50*blue)));
+    glow.setColorAt(1,QColor(255,215,0,0));
     painter.setPen(Qt::NoPen);
     painter.setBrush(glow);
     painter.drawEllipse(position,22,22);
    }
-   drawReportVisual(painter,position,visualKey,state,seconds,scale,merge);
+   drawReportVisual(painter,position,visualKey,state,seconds,scale*grown*(validating?1.-.4*push:1.),merge);
+   // The two arcs wait open, then close together: Horizon reads one answer for the two audits.
+   const double closed=entry.audited&&entry.visualAt>=0?motion::soft((now-entry.visualAt)/double(report_marks::Close)):0.;
+   if(entry.confirmed&&(!validating||push<.36))report_marks::arcs(painter,position,8.4*scale*grown+3,closed,state,QColor("#95ffca"));
    painter.restore();
+   if(validating&&settled<report_marks::Kept)report_marks::kept(painter,place,1.-opacity);
+   if(since>said.since&&since>=entry.toldFrom&&!entry.old&&now-since<report_marks::Says){
+    const auto number=reportVisuals().value(visualKey).number;
+    said={position,(number.isEmpty()?QString("Ticket"):"Ticket "+number)+(since==entry.visualAt?" · Both audits passed":since==entry.blockAt?" · In a block":" · Report ready"),
+          since==entry.visualAt?QColor("#95ffca"):since==entry.blockAt?QColor("#69c9e4"):QColor("#b4cec8"),since};
+   }
    if(opacity>.25){
     const auto hit=position-offset;
     reportHits.append(QJsonObject{{"request",entry.request},{"ticket",entry.ticket},{"confirmed",entry.confirmed},
@@ -277,6 +296,7 @@ protected:
                                  {"audited",entry.audited},{"x",position.x()},{"y",position.y()},
                                  {"morph",merge},{"exit_blue",blue},{"opacity",opacity},{"scale",scale}});
   }
+  if(said.since>=0)report_marks::says(painter,{said.at.x(),center.y()-30},{box.left(),box.top()-20,box.width(),box.height()},said.text,said.color,now-said.since);
   rail_->setProperty("pgn_ticket_work_tokens",workTokens);
   rail_->setProperty("pgn_ticket_report_hits",reportHits);
   const bool alive=rail_->flow_.moving()||rail_->resourceActivity_.moving()||!rail_->flow_.events().isEmpty()||!rail_->flow_.collected().isEmpty()||!rail_->flow_.departing().isEmpty();
@@ -449,11 +469,11 @@ MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
   for(auto it=workViews_.begin();it!=workViews_.end();++it)if(it.key()!=workSource_){
    it->flow.expire(clock_.elapsed());backgroundMoving|=it->flow.moving()||!it->flow.events().isEmpty();
   }
-  if(backgroundMoving||resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"||startup.visible||startupWasShown!=startup.visible){
+  if(steps_.moving(clock_.elapsed())||backgroundMoving||resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"||startup.visible||startupWasShown!=startup.visible){
    update();ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
   }});timer_.start();
 }
-MiningTicketProgress::~MiningTicketProgress(){delete overlay_.data();}
+MiningTicketProgress::~MiningTicketProgress(){delete gold_.data();delete overlay_.data();}
 StartupView MiningTicketProgress::observeStartup(){
  const bool desired=canvas_&&canvas_->property("pgn_network_desired_on").toBool();
  const auto gateway=window()?window()->property("pgn_gold_gateway_state").toString():QString{};
@@ -466,9 +486,28 @@ StartupView MiningTicketProgress::observeStartup(){
   {"steps",steps},{"step_elapsed_s",view.visible?int(startup_.stepElapsedMs(clock_.elapsed())/1000):0}});
  if(canvas_){
   const QString step=view.visible?view.steps[view.active].label:QString{};
-  if(canvas_->property("pgn_mining_startup_step").toString()!=step){canvas_->setProperty("pgn_mining_startup_step",step);canvas_->update();}
+  // {steps done, steps}, for the outline of the card: {0, 0} when nothing starts.
+  const int done=int(std::count_if(view.steps.cbegin(),view.steps.cend(),[](const auto& one){return one.state==StartupStepState::Done;}));
+  const QPoint sides=view.visible||(done&&done==view.steps.size())?QPoint(done,int(view.steps.size())):QPoint();
+  if(canvas_->property("pgn_mining_startup_step").toString()!=step||canvas_->property("pgn_mining_startup_sides").toPoint()!=sides){
+   canvas_->setProperty("pgn_mining_startup_step",step);canvas_->setProperty("pgn_mining_startup_sides",sides);canvas_->update();}
  }
  return view;
+}
+// 16A: the find of a Gold, whichever card made it.
+void MiningTicketProgress::showGold(const GapFlowModel& flow){
+ if(flow.audit())return;
+ for(const auto& event:flow.events()){
+  if(event.tier!=MeritTier::Gold||goldSeen_.contains(event.identity))continue;
+  goldSeen_.append(event.identity);if(goldSeen_.size()>64)goldSeen_.removeFirst();
+  if(!gold_){
+   auto* over=parentWidget();
+   while(over&&results_&&!over->isAncestorOf(results_)&&!over->isWindow())over=over->parentWidget();
+   if(!over)return;
+   gold_=new GoldFound(over,this,[this,over]{return QPointF(mapTo(over,QPoint()))+bar().center();});
+  }
+  gold_->found(event.pair,event.gap,event.merit,results_?results_->findChild<QTableWidget*>("pgn-results-best"):nullptr);
+ }
 }
 QRectF MiningTicketProgress::bar()const{return {16,28,double(std::max(1,width()-32)),50};}
 void MiningTicketProgress::ensureOverlay(){if(!overlay_&&canvas_&&parentWidget())overlay_=new GapFlowOverlay(this);}
@@ -484,7 +523,7 @@ void MiningTicketProgress::presentResourceActivity(const QString& device,const Q
 }
 bool MiningTicketProgress::selectWorkSource(const QString& source){
  if(source!=workSource_&&!workViews_.contains(source))return false;
- if(source!=workSource_){auto& old=workViews_[workSource_];old.flow=flow_;old.cycle=cycleHistory_;workSource_=source;++legacyAuditGeneration_;legacyAuditWatch_={};legacyAuditScope_={};legacyAuditSnapshot_={};auditVerdicts_={};const auto view=workViews_.value(source);flow_=view.flow;cycleHistory_=view.cycle;frame_={};}
+ if(source!=workSource_){auto& old=workViews_[workSource_];old.flow=flow_;old.cycle=cycleHistory_;workSource_=source;++legacyAuditGeneration_;legacyAuditWatch_={};legacyAuditScope_={};legacyAuditSnapshot_={};auditVerdicts_={};steps_.forget();const auto view=workViews_.value(source);flow_=view.flow;cycleHistory_=view.cycle;frame_={};}
  auto value=workViews_.value(source).frame;
  if(value.isEmpty())value={{"schema","PGN_HORIZON_MINING_VIEW_V1"},{"phase","Waiting for a ticket"},{"source_device",source},{"source_stale",true},{"scopes",QJsonObject{}}};
  updateWorkHeight();applyFrame(value);if(onWorkSelected)onWorkSelected(value);
@@ -504,7 +543,7 @@ void MiningTicketProgress::present(const QJsonObject& frame){
  if(source!=workSource_){
   // Alex, 19 Dec 2026: every card switched ON keeps sending its finds into the cloud (dimmed, real gaps bright);
   // what leaves the cloud and every table concern only the selected source.
-  auto& view=workViews_[source];view.cycle.observe(frame);view.flow.observe(frame,device,clock_.elapsed());
+  auto& view=workViews_[source];view.cycle.observe(frame);view.flow.observe(frame,device,clock_.elapsed());showGold(view.flow);
   update();ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
   return;
  }
@@ -527,14 +566,14 @@ void MiningTicketProgress::applyFrame(const QJsonObject& frame){
   const auto number=ticketNumberFromFrame(packet);
   rememberReportVisual(reportVisualKey(request,ticket),std::move(signature),number);
   for(auto& entry:landings_)if(entry.ticket==ticket&&entry.request==request){if(!entry.complete&&packet.value("phase")=="Report ready"){entry.complete=true;entry.born=clock_.elapsed();}return;}
-  Landing entry;entry.ticket=ticket;entry.request=request;entry.complete=packet.value("phase")=="Report ready";entry.born=clock_.elapsed();landings_.append(entry);
+  Landing entry;entry.ticket=ticket;entry.request=request;entry.complete=packet.value("phase")=="Report ready";entry.born=clock_.elapsed();entry.old=frame_.isEmpty();landings_.append(entry);
   while(landings_.size()>32)landings_.removeFirst();
  };
  if(frame_.value("ticket_id")!=frame.value("ticket_id"))remember(frame_);
  if(frame.value("phase")=="Report ready")remember(frame);
  cycleHistory_.observe(frame);
  const auto producer=frame.value("source_device").toString();
- frame_=frame;flow_.observe(frame,!producer.isEmpty()?producer:canvas_?canvas_->property("pgn_managed_source_device").toString():QString{},clock_.elapsed());
+ frame_=frame;flow_.observe(frame,!producer.isEmpty()?producer:canvas_?canvas_->property("pgn_managed_source_device").toString():QString{},clock_.elapsed());showGold(flow_);
  // A phase is evidence of a failure, not evidence that a retry or durable save
  // succeeded. Keep the complete current reason reachable when the row elides.
  const bool attention=frame.value("phase")=="Needs attention";
@@ -671,6 +710,15 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   painter.setPen(pen);painter.setBrush(brush);painter.drawRoundedRect(area,2,2);
  };
  block(trackBox,QColor("#0d262c"));
+ // 17A: the cursor glides between two measurements; every figure is already the last one.
+ const auto now=clock_.elapsed();
+ const auto scope=frame_.value("audit_service").toObject().value("cycle").toObject().value("request_id").toString();
+ steps_.begin(workSource_+(scope.isEmpty()?frame_.value("ticket_id").toString():scope),motion::Motion::possible(this));
+ std::optional<double> measuredAt,cursorAt;int stepNumber=0;
+ if(trackFraction&&!cycle.preparing&&!startup.visible){
+  measuredAt=std::lerp(field.left(),field.right(),*trackFraction);
+  cursorAt=std::lerp(field.left(),field.right(),steps_.cursor(*trackFraction,now));
+ }
  QFont sliceFont("Consolas");sliceFont.setPixelSize(10);const QFontMetrics sliceMetrics(sliceFont);
  QJsonArray trackSlices;
  if(startup.visible){
@@ -714,13 +762,24 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    else if(slice.active&&showAssignedSlice)color=auditStatusPresentation("assigned").color;  // violet while it runs, blue once done
    else if(state=="assigned")color=auditStatusPresentation(state).color;
    if(slice.role!="search")auditColors.append(color.name());
+   const auto named=color;
+   const auto look=steps_.look(stepNumber++,slice.auditRef.value("audit_id").toString(),color,slice.role!="search"&&state=="passed",now);
+   color=look.color;
    const double left=std::lerp(field.left(),field.right(),offset),right=std::lerp(field.left(),field.right(),offset+slice.weight);
    const QRectF background(left,trackBox.top(),std::max(0.,right-left-2),trackHeight);
+   // The filled part ends under the cursor while it glides.
+   const double reached=measuredAt&&*measuredAt>=left&&*measuredAt<=right?std::clamp(*cursorAt-left,0.,background.width()):background.width();
    if(slice.pendingAssignment)block(background,faded(color,20),QPen(faded(color,100),.8,Qt::DashLine));
    else if(slice.skipped)block(background,QBrush(faded(color,160),Qt::BDiagPattern),QPen(faded(color,180),.8));
    else{
     block(background,faded(color,45));
-    if(slice.fraction>0)block(QRectF(left,trackBox.top(),background.width()*slice.fraction,trackHeight),faded(color,250));
+    if(slice.fraction>0)block(QRectF(left,trackBox.top(),std::min(reached,background.width()*slice.fraction),trackHeight),faded(color,250));
+   }
+   // A passed audit keeps its tick.
+   if(background.width()>=14)motion::drawCheck(painter,background.center(),.8,look.tick,QColor("#04261f"),1.8);
+   if(look.ring>0){
+    painter.setBrush(Qt::NoBrush);painter.setPen(QPen(faded(color,int(255*look.ring)),1.6));
+    painter.drawRoundedRect(background.adjusted(-1.5,-1.5,1.5,1.5),4,4);
    }
    // Each slice carries its name in its own colour; a narrow slice keeps a
    // short form instead of a clipped word.
@@ -734,7 +793,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
     painter.setFont(sliceFont);painter.setPen(color);
     painter.drawText(QRectF(left,trackBox.bottom()+1,background.width(),11),Qt::AlignCenter,label);
    }
-   trackSlices.append(QJsonObject{{"name",name},{"label",label},{"color",color.name()},{"x",left},{"width",background.width()}});
+   trackSlices.append(QJsonObject{{"name",name},{"label",label},{"color",named.name()},{"x",left},{"width",background.width()}});
    offset+=slice.weight;
   }
   setProperty("pgn_ticket_audit_colors",auditColors);
@@ -744,8 +803,8 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
  }
  QJsonValue cursorX;
- if(trackFraction&&!cycle.preparing&&!startup.visible){
-  const QPointF measured(std::lerp(trackStart.x(),trackEnd.x(),*trackFraction),trackY);
+ if(cursorAt){
+  const QPointF measured(*cursorAt,trackY);
   if(!cycle.known){
    block(trackBox,faded(accent,45));
    block(QRectF(trackBox.left(),trackBox.top(),measured.x()-trackBox.left(),trackHeight),faded(accent,250));
@@ -754,7 +813,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
   QRadialGradient halo(measured,9);halo.setColorAt(0,faded(accent,120));halo.setColorAt(1,faded(accent,0));
   painter.setPen(Qt::NoPen);painter.setBrush(halo);painter.drawEllipse(measured,9,9);
   painter.setBrush(QColor("#eafff5"));painter.drawRoundedRect(QRectF(measured.x()-1.5,trackY-8.5,3,17),1.5,1.5);
-  cursorX=measured.x();
+  cursorX=*measuredAt;
  }
  setProperty("pgn_ticket_track",QJsonObject{{"y",trackY},{"height",trackHeight},{"slices",trackSlices},{"cursor_x",cursorX}});
  QFont titleFont("Segoe UI");titleFont.setPixelSize(13);titleFont.setWeight(QFont::DemiBold);painter.setFont(titleFont);
@@ -951,7 +1010,7 @@ void MiningTicketProgress::pollAuditVerdicts() {
   weak->nextAuditLookupAt_=observed+(fallback.isEmpty()?5500:9500);
   // Replace the whole snapshot. Rows from different active-branch anchors
   // must never be combined into one set of completed audit indicators.
-  weak->auditVerdicts_=value.value("audits").toArray();
+  weak->auditVerdicts_=value.value("audits").toArray();weak->steps_.answered();
   weak->legacyAuditSnapshot_=fallback.isEmpty()?QJsonObject{}:value;
   if(!weak->legacyAuditSnapshot_.isEmpty()){
    const auto ids=fallback.value("extra_audit_ids").toArray();
@@ -984,7 +1043,7 @@ void MiningTicketProgress::bindTicketLookup(TicketLookup lookup){
  setProperty("pgn_ticket_landing_confirmed",false);setProperty("pgn_ticket_landing_audited",false);
 }
 bool MiningTicketProgress::workMarksActive(qint64 now)const{
- for(const auto& entry:landings_)if((entry.complete&&now-entry.born<RosetteCollectMs)||(entry.blockAt>=0&&now<entry.blockAt+RosetteMorphMs)||(entry.audited&&entry.visualAt>=0&&now<entry.visualAt+RosetteValidationMs))return true;
+ for(const auto& entry:landings_)if((entry.complete&&now-entry.born<RosetteCollectMs)||(entry.blockAt>=0&&now<entry.blockAt+report_marks::Says)||(entry.audited&&entry.visualAt>=0&&now<entry.visualAt+RosetteValidationMs))return true;
  return false;
 }
 void MiningTicketProgress::pollLandings(){
@@ -1013,6 +1072,8 @@ void MiningTicketProgress::pollLandings(){
    }
    const auto evidence=ticketFlowEvidence(request,ticket,state,error);
    const auto observedAt=weak->clock_.elapsed();
+   // What was already settled when Horizon read this report for the first time is no event.
+   if(at->old&&error.isEmpty()){at->old=false;at->toldFrom=observedAt+1;}
    at->checking=false;at->confirmed=evidence.included;at->block=evidence.block;
    if(evidence.included&&!at->complete){at->complete=true;at->born=observedAt;}
    if(!evidence.included)at->blockAt=-1;

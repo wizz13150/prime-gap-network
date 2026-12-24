@@ -77,4 +77,61 @@ inline QList<QStringList> benchmarkOverview(const QJsonArray& receipts)
     return rows;
 }
 
+// One mark for the last card measured. Horizon holds no figure of cards measured elsewhere, so the mark compares the card
+// with itself: 1000 is the middle of its earlier measurements. Then the other cards of this computer, by their own middles.
+struct BenchmarkNote {
+    QString mark;        // empty while there is nothing to compare with
+    QString card;
+    QString verdict;
+    QStringList details;
+    int trend = 0;       // 1 faster than usual, -1 slower
+};
+inline BenchmarkNote benchmarkNote(const QJsonArray& receipts)
+{
+    struct Run { QDateTime at; double rate; QString card, name, engine; };
+    std::vector<Run> runs;
+    for (const auto& value : receipts) {
+        const auto r = value.toObject();
+        const double rate = r.value("positions_per_second").toDouble(-1);
+        const auto at = QDateTime::fromString(r.value("observed_utc").toString(), Qt::ISODateWithMs);
+        if (r.value("schema").toString() != QLatin1String("pgn-source-window-benchmark-v1") || !(rate > 0) || !std::isfinite(rate) || !at.isValid()) continue;
+        const auto profile = r.value("profile").toObject();
+        auto name = profile.value("gpu_name").toString().simplified();
+        if (name.isEmpty()) name = QStringLiteral("Unknown card");
+        const auto id = profile.value("gpu_uuid").toString();
+        runs.push_back({at, rate, id.isEmpty() ? name : id, name, profile.value("version").toString() + profile.value("engine_artifact_sha256").toString()});
+    }
+    if (runs.empty()) return {};
+    std::stable_sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.at < b.at; });
+    const auto last = runs.back();
+    std::vector<double> before, otherEngine;
+    QMap<QString, std::vector<double>> others;
+    QMap<QString, QString> names;
+    for (std::size_t i = 0; i + 1 < runs.size(); ++i) {
+        const auto& run = runs[i];
+        if (run.card != last.card) { others[run.card].push_back(run.rate); names[run.card] = run.name; }
+        else (run.engine == last.engine ? before : otherEngine).push_back(run.rate);
+    }
+    BenchmarkNote note{{}, last.name, {}, {positionsPerSecondText(last.rate)}, 0};
+    const bool engineChanged = before.empty() && !otherEngine.empty();
+    if (engineChanged) before = otherEngine;
+    if (before.empty()) note.verdict = QStringLiteral("First measurement of this card. The next one will be compared with it.");
+    else {
+        const double usual = pgn::mining::bench::median(before), percent = 100 * (last.rate / usual - 1);
+        // Closer than its measurements usually are to each other, or than 3 %: the same speed, not a gain.
+        const double noise = std::max(pgn::mining::bench::MaxSpreadPercent, 100 * pgn::mining::bench::medianAbsoluteDeviation(before) / usual);
+        note.trend = percent > noise ? 1 : percent < -noise ? -1 : 0;
+        note.mark = QString::number(std::llround(pgn::mining::bench::ReferenceScore * last.rate / usual));
+        note.verdict = !note.trend ? QStringLiteral("As fast as usual")
+            : QStringLiteral("%1 % %2 than usual").arg(std::abs(percent), 0, 'f', 1).arg(note.trend > 0 ? "faster" : "slower");
+        note.details.append(QStringLiteral("1000 is the middle of its %1 earlier measurement%2%3").arg(before.size()).arg(before.size() == 1 ? "" : "s")
+            .arg(engineChanged ? QStringLiteral(", made with another version of the engine") : QString{}));
+    }
+    for (auto it = others.begin(); it != others.end(); ++it) {
+        const double times = last.rate / pgn::mining::bench::median(it.value());
+        note.details.append(QStringLiteral("%1 times the speed of the %2 of this computer").arg(times, 0, 'f', 2).arg(names[it.key()]));
+    }
+    return note;
+}
+
 }  // namespace pgn::ui

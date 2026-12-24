@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/counter_motion.h"
 #include "ui/position_formats.h"
 #include "ui/ticket_productivity.h"
 #include "ui/observed_ticket_productivity.h"
@@ -44,6 +45,25 @@ class MiningSessionSummary final:public QWidget {
     QJsonArray verifiedRows_;
     QString verifiedUtc_;
     bool coreBound_{},coreDelayed_{},networkTipKnown_{};
+    // 20A: the counters that an event moves (a rosette found, a range finished, a block). Positions, tests and times run
+    // all the time: they never roll.
+    CounterMotion counts_{this};
+    struct Line {QString key,label,value;QRectF rect;QColor color;QFont font;};
+    QVector<Line> moving_;QRectF rowsArea_;
+    static bool counted(const QString& label){
+        static const QSet<QString> all{"Ranges computed","Local ranges","Gold","Silver","Bronze","Rust","Largest gap","Gold blocks","Network tickets","Confirmed tickets","Active miners","Miners so far"};
+        return all.contains(label);
+    }
+    void paintLine(QPainter& p,const Line& line)const{
+        const auto gesture=counts_.gesture(line.key);
+        if(gesture){p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(motion::faded(line.color,.12*gesture->light));p.drawRoundedRect(line.rect.adjusted(-4,0,4,0),5,5);p.setRenderHint(QPainter::Antialiasing,false);}
+        p.setFont(line.font);const auto metrics=p.fontMetrics();const int usable=int(line.rect.width());
+        const int vw=std::min(int(usable*.68),std::max(34,metrics.horizontalAdvance(line.value)+4));
+        p.setPen(QColor("#9fc7c3"));p.drawText(line.rect.adjusted(0,0,-vw-6,0),Qt::AlignLeft|Qt::AlignVCenter,metrics.elidedText(line.label,Qt::ElideRight,std::max(1,usable-vw-6)));
+        const auto shown=metrics.elidedText(line.value,Qt::ElideMiddle,usable);
+        if(gesture&&gesture->rolled<1&&shown==line.value){motion::rollText(p,line.rect,gesture->from,shown,gesture->rolled,line.color,true);return;}
+        p.setPen(line.color);p.drawText(line.rect,Qt::AlignRight|Qt::AlignVCenter,shown);
+    }
     void clearNetworkMetrics(){
         coreMetrics_={};coreReceived_.invalidate();coreDelayed_=false;
         verifiedRows_={};verifiedUtc_.clear();
@@ -55,7 +75,7 @@ class MiningSessionSummary final:public QWidget {
     }
     void setNetworkGenesis(const QString& genesis){
         if(genesis.isEmpty()||genesis==coreGenesis_)return;
-        clearNetworkMetrics();coreGenesis_=genesis;
+        clearNetworkMetrics();coreGenesis_=genesis;counts_.forget();
         networkGoldState_={};searchingMiners_=-1;networkPower_.reset();minersSoFar_=-1;
         networkTipHash_.clear();networkTipHeight_=-1;
         networkTipKnown_=false;
@@ -80,7 +100,7 @@ class MiningSessionSummary final:public QWidget {
         return {scalar(data,"completed_tickets"),scalar(data,"ticket_count"),positionFormats(scalar(data,"positions")).decimal,positionFormats(scalar(data,"tests")).decimal,data.contains("active_time_ns")?QString("%1:%2:%3").arg(secs/3600,2,10,QChar('0')).arg(secs/60%60,2,10,QChar('0')).arg(secs%60,2,10,QChar('0')):QString("—"),average,medal("gold"),medal("silver"),medal("bronze"),medal("rust"),best.isEmpty()?QString("—"):QString::number(best.first().toObject().value("gap").toInt())};
     }
 
-    void mode(const QString& selected){scopeKey_=selected;ticketButton_->setChecked(selected=="ticket");sessionButton_->setChecked(selected=="session");historyButton_->setChecked(selected=="history");setProperty("pgn_summary_scope",selected);describe();update();if(onScopeChanged)onScopeChanged(selected);}
+    void mode(const QString& selected){scopeKey_=selected;counts_.forget();ticketButton_->setChecked(selected=="ticket");sessionButton_->setChecked(selected=="session");historyButton_->setChecked(selected=="history");setProperty("pgn_summary_scope",selected);describe();update();if(onScopeChanged)onScopeChanged(selected);}
     void describe(){setProperty("pgn_summary_statistics",scope());setToolTip(QString{});setProperty("pgn_summary_range_start",context_.value("start").toString());setProperty("pgn_summary_range_end",context_.value("end").toString());}
 
 public:
@@ -186,8 +206,11 @@ protected:
         }
         QWidget::wheelEvent(event);
     }
-    void paintEvent(QPaintEvent*)override{
+    void paintEvent(QPaintEvent* event)override{
         QPainter p(this);p.setRenderHint(QPainter::TextAntialiasing);
+        // Only counters move: their lines alone are painted again.
+        if(counts_.only(event->region())){p.setClipRect(rowsArea_);for(const auto& line:moving_)paintLine(p,line);return;}
+        moving_.clear();counts_.clear();
         const QStringList labels{"Ranges computed","Local ranges","Integers","PRP tests","Active time","Avg search/range","Gold","Silver","Bronze","Rust","Largest gap"};
         const auto& data=scope();const auto v=values();
         const auto network=networkSummary();
@@ -215,7 +238,7 @@ protected:
         scroll_->setVisible(needsScroll);
         const double offset=scroll_->value(),left=8.,usable=std::max(1,width()-16-(needsScroll?12:0));
         const QRectF viewport(0,top,width()-(needsScroll?12:0),std::max(0,height()-int(top)));
-        p.setClipRect(viewport);p.translate(0,-offset);
+        p.setClipRect(viewport);p.translate(0,-offset);rowsArea_=viewport;
         // Live values can move a splitter by a pixel. Crossing a width threshold
         // must not toggle the entire summary between two font sizes.
         QFont font("Consolas");font.setPixelSize(13);QFont detail=font;detail.setPixelSize(12);
@@ -223,9 +246,17 @@ protected:
         QJsonArray regions;double y=top;
         auto region=[&](const QString& label,const QString& text,const QRectF& rect,int pixels){const auto visible=rect.translated(0,-offset).intersected(viewport);regions.append(QJsonObject{{"label",label},{"text",text},{"x",rect.x()},{"y",rect.y()-offset},{"width",rect.width()},{"height",rect.height()},{"font_px",pixels},{"visible",!visible.isEmpty()}});};
         auto row=[&](const QString& label,const QString& value,double height,const QColor& valueColor=QColor("#e7fff7")){
-            p.setFont(font);const QRectF rect(left,y,usable,height);const int vw=std::min(int(usable*.68),std::max(34,p.fontMetrics().horizontalAdvance(value)+4));
-            p.setPen(QColor("#9fc7c3"));p.drawText(rect.adjusted(0,0,-vw-6,0),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(label,Qt::ElideRight,std::max(1,int(usable)-vw-6)));
-            p.setPen(valueColor);p.drawText(rect,Qt::AlignRight|Qt::AlignVCenter,p.fontMetrics().elidedText(value,Qt::ElideMiddle,int(usable)));
+            Line line{{},label,value,{left,y,usable,height},valueColor,font};
+            bool number=false;const auto amount=value.section(' ',0,0).toLongLong(&number);
+            if(number&&counted(label)){
+                // A smaller count of this computer is another ticket, not an event.
+                line.key=label;counts_.read(line.key,value,double(amount),amount>counts_.bar(line.key)||label.contains("iners"));
+                if(counts_.gesture(line.key)){
+                    auto still=line;still.rect.translate(0,-offset);moving_.append(still);
+                    counts_.place(line.key,still.rect.adjusted(-5,0,5,0).toAlignedRect()&viewport.toAlignedRect());
+                }
+            }
+            const QRectF rect=line.rect;paintLine(p,line);
             region(label,value,rect,font.pixelSize());y+=height;
         };
         for(int i=0;i<labels.size();++i){
@@ -296,6 +327,7 @@ protected:
         }
         setProperty("pgn_bit_range_coverage_regions",coverageRegions);
         setProperty("pgn_network_summary_regions",networkRegions);setProperty("pgn_summary_layout_regions",regions);
+        counts_.settle();
         if(footer){p.setFont(detail);p.setPen(QColor("#79a8a5"));p.drawText(QRectF(left,y+4,usable,30),Qt::AlignLeft|Qt::TextWordWrap,"Gold discoveries await audits; accepted blocks are separate.");}
     }
 };

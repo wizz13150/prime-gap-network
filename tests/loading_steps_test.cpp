@@ -1,5 +1,6 @@
 // Every read of tab 02 is told on its button, in order, and the button takes back its own text (Alex, 20 Dec 2026).
 #include "ui/network_work_view.h"
+#include "ui/chain_catch_up.h"
 #include "ui/node_presence.h"
 #include "ui/empty_hint.h"
 #include "ui/fact_line.h"
@@ -341,6 +342,28 @@ int main(int argc, char** argv)
         check(node.observe(Link::Ready, false, 201000) == Is::Answering && node.observe(Link::RpcUnavailable, true, 202000) == Is::Silent, "a node that answered before is silent at once");
         check(node.observe(Link::Stopped, true, 203000) == Is::Absent && node.observe(Link::Rejected, false, 204000) == Is::Absent, "a stopped node is absent");
         check(NodePresence::trouble(Is::Starting, "x").isEmpty() && NodePresence::trouble(Is::Absent, {}) == "The node is not running", "nothing is said while it starts");
+        // A read that failed never shows its own words, and one that Horizon ended is no fault.
+        const QString ended = "Core RPC read failed (5): Operation canceled";
+        check(!NodePresence::plain("Audit: " + ended).contains("RPC") && NodePresence::plain("Audit: " + ended).startsWith("Audit: "), "the words of the program stay out of the screen");
+        check(NodePresence::expected(ended) && !NodePresence::expected("Core RPC read failed (4): Operation timed out") && NodePresence::plain("No such block") == "No such block", "an ended read is no fault, a late one is");
+        NodePresence::reading = 946;
+        check(NodePresence::plain(ended) == QStringLiteral("Your node is still reading the chain \u00b7 block 946") && NodePresence::expected("Core RPC read failed (4): Operation timed out"), "while the chain is read, the height is said");
+        NodePresence::reading = -1;
+    }
+    // The run of 24 Dec 2026: the node said it was up to date at block 961, and 33 more came in 36 seconds.
+    {
+        ChainCatchUp chain;
+        const qint64 hour = 1798127162;
+        bool early = false;
+        check(!chain.observe(900, hour - 90000, 0, hour), "the first height says nothing");
+        for (qint64 height = 901, at = 1000; height <= 994; ++height, at += 1090) early = early || (!chain.observe(height, hour - 40 * (994 - height), at, hour) && height > 902);
+        check(!early && chain.reading(), "from the third block to the last, the chain is being read");
+        const qint64 last = 1000 + 93 * 1090;
+        check(chain.observe(994, hour, last + 15000, hour) && !chain.observe(994, hour, last + 15001, hour), "fifteen seconds after a fresh last block, it is up to date");
+        for (int found = 1; found <= 20; ++found) check(!chain.observe(994 + found, hour, last + 15001 + found * 40000, hour), "blocks found one by one never look like a reading");
+        ChainCatchUp old;
+        old.observe(10, hour - 9000, 0, hour);
+        check(old.observe(40, hour - 8000, 1000, hour) && old.observe(40, hour - 8000, 60000, hour) && !old.observe(40, hour - 8000, 61001, hour), "an old last block is waited for a minute");
     }
     // Without a node the tickets say so once, in words, and nothing turns.
     {

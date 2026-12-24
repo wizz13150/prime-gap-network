@@ -364,7 +364,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         updateStatus();
         if(!pages_[i].loaded || (i==3 && pages_[i].leaderboardSaved))read(i);
     });
-    for(int i=0;i<2;++i){const int page=i==0?0:3;auto* shortcut=new QShortcut(QKeySequence(QString("Ctrl+%1").arg(i+1)),this);shortcut->setContext(Qt::WidgetWithChildrenShortcut);connect(shortcut,&QShortcut::activated,this,[this,page]{selectSection(static_cast<social::Section>(page));});}
+    for(int i=0;i<2;++i){const int page=i==0?0:3;auto* shortcut=new QShortcut(QKeySequence(QString("Alt+%1").arg(i+1)),this);shortcut->setContext(Qt::WidgetWithChildrenShortcut);connect(shortcut,&QShortcut::activated,this,[this,page]{selectSection(static_cast<social::Section>(page));});}
     auto* save=new QShortcut(QKeySequence::Save,this);save->setContext(Qt::WidgetWithChildrenShortcut);connect(save,&QShortcut::activated,this,[this]{saveDrafts();});
     auto* toggleMembers=new QShortcut(QKeySequence("Ctrl+U"),this);toggleMembers->setContext(Qt::WidgetWithChildrenShortcut);connect(toggleMembers,&QShortcut::activated,this,[this]{if(tabs_->currentIndex()==0)findChild<QPushButton*>("pgn-social-toggle-members")->toggle();});
     for(const auto sequence:{QKeySequence("Shift+F10"),QKeySequence(Qt::Key_Menu)}){auto* menu=new QShortcut(sequence,this);menu->setObjectName("pgn-social-keyboard-context");menu->setContext(Qt::WidgetWithChildrenShortcut);connect(menu,&QShortcut::activated,this,[this]{
@@ -1573,7 +1573,7 @@ void SocialView::present(int i,const social::Snapshot& received,bool append,qint
             if(readingLatest()&&!p.entries.isEmpty()){qint64 latest=0;for(const auto& e:p.entries)latest=qMax(latest,e.createdUtc.toMSecsSinceEpoch());markRead(currentChannel(),latest);}
             if(!p.away)rememberChat();
         }
-        renderList(i);if((p.detail||p.thread)&&!p.selectedId.isEmpty()){if(i==2&&!append){++p.threadGeneration;p.threadBusy=false;}showDetail(i,true);}}
+        renderList(i);if(i==0)static_cast<SocialChatList*>(p.list)->goLive();if((p.detail||p.thread)&&!p.selectedId.isEmpty()){if(i==2&&!append){++p.threadGeneration;p.threadBusy=false;}showDetail(i,true);}}
     p.refresh->setEnabled(identity_.valid()&&bool(services_.read));
     const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));
     // The return to the latest messages was asked while another page was on its way.
@@ -1594,6 +1594,7 @@ void SocialView::renderMiners(){
         else{const auto& x=counter(a,sortColumn_).value;const auto& y=counter(b,sortColumn_).value;if(bool(x)!=bool(y))return bool(x);if(x)compare=decimal(*x,*y);}
         return compare?(sortDescending_?compare>0:compare<0):a.id<b.id;});
     p.ranking->horizontalHeader()->setSortIndicator(sortColumn_,sortDescending_?Qt::DescendingOrder:Qt::AscendingOrder);
+    static_cast<LeaderboardTable*>(p.ranking)->beginReading();
     p.ranking->setRowCount(values.size());
     // The sheet under a row compares the miner with the loaded rows and, when
     // already cached, with the other periods. Nothing is fetched for it.
@@ -1632,6 +1633,9 @@ void SocialView::renderMiners(){
     auto* table=static_cast<LeaderboardTable*>(p.ranking);
     table->setProfiles(std::move(profiles),bool(services_.publicNameLink));
     filter(3);table->refreshExpandedProfile();
+    // The same period, sort, search and page, read from the node: only then does a new order mean that somebody was passed.
+    table->endReading(QString("%1|%2|%3|%4|%5").arg(p.filter->currentIndex()).arg(sortColumn_).arg(p.leaderboardRankOffset).arg(p.leaderboardSaved||!p.loaded).arg(p.search->text()),
+                      sortColumn_,p.loaded&&!p.leaderboardSaved&&sortDescending_&&sortColumn_);
 }
 void SocialView::profileAction(const QString& action,const QString& id){
     const auto& rows=pages_[3].miners;

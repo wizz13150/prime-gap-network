@@ -2,6 +2,7 @@
 #include "ui/loading_outline.h"
 #include "ui/empty_hint.h"
 #include "ui/panel_style.h"
+#include "ui/screen_motion.h"
 
 #include <QComboBox>
 #include <QDateTime>
@@ -23,6 +24,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QTableWidget>
+#include <QWheelEvent>
 #include <QVBoxLayout>
 
 namespace pgn::ui {
@@ -132,7 +134,8 @@ QString recordTip(const QString& kind, const QString& detail)
 // One track: a slice per value, -1 empty (Horizon was not observing).
 class Track final : public QWidget {
 public:
-    explicit Track(QWidget* parent) : QWidget(parent)
+    struct Fact { double at; int tone; };              // an event of this track, 0 to 1 along the two hours
+    explicit Track(QWidget* parent) : QWidget(parent), plant_(this)
     {
         setFixedHeight(16);
         setMinimumWidth(240);
@@ -143,6 +146,12 @@ public:
     std::function<QString(int)> sliceText;             // what the pointer is on
     int value(int slice) const { return slice >= 0 && slice < values.size() ? values[slice] : -1; }
     void mark(int slice) { if (marked != slice) { marked = slice; update(); } }
+    std::function<void(double, int)> onWheel;          // where the pointer is, and which way the wheel turned
+    void look(double from, double to) { from_ = from; to_ = to; update(); }
+    void tell(const QList<Fact>& list) { facts = list; if (from_ > 0 || to_ < 1) update(); }
+    // An event that was not there at the last reading: a mark is planted at its place, then goes out.
+    void plant(double at, int tone) { planted_ = {at, tone}; plant_.play(1600, QEasingCurve::Linear); }
+    motion::Motion& planting() { return plant_; }
     void set(const QList<int>& slices)
     {
         values = slices;
@@ -156,9 +165,10 @@ protected:
         QPainter p(this);
         p.fillRect(rect(), QColor("#061b22"));
         if (values.isEmpty()) return;
-        const double w = double(width()) / values.size();
+        const double whole = width() / (to_ - from_), w = whole / values.size(), left = -from_ * whole;
         for (int i = 0; i < values.size(); ++i) {
-            const QRectF r(i * w + 0.5, 1, w - 1, height() - 2);
+            const QRectF r(left + i * w + 0.5, 1, w - 1, height() - 2);
+            if (r.right() < 0 || r.left() > width()) continue;
             if (values[i] < 0) {
                 p.setPen(QPen(QColor("#174b56"), 1, Qt::DotLine));
                 p.setBrush(Qt::NoBrush);
@@ -172,6 +182,31 @@ protected:
                 p.drawRect(r.adjusted(1, 0, -1, -1));
             }
         }
+        p.setRenderHint(QPainter::Antialiasing);
+        // Closer, each event stands at its own second.
+        if (from_ > 0 || to_ < 1) for (const auto& f : facts) {
+            const double x = left + f.at * whole;
+            if (x < -4 || x > width() + 4) continue;
+            p.setPen(QPen(QColor("#061b22"), 1));
+            p.setBrush(f.tone > 0 ? toneColor(f.tone) : QColor("#e8fffb"));
+            p.drawEllipse(QPointF(x, height() / 2.), 4, 4);
+        }
+        if (plant_.moving()) {
+            const double x = left + planted_.at * whole, u = plant_.at() * 1600, up = motion::eased(motion::enter(), u / 350), gone = 1 - motion::part(u, 900, 1600);
+            const auto color = motion::faded(planted_.tone > 0 ? QColor("#ffffff") : QColor("#ffad4a"), gone);
+            p.setPen(QPen(color, 2));
+            p.drawLine(QPointF(x, height()), QPointF(x, height() - (height() - 3) * up));
+            p.setPen(Qt::NoPen);
+            p.setBrush(color);
+            p.drawEllipse(QPointF(x, 3.5), 3.4 * up, 3.4 * up);
+        }
+    }
+    void wheelEvent(QWheelEvent* event) override
+    {
+        const int turn = event->angleDelta().y();
+        if (!turn || !onWheel) return event->ignore();
+        onWheel(std::clamp(event->position().x() / std::max(1, width()), 0., 1.), turn);
+        event->accept();
     }
 
     void mouseMoveEvent(QMouseEvent* event) override
@@ -186,21 +221,25 @@ protected:
     }
 
 private:
-    int sliceAt(double x) const { return values.isEmpty() || x < 0 || x >= width() ? -1 : std::min(int(values.size()) - 1, int(x * values.size() / width())); }
+    int sliceAt(double x) const { return values.isEmpty() || x < 0 || x >= width() ? -1 : std::min(int(values.size()) - 1, int((from_ + x / width() * (to_ - from_)) * values.size())); }
     QList<int> values;
+    QList<Fact> facts;
+    double from_{0}, to_{1};
+    Fact planted_{};
+    motion::Motion plant_;
     int marked = -1;
 };
 
 class Timeline final : public QWidget {
 public:
-    explicit Timeline(QWidget* parent) : QWidget(parent)
+    explicit Timeline(QWidget* parent) : QWidget(parent), zoomMove(this)
     {
         setObjectName("pgn-timeline");
         setStyleSheet(dataPanelStyle() + "QLabel#pgn-timeline-caption{color:#8fb9bd;font-size:11px;font-weight:700;letter-spacing:1px;}");
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(14, 14, 14, 14);
         box->setSpacing(8);
-        auto* caption = new QLabel("LAST TWO HOURS · EMPTY WHERE HORIZON WAS NOT RUNNING");
+        caption = new QLabel("LAST TWO HOURS · EMPTY WHERE HORIZON WAS NOT RUNNING");
         caption->setObjectName("pgn-timeline-caption");
         box->addWidget(caption);
         auto* grid = new QGridLayout;
@@ -211,6 +250,7 @@ public:
             tracks[k] = new Track(this);
             tracks[k]->setObjectName(QStringLiteral("pgn-timeline-track-%1").arg(names[k]));
             tracks[k]->onSlice = [this](int slice) { choose(slice == chosenSlice ? -1 : slice); };
+            tracks[k]->onWheel = [this](double at, int turn) { zoomAt(at, turn); };
             tracks[k]->sliceText = [this](int slice) { return sliceTimes(slice) + QStringLiteral(" \u00b7 click for what happened then"); };
             grid->addWidget(name, k, 0);
             grid->addWidget(tracks[k], k, 1);
@@ -220,7 +260,17 @@ public:
         span = new QLabel;
         span->setObjectName("pgn-timeline-span");
         span->setStyleSheet("color:#7d9aa0;font-size:11px;");
-        box->addWidget(span);
+        // Always there, so that the first turn of the wheel moves nothing on the page.
+        whole = new QPushButton("Show two hours");
+        whole->setObjectName("pgn-timeline-whole");
+        whole->setToolTip("Turn the mouse wheel over the tracks to look closer at a moment. This goes back.");
+        whole->setEnabled(false);
+        auto* under = new QHBoxLayout;
+        under->addWidget(span, 1);
+        under->addWidget(whole);
+        box->addLayout(under);
+        zoomMove.onStep = [this] { look(motion::between(lookedFrom, wantedFrom, zoomMove.at()), motion::between(lookedTo, wantedTo, zoomMove.at())); };
+        connect(whole, &QPushButton::clicked, this, [this] { goTo(0, 1); });
 
         auto* bar = new QHBoxLayout;
         filter = new QComboBox;
@@ -262,6 +312,7 @@ public:
         table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
         box->addWidget(table, 1);
+        arrival = new screens::RowArrival(table);
         empty = new EmptyHint(table, "Reading the events of this computer\u2026", [this] { return !shown; });
 
         connect(filter, &QComboBox::currentIndexChanged, this, [this] { apply(); });
@@ -274,6 +325,13 @@ public:
 
     void present(const QList<TimelineEntry>& list, const pgn::diagnostics::TimelineTracks& t, qint64 nowMs)
     {
+        // What happened since the last reading: the entries newer than the newest one known. The first reading is no event.
+        const auto known = [](const TimelineEntry& e) { return QStringLiteral("%1|%2|%3").arg(e.atMs).arg(e.kind, e.sentence); };
+        qsizetype fresh = 0;
+        if (told && !newest.isEmpty()) { while (fresh < list.size() && known(list[fresh]) != newest) ++fresh; if (fresh == list.size()) fresh = 0; }
+        newest = list.isEmpty() ? QString() : known(list.first());
+        told = true;
+        if (fresh) arrival->before();
         entries = list;
         // The moment chosen stays the same moment while the tracks move on; past the two hours it is let go.
         const auto slices = std::max<qsizetype>(1, t.core.size());
@@ -287,9 +345,11 @@ public:
         tracks[0]->set(t.core);
         tracks[1]->set(t.mining);
         tracks[2]->set(t.nodes);
-        const auto from = QDateTime::fromMSecsSinceEpoch(nowMs - Span).toLocalTime().toString("HH:mm");
-        span->setText(QStringLiteral("%1 → %2 (local time) · green fine · amber to watch · red problem · dotted: not observing")
-                          .arg(from, QDateTime::fromMSecsSinceEpoch(nowMs).toLocalTime().toString("HH:mm")));
+        const auto trackOf = [](const TimelineEntry& e) { return e.group == CheckGroup::Chain ? 0 : e.group == CheckGroup::Engine || e.group == CheckGroup::Gpu ? 1 : e.group == CheckGroup::Network ? 2 : -1; };
+        QList<Track::Fact> facts[3];
+        for (const auto& e : entries) if (const int k = trackOf(e); k >= 0 && e.atMs >= nowMs - Span && e.atMs <= nowMs) facts[k].append({double(e.atMs - (nowMs - Span)) / Span, int(e.tone)});
+        for (int k = 0; k < 3; ++k) tracks[k]->tell(facts[k]);
+        look(wantedFrom, wantedTo);
         table->setRowCount(int(entries.size()));
         for (int row = 0; row < entries.size(); ++row) {
             const auto& e = entries[row];
@@ -307,6 +367,41 @@ public:
         }
         table->resizeRowsToContents();
         apply();
+        if (!fresh) return;
+        double tall = 0;
+        for (int row = 0; row < fresh; ++row) if (!table->isRowHidden(row)) tall += table->rowHeight(row);
+        arrival->arrive(QRectF(0, 0, table->viewport()->width(), tall), QColor("#ffad4a"));
+        bool planted[3]{};
+        for (int row = 0; row < fresh; ++row) if (const int k = trackOf(entries[row]); k >= 0 && !std::exchange(planted[k], true) && entries[row].atMs >= nowMs - Span) tracks[k]->plant(double(entries[row].atMs - (nowMs - Span)) / Span, int(entries[row].tone));
+    }
+
+    // ---- Closer: the wheel over a track opens the time around the pointer, one click goes back to the two hours ----
+    void look(double from, double to)
+    {
+        lookFrom = from;
+        lookTo = to;
+        for (auto* track : tracks) track->look(from, to);
+        const auto clock = [&](double at) { return QDateTime::fromMSecsSinceEpoch(endMs - Span + qint64(at * Span)).toLocalTime().toString(to - from < .25 ? "HH:mm:ss" : "HH:mm"); };
+        span->setText(QStringLiteral("%1 \u2192 %2 (local time) \u00b7 green fine \u00b7 amber to watch \u00b7 red problem \u00b7 dotted: not observing").arg(clock(from), clock(to)));
+        whole->setEnabled(wantedFrom > 0 || wantedTo < 1);
+        const int minutes = qRound((to - from) * Span / 60000);
+        caption->setText(whole->isEnabled() ? QStringLiteral("A CLOSER LOOK \u00b7 %1 MINUTES OF THE LAST TWO HOURS").arg(minutes) : QStringLiteral("LAST TWO HOURS \u00b7 EMPTY WHERE HORIZON WAS NOT RUNNING"));
+    }
+    void goTo(double from, double to)
+    {
+        zoomMove.finish();
+        lookedFrom = lookFrom;
+        lookedTo = lookTo;
+        wantedFrom = from;
+        wantedTo = to;
+        whole->setEnabled(from > 0 || to < 1);
+        zoomMove.play(motion::Move);
+    }
+    void zoomAt(double at, int turn)
+    {
+        const double wide = wantedTo - wantedFrom, next = std::clamp(wide * std::pow(.8, turn / 120.), 1. / 24, 1.), held = wantedFrom + at * wide;  // five minutes at the closest
+        const double from = std::clamp(held - at * next, 0., 1 - next);
+        if (next >= .999) goTo(0, 1); else if (next != wide) goTo(from, from + next);
     }
 
     void apply()
@@ -324,7 +419,8 @@ public:
             table->setRowHidden(row, !keep);
             shown += keep;
         }
-        count->setText(QStringLiteral("%1 of %2 event(s)").arg(shown).arg(entries.size()));
+        const auto all = QStringLiteral("%1 event%2").arg(entries.size()).arg(entries.size() == 1 ? "" : "s");
+        count->setText(shown == entries.size() ? all : QStringLiteral("%1 of %2").arg(shown).arg(all));
         setProperty("pgn_timeline_shown", shown);
         moment->setVisible(chosenSlice >= 0);
         if (chosenSlice >= 0) moment->setText(times(chosenFrom) + QString::fromUtf8("  \u2715"));
@@ -395,6 +491,13 @@ public:
     QComboBox* filter{};
     QPushButton* refreshButton{};
     QTableWidget* table{};
+    QPushButton* whole{};
+    QLabel* caption{};
+    screens::RowArrival* arrival{};
+    motion::Motion zoomMove;
+    double lookFrom{0}, lookTo{1}, lookedFrom{0}, lookedTo{1}, wantedFrom{0}, wantedTo{1};
+    QString newest;
+    bool told{};
     QList<TimelineEntry> entries;
     std::function<void()> refresh;
 };

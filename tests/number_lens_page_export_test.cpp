@@ -45,6 +45,7 @@ int number(const char* name, int usual)
 const int Tickets = number("PGN_LENS_TICKETS", 4500);
 int Blocks = number("PGN_LENS_BLOCKS", 401);
 QString genesis(64, 'a');
+bool reading = false; // the lists, the pictures and the windows, instead of the exports
 bool answers = true;  // whether the node answers
 int fallsAt = 0;      // the node stops answering at this block
 int slow = 0;         // milliseconds before each page of tickets
@@ -269,6 +270,86 @@ struct Lens {
     void see(const QString& id) { js("location.hash='#" + id + "'"); wait("!document.getElementById('native-" + id + "').hidden", "The view did not open: " + id); }
 };
 
+// What a reader does with a long list, a picture and the window of a chart.
+void readPages(Lens& lens)
+{
+    const auto text = [&](const QString& code) { return lens.js(code).toString(); };
+    std::cout << "A list of any length" << std::endl;
+    const auto most = lens.js("(()=>{const s=window.pgnScience.store.chain,[t,g]=[...s.byTicket].reduce((a,b)=>b[1].length>a[1].length?b:a);window.busy=t;return g.length})()").toInt();
+    lens.see("ticket-microscope");
+    lens.js("byId('micro-number').value=busy;byId('micro-number').dispatchEvent(new Event('change',{bubbles:true}));const o=[...byId('micro-ticket').options].find(o=>o.value==busy);if(o){byId('micro-ticket').value=busy;byId('micro-ticket').dispatchEvent(new Event('change',{bubbles:true}))}");
+    lens.wait(QStringLiteral("document.querySelector('#native-ticket-microscope .tokens strong').textContent===window.pgnNumber.format(%1)").arg(most), "The ticket with the most gaps is not shown");
+    pause(400);
+    const QString list = "document.querySelector('#native-ticket-microscope .table-scroll table')";
+    require(most > 1000, "The made-up ticket is too short for this test");
+    const int first = lens.js(list + ".querySelectorAll('tr[data-lower]').length").toInt();
+    require(first >= 100 && first <= 400, QStringLiteral("%1 lines are written for a list of %2").arg(first).arg(most));
+    const auto height = lens.js(list + ".offsetHeight").toDouble(), row = lens.js(list + ".querySelector('tr[data-lower]').offsetHeight").toDouble();
+    require(std::abs(height - row * (most + 1)) < row * 3, QStringLiteral("The scroll bar does not have the length of the whole list: %1 for %2 lines of %3").arg(height).arg(most).arg(row));
+    lens.shot("long-list");
+    for (const double part : {0.5, 1.0, 0.2}) {
+        lens.js(QStringLiteral("(()=>{const r=%1.getBoundingClientRect();scrollTo(0,scrollY+r.top+r.height*%2-(%2===1?innerHeight:0))})()").arg(list).arg(part));
+        pause(400);
+        require(lens.js("(()=>{const t=" + list + ",r=t.getBoundingClientRect(),e=document.elementFromPoint(r.x+20,Math.min(innerHeight-20,r.bottom-20));return !!e.closest('tr[data-lower]')})()").toBool(), "The list is empty where the reader is");
+        require(lens.js(list + ".querySelectorAll('tr[data-lower]').length").toInt() <= 400, "The lines left behind stay in the page");
+        if (part == 1.0) {
+            require(text("[..." + list + ".querySelectorAll('tr[data-lower]')].at(-1).cells[0].textContent") == text(QStringLiteral("window.pgnNumber.format(%1)").arg(most)), "The last line is not the last gap");
+            lens.shot("long-list-end");
+        }
+    }
+    lens.see("workbench-live");
+    lens.wait("byId('workbench-rows').children.length>0", "The Workbench is empty");
+    require(lens.js("byId('workbench-rows').closest('table').tBodies.length").toInt() == (lens.js("window.pgnScience.store.chain.gaps.length").toInt() + 99) / 100, "The Workbench does not hold every gap");
+
+    std::cout << "Every picture, enlarged" << std::endl;
+    int pictures = 0;
+    for (const auto& id : text("[...routes.keys()].join(' ')").split(' ')) {
+        if (qEnvironmentVariableIsSet("PGN_LENS_QUICK")) break;
+        lens.js("location.hash='#" + id + "'");
+        pause(700);
+        const QString pane = "[...document.querySelectorAll('.pane')].find(p=>!p.hidden)", keys = "[..." + pane + ".querySelectorAll('[data-enlarge]')].filter(b=>b.offsetWidth)";
+        const auto bare = text("[..." + pane + ".querySelectorAll('svg')].filter(s=>s.clientWidth>=300&&s.clientHeight>=100&&!(s.closest('.viz-scroll')||s).previousElementSibling?.matches('.svg-tools.zoom')).map(s=>s.id||s.getAttribute('aria-label')).join(' ; ')");
+        if (!bare.isEmpty()) std::cout << "  " << id.toStdString() << ", without the key: " << bare.toStdString() << std::endl;
+        const int count = lens.js(keys + ".length").toInt();
+        for (int i = 0; i < count; ++i) {
+            const auto key = keys + QStringLiteral("[%1]").arg(i);
+            const auto before = lens.js("(()=>{const b=" + key + ",h=(b.closest('.svg-tools')||b.closest('[data-plate]').querySelector('.svg-tools.zoom')).nextElementSibling;window.pic=h.matches('svg')?h:h.querySelector('svg');b.scrollIntoView({block:'center'});window.barOfKey=k=>k.closest('.svg-tools')||k.closest('[data-plate]').querySelector('.svg-tools.zoom');window.was=[pic.getBoundingClientRect().height,scrollY];b.click();return was[0]})()").toDouble();
+            pause(60);
+            const auto now = lens.js("(()=>{const k=document.querySelector('[data-enlarge][aria-pressed=true]');if(!k)return [];const h=barOfKey(k).nextElementSibling,s=h.matches('svg')?h:h.querySelector('svg'),r=s.getBoundingClientRect(),v=s.dataset.lensBox?JSON.parse(s.dataset.lensBox):s.getAttribute('viewBox').split(' ').map(Number);return [r.width,r.height,r.width/r.height/(v[2]/v[3])-1,r.left,r.right-innerWidth,k.textContent==='Close'?1:0]})()").toList();
+            require(now.size() == 6 && now[5].toInt() == 1, id + ": the picture is not enlarged");
+            require(std::abs(now[2].toDouble()) < 0.08 && now[3].toDouble() >= -1 && now[4].toDouble() <= 1, id + QStringLiteral(": the picture is cut or bent, %1 × %2").arg(now[0].toDouble()).arg(now[1].toDouble()));
+            if (now[1].toDouble() < before - 1) std::cout << "  " << id.toStdString() << ": " << before << " px high in the page, " << now[1].toDouble() << " enlarged" << std::endl;
+            if (id == "merit-tail" || id == "folded-territory" || id == "gap-heatmap") lens.shot("enlarged-" + id);
+            lens.key(Qt::Key_Escape);
+            require(lens.js("!document.querySelector('.lens-large')&&Math.abs(scrollY-was[1])<2").toBool(), id + ": Escape does not bring the page back where it was");
+            ++pictures;
+        }
+    }
+    std::cout << "  " << pictures << " pictures" << std::endl;
+    require(qEnvironmentVariableIsSet("PGN_LENS_QUICK") || pictures > 25, "Pictures are missing");
+
+    std::cout << "The window of a chart, typed" << std::endl;
+    lens.see("gap-scale");
+    lens.wait("byId('gap-scale-body').dataset.state==='drawn'", "The scale is not drawn");
+    lens.wait("!!document.querySelector('#native-gap-scale .range input')", "The chart has no window bar");
+    lens.js("document.querySelector('#native-gap-scale .range').scrollIntoView({block:'center'})");
+    lens.shot("window-before");
+    const auto ask = [&](const QString& from, const QString& to) {
+        return text("(()=>{const b=document.querySelector('#native-gap-scale .range'),f=n=>b.querySelector('[name='+n+']');document.activeElement.blur();f('x0').value='" + from + "';f('x1').value='" + to +
+                    "';b.querySelector('[data-range-apply]').click();const e=b.querySelector('.range-error'),id=b.dataset.range,w=window.pgnLensChart.window(id).x;return e.hidden?w.map(v=>v.toFixed(2)).join(' '):e.textContent})()");
+    };
+    require(ask("1e16", "1e20") == "16.00 20.00", "1e16 to 1e20: " + ask("1e16", "1e20"));
+    lens.shot("window-1e16-1e20");
+    for (const auto& [from, to] : QList<QPair<QString, QString>>{{"10^17", "2.5 × 10^19"}, {"100000000000000000", "2,5e19"}, {"100,000,000,000,000,000", "25 000 000 000 000 000 000"}, {"1E17", "2.5e+19"}})
+        require(ask(from, to) == "17.00 19.40", from + " to " + to + " gives " + ask(from, to));
+    require(ask("1e20", "1e16").contains("must be below"), "An upside-down window is accepted: " + ask("1e20", "1e16"));
+    require(ask("abc", "1e20").contains("is not a number"), "A word is accepted: " + ask("abc", "1e20"));
+    lens.shot("window-refused");
+    require(ask("0", "1e20").contains("above zero"), "Zero is accepted: " + ask("0", "1e20"));
+    require(ask("1e60", "1e61").contains("nothing to show there"), "A window without data is accepted: " + ask("1e60", "1e61"));
+    require(ask("1e16", "1e20") == "16.00 20.00", "A refused window stays in the way");
+}
+
 void run(const QString& coinbase, const QString& reports)
 {
     Lens lens;
@@ -334,6 +415,20 @@ void run(const QString& coinbase, const QString& reports)
     const auto n = [&](int value) { return lens.js(QStringLiteral("window.pgnNumber.format(%1)").arg(value)).toString(); };
     int gaps = lens.js("window.pgnScience.store.chain.gaps.length").toInt();
     require(gaps == 5 * Blocks, "The made-up chain is not whole");
+    if (reading) return readPages(lens);
+    // PGN_LENS_WALK=all, or the names of some views: how long the page holds still to show each one, how many elements
+    // and rows it then has, and how long it holds still in the two seconds after.
+    if (const auto walk = qEnvironmentVariable("PGN_LENS_WALK"); !walk.isEmpty()) {
+        const auto views = walk == "all" ? lens.js("[...routes.keys()].join(' ')").toString() : QString(walk).replace(',', ' ');
+        for (const auto& id : views.split(' ')) {
+            lens.js("window.took=0;(t=>{location.hash='#" + id + "';requestAnimationFrame(()=>requestAnimationFrame(()=>{window.took=performance.now()-t}))})(performance.now())");
+            lens.wait("window.took>0", "The view is not shown: " + id, 120000);
+            lens.js("window.held=0;(last=>{const f=()=>{const t=performance.now();window.held=Math.max(window.held,t-last);last=t;requestAnimationFrame(f)};window.walking??=(f(),1)})(performance.now())");
+            pause(2000);
+            std::cout << "  " << lens.js("(()=>{const p=[...document.querySelectorAll('.pane')].find(p=>!p.hidden);return [Math.round(window.took),'ms, then',Math.round(window.held),'ms |',p.id.slice(7),p.querySelectorAll('*').length,'elements',p.querySelectorAll('tr').length,'rows'].join(' ')})()").toString().toStdString() << std::endl;
+        }
+        return;
+    }
 
 #ifdef Q_OS_WIN
     // The same preparation of the comparisons, timed here on as many gaps: the window must not wait for it.
@@ -662,11 +757,14 @@ int main(int argc, char** argv)
         QFile coinbase(QString::fromLocal8Bit(argv[1]));
         require(coinbase.open(QIODevice::ReadOnly), "No recorded block");
         const auto reports = QString::fromLocal8Bit(argv[2]);
+        reading = argc > 3 && !qstrcmp(argv[3], "reading");
+        if (reading) Blocks = 4001; // one ticket then holds as many gaps: a long list
         QFile report(reports + "/" + QDir(reports).entryList(QDir::Dirs | QDir::NoDotAndDotDot).value(0) + "/network-report.json");
         require(report.open(QIODevice::ReadOnly), "No report of this computer");
         genesis = QJsonDocument::fromJson(report.readAll()).object().value("body").toObject().value("genesis").toString();
         run(QJsonDocument::fromJson(coinbase.readAll()).object().value("coinbase_hex").toString(), reports);
-        std::cout << "PASS number lens page export: mouse, keyboard, filters, double click, cancel, no node, new block, empty source and small window" << std::endl;
+        if (reading) std::cout << "PASS number lens page reading: a long list, every picture enlarged, the window typed" << std::endl;
+        else std::cout << "PASS number lens page export: mouse, keyboard, filters, double click, cancel, no node, new block, empty source and small window" << std::endl;
     } catch (const std::exception& failure) {
         std::cout << "FAIL number lens page export: " << failure.what() << std::endl;
         result = 1;

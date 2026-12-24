@@ -23,6 +23,7 @@
 #include "science/own_reports.h"
 #include "science/published_gaps_json.h"
 #include "ui/number_lens_bridge.h"
+#include "ui/node_presence.h"
 #include "ui/xlsx_file.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/revealed_corpus.h"
@@ -176,7 +177,7 @@ protected:
             [owner, genesis](science::OwnReportScan scan, QString error) {
                 if (!owner) return;
                 if (!error.isEmpty())
-                    owner->present({{"channel", "declared"}, {"status", "unavailable"}, {"error", error.left(300)}});
+                    owner->present({{"channel", "declared"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 else
                     owner->present(science::ownListPacket(scan, genesis));
             });
@@ -186,7 +187,7 @@ protected:
         extra.insert("channel", "extremes");
         extra.insert("source", source);
         extra.insert("status", status);
-        if (!error.isEmpty()) extra.insert("error", error.left(300));
+        if (!error.isEmpty()) extra.insert("error", NodePresence::plain(error).left(300));
         present(extra);
         // Gaps already on screen stay there while the newest blocks are read (Alex, 23 Dec 2026).
         if (source == QStringLiteral("chain") && gapsShown_) return;
@@ -626,9 +627,9 @@ protected:
             [owner](science::PublishedGapSnapshot snapshot, QString error) {
                 if (!owner) return;
                 owner->presentReading("gaps", false);
-                owner->releaseExports("published-", error);
+                owner->releaseExports("published-", NodePresence::plain(error));
                 if (!error.isEmpty()) {
-                    owner->presentExtremes("chain", "unavailable", error);
+                    owner->presentExtremes("chain", "unavailable", NodePresence::plain(error));
                     // The blocks read before the node fell silent, or those a reorganisation left, are shown.
                     if (snapshot.height && snapshot.tip != owner->shownGaps_.tip) owner->presentGaps(snapshot);
                     owner->askAgain(owner->gapsAgain_, owner->gapsTimer_, &LensHost::readChainExtremes, 10000);
@@ -663,7 +664,7 @@ protected:
                 owner->busy_ = false;
                 owner->presentReading("registry", false);
                 if (error.isEmpty()) error = QStringLiteral("Verified ticket registry unavailable");
-                owner->present({{"status", "unavailable"}, {"error", error.left(300)}});
+                owner->present({{"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 owner->askAgain(owner->atlasAgain_, owner->atlasTimer_, &LensHost::refresh);
                 return;
             }
@@ -742,12 +743,12 @@ protected:
             owner->presentReading("reports", false);
             if (!error.isEmpty() || snapshot.value("schema") != "PGN_NUMBER_LENS_DISCLOSURES_V1") {
                 if (error.isEmpty()) error = QStringLiteral("The revealed reports could not be verified");
-                owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", error.left(300)}});
+                owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
-                    owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + error);
+                    owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + NodePresence::plain(error));
                 owner->disclosed_.invalidate();
-                owner->releaseExports("disclosures-", error);
-                if (owner->chainWaiting_) owner->releaseExports("published-", error);
+                owner->releaseExports("disclosures-", NodePresence::plain(error));
+                if (owner->chainWaiting_) owner->releaseExports("published-", NodePresence::plain(error));
                 owner->askAgain(owner->disclosuresAgain_, owner->disclosuresTimer_, &LensHost::refreshDisclosures);
                 return;
             }
@@ -858,7 +859,7 @@ private:
             if (!error.isEmpty()) {
                 const auto gaps = gapIndex_ ? gapIndex_->snapshot() : science::PublishedGapSnapshot{};
                 const qint64 height = family == "published-" ? gaps.gaps.isEmpty() ? 0 : gaps.height : snapshot_.value("height").toInteger();
-                present(about(ask, "failed", {{"held", height}, {"error", QStringLiteral("the newest blocks could not be read (%1)").arg(error.left(200))}}));
+                present(about(ask, "failed", {{"held", height}, {"error", QStringLiteral("the newest blocks could not be read (%1)").arg(NodePresence::plain(error).left(200))}}));
                 continue;
             }
             // Out of the reader's own answer: choosing the file waits for the user.

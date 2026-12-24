@@ -1,5 +1,6 @@
 #pragma once
 #include "social/social_timeline.h"
+#include "ui/motion.h"
 #include "ui/social_message_delegate.h"
 #include "ui/social_entry_delegate.h"
 #include <QListWidget>
@@ -12,6 +13,7 @@
 #include <QShowEvent>
 #include <QTimer>
 #include <QWheelEvent>
+#include <QGraphicsOpacityEffect>
 #include <functional>
 
 namespace pgn::ui {
@@ -43,7 +45,91 @@ class SocialChatList final:public QListWidget {
     // The rows shown stop before the latest message: the reader went far back and the newest rows were let go
     // (Alex, 23 Dec 2026: long conversations, as in Discord). The bottom of the list is then not the latest message.
     bool away_{},holdNext_{};
-    void showPill(){if(!pill_)return;pill_->setText(QString::fromUtf8(away_?"↓  Latest messages":"↓  New messages"));pill_->setVisible(unseen_||away_);placePill();}
+    void showPill(){if(!pill_)return;pill_->setText(QString::fromUtf8(away_?"↓  Latest messages":"↓  New messages"));const bool came=!pill_->isVisible()&&(unseen_||away_);pill_->setVisible(unseen_||away_);placePill();
+        if(!came||!motion::Motion::possible(pill_))return;   // it fades in; a click on it already works
+        if(!pillIn_){pillIn_=new motion::Motion(pill_);
+            pillIn_->onStep=[this]{if(auto* fade=static_cast<QGraphicsOpacityEffect*>(pill_->graphicsEffect()))fade->setOpacity(pillIn_->at());};
+            pillIn_->onDone=[this]{pill_->setGraphicsEffect(nullptr);};}
+        auto* fade=new QGraphicsOpacityEffect(pill_);fade->setOpacity(0);pill_->setGraphicsEffect(fade);pillIn_->play(200);}
+    motion::Motion* pillIn_{};
+    // ---- What just came, shown once (Alex, 24 Dec 2026, choice 43A). The rows take their final place at once, as before:
+    // the view shows its picture from just before, which goes up and lets the new ones in from below. Twenty at once go
+    // up together. With the pointer over the conversation nothing slides: the new rows appear where they are.
+    static constexpr int RiseMs=420,SettleMs=300;
+    motion::Motion* came_{};QPixmap before_,after_;bool live_{},arriving_{},photo_{};
+    QStringList fresh_;QString keptOwn_;QString anchorId_;int anchorTop_{};QPoint pushed_;   // how far the old rows go up, and where the new ones begin
+    QListWidgetItem* rowOf(const QString& id)const{for(int r=count()-1;r>=0;--r)if(item(r)->data(Qt::UserRole).toString()==id)return item(r);return nullptr;}
+    bool sliding()const{return !before_.isNull();}
+    bool pointerInside()const{return viewport()->rect().contains(viewport()->mapFromGlobal(QCursor::pos()));}
+    QPixmap picture(){QScopedValueRollback<bool> guard(photo_,true);return viewport()->grab();}
+    QRect cameArea()const{
+        if(sliding())return viewport()->rect();
+        QRect area;for(const auto& id:fresh_)if(auto* row=rowOf(id))area|=visualItemRect(row);
+        if(auto* row=rowOf(keptOwn_))area|=visualItemRect(row);
+        return area&viewport()->rect();}
+    void endCame(){if(arriving_){arriving_=false;forgetCame();viewport()->update();}if(came_)came_->finish();}
+    void forgetCame(){before_=after_={};fresh_.clear();keptOwn_.clear();}
+    // Which rows of this change are news: those that follow everything already there, and the reader's own message when
+    // the node keeps it. Older pages, a corrected message or a card found further up move nothing.
+    void announce(const social::TimelinePatch& patch,const QVector<social::TimelineRow>& rows){
+        endCame();
+        if(!live_||patch.rebuild||holdNext_||away_||!followingLatest()||!search_.isEmpty()||!motion::Motion::possible(viewport()))return;
+        QStringList leaving;for(const int index:patch.remove){const auto row=item(index)->data(MessageRowRole).value<social::TimelineRow>();if(row.id.startsWith("pending:"))leaving<<row.body;}
+        bool cards=false;for(int r=0;r<count()&&!cards;++r)cards=item(r)->data(MessageRowRole).value<social::TimelineRow>().kind==social::TimelineRow::Kind::Card;
+        const QSet<int> added(patch.insert.begin(),patch.insert.end());bool waitingBelow=false;
+        for(int index=int(rows.size())-1;index>=0;--index){const auto& row=rows[index];
+            if(!added.contains(index)){if(row.id.startsWith("pending:")){waitingBelow=true;continue;}break;}
+            if(row.kind==social::TimelineRow::Kind::Card&&!cards)continue;   // the first cards read are no news
+            if(row.own&&leaving.contains(row.body)){keptOwn_=row.id;continue;}
+            fresh_.prepend(row.id);}
+        if(fresh_.isEmpty()&&keptOwn_.isEmpty())return;
+        const bool atEnd=verticalScrollBar()->maximum()-verticalScrollBar()->value()<=2;
+        if(!fresh_.isEmpty()&&keptOwn_.isEmpty()&&!waitingBelow&&atEnd&&!pending_&&!pointerInside()){
+            int first=count();anchorId_.clear();   // the first row wholly on screen tells how far the others go up
+            for(int r=count()-1;r>=0;--r){const auto rect=visualItemRect(item(r));if(rect.bottom()<0)break;if(!item(r)->isHidden()&&rect.top()>=0){first=r;anchorId_=item(r)->data(Qt::UserRole).toString();anchorTop_=rect.top();}}
+            // Rows let go far above change nothing on screen; one that leaves the screen has no place in this picture.
+            if(std::all_of(patch.remove.begin(),patch.remove.end(),[&](int index){return index<first;}))before_=picture();}
+        arriving_=true;}
+    void rise(){
+        if(!arriving_)return;
+        arriving_=false;
+        if(!motion::Motion::possible(viewport())){forgetCame();return;}
+        if(!came_){came_=new motion::Motion(viewport(),[this]{return cameArea();});came_->onDone=[this]{const auto area=cameArea();forgetCame();viewport()->update(area);};}
+        if(sliding()){
+            after_=picture();const int high=viewport()->height();auto* first=rowOf(fresh_.first());auto* anchor=rowOf(anchorId_);
+            pushed_={anchor?qBound(0,anchorTop_-visualItemRect(anchor).top(),high):high,first?qBound(0,visualItemRect(first).top(),high):0};
+            came_->play(RiseMs);
+        }else came_->play(SettleMs,QEasingCurve::Linear);}
+    void showEvents(QPaintEvent* event){
+        if(sliding()){   // the picture before goes up, the new rows come from under it
+            QPainter p(viewport());p.setClipRegion(event->region());const double at=came_&&came_->moving()?came_->at():0;const int high=viewport()->height();
+            p.fillRect(viewport()->rect(),SocialDark::color(SocialDark::Base));p.drawPixmap(QPointF(0,-pushed_.x()*at),before_);
+            if(after_.isNull())return;
+            const int top=pushed_.y();const double scale=after_.devicePixelRatio(),down=motion::between(high-top,0,at);
+            p.fillRect(QRectF(0,top+down,viewport()->width(),high-top),SocialDark::color(SocialDark::Base));
+            p.drawPixmap(QRectF(0,top+down,viewport()->width(),high-top),after_,QRectF(0,top*scale,viewport()->width()*scale,(high-top)*scale));return;}
+        QListWidget::paintEvent(event);
+        if(!came_||!came_->moving())return;
+        // A new row appears; the reader's own message, pale while it was on its way, takes its full colours.
+        QPainter p(viewport());p.setClipRegion(event->region());const double left=1-came_->at();
+        for(const auto& id:fresh_)if(auto* row=rowOf(id))p.fillRect(visualItemRect(row),SocialDark::color(SocialDark::Base,qRound(255*left)));
+        if(auto* row=rowOf(keptOwn_))p.fillRect(visualItemRect(row),SocialDark::color(SocialDark::Base,qRound(115*left)));}
+    // The reactions that this change brings (choice 44A).
+    motion::Motion* reacted_{};QSet<QString> reactedRows_;
+    QVector<SocialMessageDelegate::ReactionMove> reactionMoves(const social::TimelineRow& old,const social::TimelineRow& now)const{
+        QVector<SocialMessageDelegate::ReactionMove> out;
+        if(!live_||old.kind!=social::TimelineRow::Kind::Message||now.kind!=old.kind)return out;
+        for(const auto& r:now.reactions){const social::Reaction* was=nullptr;for(const auto& o:old.reactions)if(o.id==r.id)was=&o;
+            if(was&&was->selected==r.selected&&was->count==r.count)continue;
+            out.append({now.id,r.id,was?was->count.value_or("1"):QString{},!was,r.selected&&(!was||!was->selected),was&&was->selected});}
+        return out;}
+    void showReactions(QVector<SocialMessageDelegate::ReactionMove> moves){
+        if(!messages_||moves.isEmpty()||!motion::Motion::possible(viewport()))return;
+        if(!reacted_){reacted_=new motion::Motion(viewport(),[this]{QRect area;for(const auto& id:reactedRows_)if(auto* row=rowOf(id))area|=visualItemRect(row);return area&viewport()->rect();});
+            reacted_->onStep=[this]{messages_->setMovedAt(reacted_->at()*SocialMessageDelegate::ReactionMs);for(const auto& id:reactedRows_)if(auto* row=rowOf(id))viewport()->update(visualItemRect(row));};}
+        reacted_->finish();reactedRows_.clear();for(const auto& move:moves)reactedRows_.insert(move.message);
+        messages_->setMoved(std::move(moves));reacted_->play(SocialMessageDelegate::ReactionMs,QEasingCurve::Linear);}
+    motion::Motion* lit_{};bool dimming_{};QString litId_;   // the message reached by a jump
     Bookmark capture()const{
         // An empty list is at its latest message, whatever its scroll bar still says of the channel left (Alex 20 Dec 2026, 22:55:
         // golds and every channel opened at the top).
@@ -70,7 +156,7 @@ class SocialChatList final:public QListWidget {
         QTimer::singleShot(0,this,[this,token]{if(token!=revision_||!isVisible())return;apply();
             // Let viewport/scrollbar geometry changes finish before accepting a
             // position as stable. A newer update/channel invalidates both jobs.
-            QTimer::singleShot(0,this,[this,token]{if(token!=revision_||!isVisible())return;apply();pending_=false;desired_=capture();if(desired_.bottom)unseen(false);});
+            QTimer::singleShot(0,this,[this,token]{if(token!=revision_||!isVisible())return;apply();pending_=false;desired_=capture();if(desired_.bottom)unseen(false);rise();});
         });
     }
     SocialMessageDelegate* messages_{};QPoint pressed_;
@@ -84,10 +170,12 @@ class SocialChatList final:public QListWidget {
         if(pointed_.isValid())viewport()->update(visualRect(pointed_));if(now.isValid())viewport()->update(visualRect(now));pointed_=now;}
     QString replyAt(const QPoint& point)const{const auto index=indexAt(point);return messages_&&index.isValid()&&messages_->replyRect(optionAt(index),index).contains(point)?SocialMessageDelegate::row(index).replyTo:QString{};}
 protected:
-    void mouseMoveEvent(QMouseEvent* event)override{QListWidget::mouseMoveEvent(event);point(event->pos());
+    void paintEvent(QPaintEvent* event)override{if(photo_)QListWidget::paintEvent(event);else showEvents(event);}
+    // The pointer comes over the conversation while it goes up: it is at its place at once, nothing moves under the pointer.
+    void mouseMoveEvent(QMouseEvent* event)override{if(sliding())endCame();QListWidget::mouseMoveEvent(event);point(event->pos());
         const bool hand=toolAt(event->pos())!=SocialMessageDelegate::NoTool||!reactionAt(event->pos()).isEmpty()||!linkAt(event->pos()).isEmpty()||!replyAt(event->pos()).isEmpty();
         if(hand!=(viewport()->cursor().shape()==Qt::PointingHandCursor))viewport()->setCursor(hand?Qt::PointingHandCursor:Qt::ArrowCursor);}
-    void mousePressEvent(QMouseEvent* event)override{pressed_=event->pos();QListWidget::mousePressEvent(event);}
+    void mousePressEvent(QMouseEvent* event)override{if(sliding())endCame();pressed_=event->pos();QListWidget::mousePressEvent(event);}
     void mouseReleaseEvent(QMouseEvent* event)override{QListWidget::mouseReleaseEvent(event);
         if(event->button()!=Qt::LeftButton||(event->pos()-pressed_).manhattanLength()>4)return;
         if(const auto tool=toolAt(event->pos());tool!=SocialMessageDelegate::NoTool){if(toolActivated)toolActivated(indexAt(event->pos()).data(Qt::UserRole).toString(),tool,event->pos());return;}
@@ -98,10 +186,10 @@ protected:
     void leaveEvent(QEvent* event)override{QListWidget::leaveEvent(event);point({-1,-1});}
     // The pointer leaves the messages themselves (their viewport): nothing is under it any more.
     bool viewportEvent(QEvent* event)override{if(event->type()==QEvent::Leave)point({-1,-1});return QListWidget::viewportEvent(event);}
-    void resizeEvent(QResizeEvent* event)override{QListWidget::resizeEvent(event);placePill();settle();}
+    void resizeEvent(QResizeEvent* event)override{endCame();QListWidget::resizeEvent(event);placePill();settle();}
     void showEvent(QShowEvent* event)override{QListWidget::showEvent(event);settle();}
-    void wheelEvent(QWheelEvent* event)override{++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
-    void keyPressEvent(QKeyEvent* event)override{++revision_;pending_=false;QListWidget::keyPressEvent(event);remember();}
+    void wheelEvent(QWheelEvent* event)override{endCame();++revision_;pending_=false;QListWidget::wheelEvent(event);remember();}
+    void keyPressEvent(QKeyEvent* event)override{endCame();++revision_;pending_=false;QListWidget::keyPressEvent(event);remember();}
 public:
     // While searching, a found message is read alone: show its header (avatar, name, time) even when it was grouped
     // under its author's previous message. Clearing the search puts the conversation's grouping back.
@@ -120,9 +208,19 @@ public:
     std::function<void(QString)> foundActivated;   // a message found by search was clicked
     // The message reached from a result glows for a moment.
     void flash(const QString& id){
-        for(int row=0;row<count();++row){auto* entry=item(row);if(entry->data(Qt::UserRole).toString()!=id)continue;entry->setData(JumpedRole,true);
-            QTimer::singleShot(2600,this,[this,id]{for(int r=0;r<count();++r)if(item(r)->data(Qt::UserRole).toString()==id)item(r)->setData(JumpedRole,{});});return;}
+        for(int row=0;row<count();++row){auto* entry=item(row);if(entry->data(Qt::UserRole).toString()!=id)continue;entry->setData(JumpedRole,true);litId_=id;light(false);
+            QTimer::singleShot(2600,this,[this,id]{if(id==litId_)light(true);else if(auto* row=rowOf(id))row->setData(JumpedRole,{});});return;}
     }
+    // It lights up and goes out softly instead of at once.
+    void light(bool out){
+        if(!lit_){lit_=new motion::Motion(viewport());
+            lit_->onStep=[this]{const double at=lit_->at();if(messages_)messages_->setGlow(dimming_?1-at:at);if(auto* row=rowOf(litId_))viewport()->update(visualItemRect(row));};
+            lit_->onDone=[this]{if(!dimming_)return;if(auto* row=rowOf(litId_))row->setData(JumpedRole,{});litId_.clear();if(messages_)messages_->setGlow(1);};}
+        dimming_=out;lit_->play(200);}
+    // The conversation on screen is the one the node gave: what comes from now on is news. Until then (a change of
+    // channel, the messages kept from last time, the first answer) nothing moves.
+    void goLive(){live_=true;}
+    motion::Motion* arrival()const{return came_;}motion::Motion* reactions()const{return reacted_;}   // for a test, that looks at one instant
     std::function<void(bool)> unseenChanged;
     std::function<void(QString)> linkActivated;   // a web address was clicked; the owner asks before opening it
     // One of the actions shown on the message under the pointer was clicked: which message, which action, where.
@@ -159,8 +257,8 @@ public:
         setResizeMode(QListView::Adjust);setLayoutMode(QListView::SinglePass);setUniformItemSizes(false);
         connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{remember();});
         connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this]{if(!updating_&&!applying_)settle();});
-        connect(verticalScrollBar(),&QScrollBar::sliderPressed,this,[this]{++revision_;pending_=false;});
-        connect(verticalScrollBar(),&QScrollBar::actionTriggered,this,[this]{if(!applying_){++revision_;pending_=false;}});
+        connect(verticalScrollBar(),&QScrollBar::sliderPressed,this,[this]{endCame();++revision_;pending_=false;});
+        connect(verticalScrollBar(),&QScrollBar::actionTriggered,this,[this]{if(!applying_){endCame();++revision_;pending_=false;}});
     }
     void beginUpdate(){if(!pending_)desired_=capture();if(holdNext_)desired_.bottom=false;++revision_;updating_=true;pending_=true;}
     void endUpdate(){updating_=false;holdNext_=false;if(followNext_&&!away_){desired_.bottom=true;followNext_=false;unseen(false);}settle();}
@@ -173,7 +271,7 @@ public:
     void followPublished(){followNext_=true;}
     bool followingLatest()const{return !away_&&(desired_.bottom||followNext_);}
     void jumpToLatest(){desired_.bottom=true;followNext_=false;unseen(false);settle();}
-    void resetConversation(){++revision_;pending_=false;updating_=false;followNext_=false;holdNext_=false;desired_={};desired_.bottom=true;setAway(false);unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
+    void resetConversation(){endCame();live_=false;++revision_;pending_=false;updating_=false;followNext_=false;holdNext_=false;desired_={};desired_.bottom=true;setAway(false);unseen(false);context_=false;setProperty("pgn_chat_anchor_unavailable",false);
         {QSignalBlocker block(this);clear();}keys_.clear();}
     // The floating "new messages" pill, over the bottom of the conversation.
     QPushButton* newMessagesPill(){
@@ -188,6 +286,8 @@ public:
     bool setRows(const QVector<social::TimelineRow>& rows,const std::function<void()>& inside={}){
         auto patch=keys_.size()==count()?social::timelinePatch(keys_,rows):social::TimelinePatch{true,{},{},{}};
         if(patch.empty())return false;
+        announce(patch,rows);
+        QVector<SocialMessageDelegate::ReactionMove> reacted;
         beginUpdate();
         {QSignalBlocker block(this);
          if(patch.rebuild){
@@ -197,10 +297,10 @@ public:
          }else{
              for(const int index:patch.remove){delete takeItem(index);keys_.remove(index);}
              for(const int index:patch.insert){auto* item=new QListWidgetItem;fill(item,rows[index]);insertItem(index,item);keys_.insert(index,{rows[index].id,rows[index].stamp()});}
-             for(const int index:patch.update){fill(item(index),rows[index]);keys_[index].stamp=rows[index].stamp();}
+             for(const int index:patch.update){reacted+=reactionMoves(item(index)->data(MessageRowRole).value<social::TimelineRow>(),rows[index]);fill(item(index),rows[index]);keys_[index].stamp=rows[index].stamp();}
          }}
         if(inside)inside();
-        endUpdate();return true;
+        endUpdate();showReactions(std::move(reacted));return true;
     }
 };
 }

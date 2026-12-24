@@ -82,6 +82,9 @@ public:
     qint64 begin(const JournalPayment& payment);
     // It left. `guessed`: the transaction was matched by its amount and its hour; the wallet did not name it.
     bool settle(qint64 id, const QString& txid, bool guessed = false);
+    // The same payment with a higher fee took the place of its first version (or the first one arrived after all): its line,
+    // its fee and its note follow. False: this payment is not in the list, or the file is held; the history says it again.
+    bool replaced(const QString& former, const QString& txid, std::optional<qint64> fee);
     void drop(qint64 id);                        // the wallet refused it: nothing left
     void writeOwed();                            // those of the two above that a held file refused; at each reading of the wallet
     QList<JournalPayment> unanswered(const QString& wallet) const;
@@ -106,6 +109,7 @@ public:
 
     // A note on any transaction, received or sent.
     QString note(const QString& txid) const { return notes_.value(txid); }
+    const QHash<QString, QString>& notes() const { return notes_; }
     bool setNote(const QString& txid, const QString& text);
 
 private:

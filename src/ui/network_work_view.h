@@ -10,11 +10,13 @@
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/empty_hint.h"
+#include "ui/nearest_tickets.h"
 #include "ui/evidence_value_delegate.h"
 #include "ui/fact_line.h"
 #include "ui/node_presence.h"
 #include "ui/public_report_name.h"
 #include "ui/coverage_banner.h"
+#include "ui/ticket_table_motion.h"
 #include "ui/table_pager.h"
 #include "ui/ticket_atlas_view.h"
 #include "ui/ticket_table_bar.h"
@@ -215,7 +217,7 @@ private:
     bool auditRefreshPending_{},selectionDismissed_{};
     StageSwitches* stages_{};QSet<QString> hiddenStages_; // Stages switched off above the table, for this session only.
     QStringList prefetch_;bool prefetchBusy_{};quint64 prefetchGeneration_{},selectionGeneration_{};QString seekRequest_;bool revealRequested_{};
-    TicketAtlasView* atlas_{};CoverageBanner* coverage_{};
+    TicketAtlasView* atlas_{};CoverageBanner* coverage_{};TicketTableMotion* moves_{};
     QSplitter *content_{},*workspace_{};
     static constexpr int PageRows=100;
     TablePager* pager_{};QLabel* pageTotal_{};
@@ -604,6 +606,8 @@ private:
     }
     void showPage(int offset){
         if(offset==offset_)return;
+        // The page kept is the first one: the others are read once the node answers.
+        if(!keptPage_.isEmpty()&&snapshot_==keptPage_){presentPages();return;}
         offset_=offset;
         presentPages();
         refresh();
@@ -723,6 +727,10 @@ private:
             const auto block=group(*from);auto to=from+1;while(to!=leases.end()&&group(*to)==block)++to;
             if(block>=0)std::stable_sort(from,to,[&](const QJsonObject& a,const QJsonObject& b){return hour(a)>hour(b);});
             from=to;}
+        // What moves is what changed in the same view (Alex, 24 Dec 2026).
+        QHash<QString,qint64> issuedAt;for(const auto& lease:leases)issuedAt.insert(lease.value("request").toString(),lease.value("issued_time").toInteger());
+        moves_->before(QStringList{QString::number(mine_),QString::number(offset_),query,QString::number(exactReady*2+exactSummary),QStringList(hiddenStages_.cbegin(),hiddenStages_.cend()).join(','),display.value("genesis").toString()}.join('/'),
+                       (keptPage_.isEmpty()||snapshot_!=keptPage_)&&!(provisionalPage&&provisionalPage()),std::move(issuedAt));
         int renderedRows=0,withoutHour=0;QJsonArray railStages;
         // The reports and audits of each ticket are found once for the page. Every row read them all again, five times:
         // 50 000 rows read to draw 100 (Alex, 22 Dec 2026: the window held at each drawing).
@@ -819,7 +827,8 @@ private:
         askWaitingRosettes(display);
         rowsWithoutHour_=withoutHour;
         table_->setRowCount(renderedRows);
-        if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString());
+        if(atlas_)atlas_->setTableStages(railStages,display.value("genesis").toString(),
+            !mine_&&number.isEmpty()&&query.isEmpty()&&hiddenStages_.isEmpty()&&offset_==0);
         // Sorting again re-lays every row out: only when a row came or went or a value of the sorted column changed.
         const bool touched=tableWrites_!=writes||rowsBefore!=renderedRows;
         if(sorting){if(touched&&(sortedWrites_!=sortedWrites||rowsBefore!=renderedRows))table_->setSortingEnabled(true);
@@ -829,6 +838,7 @@ private:
         if(!selectedVisible)table_->clearSelection();
         table_->verticalScrollBar()->setValue(scroll);
         table_->setUpdatesEnabled(true);
+        moves_->after();
         searchProgress_->setActive(exactLookup&&!exactReady&&renderedRows==0);
         presentPages();
         if(exactSummary)summary_->setFacts(QString("Loading details for Ticket %1…").arg(number));
@@ -842,6 +852,7 @@ private:
             summary_->setFacts(QString("At least %1 tickets on the network").arg(totalTickets()));
         else summary_->setFacts(hiddenStages_.isEmpty()&&query.isEmpty()?QString("%1 tickets on the network").arg(totalTickets()):QString("%1 shown · %2 tickets").arg(table_->rowCount()).arg(totalTickets()));
         if(stale_)tellStale();
+        else if(!keptPage_.isEmpty()&&snapshot_==keptPage_&&!mine_&&query.isEmpty()&&hiddenStages_.isEmpty())tellKept();
         tellEmpty(exactLookup&&!exactReady?QString{}: // the search line is moving
             exactReady&&!exactError_.isEmpty()?NodePresence::plain(exactError_):
             mine_&&exactReady?QString("Ticket %1 is not one of yours.\nAll tickets looks for it on the whole network.").arg(number):
@@ -850,6 +861,15 @@ private:
             !hiddenStages_.isEmpty()?QString("No ticket of this page is at a stage you show.\nPress a stage above to show it again."):
             mine_?QString("No ticket of yours yet.\nStart mining in tab 01: each ticket you take shows here, with its two audits."):
             QString("No ticket yet on this network."));
+        offerNearest(number,exactReady&&exactError_.isEmpty()&&!renderedRows);
+    }
+    // A ticket nobody has: the closest ones that exist are offered instead.
+    NearestTickets* nearest_{};
+    void offerNearest(const QString& number,bool absent){
+        if(!absent){nearest_->clear();return;}
+        QStringList here;
+        for(const auto& entry:snapshot_.value("leases").toArray()){const auto lease=entry.toObject();if(!mine_||myLease(snapshot_,lease))here.append(lease.value("ticket_number").toString());}
+        nearest_->offer(number,snapshot_.value("bestblockhash").toString(),here,mine_);
     }
     // An empty table says why it is empty and what to do.
     void tellEmpty(const QString& words){if(!tableHint_)return;tableHint_->setText(words);tableHint_->refresh();}
@@ -1062,10 +1082,17 @@ private:
         waitingHead_=true;
         // A node that is not there is said in plain words; nothing keeps turning for it.
         const auto trouble=nodeTrouble?nodeTrouble():QString{};
+        if(trouble.isEmpty()&&!snapshot_.isEmpty()){tellKept();return true;}
         summary_->setFacts(trouble.isEmpty()?QString("Waiting for the latest tickets"):QString(trouble).replace(", ",QString::fromUtf8(" \u00b7 ")),{},
             trouble.isEmpty()||snapshot_.isEmpty()?QString{}:QString("The last tickets known are shown."));
         tellEmpty(trouble.isEmpty()?QString("The tickets appear as soon as the node has the latest block."):trouble+".");
         return true;
+    }
+    // What was on the screen before closing: the same count, and the hour it was true under the pointer (Alex, 24 Dec 2026).
+    void tellKept(){
+        const auto at=snapshot_.value("seen_at").toInteger();const bool counted=snapshot_.contains("active_lease_count")||snapshot_.contains("ticket_count_minimum");
+        summary_->setFacts((counted?QString(partialTickets()?"At least %1 tickets on the network":"%1 tickets on the network").arg(totalTickets()):QString("Last tickets known"))+QString::fromUtf8(" \u00b7 updating"),{},
+            at>0?QString("Last tickets known, as of %1.").arg(leaseDateText(at,leaseLocalZone())):QString{});
     }
     // The rows on the screen are older than the last reading: said until one succeeds. A number looked up keeps its own words.
     bool stale_{};int failedReads_{};QString staleWhy_;
@@ -1150,7 +1177,8 @@ private:
         QTimer::singleShot(0,this,[this]{refreshQueued_=false;refresh();});
     }
     void refresh(bool retryExact=false){
-        if(busy_||waitingForHead())return;
+        // The rosettes found come from a file of this computer: they need no answer of the node either.
+        if(busy_)return;if(waitingForHead()){if(!snapshot_.isEmpty())askWaitingRosettes(waitingPage_);return;}
         if(mine_&&ownScript_.isEmpty()){summary_->setFacts("Mining identity unavailable");tellEmpty("Your mining identity is not known yet.\nIt comes with the first start of mining, in tab 01.");return;}
         busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
         const int page=offset_;const auto generation=scopeGeneration_;
@@ -1246,7 +1274,7 @@ public:
         if(!snapshot_.isEmpty()||mine_||offset_!=0||page.value("leases").toArray().isEmpty())return;
         keptPage_=snapshot_=page;renderedOffset_=0;
         render();
-        summary_->setFacts("Last tickets known \u00b7 updating");
+        tellKept();
     }
     void observeAuditRows(const QJsonArray& rows){
         if(rows==observedAuditRows_)return;
@@ -1335,12 +1363,15 @@ public:
         search_->addAction(searchGlass(),QLineEdit::LeadingPosition);
         scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new FactLine;summary_->setObjectName("pgn-work-summary");summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
+        const auto nearestReader=atlas;
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");tableHint_=new EmptyHint(table_,"The tickets appear as soon as the node answers.");
+        nearest_=new NearestTickets(table_->viewport(),tableHint_,nearestReader);nearest_->onTicket=[this](const QString& number){search_->setText(number);};
         connect(table_->model(),&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& from,const QModelIndex& to){++tableWrites_;
             const int sorted=table_->horizontalHeader()->sortIndicatorSection();if(sorted>=from.column()&&sorted<=to.column())++sortedWrites_;});
         for(const auto signal:{&QAbstractItemModel::rowsInserted,&QAbstractItemModel::rowsRemoved})connect(table_->model(),signal,this,[this]{++tableWrites_;++sortedWrites_;});
+moves_=new TicketTableMotion(table_);moves_->coinsRead=[this](const QString& number){return ticketRewards_.contains(number);};
 searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->setObjectName("pgn-work-search-progress");table_->setHorizontalHeaderLabels({"Ticket","Owned interval","Audit 1","Audit 2","Stage","Issued","Expires"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);table_->verticalHeader()->setMinimumSectionSize(22);table_->verticalHeader()->hide();table_->setWordWrap(false);table_->setItemDelegateForColumn(0,new GapRosetteDelegate(table_));{const int badge=std::clamp(table_->verticalHeader()->defaultSectionSize()-2,10,20);table_->setIconSize({std::max(9,badge*24/28),badge});}table_->setItemDelegateForColumn(2,new AuditSlotDelegate(table_));table_->setItemDelegateForColumn(3,new AuditSlotDelegate(table_));table_->installEventFilter(this);table_->viewport()->installEventFilter(this);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setAlternatingRowColors(true);table_->setShowGrid(false);table_->verticalHeader()->setDefaultSectionSize(24);table_->horizontalHeader()->setFixedHeight(28);table_->setItemDelegateForColumn(4,new TicketStageDelegate(table_));table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         // Same look as the first tab's tables (Alex, 13 Dec 2026): rounded frame, no grid, alternate rows, a short readable header.
         table_->setStyleSheet("QTableWidget#pgn-network-ticket-table{font:12px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;border:1px solid #17434d;border-top:0;border-bottom-left-radius:10px;border-bottom-right-radius:10px;selection-background-color:#1c525b;selection-color:#ffffff;} QTableWidget#pgn-network-ticket-table QHeaderView{background:#0a2a30;} QTableWidget#pgn-network-ticket-table QHeaderView::section{font:600 12px 'Segoe UI';color:#8fc9c4;background:#0a2a30;border:0;border-top:1px solid #17434d;border-right:1px solid #1d4b52;border-bottom:1px solid #2b6f78;padding:2px 8px;} QTableWidget#pgn-network-ticket-table QHeaderView::section:last{border-right:0;} QTableWidget#pgn-network-ticket-table::item{padding:0px 6px;} QTableWidget#pgn-network-ticket-table::item:selected,QTableWidget#pgn-network-ticket-table::item:selected:!active{background-color:#1c525b;color:#ffffff;border-top:1px solid #5be3cc;border-bottom:1px solid #5be3cc;}");table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setMinimumSize(300,216);auto* tablePanel=new QWidget;tablePanel->setObjectName("pgn-network-table-panel");auto* tableBox=new QVBoxLayout(tablePanel);tableBox->setContentsMargins(0,0,0,0);tableBox->setSpacing(0);statusSlot_=new QStackedWidget;statusSlot_->setObjectName("pgn-network-status-slot");statusSlot_->setFixedSize(190,22);status_->setObjectName("pgn-network-work-status");status_->setWordWrap(false);statusSlot_->addWidget(summary_);statusSlot_->addWidget(status_);

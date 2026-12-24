@@ -4,6 +4,7 @@
 #include "ui/calm_motion.h"
 #include "ui/gap_rosette.h"
 #include "ui/horizon_tray.h"
+#include "ui/motion_paint.h"
 #include "ui/wallet_style.h"
 #include <QApplication>
 #include <QClipboard>
@@ -15,10 +16,10 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QVBoxLayout>
-#include <QVariantAnimation>
 #include <QStyle>
 #include <cmath>
 #include <functional>
@@ -38,6 +39,7 @@ class ExplorerTable final:public QTableWidget {
 public:
     std::function<void(QString)> onLink;
     ExplorerTable(const char* name,const QStringList& columns,int rowHeight=32,QWidget* parent=nullptr):QTableWidget(0,int(columns.size()),parent){
+        light_.onStep=[this]{step();};light_.onDone=[this]{endSlide();};
         setObjectName(name);setHorizontalHeaderLabels(columns);horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);horizontalHeader()->setHighlightSections(false);
         verticalHeader()->hide();verticalHeader()->setDefaultSectionSize(rowHeight);setEditTriggers(QAbstractItemView::NoEditTriggers);setSelectionBehavior(QAbstractItemView::SelectRows);setSelectionMode(QAbstractItemView::SingleSelection);
         setAlternatingRowColors(true);setShowGrid(false);setIconSize(QSize(16,19));setWordWrap(false);setTextElideMode(Qt::ElideMiddle);setMouseTracking(true);
@@ -47,20 +49,36 @@ public:
     void setEmptyText(const QString& text){if(text==empty_)return;empty_=text;viewport()->update();}
     QString emptyText()const{return empty_;}
     std::function<void(QMenu&,QTableWidgetItem*)> onMenu;   // what else this cell can do
-    // These rows just arrived at the top: a gold light crosses them once and fades. Nothing moves under the pointer.
-    void arrive(int rows){
-        if(calmMotion()||rows<=0)return;
-        if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(0.);light_->setEndValue(1.);light_->setDuration(1800);connect(light_,&QVariantAnimation::valueChanged,this,[this]{viewport()->update();});}
-        lit_=rows;light_->stop();light_->start();
+    // Rows are about to be put at the top: the picture of the list as it is, to let it go down. Not under the pointer, nor
+    // for a reader further down: then only the light says it.
+    void beforeArrival(){endSlide();if(motion::Motion::possible(viewport())&&rowCount()&&!verticalScrollBar()->value()&&!viewport()->rect().contains(viewport()->mapFromGlobal(QCursor::pos())))before_=viewport()->grab();}
+    // These rows just arrived at the top: the others make room for them, a gold light crosses them once and fades.
+    void arrive(int rows,bool gold=true){
+        lit_=std::min(rows,rowCount());gold_=gold;if(lit_<=0||!motion::Motion::possible(viewport())){light_.finish();endSlide();return;}
+        if(!before_.isNull()&&before_.size()==viewport()->size()*before_.devicePixelRatio()){after_=viewport()->grab();slide_=std::min(viewport()->height(),band().bottom()+1);}else endSlide();
+        light_.play(gold_?LightMs:SlideMs,QEasingCurve::Linear);
     }
-    bool arriving()const{return light_&&light_->state()==QAbstractAnimation::Running;}
+    bool arriving()const{return light_.moving();}
+    bool sliding()const{return light_.moving()&&slide_>0&&at()<SlideMs;}
+    void hold(int ms){light_.hold(ms);}
+    static constexpr int SlideMs=620,LightMs=1800;
     // The cell of this row and column, made on first use, with its text.
     QTableWidgetItem* cell(int row,int column,const QString& text,bool right=false){
         auto* it=item(row,column);if(!it){it=new QTableWidgetItem;setItem(row,column,it);}
         if(it->text()!=text)it->setText(text);if(right)it->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);return it;
     }
+    // A date or an hour is never cut: the column grows to its longest value. It never shrinks, so nothing moves twice.
+    void fitValues(int column){
+        if(isColumnHidden(column))return;int need=horizontalHeader()->sectionSizeHint(column);
+        for(int row=0;row<rowCount();++row)need=std::max(need,sizeHintForIndex(model()->index(row,column)).width()+2);
+        if(need>columnWidth(column))setColumnWidth(column,need);
+    }
     void alignRight(std::initializer_list<int> columns){for(const int c:columns)horizontalHeaderItem(c)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
 protected:
+    bool viewportEvent(QEvent* event)override{
+        switch(event->type()){case QEvent::Enter:case QEvent::HoverEnter:case QEvent::MouseMove:case QEvent::MouseButtonPress:case QEvent::Wheel:case QEvent::Resize:endSlide();break;default:break;}return QTableWidget::viewportEvent(event);}
+    void scrollContentsBy(int dx,int dy)override{endSlide();QTableWidget::scrollContentsBy(dx,dy);}
+    void dataChanged(const QModelIndex& from,const QModelIndex& to,const QList<int>& roles)override{QTableWidget::dataChanged(from,to,roles);if(slide_)fresh_=true;}
     void mouseMoveEvent(QMouseEvent* event)override{
         QTableWidget::mouseMoveEvent(event);const auto* it=itemAt(event->position().toPoint());
         viewport()->setCursor(it&&!it->data(ExplorerLinkRole).toString().isEmpty()?Qt::PointingHandCursor:Qt::ArrowCursor);
@@ -78,9 +96,11 @@ protected:
         connect(menu->addAction("Copy"),&QAction::triggered,this,[whole=copied(it)]{QApplication::clipboard()->setText(whole);});if(onMenu)onMenu(*menu,it);menu->popup(key?viewport()->mapToGlobal(visualItemRect(it).bottomLeft()):event->globalPos());
     }
     void paintEvent(QPaintEvent* event)override{
+        // The list is at its place already: what goes down is a picture of it, the new rows come in from above.
+        if(sliding()){QPainter p(viewport());const double u=motion::eased(motion::standard(),at()/double(SlideMs)),down=slide_*u;p.drawPixmap(QPointF(0,down),before_);p.setOpacity(u);p.drawPixmap(QPointF(0,down-slide_),after_);p.setOpacity(1);
+            p.drawPixmap(QRectF(0,down-slide_,viewport()->width(),slide_),after_,QRectF(0,0,after_.width(),slide_*after_.devicePixelRatio()));if(gold_)sweep(p,band().translated(0,int(down-slide_)));return;}
         QTableWidget::paintEvent(event);
-        if(arriving()&&rowCount()){const double u=light_->currentValue().toDouble();const int last=std::min(lit_,rowCount())-1;const QRect band(0,rowViewportPosition(0),viewport()->width(),rowViewportPosition(last)+rowHeight(last)-rowViewportPosition(0));
-            QPainter p(viewport());const double front=band.width()*std::min(1.,u/.35);QColor gold(255,215,0,int(70*(1-std::max(0.,(u-.35)/.65))));p.fillRect(QRectF(band.left(),band.top(),front,band.height()),gold);gold.setAlpha(std::min(255,gold.alpha()*3));p.fillRect(QRectF(0,band.top(),3,band.height()),gold);}
+        if(arriving()&&rowCount()&&gold_){QPainter p(viewport());sweep(p,band());}
         if(rowCount()||empty_.isEmpty())return;QPainter p(viewport());QFont f(font());f.setPixelSize(14);p.setFont(f);p.setPen(QColor("#9fc4c4"));p.drawText(viewport()->rect().adjusted(24,24,-24,-24),Qt::AlignCenter|Qt::TextWordWrap,empty_);
     }
 private:
@@ -90,7 +110,13 @@ private:
     // The whole address of a miner, even when the cell shows its name or cuts it.
     static QString copied(const QTableWidgetItem* it){return it->data(ExplorerMinerRole).isValid()?it->toolTip().section('\n',0,0):it->text();}
     static void copy(const QTableWidgetItem* it){QApplication::clipboard()->setText(copied(it));}
-    QString empty_;QVariantAnimation* light_{};int lit_{};
+    int at()const{return int(light_.at()*(gold_?LightMs:SlideMs));}
+    QRect band()const{const int last=std::min(lit_,rowCount())-1;return last<0?QRect():QRect(0,rowViewportPosition(0),viewport()->width(),rowViewportPosition(last)+rowHeight(last)-rowViewportPosition(0));}
+    void sweep(QPainter& p,const QRect& on)const{const double u=light_.at(),front=on.width()*std::min(1.,u/.35);QColor gold(255,215,0,int(70*(1-std::max(0.,(u-.35)/.65))));p.fillRect(QRectF(on.left(),on.top(),front,on.height()),gold);gold.setAlpha(std::min(255,gold.alpha()*3));p.fillRect(QRectF(0,on.top(),3,on.height()),gold);}
+    void endSlide(){if(!before_.isNull()||slide_){before_=after_={};if(std::exchange(slide_,0))viewport()->update();}fresh_=false;}
+    // What a new row says can come a moment after it: it is shown at once, even on its way.
+    void step(){if(slide_&&!sliding())return endSlide();if(slide_&&std::exchange(fresh_,false)){const int kept=std::exchange(slide_,0);after_=viewport()->grab();slide_=kept;}viewport()->update(sliding()?viewport()->rect():band());}
+    QString empty_;int lit_{},slide_{};bool gold_{true},fresh_{};QPixmap before_,after_;motion::Motion light_{viewport()};
 };
 
 // Silver, Bronze and Rust: one small coloured rosette and a count each. Returns where the drawing ends.
@@ -137,15 +163,24 @@ public:
 class ExplorerLine final:public QLabel {
 public:
     explicit ExplorerLine(const QString& text={},bool figure=false,QWidget* parent=nullptr):QLabel(text,parent),figure_(figure){setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);}
+    // A figure that a fact just changed: its digits roll from the one before, and shine once in this colour.
+    void changed(const QString& before,const QColor& light){
+        if(before.isEmpty()||before==text()||!motion::Motion::possible(this))return;before_=before;light_=light;
+        if(!move_)move_=new motion::Motion(this);move_->play(ShineMs,QEasingCurve::Linear);}
+    void hold(int ms){if(move_)move_->hold(ms);}
+    bool moving()const{return move_&&move_->moving();}
+    static constexpr int ShineMs=1800,RollMs=420;
 protected:
     void paintEvent(QPaintEvent* event)override{
+        if(moving()){const double ms=move_->at()*ShineMs;QPainter p(this);QFont f(font());while(f.pixelSize()>12&&QFontMetrics(f).horizontalAdvance(text())>contentsRect().width())f.setPixelSize(f.pixelSize()-1);p.setFont(f);
+            motion::rollText(p,QRectF(contentsRect()),before_,text(),ms/RollMs,motion::between(light_,palette().color(foregroundRole()),motion::part(ms,ShineMs*.25,ShineMs)));return;}
         const int room=contentsRect().width();if(const auto brief=property("pgn_short").toString();!brief.isEmpty()&&fontMetrics().horizontalAdvance(text())>room){QPainter p(this);p.setFont(font());p.setPen(palette().color(foregroundRole()));p.drawText(contentsRect(),int(alignment())|Qt::TextSingleLine,fontMetrics().elidedText(brief,Qt::ElideRight,room));return;}
         if(textFormat()==Qt::RichText||fontMetrics().horizontalAdvance(text())<=room){QLabel::paintEvent(event);return;}
         QPainter p(this);QFont f(font());if(figure_)while(f.pixelSize()>12&&QFontMetrics(f).horizontalAdvance(text())>room)f.setPixelSize(f.pixelSize()-1);
         p.setFont(f);p.setPen(palette().color(foregroundRole()));p.drawText(contentsRect(),int(alignment())|Qt::TextSingleLine,QFontMetrics(f).elidedText(text(),Qt::ElideRight,room));
     }
 private:
-    bool figure_;
+    bool figure_;QString before_;QColor light_;motion::Motion* move_{};
 };
 
 // What a line says, and what it says when the window is small: a shorter sentence, never a cut one.
@@ -161,13 +196,21 @@ public:
     explicit ExplorerFact(QWidget* parent=nullptr):QFrame(parent){setObjectName("pgn-explorer-fact");}
     void lead(std::function<void()> open){onOpen=std::move(open);setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::TabFocus);setProperty("pgn_leads",true);}
     // A new Gold: the border turns gold, then fades back.
-    void glow(){if(calmMotion())return;if(!light_){light_=new QVariantAnimation(this);light_->setStartValue(1.);light_->setEndValue(0.);light_->setDuration(2400);connect(light_,&QVariantAnimation::valueChanged,this,[this]{update();});}light_->stop();light_->start();}
+    void glow(){light_.play(2400,QEasingCurve::Linear);}
+    // A pot took coins in, or a block paid from it. A pot has no size, so no level stays: the colour rises through the card
+    // and fades, or drains out of it. How much is the figure, which is exact at once.
+    void pour(bool in,const QColor& color){in_=in;color_=color;pour_.play(in?1100:800,QEasingCurve::Linear);}
+    void hold(int ms){pour_.hold(ms);}
+    bool moving()const{return light_.moving()||pour_.moving();}
 protected:
     void mouseReleaseEvent(QMouseEvent* e)override{if(e->button()==Qt::LeftButton&&rect().contains(e->position().toPoint())&&onOpen)onOpen();}
     void keyPressEvent(QKeyEvent* e)override{if(onOpen&&(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter||e->key()==Qt::Key_Space))onOpen();else QFrame::keyPressEvent(e);}
-    void paintEvent(QPaintEvent* e)override{QFrame::paintEvent(e);if(!light_||light_->state()!=QAbstractAnimation::Running)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QColor gold("#ffd700");gold.setAlpha(int(255*light_->currentValue().toDouble()));p.setPen(QPen(gold,2));gold.setAlpha(gold.alpha()/8);p.setBrush(gold);p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),8,8);}
+    void paintEvent(QPaintEvent* e)override{QFrame::paintEvent(e);if(!moving())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        if(pour_.moving()){const double u=pour_.at(),rise=motion::eased(motion::standard(),in_?u/.55:u),level=in_?rise:1-rise,strong=in_?1-motion::part(u,.55,1):1;const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);
+            QPainterPath shape;shape.addRoundedRect(in,8,8);p.save();p.setClipPath(shape);const double top=in.bottom()-in.height()*level;p.fillRect(QRectF(in.left(),top,in.width(),in.bottom()-top),motion::faded(color_,.2*strong));p.setPen(QPen(motion::faded(color_,.75*strong),1.5));if(level>.01)p.drawLine(QPointF(in.left(),top),QPointF(in.right(),top));p.restore();}
+        if(light_.moving()){QColor gold("#ffd700");gold.setAlpha(int(255*(1-light_.at())));p.setPen(QPen(gold,2));gold.setAlpha(gold.alpha()/8);p.setBrush(gold);p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),8,8);}}
 private:
-    QVariantAnimation* light_{};
+    motion::Motion light_{this},pour_{this};bool in_{};QColor color_;
 };
 
 // The block being built, above the blocks already found: what the network is doing now, in one line.
@@ -177,16 +220,23 @@ public:
         setObjectName("pgn-explorer-next");setCheckable(true);setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::TabFocus);setToolTip("The block the network is working on now: tickets, audits and rosettes, live from your node");
         setStyleSheet("QPushButton#pgn-explorer-next{text-align:left;background:#061b22;border:1px dashed #2a737e;border-radius:8px;padding:0;min-height:42px;max-height:42px;}QPushButton#pgn-explorer-next:hover,QPushButton#pgn-explorer-next:focus{border-color:#69efc5;}QPushButton#pgn-explorer-next:checked{border:1px solid #69efc5;background:#0d4948;}");
     }
-    void present(const QString& title,const QString& text){if(title==title_&&text==text_)return;title_=title;text_=text;setAccessibleName(title+", being built. "+text);update();}
+    void present(const QString& title,const QString& text){if(title==title_&&text==text_)return;if(title!=title_&&!title_.isEmpty()){before_=title_;next_.play(NextMs,QEasingCurve::Linear);}title_=title;text_=text;setAccessibleName(title+", being built. "+text);update();}
     QString text()const{return title_+" · "+text_;}
+    void hold(int ms){next_.hold(ms);}
+    bool moving()const{return next_.moving();}
+    static constexpr int NextMs=1100;
 protected:
     void paintEvent(QPaintEvent* e)override{
-        QPushButton::paintEvent(e);QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const auto in=rect().adjusted(12,0,-12,0);p.setPen(QPen(QColor("#69efc5"),1.4,Qt::DashLine));p.setBrush(Qt::NoBrush);p.drawRoundedRect(QRectF(in.left(),in.center().y()-7,15,15),4,4);
-        QFont f("Segoe UI");f.setPixelSize(13);f.setWeight(QFont::DemiBold);p.setFont(f);p.setPen(QColor("#e8fffb"));const int x=in.left()+25;p.drawText(QRect(x,in.top(),in.width(),in.height()),Qt::AlignLeft|Qt::AlignVCenter,title_);const int used=25+p.fontMetrics().horizontalAdvance(title_)+14;
+        QPushButton::paintEvent(e);QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const auto in=rect().adjusted(12,0,-12,0);
+        // This block has its Gold: the card shines gold and hands it down to the list, the next one is already named.
+        if(next_.moving()){const auto gold=motion::faded(QColor("#ffd700"),1-next_.at());p.setPen(QPen(gold,2));p.setBrush(motion::faded(gold,.14));p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),8,8);
+            const double u=next_.at()*NextMs/620;if(u<1){p.save();p.setOpacity(1-u*u);p.translate(in.left()+7.5,in.center().y()+motion::eased(motion::leave(),u)*34);p.setRenderHint(QPainter::SmoothPixmapTransform);gapRosetteIcon(MeritTier::Gold,false).paint(&p,QRect(-10,-12,20,23));p.restore();}}
+        p.setPen(QPen(QColor("#69efc5"),1.4,Qt::DashLine));p.setBrush(Qt::NoBrush);p.drawRoundedRect(QRectF(in.left(),in.center().y()-7,15,15),4,4);
+        QFont f("Segoe UI");f.setPixelSize(13);f.setWeight(QFont::DemiBold);p.setFont(f);p.setPen(QColor("#e8fffb"));const int x=in.left()+25;motion::rollText(p,QRectF(x,in.top(),in.width(),in.height()),before_,title_,next_.moving()?next_.at()*NextMs/420:1,QColor("#e8fffb"));const int used=25+p.fontMetrics().horizontalAdvance(title_)+14;
         f.setWeight(QFont::Normal);f.setPixelSize(12);p.setFont(f);p.setPen(QColor(isChecked()?"#d9f3f4":"#9fc4c4"));const QRect rest(in.left()+used,in.top(),in.width()-used,in.height());p.drawText(rest,Qt::AlignRight|Qt::AlignVCenter,p.fontMetrics().elidedText(text_,Qt::ElideRight,rest.width()));
     }
 private:
-    QString title_,text_;
+    QString title_,text_,before_;motion::Motion next_{this};
 };
 
 // A part of a block: what it holds in one figure; a click opens it below. Without a page it only tells its figure.
@@ -206,6 +256,9 @@ public:
         setEnabled(page>=0);setCursor(page>=0?Qt::PointingHandCursor:Qt::ArrowCursor);setAccessibleName(caption+": "+value+", "+sub);show();update();
     }
     int page()const{return page_;}
+    QString caption()const{return caption_->text();}QString value()const{return value_->text();}
+    // A new block changed this figure: its digits roll from the one before.
+    void changed(const QString& before){value_->changed(before,QColor("#ffd700"));}
 protected:
     void paintEvent(QPaintEvent* event)override{
         QPushButton::paintEvent(event);if(counts_.isEmpty())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QFont f(font());f.setPixelSize(13);f.setBold(false);p.setFont(f);paintRosetteCounts(&p,value_->geometry(),counts_);
@@ -224,6 +277,11 @@ public:
         setToolTip(std::isfinite(record)&&merit>record?"This Gold has a higher merit than every gap of the same length in the Prime Gap List":std::isfinite(record)?"Best for this gap length: the highest merit anyone has found for a gap of exactly the same length, from the public Prime Gap List. It is not the world record of all gaps.":"The best merit known for this gap length appears once the public Prime Gap List has been read");update();
     }
     double target()const{return target_;}double merit()const{return merit_;}double record()const{return record_;}
+    // Another Gold is opened: its point starts from what its block asked and climbs to its true merit.
+    void climb(){if(std::isfinite(merit_)&&std::isfinite(target_))climb_.play(ClimbMs,QEasingCurve::Linear);}
+    void hold(int ms){climb_.hold(ms);}
+    bool moving()const{return climb_.moving();}
+    static constexpr int ClimbMs=1500;
 protected:
     void paintEvent(QPaintEvent*)override{
         if(!std::isfinite(merit_)||!std::isfinite(target_))return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QFont f(font());f.setPixelSize(12);p.setFont(f);const QFontMetrics m(f);
@@ -231,14 +289,19 @@ protected:
         const auto at=[&](double v){return left+(v-low)/(high-low)*(right-left);};
         const auto label=[&](double x,double top,const QString& text,const QColor& ink,double from){const double w=m.horizontalAdvance(text);const double lx=std::clamp(x-w/2,from,std::max(from,right-w));p.setPen(ink);p.drawText(QRectF(lx,top,w+2,16),Qt::AlignLeft|Qt::AlignVCenter,text);return lx+w;};
         p.setPen(QPen(QColor("#256573"),4,Qt::SolidLine,Qt::RoundCap));p.drawLine(QPointF(left,y),QPointF(right,y));
-        p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(merit_),y));
+        const double ms=climb_.moving()?climb_.at()*ClimbMs:ClimbMs,here=motion::between(target_,merit_,motion::eased(motion::standard(),(ms-150)/900));
+        p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(here),y));
         const auto mark=[&](double v,const QColor& ink){p.setPen(QPen(ink,2));p.drawLine(QPointF(at(v),y-9),QPointF(at(v),y+9));};
         mark(target_,QColor("#e8fffb"));const double end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',2),QColor("#9fc4c4"),left);
         if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("Best for this gap length %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
-        p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(merit_),y),7,7);
-        label(at(merit_),y-31,QString("This Gold %1").arg(merit_,0,'f',2),QColor("#ffd700"),left);
+        motion::drawGlow(p,QPointF(at(here),y),24,QColor("#ffd700"),.8*motion::bump(ms,500,ClimbMs));
+        p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(here),y),7,7);
+        const auto gold=QString("This Gold %1").arg(merit_,0,'f',2);const double end2=label(at(merit_),y-31,gold,QColor("#ffd700"),left);
+        // How far it passed what was asked, when there is room to say it.
+        if(const auto over=QString("%1 above the minimum").arg(merit_-target_,0,'f',2);merit_>=target_){const double w=m.horizontalAdvance(over);const auto ink=motion::faded(QColor("#9fc4c4"),motion::part(ms,900,1200));
+            const double after=end2+12,ahead=end2-m.horizontalAdvance(gold)-12-w;if(after+w<=right){p.setPen(ink);p.drawText(QRectF(after,y-31,w+2,16),Qt::AlignLeft|Qt::AlignVCenter,over);}else if(ahead>=left){p.setPen(ink);p.drawText(QRectF(ahead,y-31,w+2,16),Qt::AlignLeft|Qt::AlignVCenter,over);}}
     }
 private:
-    double target_{std::nan("")},merit_{std::nan("")},record_{std::nan("")};
+    double target_{std::nan("")},merit_{std::nan("")},record_{std::nan("")};motion::Motion climb_{this};
 };
 } // namespace pgn::ui

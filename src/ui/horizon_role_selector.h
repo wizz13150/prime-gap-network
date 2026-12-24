@@ -1,7 +1,7 @@
 #pragma once
 
 #include "app/horizon_startup_role.h"
-#include "ui/calm_motion.h"
+#include "ui/motion_paint.h"
 #include "ui/gateway_exchange_window.h"
 #include "ui/network_index_view.h"
 #include <QCheckBox>
@@ -38,6 +38,22 @@ public:
     }
     QSize sizeHint() const override { return minimumSizeHint(); }
     std::function<void()> onClick;
+    // Three small bars instead of a dot (Alex, 24 Dec 2026, model 11A): the load is read without reading the word.
+    // They move when a reading changes the level; the first level this Horizon learns is simply there.
+    void setState(const QString& state, const QString& label) {
+        const int level = state == "fluid" ? 1 : state == "busy" ? 2 : state == "saturated" ? 3 : 0;
+        const auto was = text();
+        setText(label);
+        if (level == level_) return;
+        const bool first = !known_;
+        known_ |= level > 0;
+        from_ = std::exchange(level_, level);
+        before_ = was;
+        colorBefore_ = drawn_;
+        if (first) return;
+        move_.play(500, QEasingCurve::Linear);
+    }
+    motion::Motion& motion() { return move_; }
 
 protected:
     void mouseReleaseEvent(QMouseEvent* event) override {
@@ -60,13 +76,37 @@ protected:
         p.setPen(QPen(QColor(hasFocus() ? "#90edda" : "#27525b"), hasFocus() ? 1.5 : 1));
         p.setBrush(QColor(underMouse() ? "#12373d" : "#0c2027"));
         p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
+        const auto at = move_.at();
+        drawn_ = move_.moving() ? motion::between(colorBefore_, color, at) : color;
+        const auto rise = motion::eased(motion::standard(), at);
         p.setPen(Qt::NoPen);
-        p.setBrush(color);
-        p.drawEllipse(QPointF(12, height() / 2.), 3., 3.);
-        p.setPen(color);
-        p.drawText(contentsRect(), Qt::AlignVCenter | Qt::AlignLeft,
-                   fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+        for (int i = 0; i < 3; ++i) {
+            const double tall = 5 + 3.5 * i, x = 7.5 + 4.5 * i, foot = height() / 2. + 6;
+            const double full = motion::between(from_ > i, level_ > i, move_.moving() ? rise : 1.);
+            p.setBrush(QColor("#21454e"));
+            p.drawRoundedRect(QRectF(x, foot - tall, 3, tall), 1, 1);
+            p.setBrush(drawn_);
+            if (full > 0) p.drawRoundedRect(QRectF(x, foot - tall * full, 3, tall * full), 1, 1);
+        }
+        p.setPen(drawn_);
+        const auto place = contentsRect();
+        const auto whole = fontMetrics().elidedText(text(), Qt::ElideRight, place.width());
+        const auto fixed = QStringLiteral("Network · ");
+        if (!move_.moving() || whole != text() || !text().startsWith(fixed) || !before_.startsWith(fixed)) {
+            p.drawText(place, Qt::AlignVCenter | Qt::AlignLeft, whole);
+            return;
+        }
+        p.drawText(place, Qt::AlignVCenter | Qt::AlignLeft, fixed);
+        motion::swapText(p, QRectF(place).adjusted(QFontMetricsF(font()).horizontalAdvance(fixed), 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                         before_.mid(fixed.size()), text().mid(fixed.size()), motion::part(at, 0, .8), colorBefore_, color);
     }
+
+private:
+    int level_{}, from_{};
+    bool known_{};
+    QString before_;
+    QColor drawn_, colorBefore_;
+    motion::Motion move_{this};
 };
 
 class HorizonRoleSwitch final : public QCheckBox {
@@ -140,7 +180,7 @@ public:
         row->setSpacing(4);
         exchanges_ = new HorizonGatewayLabel(this);
         exchanges_->setObjectName("pgn-startup-gateway-exchanges");
-        exchanges_->setContentsMargins(22, 0, 10, 0);
+        exchanges_->setContentsMargins(26, 0, 6, 0);  // the bars end at 19.5: 6 px of air before the word, same width
         exchanges_->setAttribute(Qt::WA_Hover);
         exchanges_->setCursor(Qt::PointingHandCursor);
         exchanges_->setFocusPolicy(Qt::StrongFocus);
@@ -256,7 +296,7 @@ private:
         const auto word = networkIndexWord(shown);
         const auto measured = gatewayExchangeText(window_.nodes(clock_.elapsed()), window_.measured());
         exchanges_->setStyleSheet(QStringLiteral("QLabel{color:%1;font:600 12px 'Segoe UI';}").arg(word.color));
-        exchanges_->setText(word.label);
+        exchanges_->setState(shown.value("state").toString(), word.label);
         exchanges_->setAccessibleName(word.label);
         exchanges_->setAccessibleDescription(word.tooltip);
         exchanges_->setToolTip(word.tooltip + QStringLiteral("\n\nThis computer: ") + measured.label + u'\n' + measured.tooltip);

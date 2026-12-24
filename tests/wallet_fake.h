@@ -27,7 +27,7 @@ struct FakeCore {
     QString passphrase = "open sesame";
     bool open{};
     QJsonObject options; // of the last payment prepared
-    struct Draft { QList<std::pair<QString, qint64>> outputs; qint64 fee{}; };
+    struct Draft { QList<std::pair<QString, qint64>> outputs; qint64 fee{}; QJsonArray inputs; };
     QHash<QString, Draft> drafts;
     bool relayed{};    // another node has asked for the waiting payments
     QStringList known; // transactions of the wallet
@@ -35,6 +35,21 @@ struct FakeCore {
     QString inMempool; // one that the node holds and the wallet does not know
     int forgets{};     // so many answers "unknown" before the right one
     std::function<QString(const QString&)> spell = [](const QString& address) { return address; }; // how this Core writes an address
+    QString changeTo;     // the address of the change, when a payment has some
+    int followers{};      // payments that spend the change of the one asked
+    bool swaps{};         // a signer gone wrong: it leaves out the coins it was given
+    QStringList replaced; // drafts whose place was taken
+    // The draft sent that spends one of these coins, and still holds its place.
+    QString holder(const QJsonArray& coins, const QString& but = {}) const
+    {
+        for (const auto& one : sent) {
+            const auto id = one[0].toString();
+            if (id == but || replaced.contains(id)) continue;
+            for (const auto& coin : drafts.value(id).inputs) for (const auto& other : coins)
+                if (coin.toObject().value("txid") == other.toObject().value("txid") && coin.toObject().value("vout") == other.toObject().value("vout")) return id;
+        }
+        return {};
+    }
     static QString txidOf(const QString& draft) { return draft.sliced(5).rightJustified(64, '7'); }
     // An answer exactly as the real Core writes it, read by the same code as in Horizon.
     static QJsonValue told(const QString& method, const QByteArray& result)
@@ -90,6 +105,13 @@ struct FakeCore {
             else sum += draft.fee;
             inputs = args[0].toArray();
             qint64 most = inputs.isEmpty() ? trusted : 0;
+            draft.inputs = inputs.isEmpty() ? QJsonArray{QJsonObject{{"txid", QString::number(0xc0000 + drafts.size(), 16).rightJustified(64, '8')}, {"vout", 1}}} : inputs;
+            // Another version of a payment: what the first one took can be used again, and other coins if they are allowed.
+            if (const auto former = holder(draft.inputs); !former.isEmpty()) {
+                most += options.value("add_inputs").toBool() ? trusted : 0;
+                for (const auto& [to, amount] : drafts[former].outputs) most += amount;
+                most += drafts[former].fee;
+            }
             for (const auto& input : inputs) for (const auto& coin : coins)
                 if (coin.toObject().value("txid") == input.toObject().value("txid")) most += pgn::wallet::exactAtomicField(coin.toObject(), "amount").value_or(0);
             if (sum > most) return done({}, "Core RPC error (-4): Insufficient funds");
@@ -118,7 +140,7 @@ struct FakeCore {
             };
             line("change", 1);
             for (const auto& [to, amount] : drafts[args[0].toString()].outputs) line(to, amount);
-            return done(QJsonObject{{"txid", txidOf(args[0].toString())}, {"vout", outputs}}, {});
+            return done(QJsonObject{{"txid", txidOf(args[0].toString())}, {"vout", outputs}, {"vin", swaps ? QJsonArray{} : drafts[args[0].toString()].inputs}}, {});
         }
         if (method == "sendrawtransaction") {
             sent.append(args);
@@ -126,22 +148,59 @@ struct FakeCore {
             if (!sendError.isEmpty()) return done({}, sendError);
             const auto id = args[0].toString();
             if (loss != Loss::Vanishes) {
+                if (const auto former = holder(drafts[id].inputs, id); !former.isEmpty()) {
+                    for (qsizetype i = 0; i < entries.size(); ++i) {
+                        auto one = entries[i].toObject();
+                        if (one.value("txid") != txidOf(former)) continue;
+                        if (one.value("confirmations").toInt() > 0) return done({}, "Core RPC error (-25): bad-txns-inputs-missingorspent");
+                        one.insert("mempoolconflicts", QJsonArray{txidOf(id)});
+                        one.insert("walletconflicts", QJsonArray{txidOf(id)});
+                        entries[i] = one;
+                    }
+                    for (const auto& [to, amount] : drafts[former].outputs) trusted += amount;
+                    trusted += drafts[former].fee;
+                    known.removeAll(txidOf(former));
+                    evicted.append(txidOf(former));
+                    replaced.append(former);
+                }
                 known.append(txidOf(id));
-                for (const auto& [to, amount] : drafts[id].outputs) { entries.prepend(entry("send", -amount, spell(to), QDateTime::currentSecsSinceEpoch(), 0, txidOf(id))); trusted -= amount; }
+                for (const auto& [to, amount] : drafts[id].outputs) { auto line = entry("send", -amount, spell(to), QDateTime::currentSecsSinceEpoch(), 0, txidOf(id)); if (drafts[id].fee != 15300) line.insert("_pgn_atomic", QJsonObject{{"amount", QString::number(-amount)}, {"fee", QString::number(-drafts[id].fee)}}); entries.prepend(line); trusted -= amount; }
                 trusted -= drafts[id].fee;
                 tip += "+";
             }
             if (loss != Loss::None) return done({}, "Core RPC read failed (4): Socket operation timed out");
             return done(txidOf(id), {});
         }
+        if (method == "gettransaction" && args[1].toBool()) {
+            for (auto it = drafts.cbegin(); it != drafts.cend(); ++it) if (txidOf(it.key()) == args[0].toString()) {
+                QJsonObject first;
+                for (const auto& one : entries) if (one.toObject().value("txid") == args[0]) { first = one.toObject(); break; }
+                if (first.isEmpty()) break;
+                QJsonArray outputs;
+                const auto line = [&](const QString& to, qint64 amount, bool change) {
+                    auto output = exact({{"value", QString::number(amount)}});
+                    output.insert("scriptPubKey", QJsonObject{{"address", spell(to)}, {"hex", pgn::wallet::addressScript(to, pgn::core::PgnTestnetAddressPolicy())}});
+                    if (change) output.insert("ischange", true);
+                    outputs.append(output);
+                };
+                if (!changeTo.isEmpty()) line(changeTo, 1, true);
+                for (const auto& [to, amount] : it->outputs) line(to, amount, false);
+                auto answer = exact({{"fee", QString::number(-it->fee)}});
+                for (const auto* key : {"txid", "confirmations", "mempoolconflicts"}) answer.insert(key, first.value(key));
+                answer.insert("details", QJsonArray{QJsonObject{{"abandoned", first.value("abandoned")}}});
+                answer.insert("decoded", QJsonObject{{"vsize", 110 + 31 * it->outputs.size()}, {"vin", it->inputs}, {"vout", outputs}});
+                return done(answer, {});
+            }
+            return done({}, "Core RPC error (-5): Invalid or non-wallet transaction id");
+        }
         if (method == "gettransaction")
             return forgets-- <= 0 && known.contains(args[0].toString()) ? done(QJsonObject{{"txid", args[0]}, {"confirmations", 0}}, {}) : done({}, "Core RPC error (-5): Invalid or non-wallet transaction id");
         if (method == "getmempoolentry") {
             const auto txid = args[0].toString();
             const bool here = known.contains(txid) || inMempool == txid || std::ranges::any_of(entries, [&](const QJsonValue& one) { return one.toObject().value("txid") == txid; });
-            return here && !evicted.contains(txid) ? done(QJsonObject{{"unbroadcast", !relayed}}, {}) : done({}, "Core RPC error (-5): Transaction not in mempool");
+            return here && !evicted.contains(txid) ? done(QJsonObject{{"unbroadcast", !relayed}, {"descendantcount", 1 + followers}}, {}) : done({}, "Core RPC error (-5): Transaction not in mempool");
         }
-        if (method == "getmempoolinfo") return done(QJsonObject{{"mempoolminfee", 0.000001}, {"minrelaytxfee", 0.000001}}, {});
+        if (method == "getmempoolinfo") return done(QJsonObject{{"mempoolminfee", 0.000001}, {"minrelaytxfee", 0.000001}, {"incrementalrelayfee", 0.000001}}, {});
         done({}, "Unexpected " + method);
     }
     // A block arrives: every coin has one confirmation more, and a reward is released at its 101st.
