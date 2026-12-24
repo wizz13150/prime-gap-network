@@ -6,6 +6,7 @@
 #include "ui/vanity_motion.h"
 #include "ui/wallet_backup_dialog.h"
 #include "ui/wallet_console_view.h"
+#include "ui/wallet_message_dialog.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/wallet_account_panel.h"
 #include "ui/wallet_motion.h"
@@ -667,7 +668,120 @@ int main(int argc, char** argv)
         letters->light("tpgn1another");
         need(!letters->movement().moving(), "an address that is not on screen lights nothing");
         drawn("40A table", addresses->viewport());
-        // MORE
+
+        // ---- The small gestures -------------------------------------------------------------------------------------
+        const auto outline = [](QWidget* on) -> WalletOutline* {
+            for (auto* child : on->children()) if (auto* one = dynamic_cast<WalletOutline*>(child)) return one;
+            return nullptr;
+        };
+        tab(window, "Receive");
+        auto* mineNow = see(window, "pgn-wallet-receiving-address");
+        need(!outline(mineNow->parentWidget()), "an address that was there is not outlined");
+        core.made = address(91);
+        click(window, "pgn-wallet-create-address");
+        need(outline(mineNow->parentWidget())->movement().moving(), "a new address: outlined when the wallet has given it");
+        outline(mineNow->parentWidget())->movement().hold(300);
+        picture(window, "05-new-address");
+        outline(mineNow->parentWidget())->movement().play(WalletOutline::CloseMs, QEasingCurve::Linear);
+        cost("new address", mineNow->parentWidget(), [&] { return outline(mineNow->parentWidget())->movement().moving(); });
+        need(!outline(mineNow->parentWidget())->isVisible(), "and the outline is gone");
+        tab(window, "Contacts");
+        click(window, "pgn-contacts-add");
+        type("Zoe");
+        press(Qt::Key_Tab);
+        type(stranger);
+        press(Qt::Key_Return);
+        auto* people = see<QTableWidget>(window, "pgn-contacts-table");
+        until([&] { return outline(people->viewport()) && outline(people->viewport())->movement().moving(); }, 2000, "a contact saved: its row is outlined");
+        auto* round = outline(people->viewport());
+        need(round->geometry().contains(people->visualItemRect(people->item(people->currentRow(), 0)).center()) && people->item(people->currentRow(), 0)->text() == "Zoe" && round->height() < 60, "its own row, and no other");
+        round->movement().hold(300);
+        picture(window, "05-contact-added");
+        round->movement().finish();
+        tab(window, "Send");
+        paste(robert);
+        auto* total = see<QLabel>(window, "pgn-wallet-send-total");
+        auto* amount = see<QLineEdit>(window, "pgn-wallet-amount");
+        amount->setFocus();
+        type("3");
+        until([&] { return total->text().startsWith("3."); }, 3000, "the wallet tells the fee");
+        until([&] { return !rollOf(total)->movement().moving(); }, 2000, "the figures come to rest");
+        type("5");
+        until([&] { return total->text().startsWith("35."); }, 3000, "and again");
+        need(rollOf(total)->movement().moving(), "the total turns to its new figures, which are already there");
+        need(!rollOf(see<QLabel>(window, "pgn-wallet-send-fee"))->movement().moving(), "the fee is the same: it does not move");
+        rollOf(total)->movement().hold(120);
+        picture(window, "05-total");
+        amount->clear();
+        amount->setFocus();
+        type("x");
+        until([&] { return total->text() == QString(QChar(0x2014)); }, 1000, "no amount: no total");
+        need(!rollOf(total)->movement().moving(), "and the figure that was turning is gone at once");
+
+        // A signature: nothing before the wallet's answer, a contour that closes, or one that stops.
+        std::function<void(QJsonValue, QString)> verdict;
+        WalletMessageDialog proof([&](const QString&, const QJsonArray&, auto reply) { verdict = reply; }, {}, true, nullptr);
+        proof.show();
+        settle(60);
+        see<QLineEdit>(proof, "pgn-wallet-check-address")->setText(robert);
+        see<QPlainTextEdit>(proof, "pgn-wallet-check-text")->setPlainText("hello");
+        auto* signature = see<QLineEdit>(proof, "pgn-wallet-check-signature");
+        signature->setText("c2lnbmF0dXJl");
+        for (const bool good : {true, false}) {
+            verdict = {};
+            click(proof, "pgn-wallet-check-go");
+            need(verdict && !outline(signature)->movement().moving(), "no verdict before the answer");
+            verdict(good, {});
+            need(outline(signature)->movement().moving() && outline(signature)->wrong() == !good, good ? "a good signature: the contour closes" : "a false one: it stops");
+            outline(signature)->movement().finish();
+        }
+        verdict = {};
+        click(proof, "pgn-wallet-check-go");
+        verdict({}, "Core RPC error (-28): Loading");
+        need(!outline(signature)->movement().moving(), "no verdict: nothing is drawn");
+        proof.hide(); // it stands in front of the window
+
+        // ---- Without animations, or with the amounts hidden: the last image at once, everywhere ----------------------
+        for (const bool covered : {false, true}) {
+            const std::string how = covered ? "amounts hidden: " : "no animations: ";
+            system->on = covered;
+            walletAmountsHidden() = covered;
+            paste(stranger);
+            paste(robert);
+            need(payee->kind() == WalletAddressEdit::Kind::Known && !payee->movement().moving(), how + "a contact");
+            paste(twin);
+            need(payee->kind() == WalletAddressEdit::Kind::Twin && !payee->movement().moving() && !payee->different().isEmpty(), how + "a look-alike, still told");
+            chip->tell(WalletLockChip::Lock::Closed);
+            chip->tell(WalletLockChip::Lock::Open);
+            need(!chip->movement().moving(), how + "the padlock");
+            WalletCopyPicture copies;
+            copies.show();
+            copies.tell(WalletCopyPicture::State::Writing);
+            copies.tell(WalletCopyPicture::State::Saved);
+            need(!copies.movement().moving() && copies.shown() == WalletCopyPicture::State::Saved, how + "the backup");
+            tab(window, "History");
+            card->page(10);
+            card->saved("history.csv");
+            need(card->isVisible() && !card->movement().moving(), how + "the export is told, still");
+            card->forget();
+            console.show();
+            settle(50);
+            console.execute();
+            need(!lines->movement().moving(), how + "a command");
+            reply("{\"result\":7,\"error\":null,\"id\":\"1\"}", {});
+            need(!lines->movement().moving(), how + "its answer");
+            console.hide();
+            letters->light(made);
+            chance->glide(0);
+            chance->glide(300);
+            need(!letters->movement().moving() && !chance->movement().moving() && chance->value() == 300, how + "an address found");
+            tab(window, "Receive");
+            outline(mineNow->parentWidget())->close();
+            need(mineNow->isVisible() && !outline(mineNow->parentWidget())->movement().moving() && !outline(mineNow->parentWidget())->isVisible(), how + "the outlines");
+            walletAmountsHidden() = false;
+            system->on = true;
+            tab(window, "Send");
+        }
     } catch (const std::exception& fault) {
         std::cerr << "FAIL " << fault.what() << " (after " << checks << " checks)\n";
         try { picture(window, "FAILED"); } catch (...) {}

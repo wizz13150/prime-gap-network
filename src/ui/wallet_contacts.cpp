@@ -605,7 +605,7 @@ void WalletContactsPage::presentSuggestions()
         connect(name, &QPushButton::clicked, this, [this, address] {
             auto* dialog = new ContactDialog(book_, {}, {{}, address, {}, int(book_.contacts().size() % AddressBook::ContactColors), {}}, this);
             dialog->setAttribute(Qt::WA_DeleteOnClose);
-            dialog->onSaved = [this](const Contact& contact) { select(contact.address); notice_->say(contact.name + " is in your contacts."); };
+            dialog->onSaved = [this](const Contact& contact) { welcome(contact); };
             dialog->open();
         }, Qt::QueuedConnection);
         suggestionRows_->addWidget(line);
@@ -621,11 +621,20 @@ void WalletContactsPage::select(const QString& address)
     for (int row = 0; row < table_->rowCount(); ++row)
         if (table_->item(row, NameColumn)->data(Qt::UserRole) == contact->address) { table_->setCurrentCell(row, 0); table_->scrollToItem(table_->item(row, 0)); }
 }
+// It is in the file: its row is there, chosen, and outlined once.
+void WalletContactsPage::welcome(const Contact& contact)
+{
+    select(contact.address);
+    const int row = table_->currentRow();
+    if (!arrived_) arrived_ = new WalletOutline(table_->viewport());
+    if (row >= 0) arrived_->close(table_->visualRect(table_->model()->index(row, 0)).united(table_->visualRect(table_->model()->index(row, ContactColumns - 1))));
+    notice_->say(contact.name + " is in your contacts.");
+}
 void WalletContactsPage::create()
 {
     auto* dialog = new ContactDialog(book_, {}, {{}, {}, {}, int(book_.contacts().size() % AddressBook::ContactColors), {}}, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->onSaved = [this](const Contact& contact) { select(contact.address); table_->setFocus(); notice_->say(contact.name + " is in your contacts."); };
+    dialog->onSaved = [this](const Contact& contact) { table_->setFocus(); welcome(contact); };
     dialog->open();
 }
 void WalletContactsPage::edit()

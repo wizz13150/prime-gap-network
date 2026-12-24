@@ -68,14 +68,14 @@ public:
         setProperty("walletPlain", true);
         setFixedHeight(66);
         setAccessibleName("The wallet and its copy");
-        motion_.onDone = [this] { if (shown_ == State::Writing && state_ == State::Saved) show(State::Saved, CheckMs); };
+        motion_.onDone = [this] { if (shown_ == State::Writing && state_ == State::Saved) turnTo(State::Saved, CheckMs); };
     }
     // What has just happened. The lines pass once, whatever the time the copy takes; the check never comes before the answer.
     void tell(State state)
     {
         state_ = state;
         if (state == State::Saved && shown_ == State::Writing && motion_.moving()) return; // after the lines
-        show(state, state == State::Writing ? CopyMs : state == State::Saved ? CheckMs : 0);
+        turnTo(state, state == State::Writing ? CopyMs : state == State::Saved ? CheckMs : 0);
     }
     State shown() const { return shown_; }
     motion::Motion& movement() { return motion_; }
@@ -114,7 +114,7 @@ protected:
         motion::drawCheck(p, QPointF(second + 102, 36), 1.2, checked, ink::Mint, 2.4);
     }
 private:
-    void show(State state, int ms)
+    void turnTo(State state, int ms)
     {
         shown_ = state;
         if (ms && !walletAmountsHidden()) motion_.play(ms, QEasingCurve::Linear); else motion_.finish();

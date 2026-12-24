@@ -203,6 +203,7 @@ private:
     quint64 historyTurn_{}, foundTurn_{}, listTurn_{}, listMade_{};
     bool working_{}, writing_{};
     WalletExportCard* exported_{};
+    WalletOutline* made_{}; // round an address that has just been created
     TablePager* pager_{};
     int page_{}, sortColumn_{};
     bool sortUp_{};
