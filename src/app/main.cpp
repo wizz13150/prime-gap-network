@@ -918,8 +918,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto style=QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(QString::fromLatin1(color));
    if(networkSummary->styleSheet()!=style)networkSummary->setStyleSheet(style);
    networkSummary->setBusy(syncing);
-   networkSummary->setText(height.isEmpty()?QString("GOLD TESTNET · %1").arg(state):
-       QString("GOLD TESTNET · CHAIN HEIGHT %1 · %2").arg(height,state));
+   networkSummary->setHead(height,state);
   };
   const auto displayWalletConnection=[walletButton](bool online,const QString& tooltip){
    const auto icon=[](const QColor& color){
@@ -2369,6 +2368,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* footer=new QWidget;footer->setObjectName("pgn-application-status-footer");footer->setStyleSheet("#pgn-application-status-footer{background:#071820;border-top:1px solid #23424c;}");
  auto* footerBox=new QVBoxLayout(footer);footerBox->setContentsMargins(12,5,12,5);footerBox->setSpacing(3);
  auto* connectionRow=new QHBoxLayout;connectionRow->setSpacing(12);networkSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);connectionRow->addWidget(networkSummary,1);
+ new pgn::ui::ChainCatchUpLine(footer,networkSummary);
  auto* componentStatus=new pgn::ui::ComponentStatusStrip(pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),footer);connectionRow->addWidget(componentStatus);footerBox->addLayout(connectionRow);
  pgn::ui::bindWalletUpdates(inspectWallet,[guard=QPointer(componentStatus)]{if(guard)guard->openComponents();});
  // Connection internals remain available to diagnostic inspection; the public
