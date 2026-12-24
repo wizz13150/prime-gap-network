@@ -149,6 +149,9 @@ class CompactGoldBatches:
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_placed_batches (
                 genesis TEXT NOT NULL, block TEXT NOT NULL, height INTEGER NOT NULL, piece BLOB NOT NULL,
                 PRIMARY KEY(genesis,block))""")
+            # The recent ones are listed every 2 s (placement_page): without it every piece ever kept was walked.
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_placed_height
+                ON compact_gold_placed_batches(genesis,height)""")
             # The same for a batch too large for one piece, received as slices (relay_gold.PlacedChunkKind),
             # one row per slice: first is the position of its first report in the batch.
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_placed_chunks (
