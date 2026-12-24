@@ -59,6 +59,12 @@ public:
         auto* it=item(row,column);if(!it){it=new QTableWidgetItem;setItem(row,column,it);}
         if(it->text()!=text)it->setText(text);if(right)it->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);return it;
     }
+    // A date or an hour is never cut: the column grows to its longest value. It never shrinks, so nothing moves twice.
+    void fitValues(int column){
+        if(isColumnHidden(column))return;int need=horizontalHeader()->sectionSizeHint(column);
+        for(int row=0;row<rowCount();++row)need=std::max(need,sizeHintForIndex(model()->index(row,column)).width()+2);
+        if(need>columnWidth(column))setColumnWidth(column,need);
+    }
     void alignRight(std::initializer_list<int> columns){for(const int c:columns)horizontalHeaderItem(c)->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
 protected:
     void mouseMoveEvent(QMouseEvent* event)override{
