@@ -171,18 +171,6 @@ CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoin
     return {CandidateReservationVerdict::BoundToNativeHistory,std::move(result),{}};
 }
 
-std::optional<NativeCandidateReservation> DeriveNativeDueGoldReservation(const CCoinsView& view,const CBlockIndex& parent,
-    const ChainRangePolicy& policy,const RangeContract& range,const CScript& owner,const CBlockIndex& placed,const CBlockIndex& audited)
-{
-    AssertLockHeld(cs_main);
-    if (!placed.pprev || owner.empty() || owner.IsUnspendable()) return {};
-    NativeCandidateReservation right{parent.GetBlockHash(),policy.Id(),uint256{range.ticket_id},
-        NativeCandidateReservation::PlannedRange{range,owner,placed.nHeight-1,audited.nHeight,placed.pprev->GetBlockHash(),
-            audited.GetBlockHash(),NativeCandidateReservation::CompactGoldSource::AuditedFollowup,{},{}}};
-    if (!NativeCandidateReservationAtParent(view,parent,policy,right)) return {};
-    return right;
-}
-
 bool NativeCandidateReservationAtParent(const CCoinsView& view,const CBlockIndex& parent,const ChainRangePolicy& policy,
     const NativeCandidateReservation& reservation){
     AssertLockHeld(cs_main);

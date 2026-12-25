@@ -11,7 +11,6 @@
 #include <pgn/native_compact_gold_claim.h>
 #include <pgn/native_autonomous_admission.h>
 #include <pgn/native_gold_rosette_claims.h>
-#include <pgn/due_payments.h>
 #include <pgn/native_gold_lease_authorities.h>
 #include <pgn/native_gold_lease_epoch.h>
 #include <consensus/consensus.h>
@@ -248,14 +247,8 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         NativeBlockScienceVerdict::InvalidBlock,{},{}};
     if(!VerifyProposedNativeWorkDuties(view,parent,history,*proposed.batch,budget.policy,budget.schedule,budget.signature))
         return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
-    const auto due=NativeArchiveFreeGold(ranges.policy->Chain())?ReadDuePayments(view,parent,history,budget,*ranges.policy):DuePayments{};
-    if(!due)return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
-    // While the chain owes a Gold, one block only may follow: the one that pays it. VerifyNativeScienceCoinbase imposes
-    // the rest of its body, once its pay is known.
-    if(due->gold&&(*payload!=DuePaymentPayload(ranges.policy->Chain(),*due->gold)||block.vtx.size()!=1||block.nVersion!=4||
-       block.GetBlockTime()!=DuePaymentTime(parent)))return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
     std::optional<CandidateBlockScienceProof> proof;
-    if(!due->gold)try{proof=Decode(*payload,*policy.policy,budget);}catch(const std::invalid_argument&){return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};}
+    try{proof=Decode(*payload,*policy.policy,budget);}catch(const std::invalid_argument&){return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};}
     using namespace compact_gold_audit;
     const auto& chain=ranges.policy->Chain();
     const bool archive_free=NativeArchiveFreeGold(chain);
@@ -302,7 +295,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             gold_lease_identity = handover->policy.epoch.identity;
         }
     }
-    if(proof&&proof->gold_membership&&!followups)return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};
+    if(proof->gold_membership&&!followups)return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};
     std::optional<std::vector<EarlyGoldAuditFact>> receipts;
     if (archive_free) {
         receipts=kzg_preview::ReadEarlyGoldFacts(block,chain,{budget.maximum_script_bytes,1,budget.signature});
@@ -318,10 +311,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         AutonomousAuditsActive(rules, parent.nHeight + 1);
     const bool payable_gaps = PayableGapsKnown(rules, block.GetBlockTime());
     if (installs_successor && !ordinary_claim) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
-    if (due->gold) {
-        reservation=DeriveNativeDueGoldReservation(view,parent,*ranges.policy,due->gold->range,due->gold->owner,
-            *due->gold->placed,*due->gold->audited);
-    } else if (ordinary_claim) {
+    if (ordinary_claim) {
         const auto claim=ReadGoldClaim(coinbase,{budget.maximum_payload_bytes,1,budget.signature});
         const auto batch=ReadReportBatchRoot(coinbase);
         if (!claim || !batch || claim->request!=proof->request || claim->proof.scientific_root!=proof->report_root)
@@ -444,11 +434,6 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             rosette_payout=std::move(*prior);
         }
     }
-    if (std::ranges::any_of(rosette_claims,[&](const auto& item) {
-            return (due->gold && item.claim.gap_id==due->gold->gap_id) || std::ranges::any_of(due->rosettes,
-                [&](const auto& owed) { return owed.claim.gap_id==item.claim.gap_id; });
-        })) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
-    for (const auto& owed : due->rosettes) rosette_payout.push_back(owed.claim);
     std::optional<int32_t> next_ticket_plan;
     if (archive_free) {
         const auto range=GoldPhysicalRange(ranges.policy->Definition(),reservation->Start());
@@ -456,23 +441,13 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         const auto prior=view.GetPgnFact(GoldPhysicalClaimKey(chain,*range));
         const auto* opening=reservation->AuditedGoldOpening();
-        if (opening ? (!prior || *prior!=*opening) : !due->gold && prior.has_value())
+        if (opening ? (!prior || *prior!=*opening) : prior.has_value())
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         next_ticket_plan=NextGoldPlanHeight(view,parent,coinbase,history,budget.schedule.archive,
             *ranges.policy,budget.signature);
         if (!next_ticket_plan || (installs_handover && *next_ticket_plan==parent.nHeight+1))
             return {NativeBlockScienceVerdict::InvalidBlock,{},{}};
     }
-    std::optional<VerifiedNativeProfiledScience> science;
-    std::optional<ReservedScienceVerdict> science_verdict;
-    std::optional<std::pair<Integer,Integer>> verified_gap;
-    if (due->gold) {
-        // Its primes were checked when the report entered its block (PayableGapsAdmitted), its merit just now.
-        science=RecordedDueGold(parent.GetBlockHash(),*policy.policy,*reservation,
-            (HashWriter{TaggedHash("PGN/GOLD/DUE-WORK/1")} << chain << due->gold->request << due->gold->gap_id).GetHash(),due->gold->gap_id);
-        science_verdict=ReservedScienceVerdict::VerifiedCandidate;
-        verified_gap.emplace(due->gold->lower,due->gold->gap);
-    } else {
     const auto judged=ReadTicketSciencePolicy(view,parent,history,budget,*reservation,*policy.policy);
     if(!judged)return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
     auto checked=VerifyNativeProfiledScience(view,parent,*ranges.policy,*judged,*reservation,
@@ -483,23 +458,19 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         (view.GetPgnFact(GoldRosetteFactKey(chain,gap)) ||
          std::ranges::any_of(rosette_claims,[&](const auto& item) { return item.claim.gap_id==gap; })))
         return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};
+    std::optional<std::pair<Integer,Integer>> verified_gap;
     if (archive_free) {
-        const auto& definition=policy.policy->Definition();
-        const auto gap=decodeCertifiedGap(proof->evidence.scientific_bytes,{definition.proof,definition.evidence.scientific});
+        const auto& science=policy.policy->Definition();
+        const auto gap=decodeCertifiedGap(proof->evidence.scientific_bytes,{science.proof,science.evidence.scientific});
         verified_gap.emplace(gap.lower,gap.gap);
     }
-    if (std::ranges::any_of(due->rosettes,[&](const auto& owed) { return owed.claim.gap_id==checked.candidate->Science().Science().Key(); }))
-        return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};
-    science=std::move(checked.candidate);
-    science_verdict=checked.verdict;
-    }
     HashWriter source{TaggedHash("PGN/UNAPPROVED/CANONICAL-SCIENCE-SOURCE/1")};
-    source<<policy.policy->Id()<<science->Science().Science().Key();
+    source<<policy.policy->Id()<<checked.candidate->Science().Science().Key();
     return {NativeBlockScienceVerdict::VerifiedCandidate,VerifiedNativeBlockScience{block.GetHash(),parent.GetBlockHash(),source.GetHash(),
-        block.vtx.size(),*ranges.policy,*policy.policy,*science,next_ticket_plan,installs_first_handover,
+        block.vtx.size(),*ranges.policy,*policy.policy,*checked.candidate,next_ticket_plan,installs_first_handover,
         gold_lease_carrier_height,gold_lease_identity,std::move(ticket_deposits),
         std::move(rosette_claims),std::move(rosette_payout),
-        std::move(verified_gap),due->rosettes,due->gold ? std::optional{parent.nHeight+1} : std::nullopt},science_verdict};
+        std::move(verified_gap)},checked.verdict};
 }
 FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CBlockIndex& parent,
     const CBlockIndex& proposed,const VerifiedNativeBlockScience& candidate){
@@ -543,10 +514,6 @@ FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CB
         const auto prior=view.GetPgnFact(claim);
         if (const auto* opening=reservation.AuditedGoldOpening()) {
             if (!prior || *prior!=*opening) throw std::logic_error("Gold opening changed before applying follow-up");
-        } else if (candidate.m_due_height) {
-            // The range stays as its audited report left it.
-            forward.forward.changes.push_back({DuePaymentFactKey(chain,proposed.GetBlockHash()),{},
-                FactClaim{candidate.m_science.Science().Science().Key(),proposed.GetBlockHash()}});
         } else {
             if (prior) throw std::logic_error("Gold physical range already used");
             forward.forward.changes.push_back({claim,{},FactClaim{candidate.m_source,proposed.GetBlockHash()}});
@@ -559,7 +526,7 @@ FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CB
             const auto key = compact_gold_audit::GoldSelfClosedCountKey(chain, proposed.GetBlockHash());
             if (view.GetPgnFact(key)) throw std::logic_error("Duplicate Gold self-reservation frontier");
             auto next = *frontier;
-            if (!reservation.AuditedGoldOpening() && !candidate.m_due_height) {
+            if (!reservation.AuditedGoldOpening()) {
                 if (next.closed == std::numeric_limits<uint64_t>::max() ||
                     *range == std::numeric_limits<uint64_t>::max())
                     throw std::logic_error("Gold self-reservation frontier overflow");
@@ -575,14 +542,12 @@ FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CB
             if (const auto closed = compact_gold_audit::GoldSelfClosedCountAt(view, chain, parent)) {
                 const auto key = compact_gold_audit::GoldSelfClosedCountKey(chain, proposed.GetBlockHash());
                 if (view.GetPgnFact(key)) throw std::logic_error("Duplicate Gold self-window count");
-                const uint64_t next = *closed + (reservation.AuditedGoldOpening() || candidate.m_due_height ? 0 : 1);
+                const uint64_t next = *closed + (reservation.AuditedGoldOpening() ? 0 : 1);
                 if (next < *closed) throw std::logic_error("Gold self-window count overflow");
                 forward.forward.changes.push_back({key, {}, FactClaim{
                     compact_gold_audit::EncodeGoldSelfClosedCount(next), proposed.GetBlockHash()}});
             }
         }
-        for (const auto& owed : candidate.m_due_rosettes)
-            forward.forward.changes.push_back({GoldRosetteFactKey(chain,owed.claim.gap_id),{},FactClaim{owed.request,proposed.GetBlockHash()}});
         std::sort(forward.forward.changes.begin(),forward.forward.changes.end(),
             [](const auto& left,const auto& right){ return left.fact<right.fact; });
         if (!AppendGoldRosetteFacts(forward,candidate.m_rosette_claims,

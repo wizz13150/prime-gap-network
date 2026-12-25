@@ -8,15 +8,10 @@ struct ScriptWorkContext {uint256 chain,work,parent;};
 struct ScriptWorkBudget {size_t script_bytes,signature_bytes;};
 enum class ScriptWorkVerdict {Verified,InvalidContext,InvalidBudget,BudgetExceeded,UnsupportedScript,InvalidSignature};
 struct ScriptWorkCheck;
-class ChainSciencePolicy;
-class NativeCandidateReservation;
-class VerifiedNativeProfiledScience;
 class VerifiedScriptWork {
     ScriptWorkContext m_context;CScript m_script;
     VerifiedScriptWork(ScriptWorkContext c,CScript s):m_context(std::move(c)),m_script(std::move(s)){}
     friend ScriptWorkCheck VerifyScriptWork(const ScriptWorkContext&,const CScript&,std::span<const unsigned char>,ScriptWorkBudget);
-    friend VerifiedNativeProfiledScience RecordedDueGold(const uint256&,const ChainSciencePolicy&,
-        const NativeCandidateReservation&,const uint256& work,const uint256& gap_id);
 public:
     const ScriptWorkContext& Context()const{return m_context;}
     const CScript& Script()const{return m_script;}

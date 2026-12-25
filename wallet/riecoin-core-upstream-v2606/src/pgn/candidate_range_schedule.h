@@ -87,8 +87,6 @@ class NativeCandidateReservation {
     friend CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoinsView&,const CBlockIndex&,
         const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
         const NativeAuditLedger&,const uint256&,const Digest&);
-    friend std::optional<NativeCandidateReservation> DeriveNativeDueGoldReservation(const CCoinsView&,const CBlockIndex&,
-        const ChainRangePolicy&,const RangeContract&,const CScript&,const CBlockIndex&,const CBlockIndex&);
     friend bool NativeCandidateReservationAtParent(const CCoinsView&,const CBlockIndex&,const ChainRangePolicy&,
         const NativeCandidateReservation&);
 public:
@@ -141,9 +139,6 @@ CandidateReservationCheck DeriveNativeCandidateReservation(const CCoinsView&,con
 // detached settlement. Planned payouts pay the actor named by the Gold plan.
 CandidateReservationCheck DeriveNativePlannedReservation(const CCoinsView&,const CBlockIndex&,
     const ChainRangePolicy&,const NativeAuditLedger&,const uint256& request,const Digest& root);
-// The right of the owner of a report placed in one block and audited in another (due_payments.h).
-std::optional<NativeCandidateReservation> DeriveNativeDueGoldReservation(const CCoinsView&,const CBlockIndex& parent,
-    const ChainRangePolicy&,const RangeContract&,const CScript& owner,const CBlockIndex& placed,const CBlockIndex& audited);
 CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoinsView&,const CBlockIndex&,
     const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
     const NativeAuditLedger&,const uint256& request,const Digest& root);

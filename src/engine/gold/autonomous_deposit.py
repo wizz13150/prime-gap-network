@@ -14,7 +14,8 @@ from gold_audit_proof import (ASSIGNED_CLAIM_TAG, GoldReport, MAX_GOLD_CLAIM_HEX
                               MAX_SCRIPT_WORK_BYTES, MAX_SIGNATURE_BYTES)
 from gold_publication import pushed_payload
 from gold_ticket_plan import read_compact
-from payable_gaps import MAX_PAYABLE_GAPS, carries_gaps, decode_payable_gaps
+from payable_gaps import MAX_PAYABLE_GAPS, decode_payable_gaps
+from gold_chain_rules import reserved_seconds_until, rules_for
 from horizon_gold_proof import compact, push
 
 
@@ -86,6 +87,12 @@ def deposit_payload(script):
     return pushed_payload(script, GAPS_DEPOSIT_TAG if gaps else DEPOSIT_TAG)
 
 
+def _carries_gaps(report):
+    """Core PayableGapsCarried: the rule holds for the hour this reservation was signed at."""
+    deadline = int.from_bytes(bytes.fromhex(report.assigned_ticket)[:8], "little")
+    return rules_for(report.chain).payable_gaps_carried(deadline - reserved_seconds_until(report.chain, deadline))
+
+
 @dataclass(frozen=True)
 class Deposit:
     report: GoldReport
@@ -112,7 +119,7 @@ class Deposit:
         _require(len(payload) >= end + DEPOSIT_SIZE and lists == bool(gaps), "Invalid deposit framing")
         report, signature, position, path = read_claim(chain, payload[start:end])
         _require(position == 0 and not path, "A deposit must omit batch membership")
-        _require(lists == carries_gaps(report), "The payable gaps do not match the hour of the reservation")
+        _require(lists == _carries_gaps(report), "The payable gaps do not match the hour of the reservation")
         _require(verify(report.owner, signature, report.challenge(report.request)), "Invalid report signature")
         data = payload[end:]
         check_deposit(curve, report, data)

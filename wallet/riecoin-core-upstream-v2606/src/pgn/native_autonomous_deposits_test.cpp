@@ -196,9 +196,9 @@ constexpr std::array<std::pair<uint64_t, unsigned>, 10> RealGaps{{
     {166870217232693, 1216}, {168795945508041, 1188}, {171148507121971, 1152}, {189444739505863, 1218},
     {198783864945463, 1148}, {211159033273893, 1158}}};
 // The same bytes, leaf and root as tests/test_payable_gaps.py.
-const auto RealWire = ParseHex("0aa3032d9c3b2e0050021d32dc7ae6670062024f5cf1bb3469008d0271630f3c1393003d0235910580c497006002c91c5fde8499"
-                               "0052023389f89da89b004002c71e678a4cac006102373ba8f9cab4003e02255e2b4b0cc0004302");
-const auto GapsRoot = Raw("5e7d0e0580c8c4aaeeb8bbca5940d1088bdc22bf4723eb48c48518da16a4156b");
+const auto RealWire = ParseHex("0aa3032d9c3b2e50021d32dc7ae66762024f5cf1bb34698d0271630f3c13933d0235910580c4976002c91c5fde849952"
+                               "023389f89da89b4002c71e678a4cac6102373ba8f9cab43e02255e2b4b0cc04302");
+const auto GapsRoot = Raw("a36d6d6aab9e8b7cf059eca70ac0a1e4aa67a76cca45556cf7776c46f3a3c15a");
 
 void CheckPayableGaps()
 {
@@ -207,17 +207,17 @@ void CheckPayableGaps()
     for (const auto& [offset, gap] : RealGaps) gaps.push_back({offset, static_cast<uint16_t>(gap / 2)});
     need(EncodePayableGaps(gaps) == RealWire, "The list differs from the one of the engine");
     need(DecodePayableGaps(RealWire) == gaps, "The list is not read back");
-    need(PayableGapsLeaf(RealWire) == Raw("c71c33c58ac21d2a2668b5da1d0fc82fa2047a9aa12400fa59dbdf9f5834756b"),
+    need(PayableGapsLeaf(RealWire) == Raw("c2f360066bf4ddb838cf942edee0b6ddc9811c19566fbedd5a2c1006e6d6a85a"),
          "The leaf differs from the one of the engine");
     need(EncodePayableGaps({}) == Bytes{0} && DecodePayableGaps(Bytes{0})->empty(), "A ticket without a gap lost its list");
     auto wire = RealWire;
     wire.push_back(0);
     need(!DecodePayableGaps(wire) && !DecodePayableGaps({}), "Wrong length accepted");
     wire = RealWire;
-    std::swap_ranges(wire.begin() + 1, wire.begin() + 10, wire.begin() + 10);
+    std::swap_ranges(wire.begin() + 1, wire.begin() + 9, wire.begin() + 9);
     need(!DecodePayableGaps(wire), "Unsorted list accepted");
     wire = RealWire;
-    std::copy_n(wire.begin() + 1, 9, wire.begin() + 10);
+    std::copy_n(wire.begin() + 1, 8, wire.begin() + 9);
     need(!DecodePayableGaps(wire), "Repeated gap accepted");
     wire = Bytes(1 + 101 * PayableGapBytes);
     wire[0] = 101;

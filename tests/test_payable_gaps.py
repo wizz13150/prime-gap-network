@@ -15,7 +15,6 @@ from test_framework import key
 from autonomous_audits import AuditJob
 from autonomous_deposit import DEPOSIT_TAG, Deposit, GAPS_DEPOSIT_TAG
 from autonomous_opening_proto import DEPOSIT_SIZE, _public_nodes, compute_centile
-from autonomous_witness_proto import centile_point
 from horizon_gold_proof import push
 from light_ticket_cycle import prepare_inclusion_report
 from payable_gaps import decode_payable_gaps, encode_payable_gaps, payable_gaps_leaf, report_payable_gaps
@@ -27,8 +26,8 @@ GAPS = ((150915300833558143907, 1184), (150915364239601390109, 1220), (150915365
         (150915411710821303153, 1146), (150915416870217232693, 1216), (150915418795945508041, 1188),
         (150915421148507121971, 1152), (150915439444739505863, 1218), (150915448783864945463, 1148),
         (150915461159033273893, 1158))
-WIRE = bytes.fromhex("0aa3032d9c3b2e0050021d32dc7ae6670062024f5cf1bb3469008d0271630f3c1393003d0235910580c497006002c91c5fde8499"
-                     "0052023389f89da89b004002c71e678a4cac006102373ba8f9cab4003e02255e2b4b0cc0004302")
+WIRE = bytes.fromhex("0aa3032d9c3b2e50021d32dc7ae66762024f5cf1bb34698d0271630f3c13933d0235910580c4976002c91c5fde849952"
+                     "023389f89da89b4002c71e678a4cac6102373ba8f9cab43e02255e2b4b0cc04302")
 CARRIED = replace(base.RULES, payable_gaps_from=base.ISSUED)
 
 
@@ -50,12 +49,12 @@ class PayableGaps(unittest.TestCase):
     def test_one_encoding(self):
         wire = encode_payable_gaps(START, END, reversed(GAPS))
         self.assertEqual(wire, WIRE)
-        self.assertEqual(len(wire), 91)
+        self.assertEqual(len(wire), 81)
         self.assertEqual(decode_payable_gaps(wire), tuple((lower - START, gap) for lower, gap in GAPS))
         self.assertEqual(encode_payable_gaps(START, END, ()), b"\0")
-        swapped = wire[:1] + wire[10:19] + wire[1:10] + wire[19:]
-        for wrong in (b"", wire[:-1], wire + b"\0", swapped, wire[:10] + wire[1:10] + wire[19:], wire[:8] + b"\0\0" + wire[10:],
-                      bytes([101]) + bytes(909)):
+        swapped = wire[:1] + wire[9:17] + wire[1:9] + wire[17:]
+        for wrong in (b"", wire[:-1], wire + b"\0", swapped, wire[:9] + wire[1:9] + wire[17:], wire[:7] + b"\0\0" + wire[9:],
+                      bytes([101]) + bytes(808)):
             with self.assertRaises(ValueError):
                 decode_payable_gaps(wrong)
         for wrong in (((START - 2, 1200),), ((END, 1200),), ((START, 1201),), ((START, 1 << 17),), ((START, 0),),
@@ -67,11 +66,6 @@ class PayableGaps(unittest.TestCase):
         # Merit 24.46 is under every target there can be: 27.5 less three.
         best = [dict(lower_prime=str(lower), gap=gap) for lower, gap in (*GAPS, (START + 1, 1136))]
         self.assertEqual(report_payable_gaps(dict(start=str(START), end=str(END), best=best), (55, 2)), WIRE)
-        # Core takes a hundred of them, all in the ticket: the largest ones go, the report never stops.
-        many = [dict(lower_prime=str(START + 2 * i), gap=1300 + 2 * i) for i in range(120)]
-        outside = [dict(lower_prime=str(lower), gap=1400) for lower in (START - 2, END)]
-        listed = decode_payable_gaps(report_payable_gaps(dict(start=str(START), end=str(END), best=many + outside), (55, 2)))
-        self.assertEqual(listed, tuple((2 * i, 1300 + 2 * i) for i in range(20, 120)))
 
     def test_the_owner_signs_the_list_and_a_changed_one_is_refused(self):
         wire = encode_payable_gaps(*base.interval(0), ((base.interval(0)[0] + 1, 2),))
@@ -118,21 +112,6 @@ class PayableGaps(unittest.TestCase):
             with self.assertRaises(ValueError):
                 base.reports_in_block(CARRIED, block, base.CHAIN, key, base.verify, base.admitted, base.no_owner)
 
-    def test_the_points_of_a_miner_are_worth_nothing_to_another(self):
-        samples = tuple(compute_centile(*base.interval(1), i) for i in range(100))
-        gaps = encode_payable_gaps(*base.interval(1), ((base.interval(1)[0] + 3, 2),))
-        with under(CARRIED):
-            mine = Deposit.read(base.CHAIN, submit(1, CARRIED, gaps).script, key, base.verify)
-            honest = b"".join(centile_point(key, mine.report, i, sample) for i, sample in enumerate(samples))
-            self.assertEqual(mine.data[:DEPOSIT_SIZE], honest)
-            other = replace(mine.report, owner=base.A if mine.report.owner != base.A else base.B)
-            for i, sample in enumerate(samples):
-                self.assertNotEqual(centile_point(key, other, i, sample), honest[32 * i:32 * i + 32])
-        # Before the rule the points name nobody, as today.
-        with under(base.RULES):
-            old = Deposit.read(base.CHAIN, submit(1, base.RULES, b"").script, key, base.verify)
-            self.assertEqual(centile_point(key, replace(old.report, owner=other.owner), 0, samples[0]), old.data[:32])
-
     def test_core_vectors(self):
         points = b"".join(key.compute_xonly_pubkey(bytes(31) + bytes([1 + i % 2]))[0] for i in range(100))
         self.assertEqual(_public_nodes(points)[1].hex(), OLD_ROOT)
@@ -141,8 +120,8 @@ class PayableGaps(unittest.TestCase):
 
 
 OLD_ROOT = "d8b1a88b094afd11052edbe7caaeec1d6dc9df864b1c1314c041770b1df6bb8f"
-LEAF = "c71c33c58ac21d2a2668b5da1d0fc82fa2047a9aa12400fa59dbdf9f5834756b"
-ROOT = "5e7d0e0580c8c4aaeeb8bbca5940d1088bdc22bf4723eb48c48518da16a4156b"
+LEAF = "c2f360066bf4ddb838cf942edee0b6ddc9811c19566fbedd5a2c1006e6d6a85a"
+ROOT = "a36d6d6aab9e8b7cf059eca70ac0a1e4aa67a76cca45556cf7776c46f3a3c15a"
 
 if __name__ == "__main__":
     unittest.main()

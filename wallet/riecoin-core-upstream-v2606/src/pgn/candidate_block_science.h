@@ -46,8 +46,6 @@ class VerifiedNativeBlockScience {
     std::vector<std::pair<uint256,uint256>> m_ticket_deposits;
     std::vector<VerifiedGoldRosetteClaim> m_rosette_claims;
     std::vector<GoldRosetteClaim> m_rosette_payout;
-    std::vector<VerifiedGoldRosetteClaim> m_due_rosettes;
-    std::optional<int32_t> m_due_height;
     std::optional<std::pair<Integer,Integer>> m_verified_gap;
     ChainRangePolicy m_ranges;ChainSciencePolicy m_policy;VerifiedNativeProfiledScience m_science;
     VerifiedNativeBlockScience(uint256 block,uint256 parent,uint256 source,size_t transactions,ChainRangePolicy ranges,
@@ -55,14 +53,13 @@ class VerifiedNativeBlockScience {
         bool gold_lease_handover,std::optional<int32_t> gold_lease_carrier_height,
         std::optional<uint256> gold_lease_identity, std::vector<std::pair<uint256,uint256>> ticket_deposits,
         std::vector<VerifiedGoldRosetteClaim> rosette_claims, std::vector<GoldRosetteClaim> rosette_payout,
-        std::optional<std::pair<Integer,Integer>> verified_gap, std::vector<VerifiedGoldRosetteClaim> due_rosettes,
-        std::optional<int32_t> due_height)
+        std::optional<std::pair<Integer,Integer>> verified_gap)
         :m_block(block),m_parent(parent),m_source(source),m_transactions(transactions),
          m_next_ticket_plan(next_ticket_plan),m_gold_lease_carrier_height(gold_lease_carrier_height),
          m_gold_lease_identity(gold_lease_identity),m_gold_lease_handover(gold_lease_handover),
          m_ticket_deposits(std::move(ticket_deposits)),
          m_rosette_claims(std::move(rosette_claims)),
-         m_rosette_payout(std::move(rosette_payout)),m_due_rosettes(std::move(due_rosettes)),m_due_height(due_height),m_verified_gap(std::move(verified_gap)),m_ranges(ranges),m_policy(policy),m_science(science){}
+         m_rosette_payout(std::move(rosette_payout)),m_verified_gap(std::move(verified_gap)),m_ranges(ranges),m_policy(policy),m_science(science){}
     friend NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
         const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*);
     friend FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView&,const CBlockIndex&,
@@ -74,8 +71,6 @@ public:
     VerifiedNativeBlockScience& operator=(const VerifiedNativeBlockScience&)=default;
     const uint256& Block()const{return m_block;}
     std::span<const GoldRosetteClaim> RosettePayout() const { return m_rosette_payout; }
-    // The height of this block when it pays a Gold the chain owed: nobody signed it, its whole body is imposed.
-    std::optional<int32_t> DueHeight() const { return m_due_height; }
     MeritDecision GoldWinnerMerit(uint32_t target_q16) const {
         if (!m_verified_gap) return MeritDecision::Below;
         const auto& evidence=m_policy.Definition().evidence;

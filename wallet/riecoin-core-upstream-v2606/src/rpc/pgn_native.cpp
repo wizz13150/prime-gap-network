@@ -94,8 +94,6 @@ OwnHistory ReadOwnHistory(ChainstateManager& manager){
     return {*archive,std::move(snapshot)};
 }
 CBlockIndex& Tip(ChainstateManager& manager){auto* tip=manager.ActiveChain().Tip();if(!tip)throw JSONRPCError(RPC_IN_WARMUP,"Native chain tip unavailable");return *tip;}
-// The header time of a block built now on this tip: the hour every rule of that block is read at.
-int64_t NextHeaderTime(const CBlockIndex& tip){return std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);}
 std::string HexBlock(const CBlock& block){DataStream bytes;bytes<<TX_WITH_WITNESS(block);return HexStr(std::span<const unsigned char>{reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size()});}
 std::string HexHeader(const CBlock& block){DataStream bytes;bytes<<static_cast<const CBlockHeader&>(block);return HexStr(std::span<const unsigned char>{reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size()});}
 std::shared_ptr<const NativeAuditLedger> ReadRpcAuditLedger(ChainstateManager& manager,const OwnHistory& history,const CBlockIndex& tip){
@@ -315,7 +313,7 @@ RPCMethod getpgnbootstraptemplate(){
    }
   }
   if(cb.vout.empty())cb.vout.emplace_back(0,CScript{}<<OP_RETURN<<Bytes{'P','G','N','B','O','O','T'});
-  CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();block.nTime=NextHeaderTime(tip);
+  CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();block.nTime=std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);
   block.nBits=manager.GetConsensus().pgn_native_proof->bootstrap_bits;block.nNonce=NativeBootstrapNonce(0);block.vtx={MakeTransactionRef(cb)};block.hashMerkleRoot=BlockMerkleRoot(block);
    const NativeAuditSettlementContext settlement_context{history.archive,science_budget.policy,science_budget.schedule,science_budget.signature};
    const auto settlement=PrepareNativeAuditCoordinationPlan(active.CoinsTip(),tip,block,*monetary.policy,settlement_context);
@@ -681,7 +679,7 @@ RPCMethod getpgnscientifictemplate(){
     uint64_t remaining = MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR;
     for (const auto& value : deposits.getValues()) {
       const auto script = ReadNativeGoldScript(value, std::min(remaining, budget.maximum_script_bytes));
-      if (!script || !compact_gold_audit::IsAutonomousDeposit(*script, PayableGapsKnown(rules, NextHeaderTime(tip))))
+      if (!script || !compact_gold_audit::IsAutonomousDeposit(*script, PayableGapsKnown(rules, GetTime())))
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a bounded A2 deposit script");
       remaining -= script->size();
       cb.vout.emplace_back(0, *script);
@@ -736,7 +734,7 @@ RPCMethod getpgnscientifictemplate(){
     cb.vout.insert(cb.vout.end(),certified->payments.begin(),certified->payments.end());
   }
   CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();
-  block.nTime=NextHeaderTime(tip);
+  block.nTime=std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);
   block.nBits=*target;block.nNonce=0;
   CMutableTransaction science_coinbase{cb};
   std::optional<uint256> early_reserved;
@@ -1509,7 +1507,7 @@ RPCMethod checkpgnreportdeposits()
             for (const auto& value : deposits.getValues()) {
                 const auto script = ReadNativeGoldScript(value, budget.maximum_script_bytes);
                 const auto deposit = script ? ReadAutonomousDeposit(CTxOut{0, *script}, wire,
-                    PayableGapsKnown(rules, NextHeaderTime(tip))) : std::nullopt;
+                    PayableGapsKnown(rules, GetTime())) : std::nullopt;
                 const auto* const report = deposit ? &deposit->report : nullptr;
                 UniValue verdict{UniValue::VOBJ};
                 verdict.pushKV("assigned", report && VerifyAutonomousReportSignature(chain, *report, budget.signature) &&
