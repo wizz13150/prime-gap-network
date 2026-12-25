@@ -174,11 +174,12 @@ QJsonObject read(bool replaced){
     if(!error.isEmpty())throw std::runtime_error(error.toStdString());
     session.decorate(posts,std::move(chat));
     QApplication::processEvents();
-    auto* list=view.findChild<QListWidget*>("pgn-social-list-0");
+    auto* list=dynamic_cast<QListWidget*>(view.findChild<QObject*>("pgn-social-list-0"));
     if(!list||!list->isVisible())throw std::runtime_error("Chat list unavailable");
     QJsonObject messages;
     for(int row=0;row<list->count();++row){
         auto* item=list->item(row);
+        if(!item)throw std::runtime_error("Chat item unavailable");
         const auto id=item->data(ui::AuthorIdRole).toString();
         if(!id.isEmpty())messages.insert(id,item->data(ui::AuthorRole).toString());
     }
@@ -197,17 +198,20 @@ QJsonObject read(bool replaced){
     if(!failed.isEmpty())throw std::runtime_error(failed.toStdString());
     ranking(decoded,{});
     QApplication::processEvents();
-    auto* table=view.findChild<QTableWidget*>("pgn-social-miners");
+    auto* table=dynamic_cast<QTableWidget*>(view.findChild<QObject*>("pgn-social-miners"));
     if(!table||(!replaced&&!table->isVisible()))throw std::runtime_error("Ranking unavailable");
     QJsonObject cells;
     for(int row=0;row<table->rowCount();++row){
         auto* cell=table->item(row,0);
         const auto index=table->model()->index(row,0);
+        auto* delegate=table->itemDelegateForIndex(index);
+        if(!cell||!delegate)throw std::runtime_error("Ranking item or delegate unavailable");
         QStyleOptionViewItem option;
         option.rect=QRect(0,0,1200,36);
         Capture capture;
         QPainter painter(&capture);
-        table->itemDelegateForIndex(index)->paint(&painter,option,index);
+        if(!painter.isActive())throw std::runtime_error("Ranking painter unavailable");
+        delegate->paint(&painter,option,index);
         painter.end();
         cells.insert(cell->data(Qt::UserRole).toString(),QJsonObject{{"text",cell->text()},{"paint",capture.engine.words}});
     }

@@ -11,6 +11,7 @@ HEADERS = r'''
 #include <QtWidgets/QtWidgets>
 #include <QSettings>
 #include <QTextDocumentFragment>
+#include "ui/network_metrics_view.h"
 #include "ui/wallet_core_view.h"
 #include "ui/wallet_history_view.h"
 #include "ui/wallet_style.h"
@@ -35,16 +36,20 @@ int main(int argc, char** argv) {
     const pgn::app::HorizonC3Command worker{QCoreApplication::applicationFilePath(),
                                             {"--fake-worker", script, counter}};
     pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {}, worker);
+    pgn::ui::NetworkMetricsHub metrics([](int, auto reply) {
+        reply(QJsonObject{}, QStringLiteral("No network metrics in the ARB4 fixture"));
+    });
     int reads = 0;
+    int historyPageSize = 100;
     write(script, {summary(10, 10, true)});
     std::unique_ptr<QWidget> panel(pgn::ui::createLightWalletAccountView(
         [&](const QString& method, const QJsonArray& args, auto done) {
             if (method == "listtransactions") {
                 ++reads;
-                check(args == pgn::ui::walletHistoryParameters(), "the normal history request");
+                check(args == pgn::ui::walletHistoryParameters(0, historyPageSize), "the normal history request");
             }
             wallet.request(method, args, std::move(done));
-        }, nullptr, false));
+        }, &metrics, false));
     auto* balance = panel->findChild<QLabel*>("pgn-wallet-balance-available");
     auto* table = panel->findChild<QTableWidget*>("pgn-wallet-transactions");
     auto* status = panel->findChild<QLabel*>("pgn-wallet-history-status");
@@ -60,7 +65,7 @@ int main(int argc, char** argv) {
         const auto money = pgn::wallet::formatAtomicPgn(amount);
         return balanceText() == money + " PGN" && table->rowCount() == 1
             && table->item(0, 0) && table->item(0, 0)->toolTip().contains(QString(64, id))
-            && table->item(0, 3) && table->item(0, 3)->text() == money
+            && table->item(0, 3) && table->item(0, 3)->text() == QStringLiteral("+") + money
             && panel->property("pgn_wallet_history_rows").toInt() == 1 && empty->isHidden();
     };
     QCoreApplication::processEvents();
@@ -79,6 +84,8 @@ int main(int argc, char** argv) {
     // Two 24-block jumps. The last, stalled page repeats instead of reaching the tip.
     reload({summary(34, 106, false), summary(58, 106, false)}, 3);
     check(status->text().contains("34 / 106") && visible(500, 'a'), "last good view during paging");
+    // Retry the whole history after a complete snapshot was retained.
+    historyPageSize = 200;
     reload({summary(58, 106, false)}, 1);
     check(status->text().contains("58 / 106") && visible(500, 'a'), "no spin on a stalled page");
     reload({QByteArray("{")}, 1);

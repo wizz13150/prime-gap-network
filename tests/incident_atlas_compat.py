@@ -16,6 +16,8 @@ RPC = native.CORE/"rpc/pgn_native.cpp"
 SOURCE = r"""
 #include "wallet/ticket_atlas_snapshot.h"
 #include "wallet/public_work_snapshot.h"
+#include "ui/ticket_atlas_view.h"
+#include <QApplication>
 #include <pgn/ticket_atlas_projection.h>
 #include <map>
 #include <optional>
@@ -71,9 +73,11 @@ QJsonObject byRequest(const Ledger* ledger,QString id){
     const Integer n=(row.range.start-origin)/definition.width+1;
     const auto requestHex=QString::fromStdString(commitment.request.GetHex());
     const auto owner=QString::fromStdString(row.owner),root=QString::fromStdString(commitment.root.GetHex());
+    const auto height=settledHeight(row);
     const QJsonObject lease{{"request",requestHex},{"miner_script",owner},{"report_root",root},
-                            {"ticket_number",QString::fromStdString(n.str())},{"settlement_height",settledHeight(row)}};
+                            {"ticket_number",QString::fromStdString(n.str())},{"settlement_height",height}};
     report.pushKV("miner_script",HexStr(row.owner));report.pushKV("report_root",commitment.root.GetHex());
+    report.pushKV("height",height);
     auto audit=object(report);audit["audited"]=true;
     QJsonObject view{{"state",QJsonObject{{"leases",QJsonArray{lease}}}},
                      {"reports",QJsonArray{object(report)}},{"audits",QJsonArray{audit}}};
@@ -128,11 +132,28 @@ QJsonObject project(const QJsonObject& input){
         @DISPLAY@
         result["shown"]=value.value("details");
         value=raw;
-        const QString stage;
-        @MENU@
-        result["menu"]=rows;
     }
     if(number){
+        bool selecting=false;
+        QJsonArray selections;
+        int selection_reads=0;
+        pgn::ui::TicketAtlasView atlas([&](QString a,QString b,int count,auto done){
+            if(selecting){
+                ++selection_reads;
+                if(a!=value["start"]||b!=value["end"]||count!=1)throw std::runtime_error("selection bounds");
+                done(value,{});
+            }else{
+                done(object(encoder(ledger,a.isEmpty()?origin:atlasInteger(a),b.isEmpty()?limit:atlasInteger(b),count)),{});
+            }
+        });
+        atlas.inspect=[&](const QString& id,const QString& ticket){
+            selections.append(QJsonObject{{"request",id},{"ticket_number",ticket}});
+        };
+        atlas.prepareStartup();
+        selecting=true;
+        atlas.embeddedCommand({{"action","ticket"},{"ticket_number",QString::number(number)}});
+        result["selections"]=selections;
+        result["selection_reads"]=selection_reads;
         readTicketNumberFromAtlas(QString::number(number),value,
           [&](QString a,QString b,int count,TicketAtlasReply done){
               if(a!=value["start"]||b!=value["end"]||count!=1)throw std::runtime_error("bounds");
@@ -150,7 +171,8 @@ QJsonObject project(const QJsonObject& input){
     }
     return result;
 }
-int main(){
+int main(int argc,char** argv){
+    QApplication app(argc,argv);
     std::string line;
     while(std::getline(std::cin,line)){
         auto input=QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
@@ -182,16 +204,15 @@ def source(path=RPC,client=native.ROOT,legacy=None):
     if legacy:
         old = "UniValue legacy(const Ledger* ledger,const Integer& start,const Integer& end,int bins){\n"+projection(legacy)+"\n}"
     first = rpc.index("const auto settledHeight=",rpc.index("RPCMethod getpgnworkview()"))
-    work = rpc[first:rpc.index("UniValue leases{",first)]
+    row_list = rpc.index("std::vector<const NativeReportAudit*> rows;",first)
+    work = rpc[first:rpc.index("\n",first)]+"\n"+rpc[row_list:rpc.index("UniValue leases{",row_list)]
     key = rpc[rpc.index("const auto ticket_key=tickets.find(&row)",first):rpc.index('report.pushKV("ticket",',first)]
     ui = (client/"src/ui/ticket_atlas_view.h").read_text(encoding="utf-8-sig")
     display = ui.split('if(!error.isEmpty()){',1)[1].split('guard->snapshot_=value;',1)[0].rsplit("else{",1)[1]
-    idx = ui.index('QJsonArray rows;',ui.index('void inspectRange('))
-    menu = ui[idx:ui.index("const bool partial=",idx)]
     legend = ui.split('guard->status_->setText(QString("%1 tickets in view',1)[1].split(';\n',1)[0]
     legend = 'QString("%1 tickets in view'+legend[:-1]
     overlap = ui[ui.index("static QString overlaps("):ui.index("void fetch(){",ui.index("static QString overlaps("))]
-    template = SOURCE.replace("@DISPLAY@",display).replace("@MENU@",menu).replace("@OLD@",old)
+    template = SOURCE.replace("@DISPLAY@",display).replace("@OLD@",old)
     return template.replace("@ATLAS@",code).replace("@WORK@",work).replace("@KEY@",key).replace("@OVERLAPS@",overlap).replace("@LEGEND@",legend)
 
 

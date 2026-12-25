@@ -111,7 +111,7 @@ class HourlyTransition(unittest.TestCase):
             'const auto* anchored = early', 'if (!anchored'))
         source=source.replace('A67_SWITCH',snippet(unit,'const bool hourly_active=', 'std::optional<ScienceVerificationDefinition>'))
         source=source.replace('A67_ACTIVE',snippet(unit,'definition->evidence.target_numerator=quote.quote->',
-            '}else if(HourlyGoldTargetActive'))
+            '}else if(const auto gold_rules='))
         source=source.replace('A67_LEGACY',snippet(unit,'const auto divisor=std::gcd(quote->target_q16','}'))
         with tempfile.TemporaryDirectory() as work:
             folder=Path(work)

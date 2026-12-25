@@ -6,12 +6,13 @@ import subprocess
 import tempfile
 
 import incident_native as native
+from incident_work_views import social_view_inputs
 
 HERE = Path(__file__).parent.resolve()
 SRC = native.ROOT/'src'
 
 
-def observe(source, scenes, units=(), setup=None, code=None, overlay=None):
+def observe(source, scenes, units=(), setup=None, code=None, overlay=None, arguments=()):
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
         src = base/source
@@ -30,7 +31,7 @@ def observe(source, scenes, units=(), setup=None, code=None, overlay=None):
             env['QT_SCALE_FACTOR'] = str(case) if isinstance(case,(int,float)) else '1'
             if setup:
                 setup(home)
-            results[case] = json.loads(subprocess.check_output([exe], cwd=home, env=env, timeout=30))
+            results[case] = json.loads(subprocess.check_output([exe, *arguments], cwd=home, env=env, timeout=30))
         return results
 
 
@@ -79,8 +80,7 @@ def social_source():
     return (HERE/'incident_social_identity.cpp').read_text(encoding='utf-8').replace('/* TABS */',tabs)
 
 
-@lru_cache(maxsize=1)
-def social():
-    units = [SRC/name for name in ('ui/social_view.cpp', 'ui/social_access_dialog.cpp',
-                                   'ui/social_forum_thread.cpp', 'social/social_core_service.cpp')]
-    return observe('incident_social_identity.cpp', [1, 1.25, 1.5, 2], units, code=social_source())
+@lru_cache(maxsize=3)
+def social(section='all'):
+    return observe('incident_social_identity.cpp', [1, 1.25, 1.5, 2], social_view_inputs(), code=social_source(),
+                   arguments=(section,))

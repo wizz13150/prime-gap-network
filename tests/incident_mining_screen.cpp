@@ -128,9 +128,14 @@ QJsonObject render(QWidget* widget) {
     return rows;
 }
 
-QJsonObject panel(QWidget* view) {
-    auto* widget=view->findChild<QWidget*>("pgn-session-statistics");
+QWidget* summaryWidget(QWidget* view) {
+    auto* widget=dynamic_cast<QWidget*>(view->findChild<QObject*>("pgn-session-statistics"));
     check(widget,"missing summary");
+    return widget;
+}
+
+QJsonObject panel(QWidget* view) {
+    auto* widget=summaryWidget(view);
     widget->setFixedSize(480,760);
     auto rows=render(widget);
     rows.insert("available",widget->property("pgn_network_summary_available").toBool());
@@ -211,11 +216,11 @@ QJsonObject history() {
     const auto root=QDir::currentPath()+"/gold";
     std::unique_ptr<QWidget> view;
     auto select=[&](const char* button){
-        auto* selector=view->findChild<QPushButton*>(button);
+        auto* selector=dynamic_cast<QPushButton*>(view->findChild<QObject*>(button));
         check(selector,"missing scope");
         selector->click();
         auto rows=panel(view.get());
-        const auto scope=view->findChild<QWidget*>("pgn-session-statistics")->property("pgn_summary_statistics").toJsonObject();
+        const auto scope=summaryWidget(view.get())->property("pgn_summary_statistics").toJsonObject();
         return QJsonObject{{"gold",rows.value("Gold")},{"best",scope.value("best")},
                            {"recent",scope.value("recent")},{"observed",scope.value("observed_golds")}};
     };
@@ -286,19 +291,24 @@ QJsonObject elapsed(const QJsonArray& input) {
 
 int main(int argc,char** argv) {
     QApplication app(argc,argv);
-    check(app.platformName()=="offscreen","offscreen platform required");
-    check(QDir::currentPath()==QDir::fromNativeSeparators(qEnvironmentVariable("PGN_HORIZON_HOME")),
-          "private working directory required");
-    check(argc==2,"one mining view required");
-    const auto section=QString::fromLatin1(argv[1]);
-    QJsonObject out;
-    if(section=="rates")out.insert(section,walletRates());
-    else if(section=="clock"){
-        std::string input;
-        std::getline(std::cin,input);
-        out.insert(section,elapsed(QJsonDocument::fromJson(QByteArray::fromStdString(input)).array()));
-    }else if(section=="history")out.insert(section,history());
-    else if(section=="network")out.insert(section,connection());
-    else throw std::invalid_argument("unknown mining view");
-    std::cout<<QJsonDocument(out).toJson(QJsonDocument::Compact).constData()<<'\n';
+    try {
+        check(app.platformName()=="offscreen","offscreen platform required");
+        check(QDir::currentPath()==QDir::fromNativeSeparators(qEnvironmentVariable("PGN_HORIZON_HOME")),
+              "private working directory required");
+        check(argc==2,"one mining view required");
+        const auto section=QString::fromLatin1(argv[1]);
+        QJsonObject out;
+        if(section=="rates")out.insert(section,walletRates());
+        else if(section=="clock"){
+            std::string input;
+            std::getline(std::cin,input);
+            out.insert(section,elapsed(QJsonDocument::fromJson(QByteArray::fromStdString(input)).array()));
+        }else if(section=="history")out.insert(section,history());
+        else if(section=="network")out.insert(section,connection());
+        else throw std::invalid_argument("unknown mining view");
+        std::cout<<QJsonDocument(out).toJson(QJsonDocument::Compact).constData()<<'\n';
+    }catch(const std::exception& error){
+        std::cerr<<error.what()<<'\n';
+        return 3;
+    }
 }

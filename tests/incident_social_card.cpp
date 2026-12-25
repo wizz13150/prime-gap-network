@@ -47,7 +47,7 @@ static void observeTime(const char* label, qint64 local, bool timestamp) {
     std::cout<<label<<" "<<(c.time.isValid()?c.time.toSecsSinceEpoch():-1)<<" "<<localLabel<<"\n";
 }
 
-struct Display { QImage pixels;QString accessible; };
+struct ChatCardSnapshot { QImage pixels;QString accessible; };
 int main(int argc,char** argv){
     QApplication app(argc,argv);
     observeTime("observed2030", 20 * 3600 + 30 * 60, false);
@@ -77,7 +77,7 @@ int main(int argc,char** argv){
         QPainter paint(&image);
         painter->paintCard(&paint,image.rect(),actual,false,now,zone);
         paint.end();
-        return Display{image,chat.item(0)->text()};
+        return ChatCardSnapshot{image,chat.item(0)->text()};
     };
     const auto a=show(QTime(20,30)),b=show(QTime(21,0));
     const auto absent=show(QTime(21,0),false);

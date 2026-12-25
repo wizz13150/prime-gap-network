@@ -117,7 +117,7 @@ int main(){
                 auto atlas=input.value("atlas").toObject();
                 readTicketNumberFromAtlas("1450",state,
                     [&](QString start,QString end,int bins,TicketAtlasReply consume){
-                        if(start!=atlas.value("start")||end!=atlas.value("end")||bins!=1)
+                        if(QJsonValue(start)!=atlas.value("start")||QJsonValue(end)!=atlas.value("end")||bins!=1)
                             throw std::runtime_error("atlas bounds");
                         consume(atlas,{});
                     },[&](QString key,TicketAtlasReply reply){

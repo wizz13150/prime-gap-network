@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 import incident_native as native
+from incident_work_views import social_view_inputs
 
 HERE = Path(__file__).parent.resolve()
 SRC = native.ROOT / 'src'
@@ -112,6 +113,4 @@ def ranking_code():
 
 @lru_cache(maxsize=1)
 def ranking():
-    build = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
-    return compile_view('mode-ranking.cpp', ranking_code(), ['publish', 'peer'],
-                        [SRC/'ui/social_view.cpp', build/'libpgn-social-view.a'])
+    return compile_view('mode-ranking.cpp', ranking_code(), ['publish', 'peer'], social_view_inputs())

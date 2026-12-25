@@ -3,7 +3,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from incident_ranges import Memory, exp
-from incident_reserve_window import NativePlan
+from incident_reserve_window import CURRENT, NativePlan
+
+
+FRONTIER_WIDTH = 400
+LEDGER_WIDTH = 1000
+DRAW_POOL = 500
 
 
 class Reserve(Memory):
@@ -36,7 +41,7 @@ class Reserve(Memory):
         self.g._call = rpc
 
     def assert_window(self, actual, expected):
-        # Report the first wrong slot without formatting a diff of two 400-element sequences.
+        # Report the first wrong slot without formatting both full sequences.
         self.assertEqual(len(actual), len(expected))
         for i, (found, wanted) in enumerate(zip(actual, expected)):
             self.assertEqual(found, wanted, f"window slot {i}")
@@ -46,5 +51,6 @@ class Reserve(Memory):
         entries = [(n, True) for n in self.settled] + [(n, False) for n in pending]
         mode, raw = self.plan(source, self.closed, entries if ledger else None)
         self.g.mode, self.g.window = mode, raw
-        self.assertEqual(len(set(raw)), 400)
+        width = LEDGER_WIDTH if source == CURRENT and ledger else FRONTIER_WIDTH
+        self.assertEqual(len(set(raw)), width)
         return raw

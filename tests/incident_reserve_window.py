@@ -1,6 +1,5 @@
 """Build the actual native drawing window in isolation. No node, wallet or network."""
 from pathlib import Path
-import re
 import subprocess
 
 from incident_native import CORE, build
@@ -18,12 +17,7 @@ def body(filename, start, end):
 
 class NativePlan:
     def __init__(self, folder):
-        rules = (PGN / "gold_chain_rules.h").read_text(encoding="utf-8")
-        constants = re.findall(r"inline constexpr uint32_t GoldSelfReservation(?:Window|Reach)\{\d+\};", rules)
-        if len(constants) != 2:
-            raise ValueError("Expected the native window and reach definitions")
         parts = {
-            "limits": "\n".join(constants),
             "frontier": body("native_gold_self_reservation.h", "struct GoldSelfFrontier {",
                              "inline uint256 EncodeGoldSelfFrontier("),
             "qualified": body("native_report_audit.h", "inline bool NativeAuditReportQualified(",

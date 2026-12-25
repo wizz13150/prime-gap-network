@@ -16,8 +16,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import test_m20_autonomous as m20  # Sets up the engine import paths.
 import autonomous_rounds
-import test_m20_autonomous as m20
 from autonomous_audits import AuditJob, Placed
 from autonomous_rounds import PRIOR_ANSWER, TAKEN, PriorAnswerKind, TakenKind
 from horizon_core_rpc import CoreRpcError

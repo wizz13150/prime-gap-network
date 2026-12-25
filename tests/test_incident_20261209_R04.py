@@ -1,5 +1,5 @@
 from incident_ranges import exp
-from incident_reserve_fixture import Reserve
+from incident_reserve_fixture import DRAW_POOL, LEDGER_WIDTH, Reserve
 from incident_reserve_window import CURRENT, LEGACY
 
 
@@ -28,7 +28,7 @@ class LowestHoles(Reserve):
         closed = {0, 61, 730}
         gaps = set(exp.HOLES) | set(range(182, 730, 13))
         settled = set(range(731)) - closed - gaps
-        expected = tuple(sorted(gaps)) + tuple(range(731, 731 + 400 - len(gaps)))
+        expected = tuple(sorted(gaps)) + tuple(range(731, 731 + LEDGER_WIDTH - len(gaps)))
         self.g.tip = "47" * 32
         raw = self.install(LEGACY, closed, settled)
         self.assertEqual(raw[0], 531)
@@ -45,7 +45,7 @@ class LowestHoles(Reserve):
         self.assert_window(self.service.window()[2], expected)
         self.assertEqual(self.candidates(), [26, 70, 91])
         self.assertEqual(len(self.archive()), 3)
-        pool = tuple(n for n in expected if n != 59)[:100]
+        pool = tuple(n for n in expected if n != 59)[:DRAW_POOL]
         # Either of the two random choices can put an old hole ahead of a newer range.
         self.draw.side_effect = (pool[-1], 70, 91, pool[-1])
         self.assertEqual([self.store.draw(expected), self.store.draw(expected)], [70, 91])

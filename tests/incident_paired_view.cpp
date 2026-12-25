@@ -120,6 +120,7 @@ QJsonObject simulate(bool firstTelemetry){
         const auto cards=pgn->property("miningCardStates").toList();
         const auto controls=canvas->property("pgn_controlled_source_devices").toStringList();
         result.insert(name,QJsonObject{{"phase",visible.value("phase")},{"message",visible.value("status")},
+            {"startup_step",ticketProgressRail->property("pgn_mining_startup").toJsonObject()},
             {"device",frame.value("source_device")},{"position",frame.value("positions")},
             {"ticket",frame.value("ticket_id")},{"cards",QJsonArray::fromVariantList(cards)},
             {"selected",QJsonArray::fromStringList(controls)},{"rates",pgn::ui::miningDeviceRates(canvas)},

@@ -74,9 +74,9 @@ struct Panel {
   setDiagnosticContextProvider(view.get(),[]{
    return QJsonObject{{"synthetic",true},{"local_paths",QJsonObject{{"test","PRIVATE_SYNTHETIC_PATH"}}}};
   });
-  start=view->findChild<QPushButton*>("pgn-diagnostics-start");
-  stop=view->findChild<QPushButton*>("pgn-diagnostics-stop");
-  save=view->findChild<QPushButton*>("pgn-diagnostics-save");
+  start=dynamic_cast<QPushButton*>(view->findChild<QObject*>("pgn-diagnostics-start"));
+  stop=dynamic_cast<QPushButton*>(view->findChild<QObject*>("pgn-diagnostics-stop"));
+  save=dynamic_cast<QPushButton*>(view->findChild<QObject*>("pgn-diagnostics-save"));
   need(start&&stop&&save,"buttons unavailable");
  }
  void report(bool wait=false){
