@@ -916,6 +916,14 @@ protected:
         const pgn::core::VerifiedNativeBlockScience* scientific_candidate = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
 
     void InvalidBlockFound(CBlockIndex* pindex, const BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** A refusal that leaves no mark on the block: tried again at once twice, then only every ten minutes. */
+    struct UnmarkedRefusal {
+        int tries{0};
+        SteadyClock::time_point set_aside_until{};
+    };
+    std::map<const CBlockIndex*, UnmarkedRefusal> m_unmarked_refusals GUARDED_BY(cs_main);
+    void UnmarkedBlockRefused(const CBlockIndex& block, const BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    bool SetAside(const CBlockIndex& block) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     CBlockIndex* FindMostWorkChain() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     bool RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& inputs) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
