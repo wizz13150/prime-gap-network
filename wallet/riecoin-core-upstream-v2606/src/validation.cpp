@@ -2044,6 +2044,27 @@ void Chainstate::UnmarkedBlockRefused(const CBlockIndex& block, const BlockValid
                block.GetBlockHash().ToString(), block.nHeight, refusal.tries, state.ToString());
 }
 
+bool Chainstate::RetryRefusedBlocks()
+{
+    AssertLockHeld(cs_main);
+    if (m_unmarked_refusals.empty() || m_blockman.LoadingBlocks()) return false;
+    bool due{false};
+    for (auto& [block, refusal] : m_unmarked_refusals) {
+        if (refusal.set_aside_until == SteadyClock::time_point{} || SetAside(*block)) continue;
+        refusal.set_aside_until = {};
+        due = true;
+        LogInfo("Block %s at height %d is tried again", block->GetBlockHash().ToString(), block->nHeight);
+    }
+    // Choosing the best chain took the block and all that follows it out of the candidates: without this they only come
+    // back with a new block.
+    if (due) {
+        for (auto& [_, block] : m_blockman.m_block_index) {
+            if (block.IsValid(BLOCK_VALID_TRANSACTIONS) && block.HaveNumChainTxs()) TryAddBlockIndexCandidate(&block);
+        }
+    }
+    return due;
+}
+
 bool Chainstate::SetAside(const CBlockIndex& block) const
 {
     AssertLockHeld(cs_main);
@@ -3462,6 +3483,7 @@ bool Chainstate::ConnectTip(
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
+    m_unmarked_refusals.erase(pindexNew);
     m_chainman.UpdateIBDStatus();
     UpdateTip(pindexNew);
 

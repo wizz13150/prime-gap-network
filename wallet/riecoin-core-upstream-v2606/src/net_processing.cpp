@@ -842,6 +842,9 @@ private:
 
     std::map<uint64_t, std::chrono::microseconds> m_next_inv_to_inbounds_per_network_key GUARDED_BY(g_msgproc_mutex);
 
+    /** When the blocks set aside are looked at again (Chainstate::RetryRefusedBlocks). */
+    NodeClock::time_point m_next_refused_blocks_check GUARDED_BY(g_msgproc_mutex){};
+
     /** Number of nodes with fSyncStarted. */
     int nSyncStarted GUARDED_BY(cs_main) = 0;
 
@@ -5745,6 +5748,18 @@ bool PeerManagerImpl::SendMessages(CNode& node)
 
     const auto now{NodeClock::now()};
     const auto current_time{GetTime<std::chrono::microseconds>()};
+
+    // A block set aside after refusals without a final verdict comes back by itself. Not on the scheduler: it also
+    // delivers the signals that connecting blocks waits for.
+    if (now >= m_next_refused_blocks_check) {
+        m_next_refused_blocks_check = now + 30s;
+        if (WITH_LOCK(cs_main, return m_chainman.ActiveChainstate().RetryRefusedBlocks())) {
+            BlockValidationState state;
+            if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
+                LogWarning("A block set aside could not be tried again: %s", state.ToString());
+            }
+        }
+    }
 
     const auto native_body_timeout = peer.m_pgn_body_window.Speculative() && !peer.m_pgn_first_body
         ? peer.m_pgn_body_window.SuffixIdleTimeout(peer.m_pgn_first_body_wait, peer.m_pgn_body_service)
