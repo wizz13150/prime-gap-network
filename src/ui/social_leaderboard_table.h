@@ -16,6 +16,8 @@
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTimer>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <functional>
 
 namespace pgn::ui {

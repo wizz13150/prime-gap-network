@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_ranked_range.h"
 #include "social/social_data.h"
+#include "social/social_miner_career.h"
 #include "social/social_drafts.h"
 #include "social/social_chat_cache.h"
 #include <QUrl>

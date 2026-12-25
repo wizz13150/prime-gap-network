@@ -165,6 +165,14 @@ static void view(const QString& path){
     click(table->viewport(),panel.center());QApplication::processEvents();
     check(table->expandedOperator()=="op-a","A click inside the sheet folded it");
     click(table->viewport(),button("copy-id"));
+    // A full node: the Golds of the open miner are read from the chain, and again at each new block.
+    {QString asked,opened;int days=9;
+     social.setMinerCareerReader([&](const QString& id,const QStringList& scripts,auto done){asked=id+":"+scripts.join(',');done(*careerOf(9,days));},[&](const QString& hash){opened=hash;});
+     check(asked=="op-a:0014aa"&&has(table->profileItems(),"RECENT GOLDS")&&table->rowHeight(0)==ui::LeaderboardRowHeight+ui::MinerProfilePanelHeight+ui::MinerCareerHeight,"The open sheet does not show the Golds of its miner");
+     click(table->viewport(),button("span:0"));bool chosen=false;for(const auto& item:table->profileItems())chosen|=item.action=="span:0"&&item.chosen;check(chosen,"The length of time does not follow the click");
+     click(table->viewport(),button("block:"+QString(64,'a')));check(opened==QString(64,'a')&&table->expandedOperator()=="op-a","A recent Gold does not open its block");
+     QHelpEvent help(QEvent::ToolTip,button("span:0"),table->viewport()->mapToGlobal(button("span:0")));QApplication::sendEvent(table->viewport(),&help);
+     social.setMinerCareerReader({},{});}
     check(QApplication::clipboard()->text()=="op-a","Copy did not copy the miner ID");
     click(table->viewport(),button("link"));
     check(linked.size()==1&&linked[0]==QStringList{"0014aa"},"Link did not open the name link with this miner's keys");
