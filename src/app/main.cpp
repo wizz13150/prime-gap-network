@@ -2822,6 +2822,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // mines too, with its own worker and its own ticket under the same identity. The attached card is worker 0.
    auto* cardWorkers=new pgn::app::HorizonCardWorkers(lightWorker,root,state,installedGenesis);
    const bool cardWorkersLive=!paired&&issuerFreeChain&&pgn::app::workerTicketsFrom(installedGenesis)>0;
+   cardWorkers->beforeLaunch=lightWorker->beforeLaunch;cardWorkers->preparingCheckMs=lightWorker->preparingCheckMs;
+   cardWorkers->onDiagnostic=[](const QString& id,const QString& event,const QJsonObject& detail){
+    if(event=="packet")return;  // progress: it would push the line of a card that stops out of the log
+    QJsonObject line{{"device",id},{"event",event}};
+    for(const auto* field:{"pid","code","crashed","asked_to_stop","delay_ms"})if(detail.contains(field))line.insert(field,detail.value(field));
+    pgn::diagnostics::recordEvent("miner_card_process",line);
+   };
    cardWorkers->environment=[root,installedGenesis,state]{
     return pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
    };
@@ -3108,6 +3115,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
          const auto refused=cardWorkers->start(wanted,architecture);
          pgn::diagnostics::recordEvent("mining_card_resumed",{{"device",wanted},{"reason",refused}});
          pendingUpdateResume->removeAt(i);
+         // Still asked for: the next update or cut resumes this card too.
+         if(refused.isEmpty()){
+          auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+          intents.insert(wanted,QJsonObject{{"wanted",true}});canvas->setProperty("pgn_update_gpu_intents",intents);
+          recordMiningRequested("card worker resumed");
+         }
         }
        }
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});

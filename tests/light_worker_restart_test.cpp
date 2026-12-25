@@ -1,3 +1,4 @@
+#include "app/horizon_card_workers.h"
 #include "app/horizon_light_worker.h"
 #if __has_include("app/horizon_error_boxes.h")
 #include "app/horizon_error_boxes.h"
@@ -330,6 +331,39 @@ int main(int argc, char** argv)
         check(wait([&] { return run->finished == 1; }), "finished work: not finished");
         wait([] { return false; }, 300);
         check(run->launches() == 1 && !run->worker->requested(), "finished work: the miner was launched again");
+    }
+    {
+        // Every other card waits for this node's own gateway like the attached one, then mines there (WIZZ, 24 Dec 2026).
+        const auto log = temp.filePath("launches-card.log");
+        const QString card = "GPU-33f44d5c-91e4-6ab6-1e45-8c93135fd265";
+        QDir().mkpath(temp.filePath("cards"));
+        pgn::app::HorizonCardWorkers cards(nullptr, temp.path(), temp.filePath("cards"), "00");
+        cards.environment = [&] {
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("PGN_FIXTURE_MODE", "engine");
+            environment.insert("PGN_FIXTURE_FAILURES", "0");
+            return environment;
+        };
+        bool ready = false;
+        int computing = 0, stopped = 0;
+        QStringList events;
+        cards.preparingCheckMs = 50;
+        cards.beforeLaunch = [&](QProcessEnvironment& environment) {
+            if (!ready) return QStringLiteral("Preparing this node's gateway");
+            environment.insert("PGN_FIXTURE_LOG", log);  // stands for the address of the gateway
+            return QString{};
+        };
+        cards.onObservation = [&](const QString& id, const QJsonObject& packet) { computing += id == card && packet.value("phase") == "computing"; };
+        cards.onDiagnostic = [&](const QString& id, const QString& event, const QJsonObject&) { if (id == card) events << event; };
+        cards.onAllStopped = [&] { ++stopped; };
+        check(cards.start(card, 86).isEmpty(), "a second card was refused");
+        wait([] { return false; }, 300);
+        check(cards.running(card) && !cards.anyRunning() && !QFile::exists(log), "a second card did not wait for the gateway");
+        ready = true;
+        check(wait([&] { return computing == 1; }), "a second card did not mine once the gateway was ready");
+        check(events.contains("launched"), "the launch of a second card left no trace");
+        cards.stop(card);
+        check(wait([&] { return stopped == 1; }) && !cards.running(card), "a second card did not stop");
     }
     std::cout << (failed ? "FAILED light worker restart" : "PASS light worker restart") << std::endl;
     return failed ? 1 : 0;
