@@ -2254,6 +2254,32 @@ target_compile_features(pgn-chain-height-motion-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-chain-height-motion-test PRIVATE Qt6::Widgets)
 add_test(NAME chain-height-motion COMMAND pgn-chain-height-motion-test)
 set_tests_properties(chain-height-motion PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+add_executable(pgn-animation-gallery WIN32
+    tests/animation_gallery.cpp
+    tests/gallery/chain_network.cpp tests/gallery/horizon.cpp tests/gallery/mining_tools.cpp
+    tests/gallery/wallet_social.cpp tests/gallery/number_lens.cpp
+    src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp
+    src/ui/scientific_coverage_presentation.cpp
+    assets/pgn.qrc assets/emoji/emoji.qrc tests/gallery/number_lens.qrc)
+set_target_properties(pgn-animation-gallery PROPERTIES AUTORCC ON)
+target_include_directories(pgn-animation-gallery PRIVATE src tests "${PGN_RENDER_SOURCE}")
+target_compile_features(pgn-animation-gallery PRIVATE cxx_std_23)
+target_link_libraries(pgn-animation-gallery PRIVATE
+    pgn-wallet-view pgn-social-view pgn-mining-ui pgn-mining-results pgn-record-submissions
+    pgn-diagnostics pgn-booking SQLite3::SQLite3 Qt6::Widgets Qt6::Concurrent)
+if(WIN32)
+    target_include_directories(pgn-animation-gallery PRIVATE third_party/webview2/include)
+    target_link_libraries(pgn-animation-gallery PRIVATE ole32 shlwapi)
+    add_dependencies(pgn-animation-gallery pgn-number-lens-assets)
+    set_property(TARGET pgn-animation-gallery APPEND PROPERTY LINK_DEPENDS "${number_lens_assets}")
+    add_custom_command(TARGET pgn-animation-gallery POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:pgn-animation-gallery>/assets"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${number_lens_assets}" "$<TARGET_FILE_DIR:pgn-animation-gallery>/assets/number-lens.rcc"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:pgn-animation-gallery>/WebView2Loader.dll"
+        VERBATIM)
+endif()
+
 add_executable(pgn-peer-map-motion-test tests/peer_map_motion_test.cpp)
 target_include_directories(pgn-peer-map-motion-test PRIVATE src)
 target_compile_features(pgn-peer-map-motion-test PRIVATE cxx_std_20)

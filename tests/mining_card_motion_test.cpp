@@ -1,9 +1,6 @@
 // 14A and 15A on the real canvas of tab 01, with simulated cards: nothing mines here.
 #include "motion_bench.h"
-#include "booking/booking_model.h"
-#include "ui/mining_canvas.h"
-#include "ui/render/telemetry.h"
-#include <QJsonObject>
+#include "gallery/mining_card_fixture.h"
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QVBoxLayout>
@@ -23,28 +20,10 @@ int main(int argc, char** argv)
     page.setStyleSheet("background:#02131a");
     auto* box = new QVBoxLayout(&page);
     box->setContentsMargins(0, 0, 0, 0);
-    auto* canvas = pgn::ui::createMiningCanvas(&page);
-    box->addWidget(canvas);
-    pgn::ui::bindBookingModel(canvas, &booking);
-    pgn::ui::configureMiningDashboard(canvas);
-    canvas->setProperty("pgn_card_geometry_enabled", true);
-    canvas->setProperty("pgn_network_ticket_frame", QJsonObject{{"positions", "200000000000000"}});
+    auto* canvas = gallery::fixtures::miningCanvas(page, *box, booking);
     page.resize(980, 150);
     qint64 clock = 0;
-    const auto card = [&](std::optional<double> scale) {
-        ++clock;
-        FrontierTelemetrySnapshot lane;
-        lane.authoritative = true; lane.runId = "fixture"; lane.gpuUuid = "GPU-fixture"; lane.gpuName = "RTX 3090 (simulated)";
-        lane.engineId = "motion-test"; lane.observedUtc = QDateTime::currentDateTimeUtc(); lane.rowsCompleted = "400";
-        lane.gpuSmUtilPercent = scale ? 97. : 0.;
-        lane.raw = {{"pgn_process_running", scale.has_value()}, {"pgn_source_interval_ns", "1000000000"},
-                    {"pgn_source_time_ns", QString::number(clock * 1000000000)}, {"pgn_clock_namespace", "motion-test"}};
-        if (scale) {
-            lane.state = "running"; lane.e2ePositionsPerSecond = 1.2e12 * *scale; lane.powmPerSecond = 3.4e9 * *scale;
-            lane.raw["legacy_estimated_pps"] = 1.2e12 * *scale; lane.raw["pgn_processed_gaps_per_second"] = 5.8 * *scale;
-        } else lane.state = "idle";
-        pgn::ui::presentDevice(canvas, lane);
-    };
+    const auto card = [&](std::optional<double> scale) { gallery::fixtures::cardMeasurement(canvas, clock, scale); };
     card(1.);
     page.show();
     pass(80);
@@ -93,11 +72,7 @@ int main(int argc, char** argv)
     // 15A: a real start, step after step.
     card({});
     pass(400);
-    const auto step = [&](int done, const char* running) {
-        canvas->setProperty("pgn_mining_startup_step", QString::fromUtf8(running));
-        canvas->setProperty("pgn_mining_startup_sides", QPoint(done, 4));
-        canvas->update();
-    };
+    const auto step = [&](int done, const char* running) { gallery::fixtures::startupStep(canvas, done, running); };
     canvas->setProperty("pgn_mining_startup_sides", QPoint());
     pass(30);
     step(0, "CORE · GATEWAY"); pass(60); shot(canvas, true);

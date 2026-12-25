@@ -1,9 +1,6 @@
 // The movements of the Benchmark and of the Diagnostics: passes, checks, samples, new events, and looking closer.
 #include "screen_bench.h"
-#include "ui/benchmark_pass_steps.h"
-#include "ui/diagnostic_capture_view.h"
-#include "ui/diagnostic_doctor_view.h"
-#include "ui/diagnostic_timeline_view.h"
+#include "gallery/tools_fixture.h"
 #include "ui/loading_outline.h"
 #include "ui/screen_motion.h"
 
@@ -19,6 +16,7 @@
 #include <memory>
 
 using namespace bench;
+using namespace gallery::fixtures;
 using namespace pgn::diagnostics;
 namespace {
 void cost(const char* name, const Paints& paints) { std::cout << name << ": " << paints.count << " paintings, " << paints.mean() << " ms, worst " << paints.worst / 1e6 << " ms\n"; }
@@ -45,7 +43,7 @@ void passes()
     pass(40);
     check(shot(&steps) != empty, "28A: the pass that runs is lit");
     steps.add(9.1e9, "9.10 billion/s");
-    for (double r : {9.42e9, 9.31e9, 9.38e9}) { steps.add(r, QString::number(r / 1e9, 'f', 2) + " billion/s"); check(steps.moving(), "28A: a pass that ends moves"); }
+    for (double r : {9.42e9, 9.31e9, 9.38e9}) { addPass(steps, r); check(steps.moving(), "28A: a pass that ends moves"); }
     steps.hold(180);
     pass(30);
     shot(&steps, "28A-pass-180");
@@ -72,27 +70,12 @@ void passes()
     Quiet::on = true;
     still.show();
     still.begin(6);
-    for (double r : {9.1e9, 9.42e9, 9.31e9, 9.38e9, 9.35e9, 9.40e9}) still.add(r, QString::number(r / 1e9, 'f', 2) + " billion/s");
+    for (double r : passRates) addPass(still, r);
     still.finish(9.38e9, true, "0.4 %");
     check(!still.moving() && shot(&still) == end, "28A: calm, the last image at once");
     Quiet::on = false;
     steps.stop();
     check(steps.done() == 6, "28A: what was measured stays");
-}
-
-Check make(const QString& id, CheckGroup group, CheckState state, const QString& text)
-{
-    Check c;
-    c.id = id; c.group = group; c.state = state; c.title = id; c.evidence = text; c.measuredAt = QDateTime::currentMSecsSinceEpoch();
-    return c;
-}
-QList<Check> run(bool problem)
-{
-    QList<Check> all;
-    const QList<CheckGroup> groups{CheckGroup::System, CheckGroup::Network, CheckGroup::Chain, CheckGroup::Wallet, CheckGroup::Engine, CheckGroup::Tickets, CheckGroup::Gpu, CheckGroup::Updater};
-    for (int g = 0; g < groups.size(); ++g) for (int i = 0; i < 3; ++i)
-        all << make(QString("T%1-0%2").arg(g).arg(i), groups[g], problem && g == 5 && !i ? CheckState::Problem : CheckState::Ok, problem && g == 5 && !i ? "No ticket is offered." : "Fine.");
-    return all;
 }
 
 // ---- 29A · a check run
@@ -108,10 +91,10 @@ void doctor()
     if (!ring) return;
     Paints paints(ring);
     const auto now = QDateTime::currentMSecsSinceEpoch();
-    pgn::ui::presentDiagnosticChecks(view.get(), run(false), "Full Node", now - 60000);
+    pgn::ui::presentDiagnosticChecks(view.get(), diagnosticChecks(false), "Full Node", now - 60000);
     pass(40); paints.reset(); pass(300);
     check(!paints.count, "29A: the first result does not move");
-    pgn::ui::presentDiagnosticChecks(view.get(), run(false), "Full Node", now - 30000);
+    pgn::ui::presentDiagnosticChecks(view.get(), diagnosticChecks(false), "Full Node", now - 30000);
     pass(40); paints.reset(); pass(300);
     check(!paints.count, "29A: the same result, read again by itself, does not move");
     auto* again = view->findChild<QPushButton*>("pgn-doctor-run");
@@ -120,7 +103,7 @@ void doctor()
     pass(60);
     shot(view.get(), "29A-running");
     view->setProperty("pgn_reading", false);
-    pgn::ui::presentDiagnosticChecks(view.get(), run(true), "Full Node", now);
+    pgn::ui::presentDiagnosticChecks(view.get(), diagnosticChecks(true), "Full Node", now);
     check(view->findChild<QLabel*>("pgn-doctor-caption")->text().contains("PROBLEM"), "29A: the words are exact at once: " + view->findChild<QLabel*>("pgn-doctor-caption")->text());
     pass(650);
     shot(view.get(), "29A-filling-650");
@@ -133,20 +116,16 @@ void doctor()
     rest("29A", paints, ring);
     const auto end = shot(ring);
     Quiet::on = true;
-    pgn::ui::presentDiagnosticChecks(view.get(), run(false), "Full Node", now + 1000);
-    pgn::ui::presentDiagnosticChecks(view.get(), run(true), "Full Node", now + 2000);
+    pgn::ui::presentDiagnosticChecks(view.get(), diagnosticChecks(false), "Full Node", now + 1000);
+    pgn::ui::presentDiagnosticChecks(view.get(), diagnosticChecks(true), "Full Node", now + 2000);
     check(shot(ring) == end, "29A: calm, the last image at once");
     Quiet::on = false;
 }
 
-QJsonObject at(qint64 ms, const QString& kind, const QJsonObject& more = {})
-{
-    return {{"t", QDateTime::fromMSecsSinceEpoch(ms).toUTC().toString(Qt::ISODateWithMs)}, {"kind", kind}, {"d", more}};
-}
 // ---- 30A · the recording and the events
 void recording()
 {
-    std::unique_ptr<QWidget> view(pgn::ui::createDiagnosticCaptureView({}, [n = 0]() mutable { ++n; return QJsonObject{{"schema", "T"}, {"text", QString(80 + 60 * (n % 4), 'x')}}; }));
+    std::unique_ptr<QWidget> view(diagnosticRecording());
     view->resize(1000, 560);
     view->show();
     pass(60);
@@ -188,9 +167,8 @@ void events()
     view->resize(1000, 700);
     view->show();
     const auto now = QDateTime::currentMSecsSinceEpoch();
-    QJsonArray history{at(now - 6900000, "session_start")};
-    for (int i = 0; i < 30; ++i) history.append(at(now - 6800000 + i * 210000, i % 5 ? "chain_height" : "node", i % 5 ? QJsonObject{{"height", 18400 + i}} : QJsonObject{{"host", "b.example"}, {"ok", i % 10 != 0}, {"http_status", 503}}));
-    const auto show = [&] { pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now), now); };
+    auto history = diagnosticHistory(now);
+    const auto show = [&] { presentEvents(view.get(), history, now); };
     show();
     auto* table = view->findChild<QTableWidget*>("pgn-timeline-list");
     auto* mining = view->findChild<QWidget*>("pgn-timeline-track-core");
@@ -201,13 +179,13 @@ void events()
     if (!arrival) return;
     show();
     check(!arrival->moving(), "30A: the same events do not move");
-    history.append(at(now - 4000, "chain_height", {{"height", 18477}}));
+    history.append(diagnosticEvent(now - 4000, "chain_height", {{"height", 18477}}));
     show();
     check(arrival->sliding() && table->item(0, 2)->text().contains("18") , "30A: a new event opens its row at the top");
     arrival->hold(170);
     pass(30);
     shot(view.get(), "30A-event-170");
-    history.append(at(now - 3000, "chain_height", {{"height", 18477}, {"again", true}}));
+    history.append(diagnosticEvent(now - 3000, "chain_height", {{"height", 18477}, {"again", true}}));
     show();
     Paints paints(arrival), track(mining);
     pass(2200);
@@ -233,14 +211,14 @@ void events()
     pass(300);
     check(!whole->isEnabled() && shot(view.get()) == wide, "one click gives the two hours back");
     Quiet::on = true;
-    history.append(at(now - 2000, "chain_height", {{"height", 18478}}));
+    history.append(diagnosticEvent(now - 2000, "chain_height", {{"height", 18478}}));
     show();
     check(!arrival->moving(), "30A: calm, no movement");
     Quiet::on = false;
     // One event is one event.
     std::unique_ptr<QWidget> one(pgn::ui::createDiagnosticTimelineView());
-    const QJsonArray single{at(now - 5000, "session_start")};
-    pgn::ui::presentDiagnosticTimeline(one.get(), timeline(single), timelineTracks(single, now), now);
+    const QJsonArray single{diagnosticEvent(now - 5000, "session_start")};
+    presentEvents(one.get(), single, now);
     check(one->findChild<QLabel*>("pgn-timeline-count")->text() == "1 event", "one event is singular");
 }
 

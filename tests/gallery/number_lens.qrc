@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/gallery">
+    <file>number_lens_fixture.js</file>
+  </qresource>
+</RCC>

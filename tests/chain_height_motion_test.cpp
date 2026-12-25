@@ -1,5 +1,5 @@
 // The chain height of the footer (models 1B and 13A): a real reading moves it, nothing else does.
-#include "ui/render/network_status_label.h"
+#include "gallery/chain_footer_fixture.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -21,13 +21,12 @@ int main(int argc,char** argv)
  QApplication app(argc,argv);app.setStyle(new Quiet);
  const QString folder=argc>1?QString::fromLocal8Bit(argv[1]):QString();
  const auto pass=[&](int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms){app.processEvents();QThread::msleep(1);}};
- const auto styled=[](const char* color){return QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(color);};
- QWidget footer;footer.resize(1100,34);
- NetworkStatusLabel label("NETWORK · CONNECTING",&footer);label.setGeometry(12,4,900,26);
- ChainCatchUpLine line(&footer,&label);
+ gallery::ChainFooter footer;
+ auto& label=footer.label;
+ auto& line=footer.line;
  const auto shoot=[&](const char* name){if(!folder.isEmpty())picture(footer,2).save(folder+'/'+name+".png");};
  qint64 tip=QDateTime::currentSecsSinceEpoch()-190;
- const auto read=[&](const char* height,const char* state,bool busy){label.setStyleSheet(styled(busy?"#8dccff":"#69efc5"));label.setBusy(busy);label.setHead(height,state,tip);};
+ const auto read=[&](const char* height,const char* state,bool busy){footer.read(height,state,busy,tip);};
  footer.show();pass(50);
 
  // Before any height, the plain label; the first height moves nothing.
@@ -36,7 +35,7 @@ int main(int argc,char** argv)
  check(label.text()=="GOLD TESTNET · CHAIN HEIGHT 976 · UP TO DATE","the full sentence is kept");
  shoot("1-repos");
  // The words before the chain are where a plain label writes them, to the pixel.
- {QLabel plain(label.text());plain.setAlignment(Qt::AlignLeft|Qt::AlignVCenter);plain.setContentsMargins(18,0,0,0);plain.setStyleSheet(styled("#69efc5"));plain.resize(label.size());plain.ensurePolished();
+ {QLabel plain(label.text());plain.setAlignment(Qt::AlignLeft|Qt::AlignVCenter);plain.setContentsMargins(18,0,0,0);plain.setStyleSheet(gallery::chainLabelStyle("#69efc5"));plain.resize(label.size());plain.ensurePolished();
   const auto a=picture(plain),b=picture(label);const int width=26+QFontMetrics(label.font()).horizontalAdvance("GOLD TESTNET · CHAIN HEIGHT");
   check(a.copy(20,0,width-20,24)==b.copy(20,0,width-20,24),"the words before the chain changed place");}
  const auto rest=picture(label);

@@ -1,5 +1,5 @@
 // Horizon beside the clock: the hide button, the live card and its values (Alex, 21 Dec 2026, task 30).
-#include "ui/horizon_tray.h"
+#include "gallery/horizon_fixtures.h"
 #include "ui/public_profile_button.h"
 #include "ui/render/horizon_primary_navigation.h"
 #include <QHBoxLayout>
@@ -147,9 +147,7 @@ int main(int argc,char** argv){
         std::printf("button at %d,%d %dx%d\n",b.x(),b.y(),b.width(),b.height());}
     {   // Model 46A: digits roll, bars glide, a new block and another number of peers light their tile once.
         pgn::ui::HorizonTrayCard live;
-        const auto sample=[](int height,int peers,qint64 ticket,double first){return pgn::ui::trayCardState(QJsonObject{{"mining_control",QJsonObject{{"desired_on",true}}},{"ticket",QJsonObject{{"phase","Searching"}}},
-            {"network",QJsonObject{{"height",height},{"peers",peers}}},{"workers",QJsonArray{QJsonObject{{"name","GPU 0 · RTX 3090"},{"ticket_number",ticket},{"progress",first},{"rate",3e5},{"load",96}},
-                QJsonObject{{"name","GPU 1 · RTX 3060"},{"ticket_number",2415},{"progress",.31},{"rate",1.9e5},{"load",88}}}}});};
+        const auto sample = gallery::traySample;
         const auto still=[&]{return !live.valuesMotion().moving()&&!live.blockLight().moving()&&!live.peersLight().moving();};
         const auto shoot=[&](const char* name){if(argc>1)live.grab().save(QString(argv[1])+"/"+name+".png");};
         const auto rest=[&]{live.valuesMotion().finish();live.blockLight().finish();live.peersLight().finish();};

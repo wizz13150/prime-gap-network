@@ -2,6 +2,7 @@
 // without the animations of the system or while the sums are covered; the last image is the exact one. The cost of each
 // is measured: how many times it paints, how long an image takes, and that nothing paints once it is over.
 // Usage: pgn-wallet-motion-test [folder for the pictures]
+#include "gallery/wallet_fixtures.h"
 #include "ui/network_metrics_view.h"
 #include "ui/vanity_motion.h"
 #include "ui/wallet_backup_dialog.h"
@@ -19,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QToolTip>
 using namespace human;
+using namespace gallery;
 using namespace pgn::ui;
 
 namespace {
@@ -91,7 +93,7 @@ int main(int argc, char** argv)
     QMainWindow window;
     try {
         NetworkMetricsHub hub([](int, auto done) { done({}, "no network here"); });
-        auto* panel = new WalletAccountPanel(core.request(), [] { return true; }, &hub, true, false, nullptr);
+        auto* panel = trialWalletPanel(core, hub);
         window.setCentralWidget(panel);
         window.resize(1440, 860);
         window.show();
@@ -200,10 +202,7 @@ int main(int argc, char** argv)
         const auto now = QDateTime::currentSecsSinceEpoch();
         core.entries = {};
         core.immature = 0;
-        const auto reward = [&](int confirmations, qint64 amount) {
-            core.entries.append(FakeCore::entry("immature", amount, mine, now - confirmations * 540, confirmations, QString::number(0xa000 + core.entries.size(), 16).rightJustified(64, '1')));
-            core.immature += amount;
-        };
+        const auto reward = [&](int confirmations, qint64 amount) { addTrialReward(core, mine, now, confirmations, amount); };
         for (const int confirmations : {12, 38, 63, 99}) reward(confirmations, confirmations % 2 ? 388571400000LL : 85714000000LL);
         panel->resetDisplayedWallet();
         read();
@@ -385,26 +384,13 @@ int main(int argc, char** argv)
         drawn("33A history", table->viewport());
 
         // ---- 34A. What has just been earned falls on the bar of its day --------------------------------------------
-        constexpr qint64 coin = 10000000000LL;
+        constexpr qint64 coin = Coin;
         auto* page = panel->earnings();
         rewards::RewardStore store;
         int height = 0;
         const QString genesis(64, 'a'), file = home.path() + "/aaaaaaaaaaaaaaaa-rewards.sqlite";
         const auto pay = [&](int daysAgo, rewards::Kind kind, qint64 coins) {
-            rewards::BlockRewards block;
-            block.height = ++height;
-            block.hash = QString::number(height, 16).rightJustified(64, '0');
-            block.time = QDateTime(QDate::currentDate().addDays(-daysAgo), QTime(0, 1)).toSecsSinceEpoch();
-            block.gold = kind == rewards::Kind::Gold;
-            rewards::Award award;
-            award.height = height;
-            award.block = block.hash;
-            award.time = block.time;
-            award.kind = kind;
-            award.coin = coins;
-            award.owner = pgn::wallet::checkAddress(mine, true).script;
-            award.request = QString::number(height);
-            block.awards.append(award);
+            const auto block = trialRewardBlock(++height, daysAgo, kind, coins, pgn::wallet::checkAddress(mine, true).script);
             need(store.add(block, 1, {}), "the store takes the block");
         };
         need(store.open(home.path(), genesis, "policy"), "the store of the Explorer");
@@ -593,8 +579,9 @@ int main(int argc, char** argv)
         card->forget();
 
         // ---- 39A. A command and its answer --------------------------------------------------------------------------
-        WalletConsoleView::Reply reply;
-        WalletConsoleView console([&](QString, QByteArray, bool, auto done) { reply = std::move(done); });
+        ConsoleTrial consoleTrial;
+        auto& reply = consoleTrial.reply;
+        WalletConsoleView console(consoleTrial.request());
         console.resize(1000, 560);
         console.show();
         settle(100);
@@ -609,7 +596,7 @@ int main(int argc, char** argv)
         settle(50);
         { Paints waiting(output->viewport()); settle(700); need(waiting.count == 0, "it waits without turning"); }
         shot("39-waits");
-        reply("{\"result\":{\"chain\":\"test\",\"blocks\":977,\"headers\":977,\"verificationprogress\":1,\"warnings\":\"\"},\"error\":null,\"id\":\"1\"}", {});
+        consoleTrial.accept();
         need(lines->movement().moving() && output->topLevelItem(output->topLevelItemCount() - 1)->childCount() == 5, "the whole answer is there, and unfolds");
         lines->movement().hold(420);
         shot("39-unfolds");
@@ -630,28 +617,7 @@ int main(int argc, char** argv)
         // ---- 40A. An address is found -------------------------------------------------------------------------------
         QWidget found;
         found.resize(900, 170);
-        auto* stack = new QVBoxLayout(&found);
-        auto* chance = new VanityChanceBar;
-        chance->setObjectName("pgn-vanity-chance");
-        chance->setRange(0, 1000);
-        chance->setFormat("%p% chance so far");
-        chance->setFixedHeight(22);
-        chance->setStyleSheet("QProgressBar{background:#0d303a;color:#e3ffff;border:1px solid #2b6570;border-radius:5px;text-align:center;font-size:12px;font-weight:600;}QProgressBar::chunk{background:#207d73;border-radius:4px;}");
-        stack->addWidget(chance);
-        auto* addresses = walletTable({"", "Address", "Pattern"}, {});
-        auto* letters = new VanityAddressDelegate(addresses);
-        addresses->setItemDelegateForColumn(1, letters);
-        addresses->setColumnWidth(1, 520);
-        addresses->setRowCount(1);
-        const QString made = "tpgn1qalex7v2m5x9d4h6t0r8s2w5y7u9p3a6e4c1z0j";
-        auto* item = new QTableWidgetItem(made);
-        item->setData(VanityAddressDelegate::FixedLength, 6);
-        item->setData(VanityAddressDelegate::StartLength, 4);
-        item->setData(VanityAddressDelegate::EndLength, 0);
-        addresses->setItem(0, 1, item);
-        addresses->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
-        addresses->setColumnWidth(1, 520);
-        stack->addWidget(addresses);
+        auto [chance, letters, addresses, made] = trialVanity(&found);
         found.show();
         settle(80);
         const auto look = [&](const char* name) { if (!folder.isEmpty()) found.grab().save(QString("%1/%2-%3.png").arg(folder).arg(++pictures, 2, 10, QChar('0')).arg(name)); };

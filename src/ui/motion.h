@@ -23,6 +23,7 @@
 namespace pgn::ui::motion {
 // Carbon's durations (carbondesignsystem.com, Motion), rounded to what the eye tells apart.
 inline constexpr int Appear = 110, Move = 150, Change = 240, Reveal = 400;
+inline int durationFactor = 1;
 
 inline QEasingCurve bezier(QPointF a, QPointF b)
 {
@@ -79,7 +80,7 @@ public:
     {
         run_.stop();
         if (ms <= 0 || !possible(on_)) { step(); if (onDone) onDone(); return; }
-        run_.setDuration(ms);
+        run_.setDuration(ms * durationFactor);
         run_.setEasingCurve(curve);
         run_.start();
     }

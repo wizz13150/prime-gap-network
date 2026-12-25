@@ -1,6 +1,6 @@
 // 25A on the wallet's graph: a new block slides the time one step, its piece of curve is drawn, its dot opens.
 #include "motion_bench.h"
-#include "ui/network_series_chart.h"
+#include "gallery/chain_chart_fixture.h"
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -10,33 +10,10 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     app.setStyle(new Quiet);
     using namespace pgn::ui;
-    const qint64 start = 1797473400;
-    int blocks = 60;
-    qint64 later = 0;  // the newest power, a few seconds after the last block
-    const auto snapshot = [&] {
-        QJsonArray points, power;
-        for (int h = 1; h <= blocks; ++h) {
-            const auto time = start + 1200 * h;
-            points.append(QJsonObject{{"time", time}, {"height", h}, {"hash", QString(64, QChar('a' + h % 6))}, {"gold_count", 1},
-                {"merit_target_q16", qint64((27.5 + .3 * std::sin(h * .4)) * 65536)}, {"window_seconds", 600}, {"reported_positions", "1000"}, {"audited_positions", "0"}});
-            power.append(QJsonObject{{"time", time}, {"seconds", 1200}, {"rate", 6e12 + 2e12 * std::sin(h * .55)}});
-        }
-        if (later) power.append(QJsonObject{{"time", start + 1200 * blocks + later}, {"seconds", 1200}, {"rate", 6e12}});
-        return QJsonObject{{"schema", "PGN_NETWORK_METRICS_V1"}, {"height", blocks}, {"points", points}, {"power", power}, {"span_seconds", 86400}};
-    };
-    const auto series = [&] {
-        auto out = std::make_shared<pgn::wallet::DifficultySeries>();
-        out->complete = true;
-        out->points.resize(std::size_t(blocks) + 1);
-        for (int h = 1; h <= blocks; ++h) {
-            auto& point = out->points[std::size_t(h)];
-            point.value = 27.5 + .3 * std::sin(h * .4);
-            point.time = start + 1200 * h;
-            point.medianTime = point.time;
-        }
-        return out;
-    };
-    const auto read = [&](NetworkSeriesChart& chart) { chart.setSnapshot(snapshot()); chart.setBlockDifficulty(series()); };
+    gallery::ChartReadings readings;
+    auto& blocks = readings.blocks;
+    auto& later = readings.later;
+    const auto read = [&](NetworkSeriesChart& chart) { readings.read(chart); };
     NetworkSeriesChart chart;
     chart.setUtc(true);
     chart.resize(1200, 340);

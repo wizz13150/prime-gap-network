@@ -1,7 +1,5 @@
 // The light on the edge of WALLET and SOCIAL (model 10B): only a change seen by this Horizon lights it.
-#include "ui/render/horizon_notification_dot.h"
-#include "ui/render/horizon_primary_navigation.h"
-#include "ui/render/primary_tab_light.h"
+#include "gallery/horizon_fixtures.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -25,16 +23,16 @@ int main(int argc,char** argv)
  QApplication app(argc,argv);app.setStyle(new Quiet);
  const QString folder=argc>1?QString::fromLocal8Bit(argv[1]):QString();
  const auto pass=[&](int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms){app.processEvents();QThread::msleep(1);}};
- QFrame bar;bar.setObjectName("horizonCoinNavigation");bar.setStyleSheet(HorizonPrimaryNavigationStyle());auto* row=new QHBoxLayout(&bar);row->setContentsMargins(14,5,14,5);
- QPushButton wallet("WALLET\nPGN CORE CLIENT"),social("SOCIAL\nCOMMUNITY SPACE");
- for(auto* b:{&wallet,&social}){b->setFixedSize(172,33);b->setCheckable(true);row->addWidget(b);}
- wallet.setObjectName("wallet");social.setObjectName("social");wallet.setIconSize({14,14});
- auto* dot=attachNotificationDot(&social);PrimaryTabLight walletLight(&wallet),socialLight(&social);
+ QFrame bar;const gallery::PrimaryTabsFixture tabs(&bar);
+ auto& wallet = *tabs.wallet;
+ auto& walletLight = *tabs.walletLight;
+ auto& socialLight = *tabs.socialLight;
+ auto* dot = tabs.dot;
+ const auto& green = tabs.green;
+ const auto& red = tabs.red;
  const auto shoot=[&](const char* name){if(folder.isEmpty())return;QImage image(bar.size()*3,QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(3);bar.render(&image);image.save(folder+'/'+name+".png");};
- const auto light=[](const char* color){QPixmap pixels(14,14);pixels.fill(Qt::transparent);QPainter p(&pixels);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(QColor(color));p.drawEllipse(QRectF(3,3,8,8));p.end();return QIcon(pixels);};
- const auto red=light("#ff5d6c"),green=light("#39dc8a");
- const auto online=[&](bool on){wallet.setIcon(on?green:red);wallet.setProperty("pgn_core_online",on);};
- const auto unread=[&](int count){showNotification(&social,dot,count,"Chat","messages");};
+ const auto online=[&](bool on){tabs.online(on);};
+ const auto unread=[&](int count){tabs.unread(count);};
  bar.show();pass(40);
  online(false);unread(0);check(!walletLight.motion().moving()&&!socialLight.motion().moving(),"the first facts lit a tab");
  online(true);check(walletLight.motion().moving(),"the node was joined and nothing showed it");
