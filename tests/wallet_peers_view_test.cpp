@@ -159,6 +159,7 @@ static void acts(){
  if(qEnvironmentVariableIsSet("PGN_PEERS_PICTURE"))view->grab().save(qEnvironmentVariable("PGN_PEERS_PICTURE")+"-blocked.png");
  emit refused->linkActivated("192.0.2.5/32");require(asked.last()=="setban[\"192.0.2.5/32\",\"remove\"]"&&!refused->isVisible(),"Unblock left the address refused");
  fail="Node not found in connected nodes";choose(2);close->click();require(acted->text().startsWith("Nothing changed: Node not found"),"A refusal of Core is hidden");
+ fail="Core RPC read failed (5): Operation canceled";choose(2);close->click();require(acted->text().contains("may already be done")&&!acted->text().contains("Core RPC"),"A late answer passes for a refusal");
  delete view;
 }
 

@@ -107,7 +107,7 @@ private:
             page.go->setEnabled(true);
             if (page.text->toPlainText() != text) return; // changed meanwhile: this signature is of another text
             if (!error.isEmpty() || value.toString().isEmpty())
-                return say(page, wallet::coreErrorCode(error) == -13 ? QString("This wallet is locked. Close this window, choose Unlock, then sign.") : "Not signed. " + error, "attention");
+                return say(page, wallet::coreErrorCode(error) == -13 ? QString("This wallet is locked. Close this window, choose Unlock, then sign.") : "Not signed. " + late(error), "attention");
             weak->signed_ = text;
             page.signature->setText(value.toString());
             page.signature->setCursorPosition(0);
@@ -133,9 +133,11 @@ private:
             // Only the answer of the wallet draws: the contour closes on a good signature, and stops on a false one.
             if (error.isEmpty() && value.isBool()) { if (value.toBool()) page.outline->close(); else page.outline->stop(); }
             if (value.isBool() && value.toBool()) return say(page, "\u2713 Signed by the owner of this address" + (name.isEmpty() ? QString(".") : ": " + name + "."), "good");
-            say(page, error.isEmpty() || wallet::coreErrorCode(error) == -3 || wallet::coreErrorCode(error) == -5 ? "This signature is NOT of this address and this message. One changed letter or space is enough." : "Not checked. " + error, "attention");
+            say(page, error.isEmpty() || wallet::coreErrorCode(error) == -3 || wallet::coreErrorCode(error) == -5 ? "This signature is NOT of this address and this message. One changed letter or space is enough." : "Not checked. " + late(error), "attention");
         });
     }
+    // Asked again, both questions are harmless: a late answer only asks for another try.
+    static QString late(const QString& error) { return error.contains("Core RPC read failed") ? QString("The node is busy and answers late. Try again in a moment.") : error; }
     wallet::WalletRequest request_;
     const bool testnet_;
     std::array<Page, 2> pages_;

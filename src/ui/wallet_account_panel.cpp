@@ -1155,7 +1155,7 @@ void WalletAccountPanel::readHistory(quint64 generation, std::shared_ptr<History
     request_("listtransactions", walletHistoryParameters(reading->skip, count), [weak, generation, reading, count](QJsonValue value, QString error) {
         if (!weak || weak->refreshGeneration_ != generation || weak->historyReading_ != reading->turn) return;
         if (!error.isEmpty()) {
-            weak->historyFailed("History could not refresh: " + error);
+            weak->historyFailed("History could not refresh: " + saidPlainly(error));
             if (!weak->read_ || weak->read_->entries.empty()) { showHint(weak->historyEmpty_, saidPlainly(error)); showHint(weak->latestEmpty_, saidPlainly(error)); }
             return;
         }
