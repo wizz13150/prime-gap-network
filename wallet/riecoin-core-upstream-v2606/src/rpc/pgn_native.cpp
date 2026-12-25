@@ -22,6 +22,7 @@
 // Native current-state work interface. No search, wallet keys or caller seals.
 #include <pgn/native_elapsed_retarget.h>
 #include <pgn/native_hourly_activation.h>
+#include <pgn/hourly_target_quote.h>
 #include <pgn/gold_chain_rules.h>
 #include <pgn/native_science_target.h>
 #include <pgn/native_node_options.h>
@@ -1843,7 +1844,8 @@ RPCMethod getpgnworkview(){
   {"kind",RPCArg::Type::STR,RPCArg::Optional::NO,"tickets, audits or ticket_series (block offset from tip)"},
   {"offset",RPCArg::Type::NUM,RPCArg::Default{0},"First row in current branch order"},
   {"limit",RPCArg::Type::NUM,RPCArg::Default{100},"Page size, 1 through 100 (2048 for ticket_series)"},
-  {"request_id",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Exact request lookup"}},
+  {"request_id",RPCArg::Type::STR_HEX,RPCArg::Optional::OMITTED,"Exact request lookup"},
+  {"corpus",RPCArg::Type::BOOL,RPCArg::Default{false},"Include the exact A2 deposit location and award threshold in audited ticket pages"}},
  RPCResult{RPCResult::Type::OBJ_DYN,"","Bounded PGN_WORK_VIEW_V1 snapshot",{{RPCResult::Type::ELISION,"","Authenticated state, reports and matching public audit jobs at one tip"}}},RPCExamples{""},
  [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
   const auto kind=request.params[0].get_str();const bool series=kind=="ticket_series";
@@ -1858,6 +1860,9 @@ RPCMethod getpgnworkview(){
   const auto invoke=[&](const char* method,const RPCMethod& handler,UniValue params){auto nested=request;nested.strMethod=method;nested.params=std::move(params);return handler.HandleRequest(nested);};
   const bool goldOnly=manager.m_options.pgn_candidate_bootstrap_budget->gold_only ||
        NativeArchiveFreeGold(manager.GetConsensus().hashGenesisBlock);
+  const bool corpus=!request.params[4].isNull()&&request.params[4].get_bool();
+  if(corpus&&(!goldOnly||kind!="tickets"||exact))
+   throw JSONRPCError(RPC_INVALID_PARAMETER,"Corpus requires a paginated audited ticket projection");
   // Tab 02 only. Count the same ledger rows at the same settlement heights
   // as the tickets projection. A zero is a read block with no settlements.
   const auto settledHeight=[](const NativeReportAudit& row){return std::max(row.jobs[0]->passed_height,row.jobs[1]->passed_height);};
@@ -1927,7 +1932,15 @@ RPCMethod getpgnworkview(){
    return out;
   }
   UniValue parameters{UniValue::VARR};parameters.push_back(kind=="tickets"&&!goldOnly?offset:0);parameters.push_back(kind=="tickets"&&!goldOnly?limit:1);parameters.push_back(goldOnly?UniValue{}:request.params[3]);
-  auto state=invoke("getpgnstate",getpgnstate(),parameters);UniValue reports{UniValue::VARR},audits{UniValue::VARR};
+  UniValue state{UniValue::VOBJ},reports{UniValue::VARR},audits{UniValue::VARR};
+  if(corpus){
+   const auto& tip=Tip(manager);
+   state.pushKV("genesis",manager.GetConsensus().hashGenesisBlock.GetHex());
+   state.pushKV("bestblockhash",tip.GetBlockHash().GetHex());
+   state.pushKV("height",tip.nHeight);
+  }else{
+   state=invoke("getpgnstate",getpgnstate(),parameters);
+  }
   if(goldOnly){
    const auto& tip=Tip(manager);const auto history=ReadOwnHistory(manager);
    const auto ledger=ReadRpcAuditLedger(manager,history,tip);
@@ -1988,6 +2001,53 @@ RPCMethod getpgnworkview(){
         }
     }
     report.pushKV("miner_script",HexStr(row.owner));report.pushKV("state","audits_passed");
+    if(corpus){
+     // On archive-free chains row.report.block is the receipt carrier. The
+     // accepted placement fact identifies the earlier block holding the A2 deposit.
+     using namespace compact_gold_audit;
+     const auto& chain=manager.GetConsensus().hashGenesisBlock;
+     const auto& view=manager.ActiveChainstate().CoinsTip();
+     const auto range=GoldPhysicalRange(domain,row.range.start);
+     const bool member=ticket_key!=tickets.end();
+     GoldClaim claim{};
+     claim.request=commitment.request;
+     claim.owner=row.owner;
+     std::optional<FactClaim> fact;
+     if(member)fact=view.GetPgnFact(AutonomousTicketDepositKey(chain,claim));
+     else if(range)fact=view.GetPgnFact(GoldPhysicalClaimKey(chain,*range));
+     const auto* placed=fact ? BranchIndex(tip,manager.m_blockman.LookupBlockIndex(fact->block)) : nullptr;
+     const auto chain_rules=GoldChainRulesFor(chain);
+     if(placed&&placed->nHeight>0&&placed->nHeight<=height&&
+        AutonomousAuditsActive(chain_rules,placed->nHeight)){
+      report.pushKV("deposit_block",placed->GetBlockHash().GetHex());
+      report.pushKV("deposit_height",placed->nHeight);
+     }else{
+      report.pushKV("deposit_block",UniValue{});
+      report.pushKV("deposit_height",UniValue{});
+     }
+     // Same historical target block as ReadLeaderboardGoldRecords.
+     const bool early=std::ranges::all_of(row.jobs,[&](const auto& job){
+      return job&&job->passed_height==row.report.height&&job->issued==row.jobs.front()->issued;
+     });
+     const auto target_height=row.ticket_start ? *row.ticket_start+1 :
+         early ? row.jobs.front()->issued : row.report.height;
+     const auto* judged=tip.GetAncestor(target_height);
+     if(judged&&judged->pprev&&judged->nNonce==0){
+      const auto median=judged->pprev->GetMedianTimePast();
+      const auto hourly=ConfiguredNativeHourlyMerit(chain);
+      if((hourly&&hourly->median_time<=median)||
+         (HourlyTenthsActive(chain_rules,median)&&!SteadyTargetActive(chain_rules,median))){
+       const auto quote=pgn::discussion::DecodeHourlyTarget(judged->nBits,std::numeric_limits<uint32_t>::max());
+       if(quote){
+        report.pushKV("rosette_target_numerator",quote->proof_numerator);
+        report.pushKV("rosette_target_denominator",quote->proof_denominator);
+       }
+      }else{
+       report.pushKV("rosette_target_numerator",judged->nBits);
+       report.pushKV("rosette_target_denominator",65536);
+      }
+     }
+    }
     report.pushKV("scientific_accepted",true);reports.push_back(std::move(report));
     ids.push_back(row_id.GetHex());
    }
@@ -2006,7 +2066,7 @@ RPCMethod getpgnworkview(){
     audits=invoke("getpgnauditstate",getpgnauditstate(),parameters);
    }
   }
-  UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_WORK_VIEW_V1");out.pushKV("kind",kind);out.pushKV("offset",offset);out.pushKV("limit",limit);if(exact)out.pushKV("request_id",request.params[3]);out.pushKV("state",state);out.pushKV("reports",reports);out.pushKV("audits",audits);
+  UniValue out{UniValue::VOBJ};out.pushKV("schema","PGN_WORK_VIEW_V1");out.pushKV("kind",kind);out.pushKV("offset",offset);out.pushKV("limit",limit);if(exact)out.pushKV("request_id",request.params[3]);if(corpus)out.pushKV("corpus",true);out.pushKV("state",state);out.pushKV("reports",reports);out.pushKV("audits",audits);
   if(out.write().size()>524288)throw JSONRPCError(RPC_MISC_ERROR,"Work projection exceeds response budget; choose a smaller page");return out;
  }};
 }

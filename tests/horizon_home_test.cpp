@@ -93,7 +93,8 @@ int main(int argc,char** argv){
   need(extraCorpusDirectory(settings)==disk,"refused choices keep the previous setting");
   need(setExtraCorpusDirectory(settings,{}).isEmpty()&&extraCorpusDirectory(settings)==home+"/extra-corpus","empty choice restores the default");
   settings.setValue(extraCorpusSettingKey(),horizonWalletRoot());
-  need(extraCorpusDirectory(settings)==home+"/extra-corpus","an invalid stored value falls back to the default");
+  need(extraCorpusDirectory(settings)==horizonWalletRoot()&&!validateExtraCorpusDirectory(extraCorpusDirectory(settings)).isEmpty(),
+       "an invalid stored path stays visible and fails validation");
   settings.remove(extraCorpusSettingKey());settings.sync();
  }
 
@@ -124,11 +125,11 @@ int main(int argc,char** argv){
  need(reset.kept.contains(horizonWalletRoot()),"report lists the wallet as kept");
  seed();
  reset=resetHorizonData(genesis,true,true,{});
- need(reset.ok()&&!QFileInfo::exists(home+"/extra-corpus")&&digest(walletFile)==walletDigest,"explicit flag also wipes the extra corpus, never the wallet");
+ need(!reset.ok()&&QFileInfo::exists(home+"/extra-corpus/part-000.bin")&&digest(walletFile)==walletDigest,"path-only reset cannot wipe the corpus");
  // Extra corpus on another disk.
  const auto disk=QDir::cleanPath(temp.filePath("OtherDisk/PGN-corpus"));put(disk+"/part.bin","corpus");
  need(resetHorizonData(genesis,true,false,disk).ok()&&QFileInfo::exists(disk+"/part.bin"),"corpus elsewhere kept by default");
- need(resetHorizonData(genesis,true,true,disk).ok()&&!QFileInfo::exists(disk),"corpus elsewhere wiped on request");
+ need(!resetHorizonData(genesis,true,true,disk).ok()&&QFileInfo::exists(disk+"/part.bin"),"external corpus also requires an identity confirmation");
  need(!resetHorizonData(genesis,true,true,horizonWalletRoot()).ok()&&digest(walletFile)==walletDigest,"a corpus path pointing at the wallet is refused");
  need(!resetHorizonData(genesis,true,true,QDir::rootPath()).ok(),"a corpus path that is a whole disk is refused");
  // A wallet file found where it never belongs: stop, remove nothing.

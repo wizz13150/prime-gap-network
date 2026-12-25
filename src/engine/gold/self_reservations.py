@@ -141,6 +141,11 @@ def lane_request(genesis, anchor, range_number):
     return _tagged_hash("PGN/TICKET-LANE-REQUEST/1", _id(genesis) + _id(anchor) + struct.pack("<Q", range_number))
 
 
+def native_ticket_id(request):
+    """The native files use the wire byte order of the derived ticket ID."""
+    return _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(request))).hex()
+
+
 def reservation_challenge(genesis, request, range_number, owner, generation, deadline):
     return assigned_ticket_challenge(genesis, self_reservation_identity(genesis), request, range_number,
                                      owner, owner, generation, deadline)
@@ -197,7 +202,7 @@ class SelfReservation:
         return self.deadline, self.digest()
 
     def ticket_hex(self):
-        return _id(_tagged_hash("PGN/TICKET-LANE-TICKET/1", _id(self.request))).hex()
+        return native_ticket_id(self.request)
 
     def lease_wire(self):
         """The assigned_ticket Core reads (ReadGoldClaimLease): the owner is its own issuer, the epoch

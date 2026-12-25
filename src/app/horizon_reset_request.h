@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QJsonObject>
+#include <functional>
 
 namespace pgn::app {
 
@@ -17,11 +18,13 @@ inline QString horizonResetRequestFile(const QString& genesis){
  return horizonGenesis(genesis)?horizonStateRoot()+"/reset/"+genesis.toLower()+".json":QString{};
 }
 
-inline bool requestHorizonReset(const QString& genesis,bool includeExtraCorpus){
+inline bool requestHorizonReset(const QString& genesis,bool includeExtraCorpus,const QJsonObject& corpusConfirmation={}){
  const auto file=horizonResetRequestFile(genesis);
- if(file.isEmpty())return false;
- return writeSmallJson(file,QJsonObject{{"schema","pgn-horizon-reset-1"},{"genesis",genesis.toLower()},
-  {"include_extra_corpus",includeExtraCorpus},{"requested_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
+ if(file.isEmpty()||(includeExtraCorpus&&corpusConfirmation.isEmpty()))return false;
+ const auto schema=includeExtraCorpus?QStringLiteral("pgn-horizon-reset-2"):QStringLiteral("pgn-horizon-reset-1");
+ return writeSmallJson(file,QJsonObject{{"schema",schema},{"genesis",genesis.toLower()},
+  {"include_extra_corpus",includeExtraCorpus},{"corpus_confirmation",corpusConfirmation},
+  {"requested_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
 }
 
 inline bool horizonResetPending(const QString& genesis){
@@ -38,12 +41,15 @@ struct HorizonResetRun {
 // Called once at startup, before the node or any engine starts. profileDir is
 // the node profile folder in use: a node still running from an earlier session
 // (or a half-finished launch) defers the reset to a later start.
-inline HorizonResetRun runPendingHorizonReset(const QString& genesis,const QString& profileDir,const QString& extraCorpus){
+inline HorizonResetRun runPendingHorizonReset(const QString& genesis,const QString& profileDir,const QString& extraCorpus,
+    std::function<QString(const QJsonObject&)> deleteCorpus={}){
  HorizonResetRun run;
  const auto file=horizonResetRequestFile(genesis);
  if(file.isEmpty()||!QFileInfo::exists(file))return run;
  const auto request=readSmallJson(file,8192);
- if(!request||request->value("schema")!="pgn-horizon-reset-1"||request->value("genesis").toString()!=genesis.toLower()){
+ const bool includeCorpus=request&&request->value("include_extra_corpus").toBool();
+ const auto schema=includeCorpus?QStringLiteral("pgn-horizon-reset-2"):QStringLiteral("pgn-horizon-reset-1");
+ if(!request||request->value("schema").toString()!=schema||request->value("genesis").toString()!=genesis.toLower()){
   QFile::remove(file);run.state=HorizonResetRun::State::Failed;run.message="The reset request was not valid; nothing was removed.";return run;
  }
  if(!profileDir.isEmpty()){
@@ -52,7 +58,10 @@ inline HorizonResetRun runPendingHorizonReset(const QString& genesis,const QStri
    if(migrationProcessAlive(owner->value("pid").toString().toLongLong())){run.state=HorizonResetRun::State::Deferred;run.message="The node from the previous session is still running; the reset waits until it stops.";return run;}
   }
  }
- run.result=resetHorizonData(genesis,true,request->value("include_extra_corpus").toBool(),extraCorpus);
+ const auto confirmation=request->value("corpus_confirmation").toObject();
+ std::function<QString()> confirmedDelete;
+ if(includeCorpus&&!confirmation.isEmpty()&&deleteCorpus)confirmedDelete=[&]{return deleteCorpus(confirmation);};
+ run.result=resetHorizonData(genesis,true,includeCorpus,extraCorpus,confirmedDelete);
  // One attempt per request: a refusal (for example a wallet file found in the
  // chain folder) must not repeat at every start.
  QFile::remove(file);

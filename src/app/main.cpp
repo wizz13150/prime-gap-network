@@ -38,6 +38,7 @@
 #include "app/exit_guard.h"
 #include "app/horizon_child_job.h"
 #include "app/horizon_reset_request.h"
+#include "app/horizon_corpus.h"
 #include "app/windows_firewall_peer_rule.h"
 #include "app/windows_restart.h"
 #include "app/windows_session_end.h"
@@ -621,7 +622,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(!updateHealthcheck&&pgn::app::horizonResetPending(installedGenesis)){
   markStartup(2,"Resetting Horizon data (your wallet is kept)");
   app.processEvents(QEventLoop::ExcludeUserInputEvents);
-  resetRun=pgn::app::runPendingHorizonReset(installedGenesis,pgn::wallet::coreRuntimeDirectory(root,testnetMode),pgn::app::extraCorpusDirectory());
+  QSettings corpusSettings(pgn::app::horizonSettingsFile(),QSettings::IniFormat);
+  const auto corpusLocation=pgn::app::extraCorpusDirectory(corpusSettings);
+  resetRun=pgn::app::runPendingHorizonReset(installedGenesis,pgn::wallet::coreRuntimeDirectory(root,testnetMode),corpusLocation,
+   [&](const QJsonObject& confirmation){
+    if(!corpusSettings.value(pgn::app::first_run_key::extraCorpusWanted,false).toBool()
+       ||!pgn::app::validateExtraCorpusDirectory(corpusLocation).isEmpty())return QStringLiteral("Corpus drive unavailable");
+    QByteArray output;
+    auto arguments=pgn::app::corpusArguments("delete",installedGenesis,corpusLocation);
+    arguments<<"--confirmation"<<QString::fromUtf8(QJsonDocument(confirmation).toJson(QJsonDocument::Compact));
+    const auto error=pgn::app::runCorpusDeletionCommand(root,arguments,output);
+    if(error.isEmpty())QFile::remove(pgn::app::corpusStateFile(installedGenesis,corpusLocation));
+    return error;
+   });
   if(!resetRun->message.isEmpty())std::cerr<<resetRun->message.toStdString()<<"\n";
  }
  if(!pgn::app::bindMutableDataRoot(root,installedGenesis,explicitLegacyRoot,testnetMode,
@@ -1591,6 +1604,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    displayNetwork();
   }
   if(useLocalCore){
+   if(startupRole.role==pgn::app::HorizonRole::FullNode&&!updateHealthcheck)
+    pgn::app::startLocalCorpus(&window,pgn::ui::walletNetworkRuntime(inspectWallet),root,installedGenesis,
+      {lightState,pgn::app::horizonEngineDirectory(installedGenesis),pgn::app::mutableDataRoot(root)});
    if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower){hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};hub->powerRevision=[networkPower]{return networkPower->revision();};}
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
     return roleSelector?roleSelector->networkLightPlaces():QString{};
@@ -2147,13 +2163,24 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    resetStatus->setText(window.property("pgn_reset_message").toString());resetStatus->setVisible(!resetStatus->text().isEmpty());
    box->addLayout(resetRow);
    box->addWidget(resetStatus);
-   QObject::connect(resetButton,&QPushButton::clicked,frame,[&window,&restart,frame,resetStatus,installedGenesis]{
+   QObject::connect(resetButton,&QPushButton::clicked,frame,[&window,&restart,frame,resetStatus,installedGenesis,root,startupRole]{
     QDialog confirm(frame);confirm.setWindowTitle("Reset Horizon data");confirm.setObjectName("pgn-reset-horizon-dialog");
     auto* layout=new QVBoxLayout(&confirm);
     auto* text=new QLabel("Horizon will close, then start again and delete its local chain, mining engine and cache data. "
                           "The node downloads the chain again afterwards.\n\nYour wallet folder is never deleted.",&confirm);
     text->setWordWrap(true);layout->addWidget(text);
-    auto* corpus=new QCheckBox("Also wipe extra corpus",&confirm);corpus->setObjectName("pgn-reset-horizon-extra-corpus");corpus->setChecked(false);layout->addWidget(corpus);
+    QJsonObject corpusConfirmation;
+    QSettings corpusSettings(pgn::app::horizonSettingsFile(),QSettings::IniFormat);
+    if(startupRole.role==pgn::app::HorizonRole::FullNode&&corpusSettings.value(pgn::app::first_run_key::extraCorpusWanted,false).toBool()){
+     const auto location=pgn::app::extraCorpusDirectory(corpusSettings);
+     QByteArray output;
+     if(pgn::app::validateExtraCorpusDirectory(location).isEmpty()&&
+        pgn::app::runCorpusDeletionCommand(root,pgn::app::corpusArguments("confirm-delete",installedGenesis,location),output).isEmpty())
+      corpusConfirmation=QJsonDocument::fromJson(output).object();
+    }
+    auto* corpus=new QCheckBox(corpusConfirmation.isEmpty()?QStringLiteral("Also wipe extra corpus"):
+       QStringLiteral("Also wipe extra corpus at %1").arg(pgn::app::extraCorpusDirectory(corpusSettings)),&confirm);
+    corpus->setObjectName("pgn-reset-horizon-extra-corpus");corpus->setEnabled(!corpusConfirmation.isEmpty());layout->addWidget(corpus);
     auto* buttons=new QDialogButtonBox(&confirm);
     auto* accept=buttons->addButton("Reset and restart Horizon",QDialogButtonBox::DestructiveRole);
     buttons->addButton(QDialogButtonBox::Cancel);buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
@@ -2161,7 +2188,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     QObject::connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
     layout->addWidget(buttons);
     if(confirm.exec()!=QDialog::Accepted)return;
-    if(!pgn::app::requestHorizonReset(installedGenesis,corpus->isChecked())){
+    if(!pgn::app::requestHorizonReset(installedGenesis,corpus->isChecked(),corpusConfirmation)){
      resetStatus->setText("The reset could not be recorded; nothing was changed.");resetStatus->show();return;
     }
     resetStatus->setText("Reset recorded. Horizon is closing and will start again.");resetStatus->show();
