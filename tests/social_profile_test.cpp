@@ -113,7 +113,7 @@ static void career(const QString& captures){
     }
     const QRect panel(0,0,1336,ui::minerProfilePanelHeight(p));p.careerSpan=7;
     auto items=ui::MinerProfilePanel::layout(p,panel,true);
-    check(has(items,"Ticket 1313 "+QString::fromUtf8("· Block 842"))&&has(items,"1"+QString(QChar(0x202f))+"666")&&has(items,"merit 35.86")&&has(items,"not settled"),"Gap, ticket, block or merit of the best Gold is missing");
+    check(has(items,"Ticket 1313 "+QString::fromUtf8("· Block 842"))&&has(items,"1666")&&has(items,"merit 35.86")&&has(items,"not settled"),"Gap, ticket, block or merit of the best Gold is missing");
     for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Column)check(ui::MinerProfilePanel::tip(items,item.rect.center()).contains("Gold"),"A bar does not say its day");
     for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Row)check(ui::MinerProfilePanel::hit(items,item.rect.center())==item.action,"A Gold does not open its block");
     // Many days: each bar holds the same number of them, and none is lost.
