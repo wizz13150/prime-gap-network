@@ -2162,6 +2162,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         ScheduleBatchPriority();
         // Import blocks and ActivateBestChain()
         if (!rebuilt_coins) ImportBlocks(chainman, vImportFiles);
+        chainman.PayDueGolds(); // stopped just before one of them
         if (ShutdownRequested(node)) {
             // A failed or interrupted import can stop before announcing any tip.
             auto& notifications = *Assert(node.notifications);
@@ -2187,12 +2188,6 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         if (auto* pool{chainman.ActiveChainstate().GetMempool()}) {
             LoadMempool(*pool, ShouldPersistMempool(args) ? MempoolPath(args) : fs::path{}, chainman.ActiveChainstate(), {});
             pool->SetLoadTried(!chainman.m_interrupt);
-        }
-        if (pgn::core::GoldChainRulesFor(chainman.GetConsensus().hashGenesisBlock).payable_gaps_from <= 0) return;
-        // Not in the scheduler: connecting a block may wait for the callbacks the scheduler runs.
-        while (!ShutdownRequested(node)) {
-            chainman.PayDueGolds();
-            UninterruptibleSleep(1s);
         }
     });
 

@@ -1111,12 +1111,6 @@ public:
      */
     std::atomic_bool m_cached_is_ibd{true};
 
-    //! The next block of the tip when the chain owes a Gold there and its time has come, else null.
-    std::shared_ptr<const CBlock> DuePaymentBlock() LOCKS_EXCLUDED(cs_main);
-    std::atomic_bool m_paying_golds{false};
-    //! The last tip found without a due Gold: every second asks again, one look is enough.
-    uint256 m_owes_no_gold GUARDED_BY(::cs_main);
-
     /**
      * Every received block is assigned a unique and increasing identifier, so we
      * know which one to give priority in case of a fork.
@@ -1325,8 +1319,6 @@ public:
     bool ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool* new_block) LOCKS_EXCLUDED(cs_main);
 
     //! Pays the Golds the chain owes on its tip (pgn/due_payments.h), one block each. Every node builds the same ones.
-    //! Called after each new block, and every second: a block may be too early by a few seconds, and the tip also moves
-    //! without a new block.
     void PayDueGolds() LOCKS_EXCLUDED(cs_main);
 
     /**

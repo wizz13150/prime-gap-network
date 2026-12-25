@@ -4979,17 +4979,18 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
     return true;
 }
 
-std::shared_ptr<const CBlock> ChainstateManager::DuePaymentBlock()
+// The next block of the tip when the chain owes a Gold there, else null.
+static std::shared_ptr<const CBlock> DuePaymentBlock(ChainstateManager& manager)
 {
     using namespace pgn::core;
     LOCK(cs_main);
-    const auto& budget = m_options.pgn_candidate_science_budget;
-    const auto& bootstrap = m_options.pgn_candidate_bootstrap_budget;
-    const auto* tip = ActiveTip();
-    const auto& chain = GetConsensus().hashGenesisBlock;
-    if (!budget || !bootstrap || !tip || !tip->pprev || tip->GetBlockHash() == m_owes_no_gold ||
-        !NativeArchiveFreeGold(chain) || !PayableGapsKnown(GoldChainRulesFor(chain), tip->GetBlockTime())) return {};
-    auto& active = ActiveChainstate();
+    const auto& budget = manager.m_options.pgn_candidate_science_budget;
+    const auto& bootstrap = manager.m_options.pgn_candidate_bootstrap_budget;
+    const auto* tip = manager.ActiveTip();
+    const auto& chain = manager.GetConsensus().hashGenesisBlock;
+    if (!budget || !bootstrap || !tip || !tip->pprev || !NativeArchiveFreeGold(chain) ||
+        !PayableGapsKnown(GoldChainRulesFor(chain), tip->GetBlockTime())) return {};
+    auto& active = manager.ActiveChainstate();
     std::optional<VerifiedRequestRegistry> registry;
     const auto& schedule = budget->schedule;
     const RequestReplayBudget replay_budget{schedule.maximum_blocks, schedule.maximum_requests, schedule.archive, schedule.scan};
@@ -5001,10 +5002,8 @@ std::shared_ptr<const CBlock> ChainstateManager::DuePaymentBlock()
     const auto& view = active.CoinsTip();
     const auto ranges = ReadChainRangePolicy(view, *tip, *history, schedule.archive, budget->policy);
     const auto due = ranges.policy ? ReadDuePayments(view, *tip, *history, *budget, *ranges.policy) : std::nullopt;
-    if (due && !due->gold) m_owes_no_gold = tip->GetBlockHash();
-    // A block a little ahead of the clock may leave its payment too early: the next call makes it.
-    if (!due || !due->gold ||
-        NodeSeconds{std::chrono::seconds{DuePaymentTime(*tip) - MAX_FUTURE_BLOCK_TIME}} > NodeClock::now()) return {};
+    if (!due) LogError("PGN: the Golds owed on block %d cannot be read", tip->nHeight);
+    if (!due || !due->gold) return {};
 
     const auto science = ReadChainSciencePolicy(view, *tip, *history, schedule.archive, budget->policy, &schedule,
                                                 &budget->signature);
@@ -5027,10 +5026,9 @@ std::shared_ptr<const CBlock> ChainstateManager::DuePaymentBlock()
     coinbase.vout.emplace_back(0, envelope);
     block.vtx = {MakeTransactionRef(coinbase)};
     block.hashMerkleRoot = BlockMerkleRoot(block);
-    const auto checked = VerifyNativeCandidateBlockScience(view, *tip, *history, block, *budget,
-                                                           NativeGoldRosetteWorkFor(budget, *this));
+    const auto checked = VerifyNativeCandidateBlockScience(view, *tip, *history, block, *budget);
     const NativeAuditSettlementContext audits{*history, budget->policy, schedule, budget->signature,
-        AcceptedEarlyGoldAuditReader(*this, view, *history)};
+        AcceptedEarlyGoldAuditReader(manager, view, *history)};
     const auto plan = checked.candidate ?
         PrepareNativeScienceMonetaryPlan(view, *tip, block, *checked.candidate, *money.policy, &audits) : std::nullopt;
     if (!plan) {
@@ -5044,14 +5042,9 @@ std::shared_ptr<const CBlock> ChainstateManager::DuePaymentBlock()
 
 void ChainstateManager::PayDueGolds()
 {
-    // ProcessNewBlock calls this after each block, these included. What it leaves, the next call finds.
-    if (m_paying_golds.exchange(true)) return;
-    while (const auto block = DuePaymentBlock()) {
-        if (ProcessNewBlock(block, /*force_processing=*/true, nullptr)) continue;
+    // ProcessNewBlock comes back here after each of them, until nothing is owed.
+    if (const auto block = DuePaymentBlock(*this); block && !ProcessNewBlock(block, /*force_processing=*/true, nullptr))
         LogError("PGN: the block that pays a due Gold was refused");
-        break;
-    }
-    m_paying_golds = false;
 }
 
 MempoolAcceptResult ChainstateManager::ProcessTransaction(const CTransactionRef& tx, bool test_accept)

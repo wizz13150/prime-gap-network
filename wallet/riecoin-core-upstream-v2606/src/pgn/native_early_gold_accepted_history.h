@@ -13,13 +13,14 @@
 #include <utility>
 
 namespace pgn::core {
-// What was read last in accepted blocks, a list of rows for each. The hash of a block fixes every byte of its witness and
-// of its branch, so what was read and authenticated once under that hash stays true.
-// Generation: the rows kept before the older half goes; a block without rows counts as one.
-template <typename Row, std::size_t Generation>
-class KeptByBlock {
+// The receipts of the accepted blocks read last. A Gold block asks for those of the blocks before it several times: for
+// the pay of its audits, for its rosettes, for its deposits, and again when it is connected. The hash of a block fixes
+// every byte of its witness, so what was read and authenticated once under that hash stays true on every branch.
+class AcceptedGoldReceipts {
 public:
-    using Receipts = std::shared_ptr<const std::vector<Row>>;
+    using Receipts = std::shared_ptr<const std::vector<compact_gold_audit::kzg_preview::VerifiedPrivateGoldReceipt>>;
+    // About five kilobytes each; a block without receipts counts as one.
+    static constexpr std::size_t GENERATION{2048};
 
     Receipts Find(const uint256& block)
     {
@@ -36,16 +37,16 @@ public:
         LOCK(m_mutex);
         Insert(block, receipts);
     }
-    static KeptByBlock& Instance()
+    static AcceptedGoldReceipts& Instance()
     {
-        static KeptByBlock kept;
+        static AcceptedGoldReceipts kept;
         return kept;
     }
 
 private:
     void Insert(const uint256& block, const Receipts& receipts) EXCLUSIVE_LOCKS_REQUIRED(m_mutex)
     {
-        if (m_count >= Generation) {
+        if (m_count >= GENERATION) {
             m_older = std::exchange(m_recent, {});
             m_count = 0;
         }
@@ -55,10 +56,6 @@ private:
     std::map<uint256, Receipts> m_recent GUARDED_BY(m_mutex), m_older GUARDED_BY(m_mutex);
     std::size_t m_count GUARDED_BY(m_mutex){0};
 };
-
-// The receipts, about five kilobytes each. A Gold block asks for those of the blocks before it several times: for the pay
-// of its audits, for its rosettes, for its deposits, and again when it is connected.
-using AcceptedGoldReceipts = KeptByBlock<compact_gold_audit::kzg_preview::VerifiedPrivateGoldReceipt, 2048>;
 
 // Read only accepted Gold blocks. The generic request cache stores the witness-free coinbase, so its projection cannot
 // recover these receipts. The caller has checked that the carrier is a valid block of its branch.

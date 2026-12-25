@@ -108,9 +108,8 @@ inline bool VerifyAutonomousReportSignature(const uint256& chain, const GoldClai
 
 // A single canonical assigned claim script, prefixed with its CompactSize,
 // followed immediately by the 100 raw x-only points in partition order, then
-// by the payable gaps under their own mark. only: the deposit of this request, any other is left before its points are read.
-inline std::optional<AutonomousDeposit> ReadAutonomousDeposit(const CTxOut& output, WireBudget budget, bool payable_gaps,
-                                                              const uint256* only = nullptr)
+// by the payable gaps under their own mark.
+inline std::optional<AutonomousDeposit> ReadAutonomousDeposit(const CTxOut& output, WireBudget budget, bool payable_gaps)
 {
     const auto& script = output.scriptPubKey;
     CScript::const_iterator cursor;
@@ -130,7 +129,7 @@ inline std::optional<AutonomousDeposit> ReadAutonomousDeposit(const CTxOut& outp
         if (lists ? stream.size() <= AutonomousDepositBytes : stream.size() != AutonomousDepositBytes) return {};
         auto report = ReadAutonomousClaim(std::move(script_field), budget);
         if (!report || !report->lease || report->proof.report_index != 0 ||
-            !report->proof.report_path.empty() || (only && report->request != *only)) return {};
+            !report->proof.report_path.empty()) return {};
 
         std::array<Hash, TreeWidth> level;
         for (size_t i = 0; i < PartitionCount; ++i) {
