@@ -2922,6 +2922,12 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         // An unverified header cannot create chain work or an index entry.
         // Only the next body can enter validation. Additional linked headers
         // are hints for transporting bodies ahead of that boundary.
+        // Remember what the peer has, as the ordinary path does below and as an
+        // inv does: without it a peer that announces by headers or compact
+        // blocks looked stuck at its first height (synced_headers), and an
+        // outbound one could be dropped as being on an old chain. An unknown
+        // hash is only noted; it counts once its body has been accepted here.
+        WITH_LOCK(cs_main, UpdateBlockAvailability(pfrom.GetId(), headers.back().GetHash()));
         if (!peer.m_pgn_body_window.Empty() || !CanServeWitnesses(peer)) return;
         static constexpr size_t MAX_NATIVE_HEADER_WINDOW{64};
         peer.m_pgn_pending_headers.clear();

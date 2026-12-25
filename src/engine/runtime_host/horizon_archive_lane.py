@@ -10,6 +10,11 @@ from horizon_ticket_archive import compact, compact_batch, retire_completed_owne
 
 class ArchiveLane:
     capacity = 8
+    # Windows refuses to delete a file another thread still reads: the index of a ticket is read once more while its
+    # report is sealed, just when this lane removes it. The archive is already written then, only leftovers remain:
+    # they are tried again, for about ten minutes, and said once if they are still held after that.
+    retry_seconds = (5, 10, 20, 40, 80, 160, 300)
+    retry_capacity = 64
 
     def __init__(self, root, notice, *, sweep_seconds=30):
         if sweep_seconds <= 0:
@@ -20,6 +25,7 @@ class ArchiveLane:
         self.condition = threading.Condition()
         self.pending = deque()
         self.members = set()
+        self.held = {}  # folder -> (tries made, time of the next one); used by the lane's own thread only
         self.foreground = {}
         self.working = None
         self.stopping = False
@@ -73,11 +79,24 @@ class ArchiveLane:
                     self.working = None
                     self.condition.notify_all()
 
+    def _hold(self, folder, error):
+        """True when this ticket is only held open by a reader and will be tried again without a word."""
+        if folder is None or getattr(error, "winerror", None) not in (5, 32, 33):  # denied, shared, locked
+            return False
+        tries = self.held.pop(folder, (0, 0))[0]
+        if tries >= len(self.retry_seconds) or len(self.held) >= self.retry_capacity:
+            return False  # the sweep still comes back to it
+        self.held[folder] = tries + 1, time.monotonic() + self.retry_seconds[tries]
+        return True
+
     def _report(self, error):
         try:
-            self.notice(dict(type="notice", message="Completed-ticket cleanup deferred: " + str(error)[:300]))
+            text = str(error)
+            if isinstance(getattr(error, "filename", None), (str, Path)):  # the name first: the end of a long path was cut
+                text = f"{Path(error.filename).name}: {error.strerror} ({Path(error.filename).parent})"
+            self.notice(dict(type="notice", message="Completed-ticket cleanup deferred: " + text[:300]))
         except Exception:
-            # Presentation failure does not stop cleanup of already durable work.
+            # A failure to say it does not stop cleanup of already durable work.
             pass
 
     @staticmethod
@@ -102,18 +121,28 @@ class ArchiveLane:
         catch_up, pass_reclaimed = True, 0
         while True:
             with self.condition:
-                while not self.stopping and not self.pending and time.monotonic() < next_sweep:
-                    self.condition.wait(next_sweep - time.monotonic())
+                while True:
+                    now = time.monotonic()
+                    retry = min(self.held, key=lambda held: self.held[held][1], default=None)
+                    wake = next_sweep if retry is None else min(next_sweep, self.held[retry][1])
+                    if self.stopping or self.pending or now >= wake:
+                        break
+                    self.condition.wait(wake - now)
                 if self.stopping:
                     return
-                folder = self.pending.popleft() if self.pending else None
-            started = time.monotonic()
+                if self.pending:
+                    folder = self.pending.popleft()
+                else:
+                    folder = retry if retry is not None and now >= self.held[retry][1] else None
+            started, blamed = time.monotonic(), folder
             try:
                 if folder is not None:
                     with self._ticket_guard(folder) as allowed:
                         if allowed:
                             owners = self._compact(folder) or []
                             self._offer_dependencies(folder, {'owner_tickets': owners})
+                        self.held.pop(folder, None)
+                    blamed = None  # what fails from here on is the sweep, not this ticket
                 if time.monotonic() >= next_sweep:
                     # Catch up old work by elapsed I/O cost, not one historical
                     # directory per thirty seconds. The 10% duty wait below
@@ -128,8 +157,9 @@ class ArchiveLane:
                             catch_up = False
                     next_sweep = time.monotonic() + (min(.25, self.sweep_seconds) if catch_up else self.sweep_seconds)
             except Exception as error:
-                self._report(error)
-                next_sweep = time.monotonic() + self.sweep_seconds
+                if not self._hold(blamed, error):
+                    self._report(error)
+                    next_sweep = time.monotonic() + self.sweep_seconds
             finally:
                 with self.condition:
                     self.members.discard(folder)

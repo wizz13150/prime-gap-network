@@ -189,6 +189,7 @@ private:
   std::vector<std::unique_ptr<PeerBootstrap>> peerBootstraps_;
   bool noPeerTunnel_{};
   bool entryPointCaughtUp_{};
+  std::optional<bool> peersAhead_; // last answer of the peers of this Core, see projectPeerSynchronization
  quint64 identityGeneration_{};
  CoreEpoch epoch() const{return {pid_,processBirth_,identityGeneration_};}
  QTimer clock_;QFutureWatcher<CoreProfilePreparation> verifier_;

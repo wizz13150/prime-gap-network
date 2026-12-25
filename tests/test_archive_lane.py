@@ -132,6 +132,104 @@ class ArchiveLaneTests(unittest.TestCase):
             self.assertTrue(lane.thread.is_alive())
             self.assertIn('injected archive disk error', self.notes[0]['message'])
 
+    @staticmethod
+    def held_open(folder):
+        """What Windows answers when a file to delete is still being read."""
+        error = PermissionError(13, 'The process cannot access the file because it is being used by another process',
+                                str(folder / 'session-index.sqlite3'))
+        error.winerror = 32
+        return error
+
+    def test_a_file_still_read_is_tried_again_without_a_word(self):
+        tries, done = [], threading.Event()
+        def compact(folder):
+            tries.append(folder)
+            if len(tries) < 4:
+                raise self.held_open(folder)
+            done.set()
+        with patch.object(ArchiveLane, '_compact', side_effect=compact), \
+             patch.object(ArchiveLane, 'retry_seconds', (.01,) * 7, create=True), \
+             patch.object(lane_module, 'compact_batch', return_value={'visited': 0}):
+            lane = self.lane(sweep_seconds=3600)
+            lane.offer(self.ticket(1))
+            self.assertTrue(done.wait(3), 'The leftovers waited for the next complete sweep')
+            self.assertTrue(lane.close())
+        self.assertEqual((tries, self.notes, lane.held), ([self.ticket(1)] * 4, [], {}))
+
+    def test_a_file_held_for_long_is_said_once_with_its_name(self):
+        tries = []
+        def compact(folder):
+            tries.append(folder)
+            raise self.held_open(folder)
+        with patch.object(ArchiveLane, '_compact', side_effect=compact), \
+             patch.object(ArchiveLane, 'retry_seconds', (.01,) * 3, create=True), \
+             patch.object(lane_module, 'compact_batch', return_value={'visited': 0}):
+            lane = self.lane(sweep_seconds=3600)
+            lane.offer(self.ticket(1))
+            limit = threading.Event()
+            for _ in range(300):
+                if self.notes or limit.wait(.01):
+                    break
+            limit.wait(.1)
+            self.assertTrue(lane.close())
+        self.assertEqual((len(tries), len(self.notes)), (4, 1))
+        self.assertIn('session-index.sqlite3: The process cannot access', self.notes[0]['message'])
+
+    def test_a_sweep_that_fails_is_never_blamed_on_the_ticket_just_stored(self):
+        stored, swept = [], threading.Event()
+        def sweep(*_, **__):
+            if stored and not self.notes:
+                swept.set()
+                raise self.held_open(self.ticket(2))
+            return {'visited': 0}
+        self.ticket(2).parent.mkdir(parents=True, exist_ok=True)
+        with patch.object(ArchiveLane, '_compact', side_effect=lambda folder: stored.append(folder) or []), \
+             patch.object(ArchiveLane, 'retry_seconds', (.01,) * 3, create=True), \
+             patch.object(lane_module, 'compact_batch', side_effect=sweep):
+            lane = self.lane(sweep_seconds=.01)
+            lane.offer(self.ticket(1))
+            self.assertTrue(swept.wait(5))
+            for _ in range(300):
+                if self.notes:
+                    break
+                threading.Event().wait(.01)
+            self.assertTrue(lane.close())
+        self.assertEqual((stored, len(self.notes), lane.held), ([self.ticket(1)], 1, {}))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Only Windows refuses to delete an open file')
+    def test_windows_reader_of_the_index_never_costs_a_notice_nor_a_proof(self):
+        import sqlite3
+        from horizon_ticket_archive import WORK_FILES
+        folder = self.ticket(1)
+        folder.mkdir()
+        proof, index = folder / 'scientific-gaps.jsonl.gz', folder / 'session-index.sqlite3'
+        proof.write_bytes(b'every gap')
+        self.assertNotIn(proof.name, WORK_FILES)
+        with sqlite3.connect(index) as made:
+            made.execute('CREATE TABLE gaps(value)')
+        made.close()
+        reader = sqlite3.connect(f'{index.as_uri()}?mode=ro', uri=True)
+        reader.execute('SELECT * FROM gaps').fetchall()
+        refused, done = threading.Event(), threading.Event()
+        def compact(ticket):  # what compact() does once its archive is committed
+            try:
+                archive_fixture.archive._purge_work_files(ticket, {})
+            except OSError:
+                refused.set()
+                raise
+            done.set()
+        with patch.object(ArchiveLane, '_compact', side_effect=compact), \
+             patch.object(archive_fixture.archive, '_scientific_retention_hold', return_value=None), \
+             patch.object(ArchiveLane, 'retry_seconds', (.02,) * 200, create=True), \
+             patch.object(lane_module, 'compact_batch', return_value={'visited': 0}):
+            lane = self.lane(sweep_seconds=3600)
+            lane.offer(folder)
+            self.assertTrue(refused.wait(2))
+            reader.close()
+            self.assertTrue(done.wait(3))
+        self.assertFalse(index.exists())
+        self.assertEqual((proof.read_bytes(), self.notes), (b'every gap', []))
+
     def test_callback_failure_does_not_kill_lane(self):
         lane = self.lane()
         lane.notice = Mock(side_effect=RuntimeError('presentation gone'))

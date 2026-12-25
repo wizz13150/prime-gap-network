@@ -5,6 +5,7 @@ from contextlib import closing
 from compact_audit_relay import AUDIT_LEASE_SECONDS
 from hashlib import sha256
 import json
+from pathlib import Path
 import sqlite3
 import struct
 import threading
@@ -19,7 +20,7 @@ from gold_audit_dialogue import serialize
 from self_reservations import SelfReservation, lane_request
 from gold_audit_proof import (ASSIGNED_CLAIM_TAG, CLAIM_TAG, GOLD_MAX_BASE_BYTES, GoldReport, MAX_GOLD_CLAIM_HEX,
                               MAX_GOLD_SCRIPT_BYTES, MAX_REPORT_BATCH, RECEIPT_TAG, publication_receipt_budget)
-from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, pushed_payload,
+from gold_publication import (AUDITED_GOLD_BLOCK, MAX_PROOF_HEX, SCIENCE_BLOCK, GoldJournal, pushed_payload,
                               validate_gold_candidate)
 from horizon_gold_proof import canonical_hex, push
 from light_gateway import BlockUnknown, CoreObservationError, HeadChanged, InvalidScope, _hash, _validate_signature, _wire
@@ -992,11 +993,38 @@ class PlannedGoldSettlement:
         return {"schema": "PGN_LIGHT_GOLD_WORK_V1", **head, "commitment": root, "work": work,
                 "settlement_count": 0}
 
+    def _note_gold(self, event, payload, **facts):
+        """The miner only gets a code back: the reason of Core is written here, for a Gold this node prepared."""
+        try:
+            key = self.gateway.genesis, payload["request_id"], payload["head_hash"], payload["commitment"]
+            with closing(sqlite3.connect(self.database)) as db:
+                known = db.execute("""SELECT 1 FROM genesis_gold_publications
+                                      WHERE genesis=? AND request_id=? AND parent=? AND root=?""", key).fetchone()
+            if known is None or not Path(self.database).is_file():
+                return  # anything may be sent to a node: only its own Golds are followed (and no file for a test in memory)
+            journal = self.__dict__.get("_gold_journal")
+            if journal is None:
+                journal = self.__dict__["_gold_journal"] = GoldJournal(Path(self.database).parent, "node")
+            journal.note(event, key[1], parent=key[2], **facts)
+        except Exception:
+            return  # the journal never decides anything
+
     def submit(self, payload):
+        try:
+            receipt = self._submit(payload)
+        except Exception as error:
+            # A head that moved and a Core that did not answer are not refusals: the same Gold is tried again.
+            event = ("head_changed" if isinstance(error, HeadChanged)
+                     else "not_confirmed" if isinstance(error, CoreObservationError) else "refused")
+            self._note_gold(event, payload, reason=error)
+            raise
+        self._note_gold("accepted", payload, height=receipt["height"], block=receipt["block"])
+        return receipt
+
+    def _submit(self, payload):
         def _gold_template(parent, parameters):
             """Attach only the locally approved payment for this exact Gold parent."""
             import logging
-            from pathlib import Path
 
             gateway = self.gateway
             payment_file = Path(self.database).with_name("certified-audit-payment.json")
@@ -1200,7 +1228,8 @@ class PlannedGoldSettlement:
             head = g._head()
             if not self.included(head, height, block_hash):
                 if decision is not None:
-                    raise InvalidScope("Core refused the signed Gold candidate")
+                    # Its word stays on this node (gateway log and Gold journal), as in _call.
+                    raise InvalidScope("Core refused the signed Gold candidate") from RuntimeError(str(decision)[:200])
                 raise CoreObservationError("Gold inclusion is still unconfirmed")
         if compact or followup:
             # Leave only the receipt identifiers for idempotent retries.
