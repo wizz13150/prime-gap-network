@@ -360,6 +360,7 @@ public:
  ~WalletCoreView() override { delete difficultyFeed_; difficultyFeed_=nullptr; }
  void setOpenUpdates(std::function<void()> open){openUpdates_=std::move(open);}
  void setCoreClosing(bool closing){coreClosing_=closing;}
+ bool coreClosing()const{return coreClosing_;}
 private:
  void launchCore(){if(!coreClosing_)runtime_->launch();}
  bool coreClosing_{};
@@ -568,7 +569,11 @@ static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QStri
   QTimer::singleShot(0,core.data(),[core,previous,done]{if(core)core->onStopped=previous;if(previous)previous();done({});});
  };
  QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage]{
-  if(*settled)return;*settled=true;timer->deleteLater();if(core){core->withdrawStop();core->onStopped=previous;}done(timeoutMessage);
+  if(*settled)return;
+  // Core said yes and is writing the chain: a slow disk takes minutes. Giving up here would leave Horizon open on a
+  // node that goes away all the same. Only its end counts, as Bitcoin Core's own window waits for it.
+  if(core&&core->stopAccepted()){timer->start(1000);return;}
+  *settled=true;timer->deleteLater();if(core){core->withdrawStop();core->onStopped=previous;}done(timeoutMessage);
  });
  timer->start(60000);core->stop(); // asked again every few seconds while Core is busy
 }
@@ -576,7 +581,7 @@ void stopWalletCoreForUpdate(QWidget* widget,std::function<void(QString)> done){
  auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
  stopVerifiedWalletCore(view,std::move(done),QStringLiteral("Core did not confirm a graceful shutdown; update was held"));
 }
-void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done){
+void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done,std::function<void(QString)> waiting){
  auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
  view->setCoreClosing(true);
  auto* core=view->networkRuntime();
@@ -588,12 +593,23 @@ void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done){
   if(!error.isEmpty())view->setCoreClosing(false);
   done(error);
  };
+ if(waiting){
+  auto* notice=new QTimer(view);notice->setInterval(500);
+  QObject::connect(notice,&QTimer::timeout,view,[view,core,notice,wait,waiting=std::move(waiting)]{
+   if(!view->coreClosing()||!core->processId()){notice->stop();notice->deleteLater();return;}
+   if(wait.elapsed()<5000)return;
+   notice->stop();notice->deleteLater();
+   waiting(QStringLiteral("The node is saving the chain. Horizon closes by itself when it is done."));
+  });
+  notice->start();
+ }
  // Let an existing launch finish ownership verification. Cancelling it here
  // could discard the only route to a detached Core before it is identified.
  const auto check=[view,core,timer,wait,finish]{
   if(!timer->isActive())return;
   if(core->startPending()||(core->processId()&&!core->connected())){
-   if(wait.elapsed()<30000)return;
+   // A node that runs but does not answer yet is reading its chain, or rebuilding it after a cut: it answers, or ends.
+   if(wait.elapsed()<(core->processId()&&!core->startPending()?600000:30000))return;
    timer->stop();timer->deleteLater();
    finish(QStringLiteral("Core startup or ownership verification has not finished. Horizon is still open. Retry closing once Core is ready."));
    return;

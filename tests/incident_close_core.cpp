@@ -18,7 +18,7 @@ enum class CoreRpcChannel {Inspection, General};
 enum class CoreLinkState {Starting};
 struct Epoch {bool matches(Epoch)const{return true;}};
 struct CoreRuntime : QObject {
- bool connected_{}, live{}, launching{}, stopping_{}, suspended{}, stopWanted_{};
+ bool connected_{}, live{}, launching{}, stopping_{}, suspended{}, stopWanted_{}, stopAccepted_{};
  int busyAnswers{};
  bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
  int stopCalls{}, busyStops{};
@@ -48,6 +48,7 @@ struct CoreRuntime : QObject {
  void stopOwned();
  void askStopAgain();
  void withdrawStop(){stopWanted_=false;}
+ bool stopAccepted()const{return stopAccepted_&&live;}
 };
 //@stop
 }
@@ -57,6 +58,7 @@ struct WalletCoreView: QWidget {
  pgn::wallet::CoreRuntime runtime;
  bool closing{};
  void setCoreClosing(bool v){closing=v;}
+ bool coreClosing()const{return closing;}
  pgn::wallet::CoreRuntime* networkRuntime(){return &runtime;}
 };
 void abortMiningUpdateShutdown(QWidget* view,QString error){view->setProperty("error",error);}
@@ -74,7 +76,7 @@ int main(int argc,char** argv){
  QApplication app(argc,argv);
  const auto mode=app.arguments().at(1);
  const bool useLocalCore=mode!="remote", goldOnlyTestnet=true;
- const bool owns=mode=="owned"||mode=="launch"||mode=="busy";
+ const bool owns=mode=="owned"||mode=="launch"||mode=="busy"||mode=="slow"||mode=="reading";
  QWidget window;
  pgn::ui::WalletCoreView view;
  QWidget* inspectWallet=&view;
@@ -89,7 +91,7 @@ int main(int argc,char** argv){
  if(!external.tryLock())return 10;
  core.launching=mode=="launch";
  core.live=owns;
- core.connected_=owns&&!core.launching;
+ core.connected_=owns&&!core.launching&&mode!="reading";
  if(mode=="busy")core.busyAnswers=2;
  if(owns){
   core.ownershipLock_=std::make_unique<QLockFile>(profile);
@@ -113,10 +115,13 @@ int main(int argc,char** argv){
   core.connected_=true;
  }
  QElapsedTimer deadline; deadline.start();
+ const auto pass=[&](int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms)QCoreApplication::processEvents(QEventLoop::AllEvents,20);};
+ if(mode=="reading"){pass(900);held=!closed&&view.closing&&view.property("error").isNull();core.connected_=true;}  // the chain is read at last
  while(!closed&&!core.stopCalls&&deadline.elapsed()<6000)
    QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents,20);
  QCoreApplication::processEvents();
  if(core.stopCalls){
+  if(mode=="slow")pass(4500);  // the stop is accepted, the chain is still being written
   early|=closed||next.tryLock();
   core.observeExit();
  }

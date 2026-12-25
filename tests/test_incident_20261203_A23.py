@@ -20,6 +20,9 @@ def close_code():
     end = runtime.index("if(onStopped)onStopped();", runtime.index("bool CoreRuntime::processAlive()"))
     code = code.replace("//@release", runtime[runtime.rindex("if(ownershipLock_)",0,end):end+len("if(onStopped)onStopped();")])
     code = code.replace("//@view", view[view.index(start):view.index("void readWalletSigningIdentity(")])
+    # The limits of the close, short here: a minute for the stop, thirty seconds for a start, ten minutes for a chain being read.
+    for real, short in (("timer->start(60000)", "timer->start(3500)"), ("600000:30000", "5000:300")):
+        code = code.replace(real, short)
     code = code.replace("//@guard", main[main.index(guard):main.index(" updateOwned=[", main.index(guard))])
     return code
 
@@ -57,6 +60,16 @@ class CloseOwned(unittest.TestCase):
         # 23 Dec 2026: asked once only, a node with every worker taken left Horizon open for 30 seconds.
         data = self.exercise("busy")
         self.assertEqual((data["busy"], data["stops"], data["callbacks"]), (2, 1, 1))
+
+    def test_a_node_that_writes_its_chain_is_waited_for(self):
+        # The stop was accepted: past the minute Horizon stayed open and said "Retry closing" on a node that was leaving.
+        data = self.exercise("slow")
+        self.assertEqual((data["stops"], data["callbacks"]), (1, 1))
+
+    def test_a_node_that_reads_its_chain_is_waited_for(self):
+        data = self.exercise("reading")
+        self.assertTrue(data["held_until_verified"])
+        self.assertEqual((data["stops"], data["callbacks"]), (1, 1))
 
     def test_external_only_no_stop(self):
         for mode in ("remote", "unattached"):

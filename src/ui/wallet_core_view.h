@@ -28,7 +28,8 @@ QJsonArray walletCoreRpcDiagnosticHistory(QWidget*);
 QJsonObject walletCoreDiagnosticWallets(QWidget*);
 QMap<QString,QString> walletStorageDirectories(QWidget*);
 void stopWalletCoreForUpdate(QWidget*,std::function<void(QString)>);
-void stopWalletCoreForClose(QWidget*,std::function<void(QString)>);
+// `waiting`: told once, in words for the user, when the node takes more than a few seconds to leave.
+void stopWalletCoreForClose(QWidget*,std::function<void(QString)>,std::function<void(QString)> waiting={});
 // Clean stop of the owned Core, then the same verified start as Horizon's own. An empty text = started again.
 void restartWalletCore(QWidget*,std::function<void(QString)>);
 void readWalletTicketPage(QWidget*,int,std::function<void(QJsonObject,QString)>);

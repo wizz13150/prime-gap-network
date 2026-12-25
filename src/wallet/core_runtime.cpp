@@ -537,7 +537,7 @@ bool CoreRuntime::processAlive(){
   // A node that never answered is a refused start: its reason is shown, it is not tried again. One that did answer,
   // then froze before it died, counts as served.
   const bool crashed=confirmedExit&&!stopping_&&!stopWanted_&&(served_||recovery_.starts()>0)&&faultEvidence_.crashed();
-  ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=served_=false;checking_=false;stopping_=stopWanted_=false;walletChecking_=walletReady_=false;
+  ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=served_=false;checking_=false;stopping_=stopWanted_=stopAccepted_=false;walletChecking_=walletReady_=false;
   peerBootstraps_.clear();peersAhead_.reset();walletManager_->invalidate();
   const auto startupError=confirmedExit&&exitKindAllowed?readCapturedLog(startupErrorLog_,4096):std::nullopt;
   const bool dataDirectoryRefused=startupError&&coreRefusedDataDirectory(
@@ -1890,7 +1890,7 @@ void CoreRuntime::askStopAgain(){
  });
 }
 void CoreRuntime::stopOwned(){
- if(!connected_||!processAlive()||stopping_)return;stopping_=true;clock_.start();
+ if(!connected_||!processAlive()||stopping_)return;stopping_=true;stopAccepted_=false;clock_.start();
  const auto ownerEpoch=epoch();
  const bool replacing=restartAfterManagedUpgrade_;
  rpc("stop",{},[this,ownerEpoch](QJsonValue,QString error){
@@ -1910,7 +1910,7 @@ void CoreRuntime::stopOwned(){
    if(stopWanted_){report("Core is busy; asking it to stop again");askStopAgain();return;}
    report("Graceful Core stop unavailable; client left intact");
   }
-  else report("CORE SHUTDOWN REQUESTED · waiting for actual process exit");
+  else{stopAccepted_=true;report("CORE SHUTDOWN REQUESTED · waiting for actual process exit");}
  },false,replacing?30000:3000,{},replacing?CoreRpcChannel::Inspection:CoreRpcChannel::General);
 }
 void CoreRuntime::ensurePeerBootstrap(){

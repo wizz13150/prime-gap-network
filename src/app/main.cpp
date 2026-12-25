@@ -861,7 +861,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(alive&&epoch==alive->property("pgn_worker_close_epoch").toULongLong())closeOwned();
    });
   };
-  if(goldOnlyTestnet)pgn::ui::stopWalletCoreForClose(inspectWallet,std::move(done));
+  if(goldOnlyTestnet)pgn::ui::stopWalletCoreForClose(inspectWallet,std::move(done),[notice](QString text){
+   if(notice){notice->setText(text);notice->show();}
+  });
   else pgn::ui::stopWalletCoreForUpdate(inspectWallet,std::move(done));
   return false;
  });
