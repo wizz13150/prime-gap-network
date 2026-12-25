@@ -3,13 +3,14 @@
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QFutureWatcher>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QPointer>
 #include <functional>
 #include <optional>
 #include <vector>
-class QCloseEvent;class QResizeEvent;class QScrollArea;class QLabel;class QPushButton;class QTableWidget;class QTimer;class QProgressBar;
+class QCloseEvent;class QResizeEvent;class QScrollArea;class QLabel;class QPushButton;class QTableWidget;class QTimer;class QProgressBar;class QLineEdit;class QTextBrowser;class QVBoxLayout;
 namespace pgn::ui {
 struct ComponentVersionsContext {
  QMap<QString,QString> codeRoots;
@@ -33,6 +34,7 @@ public:
  void refreshPublished();
  void presentLocal(const QJsonObject&);
  void presentPublished(const QJsonObject&,const QString& status={});
+ void presentReleaseNotes(const QJsonObject&);
  void presentProgress(const QJsonObject&);
  void presentUpdateFailure(const QString&);
  std::function<void(const QJsonObject&)> onLocalSnapshot;
@@ -57,11 +59,23 @@ private:
  // stays responsive; next is not run if that verification fails.
  void withUpdateService(std::function<void()> next);
  void createService(pgn::update::ComponentUpdateDeployment);
+ void buildNotesPage(QVBoxLayout*);
+ void updateNotesControls();
+ void openNotes(bool installed);
+ void closeNotes();
+ void fetchNotes();
+ void prefetchOfferedNotes();
+ void startNotesRequest(const QString&,qint64);
+ bool useLatestNotes();
+ void renderNotes();
+ void presentNotesFailure();
+ void updateProgressSteps(const QString& stage={});
  struct PreparedDeployment {pgn::update::ComponentUpdateDeployment deployment;QString error;};
  QPointer<QFutureWatcher<PreparedDeployment>> serviceWatcher_;
  std::vector<std::function<void()>> serviceWaiters_;
  ComponentVersionsContext context_;QLabel* localSummary_{};QLabel* status_{};QScrollArea* statusViewport_{};QTableWidget* components_{};
  QProgressBar* progress_{};
+ QLabel* progressSteps_{};
  QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{},*restore_{};
  std::optional<QString> previousVersion_;
  bool downloading_{};
@@ -70,6 +84,20 @@ private:
  QPointer<QFutureWatcher<QJsonObject>> localWatcher_;
  pgn::update::ComponentUpdateService* service_{};pgn::update::ComponentUpdateDeployment deployment_;
  QJsonObject localSnapshot_,published_,preparedRequest_;QTimer* resultPoll_{};
+ QWidget *overviewPage_{},*notesPage_{};
+ QLabel *versionHeading_{},*notesHeading_{},*notesState_{},*downloadTotal_{};
+ QPushButton *whatsNew_{},*installedNotes_{},*notesBack_{},*notesRetry_{};
+ QLineEdit* notesSearch_{};
+ QTextBrowser* notesText_{};
+ pgn::update::ComponentUpdateService* notesService_{};
+ pgn::update::ComponentUpdateDeployment notesDeployment_;
+ QPointer<QFutureWatcher<PreparedDeployment>> notesDeploymentWatcher_;
+ QMap<QString,QJsonArray> notesByRelease_;
+ QJsonObject notesOffer_;
+ QString notesRelease_,notesDisplayRelease_,notesFrom_,notesInFlight_,notesError_,installedNotesRelease_;
+ qint64 notesSequence_{},installedNotesSequence_{};
+ bool notesInstalled_{};
+ int overviewHeight_{};
  QByteArray inventoryProfileIdentity_,preparedProfileIdentity_;
  pgn::update::DetachedComponentInstall detachedInstall_;
  QElapsedTimer installerExitObserved_;

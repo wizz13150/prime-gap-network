@@ -25,6 +25,7 @@
 #include <chrono>
 #include <iostream>
 #include <iterator>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -66,7 +67,18 @@ int main(int argc,char** argv){
   return 9;
  }
  QApplication app(argc,argv);
- int checks=0;const auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("Update dialog check "+std::to_string(checks));};
+ int checks=0;const auto check=[&](bool ok,const std::source_location where=std::source_location::current()){
+  ++checks;
+  if(!ok)throw std::runtime_error("Update dialog check "+std::to_string(checks)+" at line "+std::to_string(where.line()));
+ };
+ const QString capturePath=argc>1?QString::fromLocal8Bit(argv[1]):QString{};
+ const auto capture=[&](QWidget& window,const QString& state){
+  if(capturePath.isEmpty())return;
+  app.processEvents();
+  const auto image=window.grab();
+  check(QDir().mkpath(capturePath)&&image.save(QDir(capturePath).filePath(state+".png")));
+  std::cout<<state.toStdString()<<" "<<image.width()<<"x"<<image.height()<<'\n';
+ };
  QStandardPaths::setTestModeEnabled(true);app.setApplicationName("PGN-Recovery-QA-"+QUuid::createUuid().toString(QUuid::Id128));
  {
   QTemporaryDir installation;check(installation.isValid());
@@ -109,17 +121,25 @@ int main(int argc,char** argv){
  QEventLoop settle;QTimer::singleShot(100,&settle,&QEventLoop::quit);settle.exec();
  auto* table=dialog.findChild<QTableWidget*>("pgn-components-table");auto* download=dialog.findChild<QPushButton*>("pgn-components-prepare");auto* install=dialog.findChild<QPushButton*>("pgn-components-install");
  check(table&&download&&install);check(!download->isEnabled()&&!install->isVisible());
- QJsonArray installed,available;for(const auto* id:{"ui","core","gpu","cpu"}){installed.append(QJsonObject{{"id",id},{"state","matched_local_manifest"},{"version","1.2"}});available.append(QJsonObject{{"id",id},{"version",QString(id)=="core"?"1.2.0":"1.3"}});}
- dialog.presentLocal({{"manifest_state","valid"},{"components",installed}});dialog.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",available}});
+ QJsonArray installed,available;for(const auto* id:{"ui","core","gpu","cpu"}){installed.append(QJsonObject{{"id",id},{"state","matched_local_manifest"},{"version","1.2"}});available.append(QJsonObject{{"id",id},{"version",QString(id)=="core"?"1.2.0":"1.3"},{"compressed_bytes",23000000}});}
+ const QJsonObject updateCatalog{{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},
+                                 {"release_version","148"},{"sequence",166},{"bundle_download_bytes",204265081},{"components",available}};
+ dialog.presentLocal({{"manifest_state","valid"},{"release_version","144"},{"components",installed}});
+ dialog.presentPublished(updateCatalog);
  check(table->rowCount()==4&&table->columnCount()==4);check(download->isEnabled());
  check(table->item(0,0)->checkState()==Qt::Checked);check(!(table->item(1,0)->flags()&Qt::ItemIsUserCheckable));check(table->item(1,3)->text()=="Up to date");
+ capture(dialog,"available");
  for(int row=0;row<4;++row)if(table->item(row,0)->flags()&Qt::ItemIsUserCheckable)table->item(row,0)->setCheckState(Qt::Unchecked);
  check(!download->isEnabled());dialog.findChild<QPushButton*>("pgn-components-select-all")->click();check(download->isEnabled());
  auto unknown=installed[3].toObject();unknown.insert("state","unidentified");installed[3]=unknown;dialog.presentLocal({{"manifest_state","valid"},{"components",installed}});check(!(table->item(3,0)->flags()&Qt::ItemIsUserCheckable));
+ dialog.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},
+                          {"components",QJsonArray{available[1]}}});
+ capture(dialog,"incomplete");
  dialog.resize(850,440);app.processEvents();check(table->viewport()->width()>700&&table->viewport()->height()==table->rowCount()*table->rowHeight(0));
  QJsonArray newerLocal,olderPublic;for(const auto* id:{"ui","core","gpu","cpu"}){newerLocal.append(QJsonObject{{"id",id},{"state","matched_local_manifest"},{"version","3.0"}});olderPublic.append(QJsonObject{{"id",id},{"version","2.0"}});}
  dialog.presentLocal({{"manifest_state","valid"},{"components",newerLocal}});dialog.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",olderPublic}});
  check(!download->isEnabled()&&table->item(0,3)->text()=="Newer local build");check(dialog.findChild<QLabel*>("pgn-components-status")->text()=="No newer update is available for this installation.");
+ capture(dialog,"newer-local");
  dialog.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",newerLocal}});check(dialog.findChild<QLabel*>("pgn-components-status")->text()=="All components are up to date.");
  auto* messageArea=dialog.findChild<QScrollArea*>("pgn-components-status-viewport");
  check(messageArea&&messageArea->height()<=dialog.fontMetrics().lineSpacing()+1);
@@ -134,14 +154,13 @@ int main(int argc,char** argv){
  check(retryStatus->text()=="All components are up to date."&&retryStatus->toolTip().isEmpty());
  app.processEvents();
  check(messageArea->height()==shortHeight);
- if(argc>1){
-  QDir().mkpath(QString::fromLocal8Bit(argv[1]));
-  check(dialog.grab().save(QString::fromLocal8Bit(argv[1])+"/component-updates-idle.png"));
- }
- dialog.presentLocal({{"manifest_state","valid"},{"components",installed}});dialog.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",available}});
+ capture(dialog,"up-to-date");
+ dialog.presentLocal({{"manifest_state","valid"},{"release_version","144"},{"components",installed}});
+ dialog.presentPublished(updateCatalog);
  dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","verify"},{"component","ui"},{"completed",2048},{"total",4096}});
  auto* progressCell=table->cellWidget(0,4);check(progressCell);
  auto* componentProgress=progressCell->findChild<QProgressBar*>("pgn-component-row-progress");check(componentProgress&&componentProgress->value()==2048&&componentProgress->maximum()==4096);
+ capture(dialog,"verify");
  dialog.resize(640,dialog.height());app.processEvents();
  check(table->columnCount()==5&&table->viewport()->height()==table->rowCount()*table->rowHeight(0));
  dialog.resize(850,dialog.height());app.processEvents();
@@ -153,7 +172,11 @@ int main(int argc,char** argv){
  dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","download"},{"component",""},{"completed",6000000000.},{"total",6000000000.}});
  check(globalProgress->value()==globalProgress->maximum());
  dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","download"},{"component",""},{"completed",73400320},{"total",204265081}});
- if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));check(dialog.grab().save(QString::fromLocal8Bit(argv[1])+"/component-updates.png"));}
+ capture(dialog,"download");
+ dialog.presentUpdateFailure("Cannot reach the update server.");
+ capture(dialog,"offline");
+ dialog.presentUpdateFailure("Available component versions could not be authenticated.");
+ capture(dialog,"error");
  dialog.presentUpdateFailure("Cannot reach the update server. "+QString(500,'A'));
  app.processEvents();
  check(table->columnCount()==4&&!globalProgress->isVisible()&&!dialog.property("pgn_update_progress").isValid());
@@ -165,8 +188,10 @@ int main(int argc,char** argv){
  auto* status=dialog.findChild<QLabel*>("pgn-components-status");
  check(status&&status->parentWidget()->mapTo(&dialog,QPoint{}).y()<
        download->mapTo(&dialog,QPoint{}).y());
- check(table->mapTo(&dialog,table->rect().bottomLeft()).y()<
-       status->parentWidget()->mapTo(&dialog,QPoint{}).y());
+ if(dialog.findChild<QPushButton*>("pgn-components-whats-new"))
+  check(messageArea->mapTo(&dialog,messageArea->rect().bottomLeft()).y()<table->mapTo(&dialog,QPoint{}).y());
+ else
+  check(table->mapTo(&dialog,table->rect().bottomLeft()).y()<status->parentWidget()->mapTo(&dialog,QPoint{}).y());
 
  // An authenticated helper can return a valid terminal result and leave
  // Horizon open if the installation stops before committing.
@@ -200,7 +225,10 @@ int main(int argc,char** argv){
  };
  const QJsonObject completeFailure{{"schema","PGN_UPDATE_INSTALL_RESULT_V1"},{"publisher_authenticated",true},
    {"installation_committed",false},{"installation_performed",false},{"process_control_performed",true}};
+ dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","drain"},{"component",""},{"completed",0},{"total",0}});
+ capture(dialog,"install");
  dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","startup"},{"component",""},{"completed",0},{"total",0}});
+ capture(dialog,"restart");
  const auto startupStatus=status->text();
  auto malformed=completeFailure;malformed.remove("installation_performed");
  deliver(dialog,malformed);
@@ -328,6 +356,7 @@ int main(int argc,char** argv){
   auto* checkingStatus=checking.findChild<QLabel*>("pgn-components-status");
   check(catalogue.isEmpty()&&checkingStatus->text()=="Checking the update helper…");
   check(!checking.findChild<QPushButton*>("pgn-components-check")->isEnabled());
+  capture(checking,"checking");
   QElapsedTimer waitClock;waitClock.start();
   while(catalogue.isEmpty()&&waitClock.elapsed()<20000){QEventLoop step;QTimer::singleShot(30,&step,&QEventLoop::quit);step.exec();}
   check(catalogue.value("publisher_authenticated").toBool()&&catalogue.value("schema")=="PGN_AUTHENTICATED_COMPONENT_VIEW_V1");
@@ -353,6 +382,8 @@ int main(int argc,char** argv){
   background->setAttribute(Qt::WA_DeleteOnClose);
   const QPointer<pgn::ui::ComponentVersionsDialog> downloading(background);
   background->show();
+  background->presentLocal({{"manifest_state","valid"},{"release_version","144"},{"components",installed}});
+  background->presentPublished(updateCatalog);
   int asked=0;
   background->confirmKeepDownloading=[&]{++asked;return true;};
   const pgn::update::ComponentUpdateDeployment slow{app.applicationFilePath(),{{"genesis_hash",QString(64,'8')}}};
@@ -365,6 +396,9 @@ int main(int argc,char** argv){
   app.processEvents();
   check(asked==1&&downloading&&!downloading->isVisible()&&pgn::ui::ComponentVersionsDialogTest::downloading(*downloading));
   downloading->show();
+  downloading->presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","download"},
+                                {"component",""},{"completed",73400320},{"total",204265081}});
+  capture(*downloading,"background-reopened");
   downloading->reject();
   app.processEvents();
   check(asked==2&&downloading&&!downloading->isVisible()&&pgn::ui::ComponentVersionsDialogTest::downloading(*downloading));
@@ -389,6 +423,7 @@ int main(int argc,char** argv){
  check(!recovery.findChild<QPushButton*>("pgn-components-install")->isVisible());
  const auto* recoveryStatus=recovery.findChild<QLabel*>("pgn-components-status");
  check(recoveryStatus&&recoveryStatus->text()==interrupted);
+ capture(recovery,"interrupted");
  deliver(recovery,completeFailure);
  check(recoveryStatus->text()==interrupted);
  check(retry->isVisible()&&retry->isEnabled()&&retry->text()=="Retry update");
@@ -440,6 +475,7 @@ int main(int argc,char** argv){
  restoring.presentLocal({{"manifest_state","valid"},{"components",installed}});
  auto* restoreButton=restoring.findChild<QPushButton*>("pgn-components-restore");
  check(restoreButton&&restoreButton->isVisible()&&restoreButton->isEnabled()&&restoreButton->toolTip().contains("version 1.4.0"));
+ capture(restoring,"restore-available");
  check(!dialog.findChild<QPushButton*>("pgn-components-restore")->isVisible());
  QString question;
  restoring.confirmRestore=[&](const QString& text){question=text;return false;};
@@ -454,11 +490,13 @@ int main(int argc,char** argv){
  const auto* restoreStatus=restoring.findChild<QLabel*>("pgn-components-status");
  check(restoreStatus->text()=="The previous version did not start. Horizon kept the current version.");
  check(restoreButton->isVisible()&&restoreButton->isEnabled());
+ capture(restoring,"restore-failed");
  auto completeSuccess=completeFailure;
  completeSuccess["installation_performed"]=true;
  completeSuccess["installation_committed"]=true;
  deliver(dialog,completeSuccess);
  check(status->text().contains("Installation completed")&&!install->isVisible()&&!download->isEnabled());
+ capture(dialog,"installed");
  check(!dialog.findChild<QPushButton*>("pgn-components-check")->isEnabled());
  pgn::ui::ComponentVersionsDialog reopened(context);
  reopened.show();

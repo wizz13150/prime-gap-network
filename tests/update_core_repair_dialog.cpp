@@ -94,6 +94,14 @@ int main(int argc,char** argv){
     const auto check=[](bool pass,const char* message){
         if(!pass){std::cerr << message << '\n';std::exit(1);}
     };
+    const auto capture=[&](const QString& name){
+        const auto output=qEnvironmentVariable("PGN_TEST_UPDATE_CAPTURES");
+        if(output.isEmpty())return;
+        app.processEvents();
+        const auto image=dialog.grab();
+        check(QDir().mkpath(output)&&image.save(QDir(output).filePath(name+".png")),"Could not save update capture");
+        std::cout<<name.toStdString()<<" "<<image.width()<<"x"<<image.height()<<'\n';
+    };
     check(settle(),"Initial inventory did not finish");
     catalog("1.0");
     all->click();
@@ -107,12 +115,14 @@ int main(int argc,char** argv){
     check(repairable()&&core()->checkState()==Qt::Unchecked&&table->item(1,3)->text()=="Repair required",
           "The same-version Core repair is unavailable or preselected");
     check(status->text().contains("Select Core")&&!install->isVisible(),"Missing repair instruction");
+    capture("core-repair");
     check(table->item(2,0)->checkState()==Qt::Checked,"GPU selection was lost");
     all->click();
     check(core()->checkState()==Qt::Unchecked,"Select all must not opt in to a repair");
     core()->setCheckState(Qt::Checked);
     download->click();
     check(settle()&&install->isVisible()&&install->isEnabled(),"Explicit preparation did not offer installation");
+    capture("restart-and-install");
     const auto pending=Access::pending(dialog);
     check(pending.value("action")=="install"&&pending.value("selected").toArray()==QJsonArray{"core","gpu"},
           "Restart request differs from the explicit selection");

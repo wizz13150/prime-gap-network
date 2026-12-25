@@ -21,6 +21,8 @@ QJsonObject componentUpdateRequest(const ComponentUpdateDeployment&,const QJsonO
 std::optional<int> componentVersionComparison(QString installed,QString available);
 bool componentUpdateNeedsRecovery(const QString& genesis);
 QString componentUpdateRollbackFingerprint(const QString& genesis);
+// Release sequence of the running managed cohort, when retained by its selector.
+std::optional<qint64> componentUpdateInstalledSequence(const QString& genesis,const QString& runningDirectory);
 // The kept previous version that "Restore previous version" can switch back to:
 // its release version (possibly empty), or nothing when no restore is possible.
 // The updater verifies the complete kept inventory again before anything stops.

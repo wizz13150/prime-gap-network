@@ -372,6 +372,32 @@ int main(int argc,char** argv){
             "A version outside the updater's store was offered");
     require(write("current.json",selection(kept))&&write("transaction.json",transaction("prepared"))&&
             !pgn::update::componentUpdatePreviousVersion(testGenesis,running),"A restore was offered during an interrupted update");
+    const QByteArray installedBytes=R"({"schema":"PGN_COMPONENT_MANIFEST_V1","release_version":"1.5.0"})";
+    QFile installed(running+"/components.json");
+    require(installed.open(QIODevice::WriteOnly)&&installed.write(installedBytes)==installedBytes.size(),
+            "Could not write the running-version manifest");
+    installed.close();
+    const auto inventoryHash=QString::fromLatin1(QCryptographicHash::hash(installedBytes,QCryptographicHash::Sha256).toHex());
+    auto active=selection(kept);
+    active.insert("inventory_sha256",inventoryHash);
+    require(write("current.json",active)&&write("transaction.json",transaction("committed"))&&
+            pgn::update::componentUpdateInstalledSequence(testGenesis,running)==std::optional<qint64>(5),
+            "The running managed release lost its notes sequence");
+    require(!pgn::update::componentUpdateInstalledSequence(testGenesis,kept),
+            "An inactive cohort was treated as the running release");
+    auto remembered=active;
+    remembered.remove("previous");
+    auto rollbackBase=selection(kept);
+    rollbackBase.insert("previous",remembered);
+    auto rollbackJournal=transaction("committed");
+    rollbackJournal.insert("before",rollbackBase);
+    rollbackJournal.insert("candidate",QJsonObject{{"cohort",active.value("cohort")},{"rollback",true}});
+    active.insert("sequence",6);
+    require(write("current.json",active)&&write("transaction.json",rollbackJournal)&&
+            pgn::update::componentUpdateInstalledSequence(testGenesis,running)==std::optional<qint64>(5),
+            "Restored notes used the anti-rollback floor as a release identity");
+    require(QFile::remove(installed.fileName())&&!pgn::update::componentUpdateInstalledSequence(testGenesis,running),
+            "Installed notes were authorized against a missing inventory");
     require(QFile::remove(kept+"/components.json")&&QDir().rmdir(kept)&&QDir().rmdir(running)&&QDir().rmdir(outside)
             &&QDir().rmdir(store+"/cohorts"),"Could not remove the kept-version fixture");
    }

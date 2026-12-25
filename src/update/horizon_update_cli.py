@@ -135,12 +135,13 @@ def _activate(store,candidate,request,lifecycle_factory,writer_wait):
 def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,recovery_factory=None):
     stage.require(type(request)is dict,'JSON request object required')
     action=request.get('action')
-    stage.require(action in ('check','prepare','prepare_install','install','rollback','recover','inspect_storage','clean_storage','retire_installations'),'Unknown update operation')
+    stage.require(action in ('check','release_notes','prepare','prepare_install','install','rollback','recover','inspect_storage','clean_storage','retire_installations'),'Unknown update operation')
     fields='schema action context cache'
     if action not in ('recover','rollback'):fields+=' selected'
     if action=='recover':fields+=' installation_store'
     if action in ('prepare_install','install','rollback'):fields+=' base_cohort installation_store'
     if action=='retire_installations':fields+=' base_cohort'
+    if action=='release_notes':fields+=' release_version release_sequence'
     if action in ('install','rollback'):fields+=' activation'
     # Optional: the exact download the user saw before "Restart and install".
     if action=='install' and 'prepared' in request:fields+=' prepared'
@@ -214,6 +215,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
             maintain_installation(client.cache,context,context_sha,result)
         return result
     if action=='check':return client.refresh(selected)
+    if action=='release_notes':return client.release_notes(request['release_version'],request['release_sequence'])
     if action=='prepare':return client.prepare(selected)
     stage.require(all(type(request[k])is str and Path(request[k]).is_absolute()for k in ('base_cohort','installation_store')),'Absolute code/store paths required')
     store_path=Path(request['installation_store'])
@@ -336,7 +338,15 @@ def main():
                 result['warning']=('Update installed; its final status could not be saved. Free disk space or check folder permissions.'
                     if result.get('installation_committed')is True else
                     'The update status could not be saved. Free disk space or check folder permissions.')
-        print(json.dumps(result,separators=(',',':')),flush=True);return 0
+        if result.get('schema')=='PGN_RELEASE_NOTES_VIEW_V1':
+            # Match Qt's UTF-8 reader and preserve the signed byte budget for
+            # non-ASCII text on Windows stdout pipes.
+            raw=json.dumps(result,separators=(',',':'),ensure_ascii=False).encode('utf-8')
+            sys.stdout.buffer.write(raw+b'\n')
+            sys.stdout.buffer.flush()
+        else:
+            print(json.dumps(result,separators=(',',':')),flush=True)
+        return 0
     except Exception as error:
         result=dict(schema='PGN_UPDATE_HELPER_ERROR_V1',error_type=type(error).__name__,error=str(error)[:512],installation_performed=False,installation_committed=False)
         if result_path:

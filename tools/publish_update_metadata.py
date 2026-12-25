@@ -23,6 +23,7 @@ from tuf.api.serialization.json import JSONSerializer
 import stage_component_bundle as stage
 
 ROLES=('root','targets','snapshot','timestamp')
+NOTES_TARGET = re.compile(r'release-notes-[0-9]+(?:\.[0-9]+)*-([0-9]+)\.json\Z')
 
 
 def protected(data,entropy,decrypt=False):
@@ -111,17 +112,19 @@ def release_role_versions(version,live=None):
     return dict(targets=version,snapshot=max(version,live['snapshot']+1),timestamp=max(version,live['timestamp']+1))
 
 
-def publish(directory,bundle,build_receipt,output,version,now=None,*,previous_targets=None,live_metadata=None,ui_release=None):
-    """For a UI payload, pass check_ui_provenance.UiRelease from the release plan."""
+def publish(directory,bundle,build_receipt,output,version,now=None,*,previous_targets=None,live_metadata=None,
+            ui_release=None,release_notes=None):
+    """Prepare metadata, optionally with a JSON file from generate_release_notes.py."""
     # Serialize reservations, including failed signing attempts. A later build
     # must not reuse the same signed metadata version for different contents.
     with stage.owned_lock(stage._plain_chain(directory)):
         return _publish(directory,bundle,build_receipt,output,version,now,previous_targets=previous_targets,
-                        live_metadata=live_metadata,ui_release=ui_release)
+                        live_metadata=live_metadata,ui_release=ui_release,release_notes=release_notes)
 
 
 def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,
-                      previous_targets=None,live_targets_version=None,live_metadata=None,ui_release=None):
+                      previous_targets=None,live_targets_version=None,live_metadata=None,ui_release=None,
+                      release_notes=None):
     """Verify bounded archive bytes and prepare metadata without a disk copy.
 
     The caller must upload the exact archive as a separate immutable target
@@ -132,7 +135,7 @@ def publish_in_memory(directory,archive,build_receipt,output,version,now=None,*,
     with stage.owned_lock(stage._plain_chain(directory)):
         return _publish(directory,None,build_receipt,output,version,now,memory=archive,
                         previous_targets=previous_targets,live_targets_version=live_targets_version,
-                        live_metadata=live_metadata,ui_release=ui_release)
+                        live_metadata=live_metadata,ui_release=ui_release,release_notes=release_notes)
 
 
 class _MemoryArchive:
@@ -160,14 +163,40 @@ def retained_platform_targets(root,raw,previous_version,platform):
     opposite='components.json'if platform=='linux-x86_64'else'components-linux-x86_64.json'
     pattern=r'components-\d+\.zip'if platform=='linux-x86_64'else r'components-linux-x86_64-\d+\.zip'
     names=previous.signed.targets
-    stage.require(len(names)<=4,'Previous platform target set exceeds bound')
+    stage.require(len(names)<=6,'Previous platform target set exceeds bound')
     retained={name:value for name,value in names.items()if name==opposite or re.fullmatch(pattern,name)}
     stage.require(not retained or(opposite in retained and len(retained)==2),'Previous platform catalogue/bundle pair is incomplete')
+    if retained:
+        bundle_name=next(name for name in retained if name!=opposite)
+        sequence=bundle_name.rsplit('-',1)[1][:-4]
+        optional={name:value for name,value in names.items()
+                  if (match:=NOTES_TARGET.fullmatch(name)) and match[1]==sequence}
+        stage.require(len(optional)<=1,'Previous platform release notes are ambiguous')
+        retained.update(optional)
     return retained
 
 
+def _notes_input(path,manifest):
+    from generate_release_notes import MAX_BYTES
+
+    name=f"release-notes-{manifest['release_version']}-{manifest['sequence']}.json"
+    stage.require(len(name)<=100 and NOTES_TARGET.fullmatch(name),'Invalid release notes target name')
+    raw=stage._read_plain(Path(path),MAX_BYTES)
+    notes=stage._json(raw)
+    stage.require(type(notes)is list and bool(notes) and type(notes[0])is dict
+                  and notes[0].get('version')==manifest['release_version'],
+                  'Release notes must start with the published version')
+    return name,raw
+
+
+def _compressed_component_sizes(index,manifest):
+    return {component['id']:sum(index[row['path']].compress_size for row in component['files'])
+            for component in manifest['components']}
+
+
 def _publish(directory,bundle,build_receipt,output,version,now=None,*,
-             memory=None,previous_targets=None,live_targets_version=None,live_metadata=None,ui_release=None):
+             memory=None,previous_targets=None,live_targets_version=None,live_metadata=None,ui_release=None,
+             release_notes=None):
     directory=stage._plain_chain(directory);bundle=stage._plain_chain(bundle)if memory is None else _MemoryArchive(memory);output=stage._plain_chain(output)
     stage.require(not output.exists()and output.parent.is_dir(),'New publication output required')
     stage.require(not output.is_relative_to(directory)and not directory.is_relative_to(output),'Public output overlaps private key store')
@@ -176,6 +205,7 @@ def _publish(directory,bundle,build_receipt,output,version,now=None,*,
     # a sequence. A self-consistent inventory alone cannot date a UI build.
     from check_ui_provenance import check_ui
     manifest=build_receipt['manifest']
+    notes=_notes_input(release_notes,manifest) if release_notes is not None else None
     stage.require(bundle.stat().st_size==build_receipt['bytes'],'Publication bundle size differs')
     with bundle.open('rb')as stream:
         actual=hashlib.file_digest(stream,'sha256').hexdigest()
@@ -187,6 +217,7 @@ def _publish(directory,bundle,build_receipt,output,version,now=None,*,
             stage.require(all(embedded[k]==manifest[k]for k in ('network','genesis_hash')),'Receipt chain differs from bundle')
             stage.require(embedded==manifest,'Publication receipt describes another archive')
             check_ui(archive,manifest,ui_release)
+            compressed_sizes=_compressed_component_sizes(index,manifest)
     _,store=_signer(directory,'root');root=stage._read_plain(directory/'root.json',262144)
     stage.require(stage.sha(root)==store['root_sha256'],'Publisher root differs')
     stage.require(manifest['network']==store['network']and manifest['genesis_hash']==store['genesis_hash'],'Publisher chain differs from bundle')
@@ -215,7 +246,15 @@ def _publish(directory,bundle,build_receipt,output,version,now=None,*,
     elif prior is not None:
         stage.require(live_targets_version is None,'Live targets version requires signed targets')
         stage.require(prior.get('catalogues',['components.json'])==[catalogue],'Current signed targets are required to preserve the other platform')
-    reservation=dict(schema='PGN_PUBLISHER_SEQUENCE_V1',state='reserved',metadata_version=version,bundle_sequence=manifest['sequence'],bundle_sha256=actual,catalogues=sorted([catalogue]+[name for name in retained if name.endswith('.json')]))
+    notes_target=None
+    if notes is not None:
+        name,raw=notes
+        notes_target=TargetFile.from_data(name,raw,['sha256'])
+        previous=retained.get(name)
+        stage.require(previous is None or (previous.length==notes_target.length and previous.hashes==notes_target.hashes),
+                      'An immutable release notes target cannot describe different bytes')
+    catalogues=sorted({catalogue}|(retained.keys()&{'components.json','components-linux-x86_64.json'}))
+    reservation=dict(schema='PGN_PUBLISHER_SEQUENCE_V1',state='reserved',metadata_version=version,bundle_sequence=manifest['sequence'],bundle_sha256=actual,catalogues=catalogues)
     _publication_state(counter,reservation)
     bundle_name=('components-linux-x86_64-'if platform=='linux-x86_64'else'components-')+str(manifest['sequence'])+'.zip'
     catalog=json.dumps(dict(schema='PGN_AUTHENTICATED_UPDATE_CATALOG_V1',bundle_target=bundle_name,manifest=manifest),separators=(',',':')).encode()
@@ -224,7 +263,10 @@ def _publish(directory,bundle,build_receipt,output,version,now=None,*,
     targets=Metadata(Targets(version=version,expires=now+timedelta(days=90)))
     targets.signed.targets.update(retained)
     targets.signed.targets[catalogue]=TargetFile.from_data(catalogue,catalog,['sha256'])
-    targets.signed.targets[bundle_name]=TargetFile(length=bundle.stat().st_size,hashes={'sha256':actual},path=bundle_name)
+    targets.signed.targets[bundle_name]=TargetFile(length=bundle.stat().st_size,hashes={'sha256':actual},path=bundle_name,
+        unrecognized_fields={'custom':{'component_compressed_bytes':compressed_sizes}})
+    if notes_target is not None:
+        targets.signed.targets[notes_target.path]=notes_target
     targets.sign(_signer(directory,'targets')[0]);traw=targets.to_bytes(JSONSerializer(compact=True))
     snapshot=Metadata(Snapshot(version=roles['snapshot'],expires=now+timedelta(days=30)));snapshot.signed.meta['targets.json']=MetaFile.from_data(version,traw,['sha256']);snapshot.sign(_signer(directory,'snapshot')[0]);sraw=snapshot.to_bytes(JSONSerializer(compact=True))
     timestamp=Metadata(Timestamp(version=roles['timestamp'],expires=now+timedelta(days=14)));timestamp.signed.snapshot_meta=MetaFile.from_data(roles['snapshot'],sraw,['sha256']);timestamp.sign(_signer(directory,'timestamp')[0]);tsraw=timestamp.to_bytes(JSONSerializer(compact=True))
@@ -235,10 +277,12 @@ def _publish(directory,bundle,build_receipt,output,version,now=None,*,
             (metadata/name).write_bytes(raw)
         (assets/(stage.sha(catalog)+'.'+catalogue)).write_bytes(catalog)
         if memory is None:shutil.copyfile(bundle,assets/(actual+'.'+bundle_name))
+        if notes_target is not None:
+            (assets/(notes_target.hashes['sha256']+'.'+notes_target.path)).write_bytes(notes[1])
         stage._publish_pending(pending,output,lambda:False)
     finally:
         if pending.exists():stage._remove_pending(pending,output.parent)
     _publication_state(counter,dict(reservation,state='prepared'))
     return dict(schema='PGN_SIGNED_PUBLICATION_RECEIPT_V1',root_sha256=store['root_sha256'],metadata_version=version,role_versions=roles,
-        bundle_sha256=actual,files=9 if memory is None else 8,archive_included=memory is None,
+        bundle_sha256=actual,files=8+int(memory is None)+int(notes is not None),archive_included=memory is None,
         private_key_files_exported=False,uploaded=False,catalogue=catalogue,retained_targets=sorted(retained))
