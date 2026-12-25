@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import sqlite3
 from threading import Lock, RLock
 import threading
@@ -427,7 +428,7 @@ class AutonomousWorker:
             # holds this search (forgotten) is asked for a new one.
             if not (kept and seen and isinstance(seen[-1], dict) and seen[-1].get("forgotten") is True):
                 return None  # two miners never compute one audit: decided before the native batch starts
-            since, _ = _search_second(worker, task, fresh=True)
+            since, _ = _search_second(worker, task, fresh=since)
             if not self.tell_taken(worker, None, (task,), since):
                 return None
         redraw = seen[-1].get("redraw") if seen and isinstance(seen[-1], dict) else None
@@ -592,13 +593,32 @@ def _left_to_its_card(worker, task):
     return now - _begun_by_a_sibling.setdefault(found, now) < TAKE_HOLD_SECONDS
 
 
+# The nodes know a search by its miner and its second, and nothing else in the message can tell two computers of one
+# identity apart: asked in the same second, one audit was computed by both. Each card names its own seconds, one in
+# sixteen, the last one passed: well within what a node accepts (SKEW), read by every version.
+SECOND_LANES = 16
+
+
+def _own_second(worker, now):
+    """The last second that belongs to this card: by its place among the four of its identity (CardPlaces), which no
+    other computer has, and by its computer, for the moments when two of them have not heard of each other yet."""
+    client = getattr(worker, "client", worker)
+    place = getattr(getattr(client, "_places", None), "place", None)
+    if type(place) is not int:
+        place = getattr(client, "worker", 0)
+    computer = hashlib.sha256(repr((platform.node(), str(getattr(client, "card_root", "")))).encode()).digest()[0]
+    lane = (place % 4 + 4 * (computer % 4)) if type(place) is int else 0
+    return now - (now - lane) % SECOND_LANES
+
+
 def _search_second(worker, task, fresh=False):
     """(second, kept): the second this miner's search of this audit began and its kept record, read again when this
     very search (same chain, miner, report and place) began less than its hold ago; else now and None, written
-    before the door is asked. Called under the cards' claim (perform), so a sibling card never reads a second another one is using."""
+    before the door is asked. Called under the cards' claim (perform), so a sibling card never reads a second another one is using.
+    fresh: the second its door forgot."""
     path, record, now = _search_file(worker, task), _search_record(worker, task), int(time.time())
     if path is None:
-        return now, None
+        return _own_second(worker, now), None
     if not fresh:
         try:
             kept = json.loads(path.read_text())
@@ -608,6 +628,9 @@ def _search_second(worker, task, fresh=False):
                 return since, kept
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
+    clock, now = now, _own_second(worker, now)
+    if now <= fresh:
+        now = clock  # its door forgot the search of that very second: a later one
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_suffix(".part")
