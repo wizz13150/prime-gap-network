@@ -186,7 +186,7 @@ void target(const char* label, std::array<uint64_t,6> counts) {
         total+=count;
         ++calls;
         return count;
-    }).value();
+    }, false).value();
     std::cout<<label<<" "<<calls<<" "<<total<<" "<<result.target_tenths<<" "<<result.header_q16<<"\n";
 }
 int main(){

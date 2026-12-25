@@ -1,6 +1,7 @@
 """R21/R23. The real atlas and benchmark pages with synthetic events."""
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +15,15 @@ SOCIAL_VIEW_SOURCES = tuple(SRC / name for name in (
     'ui/social_view.cpp', 'ui/social_access_dialog.cpp',
     'ui/social_forum_thread.cpp', 'social/social_core_service.cpp',
 ))
+
+
+def social_view_inputs():
+    build = os.getenv('PGN_CMAKE_BUILD')
+    if build:
+        archive = Path(build).resolve() / 'libpgn-social-view.a'
+        if archive.is_file():
+            return (archive,)
+    return SOCIAL_VIEW_SOURCES
 
 
 def part(text, first, stop):
@@ -89,5 +99,5 @@ def name_source():
 
 @lru_cache(maxsize=1)
 def names():
-    return probe('public-views.cpp',name_source(),SOCIAL_VIEW_SOURCES,
+    return probe('public-views.cpp',name_source(),social_view_inputs(),
                  ('current','replaced'))

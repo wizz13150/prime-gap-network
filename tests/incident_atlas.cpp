@@ -27,6 +27,13 @@ QJsonObject atlasAnswer(const TicketAtlasProjection& p,int height) {
 
 int main(int argc,char** argv){
     QApplication app(argc,argv);
+    QTemporaryDir settings;
+    if(!settings.isValid()){
+        std::cerr<<"Cannot create atlas probe settings directory\n";
+        return 2;
+    }
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
     TicketAtlasProjection p(1000,3580,16),old(1000,3580,16);
     bool refused=false;
     for(int i=0;i<258;i++){
@@ -100,7 +107,11 @@ int main(int argc,char** argv){
     view.resize(1200,800); view.show();Screen::settle();
     auto* field=view.findChild<QLineEdit*>("pgn-work-ticket-search");
     auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
-    if(!field||!table||table->rowCount()!=1)return 2;
+    if(!field||!table||table->rowCount()!=1){
+        std::cerr<<"Ticket 115 fixture did not show one row (rows="
+                 <<(table?table->rowCount():-1)<<", search="<<bool(field)<<")\n";
+        return 2;
+    }
     auto refresh=[&]{
         for(auto* b:view.findChildren<QPushButton*>())if(b->text()=="Refresh")b->click();
         Screen::settle();

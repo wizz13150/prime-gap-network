@@ -7,7 +7,7 @@ class DraftIsolation(unittest.TestCase):
     def test_late_directory_reply_cannot_replace_the_active_composer(self):
         for scenario, initial in [('new',''), ('legacy','legacy')]:
             with self.subTest(scenario=scenario):
-                stages = social()[1][scenario]
+                stages = social('drafts')[1][scenario]
                 self.assertEqual(stages['initial'], [0, initial, bool(initial)])
                 self.assertEqual(stages['second'], [1, '', False])
                 self.assertEqual(stages['newOwner'], [1, '', False])
@@ -17,7 +17,7 @@ class DraftIsolation(unittest.TestCase):
     def test_room_and_owner_match_the_actual_send_requests(self):
         for scenario in ['new','legacy']:
             with self.subTest(scenario=scenario):
-                stages = social()[1][scenario]
+                stages = social('drafts')[1][scenario]
                 self.assertEqual(stages['restoredSecond'], [1, 'A second', True])
                 self.assertEqual(stages['restoredFirst'], [0, 'A first', True])
                 self.assertEqual(stages['outbox'], [['B','two','B second'], ['A','one','A first']])

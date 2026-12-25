@@ -9,7 +9,9 @@
 #include <utility>
 #include <vector>
 
-#include "r03_limits.inc"
+#include <pgn/gold_chain_rules.h>
+
+using pgn::core::GoldSelfDrawList;
 #include "r03_frontier.inc"
 
 struct NativeReportAudit {
@@ -21,7 +23,8 @@ using NativeAuditLedger = std::vector<std::pair<uint64_t, NativeReportAudit>>;
 bool NativeAuditOperatorsAllowed(const NativeAuditLedger&, const NativeReportAudit&) { return true; }
 #include "r03_qualified.inc"
 
-const NativeAuditLedger* ReadRpcAuditLedger(const NativeAuditLedger* ledger, int, int) { return ledger; }
+struct Tip { int nHeight; };
+const NativeAuditLedger* ReadRpcAuditLedger(const NativeAuditLedger* ledger, int, const Tip&) { return ledger; }
 bool GoldRangeClosedOnBranch(const std::set<uint64_t>& view, int, uint64_t n) { return view.count(n); }
 struct Policy { int Definition() const { return 0; } };
 // Inputs are already aligned physical indices, not arbitrary integer endpoints.
@@ -67,12 +70,13 @@ int main(int argc, char** argv)
         reports.emplace_back(n, NativeReportAudit{{n}, passed});
     }
     const auto* manager = rows < 0 ? nullptr : &reports;
-    const int history = 0, tip = 0, chain = 0;
+    const int history = 0, chain = 0;
+    const Tip tip{0};
     const Policy domain;
     const struct { const Policy* policy; } ranges{&domain};
     const struct { uint64_t first_range; } first{0};
     const auto* plan = &first;
-    const struct { uint32_t self_window, self_reach; } rules{GoldSelfReservationWindow, GoldSelfReservationReach};
+    const auto& rules = pgn::core::WeeklyAuditGoldRules;
     GoldSelfFrontier state;
     state.closed = view.size();
     if (!view.empty()) state.top = *view.rbegin();

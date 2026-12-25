@@ -60,8 +60,9 @@ class AtlasV1(unittest.TestCase):
                 wire, = r["atlas"]["details"]
                 self.assertEqual((wire["request"],wire["audit_request"]),(key(51),key(rank)))
                 self.assertEqual(wire["miner_script"], owner)
-                self.assertEqual(r["menu"],r["shown"])
                 self.assertEqual([r["summary"]],r["shown"])
+                self.assertEqual(r["selection_reads"],1)
+                self.assertEqual(r["selections"],[dict(request=key(rank),ticket_number="1450")])
                 for detail in (r["summary"],r["lookup"]):
                     self.assertEqual(detail["miner_script"],owner)
                     self.assertEqual(detail["request"],key(rank))
@@ -84,6 +85,8 @@ class AtlasV1(unittest.TestCase):
         self.assertEqual(pair["atlas"]["totals"]["audits_passed"],{"tickets": 1,"positions":"250000000000000"})
         self.assertFalse(self.results["missing"]["lookup_error"])
         self.assertNotIn("lookup", self.results["missing"])
+        self.assertEqual(self.results["missing"]["selection_reads"],1)
+        self.assertEqual(self.results["missing"]["selections"],[])
         for n in (100,101):
             r = self.results[str(n)]
             self.assertFalse(r["invalid"])
@@ -98,7 +101,10 @@ class AtlasV1(unittest.TestCase):
         stages = [dict(r["summary"],request=key(2))]
         click, = clicks([dict(r["atlas"],details=r["shown"],ticket_stages=stages)])
         self.assertEqual(click["ticks"], ["#1450"])
-        self.assertEqual(click["sent"],[dict(event="atlas",action="inspect",request=key(2),ticket_number="1450")])
+        self.assertEqual(click["sent"], [
+            dict(event="atlas", action="near", ticket_number="1025"),
+            dict(event="atlas", action="inspect", request=key(2), ticket_number="1450"),
+        ])
 
     def test_alias_guard(self):
         for case in ("malformed","null","zero","same","wrong_stage","overlap","duplicate"):

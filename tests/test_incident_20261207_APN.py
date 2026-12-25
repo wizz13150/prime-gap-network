@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
                 if (row["state"] == "linked") {
                     social::NameLinkPacket packet;
                     need(social::decodeNameLinkPacket(n.submitted, n.genesis, packet).isEmpty()
-                         && packet.id == row["certificate_id"], "same certificate");
+                         && QJsonValue(packet.id) == row.value("certificate_id"), "same certificate");
                     row["operator_id"] = packet.statement["operator_id"];
                     row["operator_script"] = n.wallet;
                 }
