@@ -102,12 +102,14 @@ private:
     static void paintEdged(QPainter* p,QStyleOptionViewItem opt,const QColor& edge){
         const auto* style=opt.widget?opt.widget->style():QApplication::style();const auto whole=opt.rect;
         const int clear=std::max(0,6-(style->subElementRect(QStyle::SE_ItemViewItemText,&opt,opt.widget).left()-whole.left()));
+        const auto line=[&]{p->fillRect(QRect(whole.left(),whole.top()+3,3,whole.height()-6),edge);};
+        if(!clear){style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);line();return;}
         const QString words=std::exchange(opt.text,QString());
         style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);
         opt.text=words;opt.rect.adjust(0,0,-clear,0);
         p->save();p->setClipRect(whole.adjusted(clear,0,0,0),Qt::IntersectClip);p->translate(clear,0);
         style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);p->restore();
-        p->fillRect(QRect(whole.left(),whole.top()+3,3,whole.height()-6),edge);
+        line();
     }
 protected:
     void initStyleOption(QStyleOptionViewItem* option,const QModelIndex& index)const override{

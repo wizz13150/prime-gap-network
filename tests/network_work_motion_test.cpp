@@ -161,7 +161,7 @@ void windowOfTickets(const QString& pictures)
     node.confirmed += 0; node.tip = QString(64, 'f');
     read(*view); pass(200);
     check(!banner->telling(), "the first missing ticket still misses: no piece falls in");
-    boxes[missing] = true; for (int number = missing + 17; number < missing + 40; ++number) boxes.insert(number, false);
+    boxes[missing] = boxes[missing + 2] = true; for (int number = missing + 17; number < missing + 40; ++number) boxes.insert(number, false);
     node.confirmed += 3; node.tip = QString(64, '1'); counted = 54;
     read(*view); pass(300);
     check(banner->telling(), "the first missing ticket is confirmed: its piece falls in");
@@ -170,6 +170,22 @@ void windowOfTickets(const QString& pictures)
     pass(1000); if (!pictures.isEmpty()) drawn(*view).save(pictures + "/24A-piece-2.png");
     pass(2000);
     check(!banner->telling() && drawn(*view) == expected(*view, 54), "then the band is the plain one again");
+    // The boxes and the counters of two blocks: the bar slides, no box tells what the counters do not.
+    boxes[missing + 3] = false; for (int number = missing + 2; number < missing + 40; ++number) boxes.insert(number, false);
+    node.tip = QString(64, '2'); read(*view); pass(200);
+    node.confirmed += 2; node.tip = QString(64, '3'); counted = 56;
+    read(*view); pass(300);
+    check(!banner->telling(), "boxes of another block tell no story");
+    pass(1300);
+    check(drawn(*view) == expected(*view, 56), "and the band says its new numbers");
+    // A node that never answers holds nothing.
+    node.confirmed += 1; node.tip = QString(64, '4'); counted = 57; holds = true;
+    read(*view); pass(4600); read(*view); pass(1300);
+    check(banner->firstMissing().toInt() > missing + 5, "a count that never comes holds the band no longer than a few seconds");
+    node.confirmed += 1; node.tip = QString(64, '5');
+    read(*view); pass(4600);
+    check(drawn(*view) == expected(*view, -1), "two blocks without a count: no figure rather than one that no longer moves");
+    holds = false; node.confirmed -= 4;
     boxes.clear();
     node.tip = QString(64, 'd'); node.confirmed -= 3; counted = 51;
     broken = false; view.reset(); view = open(); pass(100);

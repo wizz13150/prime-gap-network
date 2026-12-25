@@ -79,7 +79,10 @@ public:
         const auto told=std::exchange(told_,Piece{});
         if(grew&&told.first>0&&told.was.size()==told.now.size()&&!told.now.isEmpty()){
             const auto from=before_.firstMissing.toLongLong(),to=coverage.firstMissing.toLongLong();
-            story_=to>from&&from>=told.first&&from<told.first+told.now.size()&&told.now[from-told.first];
+            // Only when the boxes say what the counters say: all done up to the next hole, and the hole empty.
+            const auto last=told.first+told.now.size();
+            story_=to>from&&from>=told.first&&from<last&&!told.was[from-told.first]&&(to>=last||!told.now[to-told.first]);
+            for(auto k=from;story_&&k<std::min<qint64>(to,last);++k)story_=told.now[k-told.first];
             if(story_)piece_=told;
         }
         coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);placeFirst();update();
