@@ -169,6 +169,7 @@
 #include "ui/range_calendar.h"
 #include "ui/horizon_tray.h"
 #include "app/home_feed.h"
+#include "ui/home_summary.h"
 #include "ui/home_view.h"
 #include "ui/local_page.h"
 #include "ui/wallet_account_panel.h"
@@ -1839,7 +1840,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // A Full Node that does not mine has no mining address: its public name rides on an address of its own wallet
  // (label "Horizon Public Name"), read once per wallet binding (9 Dec 2026: Alex's pseudo never showed on ALEX).
  auto nodeName=std::make_shared<QPair<QString,QString>>();auto nodeNameReading=std::make_shared<bool>(false);
- *syncSocial=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,testnetMode,toolsButton,pairedNameWallet,portableProfile,useLocalCore,nodeName,nodeNameReading]{
+ *syncSocial=[homeFeed,socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,testnetMode,toolsButton,pairedNameWallet,portableProfile,useLocalCore,nodeName,nodeNameReading]{
   if(!socialWeak)return;const auto binding=pgn::ui::walletSocialBinding(inspectWallet);
   const auto profileSlot=portableProfile?portableProfile->binding():QString{};
   const auto wanted=binding+'|'+profileSlot;

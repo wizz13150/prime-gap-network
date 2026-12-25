@@ -1,15 +1,11 @@
 #include "ui/home_view.h"
 
-#include "ui/block_explorer_view.h"
-
 #include <QCoreApplication>
 #include <QDir>
 #include <QEvent>
 #include <QFileInfo>
-#include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
-#include <QLocale>
 #include <QStandardPaths>
 #include <QTimer>
 #include <utility>
@@ -23,41 +19,6 @@
 #endif
 
 namespace pgn::ui {
-
-HomeSummary::HomeSummary(QWidget* parent) : QWidget(parent)
-{
-    setObjectName("homeSummary");
-    setAttribute(Qt::WA_StyledBackground);
-    setStyleSheet(QStringLiteral("QWidget#homeSummary{background:#03141a;border-radius:5px;}"
-        "QLabel{background:transparent;border:0;font-size:12px;color:#9fbec4;}"));
-    auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(3, 0, 3, 0);
-    layout->setSpacing(10);
-    for (auto** label : {&mode_, &work_, &chain_, &age_}) layout->addWidget(*label = new QLabel(this));
-    mode_->setStyleSheet(QStringLiteral("color:#69efc5;font-weight:600;"));
-    chain_->setStyleSheet(QStringLiteral("color:#eefcf8;font-weight:600;"));
-    layout->addStretch();
-}
-
-void HomeSummary::present(const HomeState& state, HomeMode mode)
-{
-    const auto number = [](qint64 value) { return QLocale::c().toString(value); };
-    const bool mining = mode == HomeMode::Mining || (mode == HomeMode::Auto && state.mining);
-    QStringList work, chain;
-    if (mining) {
-        if (!state.ticket.isEmpty()) work << QStringLiteral("Ticket ") + state.ticket;
-        if (state.progress) work << QStringLiteral("%1%").arg(qRound(*state.progress * 100));
-    } else if (state.peers) {
-        work << (*state.peers == 1 ? QStringLiteral("1 peer") : number(*state.peers) + QStringLiteral(" peers"));
-    }
-    if (!state.chain.isEmpty()) chain << state.chain;
-    if (state.height) chain << number(*state.height);
-    const auto say = [](QLabel* label, const QString& text) { label->setText(text); label->setVisible(!text.isEmpty()); };
-    say(mode_, mining ? QStringLiteral("Mining") : QStringLiteral("Full node"));
-    say(work_, work.join(QStringLiteral(" · ")));
-    say(chain_, chain.join(QStringLiteral(" · ")));
-    say(age_, state.blockAge ? explorerDuration(*state.blockAge) : QString{});
-}
 
 #ifdef PGN_HOME_PAGE
 struct HomeView::Page {

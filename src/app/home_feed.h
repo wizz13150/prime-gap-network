@@ -52,14 +52,12 @@ public:
     bool homeVisible() const { return homeVisible_; }
     void show(bool home, bool summary)
     {
-        const bool opened = home && !homeVisible_;
+        const bool opened = home && !homeVisible_, seen = opened || (summary && !summaryVisible_);
         homeVisible_ = home;
         summaryVisible_ = summary;
         if (!home && !summary) return publish_.stop();
-        if (opened) {
-            readLedger();
-            if (readWallet) readWallet();
-        }
+        if (seen) readLedger();
+        if (opened && readWallet) readWallet();
         publish_.start(0);
     }
 
@@ -82,7 +80,7 @@ public:
 
     void readLedger()
     {
-        if (!homeVisible_ && !warming) return;
+        if (!homeVisible_ && !summaryVisible_ && !warming) return;
         if (ledgerRead_.isRunning()) { ledgerAgain_ = true; return; }
         auto question = ask ? ask() : ui::HomeLedger::Ask{};
         question.now = QDateTime::currentSecsSinceEpoch();
@@ -286,6 +284,18 @@ public:
         auto out = state_;
         const auto time = blockTime_.isValid() ? blockTime_ : QDateTime{};
         if (time.isValid() && time <= now) out.blockAge = time.secsTo(now);
+        if (light_.isDouble()) out.light = light_.toInteger();
+        if (const auto today = chain_.value("spans").toArray().at(0).toObject(); !today.isEmpty()) {
+            out.tickets = today.value("ranges").toInteger();
+            out.blocks = today.value("blocks").toInteger();
+            for (const auto& value : today.value("hours").toArray()) out.hours.append(value.toInteger());
+        }
+        if (const auto last = chain_.value("golds").toArray().at(0).toObject(); !last.isEmpty()) {
+            QStringList words{QStringLiteral("Gap %L1").arg(last.value("gap").toInteger())};
+            if (last.contains("merit")) words << QStringLiteral("merit %1").arg(last.value("merit").toDouble(), 0, 'f', 2);
+            if (const auto name = last.value("name").toString(); !name.isEmpty()) words << name;
+            out.gold = words.join(QStringLiteral(" · "));
+        }
         return out;
     }
 
