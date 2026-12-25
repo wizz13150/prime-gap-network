@@ -291,6 +291,9 @@ class FirstGold(unittest.TestCase):
                 self._gold_followup_heads = {None: gateway.tip}
                 return gateway._head()
 
+            def _exchange_with_gateway(self, *call):
+                return self._exchange(*call), None
+
             def _exchange(self, method, route, schema, payload=None):
                 if route == "/v1/planned-gold-submit":
                     # The simulation has no local payment file.
