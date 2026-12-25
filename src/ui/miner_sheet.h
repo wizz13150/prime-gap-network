@@ -2,6 +2,7 @@
 // what the ranking says to that page, and where the page stands. The page itself lives in miner_page.cpp.
 #pragma once
 
+#include "social/social_name_availability.h"
 #include "social/social_miner_career.h"
 #include "social/social_miner_profile.h"
 #include "ui/social_face_cache.h"
@@ -37,7 +38,9 @@ inline QJsonValue minerSheetNumber(const social::Counter& counter)
 // One row of the ranking, for its own sheet or beside another one.
 inline QJsonObject minerSheetRow(const social::Miner& miner, const social::MinerProfile& profile, bool linkable)
 {
-    const auto name = SocialDisplayName(miner.id, miner.name);
+    // The sheet writes the identity on its own line: the name stands alone.
+    const auto label = social::leaderboardRowLabel(miner);
+    const auto name = label.isEmpty() ? SocialDisplayName(miner.id, miner.name) : label;
     QJsonArray rosettes, periods;
     for (const auto& count : miner.rosettes) rosettes.append(minerSheetNumber(count));
     for (const auto& [label, positions] : profile.periods) periods.append(label + " " + positions);
