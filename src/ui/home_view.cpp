@@ -73,7 +73,7 @@ QString known(const std::optional<QString>& value) { return value && !value->isE
 QString clockTime(const QDateTime& value)
 {
     static const auto utc = QTimeZone::utc();
-    return value.isValid() ? leaseDateText(value.toSecsSinceEpoch(), utc).right(5) : unknown;
+    return value.isValid() ? dateText(value.toSecsSinceEpoch(), utc).right(5) : unknown;
 }
 
 QString fullTime(const QDateTime& value)
