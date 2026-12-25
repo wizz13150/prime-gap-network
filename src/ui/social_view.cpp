@@ -534,6 +534,7 @@ QWidget* SocialView::makeComposer(int i){
 SocialView::~SocialView(){if(services_.linkPreviewStop)services_.linkPreviewStop();   // a page still being read for a preview is cut with the chat
     news_->accessChanged={};tabs_->blockSignals(true);delete news_;
     if(dirty_&&!loadFailed_&&identity_.valid())writeDrafts();if(chatCacheTimer_.isActive())writeChatCache(true);}
+void SocialView::setNewsPage(LocalPage* page){news_->setPage(page);}
 void SocialView::selectSection(social::Section section){const int i=static_cast<int>(section);if(i==0||i==3||(i==4&&news_->canSee()))tabs_->setCurrentIndex(i);}
 void SocialView::loadEditor(int i){
     QScopedValueRollback<bool> guard(loadingDraft_,true);auto& p=pages_[i];const auto& d=drafts_.sections[i];

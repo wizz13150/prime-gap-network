@@ -1,6 +1,7 @@
-// The sheet of a miner as Horizon shows it: the real Social tab and its page, in a real WebView2 off the screen.
+// The sheet of a miner as Horizon shows it: the real Social tab, filled, and its page in the web component of the system
+// (WebView2 off the screen on Windows, Qt WebEngine under a virtual screen on Linux).
 //   pgn-miner-page-test <folder for the pictures> <figures.json> [figures after a block.json] [width] [height]
-// figures.json is what the page is given: {people, owners, gold, tip, tipTime, open}. Windows only.
+// figures.json is what the page is given: {people, owners, gold, tip, tipTime, open}.
 #include "ui/miner_page.h"
 #include "ui/social_leaderboard_table.h"
 #include "ui/social_view.h"
@@ -12,7 +13,13 @@
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <iostream>
+#include <QScreen>
+#include <QThread>
+#ifdef Q_OS_WIN
 #include "ui/audit3d/audit_native_surface.h"
+#else
+#include "ui/audit3d/audit_linux_surface.h"
+#endif
 
 using namespace pgn;
 
@@ -22,13 +29,16 @@ static void wait(int ms)
     clock.start();
     while (clock.elapsed() < ms) {
         QApplication::processEvents(QEventLoop::AllEvents, 10);
-        Sleep(4);
+        QThread::msleep(4);
     }
 }
 
 // Everything the window shows, the web surface included.
 static QImage picture(QWidget* window)
 {
+#ifndef Q_OS_WIN
+    return window->screen()->grabWindow(0, window->x(), window->y(), window->width(), window->height()).toImage().convertToFormat(QImage::Format_RGB32);
+#else
     const auto handle = reinterpret_cast<HWND>(window->winId());
     RECT area;
     GetClientRect(handle, &area);
@@ -47,6 +57,7 @@ static QImage picture(QWidget* window)
     DeleteDC(memory);
     ReleaseDC(nullptr, screen);
     return image;
+#endif
 }
 
 struct Figures {
@@ -106,6 +117,10 @@ static Figures read(const QString& path)
 
 int main(int argc, char** argv)
 {
+#ifndef Q_OS_WIN
+    audit3d::registerAuditAssetScheme();
+    QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+#endif
     QApplication app(argc, argv);
     QApplication::setApplicationName("pgn-miner-page-test");
     app.setFont(QFont("Segoe UI", 10));
@@ -131,7 +146,11 @@ int main(int argc, char** argv)
     view.setIdentity(me);
     view.setMinerCareerReader({}, [&](const QString& hash) { std::cout << "opened block " << hash.toULongLong(nullptr, 16) << "\n"; });
     view.setMinerSheet(new ui::MinerPage, [&](int above, auto done) { done(shown.golds.mid(above)); });
+#ifdef Q_OS_WIN
     window.setGeometry(-6000, 0, wide, high);
+#else
+    window.setGeometry(0, 0, wide, high);
+#endif
     view.setGeometry(window.rect());
     window.show();
     const auto answer = [&] {
@@ -169,7 +188,11 @@ int main(int argc, char** argv)
     const auto js = [&](const QString& script) {
         QString said;
         bool done = false;
+#ifdef Q_OS_WIN
         static_cast<audit3d::Surface*>(web)->evaluate(script, [&](QString value) { said = std::move(value); done = true; });
+#else
+        static_cast<audit3d::Surface*>(web)->page()->runJavaScript(script, [&](const QVariant& value) { said = value.toString(); done = true; });
+#endif
         for (int i = 0; i < 300 && !done; ++i) wait(5);
         return said;
     };

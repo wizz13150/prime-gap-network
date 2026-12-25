@@ -3,6 +3,7 @@
 #include <functional>
 #include "ui/social_view.h"
 #include "ui/social_leaderboard_table.h"
+#include "social_news_checks.h"
 #include "ui/social_channel_delegate.h"
 #include "ui/social_merit_page.h"
 #include "ui/calm_motion.h"
@@ -36,9 +37,6 @@
 #include <QSettings>
 #include <iostream>
 #include <stdexcept>
-#include <QDateTimeEdit>
-#include <QTextEdit>
-#include "social_news_checks.h"
 #include "social_v4_checks.h"
 #include "social_chat_checks.h"
 #include "social_leaderboard_utc_checks.h"
@@ -213,7 +211,7 @@ int main(int argc,char** argv){
     if(app.arguments().contains("--news")){
         test::newscheck::rules();
         test::newscheck::transport(temp.path()+"/transport");
-        test::newscheck::widgets(app,temp.path()+"/widgets",qEnvironmentVariable("PGN_SOCIAL_CAPTURE"));
+        test::newscheck::widgets(app,temp.path()+"/widgets");
         return 0;
     }
     checkMeritThreads(app,temp.path()+"/merit/drafts.json");

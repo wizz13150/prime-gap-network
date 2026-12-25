@@ -102,24 +102,37 @@ dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#020
 .badge{font-size:11px;color:var(--mint);font-weight:600;white-space:nowrap}
 [hidden]{display:none!important}
 
-:where(.narrow){
-.bar{padding-inline:12px;gap:9px}.sheet{padding-inline:12px}.miner,.recentLine{font-size:12px}.miner .first{gap:5px}.rank{width:26px}.name b{font-size:13px}.name small{font-size:10px}.miner .last{padding-right:7px;gap:5px}
-.who{padding-right:11px}.work{padding-inline:10px;gap:7px}.finds{padding-left:11px}
-.tile{padding:6px 7px}.tile strong{font-size:15px}.eyebrow{font-size:10px}.award b{font-size:13px}
-.fig{padding-inline:10px}.fig .value{font-size:19px}.fig small{font-size:11px}.fig .jump{right:7px}
-.actions{gap:5px}.actions .btn{min-width:0;padding-inline:10px}.title select{max-width:155px}
-.panels{gap:9px}.card{padding:9px 10px}.recentLine{gap:3px}.recentLine time{font-size:11px}
-.tools{gap:5px}.tools .btn,.tools select{padding-inline:7px;font-size:11px}.under,.legend,#hoverVal{font-size:11px}
-}
-:where(.low){
- #scopeNote{display:none}.tools{margin-top:0;padding:6px 12px}
-}
-:where(.lower){.miner{height:36px}.headers{height:32px}.core{padding-block:10px}
- .figures{padding-block:8px;margin-bottom:9px}.plot{height:76px}.under{margin-top:23px}
- .card{padding-block:5px}#side .recentLine{min-height:26px}#side .rhead{min-height:21px}
- .sheet{padding-bottom:8px}.compare{min-height:20px;padding-block:2px}
- .tools{padding-block:4px}#feedback{min-height:20px;padding:2px 12px}
-}
+:where(.narrow) .sheet{padding-inline:12px}
+:where(.narrow) .recentLine{font-size:12px}
+:where(.narrow) .who{padding-right:11px}
+:where(.narrow) .work{padding-inline:10px;gap:7px}
+:where(.narrow) .finds{padding-left:11px}
+:where(.narrow) .tile{padding:6px 7px}
+:where(.narrow) .tile strong{font-size:15px}
+:where(.narrow) .eyebrow{font-size:10px}
+:where(.narrow) .award b{font-size:13px}
+:where(.narrow) .fig{padding-inline:10px}
+:where(.narrow) .fig .value{font-size:19px}
+:where(.narrow) .fig small{font-size:11px}
+:where(.narrow) .fig .jump{right:7px}
+:where(.narrow) .actions{gap:5px}
+:where(.narrow) .actions .btn{min-width:0;padding-inline:10px}
+:where(.narrow) .title select{max-width:155px}
+:where(.narrow) .panels{gap:9px}
+:where(.narrow) .card{padding:9px 10px}
+:where(.narrow) .recentLine{gap:3px}
+:where(.narrow) .recentLine time{font-size:11px}
+:where(.narrow) .under,:where(.narrow) .legend,:where(.narrow) #hoverVal{font-size:11px}
+
+:where(.lower) .core{padding-block:10px}
+:where(.lower) .figures{padding-block:8px;margin-bottom:9px}
+:where(.lower) .plot{height:76px}
+:where(.lower) .under{margin-top:23px}
+:where(.lower) .card{padding-block:5px}
+:where(.lower) #side .recentLine{min-height:26px}
+:where(.lower) #side .rhead{min-height:21px}
+:where(.lower) .sheet{padding-bottom:8px}
+:where(.lower) .compare{min-height:20px;padding-block:2px}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 .turn{display:inline-block;position:relative;overflow:hidden;vertical-align:bottom;line-height:inherit}.turn span{display:inline-block}.turn span:first-child{position:absolute;inset:0}.rank.up,.rank.down{font-size:11px}.identity>button:first-child{display:flex;align-items:center}.identity .line{display:grid}.idline .mono i{text-align:left}.finds .medal{transform-origin:50% 50%}.award{overflow:hidden}.tile{overflow:hidden}
 /* What Alex asked after the mockup (25 Dec 2026): its own ground, three lengths of time, no coins. */
@@ -399,7 +412,7 @@ const seats=new Map(),seat=id=>{if(!seats.has(id))seats.set(id,seats.size);retur
 let blockDays=[],told='',openName='';
 window.pgnAuditApply=next=>{
  if(next.frame){framed={...next.frame};layout();return}
- if(next.window){const c=document.documentElement.classList;c.toggle('low',next.window<=940);c.toggle('lower',next.window<=810)}
+ if(next.window){const c=document.documentElement.classList;c.toggle('lower',next.window<=810)}
  manualCalm=!!next.calm;if(calm())finish();
  if(next.closed){finish();detail.close();openId=null;openName='';told='';ranks.innerHTML='';return}
  const drawn=()=>requestAnimationFrame(()=>post({action:'drawn',id:next.open}));
