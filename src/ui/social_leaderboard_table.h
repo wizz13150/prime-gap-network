@@ -178,6 +178,10 @@ class LeaderboardTable final:public QTableWidget {
     int expandedRow_{-1};
     QHash<QString,social::MinerProfile> profiles_;
     bool canLink_{};
+    // The page of the mockup stands over the sheet; what is painted here is then only the ground behind it.
+    bool paged_{};int pageHeight_{521};
+    void moved(){if(paged_&&onSheetMoved)onSheetMoved();}
+public:
     void toggleProfile(int row){
         const auto* identity=item(row,0);
         if(!identity)return;
@@ -188,6 +192,7 @@ class LeaderboardTable final:public QTableWidget {
         refreshExpandedProfile();if(!expandedOperator_.isEmpty()&&hasCareer(profiles_[id]))reveal(change?motion::Change:motion::Reveal);
         if(onExpanded)onExpanded(expandedOperator_);
     }
+private:
     motion::Motion* found_{};    // a Gold of the open miner has just come: its bar grows and its line is lit
     motion::Motion* counted_{};  // a new reading of the ranking: the figures that changed roll
     motion::Motion* opened_{};   // the bars of the graph rise
@@ -228,7 +233,7 @@ class LeaderboardTable final:public QTableWidget {
     static constexpr int GlideMs=620,RollMs=400,LightMs=1600,ArrowMs=10000;
     struct Place{int top{},height{};qint64 rank{};QString value;};
     QString reading_;QHash<QString,Place> was_;QHash<QString,int> climbed_;
-    QPixmap after_;bool glides_{},photo_{},leaving_{};
+    QPixmap after_;bool glides_{},photo_{},leaving_{},glided_{};
     motion::Motion* overtake_{};motion::Motion* arrowOut_{};QTimer arrowTime_;
     QHash<QString,Place> places(int valueColumn)const{QHash<QString,Place> out;
         for(int row=0;row<rowCount();++row){const auto* identity=item(row,0);if(!identity||isRowHidden(row))continue;
@@ -310,6 +315,7 @@ public:
     explicit LeaderboardTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){setColumnHidden(11,true);setProperty("leaderboardHoverRow",-1);{auto* rows=new LeaderboardDelegate(this);rows->opens=true;setItemDelegate(rows);}setShowGrid(false);setMouseTracking(true);setFrameShape(QFrame::NoFrame);setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);setMinimumHeight(100);
         verticalHeader()->setMinimumSectionSize(LeaderboardRowHeight);verticalHeader()->setDefaultSectionSize(LeaderboardRowHeight);
         connect(this,&QTableWidget::cellClicked,this,[this](int row,int){toggleProfile(row);});
+        connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{moved();});
     }
     void showLargestGap(bool show){setColumnHidden(11,!show);layoutColumns();updateGeometry();}
     // Widths from the shared formula, also after the view set its columns up and each time the table is shown again.
@@ -331,6 +337,15 @@ public:
     // Where an action of the sheet stands, in viewport coordinates.
     QRect placeOf(const QString& action)const{return MinerProfilePanel::placeOf(profileItems(),action);}
     QString expandedOperator()const{return expandedOperator_;}
+    std::function<void()> onSheetMoved;        // the page over the sheet has to follow it
+    void setPaged(bool paged){if(paged_==paged)return;paged_=paged;refreshExpandedProfile();}
+    void setPageHeight(int height){if(height<=0||height==pageHeight_)return;pageHeight_=height;if(paged_&&expandedRow_>=0)refreshExpandedProfile();}
+    int expandedRow()const{return expandedRow_;}
+    // The place of the page, in viewport coordinates: with its row, also while that row glides to a new place.
+    QRect pageRect()const{
+        auto rect=profilePanelRect();if(rect.isEmpty()||!gliding())return rect;const auto from=was_.constFind(expandedOperator_);
+        if(from!=was_.cend())rect.moveTop(qRound(motion::between(from->top,rowViewportPosition(expandedRow_),motion::standard().valueForProgress(sinceStart()/GlideMs)))+LeaderboardRowHeight);
+        return rect;}
     std::function<void(QString)> onExpanded;   // the miner whose sheet has just opened, or nothing
     // What the chain says of the open miner. before: the same miner before a Gold that has just come, if one did.
     void setCareer(const QString& id,std::shared_ptr<const social::MinerCareer> now,std::shared_ptr<const social::MinerCareer> before,int span){
@@ -350,7 +365,7 @@ public:
     }
     QVector<MinerProfileItem> profileItems()const{
         const auto panel=profilePanelRect();const auto found=profiles_.constFind(expandedOperator_);
-        if(panel.isEmpty()||found==profiles_.cend())return {};
+        if(paged_||panel.isEmpty()||found==profiles_.cend())return {};
         if(sheetFor_!=panel){sheet_=MinerProfilePanel::layout(*found,panel,canLink_);sheetFor_=panel;}
         return sheet_;
     }
@@ -361,21 +376,23 @@ public:
             const bool expanded=identity&&!expandedOperator_.isEmpty()&&identity->data(Qt::UserRole).toString()==expandedOperator_
                 &&profiles_.contains(expandedOperator_);
             if(expanded)expandedRow_=row;
-            setRowHeight(row,LeaderboardRowHeight+(expanded?minerProfilePanelHeight(profiles_[expandedOperator_]):0));
+            setRowHeight(row,LeaderboardRowHeight+(!expanded?0:paged_?pageHeight_:minerProfilePanelHeight(profiles_[expandedOperator_])));
         }
         setHoverAction({});
-        updateGeometry();if(parentWidget())parentWidget()->updateGeometry();viewport()->update();
+        updateGeometry();if(parentWidget())parentWidget()->updateGeometry();viewport()->update();moved();
     }
     QSize sizeHint()const override{int height=0;for(int i=0;i<rowCount();++i)if(!isRowHidden(i))height+=rowHeight(i);return {1100,LeaderboardHeaderHeight+qMax(LeaderboardRowHeight,height)+2};}
     QSize minimumSizeHint()const override{return {0,100};}
 protected:
     void paintEvent(QPaintEvent* event)override{
+        if(paged_&&!photo_&&(gliding()||glided_)){glided_=gliding();QMetaObject::invokeMethod(this,[this]{moved();},Qt::QueuedConnection);}
         if(!photo_&&gliding()){paintOvertaking(event);return;}
         QTableWidget::paintEvent(event);
         if(!photo_&&sinceStart()<LightMs)paintOvertaking(event);
         const auto panel=profilePanelRect();
         if(panel.isEmpty()||!panel.intersects(viewport()->rect()))return;
         QPainter painter(viewport());
+        if(paged_){painter.fillRect(panel,QColor("#071e27"));painter.fillRect(QRect(panel.left(),panel.bottom(),panel.width(),1),QColor("#245e69"));return;}
         MinerProfilePanel::paint(painter,profileItems(),panel,hoverAction_,{found_?found_->at():1,counted_?counted_->at():1,opened_?opened_->at():1});
     }
     void keyPressEvent(QKeyEvent* event)override{
@@ -415,7 +432,9 @@ protected:
             if(profilePanelRect().contains(help->pos())){const auto tip=MinerProfilePanel::tip(profileItems(),help->pos());
                 if(tip.isEmpty())QToolTip::hideText();else QToolTip::showText(help->globalPos(),tip,viewport());return true;}}
         if(event->type()==QEvent::Leave){setProperty("leaderboardHoverRow",-1);setHoverAction({});viewport()->update();}if(event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{layoutColumns();if(expandedRow_>=0)refreshExpandedProfile();});return QTableWidget::viewportEvent(event);}
-    void showEvent(QShowEvent* event)override{QTableWidget::showEvent(event);layoutColumns();}
+    void showEvent(QShowEvent* event)override{QTableWidget::showEvent(event);layoutColumns();moved();}
+    void hideEvent(QHideEvent* event)override{QTableWidget::hideEvent(event);moved();}
+    void moveEvent(QMoveEvent* event)override{QTableWidget::moveEvent(event);moved();}
     void resizeEvent(QResizeEvent* event)override{QTableWidget::resizeEvent(event);layoutColumns();QPainterPath p;const auto b=QRectF(rect());p.moveTo(b.topLeft());p.lineTo(b.topRight());p.lineTo(b.right(),b.bottom()-12);p.quadTo(b.bottomRight(),QPointF(b.right()-12,b.bottom()));p.lineTo(b.left()+12,b.bottom());p.quadTo(b.bottomLeft(),QPointF(b.left(),b.bottom()-12));p.closeSubpath();setMask(QRegion(p.toFillPolygon().toPolygon()));}
 };
 class LeaderboardStack final:public QStackedWidget {

@@ -59,6 +59,7 @@
 #include "mining/network_control_phase.h"
 #include <QElapsedTimer>
 #include "ui/vanity_view.h"
+#include "ui/miner_page.h"
 #include "ui/social_view.h"
 #include "ui/social_link_network.h"
 #include "ui/social_leaderboard_table.h"
@@ -1789,6 +1790,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   explorer->onRewardsRead=[before=std::move(explorer->onRewardsRead),weak=QPointer<pgn::ui::SocialView>(social)]{if(before)before();if(weak)weak->readCareer();};
   explorer->wantRewards();
  }
+ // The sheet of a miner is the page of the mockup on every computer; a Light Miner has no chain to count the Golds of.
+ social->setMinerSheet(new pgn::ui::MinerPage,[weak=QPointer<pgn::ui::BlockExplorerView>(inspectWallet&&useLocalCore?dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")):nullptr)](int above,auto done){
+  if(weak)weak->readChainGolds(above,std::move(done));else done({});});
  social->setLeaderboardOwnerReader([displayConnection,lightDisplay,toolsButton,installedGenesis,portableProfile,protectedWallet](auto done){
   const auto address=toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis
     ?toolsButton->property("pgn_public_audit_address").toString():QString{};

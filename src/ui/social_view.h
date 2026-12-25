@@ -26,7 +26,7 @@ class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QS
 class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
 class SocialFaceBadge;
-class SocialMeritOverview;
+class SocialMeritOverview;class MinerSheet;
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
 public:
@@ -49,6 +49,10 @@ public:
     using MinerCareerReader=std::function<void(const QString& id,const QStringList& scripts,std::function<void(std::optional<social::MinerCareer>)>)>;
     void readCareer();   // of the miner whose sheet is open, if any
     void setMinerCareerReader(MinerCareerReader reader,std::function<void(const QString& hash)> openBlock);
+    // The sheet drawn by the page of the mockup, over the open row; the Golds it counts come one a block. The view takes
+    // the surface in charge. Without a web component the table draws the sheet itself.
+    using MinedGoldsReader=std::function<void(int above,std::function<void(std::optional<social::MinedGolds>)>)>;
+    void setMinerSheet(MinerSheet* sheet,MinedGoldsReader reader);
     void setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader);
     // The address this Horizon mines with: its leaderboard row is marked "You".
     void setOwnMiningAddress(const QString& address);
@@ -116,6 +120,9 @@ private:
     MinerCareerReader careerReader_;std::function<void(const QString&)> careerBlock_;
     QString careerOf_,careerWith_;std::shared_ptr<const social::MinerCareer> career_,careerOther_;int careerSpan_{7};
     void compareWith(const QString& id);void showCompared();
+    MinerSheet* sheet_{};MinedGoldsReader chainReader_;social::MinedGolds chain_;int chainSent_{};bool chainAsked_{},chainAgain_{},sheetQuiet_{},sheetDialog_{};
+    QJsonArray sheetPeople_;QHash<QString,QString> sheetOwners_;QString sheetDrawn_;QRect sheetAt_,sheetSeen_;
+    void readChain();void presentSheet();void followSheet();void sheetCommand(const QJsonObject& command);
     std::function<QString()> leaderboardTipReader_;
     quint64 leaderboardNameGeneration_{};
     quint64 leaderboardNameEpoch_{};
@@ -249,6 +256,7 @@ private:
     void scanLeaderboardForOwner(const QString& id,social::ReadRequest request,quint64 generation);
     void read(int index,bool more=false);void present(int index,const social::Snapshot& snapshot,bool append,qint64 rankOffset=0);
     void updateAccess();void updateStatus();void pageState(int index,QString state,QString message,QString detail={});
+    bool event(QEvent* event)override;
     bool eventFilter(QObject* object,QEvent* event)override;
 };
 }

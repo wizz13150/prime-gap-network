@@ -405,6 +405,15 @@ public:
         while(q.next())c.recent.append(gold());
         return c;
     }
+    // The Golds of the chain above a height, one a block; none where the store starts later.
+    std::optional<social::MinedGolds> golds(int above)const{
+        const auto newest=last();if(!open_||!newest)return {};SqlQuery q(base());q.setForwardOnly(true);
+        q.prepare("SELECT b.height,b.time,b.hash,a.owner,a.gap,a.merit,a.ticket_number,s.silver+s.bronze+s.rust FROM block b LEFT JOIN award a ON a.height=b.height AND a.grp=0 LEFT JOIN summary s ON s.height=b.height WHERE b.height>? GROUP BY b.height ORDER BY b.height");
+        q.addBindValue(above);if(!q.exec())return {};social::MinedGolds out;
+        while(q.next()){const int height=q.value(0).toInt();if(height<=above)continue;out.resize(height-above);auto& g=out.back();g.time=q.value(1).toLongLong();g.block=q.value(2).toString();
+            if(q.value(3).isNull())continue;g.owner=q.value(3).toString();g.gap=q.value(4).toULongLong();if(!q.value(5).isNull())g.merit=q.value(5).toDouble();g.ticket=q.value(6).toString();g.rosettes=q.value(7).toInt();}
+        return out;
+    }
     // A block whose hash starts with these characters, for the search field.
     int blockLike(const QString& start)const{if(!open_||start.size()<4)return -1;SqlQuery q(base());q.prepare("SELECT height FROM block INDEXED BY block_hash WHERE hash>=? AND hash<? LIMIT 1");q.addBindValue(start);q.addBindValue(start+"g");return q.exec()&&q.next()?q.value(0).toInt():-1;}
 private:

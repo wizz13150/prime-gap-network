@@ -32,4 +32,16 @@ struct MinerCareer {
     bool chainRecord() const { return std::isfinite(best.merit) && (!std::isfinite(before) || best.merit > before); }
 };
 
+// The Gold of one block, whoever found it; no owner where this computer knows none.
+struct MinedGold {
+    qint64 time{};
+    QString owner;                       // the key it was found with
+    quint64 gap{};
+    double merit{std::nan("")};
+    QString ticket;                      // empty until the report of the Gold settles
+    int rosettes{};                      // paid by this block, of all miners
+    QString block;
+};
+using MinedGolds = QVector<MinedGold>;   // the block of height h stands at h - 1
+
 }
