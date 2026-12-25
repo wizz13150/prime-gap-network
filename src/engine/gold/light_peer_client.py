@@ -27,9 +27,12 @@ from time import monotonic, sleep, time
 
 from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpc
-from light_frames import (LIGHT_ROUTE, MAX_ANSWER_BYTES, MAX_PARTS, SCHEMA, STATUS_NEXT, error, inflate, pack, read_json, to_bytes,
-                          to_text)
+from lease_epoch import epoch_lease_reference
+from light_frames import (LIGHT_ROUTE, MAX_ANSWER_BYTES, MAX_PARTS, SCHEMA, STATUS_NEXT, error, inflate, pack, read_json,
+                          to_bytes, to_text)
+from loopback_http import GET_OPERATIONS
 from pgn_session import atomic_bytes
+from self_reservations import self_reservation_identity
 
 
 TESTNET_MAGIC = bytes.fromhex("b1e64586")  # wallet/.../src/pgn/testnet_definition.h (checked by the tests)
@@ -55,6 +58,10 @@ RETRY_SECONDS = 10.0         # at most between two searches while no full node i
 QUIET_ASK_SECONDS = 2.0      # an answer this late: the connection itself is probed (P2P ping)
 DEAD_SECONDS = 4.0           # nothing at all received since that ping: this connection is dead
 OFFER_ROUTE = "/v1/self-reservation-offer"
+DEPOSIT_ROUTE = "/v1/self-reservation"
+AUDIT_RELAY_ROUTES = frozenset(("/v1/open-audit-work", "/v1/open-audit-open",
+                               "/v1/compact-audit-take", "/v1/compact-audit-reply"))
+CORE_RETRY_ROUTES = frozenset((DEPOSIT_ROUTE, "/v1/self-reservation-end"))
 
 
 class PeerError(OSError):
@@ -530,14 +537,28 @@ class FullNodeFinder:
         self.found.set()
 
     def ask(self, route, payload=None, *, timeout=ANSWER_SECONDS):
-        """(status, value) from the current full node; the next one is asked once when it fails."""
+        """Ask the current node, with one replay when the route permits it."""
         until = self.clock() + timeout
+        uncertain_deposit = False
+        replay = route not in AUDIT_RELAY_ROUTES and route != STATUS_NEXT
+        retry_core = route in GET_OPERATIONS or route in CORE_RETRY_ROUTES
+        if route == "/v1/open-audit-answer" and type(payload) is dict:
+            answers = payload.get("answers")
+            if type(answers) is dict and "taken" in answers:
+                replay = False
+        if route == "/v1/planned-report" and type(payload) is dict:
+            try:
+                lease = epoch_lease_reference(payload.get("assigned_ticket"))
+                retry_core = lease == (payload.get("actor_script"), self_reservation_identity(self.genesis))
+                replay = lease is None or retry_core
+            except (TypeError, ValueError):
+                replay = False
         for attempt in range(2):
             connection = self.home(max(0.0, until - self.clock()))
             if connection is None:
                 break
             spare = self._spare
-            retry = not attempt and route != STATUS_NEXT and spare is not None and not spare.closed.is_set()
+            retry = not attempt and replay and spare is not None and not spare.closed.is_set()
             left = until - self.clock()
             if retry:
                 # Keep one second for the spare, leaving the owner its full ten seconds to answer a take.
@@ -545,26 +566,47 @@ class FullNodeFinder:
             try:
                 status, value = connection.ask(route, payload, timeout=max(.1, left))
             except PeerTimeout as problem:
-                if retry and isinstance(problem, NoWorkReply):
+                if route != STATUS_NEXT and isinstance(problem, NoWorkReply):
                     self.leave(connection, avoid=True)
-                    continue
-                # One slow answer is not a dead node: it leaves after two in a row.
-                self._failures += 1
-                if self._failures >= 2:
-                    self.leave(connection, avoid=True)
+                    if retry:
+                        uncertain_deposit = route == DEPOSIT_ROUTE
+                        continue
+                else:
+                    # Two waits for a local exchange are needed to drop the node.
+                    self._failures += 1
+                    if self._failures >= 2:
+                        self.leave(connection, avoid=True)
                 break
             except PeerError:
-                self.leave(connection)
+                self.leave(connection, avoid=True)
+                if not replay:
+                    break
+                uncertain_deposit = route == DEPOSIT_ROUTE
                 continue
             self._failures = 0
+            # Offers and relay-bound audit actions also use 503 for local refusals.
+            if ((retry_core or route == STATUS_NEXT) and status == 503
+                    and value.get("error") == "core_observation_unavailable"):
+                self.leave(connection, avoid=True)
+                if retry:
+                    uncertain_deposit = route == DEPOSIT_ROUTE
+                    continue
+                return status, value
             if status == 503 and value.get("error") == "light_places_full":
                 self.leave(connection)
+                if not replay:
+                    return status, value
                 continue
             if route == OFFER_ROUTE:
                 # A full node keeps a bounded number of tickets for Light Miners: another one may have room.
                 self._refused = self._refused + 1 if status == 503 else 0
                 if self._refused >= REFUSED_OFFERS:
                     self.leave(connection, avoid=True)
+            if uncertain_deposit:
+                # Another relay's refusal cannot settle the first deposit.
+                receipt = value.get("reservation")
+                if status != 200 or type(receipt) is not dict or receipt.get("kept") is not True:
+                    break
             return status, value
         return 503, error("core_observation_unavailable")
 

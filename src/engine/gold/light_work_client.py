@@ -158,6 +158,12 @@ class _RetryableWorkResponse(WorkServiceUnavailable):
     """The relay answered but may need a fresh chain observation."""
 
 
+class _WorkTransportUnavailable(WorkServiceUnavailable):
+    def __init__(self, message, *, request_started):
+        super().__init__(message)
+        self.request_started = request_started
+
+
 class WorkHeadChanged(WorkServiceUnavailable):
     pass
 
@@ -423,6 +429,7 @@ class LightReservations:
         # The identity's state folder: worker 0 there, worker N in worker-N below it (desktop_light_worker).
         self.card_root = None if card_root is None else Path(card_root)
         self.anchor = self.piece = self.gold = None
+        self.pending = False
         self.done = []       # range numbers as text, oldest first
         self.done_until = {}  # signed E, never the saving or restart time
         self.left = []       # among done: given up to another miner, no report will ever exist
@@ -461,6 +468,7 @@ class LightReservations:
             logging.getLogger(__name__).warning("The saved Light Miner reservations are unreadable: %s", error)
             return
         self.piece, self.anchor = piece, saved.get("anchor") if piece is not None else None
+        self.pending = piece is not None and saved.get("pending") is True
         self.done, self.requests, self.gold = done[-DOOR_DONE_RANGES:], requests, gold
         left = saved.get("left")
         self.left = [n for n in self.done if n in left] if type(left) is list else []
@@ -478,6 +486,8 @@ class LightReservations:
             document["done_until"] = self.done_until
         if self.left:
             document["left"] = self.left
+        if self.pending:
+            document["pending"] = True
         self.path.parent.mkdir(parents=True, exist_ok=True)
         atomic_bytes(self.path, json.dumps(document, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n")
 
@@ -486,24 +496,37 @@ class LightReservations:
         with self._lock:
             piece = self.piece
             if (piece is None or self.anchor != anchor or piece.deadline <= now
-                    or str(piece.range) in self.done):
+                    or (not self.pending and str(piece.range) in self.done)):
                 return None
             return piece
 
-    def keep(self, piece, anchor):
+    def keep(self, piece, anchor, *, pending=False):
         """Written before the miner computes: the hour is the one in this piece, whatever happens next."""
         with self._lock:
+            self.piece, self.anchor, self.pending = piece, anchor, pending
+            if pending:
+                self._save()
+                return
             number = str(piece.range)
             if (rules_for(self.genesis).report_audits_from and number in self.done
                     and (number in self.left or self.done_until.get(number, 0) <= piece.issued)):
                 self.done.remove(number)
                 self.done_until.pop(number, None)
                 self.left = [n for n in self.left if n != number]
-            self.piece, self.anchor = piece, anchor
             self.requests[piece.request] = str(piece.range)
             while len(self.requests) > 16:
                 del self.requests[next(iter(self.requests))]
             self._save()
+
+    def discard_pending(self, piece):
+        with self._lock:
+            if self.pending and self.piece == piece:
+                self.piece = self.anchor = None
+                self.pending = False
+                if self.path is not None and not (self.done or self.requests or self.gold):
+                    self.path.unlink(missing_ok=True)
+                else:
+                    self._save()
 
     def exclusions(self, now):
         """Undated legacy hints cannot overrule the audit ledger. Keep live signed hours across doors.
@@ -599,6 +622,7 @@ class LightReservations:
                 self.done_until[number] = self.piece.deadline
                 self.done_until = {n: self.done_until[n] for n in self.done if n in self.done_until}
             self.piece = self.anchor = None
+            self.pending = False
 
     def spend(self, number):
         """This range is finished for this miner: its report is staged, or its range was closed by a Gold."""
@@ -933,17 +957,27 @@ class LightWorkClient:
         response, _ = self._exchange_with_gateway(method, route, schema, payload)
         return response
 
-    def _exchange_with_gateway(self, method, route, schema, payload=None):
+    def _gateway_order(self, first=None):
         active = self._gateways
-        preferred = self._preferred
-        if preferred not in active:
-            preferred = active[0]
+        if first is None:
+            first = self._preferred if self._preferred in active else active[0]
+        return (first, *(gateway for gateway in active if gateway != first))
+
+    def _exchange_with_gateway(self, method, route, schema, payload=None, *, skip=None):
+        gateways = tuple(gateway for gateway in self._gateway_order() if gateway != skip)
+        if not gateways:
+            raise WorkServiceUnavailable("No other work gateway is configured")
+        preferred = gateways[0]
         held = None
         refresh_gateway = None
-        for endpoint in (preferred, *(gateway for gateway in active if gateway != preferred)):
+        for endpoint in gateways:
             try:
                 response = self._exchange_at(endpoint, method, route, schema, payload)
             except WorkServiceUnavailable as error:
+                # Another relay can allocate independently once this request has gone out.
+                if route in ("/v1/open-audit-work", "/v1/compact-audit-take") and not (
+                        isinstance(error, _WorkTransportUnavailable) and not error.request_started):
+                    raise
                 last_error = error
                 if isinstance(error, (_RetryableWorkResponse, WorkHeadChanged)):
                     refresh_gateway = endpoint
@@ -1089,6 +1123,7 @@ class LightWorkClient:
         if not reused:
             connection = HTTPSConnection(host, port, timeout=self.timeout, context=context)
         http_status = None
+        request_started = False
         started = perf_counter()
         cut = False
         verdict = False
@@ -1146,6 +1181,7 @@ class LightWorkClient:
             settimeout = getattr(connection.sock, "settimeout", None)
             if callable(settimeout):
                 settimeout(max(self.timeout, READ_TIMEOUT_SECONDS))
+            request_started = True
             connection.request(method, route, body=body, headers=headers)
             with connection.getresponse() as reply:
                 http_status = reply.status
@@ -1215,7 +1251,8 @@ class LightWorkClient:
                 data = reply.read(response_limit + 1)
                 if length is not None and len(data) < length:
                     cut = True
-                    raise WorkServiceUnavailable("Work-service connection ended during the response")
+                    raise _WorkTransportUnavailable("Work-service connection ended during the response",
+                                                    request_started=request_started)
                 if len(data) > response_limit:
                     raise WorkConnectionError("Work-service response exceeded its limit")
                 response = json.loads(data)
@@ -1241,11 +1278,12 @@ class LightWorkClient:
                         raise WorkPlanInactive("The ticket plan is unavailable at the requested head")
                     raise WorkConnectionError("Work service returned HTTP 403")
         except (OSError, IncompleteRead) as error:
-            if reused and http_status is None:
+            if reused and http_status is None and not isinstance(error, TimeoutError):
                 stale = True  # closed by the node while it was idle: asked again on a new connection
                 raise _StaleConnection() from error
             cut = True
-            raise annotate(WorkServiceUnavailable("Work-service connection failed")) from error
+            raise annotate(_WorkTransportUnavailable("Work-service connection failed",
+                                                     request_started=request_started)) from error
         except ValueError as error:
             raise annotate(WorkConnectionError("Malformed work-service response")) from error
         except WorkConnectionError as error:
@@ -1256,6 +1294,11 @@ class LightWorkClient:
                 self._keep_connection(endpoint, context, connection)
             else:
                 connection.close()
+            if cut or (http_status in (502, 503, 504) and not verdict):
+                with self._tls_lock:
+                    cached = self.__dict__.get("_pushed", {}).get(endpoint)
+                    if cached is not None:
+                        cached[0] = None
             if not stale:
                 self._report_exchange(host, port, perf_counter() - started, http_status, cut, route, verdict=verdict)
         if (not isinstance(response, dict) or response.get("schema") != schema
@@ -1776,8 +1819,13 @@ class LightWorkClient:
         if action not in ("work", "open", "answer"):
             raise ValueError("Unknown open audit operation")
         endpoint = self._owned_work or self._preferred
-        result = self._exchange_at(endpoint, "POST", f"/v1/open-audit-{action}", "PGN_LIGHT_OPEN_AUDIT_V1",
-                                   dict(payload, head_hash=head_hash))
+        exchange = ("POST", f"/v1/open-audit-{action}", "PGN_LIGHT_OPEN_AUDIT_V1", dict(payload, head_hash=head_hash))
+        try:
+            result = self._exchange_at(endpoint, *exchange)
+        except _WorkTransportUnavailable as error:
+            if action != "work" or self._owned_work is not None or error.request_started:
+                raise
+            result, _ = self._exchange_with_gateway(*exchange, skip=endpoint)
         if not result["ready"] or result["head_hash"] != head_hash:
             raise WorkConnectionError("Open audit reply differs from its requested head")
         return result
@@ -2408,13 +2456,17 @@ class LightWorkClient:
         signed = self._card_places(owner)
         if signed is not None:
             signed.signs(piece, now)
+        tickets.keep(piece, anchor, pending=True)
         try:
             self._door_deposit(tickets, piece, gateway, head_hash, now, fresh=True)
         except _ReservationRefused:
+            tickets.discard_pending(piece)
             if signed is not None:
                 signed.forgets(piece, now)
             raise
-        return piece, gateway
+        return piece, self._ticket_doors[piece.digest()]
+
+    UNCONFIRMED_SECONDS = 20  # a deposit whose receipt was lost: how long a node without room is asked again
 
     def _door_deposit(self, tickets, piece, gateway, head_hash, now, *, fresh):
         """Return the signed reservation to use, or None to leave this range."""
@@ -2422,14 +2474,35 @@ class LightWorkClient:
         proofs = tickets.proven_golds()
         if proofs:
             payload["proven_range"] = proofs[0]
-        result, gateway = self._door_exchange(gateway, "/v1/self-reservation", payload, head_hash, "reservation")
-        for proof in proofs[1:]:
-            # The same signed piece, the same hour, at the same door: only the named proof changes.
-            if result.get("kept") is True or result.get("refusal") not in ("full", "held"):
+        route = "/v1/self-reservation"
+        ambiguous = gateway is None
+        last_error = refused = None
+        candidates = self._gateway_order(gateway) if fresh else (gateway,)
+        for endpoint in candidates:
+            try:
+                result, gateway = self._door_exchange(endpoint, route, payload, head_hash, "reservation")
+                for proof in proofs[1:]:
+                    if result.get("kept") is True or result.get("refusal") not in ("full", "held"):
+                        break
+                    result, gateway = self._door_exchange(gateway, route, dict(payload, proven_range=proof),
+                                                          head_hash, "reservation")
+            except WorkConnectionError as error:
+                can_retry = ambiguous or isinstance(error, (_RetryableWorkResponse, _WorkTransportUnavailable))
+                if not fresh or not can_retry:
+                    raise
+                ambiguous, last_error = True, error
+                continue
+            kept, refusal = result.get("kept"), result.get("refusal")
+            if not (fresh and ambiguous and kept is False and type(refusal) is str):
                 break
-            result, gateway = self._door_exchange(gateway, "/v1/self-reservation", dict(payload, proven_range=proof),
-                                                  head_hash, "reservation")
-        kept, refusal = result.get("kept"), result.get("refusal")
+            refused = refusal
+        else:
+            if refused is not None and (refused not in ("full", "held")
+                                        or now - piece.issued >= self.UNCONFIRMED_SECONDS):
+                # Nothing was computed under this piece. Past SKEW every node that never saw it answers "backdated":
+                # waiting for its hour E would stop the card for two hours.
+                raise _ReservationRefused(f"No full node kept the reservation ({refused})")
+            raise WorkServiceUnavailable("The original reservation deposit is still unconfirmed") from last_error
         if kept is True and result.get("range") == str(piece.range) and result.get("deadline") == piece.deadline:
             # The node that holds this ticket is the one that can say it was lost: one door per ticket, a later
             # deposit elsewhere never moves the watch of this one (Fable audit of ac5c291e, D3).
@@ -2437,6 +2510,8 @@ class LightWorkClient:
             doors[piece.digest()] = gateway
             while len(doors) > 32:
                 doors.pop(next(iter(doors)))
+            if fresh and gateway in self._gateways:
+                self._preferred = gateway
             return piece
         if kept is not False or type(refusal) is not str:
             raise WorkConnectionError("Unexpected reservation receipt").at(gateway, "/v1/self-reservation", 200)
@@ -2486,9 +2561,17 @@ class LightWorkClient:
         lock = self.__dict__.setdefault("_door_ends_lock", Lock())
         with lock:
             ends = self.__dict__.setdefault("_door_ends", set())
-            if lease.digest() in ends or len(ends) >= self.END_MAX:
+            busy = self.__dict__.setdefault("_door_end_busy", set())
+            digest = lease.digest()
+            targets = self.__dict__.setdefault("_door_end_targets", {})
+            if digest in ends:
+                if gateway is not None:
+                    targets[digest] = gateway
                 return None
-            ends.add(lease.digest())
+            if len(ends) >= self.END_MAX:
+                return None
+            ends.add(digest)
+            targets[digest] = gateway
             # Release before acquire (the client order of Chubby or etcd sessions): this card's next reservation
             # waits for this end, so every node frees the card before its next ticket reaches it.
             fence = self.__dict__.setdefault("_end_fences", {})[lease.worker] = Event()
@@ -2504,29 +2587,49 @@ class LightWorkClient:
                     try:
                         if payload is None:  # signed once, tried again only while the signer is not ready
                             payload = dict(end=LeaseEnd(lease, identity, sign(lease_end_challenge(lease, identity))).wire())
-                        exchange = ("POST", "/v1/self-reservation-end", DOOR_SCHEMA, payload)
-                        # Always the door that holds the report (Astra): any other answers "no-report".
-                        reply = (self._exchange_with_gateway(*exchange)[0] if gateway is None
-                                 else self._exchange_at(gateway, *exchange))
-                    except Exception as error:  # a busy signer, an older door (404), an outage: try again, then let it be
+                    except Exception as error:  # The signer may be busy.
                         logging.getLogger(__name__).info("The lease end was not delivered: %s", error)
                         continue
-                    result = reply.get("end") if type(reply) is dict else None
-                    if type(result) is not dict or result.get("kept") is True:
-                        return
-                    if result.get("refusal") not in self.END_AGAIN:
-                        logging.getLogger(__name__).info("The lease end was refused: %s", result.get("refusal"))
-                        return
+                    with lock:
+                        first = targets[digest]
+                    for endpoint in self._gateway_order(first):
+                        if lease.deadline <= time():
+                            return
+                        with lock:
+                            if endpoint in busy:
+                                continue
+                            busy.add(endpoint)
+                        try:
+                            reply = self._exchange_at(endpoint, "POST", "/v1/self-reservation-end", DOOR_SCHEMA, payload)
+                        except WorkConnectionError as error:
+                            logging.getLogger(__name__).info("The lease end was not delivered: %s", error)
+                            continue
+                        finally:
+                            with lock:
+                                busy.remove(endpoint)
+                        result = reply.get("end")
+                        if type(result) is not dict:
+                            continue
+                        if result.get("kept") is True:
+                            if endpoint in self._gateways:
+                                self._preferred = endpoint
+                            return
+                        if (result.get("kept") is False and type(result.get("refusal")) is str
+                                and result["refusal"] not in self.END_AGAIN):
+                            logging.getLogger(__name__).info("The lease end was refused: %s", result["refusal"])
+                            return
             finally:
                 fence.set()
                 with lock:
-                    ends.discard(lease.digest())
+                    ends.discard(digest)
+                    targets.pop(digest, None)
         worker = Thread(target=run, name="pgn-lease-end", daemon=True)
         try:
             worker.start()
         except RuntimeError:
             with lock:
-                ends.discard(lease.digest())
+                ends.discard(digest)
+                targets.pop(digest, None)
             return None
         return worker
 
@@ -2545,13 +2648,23 @@ class LightWorkClient:
             piece = tickets.current(anchor, now)
             if piece is not None:
                 saved = piece
-                piece = self._door_deposit(tickets, saved, None, head_hash, now, fresh=False)
-                if piece is None:
+                try:
+                    piece = self._door_deposit(tickets, saved, None, head_hash, now, fresh=tickets.pending)
+                except _ReservationRefused:
+                    tickets.discard_pending(saved)  # never computed: this card signs another one now
+                    signed = self._card_places(owner)
+                    if signed is not None:
+                        signed.forgets(saved, now)
+                    piece = saved = None
+                if saved is None:
+                    pass
+                elif piece is None:
                     started = tickets.path is not None and (
                         tickets.path.parent / "tickets" / saved.ticket_hex()).is_dir()
                     (tickets.spend if started else tickets.leave)(saved.range)
                     self._ticket_finished(saved.request)
-                elif piece != saved:
+                elif tickets.pending or piece != saved:
+                    gateway = self.__dict__.get("_ticket_doors", {}).get(piece.digest())
                     tickets.keep(piece, anchor)
             if piece is None and places is None:
                 piece, gateway = self._door_offer(tickets, head_hash, anchor, owner, sign, now)

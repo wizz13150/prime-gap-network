@@ -175,7 +175,11 @@ class StandInCore:
         with self.lock:
             links = list(self.peers.values())
         for link in links:
-            link.shutdown(socket.SHUT_RDWR)
+            try:
+                link.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                if link.fileno() != -1:
+                    raise
 
 
 class PeerCase(base.ClientCase):
@@ -380,13 +384,14 @@ class Mining(PeerCase):
         finder = self.finder(slow)
         finder.start()
         self.assertTrue(finder.found.wait(5))
+        previous = finder.home()
         finder.book.learn([other.core.address], private=True)
         release = Event()
         self.addCleanup(release.set)
         slow.social = lambda payload: release.wait(20) and {}
         other.social = lambda payload: {"schema": "other"}
-        for _ in range(2):
-            self.assertEqual(finder.ask("/v1/social", {}, timeout=.3)[0], 503)
+        self.assertEqual(finder.ask("/v1/social", {}, timeout=.3)[0], 503)
+        self.assertIsNot(finder.home(), previous)
         self.assertEqual(finder.ask("/v1/social", {}), (200, {"schema": "other"}))
 
     def test_only_an_issuer_free_chain(self):

@@ -338,6 +338,8 @@ def _door_client(lwc):
         END_RETRIES = (0, 0, 0)
     client = Alone.__new__(Alone)
     client.genesis = CHAIN
+    client._gateways = ("door",)
+    client._preferred = "door"
     client._door_signer = lambda challenge: fake_sign(OWNER_ONE, challenge)
     return client
 

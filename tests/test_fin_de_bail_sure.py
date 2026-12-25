@@ -66,6 +66,31 @@ class EndAlwaysLeaves(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(sent, ["/v1/planned-report", "/v1/self-reservation-end"])
 
+    def test_two_ends_do_not_rush_the_same_door(self):
+        other = piece(OWNER_ONE, 1001, self.lease.deadline)
+        reached, release = threading.Event(), threading.Event()
+        calls = []
+        self.client._gateways = ("door", "spare")
+
+        def at(gateway, method, route, schema, payload):
+            calls.append(gateway)
+            if gateway == "door":
+                reached.set()
+                release.wait(5)
+            return {"end": {"kept": True}}
+
+        self.client._exchange_at = at
+        first = self.client._door_end(_report(self.lease), HEAD, "door")
+        try:
+            self.assertTrue(reached.wait(2))
+            second = self.client._door_end(_report(other), HEAD, "door")
+            second.join(2)
+            self.assertFalse(second.is_alive())
+            self.assertEqual(calls, ["door", "spare"])
+        finally:
+            release.set()
+            first.join(2)
+
 
 class NextTicketAfterTheEnd(unittest.TestCase):
     class Stop(Exception):
