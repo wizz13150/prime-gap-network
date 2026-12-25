@@ -80,6 +80,7 @@
 #include "ui/mining_worker_close_attempt.h"
 #include "ui/mining_update_abort_resume.h"
 #include "ui/record_submission_view.h"
+#include "ui/dialog_style.h"
 #include "ui/diagnostic_capture_view.h"
 #include "ui/mining_attention_status.h"
 #include "ui/mining_startup_status.h"
@@ -339,7 +340,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
  pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
  app.installEventFilter(new pgn::ui::ClickFocus(&app));
- new HorizonNativeFrameTheme(&app);
+ auto* frames=new HorizonNativeFrameTheme(&app);frames->opening=&pgn::ui::dressQuestion;
  QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
  // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.

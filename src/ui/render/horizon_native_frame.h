@@ -14,6 +14,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QWidget>
+#include <functional>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -78,6 +79,7 @@ inline void ApplyFrontierNativeFrame(QWidget* window)
 class HorizonNativeFrameTheme final : public QObject {
 public:
     explicit HorizonNativeFrameTheme(QObject* scope) : QObject(scope) { scope->installEventFilter(this); }
+    std::function<void(QWidget*)> opening;  // told of each framed window just before its first image
     static bool framed(const QWidget* window)
     {
         const auto type = window->windowType();
@@ -99,10 +101,11 @@ protected:
         return QObject::eventFilter(watched, event);
     }
 private:
-    void follow(QWidget* window, bool opening)
+    void follow(QWidget* window, bool first)
     {
+        if (first && opening) opening(window);
         // Qt says "show" just before Windows draws the frame: dark from its first image, never a white flash.
-        if (opening && window->internalWinId()) ApplyFrontierNativeFrame(window);
+        if (first && window->internalWinId()) ApplyFrontierNativeFrame(window);
         if (pending_.contains(window)) return;
         pending_.insert(window);
         QTimer::singleShot(0, this, [this, window, alive = QPointer<QWidget>(window)] {

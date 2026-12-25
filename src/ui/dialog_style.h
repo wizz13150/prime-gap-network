@@ -1,6 +1,11 @@
 #pragma once
 
 #include "ui/panel_style.h"
+#include <QDialogButtonBox>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLayout>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QStyle>
 
@@ -36,7 +41,7 @@ inline QString dialogStyle()
         "QScrollArea{background:%1;border:0;}"
         "QAbstractItemView{background:%4;color:%2;border:1px solid %5;border-radius:8px;"
         " selection-background-color:%6;selection-color:%2;}"
-        "QLineEdit,QComboBox,QTextEdit{background:%4;color:%2;border:1px solid %5;"
+        "QLineEdit,QComboBox,QTextEdit,QPlainTextEdit{background:%4;color:%2;border:1px solid %5;"
         " border-radius:6px;padding:4px 8px;selection-background-color:%6;selection-color:%2;}"
         "QTabWidget::pane{border:0;border-top:1px solid %5;}"
         "QTabBar::tab{color:%3;padding:6px 14px;border:1px solid transparent;"
@@ -58,10 +63,61 @@ inline QString dialogStyle()
         "QPushButton[horizonDialogButton=\"danger\"]:pressed{background:%13;}"
         "QPushButton:disabled,QPushButton[horizonDialogButton=\"primary\"]:disabled,"
         "QPushButton[horizonDialogButton=\"danger\"]:disabled{background:%4;color:%3;border-color:%5;}"
-        "QPushButton:focus,QPushButton[horizonDialogButton]:focus,QLineEdit:focus,QTextEdit:focus,"
+        "QPushButton:focus,QPushButton[horizonDialogButton]:focus,QLineEdit:focus,QTextEdit:focus,QPlainTextEdit:focus,"
         "QComboBox:focus,QAbstractItemView:focus,QTabBar::tab:focus{border-color:%15;}"
     ).arg(Surface, Text, Secondary, Raised, Line, Selected, Accent, Edge, Hover)
      .arg(AccentHover, AccentPressed, Danger, DangerEdge, DangerSurface, Focus);
+}
+
+// What is asked in larger letters, what it means under it in softer ones. A text without a short first line is all
+// explanation. A box that already writes rich text keeps it.
+inline void questionText(QMessageBox* box)
+{
+    if (box->textFormat() == Qt::RichText || (box->textFormat() != Qt::PlainText && Qt::mightBeRichText(box->text()))) return;
+    const auto safe = [](const QString& text) { return text.toHtmlEscaped().replace('\n', QStringLiteral("<br/>")); };
+    const QString plain = box->text().trimmed();
+    int cut = plain.indexOf('\n');
+    if (cut < 0) {  // "Replace the recording? Unsaved samples are lost.": the question, then what it means
+        const int mark = plain.indexOf(QStringLiteral("? "));
+        cut = mark > 0 ? mark + 1 : plain.size();
+    }
+    const bool headed = cut <= 90;
+    const QString head = headed ? plain.left(cut) : QString{}, rest = headed ? plain.mid(cut).trimmed() : plain;
+    QString shown;
+    if (!head.isEmpty()) shown += QStringLiteral("<div style='font-size:16px;font-weight:600;color:%1;'>%2</div>").arg(panelColor::Text, safe(head));
+    if (!rest.isEmpty()) shown += QStringLiteral("<div style='font-size:13px;color:%1;margin-top:%2px;'>%3</div>")
+                                      .arg(panelColor::Secondary, QString::number(head.isEmpty() ? 0 : 8), safe(rest));
+    box->setTextFormat(Qt::RichText);
+    box->setText(shown);
+}
+
+// Every small question of Horizon wears the dialog style, without each caller having to ask for it (Alex, 25 Dec 2026:
+// one style everywhere). Called as the window opens; a window with a style of its own keeps it.
+inline void dressQuestion(QWidget* window)
+{
+    auto* box = qobject_cast<QMessageBox*>(window);
+    auto* entry = qobject_cast<QInputDialog*>(window);
+    if ((!box && !entry) || !window->styleSheet().isEmpty()) return;
+    window->setStyleSheet(dialogStyle());
+    const auto* standard = box ? box->defaultButton() : nullptr;
+    for (auto* buttons : window->findChildren<QDialogButtonBox*>())
+        for (auto* each : buttons->buttons()) {
+            auto* button = qobject_cast<QPushButton*>(each);
+            if (!button || button->property("horizonDialogButton").isValid()) continue;
+            const auto role = buttons->buttonRole(each);
+            const bool goes = role == QDialogButtonBox::AcceptRole || role == QDialogButtonBox::YesRole;
+            dressDialogButton(button, role == QDialogButtonBox::DestructiveRole ? DialogButton::Dangerous :
+                                      goes ? DialogButton::Primary : DialogButton::Discreet);
+            if (box) button->setAutoDefault(button == standard);
+        }
+    if (entry) {
+        entry->setMinimumWidth(380);
+        if (entry->layout()) entry->layout()->setContentsMargins(20, 18, 20, 16);
+        return;
+    }
+    box->setIconPixmap({});  // the question says it; the drawings of Windows are not ours
+    questionText(box);
+    if (box->layout()) box->layout()->setContentsMargins(4, 18, 20, 16);  // Qt keeps its own indent on the left
 }
 
 } // namespace pgn::ui
