@@ -1,7 +1,9 @@
 #pragma once
 #include "social/social_data.h"
+#include "social/social_miner_career.h"
 #include "social/social_numbers.h"
 #include <array>
+#include <memory>
 #include <optional>
 namespace pgn::social {
 // The sheet shown under a leaderboard row. Everything here is derived from
@@ -25,6 +27,9 @@ struct MinerProfile {
     QVector<QPair<QString,QString>> periods;     // "Today" -> validated positions
     QStringList linkKeys;                        // keys a public name can be linked to
     QString faceSubject;
+    // From the chain on this computer; none on a Light Miner. before: the same miner before its newest Gold.
+    std::shared_ptr<const MinerCareer> career,careerBefore;
+    int careerSpan{7};                           // days of the graph; 0: all of them
 };
 inline QString profileNumber(const QString& exact){
     // Thousands separators for readable exact integers; huge values keep the

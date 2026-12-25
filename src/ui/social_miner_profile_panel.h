@@ -1,16 +1,23 @@
 #pragma once
 #include "ui/social_face_cache.h"
 #include "social/social_miner_profile.h"
+#include "ui/date_text.h"
+#include "ui/motion_marks.h"
+#include "ui/open_part.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/social_dark.h"
 #include "ui/social_presentation.h"
+#include <QLocale>
 #include <QPainter>
+#include <QPainterPath>
 #include <QVector>
 namespace pgn::ui {
 // The sheet under an expanded leaderboard row, as a display list: layout()
 // decides what is drawn and where, paint() only draws it, hit() reads the same
 // list. Tests check the list, so what they verify is what the miner sees.
-constexpr int MinerProfilePanelHeight=176;
+constexpr int MinerProfilePanelHeight=176,MinerCareerHeight=208;
+inline bool hasCareer(const social::MinerProfile& p){return p.career&&p.career->golds>0;}
+inline int minerProfilePanelHeight(const social::MinerProfile& p){return MinerProfilePanelHeight+(hasCareer(p)?MinerCareerHeight:0);}
 inline QColor meritInk(quint64 hundredths,bool above40){
     // Merit colours for a dark ground: the mining view's tiers, read as light.
     if(above40)return QColor("#c9a2ff");
@@ -29,12 +36,13 @@ inline QColor meritInk(quint64 hundredths,bool above40){
     return QColor::fromRgba(stops[std::size(stops)-1].color);
 }
 struct MinerProfileItem {
-    enum Kind{Text,Fill,Avatar,Rosette,Button,Bar};
+    enum Kind{Text,Fill,Avatar,Rosette,Button,Bar,Row,Column};  // Row: a line one can open; Column: a bar of the graph
     Kind kind{Text};QRect rect;QString text;QColor ink;
     int pixels{13};QFont::Weight weight{QFont::Normal};bool mono{};
     int align{Qt::AlignLeft|Qt::AlignVCenter};Qt::TextElideMode elide{Qt::ElideRight};
     QString action;bool enabled{true};
     double fraction{};int rosette{};QString subject,faceSubject;
+    QString tip;bool chosen{},fresh{};QRect from;           // fresh: a Gold that has just come; from: the bar before it
 };
 class MinerProfilePanel {
 public:
@@ -98,18 +106,79 @@ public:
              MinerProfileItem icon;icon.kind=MinerProfileItem::Rosette;icon.rosette=i;icon.rect=QRect(x3+i*step,top+34,24,28);
              icon.text=letters.mid(i,1);out.append(icon);
              text(QRect(x3+i*step-8,top+64,40,18),p.rosettes[i].value_or(dash),p.rosettes[i]&&*p.rosettes[i]!="0"?inks[i]:TextFaint,13,QFont::DemiBold,Qt::AlignCenter);}}
-        text(QRect(x3,top+98,w3,14),"LARGEST RECORDED GAP",TextMuted,10,QFont::DemiBold);
-        {const auto i=text(QRect(x3,top+114,w3,24),p.largestGap.value_or(dash),Text,18,QFont::DemiBold);
-         if(p.merit){const int used=QFontMetrics(font(out[i])).horizontalAdvance(out[i].text)+10;
-             const auto m=text(QRect(x3+used,top+117,qMax(0,w3-used),20),"merit "+*p.merit,TextSoft,13,QFont::DemiBold);
-             out[m].ink=meritInk(p.meritHundredths,p.meritAbove40);}}
+        // The highest merit is the largest gap of a miner: one figure, with where it is on the chain when that is known.
+        const auto* best=hasCareer(p)&&std::isfinite(p.career->best.merit)?&p.career->best:nullptr;
+        if(best){MinerProfileItem open;open.kind=MinerProfileItem::Row;open.rect=QRect(x3-6,top+94,w3+6,70);open.action="block:"+best->block;open.tip="Open this block";out.append(open);}
+        text(QRect(x3,top+98,w3,14),!best?"LARGEST RECORDED GAP":p.career->chainRecord()?QString::fromUtf8("BEST GOLD · CHAIN RECORD"):QString("BEST GOLD"),TextMuted,10,QFont::DemiBold);
+        {const auto i=text(QRect(x3,top+114,w3,24),best?profileNumber(best->gap):p.largestGap.value_or(dash),Text,18,QFont::DemiBold);
+         if(best||p.merit){const int used=QFontMetrics(font(out[i])).horizontalAdvance(out[i].text)+10;
+             const auto m=text(QRect(x3+used,top+117,qMax(0,w3-used),20),"merit "+(best?QString::number(best->merit,'f',2):*p.merit),TextSoft,13,QFont::DemiBold);
+             out[m].ink=best?meritInk(quint64(std::floor(best->merit*100)),best->merit>=40):meritInk(p.meritHundredths,p.meritAbove40);}}
+        if(best)text(QRect(x3,top+141,w3,18),ticketLabel(*best)+QString::fromUtf8(" · Block ")+profileNumber(best->height),TextFaint,12);
+        if(hasCareer(p))layoutCareer(out,p,QRect(left,top+MinerProfilePanelHeight,width,MinerCareerHeight));
         return out;
     }
-    static void paint(QPainter& painter,const QVector<MinerProfileItem>& items,const QRect& panel,const QString& hoverAction={}){
+    static QString profileNumber(quint64 value){return social::profileNumber(QString::number(value));}
+    static QString ticketLabel(const social::MinerCareer::Gold& gold){return gold.ticket.isEmpty()?QString("Ticket not settled yet"):"Ticket "+gold.ticket;}
+    // Under the sheet: how often the miner finds a Gold, day by day, and its last ones. A bar holds one day, or the same
+    // number of days each when they are too many for the place.
+    static void layoutCareer(QVector<MinerProfileItem>& out,const social::MinerProfile& p,const QRect& area){
+        using namespace SocialDark;const auto& c=*p.career;
+        const auto text=[&](QRect r,QString value,QRgb ink,int px,QFont::Weight weight=QFont::Normal,int align=Qt::AlignLeft|Qt::AlignVCenter)->MinerProfileItem&{
+            MinerProfileItem item;item.rect=r;item.text=std::move(value);item.ink=color(ink);item.pixels=px;item.weight=weight;item.align=align;out.append(item);return out.last();};
+        const auto date=[](qint64 day,const char* form="d MMM"){return QLocale::c().toString(QDate::fromJulianDay(day),QString(form));};
+        const auto golds=[](int n){return n==1?QString("1 Gold"):profileNumber(n)+" Golds";};
+        // Four figures.
+        const auto most=std::max_element(c.days.cbegin(),c.days.cend(),[](const auto& a,const auto& b){return a.second<b.second;});
+        const struct{QString caption,value,note;}figures[]{
+            {"GOLDS",profileNumber(c.golds),"since "+date(c.days.first().first)},
+            {"GOLD PACE",QString::number(c.last100),QString("of the last %1 blocks").arg(std::min(100,c.tip))},
+            {"CURRENT STREAK",QString::number(c.streak),QString::fromUtf8("in a row · longest %1").arg(c.longest)},
+            {"BEST DAY",profileNumber(most->second),date(most->first)+", UTC"}};
+        const int gap=10,tile=(area.width()-3*gap)/4;
+        for(int i=0;i<4;++i){const QRect r(area.left()+i*(tile+gap),area.top(),tile,50);
+            MinerProfileItem back;back.kind=MinerProfileItem::Fill;back.rect=r;back.ink=color(Surface);back.fraction=6;out.append(back);
+            text(QRect(r.left()+10,r.top()+5,r.width()-20,13),figures[i].caption,TextMuted,10,QFont::DemiBold);
+            const auto& value=text(QRect(r.left()+10,r.top()+20,r.width()-20,24),figures[i].value,i?Text:Gold,18,QFont::DemiBold);
+            const int used=QFontMetrics(font(value)).horizontalAdvance(value.text)+8;
+            text(QRect(r.left()+10+used,r.top()+24,qMax(0,r.width()-20-used),18),figures[i].note,TextMuted,12);}
+        // The graph.
+        const int top=area.top()+64,list=std::min(460,area.width()*42/100);
+        const QRect graph(area.left(),top,area.width()-list-28,130);
+        text(QRect(graph.left(),top,graph.width()-230,22),QString::fromUtf8("GOLDS BY DAY · UTC"),TextMuted,10,QFont::DemiBold);
+        {int x=graph.right()+1;const struct{const char* label;int days,width;}spans[]{{"All time",0,66},{"30 days",30,64},{"7 days",7,58}};
+         for(const auto& s:spans){x-=s.width;MinerProfileItem chip;chip.kind=MinerProfileItem::Button;chip.rect=QRect(x,top,s.width,22);chip.text=s.label;chip.action=QString("span:%1").arg(s.days);
+             chip.chosen=p.careerSpan==s.days;chip.ink=color(chip.chosen?Text:TextMuted);chip.pixels=11;chip.weight=QFont::DemiBold;chip.align=Qt::AlignCenter;out.append(chip);x-=6;}}
+        const qsizetype shown=p.careerSpan>0?std::min<qsizetype>(p.careerSpan,c.days.size()):c.days.size(),first=c.days.size()-shown;
+        const int places=std::max(1,graph.width()/9),each=int((shown+places-1)/places),bars=int((shown+each-1)/each);
+        const auto count=[&](const social::MinerCareer& from,int bar){int n=0;const auto a=c.days[c.days.size()-qsizetype(bars-bar)*each<first?first:c.days.size()-qsizetype(bars-bar)*each].first,b=c.days[c.days.size()-1-qsizetype(bars-1-bar)*each].first;
+            for(const auto& d:from.days)if(d.first>=a&&d.first<=b)n+=d.second;return std::tuple{n,a,b};};
+        int high=1;for(int i=0;i<bars;++i)high=std::max(high,std::get<0>(count(c,i)));
+        const int base=top+112,tall=base-top-42;const double step=double(graph.width())/bars;const int wide=std::clamp(int(step)-2,3,34);
+        {MinerProfileItem line;line.kind=MinerProfileItem::Fill;line.ink=color(Border);line.rect=QRect(graph.left(),base,graph.width(),1);out.append(line);}
+        const auto last=c.days.last().first;
+        for(int i=0;i<bars;++i){const auto [n,a,b]=count(c,i);const int middle=graph.left()+int((i+.5)*step);
+            const auto bar=[&](int value){const int h=value?std::max(3,int(std::lround(double(tall)*value/high))):0;return QRect(middle-wide/2,base-h,wide,h);};
+            MinerProfileItem column;column.kind=MinerProfileItem::Column;column.rect=bar(n);column.from=p.careerBefore?bar(std::get<0>(count(*p.careerBefore,i))):column.rect;
+            column.ink=color(Accent,b==last?255:150);column.tip=(a==b?date(a,"dddd d MMMM"):date(a)+QString::fromUtf8(" – ")+date(b))+(b==last?", so far: ":": ")+golds(n);out.append(column);
+            if(step>=30&&n)text(QRect(middle-20,column.rect.top()-16,40,14),QString::number(n),TextSoft,11,QFont::DemiBold,Qt::AlignCenter);
+            const bool named=step>=46||i==0||i==bars-1;
+            if(named){const bool ends=step<46;text(QRect(ends&&i==0?graph.left():ends?graph.right()-79:middle-40,base+4,80,14),b==last&&a==b?QString("Today"):date(a),TextFaint,11,QFont::Normal,ends?(i==0?Qt::AlignLeft|Qt::AlignVCenter:Qt::AlignRight|Qt::AlignVCenter):int(Qt::AlignCenter));}}
+        // The last Golds.
+        const int x=area.right()-list+1;const int columns[]{0,list*16/100,list*47/100,list*62/100,list*77/100,list};
+        const char* titles[]{"RECENT GOLDS","","GAP","MERIT","TICKET"};
+        for(int i=0;i<5;++i)if(*titles[i])text(QRect(x+columns[i],top,(i?columns[i+1]-columns[i]:columns[2])-6,22),titles[i],TextMuted,10,QFont::DemiBold);
+        for(int row=0;row<c.recent.size();++row){const auto& g=c.recent[row];const QRect line(x-8,top+24+row*21,list+8,21);
+            MinerProfileItem open;open.kind=MinerProfileItem::Row;open.rect=line;open.action="block:"+g.block;open.tip="Open this block";
+            open.fresh=p.careerBefore&&!p.careerBefore->recent.contains(g);out.append(open);
+            const QString cells[]{profileNumber(g.height),localDateText(g.time),g.gap?profileNumber(g.gap):QString::fromUtf8("—"),std::isfinite(g.merit)?QString::number(g.merit,'f',2):QString::fromUtf8("—"),g.ticket.isEmpty()?QString("not settled"):g.ticket};
+            for(int i=0;i<5;++i){auto& cell=text(QRect(x+columns[i],line.top(),columns[i+1]-columns[i]-6,21),cells[i],i==1||(i==4&&g.ticket.isEmpty())?TextMuted:TextSoft,12,i==3?QFont::DemiBold:QFont::Normal);
+                if(i==3&&std::isfinite(g.merit))cell.ink=meritInk(quint64(std::floor(g.merit*100)),g.merit>=40);}}
+    }
+    static void paint(QPainter& painter,const QVector<MinerProfileItem>& items,const QRect& panel,const QString& hoverAction={},qreal at=1){
         using namespace SocialDark;
         painter.save();painter.setClipRect(panel);painter.setRenderHint(QPainter::Antialiasing);
-        painter.fillRect(panel,color(Deep));
-        painter.setPen(color(Border));painter.drawLine(panel.bottomLeft(),panel.bottomRight());
+        openPart::paint(painter,panel);
         static const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
         for(const auto& item:items){
             painter.setFont(font(item));
@@ -134,9 +203,21 @@ public:
                 break;
             case MinerProfileItem::Button:{
                 const bool hover=item.enabled&&item.action==hoverAction;
-                painter.setPen(QPen(color(hover?AccentDim:BorderStrong),1));painter.setBrush(color(hover?Raised:Surface));
+                painter.setPen(QPen(color(hover||item.chosen?AccentDim:BorderStrong),1));painter.setBrush(color(hover?Raised:item.chosen?Selected:Surface));
                 painter.drawRoundedRect(QRectF(item.rect).adjusted(.5,.5,-.5,-.5),6,6);
                 painter.setPen(hover?color(Text):item.ink);painter.drawText(item.rect,item.align,item.text);
+                break;}
+            case MinerProfileItem::Row:
+                if(item.action==hoverAction)painter.fillRect(item.rect,color(Hover));
+                if(item.fresh&&at<1)motion::sweep(painter,item.rect,color(SocialDark::Gold),at);
+                break;
+            case MinerProfileItem::Column:{
+                const qreal high=motion::between(item.from.height(),item.rect.height(),motion::standard().valueForProgress(motion::part(at,0,.4)));
+                if(high<=0)break;
+                const QRectF bar(item.rect.left(),item.rect.bottom()+1-high,item.rect.width(),high);const qreal r=std::min<qreal>(4,std::min(bar.width()/2,high));
+                QPainterPath path(bar.bottomLeft());path.lineTo(bar.left(),bar.top()+r);path.quadTo(bar.topLeft(),bar.topLeft()+QPointF(r,0));
+                path.lineTo(bar.right()-r,bar.top());path.quadTo(bar.topRight(),bar.topRight()+QPointF(0,r));path.lineTo(bar.bottomRight());path.closeSubpath();
+                painter.fillPath(path,item.from!=item.rect&&at<1?motion::between(color(SocialDark::Gold),item.ink,at):item.ink);
                 break;}
             case MinerProfileItem::Text:
                 painter.setPen(item.ink);
@@ -148,8 +229,17 @@ public:
     }
     // The enabled action under a point, or nothing.
     static QString hit(const QVector<MinerProfileItem>& items,const QPoint& at){
-        for(const auto& item:items)if(item.kind==MinerProfileItem::Button&&item.enabled&&item.rect.contains(at))return item.action;
+        for(const auto& item:items)if((item.kind==MinerProfileItem::Button||item.kind==MinerProfileItem::Row)&&item.enabled&&item.rect.contains(at))return item.action;
         return {};
+    }
+    // What a bar or a line says under the pointer. A bar answers over its whole height: a day without a Gold too.
+    static QString tip(const QVector<MinerProfileItem>& items,const QPoint& at){
+        const MinerProfileItem* nearest=nullptr;
+        for(const auto& item:items){if(item.tip.isEmpty())continue;
+            if(item.kind!=MinerProfileItem::Column){if(item.rect.contains(at))return item.tip;continue;}
+            const int away=std::abs(item.rect.center().x()-at.x()),foot=item.rect.top()+item.rect.height();
+            if(at.y()<=foot&&at.y()>foot-74&&away<=item.rect.width()/2+20&&(!nearest||away<std::abs(nearest->rect.center().x()-at.x())))nearest=&item;}
+        return nearest?nearest->tip:QString{};
     }
 };
 }

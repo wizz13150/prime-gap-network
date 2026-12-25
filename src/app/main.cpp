@@ -1739,6 +1739,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   return observation&&observation->genesis==installedGenesis?observation->tipHash:QString{};
  };
  social->setLeaderboardTipReader(currentNameTip);
+ if(auto* explorer=inspectWallet&&useLocalCore?dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")):nullptr){
+  social->setMinerCareerReader([weak=QPointer<pgn::ui::BlockExplorerView>(explorer)](const QString& id,const QStringList& scripts,auto done){if(weak)weak->readMinerCareer(id,scripts,std::move(done));},
+   [networkWork=QPointer<pgn::ui::NetworkWorkView>(networkWork)](const QString& hash){if(networkWork&&networkWork->onOpenBlock)networkWork->onOpenBlock(hash);});
+  explorer->onRewardsRead=[before=std::move(explorer->onRewardsRead),weak=QPointer<pgn::ui::SocialView>(social)]{if(before)before();if(weak)weak->readCareer();};
+  explorer->wantRewards();
+ }
  social->setLeaderboardOwnerReader([displayConnection,lightDisplay,toolsButton,installedGenesis,portableProfile,protectedWallet](auto done){
   const auto address=toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis
     ?toolsButton->property("pgn_public_audit_address").toString():QString{};

@@ -41,6 +41,10 @@ public:
     void refreshRankedRanges();
     void setLeaderboardNameReader(social::LeaderboardNameReader reader);
     void setLeaderboardTipReader(std::function<QString()> reader);
+    // The Golds of a miner on the chain of this computer; nothing on a Light Miner or while the chain is being read.
+    using MinerCareerReader=std::function<void(const QString& id,const QStringList& scripts,std::function<void(std::optional<social::MinerCareer>)>)>;
+    void readCareer();   // of the miner whose sheet is open, if any
+    void setMinerCareerReader(MinerCareerReader reader,std::function<void(const QString& hash)> openBlock);
     void setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader);
     // The address this Horizon mines with: its leaderboard row is marked "You".
     void setOwnMiningAddress(const QString& address);
@@ -105,6 +109,8 @@ private:
     std::function<void(std::function<void(QString,QString)>)> leaderboardOwnerReader_;
     quint64 leaderboardJumpGeneration_{};
     std::array<bool,5> leaderboardRefreshPending_{};
+    MinerCareerReader careerReader_;std::function<void(const QString&)> careerBlock_;
+    QString careerOf_;std::shared_ptr<const social::MinerCareer> career_;int careerSpan_{7};
     std::function<QString()> leaderboardTipReader_;
     quint64 leaderboardNameGeneration_{};
     quint64 leaderboardNameEpoch_{};

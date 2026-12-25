@@ -1420,6 +1420,11 @@ public:
             auto* app=QCoreApplication::instance();if(!app)return;
             QMetaObject::invokeMethod(app,[guard,done,found,read]{if(guard)done(found.first,found.second,read);},Qt::QueuedConnection);});
     }
+    // The career of a miner, read beside the interface; nothing while the rewards of the chain are not all read.
+    void readMinerCareer(const QString& id,const QStringList& scripts,std::function<void(std::optional<social::MinerCareer>)> done){
+        if(!done)return;if(!rewardStore_||rw_.astray||!unread().isEmpty()){done({});return;}
+        beside<std::optional<social::MinerCareer>>([id,scripts](const rewards::RewardStore& store){return store.career(id,scripts);},std::move(done));
+    }
     void wantRewards(){rewardsWanted_=true;startRewards();}
     // At opening, before the node of this computer answers (Alex, 24 Dec 2026): the rewards, the list of blocks and the newest
     // block as they were before closing, read once beside the interface. genesis: the chain this Horizon is installed for.

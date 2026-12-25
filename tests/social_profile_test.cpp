@@ -80,9 +80,52 @@ static void model(){
             check(!item.rect.intersects(other.rect),"Sheet buttons overlap on a narrow table");
     QImage image(1200,36+ui::MinerProfilePanelHeight,QImage::Format_ARGB32);image.fill(Qt::white);
     {QPainter painter(&image);ui::MinerProfilePanel::paint(painter,items,panel,"mention");}
-    check(image.pixelColor(4,40)==ui::SocialDark::color(ui::SocialDark::Deep),"The sheet is not painted on the dark ground");
+    check(image.pixelColor(6,40)==QColor::fromRgba(ui::openPart::Ground)&&ui::openPart::Ground!=ui::SocialDark::Base,"The sheet is not told from the rows by its own ground");
     int inked=0;for(int y=36;y<image.height();++y)for(int x=0;x<image.width();++x)if(image.pixelColor(x,y).lightness()>170)++inked;
     check(inked>400&&image.pixelColor(4,4)==QColor(Qt::white),"The sheet is empty or paints outside itself");
+}
+// The chain part of the sheet: a miner with nine days of Golds, on wide and narrow tables, over each length of time.
+static std::shared_ptr<social::MinerCareer> careerOf(int days,int golds){
+    auto c=std::make_shared<social::MinerCareer>();c->tip=1157;c->golds=golds;c->last100=46;c->streak=3;c->longest=12;c->before=32.1;
+    c->best={842,1798000000,1666,35.86,QString(64,'e'),"1313"};
+    const qint64 last=QDate(2026,12,25).toJulianDay();
+    for(int i=0;i<days;++i)c->days.append({last-days+1+i,(i*37)%61+4});
+    for(int i=0;i<5;++i)c->recent.append({1157-i,1798228967-i*700,quint64(1330+i*21),28.63+i*.9,QString(64,QChar('a'+i)),i?QString::number(1300-i):QString{}});
+    return c;
+}
+static void career(const QString& captures){
+    auto a=miner("op-a","Ada","750","12","9","16640");a.rosettes[1]={QString("537"),provenance()};
+    a.largestRecordedGap={QString("1234"),provenance()};a.largestGapMerit=social::RecordedGapMerit{3125,false};
+    auto p=social::minerProfile(a,1,true,{{a},social::LeaderboardPeriod{QString(64,'c'),16652,{},3,{}},{}});
+    check(ui::minerProfilePanelHeight(p)==ui::MinerProfilePanelHeight,"A sheet without the chain leaves an empty place");
+    p.career=careerOf(9,537);
+    const auto columns=[](const auto& items){int n=0;for(const auto& item:items)n+=item.kind==ui::MinerProfileItem::Column;return n;};
+    for(const int wide:{1336,1000,760})for(const int span:{7,30,0}){
+        p.careerSpan=span;const QRect panel(0,0,wide,ui::minerProfilePanelHeight(p));
+        const auto items=ui::MinerProfilePanel::layout(p,panel,true);
+        for(const auto& item:items){if(!panel.contains(item.rect))std::cerr<<wide<<" "<<item.text.toStdString()<<"\n";check(panel.contains(item.rect),"A part of the career is drawn outside the sheet");}
+        check(columns(items)==(span==7?7:9),"The graph does not hold one bar for each day of the chosen time");
+        check(has(items,"BEST GOLD")==false&&has(items,QString::fromUtf8("BEST GOLD · CHAIN RECORD"))&&!has(items,"LARGEST RECORDED GAP"),"The best Gold is told twice");
+        for(const auto& item:items)check(!item.text.contains("PGN")&&!item.text.contains("COIN"),"What a miner earned is shown to everybody");
+        QImage image(panel.size(),QImage::Format_ARGB32);image.fill(ui::SocialDark::color(ui::SocialDark::Base));
+        {QPainter painter(&image);ui::MinerProfilePanel::paint(painter,items,panel,"span:30");}
+        if(!captures.isEmpty())image.save(captures+QString("/career-%1-%2.png").arg(wide).arg(span));
+    }
+    const QRect panel(0,0,1336,ui::minerProfilePanelHeight(p));p.careerSpan=7;
+    auto items=ui::MinerProfilePanel::layout(p,panel,true);
+    check(has(items,"Ticket 1313 "+QString::fromUtf8("· Block 842"))&&has(items,"1"+QString(QChar(0x202f))+"666")&&has(items,"merit 35.86")&&has(items,"not settled"),"Gap, ticket, block or merit of the best Gold is missing");
+    for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Column)check(ui::MinerProfilePanel::tip(items,item.rect.center()).contains("Gold"),"A bar does not say its day");
+    for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Row)check(ui::MinerProfilePanel::hit(items,item.rect.center())==item.action,"A Gold does not open its block");
+    // Many days: each bar holds the same number of them, and none is lost.
+    p.career=careerOf(900,9000);p.careerSpan=0;items=ui::MinerProfilePanel::layout(p,panel,true);int told=0,sum=0;
+    for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Column){++told;sum+=QString(item.tip.section(": ",1).section(' ',0,0)).remove(QChar(0x202f)).toInt();}
+    int all=0;for(const auto& d:p.career->days)all+=d.second;check(told>40&&told<=panel.width()/9&&sum==all,"The graph of a long time loses days");
+    p.career=careerOf(1,1);items=ui::MinerProfilePanel::layout(p,panel,true);check(columns(items)==1,"The first day of a miner has no bar");
+    // A Gold that has just come: only today's bar grows and only its line is lit.
+    auto was=careerOf(9,536);was->days.last().second-=1;was->recent.removeFirst();p.career=careerOf(9,537);p.careerBefore=was;p.careerSpan=7;
+    items=ui::MinerProfilePanel::layout(p,panel,true);int grown=0,lit=0;
+    for(const auto& item:items){grown+=item.kind==ui::MinerProfileItem::Column&&item.from!=item.rect;lit+=item.fresh;}
+    check(grown==1&&lit==1,"A new Gold does not show itself, or moves something else");
 }
 static void view(const QString& path){
     struct Pending{social::ReadRequest request;social::Services::Reply reply;};QVector<Pending> pending;
@@ -116,7 +159,7 @@ static void view(const QString& path){
           "The open sheet is empty: the miner's name and values are missing");
     const auto panel=table->profilePanelRect();
     const auto shot=table->viewport()->grab().toImage();
-    check(shot.pixelColor(panel.left()+3,panel.top()+3)==ui::SocialDark::color(ui::SocialDark::Deep),"The open sheet is not painted");
+    check(shot.pixelColor(panel.left()+6,panel.top()+3)==QColor::fromRgba(ui::openPart::Ground),"The open sheet is not painted");
     const auto button=[&](const QString& action){for(const auto& item:table->profileItems())if(item.action==action)return item.rect.center();
         throw std::runtime_error("Sheet action missing");};
     click(table->viewport(),panel.center());QApplication::processEvents();
@@ -143,7 +186,7 @@ int main(int argc,char** argv){
         if(!test::prepareOffscreen())return 2;
         QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
         QTemporaryDir temp;check(temp.isValid(),"No temporary directory");
-        model();view(temp.path()+"/drafts.json");
+        model();career(argc>1?QString::fromLocal8Bit(argv[1]):QString{});view(temp.path()+"/drafts.json");
         std::cout<<"social profile: "<<checks<<" checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<"\n";return 1;}
 }

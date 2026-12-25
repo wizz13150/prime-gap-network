@@ -217,6 +217,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==3){
             auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");new EmptyHint(p.ranking,"Nobody has a validated ticket in this period yet.\nTotal shows every miner since the beginning.");
             table->onProfileAction=[this](QString action,QString id){profileAction(action,id);};
+            table->onExpanded=[this](QString id){if(id!=careerOf_){careerOf_=std::move(id);career_.reset();}readCareer();};
             auto* header=new LeaderboardHeader(p.ranking);p.ranking->setHorizontalHeader(header);
             p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Ranges reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
             header->setSectionResizeMode(0,QHeaderView::Stretch);const int widths[]{0,158,116,116,112,152};for(int col=1;col<6;++col){header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,widths[col]);}
@@ -648,7 +649,7 @@ void SocialView::setIdentity(social::Identity identity){
     leaderboardStartupRetries_=0;
     pages_[3].utcRefreshAttemptMs=0;
     auto* leaderboard=static_cast<LeaderboardTable*>(pages_[3].ranking);
-    leaderboard->resetExpandedProfile();leaderboard->showLargestGap(false);if(ranges_)ranges_->layoutColumns();
+    careerOf_.clear();career_.reset();leaderboard->resetExpandedProfile();leaderboard->showLargestGap(false);if(ranges_)ranges_->layoutColumns();
     auto& ranking=pages_[3];
     ranking.leaderboardSaved=false;
     for(const auto* id:{"week","month","hour"})if(auto* button=findChild<QPushButton*>("pgn-social-period-"+QString::fromLatin1(id)))button->hide();
@@ -1244,6 +1245,22 @@ void SocialView::setLeaderboardNameReader(social::LeaderboardNameReader reader){
 void SocialView::setLeaderboardTipReader(std::function<QString()> reader){
     leaderboardTipReader_=std::move(reader);
 }
+void SocialView::setMinerCareerReader(MinerCareerReader reader,std::function<void(const QString&)> openBlock){
+    careerReader_=std::move(reader);careerBlock_=std::move(openBlock);readCareer();
+}
+// Read when the sheet opens and each time the ranking is drawn again: a new Gold of this miner then shows itself.
+void SocialView::readCareer(){
+    if(careerOf_.isEmpty()||!careerReader_||!pages_[3].ranking)return;
+    const auto& rows=pages_[3].miners;const auto miner=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==careerOf_;});
+    if(miner==rows.end())return;
+    careerReader_(careerOf_,miner->publicIdentity?miner->publicIdentity->signingScripts:QStringList{},
+        [guard=QPointer<SocialView>(this),id=careerOf_](std::optional<social::MinerCareer> read){
+            if(!guard||id!=guard->careerOf_||!read)return;
+            auto now=std::make_shared<const social::MinerCareer>(std::move(*read));const auto was=std::exchange(guard->career_,now);
+            const bool found=was&&now->tip>was->tip&&now->golds>was->golds;
+            static_cast<LeaderboardTable*>(guard->pages_[3].ranking)->setCareer(id,now,found?was:nullptr,guard->careerSpan_);
+        });
+}
 void SocialView::setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader){
     leaderboardOwnerReader_=std::move(reader);
 }
@@ -1628,7 +1645,7 @@ void SocialView::renderMiners(){
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);item->setData(LeaderboardFaceRole,m.profileScript.isEmpty()?m.id:m.profileScript);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
             const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);  // the node only orders by positions
             item->setData(LeaderboardRankRole,rank);
-            if(!col)profiles.insert(m.id,social::minerProfile(m,rank,own,profileContext));
+            if(!col){auto profile=social::minerProfile(m,rank,own,profileContext);if(m.id==careerOf_){profile.career=career_;profile.careerSpan=careerSpan_;}profiles.insert(m.id,std::move(profile));}
             QString info;if(!col)info=QString(own?"You\n":"")+"Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);
             else{const auto& source=counter(m,col).provenance;
                 const bool present=bool(counter(m,col).value);
@@ -1649,7 +1666,7 @@ void SocialView::renderMiners(){
           item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
     auto* table=static_cast<LeaderboardTable*>(p.ranking);
     table->setProfiles(std::move(profiles),bool(services_.publicNameLink));
-    filter(3);table->refreshExpandedProfile();
+    filter(3);table->refreshExpandedProfile();readCareer();
     // The same period, sort, search and page, read from the node: only then does a new order mean that somebody was passed.
     table->endReading(QString("%1|%2|%3|%4|%5").arg(p.filter->currentIndex()).arg(sortColumn_).arg(p.leaderboardRankOffset).arg(p.leaderboardSaved||!p.loaded).arg(p.search->text()),
                       sortColumn_,p.loaded&&!p.leaderboardSaved&&sortDescending_&&sortColumn_);
@@ -1658,6 +1675,8 @@ void SocialView::profileAction(const QString& action,const QString& id){
     const auto& rows=pages_[3].miners;
     const auto miner=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==id;});
     if(miner==rows.end())return;
+    if(action.startsWith("block:")){if(careerBlock_)careerBlock_(action.mid(6));return;}
+    if(action.startsWith("span:")){careerSpan_=action.mid(5).toInt();static_cast<LeaderboardTable*>(pages_[3].ranking)->setCareer(id,career_,{},careerSpan_);return;}
     if(action=="copy-id"){QApplication::clipboard()->setText(id);pageState(3,pages_[3].state,"Miner ID copied");return;}
     if(action=="link"){
         if(services_.publicNameLink&&miner->publicIdentity)services_.publicNameLink(identity_,miner->publicIdentity->signingScripts);
