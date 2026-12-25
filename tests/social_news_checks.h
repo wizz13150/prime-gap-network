@@ -106,122 +106,85 @@ inline void transport(const QString& temp){
     }
 }
 
-inline void widgets(QApplication& app,const QString& temp,const QString& capture){
+// Stands in front of the page assets/audit3d/news.html: keeps what it is told, says what a person asks.
+class Page final:public ui::LocalPage{
+public:
+    QVector<QJsonObject> packets;int starts=0;
+    void start()override{++starts;}
+    void present(const QJsonObject& packet)override{packets.append(packet);}
+    QJsonObject last(const QString& key)const{for(auto it=packets.crbegin();it!=packets.crend();++it)if(it->contains(key))return it->value(key).toObject();return {};}
+    void ask(QJsonObject asked){onCommand(asked);}
+};
+
+inline void widgets(QApplication& app,const QString& temp){
     const auto identity=Relay{}.context(actor('1')).identity;
-    int rank=3,writes=0;bool online=true;
-    QVector<Request> requests;
-    QVector<Row> rows;
     const auto at=QDateTime::currentMSecsSinceEpoch();
-    const auto make=[&](int serial,int rank,qint64 start,qint64 end,bool removed=false){
-        return Row{digest(QByteArray::number(serial)),digest(QByteArray::number(serial+10000)),actor(char('4'-rank)),
-            QStringList{"Member","Nora","Kai","Wizz"}.value(rank),
-            {QString("Maintenance and network update %1").arg(serial),{"page","Updates"},start,end},at+serial,0,at+serial,1,rank,removed};
-    };
-    const auto sample=[&](int serial,int who,const QString& headline,qint64 start,qint64 end,Link link,bool removed=false){
-        auto row=make(serial,who,at+start,at+end,removed);
-        row.content.text=headline;row.content.link=std::move(link);return row;
-    };
-    const qint64 hour=day/24;
-    const QVector<Row> examples{
-        sample(12,3,"Horizon Beta 148 arrives tomorrow",day,8*day,{"page","Updates"}),
-        sample(13,3,"Welcome to our new miners. Say hello in the chat.",-5*hour,7*day-5*hour,{"page","Chat"}),
-        sample(9,1,"Join the next audit session",day+7*hour/2,day+11*hour/2,{"page","Chat"}),
-        sample(8,3,"Block 1140 is ready to explore",-3*hour/2,0,{"block","1140"}),
-        sample(7,2,"The holiday leaderboard is open",-day-5*hour/2,-5*hour/2,{"page","Leaderboard"}),
-        sample(6,1,"Chat maintenance cancelled",-40*hour,-39*hour,{"page","Chat"},true),
-        sample(5,3,"Ticket 812 has been audited",-143*hour/2,-141*hour/2,{"ticket","812"})
-    };
-    rows=examples;
+    int rank=3;bool online=true;QVector<Row> rows;QVector<Request> requests;QVector<Link> opened;std::function<void(QString)> answer;
+    const auto make=[&](int serial,int who){return Row{digest(QByteArray::number(serial)),digest(QByteArray::number(serial+10000)),actor(char('4'-who)),"Nora",
+        {QString("Announcement %1").arg(serial),{"block","1140"},at-10000,at+day},at,0,at,1,who,false};};
+    rows={make(1,3),make(2,1)};
     Services services;
-    services.readNews=[&](Identity who){return who==identity?View{rank,online&&rank,online?QString{}:QString("Offline · No automatic sends"),rows}:View{};};
-    services.writeNews=[&](Identity who,Request request,auto done){
-        require(who==identity&&online&&rank&&request.content.link.valid(),"validated editor request");
-        ++writes;requests.append(std::move(request));done({});
-    };
-    services.refreshNews=[&](Identity who,auto done){
-        require(who==identity,"refresh uses the verified identity");
-        QTimer::singleShot(520,[done=std::move(done)]{done({});});
-    };
-    ui::SocialView window(temp+"/news-draft.json",services);window.resize(1540,1080);window.setIdentity(identity);window.show();
-    window.selectSection(Section::News);app.processEvents();
-    auto* tabs=window.findChild<QTabWidget*>("pgn-social-sections");require(tabs->currentIndex()==4,"News reached by normal navigation");
-    auto* text=window.findChild<QTextEdit*>("news-text");auto* link=window.findChild<QComboBox*>("news-link");
-    auto* target=window.findChild<QLineEdit*>("news-destination");auto* publish=window.findChild<QPushButton*>("news-publish");
-    require(text->hasFocus(),"framed editor focused on entry");
-    const auto shot=[&](const QString& name){app.processEvents();if(capture.isEmpty())return;
-        require(QDir().mkpath(capture)&&window.grab().save(capture+"/"+name+".png"),"offscreen capture");};
-    rows.clear();window.refresh();shot("qt-empty-1540");
-    rows=examples;window.refresh();
-    text->setPlainText(QStringLiteral("The search is back at 1.48 × 10²⁰. Update to keep mining."));
-    link->setCurrentText("Updates");shot("qt-writing-1540");
-    const auto* history=window.findChild<QLabel*>("news-history-count");
-    require(history&&history->text()=="7","history count on the normal entry point");
-    for(int width:{800,990,1210,1540}){
-        window.resize(width,width==800?715:width<=1210?900:1080);app.processEvents();
-        std::printf("News viewport request %d px, realised %d × %d, minimum %d px\n",
-            width,window.width(),window.height(),window.minimumWidth());
-        std::fflush(stdout);
-        require(window.width()==width,"requested viewport realised");shot(QString("qt-width-%1").arg(width));
+    services.readNews=[&](Identity who){return who==identity?View{rank,online&&rank,online?QString{}:QString("Offline"),rows}:View{};};
+    services.writeNews=[&](Identity who,Request request,auto done){require(who==identity,"signed by the verified identity");requests.append(std::move(request));answer=done;};
+    services.refreshNews=[&](Identity who,auto done){require(who==identity,"refresh of the verified identity");rows.append(make(3,2));done({});};
+    services.openNewsLink=[&](const Link& link){opened.append(link);};
+    const auto file=temp+"/news-draft.json";
+    const QJsonObject form{{"draft",QJsonObject{{"title","The search is back at 1.48 × 10²⁰."},{"kind","Updates"}}}};
+    const QJsonObject content{{"title","The search is back at 1.48 × 10²⁰."},{"kind","Page"},{"value","Updates"},{"start",0},{"end",double(at+7*day)}};
+    {
+        auto* page=new Page;
+        ui::SocialView window(file,services);window.setNewsPage(page);window.resize(1540,1080);window.setIdentity(identity);window.show();
+        require(page->starts==0,"the page starts when News is opened");
+        window.selectSection(Section::News);app.processEvents();
+        auto* tabs=window.findChild<QTabWidget*>("pgn-social-sections");
+        require(tabs->currentIndex()==4&&page->starts==1&&page->packets.isEmpty(),"News reached by normal navigation");
+        page->onReady();
+        auto view=page->last("view");
+        require(page->packets.first().value("identity")==identity.subject&&view.value("rank")==3&&view.value("writable")==true,"the page knows who writes");
+        require(view.value("rows").toArray().size()==2&&page->packets.first().value("faces").toArray().size()==3,"every announcement and every author");
+        const auto row=view.value("rows").toArray().at(1).toObject();
+        require(row.value("kind")=="block"&&row.value("value")=="1140"&&row.value("rank")==1&&!row.value("author").toString().isEmpty(),"the facts of an announcement");
+        const auto told=page->packets.size();window.refresh();require(page->packets.size()==told,"an identical reading tells the page nothing");
+
+        page->ask({{"action","draft"},{"form",form}});
+        page->ask({{"action","write"},{"write","publish"},{"content",content}});
+        require(requests.size()==1&&requests[0].action==Action::Publish&&requests[0].content.link==Link{"page","Updates"}&&requests[0].content.end==at+7*day,"publication request");
+        answer("The network did not answer.");
+        require(page->last("written").value("error")=="The network did not answer.","a failure is told");
+        page->ask({{"action","write"},{"write","publish"},{"content",content}});
+        require(requests.size()==2&&requests[1].id==requests[0].id&&idValid(requests[0].id),"trying again never publishes twice");
+        answer({});
+        require(page->last("written").value("error").toString().isEmpty(),"the network has it");
+        page->ask({{"action","write"},{"write","publish"},{"content",content}});
+        require(requests[2].id!=requests[0].id,"the next announcement is another one");answer({});
+        const auto first=rows[0];
+        const std::array<std::pair<const char*,Action>,3> actions{{{"edit",Action::Edit},{"extend",Action::Extend},{"remove",Action::Remove}}};
+        for(const auto& [name,action]:actions){
+            page->ask({{"action","write"},{"write",name},{"id",first.id},{"proof",first.proof},{"content",content}});
+            require(requests.back().action==action&&requests.back().id==first.id&&requests.back().previous==first.proof,name);answer({});
+        }
+        const auto sent=requests.size();page->ask({{"action","write"},{"write","unknown"}});require(requests.size()==sent,"an unknown request is not sent");
+
+        page->ask({{"action","open"},{"kind","Block"},{"value","1140"}});
+        page->ask({{"action","open"},{"kind","Page"},{"value","https://example.test/"}});
+        require(opened==QVector<Link>{{"block","1140"}},"only destinations inside Horizon open");
+        page->ask({{"action","refresh"},{"token",7}});
+        require(page->last("refreshed").value("token")==7&&page->last("view").value("rows").toArray().size()==3,"Refresh reads again, then answers");
+
+        online=false;window.refresh();require(page->last("view").value("writable")==false&&page->last("view").value("reason")=="Offline","offline is told");
+        online=true;rank=0;window.refresh();require(!tabs->isTabVisible(4)&&tabs->currentIndex()==0,"role loss hides News");
+        rank=3;window.refresh();require(tabs->isTabVisible(4),"role recovery shows News");
+        rows.clear();for(int i=0;i<1000;++i)rows.append(make(i,3));
+        QElapsedTimer clock;clock.start();window.refresh();
+        const auto bytes=QJsonDocument(page->packets.last()).toJson(QJsonDocument::Compact).size();
+        std::printf("News, 1,000 announcements: %lld ms, %lld kB\n",static_cast<long long>(clock.elapsed()),static_cast<long long>(bytes/1000));
+        require(clock.elapsed()<250&&page->last("view").value("rows").toArray().size()==1000,"a thousand announcements");
+        page->onError("late");require(page->isVisibleTo(page->parentWidget()),"a late error keeps the page");
     }
-    link->setCurrentText("Ticket");target->setText("https://example.test/");require(!publish->isEnabled(),"external destination refused");
-    target->setText("812");require(publish->isEnabled()&&window.findChild<QPushButton*>("news-preview-link")->text()=="Ticket #812","internal destination preview");
-    publish->click();require(writes==0,"first activation requests confirmation");
-    window.findChild<QPushButton*>("news-confirm-publication")->click();require(writes==1,"confirmed action");
-    rows.prepend(sample(15,3,"The search is back at 1.48 × 10²⁰. Update to keep mining.",0,7*day,{"page","Updates"}));
-    window.refresh();shot("qt-published-1540");
-    auto longText=QString(241,'a');text->setPlainText(longText);shot("qt-long-1540");
-    require(text->toPlainText()==longText&&!publish->isEnabled()&&window.findChild<QLabel*>("news-count")->text().contains("1 character too many"),"overflow remains intact");
-    text->setPlainText("one\ntwo\nthree\nfour");
-    require(!publish->isEnabled()&&window.findChild<QLabel*>("news-count")->text().contains("1 line too many"),"extra visual line counted");
-    rows=examples;text->setPlainText(QStringLiteral("The search is back at 1.48 × 10²⁰. Update to keep mining."));
-    link->setCurrentText("Updates");online=false;window.refresh();shot("qt-offline-1540");
-    const auto* offlineRemove=window.findChild<QPushButton*>("news-remove");
-    require(!publish->isEnabled()&&offlineRemove&&offlineRemove->isVisible()&&!offlineRemove->isEnabled(),"offline editor and visible disabled actions");
-    text->setPlainText("Draft retained");
-    rank=0;window.refresh();require(!tabs->isTabVisible(4)&&tabs->currentIndex()==0&&text->toPlainText()=="Draft retained","role loss keeps draft and hides tab");shot("qt-role-removed-1540");
-    rank=3;online=true;window.refresh();window.selectSection(Section::News);require(text->toPlainText()=="Draft retained","role recovery restores draft");
-    rows={make(5,3,at-10000,QDateTime::currentMSecsSinceEpoch()+1800)};window.refresh();app.processEvents();
-    auto* remove=window.findChild<QPushButton*>("news-remove");require(remove&&remove->isVisible(),"owner row action");remove->click();shot("qt-remove-1540");
-    require(waitFor([&]{return QDateTime::currentMSecsSinceEpoch()>rows[0].content.end+1000;}),"announcement expired during inline confirmation");
-    const auto* yes=window.findChild<QPushButton*>("news-confirm-action");require((!yes||!yes->isVisible())&&writes==1,"expiry cancels inline confirmation");
-    rows=examples;rows.prepend(sample(18,2,"Scheduled maintenance is complete. Check Updates.",-30000,day,{"page","Updates"}));
-    window.refresh();shot("qt-two-1540");
-    auto otherOwner=sample(19,3,"An announcement from a second owner.",day,2*day,{});
-    otherOwner.author=actor('9');rows.prepend(otherOwner);
-    for(const int viewer:{1,2,3}){
-        rank=viewer;window.refresh();app.processEvents();
-        int removeCount=0;for(auto* button:window.findChildren<QPushButton*>("news-remove"))if(button->isVisible())++removeCount;
-        require(removeCount==viewer+2,"visible Remove actions follow all three staff ranks");
-    }
-    const auto click=[&](const char* name){
-        auto* button=window.findChild<QPushButton*>(name);
-        require(button&&button->isVisible()&&button->isEnabled(),name);
-        QElapsedTimer reaction;reaction.start();button->click();app.processEvents();
-        std::printf("News local UI %s %lld ms\n",name,static_cast<long long>(reaction.elapsed()));
-    };
-    click("news-edit");text->setPlainText("An amended scheduled announcement.");
-    click("news-publish");click("news-confirm-publication");
-    require(requests.back().action==Action::Edit&&text->toPlainText()=="Draft retained","edited announcement restores the new draft");
-    click("news-extend");
-    auto* extension=window.findChild<QDateTimeEdit*>("news-extend-until");
-    require(extension&&extension->isVisible(),"extension stays in the selected row");
-    extension->setDateTime(extension->dateTime().addDays(1));click("news-confirm-action");
-    require(requests.back().action==Action::Extend,"extension confirmation produces only an extension");
-    click("news-reuse");
-    require(text->toPlainText()!=QStringLiteral("Draft retained")&&writes==3,"past announcement copied without publication");
-    click("news-restore-draft");require(text->toPlainText()=="Draft retained","previous draft recovered after reuse");
-    auto* refresh=window.findChild<QPushButton*>("news-refresh");click("news-refresh");
-    require(waitFor([&]{return refresh->property("pgn_loading_step").toString()=="Reading News…";}),"Refresh shows its reading step");
-    require(waitFor([&]{return refresh->property("pgn_loading_last_ms").isValid();}),"Refresh reports elapsed time");
-    std::printf("News Refresh outline measured %lld ms for simulated delayed response\n",refresh->property("pgn_loading_last_ms").toLongLong());
-    rows.clear();for(int i=0;i<1000;++i)rows.append(make(i,3,at-10000,at+day));
-    QElapsedTimer clock;clock.start();window.refresh();app.processEvents();const auto historyMs=clock.elapsed();
-    window.findChild<QLineEdit*>("news-search")->setText("update 999");app.processEvents();
-    require(window.findChild<QLabel*>("news-total")->text()=="Showing 1 of 1 announcements","search reaches the thousandth announcement");
-    std::printf("News history 1,000 rows, first page %lld ms; filter total %s\n",static_cast<long long>(historyMs),
-        qPrintable(window.findChild<QLabel*>("news-total")->text()));
-    require(waitFor([&]{return QFile::exists(DraftStore(temp+"/news-draft.json").path(identity)+".news");}),"News draft sidecar written");
-    window.close();ui::SocialView reopened(temp+"/news-draft.json",services);reopened.setIdentity(identity);
-    require(reopened.findChild<QTextEdit*>("news-text")->toPlainText()=="Draft retained","News draft reopens under the same identity");
+    auto* page=new Page;ui::SocialView reopened(file,services);reopened.setNewsPage(page);reopened.setIdentity(identity);page->onReady();
+    require(page->last("form")==form,"the draft reopens under the same identity");
+    auto* broken=new Page;ui::SocialView without(file,services);without.setNewsPage(broken);without.setIdentity(identity);broken->onError("no component");
+    const auto* message=without.findChild<QLabel*>("pgn-news-message");
+    require(message&&message->text().startsWith("News cannot be shown")&&broken->isHidden(),"a missing web component is said");
 }
 } // namespace pgn::test::newscheck

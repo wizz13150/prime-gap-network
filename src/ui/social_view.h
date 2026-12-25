@@ -26,7 +26,7 @@ class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QS
 class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
 class SocialFaceBadge;
-class SocialNewsWidget;
+class SocialNewsWidget;class LocalPage;
 class SocialMeritPage;
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
@@ -34,6 +34,7 @@ public:
     explicit SocialView(QString draftPath,social::Services services={},QWidget* parent=nullptr);
     ~SocialView()override;
     void setIdentity(social::Identity identity);
+    void setNewsPage(LocalPage* page); // drawn by the web component; the view takes it in charge
     void setNewsLinkOpener(std::function<void(const social::news::Link&)> open){services_.openNewsLink=std::move(open);}
     void setLeaderboardCacheScope(QString directory, QString genesis);
     // Recent Golds and the canonical Golds needed for the merit record windows.

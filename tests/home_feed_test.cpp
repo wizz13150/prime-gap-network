@@ -1,143 +1,181 @@
 #include "app/home_feed.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
-#include <algorithm>
-#include <array>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 
+// Home reads the ledger of the chain and the state of this computer. Nothing it shows is invented: what is not known is absent.
 namespace {
 using pgn::app::HomeFeed;
-using namespace pgn::ui;
+using pgn::ui::HomeLedger;
 
 void check(bool value, const char* message)
 {
     if (!value) throw std::runtime_error(message);
 }
-
-QJsonObject payment(const QString& id, const QDateTime& date, int confirmations)
+bool wait(const std::function<bool()>& ready)
 {
-    return {{"txid",id},{"category","receive"},{"confirmations",confirmations},
-        {"time",date.toSecsSinceEpoch()},{"_pgn_atomic",QJsonObject{{"amount","1250000000"}}}};
+    QElapsedTimer clock;
+    clock.start();
+    while (!ready() && clock.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    return ready();
 }
 
-QJsonObject audit(qint64 height, const QString& id)
+const QString me = "0014" + QString(40, 'a'), other = "0014" + QString(40, 'b');
+
+void run(sqlite3* base, const QString& sql)
 {
-    const QJsonObject job{{"slot",0},{"attempt",1},{"state","passed"},{"passed_height",height}};
-    const QJsonObject row{{"request_id",id},{"jobs",QJsonArray{job}}};
-    return {{"state",QJsonObject{{"height",height}}},{"audits",QJsonArray{row}}};
+    char* problem{};
+    if (sqlite3_exec(base, sql.toUtf8().constData(), nullptr, nullptr, &problem) != SQLITE_OK) throw std::runtime_error(problem);
+}
+
+// Three blocks: one of yesterday, two of today. The tables are those of reward_store.h.
+void ledger(const QString& file, qint64 midnight, int blocks)
+{
+    sqlite3* base{};
+    check(sqlite3_open(file.toUtf8().constData(), &base) == SQLITE_OK, "ledger opened");
+    QFile store(QStringLiteral(PGN_SOURCE_DIR "/src/ui/reward_store.h"));
+    check(store.open(QIODevice::ReadOnly), "ledger schema");
+    const auto text = QString::fromUtf8(store.readAll());
+    static const QRegularExpression table("\"(CREATE TABLE IF NOT EXISTS (?:block|award|total|report|audited|summary)\\([^\"]+)\"");
+    for (auto it = table.globalMatch(text); it.hasNext();) run(base, it.next().captured(1));
+    const auto insert = [&](const QString& name, const QMap<QString, QString>& values) {
+        // Every column of the real table, filled with what the test does not care about.
+        sqlite3_stmt* info{};
+        sqlite3_prepare_v2(base, ("PRAGMA table_info(" + name + ")").toUtf8().constData(), -1, &info, nullptr);
+        QStringList columns, cells;
+        while (sqlite3_step(info) == SQLITE_ROW) {
+            const auto column = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(info, 1)));
+            const bool words = QByteArray(reinterpret_cast<const char*>(sqlite3_column_text(info, 2))) == "TEXT";
+            columns << '"' + column + '"';
+            cells << values.value(column, words ? "''" : "0");
+        }
+        sqlite3_finalize(info);
+        run(base, "INSERT INTO " + name + "(" + columns.join(',') + ") VALUES(" + cells.join(',') + ")");
+    };
+    const qint64 times[]{midnight - 3600, midnight + 600, midnight + 4200};
+    for (int height = 1; height <= blocks; ++height) {
+        const auto h = QString::number(height), time = QString::number(times[height - 1]);
+        const auto owner = height == 2 ? other : me;
+        insert("block", {{"height", h}, {"hash", "'" + QString(64, QChar('0' + height)) + "'"}, {"time", time}, {"target", QString::number(28 * 65536)}});
+        insert("award", {{"height", h}, {"time", time}, {"kind", "0"}, {"grp", "0"}, {"coin", "1700000000000"}, {"owner", "'" + owner + "'"},
+            {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"ticket_number", "'" + h + "'"}, {"lower", "'101'"}});
+        insert("summary", {{"height", h}, {"owner", "'" + owner + "'"}, {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"coin", "1800000000000"}});
+        for (int i = 0; i < height; ++i) {
+            const auto request = QString("'r%1-%2'").arg(height).arg(i);
+            insert("report", {{"request", request}, {"ticket_request", "'t" + h + "-" + QString::number(i) + "'"}, {"height", h}, {"owner", "'" + owner + "'"}});
+        }
+    }
+    sqlite3_close(base);
 }
 }
 
 int main(int argc, char** argv)
 try {
     QCoreApplication app(argc, argv);
-    check(argc == 2, "Network index fixture path missing");
-    QFile file(QString::fromLocal8Bit(argv[1]));
-    check(file.open(QIODevice::ReadOnly), "Network index fixture unavailable");
-    const auto index = QJsonDocument::fromJson(file.readAll()).object().value("busy").toObject();
-    const auto now = QDateTime::fromString("2026-12-25T13:00:00Z", Qt::ISODate);
-    const QString a(64, 'a'), b(64, 'b'), c(64, 'c');
-    const QJsonObject balance{{"_pgn_atomic",QJsonObject{{"trusted","1148260000000"},{"immature","102600000000"}}}};
-    const QJsonArray initialPayments{payment(a, now.addSecs(-600), 1)};
-    const auto hydrate = [&](HomeFeed& feed) {
-        feed.head(a, 874, now, now.addSecs(-30), 8, "UP TO DATE");
-        feed.networkIndex(index);
-        feed.wallet(balance, initialPayments, true, "tPGN", false, false, now);
-        feed.auditActivity(audit(874, a));
-        feed.deliveries(QJsonArray{QJsonObject{{"request_id",a},{"confirmed",true}}});
-    };
+    QTemporaryDir folder;
+    const auto midnight = QDateTime::currentSecsSinceEpoch() / 86400 * 86400, now = midnight + 7200;
+    const auto file = folder.filePath("rewards.sqlite");
+    ledger(file, midnight, 3);
+
+    HomeLedger reader;
+    const HomeLedger::Ask question{file, {me}, {me}, {{me, "Wizz"}, {other, "Nova"}}, now};
+    const auto chain = reader.read(question);
+    check(chain.value("height") == 3 && chain.value("difficulty").toDouble() == 28, "tip and difficulty");
+    const auto spans = chain.value("spans").toArray();
+    check(spans.size() == 3, "today, yesterday, all days");
+    const auto span = [&](int i) { return spans.at(i).toObject(); };
+    check(span(0).value("ranges") == 5 && span(1).value("ranges") == 1 && span(2).value("ranges") == 6, "tickets of each period");
+    check(span(0).value("blocks") == 2 && span(2).value("blocks") == 3, "blocks of each period");
+    check(span(0).value("mine") == 3 && span(2).value("mine") == 4, "the tickets of this person");
+    check(span(0).value("earned") == 1700000 && span(2).value("issued") == 5400000, "amounts in hundredths of a coin");
+    check(span(0).value("miners") == 2 && span(1).value("miners") == 1, "miners of each period");
+    check(reader.read(question) == chain, "an identical reading");
+    check(HomeLedger::blockHash(file, 2) == QString(64, '2') && HomeLedger::blockHash(file, 9).isEmpty(), "the block of a height");
+    check(reader.read({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "no file, no figure");
 
     HomeFeed feed;
+    feed.ask = [&] { return question; };
+    int walletReads = 0, told = 0;
+    feed.readWallet = [&] { ++walletReads; };
+    feed.present = [&] { ++told; };
+    feed.chain("Gold testnet");
+    const auto at = QDateTime::fromSecsSinceEpoch(now, QTimeZone::utc());
+    auto packet = feed.packet(at);
+    check(!packet.contains("read") && !packet.contains("height") && !packet.contains("difficulty") && !packet.contains("notice")
+        && !packet.contains("candidate") && !packet.value("wallet").toObject().contains("balance"), "unknown figures are absent");
+    check(told == 0, "a hidden Home is told nothing");
     feed.show(true, false);
-    hydrate(feed);
-    auto reading = feed.take(now);
-    check(reading.events.empty(), "Hydration animated historical facts");
-    check(reading.state.node.height == 874 && reading.state.node.peers == 8 && reading.state.node.lightServed == 9 &&
-          reading.state.node.blockAgeSeconds == 30, "Confirmed head mapping");
-    check(reading.state.wallet.balance == 1148260000000LL &&
-          reading.state.wallet.payments && reading.state.wallet.payments->size() == 1, "Exact wallet mapping");
-    check(!reading.state.node.blocksVerified && !reading.state.node.proofsChecked &&
-          !reading.state.wallet.history && !reading.state.wallet.todayChange && !reading.state.notice, "Unknown values were filled");
-    hydrate(feed);
-    check(feed.take(now).events.empty(), "An identical re-read replayed");
+    check(wait([&] { return told > 0 && feed.packet(at).value("read") == true; }), "the ledger is read when Home opens");
+    check(walletReads == 1 && feed.packet(at).value("height") == 3, "the wallet and the height");
 
-    QObject rail;
-    int progressChanges = 0;
-    feed.watch(&rail, {"progress"}, [&] { ++progressChanges; });
-    feed.watch(&rail, {"deliveries"}, [&] { feed.deliveries(rail.property("deliveries").toJsonArray()); });
-    feed.head(b, 875, now, now, 7, "UP TO DATE");
-    feed.auditActivity(audit(875, b));
-    rail.setProperty("progress", 0.68);
-    rail.setProperty("deliveries", QJsonArray{QJsonObject{{"request_id",b},{"confirmed",true}}});
-    feed.wallet(balance, QJsonArray{payment(b, now, 0), initialPayments.first()}, true, "tPGN", false, false, now);
-    reading = feed.take(now);
-    check(progressChanges == 1 && reading.state.node.peers == 7 && reading.events.size() == 3,
-          "Live block, audit and ticket transition");
-    check(reading.events[0].kind == HomeKind::Block && reading.events[1].kind == HomeKind::Audit &&
-          reading.events[2].kind == HomeKind::VerifiedWork, "Events do not match their source");
-    check(reading.events[0].serial < reading.events[1].serial &&
-          reading.events[1].serial < reading.events[2].serial, "Event serials did not increase");
-    feed.wallet(balance, QJsonArray{payment(b, now, 1), initialPayments.first()}, true, "tPGN", false, false, now);
-    reading = feed.take(now);
-    check(reading.events.size() == 1 && reading.events[0].kind == HomeKind::Payment, "Confirmation must produce one payment event");
-    feed.wallet(balance, initialPayments, true, "tPGN", true, false, now);
-    reading = feed.take(now);
-    check(reading.state.wallet.amountsHidden && !reading.state.wallet.balance && !reading.state.wallet.payments, "Privacy leaked");
+    feed.head(QString(64, 'c'), 4, at.addSecs(-30), 8, "UP TO DATE");
+    packet = feed.packet(at);
+    check(packet.value("height") == 4 && packet.value("node").toObject().value("peers") == 8
+        && packet.value("node").toObject().value("sync") == "Up to date", "a newer head than the ledger");
+    check(feed.summary(at).blockAge == 30, "age of the block");
 
-    const QJsonArray rows{QJsonArray{now.toSecsSinceEpoch(),7},
-        QJsonArray{now.addDays(-1).toSecsSinceEpoch(),5},
-        QJsonArray{now.addDays(-2).toSecsSinceEpoch(),3}};
-    feed.tickets(b, HomeFeed::ticketHistory(rows));
-    check(feed.take(now).state.totals.ranges == 7, "Today period");
-    feed.setPeriod(HomePeriod::Yesterday);
-    check(feed.take(now).state.totals.ranges == 5, "Yesterday period");
-    feed.setPeriod(HomePeriod::AllTime);
-    check(feed.take(now).state.totals.ranges == 15, "All time period");
-    feed.tickets(b, HomeFeed::ticketHistory(QJsonArray{QJsonArray{now.toSecsSinceEpoch()}}));
-    check(!feed.take(now).state.totals.ranges, "A partial reading was published");
-    feed.tickets(b, HomeFeed::ticketHistory(rows));
+    feed.mining({{{"phase", "Searching"}, {"ticket_id", "a"}, {"ticket_number", 5253}},
+        {{"devices", QJsonArray{QJsonObject{{"name", "NVIDIA GeForce RTX 3090"}}}}},
+        {{"ticket_id", "a"}, {"target_merit", 28.}, {"rows", QJsonArray{QJsonObject{{"gap", 1176}, {"merit", 25.3}}}}}, true, 0.68, 100, {"Sent", "Sent"}});
+    auto mining = feed.packet(at).value("mining").toObject();
+    check(mining.value("running") == true && mining.value("device") == "RTX 3090" && mining.value("ticket") == "5253"
+        && mining.value("progress") == 0.68 && mining.value("eta") == 100 && mining.value("best") == 1176 && mining.value("audits").toArray().size() == 2, "the card at work");
+    feed.mining({{{"phase", "Searching"}, {"ticket_id", "b"}, {"ticket_number", 5254}}, {},
+        {{"ticket_id", "a"}, {"rows", QJsonArray{QJsonObject{{"gap", 1176}}}}}, true, 2, -1, {}});
+    mining = feed.packet(at).value("mining").toObject();
+    check(!mining.contains("best") && !mining.contains("progress") && !mining.contains("eta"), "the best gap of another ticket, an impossible progress");
 
-    int publications = 0;
-    feed.present = [&] { ++publications; };
+    using namespace pgn::social::news;
+    const auto row = [&](const QString& text, Link link, qint64 start) {
+        Row one;
+        one.content = {text, std::move(link), start * 1000, (start + 86400) * 1000};
+        return one;
+    };
+    feed.setNews({row("Beta 149 is ready.", {"page", "Updates"}, now), row("See ticket 812.", {"ticket", "812"}, now - 60)});
+    auto notice = feed.packet(at).value("notice").toObject();
+    check(notice.value("text") == "Beta 149 is ready." && notice.value("link") == "page:Updates" && notice.value("linkLabel") == "Updates"
+        && notice.value("time") == now && notice.value("others").toArray().at(0).toObject().value("link") == "ticket:812", "the live announcements");
+    feed.setNews({});
+    check(!feed.packet(at).contains("notice"), "the banner leaves with the last announcement");
+
+    feed.candidates({QJsonObject{{"gap", 1200}, {"lower_prime", "148000000000000000003"}}, QJsonObject{{"gap", 1666}, {"lower_prime", "148000000000000000003"}}});
+    const auto candidate = feed.packet(at).value("candidate").toObject();
+    check(candidate.value("gap") == 1666 && std::abs(candidate.value("merit").toDouble() - 1666 / std::log(1.48e20)) < 1e-6, "the best gap to submit");
+
+    // Refresh answers once every reading has answered.
+    check(!feed.packet(at).contains("refreshed"), "nothing was refreshed");
+    feed.refresh();
+    check(walletReads == 2, "the wallet is read again");
+    check(!feed.packet(at).contains("refreshed"), "the wallet has not answered yet");
+
     feed.show(false, false);
-    feed.head(c, 876, now.addSecs(10), now, 9, "UP TO DATE");
+    const int before = told;
+    feed.head(QString(64, 'd'), 5, at, 8, "UP TO DATE");
     QCoreApplication::processEvents();
-    check(publications == 0, "Hidden Home projected a reading");
-    feed.show(true, false);
-    check(feed.take(now).events.empty() && !feed.take(now).state.settledTickets, "A hidden event or an old branch replayed");
-    HomeFeed reopened;
-    reopened.show(true, false);
-    hydrate(reopened);
-    check(reopened.take(now).events.empty(), "Restart replayed the initial snapshots");
+    check(told == before, "a hidden Home is told nothing");
 
-    qint64 total = 0;
-    constexpr int repetitions = 2000;
-    std::array<qint64, repetitions> durations{};
-    const QJsonObject frame{{"phase","Searching"},{"ticket_id",a},{"request_id",a},{"ticket_number",5253}};
-    const QJsonObject hardware{{"devices",QJsonArray{QJsonObject{{"name","Example GPU"}}}}};
-    const QJsonObject best{{"ticket_id",a},{"rows",QJsonArray{QJsonObject{{"gap",1016}}}}};
-    for (int i = 0; i < repetitions; ++i) {
-        QElapsedTimer clock;
-        clock.start();
-        reopened.mining(frame, true, hardware, 0.68, 471, best);
-        const auto snapshot = reopened.take(now);
-        const auto duration = clock.nsecsElapsed();
-        durations[i] = duration;
-        total += duration;
-        check(snapshot.state.node.height == 874 && snapshot.state.mining.active == true &&
-              snapshot.state.mining.firstAudit == "Counts match" && snapshot.state.mining.bestGap == 1016,
-              "State changed during the timed run");
-    }
-    std::sort(durations.begin(), durations.end());
-    const auto p99 = durations[repetitions * 99 / 100 - 1];
-    std::cout << "HomeFeed GUI-thread assembly, mean " << double(total) / repetitions / 1000
-              << " us, p99 " << double(p99) / 1000 << " us, max " << double(durations.back()) / 1000
-              << " us, " << repetitions << " reads\n";
-    check(p99 < 2000000, "Home feed assembly exceeded 2 ms at p99");
+    HomeFeed light;
+    light.fullNode = false;
+    light.show(true, false);
+    light.receiveTickets({QJsonArray{midnight + 10, 7}, QJsonArray{midnight - 10, 5}, QJsonArray{midnight - 200000, 3}});
+    const auto lightSpans = light.packet(at).value("chain").toObject().value("spans").toArray();
+    check(lightSpans.at(0).toObject().value("ranges") == 7 && lightSpans.at(1).toObject().value("ranges") == 5
+        && lightSpans.at(2).toObject().value("ranges") == 15, "a Light Miner reads the tickets of its gateway");
+
+    QElapsedTimer clock;
+    clock.start();
+    for (int i = 0; i < 2000; ++i) feed.packet(at);
+    std::cout << "Home packet " << clock.nsecsElapsed() / 2000 / 1000 << " us\n";
+    check(clock.elapsed() < 4000, "a packet costs less than 2 ms");
+    std::cout << "home-feed: ok\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

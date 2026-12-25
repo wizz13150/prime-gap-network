@@ -169,6 +169,7 @@
 #include "ui/horizon_tray.h"
 #include "app/home_feed.h"
 #include "ui/home_view.h"
+#include "ui/local_page.h"
 #include "ui/wallet_account_panel.h"
 #include <QSpinBox>
 #include <QFormLayout>
@@ -1843,7 +1844,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   if(*socialBinding==wanted&&*socialConnection){if(*accessConnection&&toolsButton->property("pgn_public_mining_genesis").toString()==(*socialConnection)->identity().genesis)(*accessConnection)->ensureNative(toolsButton->property("pgn_public_audit_address").toString());if(*displayConnection&&toolsButton->property("pgn_public_mining_genesis").toString()==(*socialConnection)->identity().genesis)(*displayConnection)->ensureMiningName(toolsButton->property("pgn_public_audit_address").toString());else if(*displayConnection&&useLocalCore&&toolsButton->property("pgn_public_audit_address").toString().isEmpty()){if(nodeName->first==binding&&!nodeName->second.isEmpty())(*displayConnection)->ensureNodeName(nodeName->second);else if(!*nodeNameReading){*nodeNameReading=true;const auto genesis=(*socialConnection)->identity().genesis;pgn::ui::readWalletPublicNameIdentity(inspectWallet,[nodeName,nodeNameReading,binding,genesis](QJsonObject value,QString error){*nodeNameReading=false;if(error.isEmpty()&&value.value("genesis").toString()==genesis)*nodeName={binding,value.value("address").toString()};});}}return;}if(*socialPreparing)return;displayConnection->clear();accessConnection->clear();*socialPreparing=true;const auto e=++*socialEpoch;
   if(*socialConnection){(*socialConnection)->stop();(*socialConnection)->deleteLater();socialConnection->clear();socialWeak->setIdentity({});socialWeak->setProperty("pgn_social_identity",QJsonObject{});}
-  const auto applyIdentity=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,wanted,binding,e,testnetMode,pairedNameWallet,portableProfile,profileSlot](QJsonObject verified,QString error){
+  const auto applyIdentity=[homeFeed,socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,wanted,binding,e,testnetMode,pairedNameWallet,portableProfile,profileSlot](QJsonObject verified,QString error){
    *socialPreparing=false;if(!socialWeak||e!=*socialEpoch||pgn::ui::walletSocialBinding(inspectWallet)!=binding||
       (portableProfile&&portableProfile->binding()!=profileSlot)||!error.isEmpty())return;
    const auto address=verified.value("address").toString(),genesis=verified.value("genesis").toString();
@@ -2581,6 +2582,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(link.kind=="page"?0:1);
     if(link.kind!="page")pgn::ui::inspectWalletReference(inspectWallet,link.kind=="ticket"?"#"+link.value:link.value);
  };
+ social->setNewsPage(pgn::ui::webPage("news.html"));
  social->setNewsLinkOpener(openNewsLink);
  *openNotice=openNewsLink;
  // Connection internals remain available to diagnostic inspection; the public

@@ -210,7 +210,7 @@ int main(int argc,char** argv){
     if(app.arguments().contains("--news")){
         test::newscheck::rules();
         test::newscheck::transport(temp.path()+"/transport");
-        test::newscheck::widgets(app,temp.path()+"/widgets",qEnvironmentVariable("PGN_SOCIAL_CAPTURE"));
+        test::newscheck::widgets(app,temp.path()+"/widgets");
         return 0;
     }
     checkMeritThreads(app,temp.path()+"/merit/drafts.json");

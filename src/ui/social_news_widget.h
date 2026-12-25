@@ -4,17 +4,9 @@
 #include "social/social_news.h"
 #include "ui/social_face_cache.h"
 #include "ui/social_presentation.h"
-#ifdef Q_OS_WIN
-#include "ui/audit3d/audit_native_surface.h"
-#elif defined(PGN_LINUX_NUMBER_LENS)
-#include "ui/audit3d/audit_linux_surface.h"
-#endif
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
-#define PGN_NEWS_PAGE 1
-#endif
+#include "ui/local_page.h"
 
 #include <QBuffer>
-#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
@@ -27,7 +19,6 @@
 #include <QPointer>
 #include <QResizeEvent>
 #include <QSaveFile>
-#include <QStandardPaths>
 #include <QUuid>
 #include <functional>
 #include <utility>
@@ -35,7 +26,7 @@
 namespace pgn::ui {
 
 // News is one local page (assets/audit3d/news.html). It draws, checks and asks for confirmation; this host gives it the
-// verified announcements and sends its signed requests. `packet` is what the page receives, `command` what it asks.
+// verified announcements and sends its signed requests.
 class SocialNewsWidget final : public QWidget {
     using Action = social::news::Action;
 public:
@@ -51,32 +42,33 @@ public:
         message_->setWordWrap(true);
         message_->setStyleSheet(QStringLiteral("color:#9fbec4;font-size:15px;background:transparent;"));
         message_->hide();
-#ifdef PGN_NEWS_PAGE
-        surface_ = new audit3d::Surface(this);
-        surface_->setObjectName("pgn-news-page");
-        surface_->onReady = [this] { loaded_ = true; whole_ = true; present(); };
-        surface_->onError = [this](const QString& error) {
-            setProperty("pgn_news_error", error);
-            if (loaded_) return;
-            say(QStringLiteral("News cannot be shown on this computer.\nThe announcements still appear on Home."));
-            surface_->hide();
-        };
-        surface_->onAtlas = [this](const QJsonObject& asked) { command(asked); };
-#endif
         SocialFaces::shared().watch(this);
     }
     ~SocialNewsWidget() override
     {
-#ifdef PGN_NEWS_PAGE
-        surface_->onReady = {};
-        surface_->onError = {};
-        surface_->onAtlas = {};
-#endif
+        if (page_) page_->onReady = {}, page_->onError = {}, page_->onCommand = {};
+    }
+
+    // The widget takes the page in charge.
+    void setPage(LocalPage* page)
+    {
+        page_ = page;
+        page_->setParent(this);
+        page_->setObjectName("pgn-news-page");
+        page_->setGeometry(rect());
+        page_->onReady = [this] { loaded_ = true; whole_ = true; present(); };
+        page_->onError = [this](const QString& error) {
+            setProperty("pgn_news_error", error);
+            if (loaded_) return;
+            say(QStringLiteral("News cannot be shown on this computer.\nThe announcements still appear on Home."));
+            page_->hide();
+        };
+        page_->onCommand = [this](const QJsonObject& asked) { command(asked); };
+        page_->show();
     }
 
     std::function<void()> accessChanged;
     std::function<void(int)> openSection; // Alt+1, Alt+2, Alt+3 typed in the page
-    std::function<void(QJsonObject)> onPacket;
 
     bool canSee() const { return view_.rank > 0; }
     QSize minimumSizeHint() const override { return {0, 0}; }
@@ -84,9 +76,7 @@ public:
     void focusEditor()
     {
         focus_ = true;
-#ifdef PGN_NEWS_PAGE
-        surface_->setFocus();
-#endif
+        if (page_) page_->setFocus();
         present();
     }
 
@@ -149,41 +139,21 @@ protected:
     void showEvent(QShowEvent* event) override
     {
         QWidget::showEvent(event);
-        start();
+        if (page_) page_->start();
         present();
     }
     void resizeEvent(QResizeEvent* event) override
     {
         QWidget::resizeEvent(event);
-#ifdef PGN_NEWS_PAGE
-        surface_->setGeometry(rect());
-#endif
+        if (page_) page_->setGeometry(rect());
         message_->setGeometry(rect().adjusted(40, 0, -40, 0));
     }
-    void paintEvent(QPaintEvent* event) override
-    {
-        QWidget::paintEvent(event);
-    }
-
 private:
     QString path() const { return store_.path(identity_) + QStringLiteral(".news"); }
     void say(const QString& text)
     {
         message_->setText(text);
         message_->setVisible(!text.isEmpty());
-    }
-
-    void start()
-    {
-        if (std::exchange(started_, true)) return;
-#ifdef PGN_NEWS_PAGE
-        const QDir root(QCoreApplication::applicationDirPath());
-        surface_->start(root.filePath("assets/audit-animation.rcc"),
-            QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("audit3d-v1"),
-            root.filePath("WebView2Loader.dll"), QStringLiteral("news.html"));
-#else
-        say(QStringLiteral("News needs the web component of this system."));
-#endif
     }
 
     QString name(const QString& author, const QString& known) const { return SocialDisplayName(author, known); }
@@ -204,16 +174,13 @@ private:
 
     void send(const QJsonObject& packet)
     {
-        if (onPacket) onPacket(packet);
-#ifdef PGN_NEWS_PAGE
-        if (loaded_) surface_->present(packet);
-#endif
+        if (loaded_) page_->present(packet);
     }
 
     // One packet holds what changed since the last one; the first, or the one of another identity, holds everything.
     void present()
     {
-        if (!loaded_ && !onPacket) return;
+        if (!loaded_) return;
         QJsonObject packet;
         if (whole_) {
             packet.insert("identity", identity_.subject);
@@ -314,15 +281,13 @@ private:
 
     const social::DraftStore& store_;
     const social::Services& services_;
-#ifdef PGN_NEWS_PAGE
-    audit3d::Surface* surface_{};
-#endif
+    LocalPage* page_{};
     QLabel* message_{};
     social::Identity identity_;
     social::news::View view_;
     QJsonObject kept_;   // the form and the drafts of the page, as it sent them
     QString draftId_;
-    bool started_{}, loaded_{}, whole_{true}, changed_{}, focus_{}, readOnly_{};
+    bool loaded_{}, whole_{true}, changed_{}, focus_{}, readOnly_{};
 };
 
 } // namespace pgn::ui
