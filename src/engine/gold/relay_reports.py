@@ -317,7 +317,8 @@ class ReportKind:
             # Only the durable row can still attest that this exact reservation is live.
             return
         try:
-            piece = encode_report(self.gateway.genesis, payload)
+            # Its near misses travel as pieces of their own (EarlyRosetteKind).
+            piece = encode_report(self.gateway.genesis, {key: payload[key] for key in payload if key != "rosettes"})
         except (TypeError, ValueError):
             return
         if len(piece) > MAX_REPORT_BYTES or type(payload) is not dict or not _hash(payload.get("head_hash")):

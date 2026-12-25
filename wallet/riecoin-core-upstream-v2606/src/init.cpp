@@ -2188,6 +2188,12 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             LoadMempool(*pool, ShouldPersistMempool(args) ? MempoolPath(args) : fs::path{}, chainman.ActiveChainstate(), {});
             pool->SetLoadTried(!chainman.m_interrupt);
         }
+        if (pgn::core::GoldChainRulesFor(chainman.GetConsensus().hashGenesisBlock).payable_gaps_from <= 0) return;
+        // Not in the scheduler: connecting a block may wait for the callbacks the scheduler runs.
+        while (!ShutdownRequested(node)) {
+            chainman.PayDueGolds();
+            UninterruptibleSleep(1s);
+        }
     });
 
     /*

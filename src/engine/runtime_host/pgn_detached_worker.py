@@ -121,14 +121,12 @@ def boot_main(path):
                 "image_sha256": data["image_sha256"],
             },
         )
-        until = time.monotonic() + 30
+        # As long as the UI side lives: it commits the identity on the same disk, slow or not.
         while not (root / "resume.json").is_file():
             if not parent_alive():
                 raise RuntimeError("UI closed before launch commitment; worker stayed suspended")
             if (root / "terminate.request").exists():
                 raise RuntimeError("UI cancelled the suspended launch")
-            if time.monotonic() > until:
-                raise RuntimeError("Launch identity commitment timed out")
             time.sleep(0.01)
         request = _load_publication(root / "resume.json")
         if request["token"] != token:
@@ -340,7 +338,22 @@ class DetachedWindowsProcess:
                     raise
                 self.controller = subprocess.Popen(entry, creationflags=0x8 | 0x200, **options)
                 self.controller_job_mode = "inherited-parent-job"
-        until = time.monotonic() + 30
+        try:
+            self._await_ready()
+        except BaseException:
+            # Its Job closes with it: the suspended child ends and the card is free for the next launch.
+            self.controller.kill()
+            try:
+                self.controller.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+
+    def _await_ready(self):
+        """No fixed delay (WIZZ, 24 Dec 2026: a busy disk, a launch given up after 30 s). A controller that still
+        starts reads no request and keeps the card: another launch is refused, so this one waits while it lives."""
+        from pgn_owned import windows_birth
+
         while not (self.root / "ready.json").is_file():
             if self.controller.poll() is not None or (self.root / "done.json").is_file():
                 error = (
@@ -349,19 +362,15 @@ class DetachedWindowsProcess:
                     else (self.root / "controller.stderr").read_text(errors="replace")[-4000:]
                 )
                 raise RuntimeError("GPU owner admission failed: " + str(error))
-            if time.monotonic() > until:
-                self.terminate()
-                raise RuntimeError("GPU owner did not acknowledge its suspended child")
             time.sleep(0.01)
         ready = _load_publication(self.root / "ready.json")
-        assert ready["token"] == token and ready["image_sha256"] == data["image_sha256"]
+        assert ready["token"] == self.token and ready["image_sha256"] == self.image_sha256
         self.pid = int(ready["pid"])
         self.birth = str(ready["birth"])
         self._handle = self.k.OpenProcess(0x100000 | 0x1000, False, self.pid)
         if not self._handle or windows_birth(self.k, self.T, self._handle) != self.birth:
             raise RuntimeError("Detached worker birth identity changed")
         self.stdout = _Output(self)
-        self.token = token
 
     def commit_identity(self, path):
         self.identity = str(Path(path).resolve())

@@ -285,7 +285,7 @@ class AutonomousWorker:
         if claim is False:
             return False
         try:
-            decision = self._take(worker, task)
+            decision = None if _left_to_its_card(worker, task) else self._take(worker, task)
         finally:
             if decision is None and claim is not None:
                 _release_claim(claim)
@@ -562,6 +562,31 @@ def _search_record(worker, task):
                 report=report.identity.hex(), slot=task.slot)
 
 
+def _card(worker):
+    return getattr(getattr(worker, "client", worker), "worker", 0)
+
+
+_begun_by_a_sibling = {}  # (search file, second) -> when this card, busy with a ticket, first found it let go
+
+
+def _left_to_its_card(worker, task):
+    """Is this the audit a sibling card had begun when it stopped, while this one computes a ticket? This card could
+    only compute it after that ticket, and the other one, back 12 s later, found it reserved and began a ticket from
+    zero (private bench, N08, 24 Dec 2026). Left to it as long as a door keeps a search whose miner is silent."""
+    if not getattr(worker, "card_searching", False):
+        return False
+    path = _search_file(worker, task)
+    try:
+        kept = json.loads(path.read_text())
+        if kept["card"] == _card(worker):
+            return False
+        found = path, kept["since"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    now = time.monotonic()
+    return now - _begun_by_a_sibling.setdefault(found, now) < TAKE_HOLD_SECONDS
+
+
 def _search_second(worker, task, fresh=False):
     """(second, kept): the second this miner's search of this audit began and its kept record, read again when this
     very search (same chain, miner, report and place) began less than its hold ago; else now and None, written
@@ -581,7 +606,7 @@ def _search_second(worker, task, fresh=False):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_suffix(".part")
-        part.write_text(json.dumps(dict(record, since=now)))
+        part.write_text(json.dumps(dict(record, since=now, card=_card(worker))))
         os.replace(part, path)
         for old in path.parent.glob("*.json"):  # searches past their hold are never taken again
             try:
@@ -605,8 +630,8 @@ def _keep_answer(worker, task, since, body):
         return
     try:
         part = path.with_suffix(".part")
-        part.write_text(json.dumps(dict(_search_record(worker, task), since=since, beacon=task.job.draw.beacon,
-                                        answer=body)))
+        part.write_text(json.dumps(dict(_search_record(worker, task), since=since, card=_card(worker),
+                                        beacon=task.job.draw.beacon, answer=body)))
         os.replace(part, path)
     except (OSError, TypeError, ValueError):
         pass
@@ -1805,9 +1830,12 @@ class AutonomousRounds:
         with self.lock:
             cards = self.__dict__.setdefault("cards", {})  # (place, actor) -> card; unknown after a restart: anyone's
             view = self._owner_view()
-            if self.head != tip or not limit or time.monotonic() < self.offers_from:
+            if self.head != tip or not limit:
                 return []
             now = time.monotonic()
+            listening = now < self.offers_from
+            if listening and not self.grants:
+                return []
             remaining, siblings = {}, {}
             every = list(self.jobs.items()) + [(prior_key(request), (job, draw))
                                                for request, (job, draw, _) in self.prior.items()]
@@ -1828,8 +1856,10 @@ class AutonomousRounds:
                     continue  # its draw could not be read at this head: offered again once it is
                 pair = self.answers.get(subject, {})
                 slots = [i for i in (0, 1) if self._free(subject, job, i, actor)]
-                if view is not None:
-                    slots = [i for i in slots if self._offered_here(view, job, i, now)]
+                if view is not None or listening:
+                    # A place whose owner already said yes to this miner is its own: nothing is left to wait for.
+                    slots = [i for i in slots if (self._granted(_report_key(job), i) or {}).get("actor") == actor
+                             or not listening and self._offered_here(view, job, i, now)]
                 if not (job.draw.universal or job.draw.solo):
                     # Historical draw during a staggered activation.
                     if actor in authors.get(job.draw.report.request, ()):

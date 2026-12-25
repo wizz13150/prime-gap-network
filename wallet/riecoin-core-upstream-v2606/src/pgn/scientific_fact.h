@@ -65,6 +65,8 @@ class VerifiedScientificEvidence {
         const EncodedCommittedGapEvidence&);
     friend ScriptScientificCheck VerifyScriptScientificCandidate(const uint256&,const VerifiedScriptWork&,
         const ScientificFactContext&,const EncodedCommittedGapEvidence&);
+    friend VerifiedNativeProfiledScience RecordedDueGold(const uint256&,const ChainSciencePolicy&,
+        const NativeCandidateReservation&,const uint256& work,const uint256& gap_id);
 public:
     const uint256& Chain()const{return m_chain;}
     const uint256& Work()const{return m_work;}
@@ -88,6 +90,8 @@ class VerifiedScriptScientificCandidate {
     friend ScriptScientificCheck VerifyScriptScientificCandidate(const uint256&,const VerifiedScriptWork&,
         const ScientificFactContext&,const EncodedCommittedGapEvidence&);
     friend ScriptScientificCheck BindScientificEvidenceToScript(const uint256&,const VerifiedScriptWork&,const VerifiedScientificEvidence&);
+    friend VerifiedNativeProfiledScience RecordedDueGold(const uint256&,const ChainSciencePolicy&,
+        const NativeCandidateReservation&,const uint256& work,const uint256& gap_id);
 public:
     const uint256& Key()const{return m_science.Key();}
     const VerifiedScientificEvidence& Science()const{return m_science;}

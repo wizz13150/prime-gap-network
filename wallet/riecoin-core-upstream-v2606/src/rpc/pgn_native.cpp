@@ -1,3 +1,4 @@
+#include <pgn/due_payments.h>
 #include <pgn/social_identity_snapshot.h>
 #include <common/args.h>
 #include <core_io.h>
@@ -94,6 +95,8 @@ OwnHistory ReadOwnHistory(ChainstateManager& manager){
     return {*archive,std::move(snapshot)};
 }
 CBlockIndex& Tip(ChainstateManager& manager){auto* tip=manager.ActiveChain().Tip();if(!tip)throw JSONRPCError(RPC_IN_WARMUP,"Native chain tip unavailable");return *tip;}
+// The header time of a block built now on this tip: the hour every rule of that block is read at.
+int64_t NextHeaderTime(const CBlockIndex& tip){return std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);}
 std::string HexBlock(const CBlock& block){DataStream bytes;bytes<<TX_WITH_WITNESS(block);return HexStr(std::span<const unsigned char>{reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size()});}
 std::string HexHeader(const CBlock& block){DataStream bytes;bytes<<static_cast<const CBlockHeader&>(block);return HexStr(std::span<const unsigned char>{reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size()});}
 std::shared_ptr<const NativeAuditLedger> ReadRpcAuditLedger(ChainstateManager& manager,const OwnHistory& history,const CBlockIndex& tip){
@@ -125,6 +128,16 @@ std::shared_ptr<const NativeAuditLedger> ReadRpcAuditLedger(ChainstateManager& m
  saved.retain(&active,tip.GetBlockHash(),genesis,snapshot);
 
  return snapshot;
+}
+// What the chain owed on the parent of a block of the active chain, and this block paid (pgn/due_payments.h).
+std::optional<DuePayments> PaidWithoutClaim(ChainstateManager& manager,const CBlockIndex& block)
+{
+ AssertLockHeld(cs_main);
+ if(!block.pprev||!PayableGapsKnown(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock),block.pprev->GetBlockTime()))return DuePayments{};
+ const auto& tip=Tip(manager);const auto& budget=*manager.m_options.pgn_candidate_science_budget;
+ const auto& view=manager.ActiveChainstate().CoinsTip();const auto history=ReadOwnHistory(manager);
+ const auto ranges=ReadChainRangePolicy(view,tip,history.archive,budget.schedule.archive,budget.policy);
+ return ranges.policy?ReadDuePayments(view,*block.pprev,history.archive,budget,*ranges.policy,&tip):std::nullopt;
 }
 #include <rpc/pgn_leaderboard.inc>
 RPCMethod getpgnstate(){
@@ -313,7 +326,7 @@ RPCMethod getpgnbootstraptemplate(){
    }
   }
   if(cb.vout.empty())cb.vout.emplace_back(0,CScript{}<<OP_RETURN<<Bytes{'P','G','N','B','O','O','T'});
-  CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();block.nTime=std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);
+  CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();block.nTime=NextHeaderTime(tip);
   block.nBits=manager.GetConsensus().pgn_native_proof->bootstrap_bits;block.nNonce=NativeBootstrapNonce(0);block.vtx={MakeTransactionRef(cb)};block.hashMerkleRoot=BlockMerkleRoot(block);
    const NativeAuditSettlementContext settlement_context{history.archive,science_budget.policy,science_budget.schedule,science_budget.signature};
    const auto settlement=PrepareNativeAuditCoordinationPlan(active.CoinsTip(),tip,block,*monetary.policy,settlement_context);
@@ -668,8 +681,8 @@ RPCMethod getpgnscientifictemplate(){
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected self-contained Gold audit proofs");
     }
   }
-  const bool needs_deposits = !request.params[4].isNull() &&
-      AutonomousAuditsActive(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock), tip.nHeight + 1);
+  const auto rules = GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock);
+  const bool needs_deposits = !request.params[4].isNull() && AutonomousAuditsActive(rules, tip.nHeight + 1);
   if (needs_deposits != !request.params[14].isNull())
     throw JSONRPCError(RPC_INVALID_PARAMETER,"Deposit version does not match the claim height");
   if (needs_deposits) {
@@ -679,7 +692,7 @@ RPCMethod getpgnscientifictemplate(){
     uint64_t remaining = MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR;
     for (const auto& value : deposits.getValues()) {
       const auto script = ReadNativeGoldScript(value, std::min(remaining, budget.maximum_script_bytes));
-      if (!script || !compact_gold_audit::IsAutonomousDeposit(*script))
+      if (!script || !compact_gold_audit::IsAutonomousDeposit(*script, PayableGapsKnown(rules, NextHeaderTime(tip))))
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a bounded A2 deposit script");
       remaining -= script->size();
       cb.vout.emplace_back(0, *script);
@@ -734,7 +747,7 @@ RPCMethod getpgnscientifictemplate(){
     cb.vout.insert(cb.vout.end(),certified->payments.begin(),certified->payments.end());
   }
   CBlock block;block.nVersion=4;block.hashPrevBlock=tip.GetBlockHash();
-  block.nTime=std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1);
+  block.nTime=NextHeaderTime(tip);
   block.nBits=*target;block.nNonce=0;
   CMutableTransaction science_coinbase{cb};
   std::optional<uint256> early_reserved;
@@ -1369,6 +1382,34 @@ RPCMethod getpgngoldauditdraws()
  }};
 }
 
+// What a block paid without a claim: the Gold and the rosettes the chain owed on its parent (pgn/due_payments.h).
+RPCMethod getpgnduepayments()
+{
+ return RPCMethod{"getpgnduepayments","What the chain owed when this block was made, and this block paid: reports audited just before it.",{
+  {"block_hash",RPCArg::Type::STR_HEX,RPCArg::Optional::NO,"A block of the active chain"}},
+ RPCResult{RPCResult::Type::ARR,"","The Gold first when this block pays one that was owed, then the rosettes",{{RPCResult::Type::OBJ,"","",{
+  {RPCResult::Type::STR,"award","gold, silver, bronze or red"},{RPCResult::Type::STR_HEX,"request_id","The report's request"},
+  {RPCResult::Type::STR_HEX,"owner","The report's owner, paid by this block"},{RPCResult::Type::STR,"lower_prime","Lower prime"},
+  {RPCResult::Type::STR,"gap","Gap"}}}}},RPCExamples{""},
+ [](const RPCMethod&,const JSONRPCRequest& request)->UniValue{
+  auto& manager=EnsureAnyChainman(request.context);LOCK(cs_main);RequireNative(manager);
+  const auto text=request.params[0].get_str();const auto hash=uint256::FromHex(text);
+  const auto* block=hash&&hash->GetHex()==text?manager.m_blockman.LookupBlockIndex(*hash):nullptr;
+  if(!block||!manager.ActiveChain().Contains(*block))throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a block of the active chain");
+  UniValue rows{UniValue::VARR};
+  const auto due=PaidWithoutClaim(manager,*block);
+  if(!due)throw JSONRPCError(RPC_MISC_ERROR,"The history of this block is unavailable");
+  const auto add=[&](const char* award,const uint256& id,const CScript& owner,const Integer& lower,const Integer& gap){
+   UniValue row{UniValue::VOBJ};row.pushKV("award",award);row.pushKV("request_id",id.GetHex());row.pushKV("owner",HexStr(owner));
+   row.pushKV("lower_prime",lower.convert_to<std::string>());row.pushKV("gap",gap.convert_to<std::string>());rows.push_back(std::move(row));
+  };
+  if(due->gold)add("gold",due->gold->request,due->gold->owner,due->gold->lower,due->gold->gap);
+  for(const auto& row:due->rosettes)
+   add(std::array{"silver","bronze","red"}.at(size_t(row.owed.claim.tier)),row.owed.request,row.owed.claim.recipient,row.lower,row.gap);
+  return rows;
+ }};
+}
+
 // The draw of a finished report that is not in a block yet (Alex, 16 Dec 2026: "les audits deviennent
 // affectables dès que la ligne est orange"). The anchor is this tip: block validation recomputes the same draw
 // once the report is placed, at most prior_anchor_reach blocks above it (PriorAnchorAllowed).
@@ -1506,10 +1547,13 @@ RPCMethod checkpgnreportdeposits()
             UniValue verdicts{UniValue::VARR};
             for (const auto& value : deposits.getValues()) {
                 const auto script = ReadNativeGoldScript(value, budget.maximum_script_bytes);
-                const auto report = script ? ReadAutonomousDeposit(CTxOut{0, *script}, wire) : std::nullopt;
+                const auto deposit = script ? ReadAutonomousDeposit(CTxOut{0, *script}, wire,
+                    PayableGapsKnown(rules, NextHeaderTime(tip))) : std::nullopt;
+                const auto* const report = deposit ? &deposit->report : nullptr;
                 UniValue verdict{UniValue::VOBJ};
                 verdict.pushKV("assigned", report && VerifyAutonomousReportSignature(chain, *report, budget.signature) &&
-                    AutonomousReportAssigned(view, tip, history.archive, rules, *ranges.policy, budget, plans, *report));
+                    AutonomousReportAssigned(view, tip, history.archive, rules, *ranges.policy, budget, plans, *report) &&
+                    PayableGapsAdmitted(rules, ranges.policy->Definition(), *deposit));
                 verdict.pushKV("included", report && AutonomousTicketIncluded(view, chain, *report));
                 verdicts.push_back(std::move(verdict));
             }
@@ -1854,6 +1898,10 @@ RPCMethod getpgnworkview(){
      const auto loaded=history.archive.Load(manager.ActiveChainstate().CoinsTip(),tip,high,budget.schedule.archive);
      if(loaded.block&&loaded.block->Coinbase()&&loaded.block->Block()==tip.GetAncestor(high)->GetBlockHash()){
       const auto& coinbase=*loaded.block->Coinbase();
+      if(const auto due=PaidWithoutClaim(manager,*tip.GetAncestor(high));due&&due->gold){
+       out.pushKV("winner_script",HexStr(due->gold->owner));
+       return out;
+      }
       const auto winner=ReadLeaderboardWinner(coinbase,{0,budget.maximum_payload_bytes,32,0});
       const auto claim=compact_gold_audit::ReadGoldClaim(coinbase,{budget.maximum_payload_bytes,1,budget.signature});
       const auto it=ledger->find(winner.request);
@@ -2249,6 +2297,6 @@ void RegisterPgnNativeRPCCommands(CRPCTable& table){
  static const CRPCCommand verify_epoch_lease{"hidden", &pgnverifyepochlease};
  table.appendCommand(lease_authorities.name, &lease_authorities);
  table.appendCommand(verify_epoch_lease.name, &verify_epoch_lease);
- static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldauditdraw},{"mining",&getpgngoldauditdraws},{"mining",&getpgngoldpriordraw},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
+ static const CRPCCommand commands[]{{"hidden",&pgnpreviewauditcandidate},{"hidden",&pgnpreviewticketlane},{"mining",&getpgnstate},{"mining",&getpgncoverage},{"mining",&getpgnticketrequest},{"mining",&getpgnbootstraptemplate},{"mining",&getpgnscientificwork},{"mining",&getpgnscientifictemplate},{"mining",&getpgnreportcommit},{"mining",&getpgnreports},{"mining",&getpgnauditevent},{"mining",&getpgngoldticketplan},{"mining",&getpgngoldauditseed},{"mining",&getpgngoldauditdraw},{"mining",&getpgngoldauditdraws},{"mining",&getpgngoldpriordraw},{"mining",&getpgnduepayments},{"mining",&getpgngoldreportanchor},{"mining",&pgnpreviewearlyaudit},{"mining",&pgnpreviewgoldauditstatement},{"mining",&getpgncompactreceipts},{"mining",&getpgnrosetteclaims},{"mining",&getpgnauditstate},{"mining",&getpgnauditpaymentstate},{"mining",&getpgnauditactivity},{"mining",&getpgnparticipants},{"mining",&getpgnleaderboard},{"mining",&getpgnworkdutystatus},{"mining",&getpgnnetworkmetrics},{"mining",&getpgnworkview},{"mining",&getpgnticketatlas}};
  for(const auto& command:commands)table.appendCommand(command.name,&command);
 }

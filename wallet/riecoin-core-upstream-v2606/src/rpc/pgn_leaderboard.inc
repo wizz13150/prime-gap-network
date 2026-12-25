@@ -64,7 +64,7 @@ void TallyLeaderboardGoldRecords(const std::vector<LeaderboardGoldRecord>& recor
   else if(record.q==MeritDecision::Indeterminate)stats.complete[0]=false;
  }
 }
-std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateManager& manager,const VerifiedNativeRequestBlock& block,const CBlockIndex& anchor,
+std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(ChainstateManager& manager,const VerifiedNativeRequestBlock& block,const CBlockIndex& anchor,
     const CCoinsView& history_view,const NativeRequestHistoryArchive& archive,const NativeBlockScienceBudget& budget,
     const NativeAuditLedger& ledger,const RosetteReports& reports,std::map<int32_t,ChainSciencePolicy>& policies)
 {
@@ -90,6 +90,24 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateMa
   records.push_back({script,identity_height,gap,MeritOfLeaderboardGap(bounds,gap),uint8_t(tier),
                      CompareLeaderboardGap(bounds,record.second,Integer{40},Integer{1})});
  };
+ const auto checkCanonical=[&]()EXCLUSIVE_LOCKS_REQUIRED(::cs_main){
+  const auto* canonical=manager.ActiveChain()[anchor.nHeight];
+  if(!canonical||canonical->GetBlockHash()!=anchor.GetBlockHash())
+   throw std::runtime_error("Leaderboard snapshot reorganized during Gold projection");
+ };
+ std::optional due{DuePayments{}};
+ if(PayableGapsKnown(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock),parent->GetBlockTime())){
+  LOCK(cs_main);
+  checkCanonical();
+  due=PaidWithoutClaim(manager,*anchor.GetAncestor(block.Height()));
+ }
+ if(!due)throw std::runtime_error("Accepted Gold payments without a claim unavailable");
+ for(const auto& row:due->rosettes)
+  tally(row.owed.claim.recipient,block.Height(),{row.lower,row.gap},2+size_t(row.owed.claim.tier),naturalLogBounds(row.lower,accuracy,arithmetic));
+ if(due->gold){ // this block pays a Gold the chain owed: it carries no proof and no claim
+  tally(due->gold->owner,block.Height(),{due->gold->lower,due->gold->gap},1,naturalLogBounds(due->gold->lower,accuracy,arithmetic));
+  return records;
+ }
  // The archived coinbase is already authenticated against a script-valid
  // block. Read the public evidence fields without rerunning primality checks.
  const auto [request,report_root,winner]=ReadLeaderboardWinner(coinbase,limits);
@@ -122,9 +140,7 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateMa
   auto cached=policies.find(policy_height);
   if(cached==policies.end()){
    LOCK(cs_main);
-   const auto* canonical=manager.ActiveChain()[anchor.nHeight];
-   if(!canonical||canonical->GetBlockHash()!=anchor.GetBlockHash())
-    throw std::runtime_error("Leaderboard snapshot reorganized during Gold projection");
+   checkCanonical();
    const auto* prior=anchor.GetAncestor(policy_height);
    if(!prior)throw std::runtime_error("Accepted Gold rosette target anchor unavailable");
    const auto resolved=ReadChainSciencePolicy(history_view,*prior,archive,budget.schedule.archive,budget.policy,

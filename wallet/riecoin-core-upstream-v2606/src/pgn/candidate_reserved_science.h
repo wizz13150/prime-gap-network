@@ -15,6 +15,8 @@ class VerifiedNativeReservedScience {
     friend ReservedScienceCheck VerifyNativeReservedScience(const CCoinsView&,const CBlockIndex&,const ChainRangePolicy&,
         const NativeCandidateReservation&,const ScientificFactContext&,std::span<const unsigned char>,
         const EncodedCommittedGapEvidence&,ScriptWorkBudget,const GoldCandidateMembership*);
+    friend VerifiedNativeProfiledScience RecordedDueGold(const uint256&,const ChainSciencePolicy&,
+        const NativeCandidateReservation&,const uint256& work,const uint256& gap_id);
 public:
     // Copy-only seal: a moved-from object must not retain a verified label
     // while its owner script has been emptied by an implicit member move.
@@ -54,6 +56,8 @@ class VerifiedNativeProfiledScience {
     friend ProfiledScienceCheck VerifyNativeProfiledScience(const CCoinsView&,const CBlockIndex&,
         const ChainRangePolicy&,const ChainSciencePolicy&,const NativeCandidateReservation&,const Digest&,
         std::span<const unsigned char>,const EncodedCommittedGapEvidence&,ScriptWorkBudget,const GoldCandidateMembership*);
+    friend VerifiedNativeProfiledScience RecordedDueGold(const uint256&,const ChainSciencePolicy&,
+        const NativeCandidateReservation&,const uint256& work,const uint256& gap_id);
 public:
     VerifiedNativeProfiledScience(const VerifiedNativeProfiledScience&)=default;
     VerifiedNativeProfiledScience& operator=(const VerifiedNativeProfiledScience&)=default;
@@ -74,6 +78,10 @@ ProfiledScienceCheck VerifyNativeProfiledScience(const CCoinsView&,const CBlockI
     const ChainRangePolicy&,const ChainSciencePolicy&,const NativeCandidateReservation&,const Digest&,
     std::span<const unsigned char>,const EncodedCommittedGapEvidence&,ScriptWorkBudget,
     const GoldCandidateMembership* membership=nullptr);
+// A Gold the chain owes (due_payments.h). The report signed by its owner and the audits, both in the chain, stand for the
+// owner's signature: nobody signs the block that pays it.
+VerifiedNativeProfiledScience RecordedDueGold(const uint256& parent,const ChainSciencePolicy&,
+    const NativeCandidateReservation&,const uint256& work,const uint256& gap_id);
 FactHistoryStep PrepareNativeProfiledScienceForward(const CCoinsView&,const CBlockIndex& parent,const CBlockIndex& proposed,
     const ChainRangePolicy&,const ChainSciencePolicy&,std::span<const VerifiedNativeProfiledScience>);
 }

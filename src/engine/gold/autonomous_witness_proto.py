@@ -17,36 +17,45 @@ from functools import lru_cache
 from hashlib import sha256
 from threading import Lock
 
-from autonomous_opening_proto import _PublicTree, _pack, _public_nodes, _require
+from autonomous_opening_proto import DEPOSIT_SIZE, _PublicTree, _pack, _public_nodes, _require
 from gold_audit_proof import (GoldReport, MAX_SIGNATURE_BYTES, PARTITION_COUNT, _actor, _digest,
                               _gold_audit_partitions, _leaf, verify_count_opening)
 from gold_chain_rules import open_audit_seed, rules_for
 from open_gold_audits import choose_answers
+from payable_gaps import carries_gaps
 from ticket_intent import _id
 
 
-def _scalar(curve, chain, request, index, sample):
+def _scalar(curve, chain, request, index, sample, owner=None):
+    """owner: its address enters the witnesses of a report that carries its payable gaps, so that the 100 points of one
+    miner are worth nothing to another: an auditor who computes the ticket finds other points under another name."""
     count, trace = sample
     _pack(sample)
     leaf = _leaf(chain, request, index, str(count), trace.hex())
     # Domain separate from M7, where leaf was public. Rejection, not reduction.
     counter = 0
     while True:
-        scalar = _digest(b"PGN/A2/WITNESS/2", leaf, trace, counter.to_bytes(4, "big"))
+        scalar = (_digest(b"PGN/A2/WITNESS/2", leaf, trace, counter.to_bytes(4, "big")) if owner is None else
+                  _digest(b"PGN/A2/WITNESS/3", _actor(owner), leaf, trace, counter.to_bytes(4, "big")))
         if 0 < int.from_bytes(scalar, "big") < curve.ORDER:
             return scalar
         counter += 1
 
 
+def _report_scalar(curve, report, index, sample):
+    return _scalar(curve, report.chain, report.request, index, sample, report.owner if carries_gaps(report) else None)
+
+
 def centile_point(curve, report, index, sample):
-    return curve.compute_xonly_pubkey(_scalar(curve, report.chain, report.request, index, sample))[0]
+    return curve.compute_xonly_pubkey(_report_scalar(curve, report, index, sample))[0]
 
 
-def deposit(curve, chain, request, samples):
+def deposit(curve, chain, request, samples, gaps=b"", owner=None):
+    """gaps, owner: the encoded payable gaps of the ticket and its miner, for a reservation under their rule."""
     samples = tuple(samples)
     _require(len(samples) == PARTITION_COUNT, "Expected 100 centiles")
-    data = b"".join(curve.compute_xonly_pubkey(_scalar(curve, chain, request, i, sample))[0]
-                    for i, sample in enumerate(samples))
+    data = b"".join(curve.compute_xonly_pubkey(_scalar(curve, chain, request, i, sample, owner))[0]
+                    for i, sample in enumerate(samples)) + gaps
     return _public_nodes(data)[1].hex(), data
 
 
@@ -62,7 +71,7 @@ def _witness_points(lift, data):
 
 def check_deposit(curve, report, data):
     tree = _PublicTree(report, data)
-    _witness_points(curve.secp256k1.GE.from_bytes_xonly, data)  # the function: a curve may not be hashable
+    _witness_points(curve.secp256k1.GE.from_bytes_xonly, data[:DEPOSIT_SIZE])  # the function: a curve may not be hashable
     return tree
 
 
@@ -140,7 +149,7 @@ def sign_answer(draw, actor, slot, proofs, sign):
 def answer(curve, draw, actor, slot, samples, sign):
     r = draw.report
     scope = draw.scope(actor, slot)
-    proofs = b"".join(curve.sign_schnorr(_scalar(curve, r.chain, r.request, i, sample), _challenge(scope, i))
+    proofs = b"".join(curve.sign_schnorr(_report_scalar(curve, r, i, sample), _challenge(scope, i))
                       for i, sample in zip(draw.partitions[slot], samples, strict=True))
     return sign_answer(draw, actor, slot, proofs, sign)
 

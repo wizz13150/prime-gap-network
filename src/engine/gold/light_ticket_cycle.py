@@ -15,7 +15,7 @@ from time import monotonic, sleep, time
 from types import SimpleNamespace
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS
-from compact_audit_worker import compact_report_path, read_state
+from compact_audit_worker import GOLD_FLOOR, compact_report_path, read_state
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_dialogue import sign_report_release
 from gold_audit_proof import (CountCommitment, EarlyAuditScope, EarlyGoldAudit, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES,
@@ -32,6 +32,7 @@ from light_work_client import (AHEAD_WORKERS, WorkConnectionError, WorkHeadChang
 from merit_policy import minimum_gap_ratio
 from ticket_start_target import ticket_target
 from native_ticket_job import prepare_native_ticket
+from payable_gaps import report_payable_gaps
 from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
@@ -112,7 +113,7 @@ class TicketTaken(WorkServiceUnavailable):
 
 
 def prepare_inclusion_report(rules, height, historical, *, curve, lease, scientific_root,
-                             completed_centiles, sign, parent=None):
+                             completed_centiles, sign, parent=None, gaps=b""):
     """Offline report boundary shared by Gold and ordinary self-reservations.
 
     Only the active format consumes the private science stream. The returned
@@ -121,7 +122,8 @@ def prepare_inclusion_report(rules, height, historical, *, curve, lease, scienti
     if not rules.autonomous_audits_active(height):
         return historical()
     from autonomous_audits import prepare_report
-    return prepare_report(curve, rules, height, lease, 0, scientific_root, completed_centiles, sign, parent=parent)
+    return prepare_report(curve, rules, height, lease, 0, scientific_root, completed_centiles, sign, parent=parent,
+                          gaps=gaps)
 
 
 def signed_ticket_hour(genesis, proof):
@@ -1346,6 +1348,7 @@ class LightTicketCycle:
                     reserve_next(staged, at_start=True)
                 if (follow_gold_plan and prepared_audit is not None and not self.draining()
                         and getattr(audit_handoff, "autonomous", None) is not None):
+                    audit_handoff.card_searching = True
                     early_lookup = audit_handoff.request_lookup()
 
                     def look_on(first=prepared_audit, searched=searched):
@@ -1369,8 +1372,6 @@ class LightTicketCycle:
                             self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else self._full_hour())
                     try:
                         try:
-                            if extra_looks:
-                                audit_handoff.card_searching = True
                             work, root = self.compute_planned(assignment, run_job, start_closing_check)
                         finally:
                             searched.set()
@@ -1734,6 +1735,7 @@ class LightTicketCycle:
                 submission = prepare_inclusion_report(
                     rules, placement_height, None, curve=self.autonomous_curve, lease=lease,
                     scientific_root=scientific_root, completed_centiles=samples(),
+                    gaps=report_payable_gaps(body["computed"], GOLD_FLOOR) if rules.payable_gaps_carried(lease.issued) else b"",
                     sign=lambda owner, message: self.sign(message))
                 from autonomous_deposit import Deposit
                 deposit = Deposit.read(self.client.genesis, submission.script, self.autonomous_curve,
@@ -2346,6 +2348,9 @@ class LightTicketCycle:
                 and not state.get("staged_parent") and not state.get("gold_stage_attempt")
                 and rules_for(owned.chain).report_audits_from):
             state = self._merge_compact_report(path, state, gold_stage_attempt=True)
+        rosettes = audit_handoff.report_rosettes(path, state, owned) if audit_handoff is not None else ""
+        if rosettes:
+            options["rosettes"] = rosettes
         try:
             staged = self.client.stage_compact_report(anchor, parent, owned, signature, **options)
         except WorkServiceUnavailable:
@@ -2356,7 +2361,11 @@ class LightTicketCycle:
             confirmed = self.client.settled_compact_report(parent, owned.request, owned.owner)
             if confirmed is None:
                 raise
+            if audit_handoff is not None:  # its answer was lost: its near misses may still be here
+                audit_handoff.report_left(path, state, owned, kept=False)
             return {"report_included": True, "confirmed_report": confirmed}, signature
+        if audit_handoff is not None:
+            audit_handoff.report_left(path, state, owned, kept=bool(rosettes and staged.get("rosettes_kept")))
         late_pledge = staged.get("early_pledge")
         if pledge is None and late_pledge is not None:
             reference = epoch_lease_reference(owned.assigned_ticket)
