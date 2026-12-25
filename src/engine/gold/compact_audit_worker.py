@@ -288,6 +288,8 @@ class CompactAuditHandoff:
         # Audits this card holds and has not computed: the node offers them again to their holder.
         self._in_hand = frozenset()  # those of the lookup before the search still held, while look_during_search runs
         self._extra_in_hand = set()  # those of look_during_search, until extra_done
+        self.ticket_ending = False  # set by the ticket loop some seconds before its search ends (look_again)
+        self._given_back = set()  # audits of this ticket left to the cards free before this one (gave_back)
         self._lookup_withdrawn = self._taking = False
         self._held_rebind = None
         self.rebind_wake = Event()
@@ -1433,7 +1435,7 @@ class CompactAuditHandoff:
                 self._take_audits = take if self._lookup_asked_at is None or asked or self.card_searching else 0
                 self._left_audits = self._taking = False
             try:
-                found = self.open_audit_round(self.cycle._ready_head())[:limit]
+                found = self._for_now(self.open_audit_round(self.cycle._ready_head())[:limit])
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
                 prepared.extend(self.taken_ahead(found))
                 passed = {(audit.job.draw.report.identity, audit.job.draw.beacon, audit.slot)
@@ -1511,6 +1513,7 @@ class CompactAuditHandoff:
         from autonomous_rounds import Slot
         kept, idle, warned = [], 1.0, False
         places = {audit_place(audit) for audit in first if isinstance(audit, Slot)}
+        self._given_back.clear()
         try:
             while not cancelled():
                 self._sleep_until_requested(idle * uniform(0.85, 1.15), cancelled)
@@ -1529,7 +1532,7 @@ class CompactAuditHandoff:
                     # ended late, still to compute.
                     self._take_audits = max(0, limit - len(held) - len(self._extra_in_hand))
                 try:
-                    for audit in self.open_audit_round(self.cycle._ready_head()):
+                    for audit in self._for_now(self.open_audit_round(self.cycle._ready_head())):
                         if not isinstance(audit, Slot):
                             continue
                         place = audit_place(audit)
@@ -1557,12 +1560,30 @@ class CompactAuditHandoff:
                         warned = True
         finally:
             self._in_hand = frozenset()
-        return tuple(kept)
+        return self._not_given_back(kept)
 
     def search_over(self):
         """The ticket is computed: the look under way ends now, not at the end of its wait."""
         self.card_searching = False
         self._lookup_wake.set()
+
+    def look_again(self):
+        """The ticket ends within seconds: one more look, for a card that is free soon."""
+        self._lookup_wake.set()
+
+    def _for_now(self, audits):
+        """In the middle of a ticket a card leaves the late audits to the cards free before it (LATE_SECONDS)."""
+        from autonomous_rounds import _mid_ticket
+        return tuple(audit for audit in audits if not getattr(audit, "late", False)) if _mid_ticket(self) else audits
+
+    def gave_back(self, audit):
+        """Its door called this audit late (_keep_ahead): not asked for again as the ticket ends, a look may take it."""
+        self._given_back.add(audit_place(audit))
+
+    def _not_given_back(self, audits):
+        from autonomous_rounds import Slot
+        return tuple(audit for audit in audits if not isinstance(audit, Slot)
+                     or audit_place(audit) not in self._given_back or self.autonomous.holds(self, audit))
 
     def _held(self, audits):
         """Those this card may count on: an autonomous audit only while its door's yes is kept (take_ahead)."""
@@ -1574,6 +1595,7 @@ class CompactAuditHandoff:
         """The audits of the lookup before the ticket to compute after it: those held, then the others where the looks of
         the ticket left a place empty. Never one that a look has taken since: it is computed with the extra ones."""
         from autonomous_rounds import Slot
+        audits = self._not_given_back(audits)
         held = self._held(audits)
         with self._lookup_lock:
             extra = set(self._extra_in_hand)

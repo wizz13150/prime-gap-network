@@ -1315,8 +1315,11 @@ class LightTicketCycle:
                         network.submit(replace_if_lost, next_preparation[0])
                     # Ask the relays for the next ticket's audits now too, while the GPU still
                     # searches, so that the answer is in when the next ticket is ready.
+                    audit_handoff.ticket_ending = True  # an audit taken from now on is computed at once
                     if prepared_audit is None or not prepared_audit.done():
                         early_lookup = audit_handoff.request_lookup()
+                    elif extra_looks and hasattr(audit_handoff, "look_again"):
+                        audit_handoff.look_again()
 
                 def start_closing_check(*, early=False):
                     if not next_preparation or final_validation or stopping():
@@ -1352,7 +1355,7 @@ class LightTicketCycle:
                     reserve_next(staged, at_start=True)
                 if (follow_gold_plan and prepared_audit is not None and not self.draining()
                         and getattr(audit_handoff, "autonomous", None) is not None):
-                    audit_handoff.card_searching = True
+                    audit_handoff.card_searching, audit_handoff.ticket_ending = True, False
                     early_lookup = audit_handoff.request_lookup()
 
                     def look_on(first=prepared_audit, searched=searched):
