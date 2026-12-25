@@ -261,6 +261,7 @@ void took()
     column->addWidget(roomy);
     auto* row = new QHBoxLayout;
     auto* tight = new QPushButton("Refresh");
+    tight->setFixedWidth(tight->fontMetrics().horizontalAdvance("Refresh") + 12);
     row->addWidget(tight);
     row->addStretch(1);
     column->addLayout(row);
