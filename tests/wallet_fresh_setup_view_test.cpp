@@ -19,7 +19,10 @@
 #include <QPixmap>
 #include <QElapsedTimer>
 #include <QThread>
+#include <QToolButton>
 #include <iostream>
+#include <memory>
+#include <optional>
 int main(int argc,char** argv){
  QTemporaryDir temp;if(!temp.isValid())return 2;
  // The suggested node folder follows the user profile: keep it inside this test.
@@ -56,11 +59,12 @@ int main(int argc,char** argv){
  qputenv("APPDATA",QFile::encodeName(root));qputenv("XDG_DATA_HOME",QFile::encodeName(root));qputenv("PGN_HORIZON_HOME",QFile::encodeName(root));
  auto* view=pgn::ui::createWalletCoreView(root,{},true);int called=0;pgn::ui::bindWalletStartupAttention(view,[&called](QString){++called;});view->setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());view->resize(850,650);view->show();app.processEvents();
  auto* pages=view->findChild<QStackedWidget*>("pgn-wallet-pages");auto* create=view->findChild<QPushButton*>("pgn-wallet-create-initial");auto* open=view->findChild<QPushButton*>("pgn-wallet-open-core");
+ auto* coreSettings=view->findChild<QToolButton*>("pgn-wallet-core-disclosure");
  {QElapsedTimer refused;refused.start();auto* status=view->findChild<QLabel*>("pgn-wallet-management-status");
   while(!(status&&status->text().contains("outside the Horizon application folder")&&create&&create->isEnabled())&&refused.elapsed()<8000){app.processEvents();QThread::msleep(5);}
   if(!status||!status->text().contains("outside the Horizon application folder"))return 20;}
  if(called!=1)return 23; // Now the user must act: the Wallet tab is opened once, with the reason.
- if(!view->property("pgn_wallet_setup_required").toBool()||!pages||pages->currentIndex()!=1||!create||!open||!create->isVisible()||!create->isEnabled()||!open->isVisible()||!open->isEnabled()||!view->findChildren<QWizard*>().isEmpty())return 6;
+ if(!view->property("pgn_wallet_setup_required").toBool()||!pages||pages->currentIndex()!=1||!coreSettings||!coreSettings->isChecked()||!create||!open||!create->isVisible()||!create->isEnabled()||!open->isVisible()||!open->isEnabled()||!view->findChildren<QWizard*>().isEmpty())return 6;
  if(QFileInfo::exists(data)||QFileInfo::exists(root+"/data")||QFileInfo::exists(configuration))return 7;
  if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));QPixmap image(view->size());view->render(&image);if(!image.save(QDir(QString::fromLocal8Bit(argv[1])).filePath("wallet-first-run-management.png")))return 9;}
  // An invalid request returns to the same usable management page; verification
@@ -85,5 +89,41 @@ int main(int argc,char** argv){
  wait.restart();while(!create->isEnabled()&&wait.elapsed()<4000){app.processEvents();QThread::msleep(5);}
  if(!create->isEnabled()||panel->setupError().isEmpty())return 15;
  const bool untouched=!QFileInfo::exists(data)&&!QFileInfo::exists(root+"/data")&&!QFileInfo::exists(configuration);delete view;
- if(!untouched)return 8;std::cout<<"PASS fresh startup creates the node in the suggested folder by itself, no wizard; an unusable suggestion keeps Manage wallets with enabled create/open and its reason; invalid setup creates no wallet/config/data\n";
+ if(!untouched)return 8;
+ // Startup selection is read before a node is connected. Create and destroy each view before its queued setup can run.
+ const QString genesis(64,'b');
+ const auto preferenceDir=pgn::wallet::coreRuntimeDirectory(root,true);
+ const auto preferenceFile=QDir(preferenceDir).filePath("wallet-view.json");
+ if(!QDir().mkpath(preferenceDir))return 24;
+ const auto mining=[](const QString&,const QJsonArray&,auto done){done({},"Offline mining fixture");};
+ const auto startShowsMining=[&](bool previousDefault){
+  std::unique_ptr<QWidget> wallet(pgn::ui::createWalletCoreView(root,{},true,mining,previousDefault));
+  const auto* walletPages=wallet->findChild<QStackedWidget*>("pgn-wallet-pages");
+  if(!walletPages||walletPages->currentIndex()!=0)return std::optional<bool>{};
+  return std::optional<bool>{wallet->property("pgn_wallet_showing_mining").toBool()};
+ };
+ if(startShowsMining(true)!=true||startShowsMining(false)!=false)return 25;
+ {
+  std::unique_ptr<QWidget> wallet(pgn::ui::createWalletCoreView(root,{},true,mining,true));
+  auto* selectCore=wallet->findChild<QPushButton*>("pgn-wallet-show-core");
+  auto* selectMining=wallet->findChild<QPushButton*>("pgn-wallet-show-mining");
+  pgn::wallet::CoreRuntime* local=nullptr;
+  for(auto* child:wallet->children())if(auto* candidate=dynamic_cast<pgn::wallet::CoreRuntime*>(child))local=candidate;
+  if(!selectCore||!selectMining||!local||!local->walletManager()->onDisplayedWalletClosed)return 28;
+  selectCore->click();
+  if(wallet->property("pgn_wallet_showing_mining").toBool())return 29;
+  local->walletManager()->onDisplayedWalletClosed();
+  if(!wallet->property("pgn_wallet_showing_mining").toBool()||!selectMining->isChecked())return 30;
+ }
+ pgn::wallet::WalletManager fake([](const QString& method,const QJsonArray&,const QString& name,pgn::wallet::WalletReply done){
+  if(method=="listwallets")done(QJsonArray{"service","Savings"},{});
+  else if(method=="listwalletdir")done(QJsonObject{{"wallets",QJsonArray{QJsonObject{{"name","service"}},QJsonObject{{"name","Savings"}}}}},{});
+  else if(method=="getwalletinfo")done(QJsonObject{{"walletname",name},{"private_keys_enabled",true}},{});
+  else done({},"No additional metadata in fixture");
+ });
+ fake.activate(genesis,"test",data,"service",preferenceFile);fake.setMain("Savings");
+ if(fake.mainWallet()!=QString("Savings")||startShowsMining(true)!=false)return 26;
+ fake.setMiningMain();
+ if(!fake.isMiningMain()||startShowsMining(false)!=true)return 27;
+ std::cout<<"PASS fresh startup, expanded Core setup on failure, and both saved main wallet providers selected before Core connection\n";
 }

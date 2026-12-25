@@ -18,7 +18,7 @@ int main(int argc,char** argv){
  const auto root=cfg.value("application_root").toString(),config=cfg.value("runtime_directory").toString(),data=cfg.value("data_directory").toString();
  const auto bundle=pgn::wallet::readCoreBundle(root,"test");if(!bundle.error.isEmpty()){std::cerr<<bundle.error.toStdString();return 4;}
  pgn::wallet::CoreRuntime runtime(root,nullptr,true,config);pgn::ui::WalletManagementPanel panel(runtime.walletManager());
- panel.present("",{},false);panel.show();
+ panel.present("",{},false);panel.show();panel.showCoreSettings();
  const int seedPort=cfg.value("expected_inbound_port").toInt();
  bool okay=false,stopped=false,ready=false,requesting=false,seedReachable=false;int height=0;QString status;QJsonArray statusHistory;
  runtime.onStatus=[&](const QString& s){status=s;if(statusHistory.isEmpty()||statusHistory.last()!=s)statusHistory.append(s);while(statusHistory.size()>16)statusHistory.removeFirst();};
