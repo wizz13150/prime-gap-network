@@ -26,23 +26,6 @@ inline QString miningGatewayProblem(int status,bool ticket)
  return QString("Gateway %1: %2").arg(status).arg(name);
 }
 
-// A remote miner is reached through a link; its failures carry the computer's name.
-inline QString miningLinkProblem(const QString& computer,const QString& error)
-{
- const auto name=computer.trimmed().isEmpty()?QString("Remote GPU"):computer.trimmed().left(24);
- const auto has=[&error](const char* pattern){
-  return QRegularExpression(pattern,QRegularExpression::CaseInsensitiveOption).match(error).hasMatch();
- };
- if(has("memoryerror|out of memory|paging file"))return "Out of memory";
- if(has("permission denied|authentication|host key|identification has changed"))return name+" refused the key";
- if(has("could not start|still saving"))return name+" miner could not start";
- if(has("identity mismatch"))return name+" GPU engine changed";
- if(has("timed? ?out|not responding"))return name+" not responding";
- if(has("no route|unreachable|getaddrinfo|resolve"))return name+" not reachable";
- if(has("refused"))return name+" refused the connection";
- return name+" link lost";
-}
-
 inline QString miningProblemRead(const QString& reason,bool offline)
 {
  auto text=reason.simplified();

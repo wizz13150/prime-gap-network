@@ -4,7 +4,6 @@
 #include "app/live_gpu_sampler.h"
 #include "app/horizon_user_paths.h"
 #include "app/horizon_startup.h"
-#include "app/horizon_c3_executor.h"
 #include "app/horizon_gold_gateway.h"
 #include "app/horizon_startup_role.h"
 #include "app/horizon_first_run.h"
@@ -14,6 +13,7 @@
 #include "wallet/existing_wallet_discovery.h"
 #include "wallet/managed_core_profile.h"
 #include "app/horizon_light_configuration.h"
+#include "app/horizon_local_worker_profile.h"
 #include "app/horizon_light_social.h"
 #include "app/horizon_light_gateway.h"
 #include "app/horizon_light_status.h"
@@ -26,7 +26,6 @@
 #include "app/horizon_light_worker.h"
 #include "app/horizon_card_workers.h"
 #include "app/horizon_diagnostics.h"
-#include "app/paired_report_retry.h"
 #include "ui/horizon_role_selector.h"
 #include "ui/click_focus.h"
 #include "ui/horizon_light_mining_view.h"
@@ -54,7 +53,6 @@
 #include "mining/cpu_normal_resources.h"
 #include "ui/mining_frame_selection.h"
 #include "mining/network_controller_recovery.h"
-#include "mining/worker_control_arguments.h"
 #include "mining/network_control_phase.h"
 #include <QElapsedTimer>
 #include "ui/vanity_view.h"
@@ -63,10 +61,8 @@
 #include "ui/social_leaderboard_table.h"
 #include <cmath>
 #include "ui/social_access_session.h"
-#include "ui/social_remote_access_signer.h"
 #include "ui/social_display_session.h"
 #include "social/social_configured_mining_identity.h"
-#include "ui/social_remote_name_signer.h"
 #include "social/social_core_service.h"
 #include "social/social_leaderboard.h"
 #include "ui/mining_canvas.h"
@@ -129,9 +125,7 @@
 #include "ui/engine_tools_view.h"
 #include "ui/benchmark_cpu_page.h"
 #include "ui/verification_receipt_view.h"
-#include "ui/local_source_proof_presentation.h"
 #include "verification/local_validator_pins.h"
-#include "verification/source_proof_runtime.h"
 #include "booking/booking_model.h"
 #include "mining/native_bridge.h"
 #include "mining/cpu_inventory_monitor.h"
@@ -140,12 +134,6 @@
 #include "mining/cpu_audit_broker.h"
 #include "mining/source_age.h"
 #include "mining/gap_rate_window.h"
-#include "mining/application_mining_close.h"
-#include "mining/application_mining_start.h"
-#ifdef _WIN32
-#include "mining/native_application_runtime.h"
-#include "mining/native_hardware_monitor.h"
-#endif
 #include "ui/render/mining_status_button.h"
 #include "ui/render/horizon_coin_navigation.h"
 #include "ui/render/horizon_graph_controls.h"
@@ -359,7 +347,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QLabel* inspectRuntimeStatus=nullptr;
  std::function<QJsonObject(const QString&)> showOwned;
  std::function<QJsonObject(const QString&)> startOwned,stopOwned;
- std::function<QJsonObject()> maintenanceOwned,updateOwned;
+ std::function<QJsonObject()> updateOwned;
  std::function<QJsonArray()> captureMiningUpdate;
  std::function<void()> closeOwned;
  auto pendingUpdateResume=std::make_shared<QJsonArray>();
@@ -388,9 +376,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(!socket->canReadLine()){traceOwnedIpc("partial",connection,socket);return;}
    traceOwnedIpc("command",connection,socket);
    const auto command=socket->readLine(64);
-   if(command=="maintenance_close\n"&&maintenanceOwned){
-    const auto response=maintenanceOwned();socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact)+"\n");socket->flush();
-   }else if(command=="update_close\n"&&updateOwned){
+   if(command=="update_close\n"&&updateOwned){
     socket->write(QJsonDocument(updateOwned()).toJson(QJsonDocument::Compact)+"\n");socket->flush();
    }else if(command=="close\n"){
     if(!closeOwned){socket->write("not-ready\n");socket->flush();return;}
@@ -477,8 +463,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(auto* summary=inspectCanvas->window()->findChild<QWidget*>("pgn-session-statistics"))receipt.insert("mining_network_summary",summary->property("pgn_network_summary").toJsonObject());
     for(const auto* name:{"pgn_cpu_validation_result","pgn_cpu_validation_result_saved","pgn_cpu_audit_network_status","pgn_worker_stream_state","pgn_worker_stream_pid","pgn_worker_reconnect_count","pgn_network_desired_on","pgn_worker_stream_bytes","pgn_worker_stream_packets","pgn_worker_stream_phase","pgn_worker_stream_notice","pgn_worker_stream_error","pgn_total_expanded","pgn_total_gpu_state","pgn_total_cpu_state","pgn_cpu_inventory_error","pgn_cpu_card_metrics","pgn_cpu_footer_geometry","pgn_gauge_label_rects","pgn_cpu_memory_pages","pgn_cpu_control_devices"})receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(inspectCanvas->property(name)));
     if(inspectRuntimeStatus)receipt.insert("pgn_runtime_status",inspectRuntimeStatus->text());
-    for(const auto* name:{"pgn_native_runtime_started","pgn_native_inventory_type","pgn_native_inventory_accepted","pgn_native_inventory_error","pgn_native_inventory_lineage","pgn_native_hardware_availability","pgn_native_hardware_notice","pgn_native_source_attempt","pgn_application_close_ready","pgn_application_close_status","pgn_application_start_status","pgn_native_timing_events","pgn_native_timing_bytes","pgn_native_timing_dropped"})
-     receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(inspectCanvas->property(name)));
+    receipt.insert("pgn_application_close_status",QJsonValue::fromVariant(inspectCanvas->property("pgn_application_close_status")));
     for(const auto* name:{"pgn_independent_verification_receipt","pgn_independent_verification_error","pgn_native_display_revision","pgn_native_target_revision","pgn_native_frame_caption","pgn_native_display_min_x","pgn_native_display_max_x","pgn_native_display_min_y","pgn_native_display_max_y","pgn_graph_x_ticks","pgn_graph_y_ticks"})
      receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(inspectCanvas->property(name)));
     for(const auto* name:{"pgn_catalog_total_points","pgn_catalog_time_points","pgn_catalog_undated_points","pgn_native_history_caption","pgn_requested_graph_axis"})
@@ -762,9 +747,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QLabel* roleNotice=nullptr;
  markStartup(3,"Building the interface");
  const bool legacyResidentViewer=startup.developerLegacy&&(startupArguments.contains("--resident-viewer")||startupArguments.contains("--observe-only"));
- QString config=startup.developerLegacy&&argc>2&&!QString::fromLocal8Bit(argv[2]).startsWith("--")?QString::fromLocal8Bit(argv[2]):QString{};
- if(startup.developerLegacy&&config.isEmpty()&&QFile::exists(root+"/evidence/native-transport-recovered-20261012.json"))
-  config=root+"/evidence/native-transport-recovered-20261012.json";
  HorizonMainWindow window;window.setProperty("pgn_startup_profile_state",startup.profileState);window.setProperty("pgn_startup_testnet",testnetMode);window.setProperty("pgn_startup_developer_legacy",startup.developerLegacy);window.setProperty("pgn_startup_root",root);window.setWindowTitle(testnetMode?"PGN Horizon · TESTNET":"PGN Horizon · Prime Gap Network");window.setWindowIcon(QIcon(":/frontier/app-icon.png"));
  window.setProperty("pgn_startup_role",pgn::app::horizonRoleLabel(startupRole.role));
  if(goldOnlyTestnet){
@@ -878,7 +860,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const auto lightGatewayDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/light-gateway");
   if(peerLightMiner)new pgn::app::HorizonLightGateway(&window,root,lightGatewayDirectory,installedGenesis,
       pgn::wallet::managedCoreBundleRoot(root,applicationDirectory),pgn::wallet::defaultCoreDataDirectory(installedGenesis),lightState);
-  const auto pairedExecutor=goldOnlyTestnet?pgn::app::horizonC3Executor(lightState,installedGenesis):std::nullopt;
   const auto lightEnvironment=goldOnlyTestnet
       ?pgn::app::lightLaunchEnvironment(root,installedGenesis,lightState,false,applicationDirectory)
       :QProcessEnvironment{};
@@ -1262,7 +1243,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* lensGraph=pgn::ui::createNumberLensCanvas();
  pgn::ui::bindObservationCatalog(lensGraph,pgn::app::mutableDataRoot(root)+"/runtime/prototype-observations.sqlite");
  pgn::ui::bindNativeCatalog(lensGraph,pgn::app::mutableDataRoot(root)+"/runtime/scientific-history.sqlite");
- // Read the existing ALL archive once even if SSH/control never connects.
+ // Read the existing ALL archive once at startup.
  // This display-only publication cannot open a run or satisfy SOURCE gates.
   pgn::ui::loadNativeArchiveIndex(pgn::app::mutableDataRoot(root)+"/runtime/scientific-history.sqlite",window,[canvas,lensGraph,miningResults](const QJsonObject& packet){
   pgn::ui::presentNativeIndex(canvas,packet);pgn::ui::presentNativeIndex(lensGraph,packet);
@@ -1385,27 +1366,36 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   });
  }
  addTool("Scientific archive · exact source records",lensArchive);
- // CPU inventory is observational. A discovered host cannot start work through this probe.
+ // CPU inventory comes from the bundled local probe.
+ const auto cpuInventoryProgram=pgn::app::localCpuInventoryProgram(applicationDirectory);
+ const auto cpuControllerProgram=pgn::app::localCpuControllerProgram(applicationDirectory);
+ const auto configurationDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("testnet/ui-runtime");
  auto cpuEndpoints=std::make_shared<QList<pgn::mining::CpuInventoryEndpoint>>();
- QFile cpuInventoryProfile(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/cpu-inventory.json");
- if(testnetMode&&cpuInventoryProfile.open(QIODevice::ReadOnly)&&cpuInventoryProfile.size()<=32768){
-  const auto endpoints=QJsonDocument::fromJson(cpuInventoryProfile.readAll()).object().value("endpoints").toArray();
-  if(endpoints.size()<=8)for(const auto& entry:endpoints){const auto object=entry.toObject();pgn::mining::CpuInventoryEndpoint endpoint;
-   endpoint.program=object.value("program").toString();endpoint.expectedHost=object.value("expected_host").toString();
-   for(const auto& argument:object.value("arguments").toArray())endpoint.arguments.append(argument.toString());
-   if(!endpoint.program.isEmpty()&&endpoint.arguments.size()<=32)cpuEndpoints->append(endpoint);
+ if(testnetMode&&QFileInfo(cpuInventoryProgram).isFile()){
+  const auto inventory=pgn::app::readLocalProfileMetadata(QDir(configurationDirectory).filePath("cpu-inventory.json"),32768);
+  const auto endpoints=inventory.value("endpoints").toArray();
+  if(endpoints.size()<=8)for(const auto& entry:endpoints){
+   const auto object=entry.toObject();
+   if(pgn::app::namesLocalEngineProgram(object.value("program").toString(),cpuInventoryProgram)
+      &&pgn::app::localProfileArguments(object.value("arguments").toArray(),32)==QStringList{"--inventory"})
+    cpuEndpoints->append({cpuInventoryProgram,{"--inventory"},object.value("expected_host").toString()});
   }
  }
- if(cpuEndpoints->isEmpty()){
-  const QString localProbe=QCoreApplication::applicationDirPath()+"/EngineRuntime/cpu/_internal/native/horizon-cpu-inventory"
-#ifdef _WIN32
-   ".exe"
-#endif
-   ;
-  if(QFileInfo::exists(localProbe))cpuEndpoints->append({localProbe,{"--inventory"},{}});
- }
- cpuInventoryProfile.close();
+ if(cpuEndpoints->isEmpty()&&QFileInfo::exists(cpuInventoryProgram))
+  cpuEndpoints->append({cpuInventoryProgram,{"--inventory"},{}});
  auto* cpuFleet=new pgn::mining::CpuNormalResources(&window);
+ QList<pgn::mining::CpuControlEndpoint> configuredLocalCpus;
+ if(testnetMode&&QFileInfo(cpuControllerProgram).isFile()){
+  const auto controllers=pgn::app::readLocalProfileMetadata(QDir(configurationDirectory).filePath("cpu-controllers.json"),32768);
+  const auto endpoints=controllers.value("endpoints").toArray();
+  if(endpoints.size()<=8)for(const auto& entry:endpoints){
+   const auto item=entry.toObject();
+   const auto arguments=pgn::app::localCpuControllerArguments(item,applicationDirectory);
+   const auto device=item.value("device_id").toString(),host=item.value("host").toString();
+   if(arguments.isEmpty()||device.isEmpty()||host.isEmpty())continue;
+   configuredLocalCpus.append({cpuControllerProgram,arguments,device,host});
+  }
+ }
  try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(pgn::app::mutableDataRoot(root),installedGenesis,
      startupArguments.contains("--update-healthcheck")||startupArguments.contains("--resume-mining"));}
  catch(const std::exception& error){window.setProperty("pgn_update_resume_error",QString::fromUtf8(error.what()));}
@@ -1439,20 +1429,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by",by},{"error",QString::fromUtf8(error.what())}});
   }
  };
- const bool localCpuOnly=!QFileInfo::exists(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/cpu-controllers.json");
- const auto discoverCpus=[cpuEndpoints,canvas,pgn,cpuFleet,localCpuOnly,root,installedGenesis,&window]{
+ const auto discoverCpus=[cpuEndpoints,canvas,pgn,cpuFleet,hasConfiguredLocalCpu=!configuredLocalCpus.isEmpty(),cpuControllerProgram,root,installedGenesis,&window]{
   for(const auto& endpoint:*cpuEndpoints)pgn::mining::probeCpuInventory(endpoint,&window,
-   [canvas,pgn,cpuFleet,localCpuOnly,root,installedGenesis](const QJsonObject& inventory){
+   [canvas,pgn,cpuFleet,hasConfiguredLocalCpu,cpuControllerProgram,root,installedGenesis](const QJsonObject& inventory){
     pgn::ui::presentCpuInventory(canvas,inventory);pgn->present(pgn::ui::miningCardStates(canvas));
-    if(localCpuOnly){
+    if(!hasConfiguredLocalCpu){
      const auto host=inventory.value("host").toString();
-     const auto program=QCoreApplication::applicationDirPath()+"/EngineRuntime/cpu/horizon-cpu-controller"
-#ifdef _WIN32
-      ".exe"
-#endif
-      ;
      const auto engineState=pgn::wallet::normalEngineStateDirectory(root,installedGenesis);
-     if(QFileInfo::exists(program)&&!engineState.isEmpty()){pgn::mining::CpuControlEndpoint control;control.program=program;control.host=host;control.deviceId="CPU/"+host.toUpper()+"/"+QString::number(inventory.value("processor_group").toInt());control.arguments={"--workspace",engineState+"/cpu-controller/"+QString::number(inventory.value("processor_group").toInt()),"--piece-positions","100000000"};cpuFleet->add(control);}
+     if(QFileInfo::exists(cpuControllerProgram)&&!engineState.isEmpty()){pgn::mining::CpuControlEndpoint control;control.program=cpuControllerProgram;control.host=host;control.deviceId="CPU/"+host.toUpper()+"/"+QString::number(inventory.value("processor_group").toInt());control.arguments={"--workspace",engineState+"/cpu-controller/"+QString::number(inventory.value("processor_group").toInt()),"--piece-positions","100000000"};cpuFleet->add(control);}
     }
    },
    [canvas](const QString& error){canvas->setProperty("pgn_cpu_inventory_error",error);});
@@ -1467,16 +1451,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   QTimer::singleShot(0,&window,[&window,closeOwned,cpuFleet,epoch]{if(epoch==window.property("pgn_worker_close_epoch").toULongLong()&&window.property("pgn_closing").toBool()&&cpuFleet->allStopped())closeOwned();});
  };
  new pgn::ui::MiningWorkerCloseGuard(&window,[cpuFleet,&window]{window.setProperty("pgn_closing",true);return cpuFleet->requestClose();});
- QFile cpuControllers(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/cpu-controllers.json");
- if(testnetMode&&cpuControllers.open(QIODevice::ReadOnly)&&cpuControllers.size()<=32768){
-  const auto endpoints=QJsonDocument::fromJson(cpuControllers.readAll()).object().value("endpoints").toArray();
-  if(endpoints.size()<=8)for(const auto& value:endpoints){const auto item=value.toObject();pgn::mining::CpuControlEndpoint endpoint;
-   endpoint.deviceId=item.value("device_id").toString();endpoint.host=item.value("host").toString();endpoint.program=item.value("program").toString();
-   for(const auto& argument:item.value("arguments").toArray())endpoint.arguments.append(argument.toString());
-   if(!endpoint.program.isEmpty()&&endpoint.arguments.size()<=32)cpuFleet->add(endpoint);
-  }
- }
- cpuControllers.close();
+ for(const auto& endpoint:configuredLocalCpus)cpuFleet->add(endpoint);
  auto* miningWorkspace=new QWidget;auto* miningBox=new QVBoxLayout(miningWorkspace);miningBox->setContentsMargins(0,0,0,0);miningBox->setSpacing(0);
  miningBox->addWidget(tabs,1);
  auto* major=new QStackedWidget;major->setObjectName("pgn-primary-workspaces");major->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);major->addWidget(miningWorkspace);
@@ -1494,18 +1469,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(portableProfile&&!toolsButton->property("pgn_public_audit_address").toString().isEmpty())portableProfile->prepareExisting();
  };
   pgn::ui::WalletAccountRequest protectedWallet;
-  const auto pairedWallet=pairedExecutor?pairedExecutor->wallet(installedGenesis):std::nullopt;
   // Keep the native consent route local once a protected wallet has been seen,
   // even if its key becomes temporarily unavailable before consent is requested.
   const auto protectedWalletSeen=std::make_shared<bool>(false);
-  const auto hasProtectedWallet=[goldOnlyTestnet,protectedWalletSeen,paired=pairedWallet.has_value(),keyFile=QDir(lightState).filePath(
+  const auto hasProtectedWallet=[goldOnlyTestnet,protectedWalletSeen,keyFile=QDir(lightState).filePath(
 #ifdef Q_OS_WIN
       "work-key.dpapi"
 #else
       "work-key.secret-ref"
 #endif
   )]{
-   const bool present=goldOnlyTestnet&&(paired||QFileInfo(keyFile).isFile());
+   const bool present=goldOnlyTestnet&&QFileInfo(keyFile).isFile();
    if(present)*protectedWalletSeen=true;
    return present;
   };
@@ -1516,7 +1490,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     attachAuditIdentity(QJsonObject{{"address",value.toString()},{"genesis",installedGenesis}});
   };
   if(goldOnlyTestnet){
-   auto* wallet=new pgn::app::HorizonLightWallet(&window,root,lightState,installedGenesis,lightEnvironment,pairedWallet);
+   auto* wallet=new pgn::app::HorizonLightWallet(&window,root,lightState,installedGenesis,lightEnvironment);
    if(issuerFreeChain&&useLocalCore)
     wallet->prepareEnvironment=[ownedGatewayDirectory,installedGenesis](QProcessEnvironment& environment){
      (void)pgn::app::preferOwnedGoldWork(environment,ownedGatewayDirectory,installedGenesis);
@@ -1780,13 +1754,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // The protected key mines in every Gold mode, so it also signs the native side of a name link in Full Node.
  // A migrated or newly created key may appear after the Social session was bound.
  // Resolve it when consent is needed. The wallet verifies the exact script and certificate.
- const auto pairedNameWallet=[protectedWallet,protectedWalletSeen,hasProtectedWallet]{
+ const auto protectedNameWallet=[protectedWallet,protectedWalletSeen,hasProtectedWallet]{
   return (*protectedWalletSeen||hasProtectedWallet())?protectedWallet:pgn::ui::WalletAccountRequest{};
  };
  // A Full Node that does not mine has no mining address: its public name rides on an address of its own wallet
  // (label "Horizon Public Name"), read once per wallet binding (9 Dec 2026: Alex's pseudo never showed on ALEX).
  auto nodeName=std::make_shared<QPair<QString,QString>>();auto nodeNameReading=std::make_shared<bool>(false);
- *syncSocial=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,testnetMode,toolsButton,pairedNameWallet,portableProfile,useLocalCore,nodeName,nodeNameReading]{
+ *syncSocial=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,testnetMode,toolsButton,protectedNameWallet,portableProfile,useLocalCore,nodeName,nodeNameReading]{
   if(!socialWeak)return;const auto binding=pgn::ui::walletSocialBinding(inspectWallet);
   const auto profileSlot=portableProfile?portableProfile->binding():QString{};
   const auto wanted=binding+'|'+profileSlot;
@@ -1795,7 +1769,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   if(*socialBinding==wanted&&*socialConnection){if(*accessConnection&&toolsButton->property("pgn_public_mining_genesis").toString()==(*socialConnection)->identity().genesis)(*accessConnection)->ensureNative(toolsButton->property("pgn_public_audit_address").toString());if(*displayConnection&&toolsButton->property("pgn_public_mining_genesis").toString()==(*socialConnection)->identity().genesis)(*displayConnection)->ensureMiningName(toolsButton->property("pgn_public_audit_address").toString());else if(*displayConnection&&useLocalCore&&toolsButton->property("pgn_public_audit_address").toString().isEmpty()){if(nodeName->first==binding&&!nodeName->second.isEmpty())(*displayConnection)->ensureNodeName(nodeName->second);else if(!*nodeNameReading){*nodeNameReading=true;const auto genesis=(*socialConnection)->identity().genesis;pgn::ui::readWalletPublicNameIdentity(inspectWallet,[nodeName,nodeNameReading,binding,genesis](QJsonObject value,QString error){*nodeNameReading=false;if(error.isEmpty()&&value.value("genesis").toString()==genesis)*nodeName={binding,value.value("address").toString()};});}}return;}if(*socialPreparing)return;displayConnection->clear();accessConnection->clear();*socialPreparing=true;const auto e=++*socialEpoch;
   if(*socialConnection){(*socialConnection)->stop();(*socialConnection)->deleteLater();socialConnection->clear();socialWeak->setIdentity({});socialWeak->setProperty("pgn_social_identity",QJsonObject{});}
-  const auto applyIdentity=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,wanted,binding,e,testnetMode,pairedNameWallet,portableProfile,profileSlot](QJsonObject verified,QString error){
+  const auto applyIdentity=[socialConnection,displayConnection,accessConnection,socialBinding,socialPreparing,socialEpoch,socialWeak,inspectWallet,root,wanted,binding,e,testnetMode,protectedNameWallet,portableProfile,profileSlot](QJsonObject verified,QString error){
    *socialPreparing=false;if(!socialWeak||e!=*socialEpoch||pgn::ui::walletSocialBinding(inspectWallet)!=binding||
       (portableProfile&&portableProfile->binding()!=profileSlot)||!error.isEmpty())return;
    const auto address=verified.value("address").toString(),genesis=verified.value("genesis").toString();
@@ -1817,7 +1791,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    auto* service=new pgn::social::CoreSocialService(std::move(context),std::move(crypto),std::move(rpc),outbox,socialWeak.data());*socialConnection=service;*socialBinding=wanted;
    service->leaderboard=[inspectWallet](pgn::social::ReadRequest request,pgn::social::Services::Reply done){QJsonArray args;if(!pgn::social::leaderboardArguments(request,args,true)){done({},"Choose all recorded activity and a valid leaderboard page.");return;}pgn::ui::requestWalletSocial(inspectWallet,"getpgnprofileleaderboard",args,[request,done](QJsonValue value,QString error){if(!error.isEmpty()){done({},error);return;}pgn::social::Snapshot snapshot;const auto failure=pgn::social::decodeLeaderboard(request,value.toObject(),snapshot,true);done(std::move(snapshot),failure);});};
    pgn::social::PublicDisplayRpc displayRpc=[inspectWallet](QString method,QJsonArray args,auto done){pgn::ui::requestWalletDisplayLink(inspectWallet,method,args,std::move(done));};
-   pgn::social::NameLinkWalletSigner displaySigner=[inspectWallet,root,socialConnection,pairedNameWallet,portableProfile,profileSlot,owner=QPointer<pgn::social::CoreSocialService>(service)](pgn::social::Identity identity,pgn::social::NameLinkSide side,QString script,QByteArray source,auto done){
+   pgn::social::NameLinkWalletSigner displaySigner=[inspectWallet,socialConnection,protectedNameWallet,portableProfile,profileSlot,owner=QPointer<pgn::social::CoreSocialService>(service)](pgn::social::Identity identity,pgn::social::NameLinkSide side,QString script,QByteArray source,auto done){
      const auto binding=pgn::ui::walletSocialBinding(inspectWallet);
      const auto current=[inspectWallet,socialConnection,owner,identity,binding,portableProfile,profileSlot]{return owner&&*socialConnection==owner&&owner->identity()==identity&&pgn::ui::walletSocialBinding(inspectWallet)==binding&&(!portableProfile||portableProfile->binding()==profileSlot);};
      if(!profileSlot.isEmpty()&&side==pgn::social::NameLinkSide::Social){
@@ -1829,19 +1803,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       return;
      }
      const bool activity=QJsonDocument::fromJson(source).object()["statement"].toObject()["scope"]==pgn::social::activityProfileScope;
-     const auto sign=[inspectWallet,current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](const QString& walletScript){
-     pgn::ui::signWalletDisplayLink(inspectWallet,walletScript,identity.genesis,side,script,source,[current,owner,root,identity,side,script,source,done,pairedNameWallet,activity](QString signature,QString error){
+     const auto sign=[inspectWallet,current,identity,side,script,source,done,protectedNameWallet,activity](const QString& walletScript){
+     pgn::ui::signWalletDisplayLink(inspectWallet,walletScript,identity.genesis,side,script,source,[current,side,script,source,done,protectedNameWallet,activity](QString signature,QString error){
       if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
       if(error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&side==pgn::social::NameLinkSide::Native){
-       if(const auto wallet=pairedNameWallet()){
+       if(const auto wallet=protectedNameWallet()){
         wallet(activity?"signProfileBinding":"signPublicName",{script,"operator",QString::fromUtf8(source)},[current,done](QJsonValue reply,QString failure){
          if(!current()){done({},"The wallet connection changed; the name confirmation was discarded.");return;}
          done(reply.toObject().value("signature").toString(),std::move(failure));
         });return;
        }
-      }
-      if(!activity&&error=="PGN_NATIVE_CONSENT_OTHER_WALLET"&&(side==pgn::social::NameLinkSide::Native||side==pgn::social::NameLinkSide::Transition)){
-       pgn::ui::requestRemoteNameConsent(owner.data(),pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/worker-stream.json",identity,side,script,source,current,done);return;
       }
       done(signature,error=="PGN_NATIVE_CONSENT_OTHER_WALLET"?QString("This wallet does not own the chat identity."):error);
      });
@@ -1917,13 +1888,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(testnetMode&&!goldOnlyTestnet){
   QFile identityFile(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/mining-address.json");
   if(identityFile.open(QIODevice::ReadOnly)&&identityFile.size()<=8192)attachAuditIdentity(QJsonDocument::fromJson(identityFile.readAll()).object());
-  // Legacy remote profiles already contain the selected mining identity.
+  // An installed local profile may already name the selected mining identity.
   if(toolsButton->property("pgn_public_audit_address").toString().isEmpty()){
-   QFile profile(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/worker-stream.json");
-   const auto genesis=installedGenesis;
-   if(profile.open(QIODevice::ReadOnly)&&profile.size()<=65536){
-    const auto address=pgn::social::configuredMiningAddress(QJsonDocument::fromJson(profile.readAll()).object(),genesis);
-    if(!address.isEmpty())attachAuditIdentity(QJsonObject{{"address",address},{"genesis",genesis}});
+   const auto profile=pgn::app::legacyWorkerMetadata(pgn::app::mutableDataRoot(root));
+   const auto scope=pgn::app::localWorkerExport(profile,pgn::app::localEngineHost(applicationDirectory));
+   if(scope&&scope->genesis==installedGenesis){
+    const auto address=pgn::social::configuredMiningAddress(profile,installedGenesis);
+    if(!address.isEmpty())attachAuditIdentity(QJsonObject{{"address",address},{"genesis",installedGenesis}});
    }
   }
  }
@@ -2047,15 +2018,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!file.open(QIODevice::ReadOnly)||file.size()>65536)return QJsonObject{};
     return QJsonDocument::fromJson(file.readAll()).object();
    };
-   const auto includeWorkspace=[&locations](const QString& label,const QJsonArray& arguments,const QString& flag){
-    for(qsizetype i=0;i+1<arguments.size();++i)if(arguments.at(i).toString()==flag){
-     const auto path=arguments.at(i+1).toString();
-     if(QFileInfo(path).isAbsolute())locations.insert(label,path);
-     return;
-    }
-   };
-   const auto gpu=readSettings("worker-stream.json");
-   includeWorkspace("Configured mining workspace",gpu.value("network_arguments").toArray(),"--state-root");
+   if(const auto gpu=pgn::app::legacyLocalWorkerExport(pgn::app::mutableDataRoot(root));gpu&&gpu->genesis==installedGenesis)
+    locations.insert("Configured mining workspace",gpu->stateRoot);
    if(locations.value("Core data").isEmpty()){
     QFile receipt(QDir(locations.value("Wallet runtime")).filePath("wallet-core.json"));
     if(receipt.open(QIODevice::ReadOnly)&&receipt.size()<=32768){
@@ -2076,10 +2040,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::resolveDiagnosticCoreStorage(locations,notes);
    const auto endpoints=readSettings("cpu-controllers.json").value("endpoints").toArray();
    for(qsizetype i=0;i<qMin(qsizetype{8},endpoints.size());++i){
-    const auto cpu=endpoints.at(i).toObject();
-    const auto program=QFileInfo(cpu.value("program").toString()).baseName();
-    if(program.isEmpty()||program.compare("ssh",Qt::CaseInsensitive)==0)continue;
-    includeWorkspace(QString("Configured CPU workspace %1").arg(i+1),cpu.value("arguments").toArray(),"--workspace");
+    const auto arguments=pgn::app::localCpuControllerArguments(endpoints.at(i).toObject(),application);
+    const auto workspace=pgn::app::localProfileOption(arguments,"--workspace");
+    if(!workspace.isEmpty())locations.insert(QString("Configured CPU workspace %1").arg(i+1),workspace);
    }
    if(!updateState.isEmpty()){
     locations.insert("Update storage",updateState);
@@ -2413,14 +2376,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   notice->setStyleSheet("font:8px monospace;color:#ffad4a;padding:3px 12px;");box->insertWidget(box->count()-1,notice);}
  pgn->present(pgn::ui::miningCardStates(canvas));
  pgn::mining::NativeBridge bridge;
-#ifdef _WIN32
- std::unique_ptr<pgn::mining::NativeApplicationRuntime> nativeRuntime;
- std::unique_ptr<pgn::mining::NativeHardwareMonitor> hardwareMonitor;
-#endif
- std::unique_ptr<pgn::mining::ApplicationMiningClose> applicationClose;
- std::unique_ptr<pgn::mining::ApplicationMiningStart> applicationStart;
- std::unique_ptr<pgn::verification::SourceProofRuntime> proofRuntime;
- const auto proofDisplayRun=std::make_shared<QString>();
  bookings->onDispatch=[&bridge](const QString& id){bridge.dispatch(id);};
  bridge.onDispatch=[bookings,status](const QString&,bool accepted,const QString& detail){bookings->reloadDispatchState();status->setText((accepted?"NEXT LOCAL RANGE SCHEDULED · ":"NEXT RANGE NOT CONFIRMED · ")+detail);};
   bridge.onDevice=[canvas,lensGraph,miningResults,bookings,pgn,benchmark,engineConfiguration](const auto& sample){pgn::ui::presentDevice(canvas,sample);pgn::ui::presentDevice(lensGraph,sample);pgn::ui::presentMiningResultsSource(miningResults,sample);pgn::ui::presentEngineTools(benchmark,sample);pgn::ui::presentEngineTools(engineConfiguration,sample);pgn->present(pgn::ui::miningCardStates(canvas));
@@ -2440,15 +2395,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  bridge.onGap=[canvas](const auto& event){pgn::ui::presentGap(canvas,event);};
  bridge.onControl=[canvas,pgn](const auto& device,const auto& id,bool applied,const auto& detail){pgn::ui::resolveDeviceControl(canvas,device,id,applied,detail);pgn->present(pgn::ui::miningCardStates(canvas));};
  bridge.onStatus=[status](const auto& text){status->setText(text);};
-  bridge.onNativeIndex=[canvas,lensGraph,miningResults,&proofRuntime,proofDisplayRun](const auto& data){
+  bridge.onNativeIndex=[canvas,lensGraph,miningResults](const auto& data){
   pgn::ui::presentNativeIndex(canvas,data);pgn::ui::presentNativeIndex(lensGraph,data);
    pgn::ui::presentMiningResultsIndex(miningResults,data);
-  const auto run=data.value("current").toObject().value("scope").toString();
-  static const QRegularExpression sourceRun("^[0-9a-f]{32}$");
-  if(data.value("complete").toBool()&&!data.value("archive_only").toBool()&&sourceRun.match(run).hasMatch()&&run!=*proofDisplayRun){
-   *proofDisplayRun=run;pgn::ui::presentLocalSourceProofStatus(canvas,{});
-  }
-  if(proofRuntime)proofRuntime->observeNativeIndex(data);
  };
  bridge.onSourceCompletion=[bookings](const auto& receipt,bool reload){bookings->observeSourceCompletion(receipt,reload);};
  bridge.onModuleRegistry=[engineConfiguration](const QJsonObject& packet){pgn::ui::presentEngineModuleRegistry(engineConfiguration,packet);};
@@ -2457,190 +2406,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  bridge.onBatchBegin=[canvas]{pgn::ui::beginHistoryBatch(canvas);};
  bridge.onBatchEnd=[canvas]{pgn::ui::endHistoryBatch(canvas);};
- pgn::ui::bindMiningControls(canvas,[&bridge,&applicationStart](const auto& device,const auto& id,bool enabled){
-  if(applicationStart)applicationStart->control(device,id,enabled);else bridge.control(device,id,enabled);
+ pgn::ui::bindMiningControls(canvas,[&bridge](const auto& device,const auto& id,bool enabled){
+  bridge.control(device,id,enabled);
  });
  if(legacyResidentViewer&&!testnetMode){
   status->setText("OBSERVATION ONLY · saved history preserved · mining controls not attached");
   pgn::ui::bindMiningControls(canvas,{});
- #ifdef _WIN32
-  if(!config.isEmpty()){
-   const auto directory=QFileInfo(pgn::app::mutableDataRoot(root)+"/runtime").absoluteFilePath();
-   const pgn::mining::NativeRuntimePaths paths{QFileInfo(bookings->historyDatabase()).absoluteFilePath(),directory+"/scientific-history.sqlite",directory+"/source-journals",directory+"/engine-modules.sqlite",QStringLiteral("C:\\PGN\\runtime\\current-job\\checkpoint")};
-   const auto systemRoot=qEnvironmentVariable("SystemRoot");
-   const auto transport=pgn::mining::loadNativeRuntimeConfiguration(QFileInfo(config).absoluteFilePath(),QDir::fromNativeSeparators(systemRoot)+"/System32/OpenSSH/ssh.exe",paths);
-   if(transport.available()){
-    hardwareMonitor=std::make_unique<pgn::mining::NativeHardwareMonitor>(transport.configuration->endpoint,&bridge);
-     hardwareMonitor->onAvailability=[hardwareNotice,canvas](bool available,const QString& error){
-     hardwareNotice->setText(available?"REMOTE GPU CONNECTED · READ ONLY":"REMOTE GPU OBSERVATION UNAVAILABLE");
-     hardwareNotice->setToolTip(error);
-      canvas->setProperty("pgn_native_hardware_availability",available);
-      canvas->setProperty("pgn_native_hardware_notice",error);
-    };
-    if(!hardwareMonitor->start())hardwareNotice->setText("REMOTE GPU OBSERVATION NOT ATTACHED");
-   }else hardwareNotice->setText("REMOTE GPU CONFIGURATION UNAVAILABLE · "+transport.error.left(120));
-  }
- #endif
- }
- else if(!testnetMode&&!config.isEmpty()){
-#ifdef _WIN32
-  const QString runtimeDirectory=QFileInfo(pgn::app::mutableDataRoot(root)+"/runtime").absoluteFilePath();
-  const QString checkpointLabel=QStringLiteral("C:\\PGN\\runtime\\current-job\\checkpoint");
-  pgn::mining::NativeRuntimePaths paths{QFileInfo(bookings->historyDatabase()).absoluteFilePath(),
-      runtimeDirectory+"/scientific-history.sqlite",runtimeDirectory+"/source-journals",runtimeDirectory+"/engine-modules.sqlite",checkpointLabel};
-  const auto systemRoot=qEnvironmentVariable("SystemRoot");
-  const auto transport=pgn::mining::loadNativeRuntimeConfiguration(QFileInfo(config).absoluteFilePath(),
-      systemRoot.isEmpty()?QString{}:QDir::fromNativeSeparators(systemRoot)+"/System32/OpenSSH/ssh.exe",paths);
-  canvas->setProperty("pgn_relay_runtime_source","native-in-process");
-  canvas->setProperty("pgn_relay_program",QString{}); // No Node/service fallback.
-  canvas->setProperty("pgn_relay_error",transport.error);
-  if(transport.available()){
-  paths=transport.configuration->paths;
-  canvas->setProperty("pgn_source_only_control",transport.configuration->sourceOnly);
-  try{
-   pgn::mining::NativeApplicationRuntimeConfig runtimeConfig;
-   runtimeConfig.transport=*transport.configuration;runtimeConfig.sourceRegistryDirectory=runtimeDirectory;
-   runtimeConfig.timingAudit=QCoreApplication::arguments().contains("--native-timing-audit");
-   const bool timingAudit=runtimeConfig.timingAudit;
-   nativeRuntime=std::make_unique<pgn::mining::NativeApplicationRuntime>(std::move(runtimeConfig),&bridge);
-   canvas->setProperty("pgn_managed_source_device",nativeRuntime->managedSourceDevice());
-   // Same local resource policy as the qualified finite producer. It does not
-   // define any chain rule. Private one-thread actor, not a backend/process.
-   proofRuntime=std::make_unique<pgn::verification::SourceProofRuntime>(pgn::app::mutableDataRoot(root)+"/runtime/scientific-history.sqlite",
-       pgn::app::mutableDataRoot(root)+"/runtime/native-source-certificates.sqlite",pgn::verification::SourceProofPolicy{4,{{128,32,32},10000},{10002,1048576,32,1}});
-   proofRuntime->setEnabled(false);canvas->setProperty("pgn_cpu_audit_enabled",false);
-  const QPointer<QWidget> proofCanvas(canvas);
-   proofRuntime->onPage=[proofCanvas,proofDisplayRun](const pgn::verification::SourceProofPage& page){
-    if(!proofCanvas)return;
-    const QJsonObject value{{"scope","LOCAL_CERTIFIED_PAIRS_ONLY"},{"run",page.run},
-     {"declared_identity_sha256",page.identitySha256},{"policy_sha256",page.policySha256},
-     {"total",QString::number(page.total)},{"verified",QString::number(page.verifiedTotal)},{"rejected",QString::number(page.rejectedTotal)},
-     {"after_gap_id",QString::number(page.after)},{"source_watermark",QString::number(page.through)},{"more",page.more},
-     {"error",page.cancelled&&page.error.isEmpty()?QStringLiteral("Local proof cancelled without a complete outcome"):page.error},
-     {"worker_observed_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"network_credit",false},{"range_coverage",false}};
-    pgn::ui::presentLocalSourceProofStatus(proofCanvas,pgn::ui::projectLocalSourceProofStatus(*proofDisplayRun,value,proofCanvas->property("pgn_local_source_proof").value<QJsonObject>()));
-   };
-   pgn::ui::addProfileTool(toolsButton,"Retry held local proof worker",[&proofRuntime]{if(proofRuntime)proofRuntime->retry();});
-   if(auto* cpuAudit=pgn::ui::addProfileToggle(toolsButton,"Independent CPU audit",false))QObject::connect(cpuAudit,&QAbstractButton::toggled,&window,[&proofRuntime,canvas](bool enabled){if(proofRuntime)proofRuntime->setEnabled(enabled);canvas->setProperty("pgn_cpu_audit_enabled",enabled);canvas->update();});
-   if(timingAudit){
-    struct AuditBudget {qsizetype bytes{};int events{},dropped{};};
-    const auto budget=std::make_shared<AuditBudget>();
-    nativeRuntime->onTiming=[canvas,budget](const QJsonObject& packet){
-     const auto line=QJsonDocument(packet).toJson(QJsonDocument::Compact);
-     // Diagnostic metadata only. Neither this byte budget nor a dropped
-     // diagnostic event changes RAW admission, source age or close authority.
-     if(budget->events>=64||line.size()>2048||budget->bytes+line.size()+1>49152){
-      ++budget->dropped;canvas->setProperty("pgn_native_timing_dropped",budget->dropped);return;
-     }
-     ++budget->events;budget->bytes+=line.size()+1;
-     canvas->setProperty("pgn_native_timing_events",budget->events);
-     canvas->setProperty("pgn_native_timing_bytes",budget->bytes);
-     canvas->setProperty("pgn_native_timing_dropped",budget->dropped);
-     std::cout<<line.toStdString()<<std::endl;
-    };
-   }
-   nativeRuntime->onStatus=[status](const QString& text){status->setText(text);};
-   nativeRuntime->onPacket=[canvas,hardwareNotice](const QJsonObject& packet){
-    const auto type=packet.value("type").toString();
-    if(type=="native_hardware_availability"){
-     const auto state=packet.value("state").toString();
-     const bool heldDriver=canvas->property("pgn_native_driver_hold").toBool();
-     if(state=="available")canvas->setProperty("pgn_native_driver_hold",false);
-     const auto text=state=="available"?QStringLiteral("GPU DRIVER AVAILABLE"):
-         state=="driver_unavailable"||heldDriver?QStringLiteral("GPU DRIVER UNAVAILABLE"):QStringLiteral("GPU OBSERVATION UNKNOWN");
-     hardwareNotice->setText(text);hardwareNotice->setToolTip(text+'\n'+packet.value("observed_utc").toString()+'\n'+packet.value("error").toString().left(400));
-     hardwareNotice->setStyleSheet(state=="available"?"font:8px monospace;color:#78b9c6;padding:3px 12px;":"font:8px monospace;color:#f6c566;padding:3px 12px;");
-     canvas->setProperty("pgn_native_hardware_availability",packet.toVariantMap());canvas->setProperty("pgn_native_hardware_notice",text);
-    }
-    // Keep the real read-attempt outcome independent of both the shared
-    // status label and the optional, bounded timing trace. It is not Ready.
-    if(type=="native_source_attempt")canvas->setProperty("pgn_native_source_attempt",packet.toVariantMap());
-    if(type=="application_start_inventory"||type=="native_work_boundary_inventory"||type=="application_close_inventory"){
-     canvas->setProperty("pgn_native_inventory_type",type);
-     canvas->setProperty("pgn_native_inventory_accepted",packet.value("accepted").toBool());
-     canvas->setProperty("pgn_native_inventory_error",packet.value("error").toString().left(400));
-     // Retain the bounded verifier receipt, including a precise refusal reason.
-     // Inventory acquisition alone never establishes conserved resume lineage.
-     canvas->setProperty("pgn_native_inventory_lineage",packet.value("snapshot").toObject().value("resume_lineage").toObject().toVariantMap());
-     if(packet.value("retry_read_after_driver_recovery")==true){
-      // Validated full physical inventory, not a rejected vendor CSV frame.
-      // Subsequent UNKNOWN reads do not erase this retained failure reason;
-      // only an actual positive vendor observation clears it.
-      canvas->setProperty("pgn_native_driver_hold",true);hardwareNotice->setText("GPU DRIVER UNAVAILABLE");
-      hardwareNotice->setToolTip(packet.value("error").toString().left(400));
-      hardwareNotice->setStyleSheet("font:8px monospace;color:#f6c566;padding:3px 12px;");
-      canvas->setProperty("pgn_native_hardware_notice",hardwareNotice->text());
-     }
-    }
-   };
-    // The explicit remote runtime determines the checkpoint label; it is never
-    // opened locally or inferred from a packet.
-   applicationClose=std::make_unique<pgn::mining::ApplicationMiningClose>(&window,&app,&bridge,
-        paths.bookingDatabase,paths.checkpointLabel,nullptr,!transport.configuration->sourceOnly);
-   applicationClose->onStatus=[status,canvas,&applicationClose](const QString& text){
-    status->setText(text);
-    canvas->setProperty("pgn_application_close_ready",applicationClose->readyToQuit());
-    // SOURCE refreshes may replace the shared status label. Preserve the
-    // independent close barrier's reason; a fresh inventory is not CloseReady.
-    canvas->setProperty("pgn_application_close_status",text.left(512));
-   };
-   applicationStart=std::make_unique<pgn::mining::ApplicationMiningStart>(&bridge,
-        paths.bookingDatabase,runtimeDirectory,nullptr,paths.checkpointLabel);
-   applicationStart->onStatus=[status,bookings,canvas](const QString& text){bookings->reloadDispatchState();status->setText(text);canvas->setProperty("pgn_application_start_status",text.left(512));};
-   // Same user-only local endpoint and same admitted application start path as
-   // the painted control. No new daemon, SSH shortcut or physical ACK fiction.
-   startOwned=[&](const QString& id){
-    if(!nativeRuntime||nativeRuntime->stopped()||!applicationStart)return QJsonObject{{"request_delivered",false},{"error","Native application unavailable"}};
-    applicationStart->control(nativeRuntime->managedSourceDevice(),id,true);
-    const auto message=applicationStart->status();
-    return QJsonObject{{"request_id",id},{"request_delivered",true},
-        {"status",message},{"scope","DELIVERED_TO_APPLICATION_START_NOT_ADMISSION_OR_PHYSICAL_OWNERSHIP"}};
-   };
-   stopOwned=[&](const QString& id){
-    if(!nativeRuntime||nativeRuntime->stopped()||!applicationStart)return QJsonObject{{"request_delivered",false},{"error","Native application unavailable"}};
-    applicationStart->control(nativeRuntime->managedSourceDevice(),id,false);
-    return QJsonObject{{"request_id",id},{"request_delivered",true},{"status",applicationStart->status()},
-        {"scope","DELIVERED_TO_APPLICATION_STOP_NOT_PHYSICAL_ACK"}};
-   };
-   const QPointer<pgn::mining::NativeApplicationRuntime> runtimeOwner(nativeRuntime.get());
-   const QPointer<pgn::verification::SourceProofRuntime> proofOwner(proofRuntime.get());
-   applicationClose->onDrainBeforeQuit=[runtimeOwner,proofOwner,status](auto done){
-    if(!runtimeOwner)throw std::runtime_error("Native runtime unavailable during observer cleanup");
-    const auto drainNative=[runtimeOwner,status,done=std::move(done)]{
-     if(!runtimeOwner){status->setText("Close held: native owner disappeared during proof drain");return;}
-     if(runtimeOwner->stopped()){done();return;}
-     const auto previous=runtimeOwner->onStopped;
-     runtimeOwner->onStopped=[previous,done]{if(previous)previous();done();};runtimeOwner->stop();
-    };
-    if(!proofOwner||proofOwner->stopped()){drainNative();return;}
-    const auto previous=proofOwner->onStopped;
-    proofOwner->onStopped=[previous,drainNative]{if(previous)previous();drainNative();};proofOwner->stop();
-   };
-   maintenanceOwned=[runtimeOwner,&applicationClose]{
-    // Distinct developer endpoint: stop ONLY this UI's observers/actuation,
-    // never send the normal physical AppClose command. Drain before Quit.
-    if(!runtimeOwner||!applicationClose)return QJsonObject{{"accepted",false},{"error","Owned native observer drain unavailable"}};
-    const auto normalDrain=applicationClose->onDrainBeforeQuit;
-    if(!normalDrain)return QJsonObject{{"accepted",false},{"error","Owned observer drain hook unavailable"}};
-    // Freeze ONLY if requestMaintenanceDetach admits this Idle-phase request.
-    // A refused maintenance request must not disrupt a normal close in flight.
-    applicationClose->onDrainBeforeQuit=[runtimeOwner,normalDrain](auto done){
-     if(!runtimeOwner)throw std::runtime_error("Native observer owner disappeared before maintenance freeze");
-     runtimeOwner->stop();normalDrain(std::move(done));
-    };
-    const bool accepted=applicationClose->requestMaintenanceDetach();
-    applicationClose->onDrainBeforeQuit=normalDrain;
-    return QJsonObject{{"accepted",accepted},{"scope","DEVELOPER_UI_OBSERVER_DETACH_NOT_PHYSICAL_CLOSE_READY"}};
-   };
-   const bool attached=nativeRuntime->start();canvas->setProperty("pgn_native_runtime_started",attached);
-   if(!attached)status->setText("Native runtime attachment refused · no Node/service fallback · no mining started");
-  }
-  catch(const std::exception& error){status->setText("Native runtime unavailable · "+QString::fromUtf8(error.what()).left(300));}
-  }
-  else status->setText("Native transport unavailable · "+transport.error.left(300));
-#else
-  status->setText("Native SOURCE runtime is not qualified on this platform · no Node/service fallback");
-#endif
  }
  if(testnetMode){
   ticketProgressRail->onWorkSelected=[canvas,miningResults,records](const QJsonObject& frame){
@@ -2650,14 +2421,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  if(goldOnlyTestnet){
   const auto& state=lightState;
-  const auto& paired=pairedExecutor;
-  const auto remoteMining=paired?paired->mining(installedGenesis):std::nullopt;
-  auto* lightWorker=new pgn::app::HorizonLightWorker(&window,root,state,installedGenesis,miningToggle,testnetSummary,lightEnvironment,remoteMining);
+  auto* lightWorker=new pgn::app::HorizonLightWorker(&window,root,state,installedGenesis,miningToggle,testnetSummary,lightEnvironment);
   lightWorker->onDiagnostic=flightRecorder.minerHook(canvas);
   lightWorker->onGatewayExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);
   };
-  if(useLocalCore&&!paired){
+  if(useLocalCore){
    lightWorker->beforeLaunch=[&window,installedGenesis,directory=ownedGatewayDirectory,issuerFreeChain](QProcessEnvironment& environment){
     // Plan 81: on an issuer-free chain only this node serves its miner. Wait for it, never mine elsewhere.
     if(issuerFreeChain)
@@ -2667,7 +2436,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return QString{};
    };
   }
-  if(peerLightMiner&&!paired){
+  if(peerLightMiner){
    lightWorker->preparingCheckMs=500;
    lightWorker->beforeLaunch=[installedGenesis,directory=lightGatewayDirectory](QProcessEnvironment& environment){
     return pgn::app::preferLightGateway(environment,directory,installedGenesis)?QString{}:QStringLiteral("Looking for a full node on the network");
@@ -2754,56 +2523,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    }
    lightMining->stop();
   };
-  if(paired)lightWorker->linkName=paired->computer;
   lightWorker->onMessage=[lightMining]{if(lightMining->changed)lightMining->changed();};
   lightWorker->onStopping=[lightMining]{if(lightMining->changed)lightMining->changed();};
-  lightWorker->onObservation=[lightWorker,lightMining,paired,state,installedGenesis](const QJsonObject& data){
+  lightWorker->onObservation=[lightMining](const QJsonObject& data){
    if(data.value("work_role")=="audit"){lightMining->presentAudit(data);return;}
    if(!lightMining->present(data,{})){
     if(lightMining->changed)lightMining->changed();
     return;
    }
-   using Presentation=pgn::ui::HorizonLightMiningPresentation;
-   const auto phase=data.value("phase");
-   if(!paired||(phase!="computed"&&phase!="staged"))return;
-   // The completed report is durable on the paired worker before network publication.
-   const auto ticket=Presentation::nativeTicketId(data.value("ticket_id").toString());
-   if(ticket.isEmpty()||!Presentation::retainedReport(state,installedGenesis,data).isEmpty())return;
-   // Each worker observation reaches this point while the report is not stored yet, and each
-   // fetch starts a remote process on the paired computer. One fetch per ticket at a time;
-   // after a failure the next one waits 1 s, then 2 s, 4 s... up to one minute, with jitter.
-   // Retries stop once the worker shows another ticket (pgn::app::PairedReportRetry).
-   static pgn::app::PairedReportRetry pairedReportRetry;
-   if(!pairedReportRetry.mayFetch(ticket,QDateTime::currentMSecsSinceEpoch()))return;
-   const auto reportCommand=paired->report(ticket);
-   if(!reportCommand)return;
-   // Keeps the fetched report; false when it is not valid for this ticket or cannot be saved.
-   const auto retain=[state,ticket,lightMining,installedGenesis,data](QJsonObject report,QString error){
-     if(!error.isEmpty()||Presentation::reportScope(report,installedGenesis,data).isEmpty())return false;
-     const auto tickets=QDir(state).filePath("tickets");
-     if(QFileInfo(tickets).isSymLink()||QFileInfo(tickets).isJunction())return false;
-     const auto directory=QDir(state).filePath("tickets/"+ticket);
-     if(!QDir().mkpath(directory)||QFileInfo(directory).isSymLink()||QFileInfo(directory).isJunction())return false;
-     const auto payload=QJsonDocument(report).toJson(QJsonDocument::Compact);
-     if(payload.size()>65537)return false;
-     QSaveFile file(QDir(directory).filePath("network-report.json"));
-     if(!file.open(QIODevice::WriteOnly)||file.write(payload)!=payload.size()||!file.commit())return false;
-     const auto current=lightMining->observation();
-     if(current.value("ticket_id")==data.value("ticket_id")&&
-        current.value("request_id")==data.value("request_id")&&
-        current.value("report_root")==data.value("report_root")&&lightMining->changed)
-      lightMining->changed();
-     return true;
-    };
-   const auto fetch=[lightWorker,command=*reportCommand](auto consume){
-    pgn::engine::localRuntimeQuery(lightWorker,command.program,command.arguments,{},consume);
-   };
-   pairedReportRetry.started(ticket);
-   fetch([ticket,retain,lightMining,data](QJsonObject report,QString error){
-    const bool stored=retain(report,error);
-    const bool stillCurrent=lightMining->observation().value("ticket_id")==data.value("ticket_id");
-    pairedReportRetry.finished(ticket,stored,stillCurrent,QDateTime::currentMSecsSinceEpoch());
-   });
   };
   canvas->setProperty("pgn_source_only_control",true);
   canvas->setProperty("pgn_gpu_only_control",true);  // Gold has no CPU controls, even while the GPU worker is unavailable.
@@ -2816,7 +2543,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // Voie B (lot 144, Alex 19 Dec 2026): once worker tickets are live on this chain, every other card switched ON
    // mines too, with its own worker and its own ticket under the same identity. The attached card is worker 0.
    auto* cardWorkers=new pgn::app::HorizonCardWorkers(lightWorker,root,state,installedGenesis);
-   const bool cardWorkersLive=!paired&&issuerFreeChain&&pgn::app::workerTicketsFrom(installedGenesis)>0;
+   const bool cardWorkersLive=issuerFreeChain&&pgn::app::workerTicketsFrom(installedGenesis)>0;
    cardWorkers->environment=[root,installedGenesis,state]{
     return pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
    };
@@ -2912,13 +2639,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    // A saved GPU resume never expires. After 120 s without a GPU it only says so; it is
    // consumed when mining starts, and cancelled by OFF.
-   if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption,device,isPaired=paired.has_value()]{
-    // No GPU after 120 s, or a paired miner whose saved GPU is not its attached one (it never resumes on another GPU):
-    // say so; nothing starts on another GPU.
-    const bool expired=std::any_of(pendingUpdateResume->cbegin(),pendingUpdateResume->cend(),[device,isPaired](const auto& value){
-        const auto choice=value.toObject();
-        return choice.value("kind")=="gpu"&&(device->deviceId.isEmpty()||
-            (isPaired&&choice.value("device").toString().compare(device->deviceId,Qt::CaseInsensitive)!=0));});
+   if(!pendingUpdateResume->isEmpty())QTimer::singleShot(120000,&window,[pendingUpdateResume,status,&window,resumeAfterInterruption,device]{
+    const bool expired=device->deviceId.isEmpty()&&std::any_of(pendingUpdateResume->cbegin(),pendingUpdateResume->cend(),[](const auto& value){
+        return value.toObject().value("kind")=="gpu";});
     if(expired){
      const QString message=resumeAfterInterruption?
          QStringLiteral("The GPU could not resume after Horizon was interrupted. Start it from its card."):
@@ -2975,7 +2698,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    ));
    // On a chain without an issuer the miner creates its own protected key when it starts: waiting for the key
    // here would wait forever after every chain change (Robert, 17 Dec 2026).
-   const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
+   const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!issuerFreeChain]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
    const auto scanInProgress=std::make_shared<bool>(false);
    auto* hardwareTimer=new QTimer(lightWorker);
    hardwareTimer->setInterval(5000);
@@ -2983,22 +2706,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return !alive||alive->property("pgn_closing").toBool()||alive->property("pgn_update_shutdown").toBool()||
            roleTransition->pending(alive->property("pgn_worker_close_epoch").toULongLong());
    };
-   const auto readHardware=[closingForRestart,localHost,usesPairedGpu=paired.has_value(),scanInProgress,lightWorker,cardWorkers,cardWorkersLive,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested]{
+   const auto readHardware=[closingForRestart,localHost,scanInProgress,lightWorker,cardWorkers,cardWorkersLive,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested]{
     if(*scanInProgress||closingForRestart())return;
-    const auto paired=usesPairedGpu?pgn::app::horizonC3Executor(state,installedGenesis):std::nullopt;
-    if(usesPairedGpu&&!paired){
-     pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable","Remote GPU settings missing");
-     return;
-    }
-    const auto hardware=paired?paired->hardware():pgn::app::HorizonC3Command{localHost,{"--hardware"}};
-    const bool remotelyConfigured=paired&&paired->mining(installedGenesis).has_value();
-    if(!QFileInfo(hardware.program).isFile()){
+    if(!QFileInfo(localHost).isFile()){
      pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"host_missing","GPU engine file missing");
      return;
     }
     *scanInProgress=true;
-    pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
-     [closingForRestart,paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested,cardWorkers,cardWorkersLive](QJsonObject value,QString error){
+    pgn::engine::localRuntimeQuery(lightWorker,localHost,{"--hardware"}, {},
+     [closingForRestart,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested,cardWorkers,cardWorkersLive](QJsonObject value,QString error){
       *scanInProgress=false;
       // A late sample belongs to the closing instance. Leave every saved GPU for the next one.
       if(closingForRestart())return;
@@ -3006,29 +2722,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       if(!sample){
        const auto reason=value.value("reason").toString();
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
-         error.isEmpty()?(reason.isEmpty()?QString("No GPU answer from the engine"):reason):
-         paired?pgn::ui::miningLinkProblem(paired->computer,error):error);
+          error.isEmpty()?(reason.isEmpty()?QString("No GPU answer from the engine"):reason):error);
        return;
-      }
-      if(paired){
-       sample->devices.removeIf([&paired](const auto& entry){return entry.deviceId.compare(paired->gpu,Qt::CaseInsensitive)!=0;});
-       for(auto& entry:sample->devices)entry.name+=" · "+paired->computer;
       }
       pgn::ui::presentResources(canvas,*sample);
       pgn::ui::presentBenchmarkResources(benchmark,*sample);
-      if(paired&&!remotelyConfigured){
-       if(sample->devices.isEmpty())
-        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",QString("%1 GPU not detected").arg(paired->computer));
-       else
-        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"monitor_only",
-          QString("GPU telemetry from %1 · monitor only").arg(paired->computer));
-       pgn->present(pgn::ui::miningCardStates(canvas));
-       return;
-      }
       auto environment=pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
-      auto profileGpu=paired?paired->gpu:
-        lightWorker->running()?device->deviceId:pgn::app::lightProfileGpu(environment);
-      if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){
+       auto profileGpu=lightWorker->running()?device->deviceId:pgn::app::lightProfileGpu(environment);
+      if(profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){
        const auto reported=value.value("devices").toArray();
        // Alex, 14 Dec 2026: a GPU is chosen by its UUID, never by its index (indexes change at each reboot).
        // <state>/mining-gpu.txt may name one UUID; otherwise the compatible GPU with the most memory mines.
@@ -3079,7 +2780,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        canvas->setProperty("pgn_managed_source_device",device->deviceId);
        pgn::ui::registerMiningSourceDevice(canvas,device->deviceId);
        // Every local GPU this engine can drive gets a working On/Off button, not only the attached one.
-       if(!paired&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty())for(const auto& row:value.value("devices").toArray()){
+       if(environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty())for(const auto& row:value.value("devices").toArray()){
         const auto adapter=row.toObject();const auto architecture=adapter.value("implementation_architecture").toInt();
         if(architecture==86||architecture==89||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
        }
@@ -3110,13 +2811,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        // The saved GPU is chosen first above; when it is not the attached one it cannot mine here (absent, or an explicit
        // profile names another GPU), and the GPU that was mining resumes on the attached GPU rather than staying off.
        // The GPU that was mining resumes on itself; only when it stays absent from this computer past
-       // 120 s does mining resume on the attached GPU. A paired miner resumes on its own GPU only.
+       // 120 s does mining resume on the attached GPU.
        bool saved=false;
        for(const auto& entry:*pendingUpdateResume){
         const auto choice=entry.toObject();if(choice.value("kind")!="gpu")continue;
         const auto wanted=choice.value("device").toString();
         if(wanted.compare(device->deviceId,Qt::CaseInsensitive)==0){saved=true;break;}
-        if(paired||resumeWindow->elapsed()<120000)continue;
+        if(resumeWindow->elapsed()<120000)continue;
         const auto reported=value.value("devices").toArray();
         if(std::none_of(reported.cbegin(),reported.cend(),[&wanted](const auto& row){
              return row.toObject().value("id").toString().compare(wanted,Qt::CaseInsensitive)==0;})){saved=true;break;}
@@ -3177,9 +2878,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    QObject::connect(hardwareTimer,&QTimer::timeout,lightWorker,readHardware);
    hardwareTimer->start();QTimer::singleShot(0,lightWorker,readHardware);
    // RR: live GPU numbers on screen 01 once per second, display only; the 5 s path above is unchanged.
-   if(!paired)new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
-   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,cardWorkers,cardWorkersLive,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,isPaired=paired.has_value(),
-       localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain,major,walletButton,toolsButton,inspectWallet]
+   new pgn::app::LiveGpuSampler(canvas,[canvas,pgn]{pgn->present(pgn::ui::miningCardStates(canvas));},lightWorker);
+   pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker,cardWorkers,cardWorkersLive,device,pendingControl,requestLightMining,switchTo,switchFrom,switchStarted,switchRun,recordMiningRequested,pendingUpdateResume,state,
+       localWorkKey,needsLocalWallet=!issuerFreeChain,major,walletButton,toolsButton,inspectWallet]
        (const QString& deviceId,const QString& id,bool on,int){
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
      pgn::diagnostics::recordEvent("mining_request_refused",{{"by","device card"},{"reason","no receiving address"}});
@@ -3194,7 +2895,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     static const QRegularExpression gpuUuid(QStringLiteral("\\AGPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"));
     // Voie B: ON on another card mines there too, with its own worker; OFF on it stops only that worker.
     // The attached card keeps every rule below. Before the chain's activation nothing changes (a card switch).
-    if((cardWorkersLive||cardWorkers->contains(deviceId))&&!isPaired&&!device->deviceId.isEmpty()
+    if((cardWorkersLive||cardWorkers->contains(deviceId))&&!device->deviceId.isEmpty()
        &&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
      if(on){
       const auto architecture=canvas->property("pgn_card_architectures").toJsonObject().value(deviceId.toLower()).toInt();
@@ -3245,8 +2946,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       intents.insert(*switchTo,QJsonObject{{"wanted",false}});canvas->setProperty("pgn_update_gpu_intents",intents);
       switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
      }
-     // Best effort and local GPUs only: a paired miner keeps its own choice, and ON never fails on this file (M1 decies).
-     if(!isPaired&&gpuUuid.match(deviceId).hasMatch()){
+     // Best effort: ON never fails on this file (M1 decies).
+     if(gpuUuid.match(deviceId).hasMatch()){
       QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
       if(choice.open(QIODevice::WriteOnly)&&choice.write(deviceId.toLatin1()+"\n")>=0)choice.commit();
      }
@@ -3343,10 +3044,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!lightWorker->running()&&!cardWorkers->anyRunning()){lightWorker->requestStop();return true;}
     pgn::diagnostics::recordEvent("mining_request",{{"on",false},{"by","closing Horizon"}});
     *closing=true;cardWorkers->stopAll();
-    if(lightWorker->running())lightWorker->requestStop(true);
+    if(lightWorker->running())lightWorker->requestStop();
     return false;
    });
-   if(issuerFreeChain&&useLocalCore&&!paired&&gatewayStatus){
+   if(issuerFreeChain&&useLocalCore&&gatewayStatus){
     // Full Node mining uses this worker on both platforms. Wait before
     // requesting a stop, never after the process that opens reports exits.
     new pgn::ui::MiningAuditClose(&window,
@@ -3411,26 +3112,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    recordMiningRequested("device card");
   });
    const auto attachWorker=[&window,closeOwned,&startOwned,&stopOwned,ownedGpuSelected,
-#ifdef _WIN32
-   &bridge,&hardwareMonitor,
-#endif
    canvas,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume,recordMiningRequested](const QJsonObject& profile,QPushButton* miningToggle){
    const auto device=profile.value("gpu_uuid").toString();
    if(device.isEmpty()||gpuControls->contains(device.toLower()))return;
    pgn::ui::registerMiningSourceDevice(canvas,device);
    auto* stream=new QProcess(&window);auto* processDiagnostics=new pgn::ui::MiningProcessDiagnostics(canvas,stream,device);
     processDiagnostics->failure=[canvas,status,ticketProgressRail](const QString& reason){status->setText(reason);pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"miner_failed",reason);};QStringList arguments;for(const auto& value:profile.value("arguments").toArray())arguments.append(value.toString());
-#ifdef _WIN32
-   const auto hardware=profile.value("hardware_endpoint").toObject();
-   if(!hardware.isEmpty()){
-    pgn::mining::SshObservationEndpoint endpoint;
-    endpoint.executable=profile.value("program").toString();endpoint.keyFile=hardware.value("key_file").toString();
-    endpoint.host=hardware.value("host").toString();endpoint.user=hardware.value("user").toString();endpoint.port=quint16(hardware.value("port").toInt());endpoint.hostKeyAlias=hardware.value("host_key_alias").toString();
-    hardwareMonitor=std::make_unique<pgn::mining::NativeHardwareMonitor>(endpoint,&bridge);
-    hardwareMonitor->onAvailability=[hardwareNotice](bool available,const QString& error){hardwareNotice->setText(available?"GPU TELEMETRY CONNECTED":"GPU TELEMETRY UNAVAILABLE");hardwareNotice->setToolTip(error);};
-    hardwareMonitor->start();
-   }
-#endif
    auto* connectionRecovery=new pgn::mining::NetworkControllerRecovery(stream,&window);
    // A transport warning is independent of genuine audit, ticket and control frames.
    auto applyMiningIntent=std::make_shared<std::function<void(bool)>>();
@@ -3442,7 +3129,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    });
    canvas->setProperty("pgn_local_gpu_profiles",gpuControls->size());
    pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready","Prepared; computation waits for user ON");
-   stream->setProgram(profile.value("program").toString());stream->setArguments(pgn::mining::workerControlArguments(stream->program(),arguments));stream->setProcessChannelMode(QProcess::SeparateChannels);
+   stream->setProgram(profile.value("program").toString());stream->setArguments(arguments);stream->setProcessChannelMode(QProcess::SeparateChannels);
    const auto sendPublicProfile=[stream,networkMode,toolsButton]{
     if(!*networkMode||stream->state()!=QProcess::Running||!toolsButton->property("pgn_public_profile_saved").toBool())return;
     // Only the published name goes to the miner (reports carry it), never the text being typed.
@@ -3485,7 +3172,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
    });
    QObject::connect(stream,&QProcess::readyReadStandardError,&window,[stream,status,processDiagnostics]{const auto error=stream->readAllStandardError();if(!error.isEmpty()){processDiagnostics->standardError(error);status->setText(pgn::ui::diagnosticStatusText(QString::fromUtf8(error).right(600)));}});
-   const auto startNetwork=[stream,buffer,profile,cpuFleet,networkMode,pendingNetwork,testnetSummary,connectionRecovery,stopRequested,processDiagnostics]{if(stream->state()!=QProcess::NotRunning)return;connectionRecovery->launching();*stopRequested=!connectionRecovery->wanted();buffer->clear();QStringList args;for(const auto& value:profile.value("network_arguments").toArray())args.append(value.toString());if(args.isEmpty()){testnetSummary->setText("Mining controller is not configured");return;}*networkMode=true;*pendingNetwork=false;cpuFleet->attachMiner(stream);stream->setArguments(pgn::mining::workerControlArguments(stream->program(),args));processDiagnostics->launching("network");stream->start();testnetSummary->setText("Starting · requesting an automatic network ticket");};
+   const auto startNetwork=[stream,buffer,profile,cpuFleet,networkMode,pendingNetwork,testnetSummary,connectionRecovery,stopRequested,processDiagnostics]{if(stream->state()!=QProcess::NotRunning)return;connectionRecovery->launching();*stopRequested=!connectionRecovery->wanted();buffer->clear();QStringList args;for(const auto& value:profile.value("network_arguments").toArray())args.append(value.toString());if(args.isEmpty()){testnetSummary->setText("Mining controller is not configured");return;}*networkMode=true;*pendingNetwork=false;cpuFleet->attachMiner(stream);stream->setArguments(args);processDiagnostics->launching("network");stream->start();testnetSummary->setText("Starting · requesting an automatic network ticket");};
    QObject::connect(stream,&QProcess::finished,&window,[testnetSummary,pgn,canvas,pendingNetwork,startNetwork,miningToggle,networkMode,connectionRecovery,cpuFleet,stream](int,QProcess::ExitStatus){cpuFleet->disconnected(stream);*networkMode=false;if(*pendingNetwork){startNetwork();return;}testnetSummary->setText(connectionRecovery->needsAttention()?QString("Mining controller needs attention · checkpoint retained"):QString("Reconnecting · saved ticket retained"));pgn->present(pgn::ui::miningCardStates(canvas));const QSignalBlocker block(miningToggle);miningToggle->setChecked(false);miningToggle->setEnabled(true);miningToggle->setText("Start mining");});
    *applyMiningIntent=[stream,networkMode,pendingNetwork,startNetwork,testnetSummary,miningToggle,stopRequested,canvas,connectionRecovery,device,processDiagnostics](bool on){
      processDiagnostics->intent(on);
@@ -3559,8 +3246,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      done(reached?QString{}:QString("GPU transition was not confirmed; review the mining card before retrying"));
     });timer->start();
    };
-   pgn::ui::VanityGpuServices vanityGpu;vanityGpu.device=device;vanityGpu.label=profile.value("device_name").toString("Selected GPU");vanityGpu.host=profile.value("local").toBool()?"local":"remote";
-   vanityGpu.sshProgram=profile.value("program").toString();vanityGpu.remoteEndpoint=profile.value("hardware_endpoint").toObject();
+   pgn::ui::VanityGpuServices vanityGpu;vanityGpu.device=device;vanityGpu.label=profile.value("device_name").toString("Selected GPU");
    vanityGpu.state=controlState;
    vanityGpu.pause=[canvas,miningToggle,waitForGpu,controlState](const QString& lease,std::function<void(QString)> done){
     const auto held=canvas->property("pgn_vanity_gpu_lease").toString(),state=controlState();
@@ -3591,7 +3277,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return closeAttempt->requestClose(*networkMode);
    });
    QObject::connect(stream,&QProcess::started,&window,[stream,networkMode,stopRequested,canvas]{canvas->setProperty("pgn_worker_stream_error",QVariant{});if(*networkMode&&*stopRequested)stream->write("{\"action\":\"pause\"}\n");});
-   processDiagnostics->launching("observer");stream->start();hardwareNotice->setText(profile.value("local").toBool()?"LOCAL · OPTIMIZED ENGINE":"REMOTE · OWNED OPTIMIZED ENGINE");status->setText("TESTNET · live worker presentation · Core verifies network state");
+   processDiagnostics->launching("observer");stream->start();hardwareNotice->setText("LOCAL · OPTIMIZED ENGINE");status->setText("TESTNET · live worker presentation · Core verifies network state");
   };
    cpuFleet->onNormalFrame=[canvas,ticketProgressRail](QJsonObject frame){
    canvas->setProperty("pgn_cpu_normal_frame",frame);
@@ -3620,9 +3306,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    });
   };
   QObject::connect(cpuPrepareTimer,&QTimer::timeout,&window,prepareCpu);cpuPrepareTimer->start();QTimer::singleShot(0,&window,prepareCpu);
-  QFile streamProfile(pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime/worker-stream.json");
-  if(streamProfile.open(QIODevice::ReadOnly)&&streamProfile.size()<=32768){
-   const auto profile=QJsonDocument::fromJson(streamProfile.readAll()).object();streamProfile.close();attachWorker(profile,miningToggle);
+  const auto savedWorker=pgn::app::localWorkerLaunchProfile(
+      pgn::app::legacyWorkerMetadata(pgn::app::mutableDataRoot(root)),applicationDirectory,installedGenesis);
+  if(!savedWorker.isEmpty()){
+   attachWorker(savedWorker,miningToggle);
   }else{
    testnetSummary->setText("Complete wallet setup to prepare local mining and auditing");
    pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"waiting_wallet","Complete wallet setup to enable mining");
@@ -3691,17 +3378,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by","closing Horizon"},{"error",QString::fromUtf8(error.what())}});
   }
  });
- QObject::connect(&app,&QCoreApplication::aboutToQuit,&window,[canvas,status]{
+ QObject::connect(&app,&QCoreApplication::aboutToQuit,&window,[status]{
   // A bounded pre-exit receipt; process exit must be observed separately.
   QJsonObject receipt{{"type","pgn_application_about_to_quit"},{"pid",QCoreApplication::applicationPid()},
       {"utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
-      {"native_started",canvas->property("pgn_native_runtime_started").toBool()},
-      {"close_ready",canvas->property("pgn_application_close_ready").toBool()},
       {"status",status->text().left(600)}};
-  if(QCoreApplication::arguments().contains("--native-timing-audit")){
-   for(const auto* name:{"pgn_native_timing_events","pgn_native_timing_bytes","pgn_native_timing_dropped"})
-    receipt.insert(QString::fromLatin1(name),QJsonValue::fromVariant(canvas->property(name)));
-  }
   QFile out;if(out.open(stdout,QIODevice::WriteOnly))out.write(QJsonDocument(receipt).toJson(QJsonDocument::Compact)+"\n");
  });
  // Native history is admitted in one publication batch and painted through

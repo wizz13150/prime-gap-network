@@ -1,8 +1,5 @@
 #pragma once
 
-#include "app/horizon_c3_executor.h"
-#include "mining/network_controller_recovery.h"
-#include "mining/worker_control_arguments.h"
 #include "ui/gateway_exchange_window.h"
 #include "ui/mining_attention_status.h"
 #include <QDateTime>
@@ -21,7 +18,6 @@
 #include <QTimer>
 #include <algorithm>
 #include <functional>
-#include <memory>
 
 namespace pgn::app {
 
@@ -63,24 +59,18 @@ class HorizonLightWorker final : public QObject
 {
 public:
     HorizonLightWorker(QObject* parent, const QString& root, const QString& state, const QString& genesis,
-                       QPushButton* toggle, QLabel* summary, const QProcessEnvironment& environment,
-                       const std::optional<HorizonC3Command>& remote)
-        : QObject(parent), m_state(state), m_remote(remote.has_value()), m_toggle(toggle), m_summary(summary), m_nextEnvironment(environment)
+                       QPushButton* toggle, QLabel* summary, const QProcessEnvironment& environment)
+        : QObject(parent), m_state(state), m_toggle(toggle), m_summary(summary), m_nextEnvironment(environment)
     {
         const auto program = QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
 #ifdef Q_OS_WIN
                                                                ".exe"
 #endif
                                                                ));
-        if (remote) {
-            m_process.setProgram(remote->program);
-            m_process.setArguments(pgn::mining::workerControlArguments(remote->program, remote->arguments));
-        } else {
-            if (!QFileInfo(program).isFile() || !QFileInfo(program).isExecutable()) return;
-            m_process.setProgram(program);
-            m_process.setArguments({QStringLiteral("--state-root"), m_state, QStringLiteral("--genesis"), genesis,
-                                    QStringLiteral("--bundle"), QDir(root).filePath(QStringLiteral("EngineRuntime"))});
-        }
+        if (!QFileInfo(program).isFile() || !QFileInfo(program).isExecutable()) return;
+        m_process.setProgram(program);
+        m_process.setArguments({QStringLiteral("--state-root"), m_state, QStringLiteral("--genesis"), genesis,
+                                QStringLiteral("--bundle"), QDir(root).filePath(QStringLiteral("EngineRuntime"))});
         toggle->show();
         summary->setText(QStringLiteral("Light Miner ready to start"));
         summary->show();
@@ -108,8 +98,6 @@ public:
                     if (exchange && onGatewayExchange) onGatewayExchange(*exchange);
                     continue;
                 }
-                if (m_recovery && packet.value(QStringLiteral("phase")) == QStringLiteral("computing"))
-                    m_recovery->phase(QStringLiteral("Searching"), true);
                 if (onDiagnostic) onDiagnostic(QStringLiteral("packet"), packet);
                 const auto message = packet.value(QStringLiteral("message")).toString();
                 if (!message.isEmpty() && message.size() <= 256 && !m_stopping && !m_draining) m_summary->setText(message);
@@ -138,8 +126,6 @@ public:
             m_stderr = (m_stderr + m_process.readAllStandardError()).right(4096);
             if (onDiagnostic) onDiagnostic(QStringLiteral("exited"), {{"code", code}, {"crashed", status == QProcess::CrashExit},
                 {"asked_to_stop", m_stopping}, {"stderr", QString::fromUtf8(m_stderr.right(1500))}});
-            if (m_recovery && m_requested && !m_stopping &&
-                status == QProcess::NormalExit && code == 255 && interruptedSsh(m_stderr)) return;
             const bool clean = status == QProcess::NormalExit && code == 0;
             const auto detail = m_summary->text();
             if (clean) {
@@ -149,7 +135,7 @@ public:
             }
             const auto problem = exitProblem(detail, code, status);
             // A miner asked to stop after its ticket is never restarted, whatever its end.
-            if (m_requested && !m_stopping && !m_draining && !(code == 255 && refusedSsh(m_stderr))) restartLater(problem);
+            if (m_requested && !m_stopping && !m_draining) restartLater(problem);
             else finish(failurePrefix() + problem);
         });
         m_restart.setSingleShot(true);
@@ -165,22 +151,6 @@ public:
         });
         m_watch.setInterval(3000);
         connect(&m_watch, &QTimer::timeout, this, [this] { showWait(); });
-        if (remote && m_process.arguments() != remote->arguments) {
-            // The worker's process-exit handler classifies the exit before the
-            // shared recovery controller decides whether to reopen transport.
-            m_recovery = std::make_unique<pgn::mining::NetworkControllerRecovery>(&m_process);
-            m_recovery->onWaiting = [this](int delay) {
-                m_reconnecting = true;
-                if (onDiagnostic) onDiagnostic(QStringLiteral("reconnecting"), {{"delay_ms", delay}});
-                m_problem = pgn::ui::miningLinkProblem(linkName, QString::fromUtf8(m_stderr));
-                m_summary->setText(QStringLiteral("%1 · retrying in %2 s").arg(m_problem).arg((delay + 999) / 1000));
-                if (onReconnecting) onReconnecting(delay);
-            };
-            m_recovery->reconnect = [this](bool wanted) {
-                if (wanted && !launch()) finish(QStringLiteral("Light Miner could not start"));
-            };
-            m_recovery->mayReconnect = [this] { return !canReconnect || canReconnect(); };
-        }
     }
 
     bool configured() const { return !m_process.program().isEmpty(); }
@@ -204,13 +174,11 @@ public:
         if (restarting()) return restartNow();
         if (m_reconnecting) return true;
         m_failures = 0;
-        if (m_recovery) m_recovery->intent(true);
         return launch();
     }
 
-    void requestStop(bool detachPairedGpu = false)
+    void requestStop()
     {
-        if (m_recovery) m_recovery->close();
         if (m_reconnecting) {
             finish(QStringLiteral("Light Miner stopped"));
             return;
@@ -222,15 +190,12 @@ public:
         m_toggle->setEnabled(false);
         m_summary->setText(QStringLiteral("Finishing the current Light Miner step"));
         if (onStopping) onStopping();
-        const bool detach = detachPairedGpu &&
-            QFileInfo(m_process.program()).completeBaseName().compare(QStringLiteral("pgn-paired-transport"), Qt::CaseInsensitive) == 0;
-        m_process.write(detach ? "detach\n" : "stop\n");
+        m_process.write("stop\n");
     }
 
     // Off menu, "Stop after the current ticket" (19 Dec 2026): the worker finishes and publishes the ticket in
     // hand, computes the audits it already took, takes nothing new, then ends by itself. "Stop now" stays available.
-    // True only when the request reached the worker: a remote or recovering miner has no drain (Fable audit, B4).
-    bool canDrain() const { return !m_remote && !m_recovery && !m_reconnecting && running() && !m_stopping; }
+    bool canDrain() const { return !m_reconnecting && running() && !m_stopping; }
     bool requestDrain()
     {
         if (!canDrain()) return false;
@@ -250,9 +215,6 @@ public:
     // How often a miner waiting for its own node looks again.
     int preparingCheckMs{3000};
 
-    // The name of the other computer when the miner runs there.
-    QString linkName;
-
     std::function<void()> onFinished;
     // Adjusts the launch environment. A non-empty answer means "not yet": the worker waits and tries again.
     std::function<QString(QProcessEnvironment&)> beforeLaunch;
@@ -270,28 +232,8 @@ public:
 private:
     static QString failurePrefix() { return QStringLiteral("Light Miner needs attention · "); }
 
-    static bool refusedSsh(const QByteArray& stderrTail)
-    {
-        const auto message = stderrTail.toLower();
-        return message.contains("permission denied") || message.contains("host key verification failed") ||
-               message.contains("remote host identification has changed");
-    }
-
-    static bool interruptedSsh(const QByteArray& stderrTail)
-    {
-        const auto message = stderrTail.toLower();
-        if (refusedSsh(message)) return false;
-        for (const auto* reason : {"connection timed out", "connection refused", "connection reset",
-                                   "connection closed", "broken pipe", "no route to host",
-                                   "network is unreachable", "not responding"}) {
-            if (message.contains(reason)) return true;
-        }
-        return false;
-    }
-
     QString startProblem() const
     {
-        if (m_remote) return pgn::ui::miningLinkProblem(linkName, QStringLiteral("could not start"));
         return QFileInfo(m_process.program()).isFile() ? QStringLiteral("Miner could not start") : QStringLiteral("Miner file missing");
     }
 
@@ -318,10 +260,10 @@ private:
         if (message.startsWith(failurePrefix())) {
             const auto detail = message.mid(failurePrefix().size());
             if (detail == QStringLiteral("CalledProcessError")) {
-                const auto reason = m_remote ? QString{} : engineProblem();
+                const auto reason = engineProblem();
                 return reason.isEmpty() ? QStringLiteral("GPU engine crashed") : reason;
             }
-            const auto failure = m_remote ? QJsonObject{} : readLightWorkerFailure(m_state);
+            const auto failure = readLightWorkerFailure(m_state);
             if (failure.value("type") == detail && failure.contains("errno")) {
                 const auto precise = miningProblem(QStringLiteral("errno %1").arg(failure.value("errno").toInt()));
                 if (!precise.startsWith(QStringLiteral("errno"))) return precise;
@@ -330,7 +272,6 @@ private:
         }
         const auto errors = QString::fromUtf8(m_stderr);
         if (errors.contains(QStringLiteral("MemoryError"))) return QStringLiteral("Out of memory");
-        if (m_remote) return pgn::ui::miningLinkProblem(linkName, errors);
         if (status == QProcess::CrashExit) {
             const auto number = QStringLiteral("0x%1").arg(quint32(code), 8, 16, QLatin1Char('0')).toUpper().replace('X', 'x');
             const auto precise = miningProblem(number);
@@ -352,7 +293,7 @@ private:
     // The worker retries a gateway without a word; it only leaves a note on the disk.
     void showWait()
     {
-        if (m_remote || !running() || m_stopping) return;
+        if (!running() || m_stopping) return;
         const auto failure = readLightWorkerFailure(m_state);
         if (!failure.value("retrying").toBool()) return;
         const auto recorded = QDateTime::fromString(failure.value("recorded_utc").toString(), Qt::ISODateWithMs);
@@ -390,7 +331,6 @@ private:
     void restartLater(const QString& problem)
     {
         m_preparing = false;
-        if (m_recovery) m_recovery->close();
         if (m_run.isValid() && m_run.elapsed() >= lastingRunMs) m_failures = 0;
         m_run.invalidate();
         const int delay = int(std::min<qint64>(longestRestartMs, qint64(firstRestartMs) << std::min(m_failures++, 16)));
@@ -406,7 +346,6 @@ private:
     bool restartNow()
     {
         m_restart.stop();
-        if (m_recovery) m_recovery->intent(true);
         if (!launch()) restartLater(startProblem());
         return true;
     }
@@ -433,7 +372,6 @@ private:
         m_toggle->setText(QStringLiteral("Stop Light Miner"));
         m_summary->setText(QStringLiteral("Starting Light Miner"));
         if (onStarted) onStarted();
-        if (m_recovery) m_recovery->launching();
         if (onDiagnostic) onDiagnostic(QStringLiteral("launched"), {{"program", QFileInfo(m_process.program()).fileName()}});
         m_run.start();
         m_launchUtc = m_progressUtc = QDateTime::currentDateTimeUtc();
@@ -444,7 +382,6 @@ private:
 
     void finish(const QString& message)
     {
-        if (m_recovery) m_recovery->close();
         m_restart.stop();
         m_requested = false;
         m_reconnecting = false;
@@ -460,7 +397,6 @@ private:
     }
 
     QString m_state;
-    bool m_remote;
     QPushButton* m_toggle;
     QLabel* m_summary;
     QProcessEnvironment m_nextEnvironment;
@@ -477,7 +413,6 @@ private:
     bool m_requested{false};
     bool m_reconnecting{false};
     bool m_preparing{false};
-    std::unique_ptr<pgn::mining::NetworkControllerRecovery> m_recovery;
 };
 
 } // namespace pgn::app

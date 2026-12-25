@@ -6,7 +6,7 @@
 #include "mining/completion_advance_gate.h"
 #include "mining/source_decimal.h"
 #include "mining/source_queued_identity.h"
-#include "mining/native_finite_device.h"
+#include "mining/finite_science_profile.h"
 #include "booking/booking_store.h"
 #include <QCloseEvent>
 #include <QCoreApplication>

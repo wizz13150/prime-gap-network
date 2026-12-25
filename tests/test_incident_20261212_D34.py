@@ -48,8 +48,12 @@ class Export(unittest.TestCase):
 SOURCE = r"""
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QThread>
 #include <cstdio>
 #ifdef Q_OS_WIN
@@ -76,6 +80,9 @@ QByteArray readFile(const QString& path) {
 
 int main(int argc, char **argv){
     if(argc>1 && QByteArray(argv[1])=="--export-results"){
+        if(argc!=6 || QByteArray(argv[2])!="--state-root" ||
+           QString::fromLocal8Bit(argv[3])!=QDir::current().filePath("retained-results") ||
+           QByteArray(argv[4])!="--genesis" || QByteArray(argv[5])!=QByteArray(64,'a'))return 8;
 #ifdef Q_OS_WIN
         _setmode(_fileno(stdout),_O_BINARY);
 #endif
@@ -91,11 +98,15 @@ int main(int argc, char **argv){
     QApplication app(argc,argv);
     const auto root=QDir::currentPath();
     const auto runtime=root+"/data/testnet/ui-runtime";
-    if(!QDir().mkpath(runtime)) return 3;
+    const auto state=QDir::current().filePath("retained-results");
+    const auto exporter=pgn::app::localEngineHost(QCoreApplication::applicationDirPath());
+    if(!QDir().mkpath(runtime)||!QDir().mkpath(state)||!QDir().mkpath(QFileInfo(exporter).absolutePath())||
+       !QFile::copy(QCoreApplication::applicationFilePath(),exporter))return 3;
     QFile cfg(runtime+"/worker-stream.json");
     const auto bytes=QJsonDocument(QJsonObject{
-        {"program",QCoreApplication::applicationFilePath()},
-        {"network_arguments",QJsonArray{"--network","gold","--state-root",root,"--genesis",QString(64,'a')}}
+        {"local",true},
+        {"program",root+"/retired-image/"+QFileInfo(exporter).fileName()},
+        {"network_arguments",QJsonArray{"--network","gold","--state-root",state,"--genesis",QString(64,'a')}}
     }).toJson();
     if(!cfg.open(QIODevice::WriteOnly)||cfg.write(bytes)!=bytes.size())return 4;
     cfg.close();

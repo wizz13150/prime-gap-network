@@ -1,7 +1,6 @@
 #pragma once
 
 #include "wallet/wallet_refusals.h"
-#include "app/horizon_c3_executor.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -27,9 +26,8 @@ public:
     std::function<void(QProcessEnvironment&)> prepareEnvironment;
 
     HorizonLightWallet(QObject* parent, const QString& root, const QString& state, const QString& genesis,
-                       const QProcessEnvironment& environment,
-                       const std::optional<HorizonC3Command>& paired = {})
-        : QObject(parent), m_paired(paired.has_value()), m_state(state), m_environment(environment)
+                       const QProcessEnvironment& environment)
+        : QObject(parent), m_state(state), m_environment(environment)
     {
         m_process.setProgram(QDir(root).filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
 #ifdef Q_OS_WIN
@@ -39,10 +37,6 @@ public:
         m_process.setProcessEnvironment(environment);
         m_process.setArguments({"--wallet", "--state-root", state, "--genesis", genesis, "--bundle",
                                 QDir(root).filePath("EngineRuntime")});
-        if (paired) {
-            m_process.setProgram(paired->program);
-            m_process.setArguments(paired->arguments);
-        }
         connect(&m_process, &QProcess::started, this, [this] {
             m_process.write(m_message);
             m_process.closeWriteChannel();
@@ -68,7 +62,7 @@ public:
     bool busy() const { return !m_operation.isEmpty(); }
     void observeHead(const QString& tip)
     {
-        if (m_paired || tip.isEmpty() || tip == m_observedHead || afterIdle) return;
+        if (tip.isEmpty() || tip == m_observedHead || afterIdle) return;
         const auto vault = QDir(m_state).filePath(QStringLiteral(
 #ifdef Q_OS_WIN
             "work-key.dpapi"
@@ -153,7 +147,7 @@ private:
         m_operation = operation;
         payload.insert("operation", operation);
         m_message = QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
-        if (prepareEnvironment && !m_paired) {
+        if (prepareEnvironment) {
             auto environment = m_environment;
             prepareEnvironment(environment);
             m_process.setProcessEnvironment(environment);
@@ -175,11 +169,9 @@ private:
         const auto through = summary.value("scanned_through").toInteger(-1);
         const auto height = summary.value("chain_height").toInteger(-1);
         if (method == "getwalletinfo") {
-            const auto protection = m_paired ? tr("Wallet keys protected on the paired computer") :
-                                               tr("Wallet keys protected on this computer");
             const auto status = address.isEmpty() ? tr("Set up a receiving address in Receive.") :
                 through != height ? tr("Reading confirmed wallet activity · %1 / %2 blocks").arg(through).arg(height) :
-                protection;
+                tr("Wallet keys protected on this computer");
             return QJsonObject{{"account_status", status}, {"payment_pending", result.value("pending")}};
         }
         if (method == "getbalances") {
@@ -246,7 +238,6 @@ private:
         else requestSummary();
     }
 
-    const bool m_paired;
     const QString m_state;
     const QProcessEnvironment m_environment;
     QString m_observedHead;

@@ -150,7 +150,7 @@ public:
             env.insert(QStringLiteral("PGN_HORIZON_LIGHT_LOCAL_ARCH"), QString::number(architecture));
             env.insert(QStringLiteral("PGN_HORIZON_LIGHT_WORKER"), QString::number(number));
             env.remove(QStringLiteral("PGN_HORIZON_LIGHT_PROFILE"));  // a profile names one GPU: never another card's
-            auto* worker = new HorizonLightWorker(this, m_root, m_state, m_genesis, toggle, summary, env, std::nullopt);
+            auto* worker = new HorizonLightWorker(this, m_root, m_state, m_genesis, toggle, summary, env);
             const QString id = device;
             worker->onObservation = [this, id](const QJsonObject& packet) { if (onObservation) onObservation(id, packet); };
             worker->onFinished = [this, id] {

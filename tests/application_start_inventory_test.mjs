@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
+import test from 'node:test';import assert from 'node:assert/strict';
 import {applicationStartInventory} from '../tools/application-start-inventory.mjs';import {SerializedMutations} from '../tools/serialized-mutations.mjs';import {ApplicationCloseProtocol} from '../tools/application-close-protocol.mjs';
 // CLOSED: fake observations and the real process-local writer; no relay import.
 const id='12345678-1234-4234-8234-123456789abc',one='11111111-2222-4333-8444-555555555555',two='99999999-2222-4333-8444-555555555555';
@@ -18,9 +18,6 @@ test('malformed correlation, read failures and schema mismatch return correlated
  for(const changed of [{request_id:null},{inventory_id:undefined},{inventory_id:'00000000-0000-0000-0000-000000000000'},{inventory_id:id.toUpperCase()},{action:'start'}]){const result=await applicationStartInventory({...command(one),...changed},options);assert.equal(result.accepted,false);assert.equal(result.snapshot,null);}assert.equal(reads,0);
  let result=await applicationStartInventory(command(one),options);assert.equal(result.accepted,false);assert.equal(result.request_id,id);assert.equal(result.inventory_id,one);assert.match(result.error,/transport unavailable/);
  result=await applicationStartInventory(command(two),{...options,readSnapshot:async()=>({schema:'wrong',owned:false})});assert.equal(result.accepted,false);assert.equal(result.snapshot,null);
-});
-test('actual relay handler transports inventory without consumeSnapshot and before frozen mutation rejection',()=>{
- const source=fs.readFileSync(new URL('../tools/live-client.mjs',import.meta.url),'utf8'),start=source.indexOf("if(command.action==='application_start_inventory')"),guard=source.indexOf('applicationClose.assertAllowed(command.action)');assert.ok(start>0&&start<guard);assert.match(source.slice(start,guard),/readSnapshot:\(\)=>remote\('snapshot'\)/);assert.doesNotMatch(source.slice(start,guard),/consumeSnapshot/);
 });
 test('start inventory exposes exact logical conservation but never invokes a completion finalizer or mutates a cursor',async()=>{
  const writer=new SerializedMutations(),run='a'.repeat(32),snapshot={...raw(),manifest:{run},next_offset:15,pending_bytes:5};let writes=0,cursor=20;

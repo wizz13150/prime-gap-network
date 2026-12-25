@@ -27,7 +27,6 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QCryptographicHash>
-#include <QProcess>
 #include <QElapsedTimer>
 #include <QDateTime>
 #include <QStandardPaths>
@@ -89,17 +88,6 @@ QJsonObject inspect(const QString& prefix,const QString& network="main",const QS
 uint32_t word(const unsigned char* p){return(uint32_t(p[0])<<24)|(uint32_t(p[1])<<16)|(uint32_t(p[2])<<8)|p[3];}
 PV_Point point(CPubKey p){need(p.Decompress(),"Core public point decompression failed");PV_Point out{};for(int i=0;i<8;++i){out.x[i]=word(p.begin()+1+i*4);out.y[i]=word(p.begin()+33+i*4);}return out;}
 
-QString workerDirectory(const QString& id){need(QUuid(id).toString(QUuid::WithoutBraces)==id,"Canonical worker id required");const auto root=QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);need(!root.isEmpty(),"User data folder unavailable");return root+"/PGN/vanity-jobs/"+id;}
-struct WorkerReceipt {
- QString directory;QJsonObject record;
- WorkerReceipt(const QJsonObject& job){directory=workerDirectory(job.value("id").toString());need(!QFileInfo::exists(directory+"/worker.json"),"Worker id already used; preserve previous result");need(QDir().mkpath(directory),"Worker directory unavailable");
-  FILETIME creation{},exit{},kernel{},user{};need(GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user),"Worker identity unavailable");
-  const quint64 birth=(quint64(creation.dwHighDateTime)<<32)|creation.dwLowDateTime;
-  record={{"schema","pgn-vanity-worker-1"},{"pid",QString::number(GetCurrentProcessId())},{"birth",QString::number(birth)},{"state","running"}};write(directory+"/worker.json",compact(record));
- }
- bool stopped()const{return QFileInfo::exists(directory+"/stop.request");}
- ~WorkerReceipt(){try{record["state"]="finished";write(directory+"/worker.json",compact(record));}catch(...){}}
-};
 QJsonArray cpuInventory(){
  DWORD bytes{};GetLogicalProcessorInformationEx(RelationProcessorPackage,nullptr,&bytes);need(bytes&&bytes<=1048576,"CPU inventory unavailable");std::vector<unsigned char> storage(bytes);need(GetLogicalProcessorInformationEx(RelationProcessorPackage,reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(storage.data()),&bytes),"CPU inventory failed");
  DWORD_PTR processMask{},systemMask{};need(GetProcessAffinityMask(GetCurrentProcess(),&processMask,&systemMask),"CPU affinity unavailable");QJsonArray rows;unsigned index{};
@@ -110,7 +98,8 @@ QJsonArray cpuInventory(){
 }
 int duration(const QString& text){bool ok{};const auto value=text.toInt(&ok);need(ok&&QString::number(value)==text&&value>=0&&value<=300,"Duration must be0(continuous) or1..300for qualification");return value;}
 void cpuWorker(const QString& masks,int seconds,const QJsonObject& job){
- need(seconds>=0&&seconds<=300,"Invalid CPU duration");const auto selected=plan(job);const auto seed=pub(job.value("public_seed").toString());const auto available=cpuInventory();quint64 combined{};std::unique_ptr<WorkerReceipt> receipt;if(job.value("remote_worker").toBool())receipt=std::make_unique<WorkerReceipt>(job);if(receipt&&receipt->stopped()){publish({{"status","cancelled"}});return;}
+ need(seconds>=0&&seconds<=300,"Invalid CPU duration");const auto selected=plan(job);const auto seed=pub(job.value("public_seed").toString());const auto available=cpuInventory();quint64 combined{};
+ const auto cancelPath=job.value("cancel_path").toString();
  for(const auto& text:masks.split(',')){bool ok{};const auto mask=text.toULongLong(&ok,16);need(ok&&mask&&QString::number(mask,16)==text,"Canonical CPU mask required");bool found{};for(const auto& row:available)found|=row.toObject().value("mask").toString()==text;need(found&&!(combined&mask),"CPU selection differs from actual topology");combined|=mask;}
  const auto baseText=job.value("step_base").toString("0");bool baseOk{};const auto base=baseText.toULongLong(&baseOk);need(baseOk&&QString::number(base)==baseText&&base<(quint64(1)<<63),"Invalid public step partition");
  const auto requested=job.value("cpu_thread_limit");const unsigned availableThreads=std::popcount(combined);
@@ -131,7 +120,7 @@ void cpuWorker(const QString& masks,int seconds,const QJsonObject& job){
   }catch(...){failed=true;stop=true;}});
  }
  QElapsedTimer notice;notice.start();
- while(!stop&&(seconds==0||clock.elapsed()<qint64(seconds)*1000)){std::this_thread::sleep_for(std::chrono::milliseconds(20));if((receipt&&receipt->stopped())||QFileInfo::exists(job.value("cancel_path").toString())){stop=true;break;}if(notice.elapsed()>=500){publish({{"status","searching"},{"executor","cpu"},{"hashed",QString::number(hashed.load())},{"elapsed_ms",clock.elapsed()}});notice.restart();}}
+ while(!stop&&(seconds==0||clock.elapsed()<qint64(seconds)*1000)){std::this_thread::sleep_for(std::chrono::milliseconds(20));if(QFileInfo::exists(cancelPath)){stop=true;break;}if(notice.elapsed()>=500){publish({{"status","searching"},{"executor","cpu"},{"hashed",QString::number(hashed.load())},{"elapsed_ms",clock.elapsed()}});notice.restart();}}
  stop=true;for(auto& thread:threads)thread.join();need(!failed,"Selected CPU worker failed; no result accepted");
  if(!hit.isEmpty()){hit["hashed"]=QString::number(hashed.load());hit["elapsed_ms"]=clock.elapsed();publish(hit);}else publish({{"status","test_duration_elapsed"},{"hashed",QString::number(hashed.load())},{"elapsed_ms",clock.elapsed()}});
 }
@@ -173,8 +162,10 @@ struct GPU {
 };
 void worker(const QString& dll,const QString& uuid,int seconds,const QJsonObject& job){
  need(seconds>=0&&seconds<=300,"Invalid GPU duration");
+ const auto id=job.value("id").toString();need(QUuid(id).toString(QUuid::WithoutBraces)==id,"Canonical worker id required");
+ const auto cancelPath=job.value("cancel_path").toString();
+ if(QFileInfo::exists(cancelPath)){publish({{"status","cancelled"}});return;}
  GpuDeviceLease gpuLease(uuid,job.value("gpu_lease_file").toString());
- WorkerReceipt receipt(job);if(receipt.stopped()){publish({{"status","cancelled"}});return;}
  const auto selected=plan(job);const auto seed=pub(job.value("public_seed").toString());GPU gpu(dll);
  bool baseOk{};const auto baseText=job.value("step_base").toString("0");const auto stepBase=baseText.toULongLong(&baseOk);need(baseOk&&QString::number(stepBase)==baseText&&stepBase<(quint64(1)<<63),"Invalid GPU public step partition");
  constexpr unsigned count=8192,capacity=count*6;std::vector<PV_Point> points;points.reserve(count);
@@ -184,7 +175,7 @@ void worker(const QString& dll,const QString& uuid,int seconds,const QJsonObject
  std::vector<PV_HashRange> ranges;for(const auto& r:selected.ranges){PV_HashRange v{};std::copy(r.low.begin(),r.low.end(),v.low);std::copy(r.high.begin(),r.high.end(),v.high);ranges.push_back(v);}
  char error[512]{};void* handle{};need(!gpu.create(uuid.toUtf8().constData(),8,128,8,points.data(),&increment,ranges.data(),ranges.size(),capacity,&handle,error,sizeof(error)),error);
  std::unique_ptr<void,decltype(gpu.destroy)> owned(handle,gpu.destroy);std::vector<PV_OrbitMatch> matches(capacity);QElapsedTimer clock,notice;clock.start();notice.start();quint64 hashed{};
- while(seconds==0||clock.elapsed()<qint64(seconds)*1000){if(receipt.stopped()){publish({{"status","cancelled"},{"hashed",QString::number(hashed)}});return;}PV_Result result{};need(!gpu.run(handle,1,matches.data(),capacity,&result,error,sizeof(error)),error);need(!result.overflow&&result.found<=capacity,"GPU result overflow");hashed+=result.hashed;
+ while(seconds==0||clock.elapsed()<qint64(seconds)*1000){if(QFileInfo::exists(cancelPath)){publish({{"status","cancelled"},{"hashed",QString::number(hashed)}});return;}PV_Result result{};need(!gpu.run(handle,1,matches.data(),capacity,&result,error,sizeof(error)),error);need(!result.overflow&&result.found<=capacity,"GPU result overflow");hashed+=result.hashed;
   for(quint64 i=0;i<result.found;++i){const auto& hit=matches[i];const auto projected=encodeHashCandidate(hit.candidate.hash,selected);if(!matchesPattern(selected,projected))continue;const auto expected=DeriveVanityOrbitPublic(seed,stepBase+hit.candidate.slot,hit.endomorphism,hit.negated!=0);need(expected&&point(*expected).x[0]==hit.candidate.point.x[0],"GPU public result mismatch");const auto full=point(*expected);need(!memcmp(&full,&hit.candidate.point,sizeof(full)),"GPU coordinates differ from Core");std::string address;try{address=encodeCandidate(*expected,selected);}catch(const std::invalid_argument&){continue;}need(address==projected,"GPU public hash differs from Core address");if(!verifyCandidate(*expected,selected,address))continue;
    publish({{"status","match"},{"step",QString::number(stepBase+hit.candidate.slot)},{"endomorphism",int(hit.endomorphism)},{"negated",bool(hit.negated)},{"public_key",QString::fromStdString(HexStr(*expected))},{"address",QString::fromStdString(address)},{"hashed",QString::number(hashed)},{"elapsed_ms",clock.elapsed()}});return;
   }
@@ -248,8 +239,6 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);try{ECC_Context e
   publish({{"schema","PGN_PROTECTED_SESSION_V1"},{"network",selected.network},{"session_id",id},{"address",address},{"prefix",job.value("prefix")},{"suffix",job.value("suffix").toString()},{"created",QFileInfo(directory+"/address.json").lastModified().toUTC().toString(Qt::ISODateWithMs)}});return 0;
  }
 
- if(a[1]=="--worker-state"&&a.size()==3){const auto directory=workerDirectory(a[2]);if(!QFileInfo::exists(directory+"/worker.json")){publish({{"status","absent"}});return 0;}auto record=json(read(directory+"/worker.json"));need(record.value("schema")=="pgn-vanity-worker-1","Worker identity unavailable");bool ok{};const auto pid=record.value("pid").toString().toUInt(&ok);need(ok&&pid,"Worker PID invalid");HANDLE handle=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);bool live{};if(handle){FILETIME c{},e{},k{},u{};if(GetProcessTimes(handle,&c,&e,&k,&u)&&WaitForSingleObject(handle,0)==WAIT_TIMEOUT)live=QString::number((quint64(c.dwHighDateTime)<<32)|c.dwLowDateTime)==record.value("birth").toString();CloseHandle(handle);}publish({{"status",live?"running":"finished"},{"id",a[2]}});return 0;}
- if(a[1]=="--cancel-worker"&&a.size()==3){const auto directory=workerDirectory(a[2]);need(QDir().mkpath(directory),"Cancellation directory unavailable");write(directory+"/stop.request","stop\n");publish({{"status","cancel_requested"},{"id",a[2]}});return 0;}
  if(a[1]=="--cpu-worker"&&a.size()==4){std::string line;need(bool(std::getline(std::cin,line))&&line.size()<=16384,"Bounded public CPU job required");cpuWorker(a[2],duration(a[3]),json(QByteArray::fromStdString(line)));return 0;}
  if(a[1]=="--plan"&&(a.size()>=3&&a.size()<=5)){publish(inspect(a[2],a.size()>=4?a[3]:QString("main"),a.size()==5?a[4]:QString{}));return 0;}
  if(a[1]=="--prepare"&&(a.size()>=4&&a.size()<=6)){const auto network=a.size()>=5?a[4]:QString("main");const auto suffix=a.size()==6?a[5]:QString{};const auto inspected=inspect(a[3],network,suffix);const auto base=QDir::cleanPath(a[2]);need(QFileInfo(base).isAbsolute(),"Absolute local session directory required");need(QDir().mkpath(base),"Local session directory unavailable");const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);need(QDir(base).mkdir(id),"New unique key session directory unavailable");const auto directory=base+"/"+id;CKey seed;seed.MakeNewKey(true);seal(directory+"/seed.dpapi",seed);QJsonObject job{{"schema","pgn-vanity-public-job-3"},{"network",network},{"hrp",inspected.value("hrp")},{"id",id},{"prefix",a[3]},{"suffix",suffix},{"version",inspected.value("version")},{"public_seed",QString::fromStdString(HexStr(seed.GetPubKey()))}};write(directory+"/public.json",compact(job));QJsonObject ready{{"status","prepared"},{"directory",directory},{"job",job},{"network_active",false}};const auto selected=plan(job);std::string address;try{address=encodeCandidate(seed.GetPubKey(),selected);}catch(const std::invalid_argument&){}if(!address.empty()&&verifyCandidate(seed.GetPubKey(),selected,address))ready.insert("local_match",QJsonObject{{"status","match"},{"step","0"},{"endomorphism",0},{"negated",false},{"public_key",QString::fromStdString(HexStr(seed.GetPubKey()))},{"address",QString::fromStdString(address)}});publish(ready);return 0;}

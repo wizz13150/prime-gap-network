@@ -11,6 +11,7 @@
 #include <QSaveFile>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QDateTime>
 #include <QVariant>
 #include <algorithm>
@@ -35,7 +36,6 @@ void resolveDeviceControl(QObject *canvas,QString,QString,bool ok,QString reason
 void presentMiningStartup(QObject *canvas,int,QString kind,QString){
  canvas->setProperty("startup",kind);
 }
-QString miningLinkProblem(QString,QString error){return error;}
 }
 
 qint64 nowMs=0;
@@ -58,7 +58,6 @@ struct Box: QObject{
 struct Process{
  bool available=true, live=false;
  QProcessEnvironment env;
- QString remote;
  QStringList launches, architectures;
  int stops=0;
  QProcess::ProcessState state()const{return live?QProcess::Running:QProcess::NotRunning;}
@@ -68,32 +67,28 @@ struct Process{
     if(live)throw std::runtime_error("double launch");
     QString id=env.value("PGN_HORIZON_LIGHT_LOCAL_GPU");
     if(id.isEmpty()) id=pgn::app::lightProfileGpu(env);
-    if(id.isEmpty()) id=remote;
     launches.push_back(id);
     architectures.push_back(env.value("PGN_HORIZON_LIGHT_LOCAL_ARCH"));
     live=true;
  }
- void write(QByteArray data){ if(data!="stop\n")throw std::runtime_error("unexpected IPC");++stops;}
+ qint64 write(QByteArray data){ if(data!="stop\n")throw std::runtime_error("unexpected IPC");++stops;return data.size();}
 };
-struct Recovery{void close(){} void intent(bool){} void launching(){}};
 struct Worker{
  Process m_process;
  QString m_state,m_problem;
  Box toggle,summary;
  Box *m_toggle=&toggle,*m_summary=&summary;
- bool m_stopping=false,m_requested=false,m_reconnecting=false,m_preparing=false,discardLine_=false;
+ bool m_stopping=false,m_draining=false,m_requested=false,m_reconnecting=false,m_preparing=false,discardLine_=false;
  Timer m_restart,m_watch,m_countdown,m_run;
  QDateTime m_launchUtc,m_progressUtc;
  int m_failures=0,preparingCheckMs=3000,lastingRunMs=120000,longestRestartMs=60000,firstRestartMs=2000;
  QProcessEnvironment m_nextEnvironment;
  QByteArray m_stderr;
- Recovery* m_recovery=nullptr;
  std::function<void()> onStopping,onFinished,onMessage,onStarted;
  std::function<void(int)> onReconnecting;
  std::function<QString(QProcessEnvironment&)> beforeLaunch;
  std::function<void(QString,QJsonObject)> onDiagnostic;
  QString exitProblem(QString,int,QProcess::ExitStatus){return "test failure";}
- bool refusedSsh(QByteArray){return false;}
  QString failurePrefix(){return "failed ";}
  void exited(int code,QProcess::ExitStatus status){
    //@finished
@@ -102,9 +97,16 @@ struct Worker{
  void showCountdown(){}
  //@worker
 };
-struct FrontierResourceDevice {QString deviceId;};
+struct FrontierResourceDevice {QString deviceId,name;};
 struct Sample {QList<FrontierResourceDevice> devices;};
-struct Paired {QString gpu,computer;};
+struct CardWorkers {
+ bool running(const QString&)const{return false;}
+ bool contains(const QString&)const{return false;}
+ QString rememberedAttached()const{return {};}
+ void rememberAttached(const QString&){}
+ QString start(const QString&,int){return {};}
+ void stop(const QString&){}
+};
 struct Mining {std::function<void()> changed; bool pending(){return false;} bool due(qint64){return false;}};
 int main(int argc,char** argv){
  QCoreApplication app(argc,argv);
@@ -128,9 +130,9 @@ int main(int argc,char** argv){
   f.write(QJsonDocument(QJsonObject{{"schema","PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1"},
    {"gpu",conf["profile"]},{"architecture",86}}).toJson());
  }
- std::optional<Paired> paired;
- if(conf.contains("paired"))paired=Paired{conf["paired"].toString(),"peer"};
- bool isPaired=paired.has_value(),resumeAfterInterruption=false;
+ const bool resumeAfterInterruption=false;
+ const bool cardWorkersLive=false;
+ auto cardWorkers=std::make_shared<CardWorkers>();
  QWidget window, surface;
  auto canvas=&surface;
  auto device=std::make_shared<FrontierResourceDevice>();
@@ -143,7 +145,6 @@ int main(int argc,char** argv){
  Worker testWorker;
  auto lightWorker=&testWorker;
  testWorker.m_state=state;
- if(paired)testWorker.m_process.remote=paired->gpu;
  bool wait=false;
  testWorker.beforeLaunch=[&](auto&){return wait?QString("wait"):QString{};};
  testWorker.onReconnecting=[&](int delay){

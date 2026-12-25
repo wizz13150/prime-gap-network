@@ -198,7 +198,7 @@ public:
  bool import(const QString& path){if(!imported_){status_->setText("Profile import is available in Engine Configuration only.");return false;}QString error;const auto input=readSmall(path,error);
   if(input.value("schema").toString()!="pgn-source-profile-v1"||!input.value("profile").isObject()){status_->setText("Profile import rejected: "+(error.isEmpty()?QString("Expected pgn-source-profile-v1"):error));return false;}
   // Whitelist data fields; imported executable paths, process identities and
-  // SSH credentials can never become a runtime command or an applied setting.
+  // Credentials can never become a runtime command or an applied setting.
   const auto source=input.value("profile").toObject();importedProfile_={};
   for(const auto* key:{"engine","profile","version","gpu_uuid","gpu_name","start","end","number_bits","engine_artifact_sha256","source_observed_utc"})if(source.contains(key))importedProfile_.insert(key,source.value(key));
   imported_->setRowCount(0);for(auto i=importedProfile_.begin();i!=importedProfile_.end();++i)row(imported_,{i.key(),profileText(i.key(),importedProfile_)});

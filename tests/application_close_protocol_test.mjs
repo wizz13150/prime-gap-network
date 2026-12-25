@@ -95,12 +95,8 @@ test('a failed in-flight operation cannot strand the freeze barrier or manufactu
  assert.deepEqual(Object.keys(ack).sort(),['accepted','request_id','type']);assert.equal(protocol.frozen,true);assert.throws(()=>protocol.run('advance',()=>{}),/freeze/);await protocol.run('stop',()=>{});
 });
 
-test('live relay uses the freeze for automatic/queued admissions without importing or executing the relay',()=>{
- const source=fs.readFileSync(new URL('../tools/live-client.mjs',import.meta.url),'utf8');
- assert.match(source,/applicationClose\.run\('advance'/);assert.match(source,/applicationClose\.run\('dispatch'/);assert.match(source,/if\(autoAdvance&&!autoPaused&&!applicationClose\.frozen/);
- assert.match(source,/enabled:autoAdvance&&allowAdvance&&!applicationClose\.frozen/);assert.match(source,/readSnapshot:\(\)=>remote\('snapshot'\),readFiniteSnapshot:\(\)=>remoteFiniteDevice\('snapshot'\)/);
+test('close protocol helper leaves source ingestion and process supervision to its caller',()=>{
  const helper=fs.readFileSync(new URL('../tools/application-close-protocol.mjs',import.meta.url),'utf8');assert.doesNotMatch(helper,/consumeSnapshot|execFile|spawn\(|setInterval|SIGTERM/);
- assert.match(source,/SELECT source,offset,run FROM cursors WHERE source=\?/);assert.match(source,/fs\.lstatSync\(mirror\.file\(sourceRun\)\)/);
 });
 
 test('final run conservation reads an exact real temporary SQLite cursor and existing mirror; no missing-row default0',()=>{

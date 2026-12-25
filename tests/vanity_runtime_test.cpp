@@ -1,6 +1,6 @@
 #include "ui/vanity_runtime.h"
-#include "mining/ssh_snapshot_transport.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QTemporaryDir>
 #include <iostream>
 #include <functional>
@@ -33,14 +33,12 @@ int main(int argc,char** argv){
   wrong=profile;wrong.insert("executable","../"+name);write(temp.path()+"/"+name,inert);save(wrong,descriptor);rejects([&]{pgn::ui::loadVanityRuntime(root,data,root);});
   wrong=profile;wrong.insert("local_gpu_module","../../external.dll");save(wrong,descriptor);rejects([&]{pgn::ui::loadVanityRuntime(root,data,root);});
   save(profile,descriptor);save(QJsonObject{{"schema","invalid"}},data+"/vanity-runtime.json");rejects([&]{pgn::ui::loadVanityRuntime(root,data,root);});require(QFile::remove(data+"/vanity-runtime.json"),"Fixture remove failed");
-  auto remote=profile;remote.insert("remote_executable","D:/Compute/vanity/"+name);remote.insert("remote_gpu_module","D:/Compute/vanity/pgn-vanity-gpu.dll");save(remote,descriptor);require(!pgn::ui::loadVanityRuntime(root,data,root).value("remote_executable").toString().isEmpty(),"Generic remote host path was refused");
-  for(const auto& path:{QString("D:/Compute/../vanity/")+name,QString("D:/Compute/vanity/")+name+";echo",QString("D:/Compute/vanity/")+name+"\n"}){wrong=remote;wrong.insert("remote_executable",path);save(wrong,descriptor);rejects([&]{pgn::ui::loadVanityRuntime(root,data,root);});}
-  const auto key=temp.path()+"/test-key";write(key,"INERT");
-  pgn::mining::SshObservationEndpoint endpoint;endpoint.executable=QCoreApplication::applicationFilePath();endpoint.keyFile=key;endpoint.host="worker.example";endpoint.user="miner";endpoint.port=2222;endpoint.hostKeyAlias="qualified-worker";
-  const auto command=pgn::mining::makeSshConnectionCommand(endpoint,"D:/Compute/vanity/"+name+" --cpu-inventory");
-  require(command.arguments.contains("worker.example")&&command.arguments.contains("2222")&&command.arguments.contains("miner")&&command.arguments.contains("HostKeyAlias=qualified-worker")&&command.arguments.contains("StrictHostKeyChecking=yes"),"SSH endpoint was not preserved");
-  endpoint.host="-oProxyCommand=bad";rejects([&]{pgn::mining::makeSshConnectionCommand(endpoint,"status");});endpoint.host="worker.example";
-  rejects([&]{pgn::mining::makeSshConnectionCommand(endpoint,"status\nother");});
-  std::cout<<"PASS "<<checks<<" portable deployment and generic SSH checks; inert files only, no key generation/GPU/Core/network execution\n";return 0;
+  auto legacy=profile;
+  legacy.insert("remote_executable", "retired-executable");
+  legacy.insert("remote_gpu_module", "retired-module");
+  legacy.insert("remote_endpoint", QJsonObject{{"host", "retired-worker"}});
+  save(legacy,descriptor);
+  require(pgn::ui::loadVanityRuntime(root,data,root)==resolved,"Legacy runtime changed the local deployment");
+  std::cout<<"PASS "<<checks<<" portable local deployment checks with inert files\n";return 0;
  }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -69,6 +69,7 @@ CPP = r"""
 #include "ui/public_profile_button.h"
 #include "app/horizon_user_paths.h"
 #include "app/horizon_light_public_name.h"
+#include "app/horizon_local_worker_profile.h"
 #include "social/social_configured_mining_identity.h"
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -102,17 +103,17 @@ static void store(const QString& path,const QJsonObject& object) {
 static QJsonObject delayed(const QString& mode) {
     QTemporaryDir tmp;
     need(tmp.isValid(),"private state");
-    const auto root=tmp.path(),lightState=root;
+    const auto root=tmp.path(),lightState=root,applicationDirectory=root;
     const auto runtime=pgn::app::mutableDataRoot(root)+"/testnet/ui-runtime";
     need(runtime.startsWith(root+"/")&&QDir().mkpath(runtime),"temporary data root");
     const bool testnetMode=true,goldOnlyTestnet=!mode.startsWith("legacy");
     const QString installedGenesis(64,'a');
-    const std::optional<int> pairedWallet=mode=="paired"?std::optional<int>(1):std::nullopt;
-    if(mode.contains("Cache")||mode=="paired")
+    if(mode.contains("Cache"))
         store(runtime+"/mining-address.json",{{"genesis",installedGenesis},{"address",retired}});
     if(mode.contains("Worker"))
-        store(runtime+"/worker-stream.json",{{"miner_address",retired},
-              {"network_arguments",QJsonArray{"--miner",retired,"--genesis",installedGenesis}}});
+        store(runtime+"/worker-stream.json",{{"miner_address",retired},{"local",mode!="legacyRemoteWorker"},
+              {"program",pgn::app::localEngineHost(applicationDirectory)},
+              {"network_arguments",QJsonArray{"--network","--state-root",root,"--miner",retired,"--genesis",installedGenesis}}});
     const auto available=[&]{
         // A zero-byte presence marker, never read. No private key or account.
 #ifdef Q_OS_WIN
@@ -319,7 +320,7 @@ int main(int argc,char** argv){
     bool initial=QString::fromLocal8Bit(argv[1])=="first";
     if(initial){
         isolate("identity");
-        for(const QString mode:{"late","ready","readyCache","lateWorker","paired","legacyCache","legacyWorker"})
+        for(const QString mode:{"late","ready","readyCache","lateWorker","legacyCache","legacyWorker","legacyRemoteWorker"})
             out[mode]=delayed(mode);
     }
     for(const QString scenario:{"automatic","declined","accepted"})

@@ -140,7 +140,7 @@ void cli(const QString& program){
 }
 void realAdmission(){
     Fixture f;enroll(f);SourceHistory history(f.database);SourceMirror mirror(f.temp.path());NativeObservationSession session(history,mirror,device);
-    SshObservationFrame frame;frame.offset=f.prefix.size();frame.nextOffset=f.prefix.size();frame.pendingBytes=qint64(0);
+    NativeObservationFrame frame;frame.offset=f.prefix.size();frame.nextOffset=f.prefix.size();frame.pendingBytes=qint64(0);
     frame.packet={{"schema","pgn-runtime-snapshot-1"},{"manifest",f.actual},{"next_offset",frame.nextOffset},{"pending_bytes",qint64(0)}};
     const auto result=session.consume(frame,run,1,false,true);
     check(result.state==NativeObservationState::Source&&result.nextOffset==f.prefix.size()&&result.committedOffset==f.prefix.size(),"real NativeObservationSession accepts exact enrolled identity+prefix, no template/fallback");

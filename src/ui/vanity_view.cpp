@@ -2,7 +2,6 @@
 // MIT. Genuine local Core key custody and explicitly selected public-only workers.
 #include "ui/vanity_view.h"
 #include "ui/vanity_runtime.h"
-#include "mining/ssh_snapshot_transport.h"
 #include "ui/panel_style.h"
 #include <QDirIterator>
 #include <QStyledItemDelegate>
@@ -123,10 +122,10 @@ QLineEdit* patternInput(const char* name,const QString& placeholder,const QStrin
  auto palette=input->palette();palette.setColor(QPalette::PlaceholderText,QColor(159,196,196,120));input->setPalette(palette);return input;
 }
 class VanityView final:public QWidget {
- struct Device {QCheckBox* box;QString host,mask;};
+ struct Device {QCheckBox* box;QString mask;};
  // hashed and elapsed count since the device started: the page shows their average speed (keys tried / time).
- struct Worker {QProcess* process{};QString host,id;QByteArray pending;bool finished{};quint64 hashed{};qint64 elapsed{};};
- QString root_,directory_,helper_,remote_,gpuLease_,vaultDirectory_;pgn::mining::SshObservationEndpoint sshEndpoint_;QJsonObject profile_,job_,winner_;QList<Device> devices_;QList<std::shared_ptr<Worker>> workers_;
+ struct Worker {QProcess* process{};QByteArray pending;bool finished{};quint64 hashed{};qint64 elapsed{};};
+ QString root_,directory_,helper_,gpuLease_,vaultDirectory_;QJsonObject profile_,job_,winner_;QList<Device> devices_;QList<std::shared_ptr<Worker>> workers_;
  QLineEdit* prefix_{};QLineEdit* suffix_{};QLineEdit* address_{};QLabel* state_{};VanityDevicePicker* devicePicker_{};QPushButton* generate_{};QPushButton* cancel_{};QCheckBox* gpu_{};
  QButtonGroup* patternModes_{};QLabel* patternFeedback_{};QLabel* patternJoin_{};QTimer* patternValidation_{};quint64 patternRevision_{};bool patternReady_{};
  bool testnet_{};QPointer<pgn::wallet::CoreRuntime> runtime_;QPushButton *export_{},*import_{},*importFile_{},*importKey_{};bool keyOperation_{};
@@ -137,7 +136,7 @@ class VanityView final:public QWidget {
  double lastRate_{},searchDifficulty_{1};int addressLength_{};
  VanityGpuServices gpuServices_;bool closing_{};std::function<void()> drained_;
  std::unique_ptr<pgn::wallet::VanityResultStore> store_;QSet<QString> checked_,imported_;QString importedBinding_;int pageOffset_{};bool devicePrepared_{};
- QSet<QString> cancelling_;bool busy_{},cancelled_{},resume_{},finalizing_{},polling_{};int waitCount_{};
+ bool busy_{},cancelled_{},resume_{},finalizing_{},polling_{};int waitCount_{};
  using Done=std::function<void(QJsonObject)>;
  struct RuntimeVerdict {QJsonObject profile;QString error;};
  struct RuntimeWaiter {std::function<void()> ready;std::function<void(QString)> failed;};
@@ -216,7 +215,7 @@ public:
   *callbacksAlive_=false;*commandsStopped_=true;closing_=true;
   for(auto* timer:findChildren<QTimer*>())timer->stop();
   for(auto* child:findChildren<QObject*>())QObject::disconnect(child,nullptr,this,nullptr);
-  for(const auto& worker:workers_)if(!worker->finished&&worker->host=="local"&&!directory_.isEmpty()){QFile cancel(directory_+"/cpu.cancel");if(cancel.open(QIODevice::WriteOnly))cancel.write("stop\n");}
+  if(std::any_of(workers_.cbegin(),workers_.cend(),[](const auto& worker){return !worker->finished;}))stopWorkers();
   // All asked to end first, then waited for together: 1.5 s in all, not 1.5 s for each worker.
   const auto workers=findChildren<QProcess*>();QElapsedTimer ending;ending.start();
   for(auto* process:workers)if(process->state()!=QProcess::NotRunning)process->kill();
@@ -257,7 +256,7 @@ private:
   });
  }
  void planPattern(quint64 revision){
-  const auto prefix=patternPrefix(),suffix=patternSuffix();local({"--plan",prefix,network(),suffix},[this,revision,prefix,suffix](const QJsonObject& reply){if(revision!=patternRevision_)return;patternReady_=reply.value("status")=="pattern_ready"&&reply.value("prefix")==prefix&&reply.value("suffix")==suffix&&reply.value("pattern_modes").toArray().contains("both");setProperty("pgn_vanity_pattern_ready",patternReady_);setProperty("pgn_vanity_validation_pending",false);
+  const auto prefix=patternPrefix(),suffix=patternSuffix();runGenerator({"--plan",prefix,network(),suffix},[this,revision,prefix,suffix](const QJsonObject& reply){if(revision!=patternRevision_)return;patternReady_=reply.value("status")=="pattern_ready"&&reply.value("prefix")==prefix&&reply.value("suffix")==suffix&&reply.value("pattern_modes").toArray().contains("both");setProperty("pgn_vanity_pattern_ready",patternReady_);setProperty("pgn_vanity_validation_pending",false);
    if(reply.value("address_length").toInt()>0){addressLength_=reply.value("address_length").toInt();updatePreview();}
    if(patternReady_)showPatternReady();else{patternFeedback_->setStyleSheet(WalletHintStyle()+"color:#ffad4a;");patternFeedback_->setText(reply.value("error").toString("This generator cannot search the requested pattern."));}updateKeyActions();});
  }
@@ -305,8 +304,13 @@ private:
    const auto verdict=watcher->result();watcher->deleteLater();if(!*accepted)return;
    runtimeChecking_=false;setProperty("pgn_vanity_runtime_checking",false);
    auto waiters=std::move(runtimeWaiters_);runtimeWaiters_.clear();
-   const auto error=verdict.error.isEmpty()?adoptRuntime(verdict.profile):verdict.error;
-   if(!error.isEmpty()){helper_.clear();remote_.clear();state_->setText(error);}
+   const auto& error=verdict.error;
+   if(error.isEmpty()){
+    profile_=verdict.profile;
+    helper_=profile_.value("executable").toString();
+   }else{
+    helper_.clear();state_->setText(error);
+   }
    if(!queuedRuntimeWaiters_.empty()){
     runtimeWaiters_=std::move(queuedRuntimeWaiters_);queuedRuntimeWaiters_.clear();
     const bool queuedFull=queuedRuntimeFull_;queuedRuntimeFull_=false;startRuntimeCheck(queuedFull);
@@ -329,28 +333,14 @@ private:
    keyOperation_=false;if(state_->text()==checking)state_->setText(previous);updateKeyActions();next();
   },[this](const QString& error){endKeyOperation(error);});
  }
- QString adoptRuntime(const QJsonObject& profile){
-  try {
-   profile_=profile;
-   helper_=profile_.value("executable").toString();remote_=profile_.value("remote_executable").toString();
-   if(!remote_.isEmpty()){
-    const auto endpoint=gpuServices_.remoteEndpoint.isEmpty()?profile_.value("remote_endpoint").toObject():gpuServices_.remoteEndpoint;
-    sshEndpoint_.executable=gpuServices_.sshProgram.isEmpty()?ssh():gpuServices_.sshProgram;
-    sshEndpoint_.keyFile=endpoint.value("key_file").toString();sshEndpoint_.host=endpoint.value("host").toString();sshEndpoint_.user=endpoint.value("user").toString();
-    const int port=endpoint.value("port").toInt();if(port<1||port>65535)throw std::runtime_error("Remote generator port is invalid.");
-    sshEndpoint_.port=quint16(port);sshEndpoint_.hostKeyAlias=endpoint.value("host_key_alias").toString();
-    (void)pgn::mining::makeSshConnectionCommand(sshEndpoint_,remote_+" --cpu-inventory");
-   }
-   return {};
-  }catch(const std::exception& error){return QString::fromUtf8(error.what());}
- }
- // A generator or ssh command runs on a worker thread and answers on this one.
+ // The local generator runs on a worker thread and answers on this one.
  // Windows scans a newly installed generator when it first starts it (0.7 to 2 s
  // measured): that start must never wait on the page. Closing the page stops it.
- void execute(const QString& program,const QStringList& args,const QByteArray& input,Done done,int timeout=20000){
+ void runGenerator(const QStringList& args,Done done,const QByteArray& input={}){
   auto* watcher=new QFutureWatcher<QJsonObject>(this);
   connect(watcher,&QFutureWatcherBase::finished,this,[watcher,done=std::move(done),accepted=callbacksAlive_]{const auto o=watcher->result();watcher->deleteLater();if(*accepted)done(o);});
-  watcher->setFuture(QtConcurrent::run([program,args,input,timeout,stopped=commandsStopped_]{
+  watcher->setFuture(QtConcurrent::run([program=helper_,args,input,stopped=commandsStopped_]{
+   constexpr int timeout=20000;
    QProcess p;
 #ifdef Q_OS_WIN
    p.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a){a->flags|=CREATE_NO_WINDOW;});
@@ -366,18 +356,13 @@ private:
    return o;
   }));
  }
- void local(const QStringList& a,Done done,const QByteArray& input={}){execute(helper_,a,input,std::move(done));}
- QStringList sshArgs(const QString& command)const{return pgn::mining::makeSshConnectionCommand(sshEndpoint_,command).arguments;}
- QString ssh()const{return qEnvironmentVariable("SystemRoot","C:/Windows")+"/System32/OpenSSH/ssh.exe";}
- void remote(const QString& cmd,Done done){execute(sshEndpoint_.executable,sshArgs(cmd),{},std::move(done));}
  void inventory(){
   state_->setText("Checking the address generator…");
   verifyRuntime(VanityRuntimeCheck::Full,[this]{
-   local({"--cpu-inventory"},[this](const auto& o){addCpus("local",QSysInfo::machineHostName(),o);state_->setText("Choose the processors and the number of addresses to find.");recoverEarlierResults();});
-   if(!remote_.isEmpty())remote(remote_+" --cpu-inventory",[this](const auto& o){addCpus("remote","Remote",o);});
+   runGenerator({"--cpu-inventory"},[this](const auto& o){addCpus(QSysInfo::machineHostName(),o);state_->setText("Choose the processors and the number of addresses to find.");recoverEarlierResults();});
   });
  }
- void addCpus(const QString& host,const QString& label,const QJsonObject& o){for(const auto& value:o.value("packages").toArray()){const auto v=value.toObject();const auto mask=v.value("mask").toString();if(!QRegularExpression("^[0-9a-f]{1,16}$").match(mask).hasMatch())continue;auto* box=devicePicker_->addDevice("cpu-"+host+"-"+v.value("id").toString(),QString("%1 · CPU %2 · %3 threads").arg(label).arg(v.value("id").toString().toInt()+1).arg(v.value("logical").toInt()),VanityDevicePicker::Kind::Cpu,!busy_,false);box->setObjectName("pgn-vanity-cpu-"+host+"-"+v.value("id").toString());box->setEnabled(!busy_);if(std::none_of(devices_.begin(),devices_.end(),[box](const auto& existing){return existing.box==box;}))devices_.append({box,host,mask});}devicePicker_->refresh();setProperty("pgn_vanity_cpu_packages",devices_.size());}
+ void addCpus(const QString& label,const QJsonObject& o){for(const auto& value:o.value("packages").toArray()){const auto v=value.toObject();const auto mask=v.value("mask").toString();if(!QRegularExpression("^[0-9a-f]{1,16}$").match(mask).hasMatch())continue;auto* box=devicePicker_->addDevice("cpu-local-"+v.value("id").toString(),QString("%1 · CPU %2 · %3 threads").arg(label).arg(v.value("id").toString().toInt()+1).arg(v.value("logical").toInt()),VanityDevicePicker::Kind::Cpu,!busy_,false);box->setObjectName("pgn-vanity-cpu-local-"+v.value("id").toString());box->setEnabled(!busy_);if(std::none_of(devices_.begin(),devices_.end(),[box](const auto& existing){return existing.box==box;}))devices_.append({box,mask});}devicePicker_->refresh();setProperty("pgn_vanity_cpu_packages",devices_.size());}
 
  void arrangeResults(){if(!results_)return;const int available=std::max(0,results_->viewport()->width()-32);results_->setColumnWidth(0,32);results_->setColumnWidth(2,available*13/100);results_->setColumnWidth(3,available*10/100);results_->setColumnWidth(4,available*16/100);results_->setColumnWidth(5,available*18/100);empty_->setGeometry(results_->viewport()->rect().adjusted(24,0,-24,0));}
  using KeyDone=std::function<void(QJsonArray,QString)>;
@@ -398,7 +383,7 @@ private:
   const auto record=records[index].toObject();const auto id=record.value("session_id").toString();
   if(QUuid(id).isNull()||QUuid(id).toString(QUuid::WithoutBraces)!=id){done({},"Stored key session identity is invalid.");return;}
   state_->setText(QString("Reading selected protected keys · %1 / %2").arg(index+1).arg(records.size()));
-  local({"--export-key",vaultRoot()+"/jobs/"+id},[this,records,index,record,packets=std::move(packets),done=std::move(done)](const QJsonObject& response)mutable{
+  runGenerator({"--export-key",vaultRoot()+"/jobs/"+id},[this,records,index,record,packets=std::move(packets),done=std::move(done)](const QJsonObject& response)mutable{
    if(response.value("schema")!="PGN_PRIVATE_KEY_V1"||response.value("address")!=record.value("address")||response.value("network").toString()!=record.value("network").toString("main")){done({},response.value("error").toString("Protected key does not match its saved address."));return;}
    auto packet=response;packet.insert("session_id",record.value("session_id"));packet.insert("created",record.value("created"));packet.insert("prefix",record.value("prefix"));packet.insert("suffix",record.value("suffix").toString());packets.append(packet);collectKeys(records,index+1,std::move(packets),std::move(done));
   });
@@ -441,7 +426,7 @@ private:
   const auto key=keys[index].toObject().value("private_key").toString();const auto expectedAddress=keys[index].toObject().value("address").toString();const auto sourceNetwork=keys[index].toObject().value("network").toString(expectedAddress.startsWith("PGN")?QString("main"):network());
   if(key.size()!=67){endKeyOperation("A private key in this file has an invalid format.");return;}
   state_->setText(QString("Checking private keys · %1 / %2").arg(index+1).arg(keys.size()));
-  local({"--inspect-private-key"},[this,keys,index,packets=std::move(packets),binding](const QJsonObject& response)mutable{
+  runGenerator({"--inspect-private-key"},[this,keys,index,packets=std::move(packets),binding](const QJsonObject& response)mutable{
    if(response.value("schema")!="PGN_PRIVATE_KEY_V1"){endKeyOperation(response.value("error").toString("Private key verification failed."));return;}
    const auto expected=keys[index].toObject().value("address").toString();if(!expected.isEmpty()&&expected!=response.value("address").toString()){endKeyOperation("An address in this file does not match its key in the selected PGN network.");return;}
    auto packet=response;if(store_){const auto id=store_->sessionFor(response.value("address").toString(),response.value("network").toString());if(!id.isEmpty())packet.insert("session_id",id);}packets.append(packet);inspectImportedKeys(keys,index+1,std::move(packets),binding);
@@ -472,7 +457,7 @@ private:
  void recoverEarlierSession(QStringList sessions,int index){
   if(index>=sessions.size()){loadResults();endKeyOperation("Earlier protected addresses are available.");return;}
   const auto source=pgn::app::mutableDataRoot(root_)+"/runtime/vanity/jobs/"+sessions[index];
-  local({"--inspect-session",source},[this,sessions,index,source](const QJsonObject& response){
+  runGenerator({"--inspect-session",source},[this,sessions,index,source](const QJsonObject& response){
    if(response.value("schema")!="PGN_PROTECTED_SESSION_V1"){setProperty("pgn_vanity_recovery_error",response.value("error"));endKeyOperation("Earlier protected session could not be checked. Original files retained.");return;}
    const auto destination=vaultRoot()+"/jobs/"+sessions[index];if(!QDir().mkpath(destination)){endKeyOperation("Recovery directory unavailable. Original keys retained.");return;}
    qint64 bytes=0;
@@ -526,12 +511,12 @@ private:
  void prepareItem(){
   item_=batch_.beginItem();if(!item_){restoreMining();return;}const auto token=item_;preparingToken_=token;
   finalizing_=false;workers_.clear();winner_={};directory_.clear();address_->clear();chance_->setValue(0);stats_->hide();state_->setText("Preparing a protected local key session…");
-  local({"--prepare",vaultRoot()+"/jobs",patternPrefix(),network(),patternSuffix()},[this,token](const auto& response){
+  runGenerator({"--prepare",vaultRoot()+"/jobs",patternPrefix(),network(),patternSuffix()},[this,token](const auto& response){
    if(preparingToken_==token)preparingToken_=0;if(token!=item_)return;
    if(response.value("status")!="prepared"){batch_.fail(token);state_->setText(response.value("error").toString());restoreMining();return;}
    directory_=response.value("directory").toString();job_=response.value("job").toObject();if(cancelled_){finish();return;}
    if(!response.value("local_match").toObject().isEmpty()){winner_=response.value("local_match").toObject();finish();return;}
-   if(gpu_->isChecked()&&profile_.value(gpuServices_.host=="local"?"local_gpu_module":"remote_gpu_module").toString().isEmpty()){batch_.fail(token);state_->setText("This GPU has no qualified vanity runtime configured.");restoreMining();return;}
+   if(gpu_->isChecked()&&profile_.value("local_gpu_module").toString().isEmpty()){batch_.fail(token);state_->setText("This GPU has no qualified vanity runtime configured.");restoreMining();return;}
    if(gpu_->isChecked()&&!devicePrepared_)checkMining();else launchWorkers();
   });
  }
@@ -553,32 +538,50 @@ private:
    devicePrepared_=true;persist("paused_checkpoint_retained");if(cancelled_)finish();else launchWorkers();
   });
  }
- void persist(const QString& state){QSaveFile f(vaultRoot()+"/broker.json");QDir().mkpath(vaultRoot());if(f.open(QIODevice::WriteOnly)){QJsonArray ids;for(const auto& w:workers_)if(w->host=="remote")ids.append(w->id);f.write(QJsonDocument(QJsonObject{{"schema","pgn-vanity-broker-2"},{"state",state},{"resume_mining",resume_},{"lease_token",gpuLease_},{"directory",directory_},{"ui_pid",QString::number(QCoreApplication::applicationPid())},{"remote_workers",ids}}).toJson(QJsonDocument::Compact));f.commit();}}
- void launchWorkers(){devicePrepared_=true;if(cancelled_){finish();return;}QStringList localMasks,remoteMasks;for(const auto& d:devices_)if(d.box->isChecked())(d.host=="local"?localMasks:remoteMasks).append(d.mask);
-  if(!localMasks.isEmpty())launch("local",localMasks.join(','),0,false);
-  if(!remoteMasks.isEmpty())launch("remote",remoteMasks.join(','),quint64(1)<<56,false);
-  if(gpu_->isChecked())launch(gpuServices_.host.isEmpty()?QString("remote"):gpuServices_.host,{},quint64(2)<<56,true);
+ void persist(const QString& state){
+  QSaveFile f(vaultRoot()+"/broker.json");
+  QDir().mkpath(vaultRoot());
+  if(!f.open(QIODevice::WriteOnly))return;
+  f.write(QJsonDocument(QJsonObject{{"schema","pgn-vanity-broker-2"},{"state",state},{"resume_mining",resume_},
+     {"lease_token",gpuLease_},{"directory",directory_},{"ui_pid",QString::number(QCoreApplication::applicationPid())}}).toJson(QJsonDocument::Compact));
+  f.commit();
+ }
+ void launchWorkers(){
+  devicePrepared_=true;
+  if(cancelled_){finish();return;}
+  QStringList masks;
+  for(const auto& device:devices_)if(device.box->isChecked())masks.append(device.mask);
+  if(!masks.isEmpty())launch(masks.join(','),0,false);
+  if(gpu_->isChecked())launch({},quint64(2)<<56,true);
   persist("searching");state_->setText("Initializing the selected devices · keys stay local.");if(workers_.isEmpty())finish();
  }
- void launch(const QString& host,const QString& masks,quint64 base,bool gpu){
-  auto w=std::make_shared<Worker>();w->host=host;w->id=QUuid::createUuid().toString(QUuid::WithoutBraces);auto job=job_;job["id"]=w->id;job["step_base"]=QString::number(base);job["remote_worker"]=host=="remote";job["cancel_path"]=directory_+"/cpu.cancel";quint64 selectedMask{};for(const auto& mask:masks.split(','))selectedMask|=mask.toULongLong(nullptr,16);job["cpu_thread_limit"]=std::max(1,std::min(2,int(std::popcount(selectedMask))));if(gpu)job["gpu_lease_file"]=profile_.value(host=="local"?"local_gpu_lease_file":"remote_gpu_lease_file").toString();auto* p=new QProcess(this);
+ void launch(const QString& masks,quint64 base,bool gpu){
+  auto w=std::make_shared<Worker>();
+  auto job=job_;
+  job["id"]=QUuid::createUuid().toString(QUuid::WithoutBraces);
+  job["step_base"]=QString::number(base);
+  job["cancel_path"]=directory_+"/cpu.cancel";
+  quint64 selectedMask{};
+  for(const auto& mask:masks.split(','))selectedMask|=mask.toULongLong(nullptr,16);
+  job["cpu_thread_limit"]=std::max(1,std::min(2,int(std::popcount(selectedMask))));
+  if(gpu)job["gpu_lease_file"]=profile_.value("local_gpu_lease_file").toString();
+  auto* p=new QProcess(this);
 #ifdef Q_OS_WIN
   p->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args){args->flags|=CREATE_NO_WINDOW;});
 #endif
   w->process=p;workers_.append(w);
-  const auto args=gpu?QStringList{"--worker",profile_.value(host=="local"?"local_gpu_module":"remote_gpu_module").toString(),gpuServices_.device,"0"}:QStringList{"--cpu-worker",masks,"0"};
-  p->setProgram(host=="local"?helper_:sshEndpoint_.executable);p->setArguments(host=="local"?args:sshArgs(remote_+" "+args.join(' ')));
+  const auto args=gpu?QStringList{"--worker",profile_.value("local_gpu_module").toString(),gpuServices_.device,"0"}:QStringList{"--cpu-worker",masks,"0"};
+  p->setProgram(helper_);p->setArguments(args);
   connect(p,&QProcess::started,p,[p,job]{p->write(QJsonDocument(job).toJson(QJsonDocument::Compact)+"\n");p->closeWriteChannel();});
   connect(p,&QProcess::readyReadStandardOutput,this,[this,w,token=item_]{if(token!=item_||w->finished)return;w->pending+=w->process->readAllStandardOutput();if(w->pending.size()>32768){cancelled_=true;state_->setText("Worker exceeded its response bound; cancelling safely.");stopWorkers();return;}while(w->pending.contains('\n')){const auto n=w->pending.indexOf('\n');const auto o=QJsonDocument::fromJson(w->pending.left(n)).object();w->pending.remove(0,n+1);if(o.value("status")=="initializing"&&winner_.isEmpty()&&!cancelled_){state_->setText("Initializing selected processor…");}else if(o.value("status")=="match"&&winner_.isEmpty()&&!cancelled_){winner_=o;state_->setText("Match found · stopping the remaining workers before exact verification…");stopWorkers();}else if(o.value("status")=="searching"&&winner_.isEmpty()&&!cancelled_){const auto n=o.value("hashed").toString().toULongLong();const auto ms=qint64(o.value("elapsed_ms").toDouble());w->hashed=n;w->elapsed=ms;quint64 total{};double rate{};for(const auto& x:workers_){total+=x->hashed;if(!x->finished&&x->elapsed>0)rate+=double(x->hashed)*1000./double(x->elapsed);}if(rate>0)lastRate_=rate;showProgress(total,rate,ms);setProperty("pgn_vanity_rate_keys_s",rate);setProperty("pgn_vanity_candidates",QString::number(total));}else if(o.value("status")=="error")state_->setText(o.value("error").toString());}});
   auto completed=[this,w]{if(w->finished)return;w->finished=true;w->process->deleteLater();for(const auto& other:workers_)if(!other->finished)return;finish();};
   connect(p,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[completed](int,QProcess::ExitStatus){completed();});connect(p,&QProcess::errorOccurred,this,[p,completed](auto){if(p->state()==QProcess::NotRunning)completed();});p->start();
  }
- void stopWorkers(){if(directory_.isEmpty())return;QFile f(directory_+"/cpu.cancel");if(f.open(QIODevice::WriteOnly))f.write("stop\n");for(const auto& w:workers_)if(w->host=="remote"&&!w->finished&&!cancelling_.contains(w->id)){cancelling_.insert(w->id);remote(remote_+" --cancel-worker "+w->id,[this,id=w->id](const auto&){cancelling_.remove(id);});}}
- void finish(){if(finalizing_)return;for(const auto& w:workers_)if(!w->finished)return;finalizing_=true;checkRemoteFinished(0);}
- void checkRemoteFinished(int index){if(index>=workers_.size()){completeResult();return;}const auto w=workers_[index];if(w->host!="remote"){checkRemoteFinished(index+1);return;}remote(remote_+" --cancel-worker "+w->id,[this,w,index](const auto&){remote(remote_+" --worker-state "+w->id,[this,index](const auto& o){if(o.value("status")=="finished"||o.value("status")=="absent"){checkRemoteFinished(index+1);return;}state_->setText("Waiting for selected worker shutdown before mining resumes…");QTimer::singleShot(1200,this,[this,index]{checkRemoteFinished(index);});});});}
+ void stopWorkers(){if(directory_.isEmpty())return;QFile f(directory_+"/cpu.cancel");if(f.open(QIODevice::WriteOnly))f.write("stop\n");}
+ void finish(){if(finalizing_)return;for(const auto& w:workers_)if(!w->finished)return;finalizing_=true;completeResult();}
  void completeResult(){
   const auto token=item_;
-  if(!winner_.isEmpty()&&!cancelled_){local({"--complete",directory_},[this,token](const auto& response){
+  if(!winner_.isEmpty()&&!cancelled_){runGenerator({"--complete",directory_},[this,token](const auto& response){
    if(token!=item_)return;
    if(response.value("status")=="generated"){
     address_->setText(response.value("address").toString());setProperty("pgn_vanity_generated",true);

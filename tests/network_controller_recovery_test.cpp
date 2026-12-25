@@ -1,6 +1,5 @@
 #include "mining/network_controller_recovery.h"
 #include "mining/network_control_phase.h"
-#include "mining/worker_control_arguments.h"
 #include "ui/mining_attention_status.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -24,12 +23,7 @@ int main(int argc,char** argv)try{
  need(pgn::ui::miningAttentionStatus("Session index WAL budget reached").contains("storage is full")&&!pgn::ui::miningAttentionStatus("Session index WAL budget reached").contains("saved"),"Storage failure claimed an unverified durable save");
  need(pgn::ui::miningAttentionStatus("Invalid audit actor signature").contains("rejected"),"Signature rejection was hidden as success");
  need(pgn::ui::miningAttentionStatus({})=="Miner stopped without giving a reason","An unexplained stop was shown as a vague attention text");
- const QStringList original{"-o","StrictHostKeyChecking=yes","-o","ServerAliveInterval=0","user@host","remote-program","--network"};
- const auto hardened=pgn::mining::workerControlArguments("C:\\Windows\\System32\\OpenSSH\\ssh.exe",original);
- need(hardened==QStringList({"-o","ServerAliveInterval=5","-o","ServerAliveCountMax=2","-o","ConnectTimeout=5"})+original,"SSH timeout arguments changed command/authentication boundary");
- need(pgn::mining::workerControlArguments("/usr/bin/ssh",original)==hardened,"Linux SSH did not receive protocol probes");
- need(pgn::mining::workerControlArguments("C:/PGN/horizon-engine-host.exe",original)==original,"Local worker arguments changed");
-QProcess process;bool allowed=true;std::vector<bool> launches;int disconnected=0;
+ QProcess process;bool allowed=true;std::vector<bool> launches;int disconnected=0;
  pgn::mining::NetworkControllerRecovery recovery(&process,nullptr,20,100);
  recovery.mayReconnect=[&]{return allowed;};recovery.disconnected=[&]{++disconnected;};
  recovery.reconnect=[&](bool wanted){launches.push_back(wanted);recovery.launching();process.setProgram(QCoreApplication::applicationFilePath());process.setArguments({"--transport"});process.start();};

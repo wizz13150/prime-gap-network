@@ -13,7 +13,7 @@ namespace {
 }
 NativeObservationSession::NativeObservationSession(SourceHistory& history,SourceMirror& mirror,QString device)
     :history_(history),mirror_(mirror),source_(history,mirror),gate_(device),device_(std::move(device)){}
-SourceConservation NativeObservationSession::conservation(const SshObservationFrame& frame,const QString& selected)const{
+SourceConservation NativeObservationSession::conservation(const NativeObservationFrame& frame,const QString& selected)const{
     SourceConservation held;
     try{
         if(frame.packet.value("schema")!="pgn-runtime-snapshot-1"||!frame.packet.value("manifest").isObject())fail("Conservation snapshot has no exact source epoch");
@@ -23,12 +23,12 @@ SourceConservation NativeObservationSession::conservation(const SshObservationFr
         if(run_!=selected||identity_!=identity)fail("Conservation source identity is not this already admitted epoch");
         if(!frame.pendingBytes)fail("Conservation pending_bytes is unknown, not zero");
         // Compare with the exact typed values already validated from lexemes
-        // by decodeSshSnapshot. Do not parse/default integers from inventory.
+        // by decodeNativeObservationFrame. Do not parse/default integers from inventory.
         if(frame.packet.value("pending_bytes")!=QJsonValue(*frame.pendingBytes)||frame.packet.value("next_offset")!=QJsonValue(frame.nextOffset))fail("Conservation typed frame and packet disagree");
         return source_.conservation(selected,frame.nextOffset,*frame.pendingBytes);
     }catch(const std::exception& error){held.error=QString::fromUtf8(error.what()).left(400);return held;}
 }
-NativeObservation NativeObservationSession::consume(const SshObservationFrame& frame,const QString& selected,qint64 now,bool enabled,bool paused,const std::function<bool()>& cancelled){
+NativeObservation NativeObservationSession::consume(const NativeObservationFrame& frame,const QString& selected,qint64 now,bool enabled,bool paused,const std::function<bool()>& cancelled){
     if(cancelled&&cancelled())fail("Native SOURCE observation cancelled before admission; replay required");
     if(frame.packet.value("schema")!="pgn-runtime-snapshot-1")fail("Native observation snapshot schema mismatch");
     const auto manifestValue=frame.packet.value("manifest");

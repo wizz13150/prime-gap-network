@@ -15,8 +15,8 @@ struct SourceConservation {
     std::optional<qint64> requiredEnd,committedOffset,mirrorSize,transportOffset;
     QJsonObject json() const;
 };
-// Byte-conservation/admission seam for the native transport. No SSH, GPU, clocks,
-// wallet or control action. A single owner calls all methods on one thread.
+// Conserves observed source bytes and admits them to source history.
+// A single owner calls all methods on one thread.
 class SourceSession final {
 public:
     SourceSession(SourceHistory& history,SourceMirror& mirror):history_(history),mirror_(mirror){}

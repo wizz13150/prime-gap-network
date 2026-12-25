@@ -11,8 +11,7 @@ struct MemoryBenchmarkTarget {
     int minimumMemoryMhz{4000}, maximumMemoryMhz{9250}, pointCount{10};
     QVector<int> requestedMemoryMhz{mining::regularMemoryRequests(minimumMemoryMhz,maximumMemoryMhz,pointCount)};
 };
-// Deliberately no default GPU/SSH implementation. A production implementation
-// must use the application's ONE serialized writer and an exclusive remote
+// A production implementation must use the application's serialized writer and an exclusive
 // memory-clock lease, captured original POLICY and owner-CAS restoration.
 // Acquisition must pin the target and the real Native fixed workload (including
 // output/accounting verification). Reusing a display-window rate is forbidden.

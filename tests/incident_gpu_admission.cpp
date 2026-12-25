@@ -64,7 +64,12 @@ QJsonObject admission(const QJsonObject& adapter){
 }
 QJsonObject light(const QJsonObject& value){
     const QString state=QDir::currentPath();
-    const bool paired=false;
+    const bool cardWorkersLive=false;
+    struct IdleCardWorkers {
+        QString rememberedAttached() const { return {}; }
+        bool running(const QString&) const { return false; }
+    } idleCardWorkers;
+    const auto* cardWorkers=&idleCardWorkers;
     const auto pendingUpdateResume=std::make_shared<QJsonArray>(value.value("resume").toArray());
     QProcessEnvironment environment;
     QString profileGpu;

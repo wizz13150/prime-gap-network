@@ -17,13 +17,11 @@ CPP = """
 #include <QFile>
 #include <functional>
 #include <iostream>
-#include <optional>
 struct Device {QString deviceId;};
 int main(int count,char** values){
  if(count!=2)return 2;
  const QString folder=QString::fromLocal8Bit(values[1]);
- const auto run=[&](const char* name,bool issuerFreeChain,bool paired,bool key){
-  const std::optional<int> pairedWallet=paired?std::optional<int>(1):std::nullopt;
+ const auto run=[&](const char* name,bool issuerFreeChain,bool key){
   const QString localWorkKey=folder+(key?"/held":"/missing");
   if(key){QFile file(localWorkKey);if(!file.open(QIODevice::WriteOnly))return;}
   /* AUTOMATIC */
@@ -35,10 +33,10 @@ int main(int count,char** values){
   std::cout<<name<<' '<<firstRunWallet()<<' '<<button("GPU",true)<<'\\n';
   Q_UNUSED(issuerFreeChain);
  };
- run("new_chain",true,false,false);
- run("same_chain",true,false,true);
- run("issued_chain",false,false,false);
- run("paired",false,true,false);
+ run("new_chain",true,false);
+ run("same_chain",true,true);
+ run("issued_chain",false,false);
+ run("issued_chain_with_key",false,true);
 }
 """
 
@@ -65,7 +63,7 @@ class MinerKeyOnANewChain(unittest.TestCase):
         got = starts()
         self.assertEqual(got['new_chain'], (True, True), "no automatic start, or the GPU button is refused")
         self.assertEqual(got['same_chain'], (True, True))
-        self.assertEqual(got['paired'], (True, True))
+        self.assertEqual(got['issued_chain_with_key'], (True, True))
         # With an issuer the worker cannot create the key: the address is still asked for first.
         self.assertEqual(got['issued_chain'], (False, False))
 
