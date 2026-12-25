@@ -28,6 +28,7 @@ public:
     using Read = std::function<void(int, int, Reply)>;
     Read read;
     std::function<void(QJsonObject)> publish;
+    std::function<void(const QString&, const QJsonArray&)> onCommitted;
 
     // Where the series is kept, and for which chain. Without it nothing is written.
     void keepIn(QString file, QString genesis) { file_ = std::move(file); genesis_ = std::move(genesis); }
@@ -51,6 +52,7 @@ public:
                     guard->cachedTip_ = kept.value("tip").toString();
                     guard->cachedHeight_ = kept.value("height").toInt();
                     guard->rows_ = kept.value("blocks").toArray();
+                    if (guard->onCommitted) guard->onCommitted(guard->cachedTip_, guard->rows_);
                     if (guard->publish) guard->present();
                 }
                 if (guard->laterTip_.isEmpty()) return;
@@ -205,6 +207,7 @@ private:
                 cachedTip_ = tip_;
                 cachedHeight_ = height_;
                 onPage_ = true;
+                if (onCommitted) onCommitted(cachedTip_, rows_);
                 keep();
             } else {
                 QTimer::singleShot(0, this, [this, token, next, extend] {

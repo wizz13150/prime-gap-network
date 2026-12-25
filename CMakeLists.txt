@@ -1031,6 +1031,7 @@ target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(PGN-Horizon WIN32 src/app/main.cpp src/ui/horizon_tray_hover.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp assets/pgn.qrc assets/emoji/emoji.qrc)
+target_sources(PGN-Horizon PRIVATE src/ui/home_view.cpp)
 # main.cpp is one very large file: GCC needs 2.7 GB for it by default, which a 16 GB PC with a
 # browser open does not always have. Collecting the compiler's memory more often keeps the peak
 # near 1.7 GB; only the compile time changes, never the object code.
@@ -3005,6 +3006,12 @@ target_compile_features(pgn-home-view-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-home-view-test PRIVATE Qt6::Widgets Qt6::Network pgn-exact-rpc-money)
 add_test(NAME home-view COMMAND pgn-home-view-test "${CMAKE_CURRENT_BINARY_DIR}/home-view-captures")
 set_tests_properties(home-view PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=1" LABELS "presentation;no-gpu")
+
+add_executable(pgn-home-feed-test tests/home_feed_test.cpp)
+target_include_directories(pgn-home-feed-test PRIVATE src)
+target_compile_features(pgn-home-feed-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-home-feed-test PRIVATE Qt6::Concurrent pgn-exact-rpc-money)
+add_test(NAME home-feed COMMAND pgn-home-feed-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/network_index_cases.json")
 add_test(NAME network-metrics-snapshot COMMAND pgn-network-metrics-snapshot-test)
 
 # Alex 20 Dec 2026: compilations were far too slow. Test programs check behaviour, not speed: they build without

@@ -1268,7 +1268,10 @@ void WalletAccountPanel::presentHistoryFilter()
 void WalletAccountPanel::historyAnswered(quint64 turn, quint64 listTurn, const HistoryAnswer& answer)
 {
     const bool made = listTurn == listTurn_ && listMade_ != listTurn_;
-    if (made) { list_ = answer.list; listMade_ = listTurn; } // still the right lines, even when another question was asked of them
+    if (made) {
+        list_ = answer.list; listMade_ = listTurn; // still the right lines, even when another question was asked of them
+        if (onAccountReading) onAccountReading(false);
+    }
     if (turn != historyTurn_) return presentHistoryFilter();
     const bool another = !found_ || found_->query != answer.found->query, news = !found_ || found_->list != answer.list;
     found_ = answer.found;
@@ -1606,6 +1609,7 @@ void WalletAccountPanel::resetDisplayedWallet()
     read_.reset();
     list_.reset();
     found_.reset();
+    if (onAccountReading) onAccountReading(true);
     page_ = 0;
     olderFrom_ = -1;
     seek_.clear();
@@ -1698,6 +1702,7 @@ void WalletAccountPanel::hideAmounts(bool hidden)
 {
     walletAmountsHidden() = hidden;
     QSettings().setValue("wallet/hide_amounts", hidden);
+    if (onAccountReading) onAccountReading(false);
     drawBalances();
     if (found_) { presentLatest(); presentPage(); }
     presentRequests();
@@ -1725,6 +1730,7 @@ void WalletAccountPanel::presentBalances(const QJsonObject& mine)
     sendPage_->setAvailable(complete || light_ ? pgn::wallet::exactAtomicField(mine, "trusted") : std::nullopt);
     flow_->setSums(pgn::wallet::exactAtomicField(mine, "trusted"), pgn::wallet::exactAtomicField(mine, "immature"));
     setProperty("pgn_wallet_balance_known", complete);
+    if (onAccountReading) onAccountReading(false);
     if (!complete && !light_) showHint(account_, "Exact native wallet balances are unavailable");
 }
 // The figures alone, covered or not. Whether they still hold is said when they are read, never here.

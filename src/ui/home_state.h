@@ -29,9 +29,9 @@ struct HomeNotice {
 };
 
 struct HomeTotals {
-    std::optional<quint64> ranges, miners, bestGap, personalRanges, personalGap;
+    std::optional<quint64> ranges, workers, miners, bestGap, personalRanges, personalGap;
     std::optional<double> personalShare, bestMerit, personalMerit; // Share is a fraction.
-    std::optional<qint64> issued, earned, minersChange;             // Amounts in atomic units.
+    std::optional<qint64> issued, earned;                           // Amounts in atomic units.
 };
 
 struct HomeMining {
@@ -71,11 +71,13 @@ struct HomeWallet {
     std::optional<QString> address, unit;
     HomeSeries history; // Values in whole currency units for the shared chart.
     HomeFacts payments; // Newest first.
+    bool amountsHidden{};
 };
 
 struct HomeState {
     QDateTime readAt; // Invalid if the source did not provide a reading time.
     std::optional<HomePeriod> period;
+    QDate periodDay; // The selected UTC day, when the caller provides it.
     std::optional<HomeNotice> notice;
     HomeTotals totals;
     HomeMining mining;

@@ -43,8 +43,11 @@ public:
     int activeAnimations() const;
     quint64 animationFrames() const;
     void holdAnimations(int milliseconds);
+    std::function<void()> onVisibility;
 
 protected:
+    void showEvent(QShowEvent*) override;
+    void hideEvent(QHideEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void changeEvent(QEvent*) override;
 

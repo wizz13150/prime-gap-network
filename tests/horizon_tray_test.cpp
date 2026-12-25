@@ -7,6 +7,7 @@
 #include <QEventLoop>
 #include <QMainWindow>
 #include <QPolygonF>
+#include <QTemporaryDir>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -54,6 +55,34 @@ int main(int argc,char** argv){
 #ifdef _WIN32
     if(argc>1&&!qstrcmp(argv[1],"--hover-messages"))return hoverMessages();
 #endif
+    {
+        QTemporaryDir settings;
+        require(settings.isValid(),"temporary tray settings");
+        QCoreApplication::setOrganizationName("PGNTests");
+        QCoreApplication::setApplicationName("DashboardTray");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
+        pgn::ui::HorizonTrayCard card;
+        card.setState(pgn::ui::TrayCardState{});
+        card.addDashboard(new QLabel("Dashboard content"));
+        card.appear();
+        card.fade().finish();
+        require(!card.dashboardVisible(),"Mining opens by default");
+        for(auto* button:card.findChildren<QToolButton*>())
+            if(button->text()=="Dashboard")button->click();
+        require(card.dashboardVisible(),"the dashboard tab shows its content");
+        card.leave();
+        card.fade().finish();
+        require(!card.dashboardVisible(),"the dashboard stops being visible after the fade");
+        pgn::ui::HorizonTrayCard reopened;
+        reopened.addDashboard(new QLabel("Dashboard content"));
+        reopened.appear();
+        reopened.fade().finish();
+        require(reopened.dashboardVisible(),"a new tray restores Dashboard");
+        for(auto* button:reopened.findChildren<QToolButton*>())
+            if(button->text()=="Mining")button->click();
+        require(!reopened.dashboardVisible(),"Mining remains reachable");
+    }
     {   // The card opens on the icon only, stays while the pointer is there, then leaves.
         QWidget host;pgn::ui::HorizonTray t(&host,[]{return QJsonObject{};});
         if(!t.icon()){
