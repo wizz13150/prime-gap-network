@@ -24,6 +24,7 @@ struct MinerProfile {
     std::optional<int> signingKeys;bool signingKeysComplete{true};
     QVector<QPair<QString,QString>> periods;     // "Today" -> validated positions
     QStringList linkKeys;                        // keys a public name can be linked to
+    QString faceSubject;
 };
 inline QString profileNumber(const QString& exact){
     // Thousands separators for readable exact integers; huge values keep the
@@ -46,7 +47,7 @@ struct MinerProfileContext {
     QVector<QPair<QString,QVector<Miner>>> otherPeriods; // label -> rows, when already cached
 };
 inline MinerProfile minerProfile(const Miner& miner,qint64 rank,bool own,const MinerProfileContext& context){
-    MinerProfile p;p.id=miner.id;p.name=miner.name;p.own=own;p.rank=rank;
+    MinerProfile p;p.id=miner.id;p.name=miner.name;p.own=own;p.rank=rank;p.faceSubject=miner.profileScript.isEmpty()?miner.id:miner.profileScript;
     const auto shown=[](const Counter& c)->std::optional<QString>{
         return c.value?std::optional{profileNumber(*c.value)}:std::nullopt;};
     p.positions=shown(miner.validatedSearchPositions);

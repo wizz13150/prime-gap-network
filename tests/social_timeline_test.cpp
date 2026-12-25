@@ -448,40 +448,26 @@ static void cards(){
     check(rows.size()==4&&rows[1].kind==TimelineRow::Kind::Card&&rows[2].kind==TimelineRow::Kind::Card&&rows[1].groupStart&&rows[3].groupStart&&rows[1].cardTitle.startsWith("Merit record")&&rows[1].author=="Bo",
           "Cards must sit at their time in the conversation, and the next message must show its author again");
 }
-// The column of people: groups, and presence read from the chain.
 static void members(){
     using namespace social;
-    MembersInput in;in.self="a";
-    in.participants={{"a","Ada","You",{}},{"b","Bo","Last message 10:00 UTC",{}},{"c","Cy","Last message 09:00 UTC",{"mod"}}};
-    Miner ada;ada.id=QString(64,'1');ada.name="Ada rig";ada.profileScript="a";ada.lastActivityHeight.value="990";
-    Miner bo;bo.id=QString(64,'2');bo.name="Bo rig";PublicIdentity keys;keys.signingScripts={"b","b2"};bo.publicIdentity=keys;bo.lastActivityHeight.value="900";
-    Miner dee;dee.id=QString(64,'3');dee.name="Dee";dee.profileScript="d";dee.lastActivityHeight.value="1000";
-    Miner eve;eve.id=QString(64,'4');eve.name="Eve";eve.lastActivityHeight.value="10";
-    in.miners={ada,bo,dee,eve};in.tip=1000;in.roles={{"mod","Moderators",5,{},false}};
+    MembersInput in;
+    in.self="a2";
+    in.roles={{"@owner","Owners",100,{},false},{"mod","Moderators",40,{},false}};
+    in.aliases.insert("a2","a");
+    in.colors.insert("a","#f2c94c");
+    in.participants={{"a","Ada","Online",{"@owner"}},{"a2","Ada","Last message 11:00",{},20},
+                     {"b","Ada","Last message 10:00",{},10},{"c","Cy","Online",{"mod"}}};
     auto rows=memberRows(in);
-    check(rows.size()==7&&memberCount(rows)==4,"The column must list the three writers and the silent miner at work, under three titles");
-    check(rows[0].heading&&rows[0].title=="Moderators"&&rows[0].count==1&&rows[1].id=="c","A role must come first, with its people");
-    check(rows[2].heading&&rows[2].title=="Recent work"&&rows[2].count==2,"Miners with work in the last blocks must be grouped as recent work");
-    check(rows[3].id=="a"&&rows[3].self&&rows[3].mining&&rows[3].minerId==ada.id&&rows[3].status==QStringLiteral("last work 10 blocks ago"),"The reader comes first in their group, with what the chain shows");
-    check(rows[4].id=="d"&&rows[4].name=="Dee"&&rows[4].mining&&rows[4].status==QStringLiteral("worked in the latest block"),"A miner at work who never wrote here must still be in the room");
-    check(rows[5].heading&&rows[5].title=="In the conversation"&&rows[5].count==1,"Writers the chain does not show at work have their own group");
-    check(rows[6].id=="b"&&!rows[6].mining&&rows[6].minerId==bo.id&&rows[6].status=="Last message 10:00 UTC","A writer known as a miner by one of their keys must be linked to that miner, without being called mining");
-    in.tip=-1;check(memberRows(in)==rows,"Without the leaderboard height, the most recent recorded work stands for the tip");
-    in.miners.clear();rows=memberRows(in);
-    check(rows.size()==5&&rows[2].title=="In the conversation"&&rows[3].id=="a"&&rows[3].status=="you"&&!rows[3].mining,"Without chain data nobody may be shown as mining");
-    in.participants.clear();in.roles.clear();check(memberRows(in).isEmpty(),"An empty room has no rows");
-    // 24 Dec 2026: the three owners read "Miner a432...57e6" and a miner paid in the last blocks "No recent message".
-    const QString ben="0014"+QString(40,'5'),rob="0014"+QString(40,'a');
-    Miner old;old.id=QString(64,'5');old.name="Benxy";old.lastActivityHeight.value="700";
-    Miner now=old;now.name=publicIdentityDisplayName(old.id);now.lastActivityHeight.value="970";
-    MinersKnown known;addRanking(known,{old},700);addRanking(known,{now},972);
-    check(known.miners.size()==1&&known.tip==972&&known.miners[0].name=="Benxy"&&known.miners[0].lastActivityHeight.value==QString("970"),"Two rankings of a miner must give their name and their most recent work");
-    MembersInput owners;owners.participants={{ben,ben,"No recent message",{"@owner"}},{rob,rob,"No recent message",{"@owner"}}};owners.roles={{"@owner","Owners",100,{},false}};
-    owners.miners=known.miners;owners.tip=known.tip;owners.minerIds.insert(ben,old.id);rows=memberRows(owners);
-    check(rows.size()==3&&rows[0].title=="Owners"&&rows[0].count==2,"The owners must stay one group");
-    for(const auto& row:rows)if(row.id==ben)check(row.name=="Benxy"&&row.mining&&row.minerId==old.id&&row.status==QStringLiteral("last work 2 blocks ago"),"An owner the node names by their script must take the name and the work of their miner");
-        else if(row.id==rob)check(row.name==rob&&!row.mining&&row.status=="No recent message","A person no ranking knows keeps their script: nothing is invented");
-    check(presenceDue(100,100,"b","a")&&!presenceDue(99,100,"b","a")&&!presenceDue(100,100,"a","a")&&presenceDue(100,100,{},"a"),"The ranking must be read again at each new block, and only then");
+    check(rows.size()==6&&memberCount(rows)==3,"Only verified aliases share a row");
+    check(rows[0].heading&&rows[0].title=="Owners"&&rows[0].count==1&&rows[1].id=="a"&&
+          rows[1].self&&rows[1].status=="You"&&rows[1].color=="#f2c94c","Owner/local alias keeps role and colour");
+    check(rows[2].title=="Moderators"&&rows[3].id=="c"&&rows[3].status.isEmpty(),"Role order alone, no inferred presence");
+    check(rows[4].title=="Members"&&rows[5].id=="b"&&rows[5].status=="Last message 10:00","Equal names stay distinct");
+    in.self.clear();
+    rows=memberRows(in);
+    check(rows[1].status=="Last message 11:00","A conversation message follows a proven alias");
+    in.participants.clear();
+    check(memberRows(in).isEmpty(),"An empty room has no rows");
 }
 // Channels: each has its own conversation, and shows what waits there.
 static void channels(const QString& path){
@@ -510,8 +496,8 @@ static void channels(const QString& path){
         check(rail&&rail->count()==2&&rail->currentRow()==0,"The channel rail does not list the channels");
         check(rail->item(1)->data(ui::ChannelNameRole).toString()=="mining"&&rail->item(1)->data(ui::ChannelUnreadRole).toInt()==0,"A channel never opened must start read");
         auto* people=social.findChild<QListWidget*>("pgn-social-chat-members");
-        check(people&&people->count()==3&&!(people->item(0)->flags()&Qt::ItemIsEnabled)&&people->item(0)->text()==QString::fromUtf8("In the conversation — 2"),"The people column has no group title with its count");
-        check(people->item(1)->data(Qt::UserRole).toString()=="a"&&people->item(1)->data(ui::MemberSelfRole).toBool()&&!people->item(1)->data(ui::MemberMiningRole).toBool()
+        check(people&&people->count()==3&&!(people->item(0)->flags()&Qt::ItemIsEnabled)&&people->item(0)->text()==QString::fromUtf8("Members — 2"),"The people column has no group title with its count");
+        check(people->item(1)->data(Qt::UserRole).toString()=="a"&&people->item(1)->data(ui::MemberSelfRole).toBool()
               &&people->item(2)->text().startsWith("Bo")&&people->item(2)->text().contains("Last message"),"The people column does not list the reader first, then the others");
         auto* firstPerson=people->item(1);
         auto* first=rail->item(0);settle(20);

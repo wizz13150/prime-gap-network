@@ -5,6 +5,9 @@
 #include "ui/social_message_delegate.h"
 #include "ui/social_view.h"
 #include <QApplication>
+#include <QBuffer>
+#include <QImage>
+#include <QPainter>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -18,7 +21,7 @@
 namespace pgn::test::owners {
 inline void run(QApplication& app,const QString& scratch){
     using namespace social;using utc::expect;using utc::control;
-    const Identity identity{QString(64,'a'),"SYNTHETIC-OWNERS-ACCOUNT"};
+    const Identity identity{QString(64,'a'),"0014"+QString(40,'1')};
     const QString ben="0014"+QString(40,'5'),rob="0014"+QString(40,'a'),wizz="0014"+QString(40,'e');
     const auto folder=QFileInfo(leaderboard_cache::path(scratch,identity.genesis,Window::AllTime)).absolutePath();
     expect(QDir().mkpath(folder),"No folder for the names");
@@ -30,6 +33,16 @@ inline void run(QApplication& app,const QString& scratch){
         QFile names(folder+"/chain-card-names.json");
         expect(names.open(QIODevice::WriteOnly),"The names cannot be written");
         names.write(QJsonDocument(QJsonObject{{"schema","PGN_SOCIAL_CHAIN_CARD_NAMES_V1"},{"genesis",identity.genesis},{"signers",signers}}).toJson());
+    }
+    auto faces=std::make_shared<QHash<QString,Face>>();
+    {
+        QImage image(96,96,QImage::Format_RGB32);image.fill(QColor("#143751"));
+        QPainter paint(&image);paint.setRenderHint(QPainter::Antialiasing);
+        paint.setPen(Qt::NoPen);paint.setBrush(QColor("#91e6bd"));paint.drawEllipse(QRect(16,16,64,64));
+        paint.setBrush(QColor("#255765"));paint.drawEllipse(QRect(29,29,38,38));paint.end();
+        QByteArray jpeg;QBuffer buffer(&jpeg);buffer.open(QIODevice::WriteOnly);
+        expect(image.save(&buffer,"jpeg",85),"The synthetic owner picture did not encode");
+        faces->insert(identity.subject,{1,jpeg});
     }
     int rankings=0;
     Services service;
@@ -47,10 +60,14 @@ inline void run(QApplication& app,const QString& scratch){
         }
         s.chatHistoryGeneration=QString(64,'d');
         s.governance=std::make_shared<const gov::State>(gov::defaults({ben,rob,wizz}));
-        s.participants=QVector<Participant>{{request.identity.subject,"Alex","You",{}}};
+        s.participants=QVector<Participant>{{request.identity.subject,"wizz-rtx","You",{}},
+            {"0014"+QString(40,'9'),"Conversation member","Last message 11:10",{}}};
+        s.verifiedDisplayLinks.insert(request.identity.subject,{QString(64,'7'),wizz,"wizz-rtx"});
+        s.faces=faces;
         for(const auto& script:{ben,rob,wizz})s.people.append({script,script,{},{}});
         Entry said;said.id="m1";said.authorId=rob;said.author=rob;said.body="Hello";said.createdUtc=QDateTime::currentDateTimeUtc();
-        s.entries={said};reply(s,{});
+        Entry own=said;own.id="m2";own.authorId=request.identity.subject;own.author=request.identity.subject;own.body="Hello from my profile";
+        s.entries={said,own};reply(s,{});
     };
     ui::SocialView view(scratch+"/drafts.json",service);
     const QString tip(64,'1');view.setLeaderboardTipReader([tip]{return tip;});
@@ -63,11 +80,20 @@ inline void run(QApplication& app,const QString& scratch){
     std::cout<<"members: "<<shown.join(" | ").toStdString()<<"\n";
     expect(!shown.filter("Benxy").isEmpty()&&!shown.filter("Rob44444uk").isEmpty()&&!shown.filter("wizz-rtx").isEmpty()&&shown.filter("Miner ").isEmpty(),
            "An owner of the chat is shown by a code although their miner has a name");
-    expect(shown.filter("Benxy").value(0).endsWith("last work 2 blocks ago"),"A miner paid two blocks ago is not shown at work");
+    expect(shown.filter("wizz-rtx").size()==1&&shown.filter("wizz-rtx").value(0).contains("You"),"A verified owner alias must join their conversation row");
+    expect(shown.filter("last work").isEmpty()&&shown.filter("Recent work").isEmpty(),"Mining must not describe conversation members");
+    const auto capture=qEnvironmentVariable("PGN_SOL11_CAPTURES");
+    if(!capture.isEmpty())expect(people->grab().save(capture+"/sol11-members.png"),"Could not save members offscreen");
     auto* list=control<QListWidget>(view,"pgn-social-list-0");bool found=false;
     for(int n=0;n<list->count();++n)found|=ui::SocialMessageDelegate::row(list->model()->index(n,0)).author=="Rob44444uk";
     expect(found,"The author of a message is shown by a code although their miner has a name");
+    bool ownColor=false;
+    for(int n=0;n<list->count();++n){
+        const auto row=ui::SocialMessageDelegate::row(list->model()->index(n,0));
+        if(row.author=="wizz-rtx")ownColor=row.nameColor=="#ffd700"&&row.authorId==identity.subject;
+    }
+    expect(ownColor,"The verified owner alias must retain its source ID and take the owner color in messages");
     const int before=rankings;view.refresh();wait(200);
-    expect(before>0&&rankings==before,"Without a new block the Chat must not read the ranking again");
+    expect(rankings==before,"Refreshing a conversation must not request the mining ranking");
 }
 }

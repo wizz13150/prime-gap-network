@@ -3,6 +3,12 @@
 #include "ui/public_profile_store.h"
 #include "ui/social_presentation.h"
 #include "ui/social_face_cache.h"
+#include "ui/profile_picture_editor.h"
+#include "ui/panel_style.h"
+#include "ui/calm_motion.h"
+#include <QFontDatabase>
+#include <QPropertyAnimation>
+#include <QStackedLayout>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -188,8 +194,8 @@ public:
         setWordWrapMode(QTextOption::WrapAnywhere);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        QFont code = profileCodeFont();
-        code.setPixelSize(11);
+        QFont code = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        code.setPointSize(10);
         setFont(code);
         document()->setDocumentMargin(0);
         setStyleSheet("QPlainTextEdit{border:1px solid #2f5560;border-radius:7px;background:#091b23;color:#dff5f2;padding:7px 8px 5px 8px;}"
@@ -209,8 +215,8 @@ private:
     void fitHeight() {
         const QFontMetrics metrics(font());
         const int available = viewport()->width() > 1 ? viewport()->width() : width() - 18;
-        const bool oneLine = metrics.horizontalAdvance(toPlainText()) <= available;
-        const int wanted = oneLine ? oneLineHeight : 2 * metrics.lineSpacing() + 14;
+        const int textHeight=metrics.boundingRect(QRect(0,0,qMax(1,available),10000),Qt::TextWrapAnywhere,toPlainText()).height();
+        const int wanted = qMax(oneLineHeight,textHeight+14);
         if (height() != wanted) setFixedHeight(wanted);
     }
 };
@@ -271,6 +277,7 @@ public:
     ~PrivateCodeField() override { wipe(); }
 
     bool concealed() const { return code_.isEmpty(); }
+    quint64 revealGeneration() const { return revealGeneration_; }
     void reveal(const QString& code) {
         wipe();
         code_ = code;
@@ -279,6 +286,7 @@ public:
         update();
     }
     void conceal(const QString& notice = {}) {
+        ++revealGeneration_;
         wipe();
         notice_ = notice;
         setAccessibleDescription("Hidden. Click or press Space to show it.");
@@ -358,6 +366,7 @@ private:
         code_.fill(QChar(0));
         code_.clear();
     }
+    quint64 revealGeneration_{};
     QString code_;
     QString decoy_;
     QString notice_;
@@ -413,8 +422,9 @@ inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* l
         if(!display->concealed()){display->conceal();return;}
         if(!profile->configured()){display->conceal("Not ready yet");return;}
         display->conceal("Opening…");
-        profile->copyCode([field=QPointer<PrivateCodeField>(display),popup=QPointer<QMenu>(menu)](QByteArray code,QString error){
-            if(field&&popup&&popup->isVisible()){
+        const auto generation=display->revealGeneration();
+        profile->copyCode([field=QPointer<PrivateCodeField>(display),popup=QPointer<QMenu>(menu),generation](QByteArray code,QString error){
+            if(field&&popup&&popup->isVisible()&&field->isVisible()&&field->revealGeneration()==generation){
                 if(error.isEmpty()&&code.startsWith("PGN-PROFILE-1-"))field->reveal(QString::fromLatin1(code));
                 else field->conceal("Private code unavailable");
             }
@@ -520,7 +530,7 @@ inline void askToPublishName(QWidget* button,const QString& name,std::function<v
 // A wide button that opens one of Horizon's tool windows from the profile window.
 class ProfileToolButton final : public QPushButton {
 public:
-    ProfileToolButton(const QString& title, QWidget* parent) : QPushButton(title, parent) {
+    ProfileToolButton(const QString& title, QWidget* parent, bool picture=false) : QPushButton(title, parent), picture_(picture) {
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover);
         setFixedHeight(34);
@@ -536,9 +546,25 @@ protected:
         p.setBrush(QColor(isDown() ? "#0d2329" : hot ? "#17383f" : "#102a31"));
         p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 7, 7);
         p.setPen(QColor("#d8f1ee"));
+        int left=12;
+        if(picture_){
+            const auto id=SocialFaces::shared().self();
+            const auto name=window()->parentWidget()?window()->parentWidget()->property("pgn_public_name").toString():QString{};
+            const QRect thumbnail(10,(height()-20)/2,20,20);
+            if(!SocialDrawFace(&p,thumbnail,id)){
+                p.save();
+                p.setPen(Qt::NoPen);
+                p.setBrush(SocialAvatarColor(name));
+                p.drawEllipse(thumbnail);
+                p.setPen(QColor("#143639"));
+                p.drawText(thumbnail,Qt::AlignCenter,SocialAvatarInitials(id,name));
+                p.restore();
+            }
+            left=39;
+        }
         const int side = isCheckable() ? 52 : 28;
-        p.drawText(rect().adjusted(12, 0, -side, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                   fontMetrics().elidedText(text(), Qt::ElideRight, width() - side - 12));
+        p.drawText(rect().adjusted(left, 0, -side, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                   fontMetrics().elidedText(text(), Qt::ElideRight, width() - side - left));
         if (isCheckable()) {  // A switch: its state on the right instead of the arrow.
             const QRectF pill(width() - 46, height() / 2. - 9, 36, 18);
             p.setPen(QPen(QColor(isChecked() ? "#69efc5" : "#3e6973"), 1));
@@ -552,6 +578,8 @@ protected:
         p.setPen(QPen(QColor("#95c9c7"), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.drawPolyline(QPolygonF{QPointF(x - 2.5, y - 4.5), QPointF(x + 2, y), QPointF(x - 2.5, y + 4.5)});
     }
+private:
+    bool picture_{};
 };
 
 // The window opens under the profile button, right-aligned with it, and always stays inside the
@@ -564,7 +592,7 @@ public:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
-        if (watched == menu_ && event->type() == QEvent::Show && anchor_) place();
+        if (watched == menu_ && (event->type() == QEvent::Show || (event->type()==QEvent::Resize&&menu_->isVisible())) && anchor_) place();
         return false;
     }
 
@@ -587,7 +615,11 @@ private:
 
 inline QString profilePanelStyle() {
     return QStringLiteral(R"QSS(
-QWidget#pgn-profile-panel {background:#0b1d24;}
+QWidget#pgn-profile-panel,QWidget#pgn-profile-container,QWidget#pgn-profile-tools,
+QWidget#pgn-profile-picture-editor,QWidget#pgn-profile-picture-content,QWidget#pgn-profile-picture-adjust,
+QWidget#pgn-profile-picture-preview {background:#0b1d24;}
+QWidget#pgn-profile-picture-editor QLabel[profilePictureTitle="true"] {font:600 16px "Segoe UI";color:#e6fbf7;background:#0b1d24;}
+QWidget#pgn-profile-picture-editor QPushButton[profilePicturePrimary="true"] {background:#14443d;color:#bdfbea;border-color:#2f7f69;}
 QWidget#pgn-profile-panel QLabel {color:#a9c7cb;font:12px "Segoe UI";background:transparent;}
 QWidget#pgn-profile-panel QLabel[profileRole="title"] {color:#e6fbf7;font:600 11px "Segoe UI";letter-spacing:1px;}
 QWidget#pgn-profile-panel QLabel[profileRole="public"] {color:#69efc5;background:#0f3a32;border:1px solid #2f7f69;border-radius:8px;padding:0 7px;font:700 10px "Segoe UI";}
@@ -639,10 +671,19 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     auto* menu = new QMenu(button); button->setMenu(menu);
     menu->setStyleSheet("QMenu{background:#0b1d24;border:1px solid #2f5a63;padding:0;margin:0;}");
     new ProfileMenuPlacement(menu, button);
-    auto* panel = new QWidget(menu);
+    auto* container = new QWidget(menu);
+    container->setObjectName("pgn-profile-container");
+    container->setAttribute(Qt::WA_StyledBackground);
+    container->setFixedWidth(profilePanelWidth);
+    container->setStyleSheet(dataPanelStyle()+profilePanelStyle());
+    auto* pages=new QStackedLayout(container);
+    pages->setContentsMargins(0,0,0,0);
+    pages->setSizeConstraint(QLayout::SetNoConstraint);
+    auto* panel = new QWidget(container);
+    pages->addWidget(panel);
     panel->setObjectName("pgn-profile-panel");
     panel->setAttribute(Qt::WA_StyledBackground);
-    panel->setStyleSheet(profilePanelStyle());
+
     panel->setFixedWidth(profilePanelWidth);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(profilePanelMargin,14,profilePanelMargin,16); layout->setSpacing(7);
@@ -661,7 +702,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
                             "press Publish or close this window. You can change a published name; your history stays.",panel);
     hint->setProperty("profileRole","hint"); hint->setWordWrap(true); layout->addWidget(hint);
     auto* state = new QLabel(panel); state->setObjectName("pgn-public-profile-save-state"); state->setWordWrap(true);
-    auto* registration = new QLabel("Waiting for the mining controller.",panel);
+    auto* registration = new QLabel(panel);registration->hide();
     registration->setObjectName("pgn-public-profile-registration"); registration->setWordWrap(true);
     layout->addWidget(state); layout->addWidget(registration);
 
@@ -670,7 +711,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     auto* auditRow=new QHBoxLayout; auditRow->setSpacing(8);
     auto* auditAddress=new ReadOnlyProfileField(panel,"pgn-public-audit-address");
     auditAddress->setAccessibleName("Public mining address");
-    auditAddress->setPlainText("Waiting for the mining address");
+    auditAddress->setPlainText("Mining address unavailable");
     auto* auditCopy=new QPushButton("Copy",panel);auditCopy->setObjectName("pgn-public-audit-copy");
     auditCopy->setFixedWidth(profileSideButtonWidth);auditCopy->setEnabled(false);
     auditRow->addWidget(auditAddress,1);auditRow->addWidget(auditCopy,0,Qt::AlignTop);layout->addLayout(auditRow);
@@ -680,14 +721,14 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     addPortableProfileControls(menu,panel,layout,profile);
 
     // Tool windows, added by the application with addProfileTool. Hidden while there is none.
-    auto* tools=new QWidget(panel);tools->setObjectName("pgn-profile-tools");
+    auto* tools=new QWidget(panel);tools->setObjectName("pgn-profile-tools");tools->setAttribute(Qt::WA_StyledBackground);
     auto* toolsLayout=new QVBoxLayout(tools);toolsLayout->setContentsMargins(0,8,0,0);toolsLayout->setSpacing(6);
     toolsLayout->addWidget(profileDivider(tools));
     auto* toolsTitle=new QLabel("TOOLS",tools);toolsTitle->setProperty("profileRole","title");
     toolsLayout->addSpacing(4);toolsLayout->addWidget(toolsTitle);
     tools->hide();layout->addWidget(tools);
 
-    auto* embedded = new QWidgetAction(menu); embedded->setDefaultWidget(panel); menu->addAction(embedded);
+    auto* embedded = new QWidgetAction(menu); embedded->setDefaultWidget(container); menu->addAction(embedded);
     QSettings settings;
     const auto initial = settings.value("public/profileDraft",settings.value("public/profileName","PGN")).toString();
     field->setText(initial); // Actual text, never an empty default placeholder.
@@ -709,7 +750,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
         const bool saved = savePublicProfileDraft(stored,field->text());
         button->setProperty("pgn_public_profile_saved",saved);
         button->setProperty("pgn_public_name_controller_ready",false);
-        registration->setText("Waiting for the mining controller.");
+        registration->clear();registration->hide();
         const auto name = canonicalPublicName(field->text());
         const bool unpublished = name && *name!=QStringLiteral("PGN") && confirmedSocialProfileName(stored)!=*name;
         state->setText(!saved ? QString("Not saved · check the name or press Save to retry")
@@ -756,7 +797,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     const auto liftDecline = [] { QSettings stored; if (stored.contains("public/publishDeclined")) { stored.remove("public/publishDeclined"); stored.sync(); } };
     QObject::connect(field,&QLineEdit::textEdited,panel,[liftDecline](const QString&){liftDecline();});
     QObject::connect(field,&QLineEdit::returnPressed,panel,[liftDecline,publishTyped]{liftDecline();publishTyped(false);});
-    QObject::connect(menu,&QMenu::aboutToHide,panel,[publishTyped]{publishTyped(true);});
+    QObject::connect(menu,&QMenu::aboutToHide,panel,[publishTyped,container]{if(!container->property("pgn-profile-photo-active").toBool())publishTyped(true);});
     // The network may start or stop showing the name while Horizon runs.
     auto* headerRefresh = new QTimer(button);
     headerRefresh->setInterval(5000);
@@ -779,6 +820,85 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     button->setProperty("pgn_public_profile_saved",settings.status()==QSettings::NoError);
     return button;
 }
+class ProfilePictureEscape final : public QObject {
+public:
+    ProfilePictureEscape(QMenu* menu,ProfilePictureEditor* editor):QObject(menu),menu_(menu),editor_(editor){
+        qApp->installEventFilter(this);
+    }
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(event->type()!=QEvent::KeyPress||!editor_||!menu_||!editor_->isVisible()||!menu_->isVisible())return false;
+        auto* widget=qobject_cast<QWidget*>(watched);
+        auto* key=static_cast<QKeyEvent*>(event);
+        if(key->key()!=Qt::Key_Escape||!widget||(widget!=menu_.data()&&widget!=editor_.data()&&!editor_->isAncestorOf(widget)))return false;
+        editor_->goBack();
+        return true;
+    }
+private:
+    QPointer<QMenu> menu_;
+    QPointer<ProfilePictureEditor> editor_;
+};
+
+inline QPushButton* addProfilePictureTool(QPushButton* profileButton,PublishProfilePicture publish) {
+    auto* menu=profileButton->menu();
+    auto* container=profileButton->findChild<QWidget*>("pgn-profile-container");
+    auto* panel=profileButton->findChild<QWidget*>("pgn-profile-panel");
+    auto* tools=profileButton->findChild<QWidget*>("pgn-profile-tools");
+    if(!menu||!container||!panel||!tools)return nullptr;
+    auto* pages=static_cast<QStackedLayout*>(container->layout());
+    auto* button=new ProfileToolButton("Profile picture",tools,true);
+    button->setObjectName("pgn-profile-picture-tool");
+    tools->layout()->addWidget(button);
+    tools->show();
+    SocialFaces::shared().watch(button);
+    auto* editor=new ProfilePictureEditor(std::move(publish),[profileButton]{
+        return profileButton->property("pgn_public_name").toString();
+    },container);
+    pages->addWidget(editor);
+    new ProfilePictureEscape(menu,editor);
+    const auto normal=[container,pages,panel,editor,menu]{
+        container->setProperty("pgn-profile-photo-active",false);
+        editor->clear();
+        pages->setCurrentWidget(panel);
+        container->setMinimumHeight(0);
+        container->setMaximumHeight(QWIDGETSIZE_MAX);
+        menu->setMinimumHeight(0);
+        menu->setMaximumHeight(QWIDGETSIZE_MAX);
+        container->updateGeometry();
+        if(menu->isVisible())menu->adjustSize();
+    };
+    QObject::connect(menu,&QMenu::aboutToHide,editor,normal);
+    editor->back=[normal,button]{normal();button->setFocus(Qt::OtherFocusReason);};
+    QObject::connect(button,&QPushButton::clicked,editor,[container,pages,editor,panel,menu]{
+        if(auto* field=panel->findChild<QWidget*>("pgn-private-profile-code"))
+            static_cast<PrivateCodeField*>(field)->conceal();
+        editor->openCurrent();
+
+        const int height=qMax(480,editor->panelHeight());
+        container->setFixedHeight(height);
+        const auto* style=menu->style();
+        const int frame=style->pixelMetric(QStyle::PM_MenuPanelWidth,nullptr,menu)
+                       +style->pixelMetric(QStyle::PM_MenuVMargin,nullptr,menu);
+        menu->setFixedHeight(height+2*frame);
+        container->setProperty("pgn-profile-photo-active",true);
+        pages->setCurrentWidget(editor);
+        menu->adjustSize();
+        auto* old=editor->findChild<QPropertyAnimation*>("pgn-photo-slide");
+        if(old)old->stop();
+        if(!calmMotion()){
+            auto* animation=new QPropertyAnimation(editor,"pos",editor);
+            animation->setObjectName("pgn-photo-slide");
+            animation->setDuration(140);
+            animation->setStartValue(QPoint(20,0));
+            animation->setEndValue(QPoint(0,0));
+            animation->setEasingCurve(QEasingCurve::OutCubic);
+            animation->start(QAbstractAnimation::DeleteWhenStopped);
+        }
+        editor->focusEditor();
+    });
+    return button;
+}
+
 // A profile acknowledgement is never a mining progress/status packet. Consume
 // even a stale acknowledgement without changing the current ticket or controls.
 inline bool presentPublicProfileStatus(QWidget* button,const QJsonObject& packet){
@@ -790,10 +910,10 @@ inline bool presentPublicProfileStatus(QWidget* button,const QJsonObject& packet
         {QSettings stored;const auto published=confirmedSocialProfileName(stored);
          if(packet.value("name").toString()!=(published.isEmpty()?QStringLiteral("PGN"):published))return true;}
         button->setProperty("pgn_public_name_controller_ready",true);
-        if(label)label->setText("Public name ready.");
+        if(label){label->clear();label->hide();}
     }else{
         button->setProperty("pgn_public_name_controller_ready",false);
-        if(label)label->setText("Controller save failed. Press Save to retry.");
+        if(label){label->setText("The mining controller could not save the name.");label->show();}
     }
     return true;
 }

@@ -103,7 +103,7 @@ QMap<QString,QVector<Waiting>> waiting;
  void facesChanged(bool save=true){
   while(faces.size()>MaxFaces){auto oldest=faces.end();for(auto it=faces.begin();it!=faces.end();++it)if(it.key()!=context.identity.subject&&(oldest==faces.end()||it->time<oldest->time))oldest=it;
    if(oldest==faces.end())break;faceIds.remove(oldest.key());faces.erase(oldest);}
-  auto shown=std::make_shared<QHash<QString,Face>>();for(auto it=faces.cbegin();it!=faces.cend();++it)if(!it->jpeg.isEmpty())shown->insert(it.key(),*it);
+  auto shown=std::make_shared<QHash<QString,Face>>(faces);
   facesShown=std::move(shown);changed();if(save)saveFaces();
  }
  // A picture a moderator took down, or a banned member's, is not only hidden: its bytes are deleted from this
@@ -179,17 +179,25 @@ QMap<QString,QVector<Waiting>> waiting;
  }
  // The member's own picture, from a file of theirs or removed.
  void setFace(FaceRequest request,std::function<void(FaceResult)> done){
-  const auto answer=[done,request](bool ok,QString why){done({request.identity,request.requestId,ok,std::move(why)});};
+  const auto answer=[done,request](bool ok,QString why,std::shared_ptr<const QHash<QString,Face>> faces={}){done({request.identity,request.requestId,ok,std::move(why),std::move(faces)});};
   if(!running||!ready||!validContext()||outboxBad||request.identity!=context.identity||!requestId(request.requestId)){answer(false,"The chat is not connected yet.");return;}
   if(!facesRead){answer(false,"The pictures kept on this computer are still being read. Try again in a moment.");return;}
   if(faceSending){answer(false,"A picture is already being sent.");return;}
   faceSending=true;
   // The file is read, cut and reduced away from the interface.
-  aside([file=request.file,remove=request.remove]{QString error;QByteArray bytes;if(!remove)bytes=faces::prepare(file,&error);return qMakePair(bytes,error);},
+    aside([file=request.file,remove=request.remove,prepared=request.prepared]{
+   QString error;
+   if(remove)return qMakePair(QByteArray{},error);
+   if(!prepared.isEmpty()){
+    if(faces::checked(prepared).isNull())return qMakePair(QByteArray{},QString("This picture could not be prepared."));
+    return qMakePair(prepared,error);
+   }
+   return qMakePair(faces::prepare(file,&error),error);
+  },
         [answer,request](Impl& p,QPair<QByteArray,QString> made,bool current){
    if(!current){p.faceSending=false;answer(false,"The chat connection changed.");return;}
    if(!request.remove&&made.first.isEmpty()){p.faceSending=false;answer(false,made.second);return;}
-   p.publishFace(made.first,request.requestId,answer);});
+   p.publishFace(made.first,request.requestId,[answer,weak=QPointer<CoreSocialService>(p.owner)](bool ok,QString error){answer(ok,std::move(error),ok&&weak?weak->impl_->facesShown:nullptr);});});
  }
  void publishFace(const QByteArray& jpeg,const QString& request,std::function<void(bool,QString)> done){
   const auto id=QString("%1").arg(QRandomGenerator::global()->generate64(),16,16,QChar('0'));
@@ -1110,7 +1118,7 @@ QMap<QString,QVector<Waiting>> waiting;
     // The preview holds only if the message, as it reads now, still shows the link.
     if(const auto carried=previews.constFind(entry.id);carried!=previews.cend())if(auto told=preview::decode(carried->text);told&&preview::holds(entry.body,told->url)){told->id=carried->id;entry.preview=*told;}
     out.entries.append(entry);}if(begin>0&&!after)out.nextCursor=visible[begin].object.value("event_id").toString();
-   QVector<Participant> members{{context.identity.subject,displayName(context.identity.subject),"You",rolesOf(context.identity.subject)}};for(auto it=authors.begin();it!=authors.end()&&members.size()<200;++it)if(it.key()!=context.identity.subject)members.append({it.key(),displayName(it.key()),"Last message "+it.value().toLocalTime().toString("HH:mm"),rolesOf(it.key())});out.participants=members;
+   QVector<Participant> members{{context.identity.subject,displayName(context.identity.subject),"You",rolesOf(context.identity.subject)}};for(auto it=authors.begin();it!=authors.end()&&members.size()<200;++it)if(it.key()!=context.identity.subject)members.append({it.key(),displayName(it.key()),"Last message "+it.value().toLocalTime().toString("HH:mm"),rolesOf(it.key()),it.value().toMSecsSinceEpoch()});out.participants=members;
    // Everyone the settings window may name: the owners, whoever holds a role or a sanction, whoever wrote anywhere.
    // With, for each, when they last wrote in any channel this node still holds.
    QHash<QString,qint64> lastAny;for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n")&&!r.object.value("channel").toString().startsWith("sys/")){
@@ -1124,7 +1132,7 @@ QMap<QString,QVector<Waiting>> waiting;
    for(auto it=rules.mutes.cbegin();it!=rules.mutes.cend();++it)person(it.key());
    for(auto it=rules.wipes.cbegin();it!=rules.wipes.cend();++it)person(it.key());
    for(const auto& r:records)if(r.message.startsWith("PGN/SOCIAL/EVENT/1\n"))person(r.object.value("sender_script").toString());
-   out.governance=governance;out.faces=facesShown;return out;
+   out.governance=governance;out.faces=facesShown;out.verifiedNativePeople=names.presentation(context.identity);return out;
  }
 };
 CoreSocialService::CoreSocialService(CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString path,QObject* parent):QObject(parent),impl_(std::make_unique<Impl>(this,std::move(c),std::move(k),std::move(r),std::move(path))){}

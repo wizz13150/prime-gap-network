@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/social_face_cache.h"
 #include "social/social_miner_profile.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/social_dark.h"
@@ -33,7 +34,7 @@ struct MinerProfileItem {
     int pixels{13};QFont::Weight weight{QFont::Normal};bool mono{};
     int align{Qt::AlignLeft|Qt::AlignVCenter};Qt::TextElideMode elide{Qt::ElideRight};
     QString action;bool enabled{true};
-    double fraction{};int rosette{};QString subject;
+    double fraction{};int rosette{};QString subject,faceSubject;
 };
 class MinerProfilePanel {
 public:
@@ -55,7 +56,7 @@ public:
         {MinerProfileItem line;line.kind=MinerProfileItem::Fill;line.ink=color(Border);
          for(const int x:{x2-10,x3-10}){line.rect=QRect(x,top+14,1,MinerProfilePanelHeight-28);out.append(line);}}
         // Column 1: who.
-        {MinerProfileItem avatar;avatar.kind=MinerProfileItem::Avatar;avatar.rect=QRect(x1,top+14,44,44);avatar.subject=p.id;
+        {MinerProfileItem avatar;avatar.kind=MinerProfileItem::Avatar;avatar.rect=QRect(x1,top+14,44,44);avatar.subject=p.id;avatar.faceSubject=p.faceSubject;
          avatar.text=SocialAvatarInitials(p.id,p.name);avatar.ink=color(Text);avatar.pixels=15;avatar.weight=QFont::DemiBold;avatar.align=Qt::AlignCenter;
          avatar.fraction=p.rosettes[1]&&*p.rosettes[1]!="0"?1:0; // gold ring for a miner with a recorded Gold
          out.append(avatar);}
@@ -118,7 +119,10 @@ public:
                 if(item.fraction>0)painter.drawRoundedRect(item.rect,item.fraction,item.fraction);else painter.fillRect(item.rect,item.ink);
                 break;
             case MinerProfileItem::Avatar:
-                painter.setPen(item.fraction>0?QPen(color(Gold),2):Qt::NoPen);painter.setBrush(avatar(item.subject));painter.drawEllipse(item.rect.adjusted(1,1,-1,-1));
+                painter.setPen(item.fraction>0?QPen(color(Gold),2):Qt::NoPen);
+                painter.setBrush(avatar(item.subject));
+                painter.drawEllipse(item.rect.adjusted(1,1,-1,-1));
+                if(SocialDrawFace(&painter,item.rect.adjusted(2,2,-2,-2),item.faceSubject))break;
                 painter.setPen(item.ink);painter.drawText(item.rect,item.align,item.text);
                 break;
             case MinerProfileItem::Rosette:

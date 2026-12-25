@@ -57,7 +57,7 @@ struct Identity {
 // Read-only display data: no invented channel, member, presence or avatar fetch.
 // unread: messages from others newer than the reader's mark for that channel.
 struct Channel { QString id,name,description;int unread{};QString category{}; };  // category: a group of the rail, after the plain channels
-struct Participant { QString id,name,presence;QStringList roleIds; };
+struct Participant { QString id,name,presence;QStringList roleIds;qint64 lastMessageMs{}; };
 struct AccessRole { QString id,name;int position{};QStringList permissions;bool managed{}; };
 struct AccessMember { QString id,name;QStringList roleIds; };
 struct ChannelOverwrite { QString channel,target;bool member{};QStringList allow,deny; };
@@ -211,8 +211,8 @@ struct SendResult {Identity identity;QString channel,requestId;SendOutcome outco
 // A member's profile picture: a small square JPEG the service has already checked, and when it was published.
 // Chosen from a file of the member's; the service reads, cuts and reduces it away from the interface.
 struct Face{qint64 time{};QByteArray jpeg;bool operator==(const Face&)const=default;};
-struct FaceRequest{Identity identity;QString requestId,file;bool remove{};};
-struct FaceResult{Identity identity;QString requestId;bool accepted{};QString reason;};
+struct FaceRequest{Identity identity;QString requestId,file;bool remove{};QByteArray prepared;};
+struct FaceResult{Identity identity;QString requestId;bool accepted{};QString reason;std::shared_ptr<const QHash<QString,Face>> faces;};
 // A decision about the chat (a role, a channel, a sanction, a removed message): signed by this identity and read by
 // every Horizon. lost: what the decision undoes of other members' work and its author may not take over.
 // preview: nothing is signed or sent; the answer says whether it would be accepted and what could not be kept.
@@ -259,6 +259,9 @@ struct Snapshot {
     std::shared_ptr<const gov::State> governance;
     std::shared_ptr<const QHash<QString,Face>> faces;   // chat: the profile pictures known, by member
     QVector<Participant> people;
+    struct DisplayLink { QString operatorId, operatorScript, name; };
+    QHash<QString, DisplayLink> verifiedDisplayLinks;
+    QHash<QString, QString> verifiedNativePeople;   // complete, same-anchor Native projection
     // Chat, answer to a request for the page after a message: the conversation goes on after this page.
     bool newerRemain{};
 };

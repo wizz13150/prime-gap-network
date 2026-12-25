@@ -23,7 +23,7 @@ namespace D=SocialDark;
 // Presentation roles only. The existing model's exact values, provenance and
 // canonical ID remain authoritative; no rank, presence or award is fabricated.
 enum LeaderboardRole { LeaderboardOwnRole=Qt::UserRole+180, LeaderboardRankRole, LeaderboardMeritRole,
-                       LeaderboardMeritAbove40Role, LeaderboardInkRole };
+                       LeaderboardMeritAbove40Role, LeaderboardInkRole, LeaderboardFaceRole };
 constexpr int LeaderboardRowHeight=36;
 constexpr quint64 LeaderboardMeritColorStart=3000;
 inline bool leaderboardAwardColumn(int col){return col>=6&&col<=10;}
@@ -65,8 +65,10 @@ public:
             const auto id=index.data(Qt::UserRole).toString(),name=index.data().toString();
             const auto rect=summary;const auto rank=index.data(LeaderboardRankRole).toLongLong();
             QFont small("Segoe UI");small.setPixelSize(11);p->setFont(small);p->setPen(D::color(D::TextMuted));p->drawText(QRect(rect.left()+8,rect.top(),26,36),Qt::AlignCenter,QString::number(rank));
-            const QRect avatar(rect.left()+42,rect.top()+6,24,24);p->setPen(Qt::NoPen);p->setBrush(SocialAvatarColor(id));p->drawEllipse(avatar);
-            small.setWeight(QFont::DemiBold);p->setFont(small);p->setPen(D::color(D::Text));p->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));
+                        const QRect avatar(rect.left()+42,rect.top()+6,24,24);
+            if(!SocialDrawFace(p,avatar,index.data(LeaderboardFaceRole).toString())){
+                p->setPen(Qt::NoPen);p->setBrush(SocialAvatarColor(id));p->drawEllipse(avatar);
+            small.setWeight(QFont::DemiBold);p->setFont(small);p->setPen(D::color(D::Text));p->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));}
             const int x=avatar.right()+10,all=rect.right()-x-10;const auto gained=climbed?climbed(id):QPair<int,double>{};
             const int w=gained.first?all-34:all;   // the arrow stands at the end of the line of the name
             if(gained.first){

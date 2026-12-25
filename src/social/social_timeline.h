@@ -35,7 +35,7 @@ struct TimelineRow {
     QString nameColor;                   // the author's role colour; empty without one
     bool groupStart{true},dayStart{},firstNew{},mentionsMe{};
     Delivery delivery{Delivery::Published};QString deliveryNote;
-    QString replyTo,replyAuthor,replyExcerpt;bool replyMissing{};
+    QString replyTo,replyAuthor,replyAuthorId,replyExcerpt;bool replyMissing{};
     LinkPreview preview;                 // the card under the message for a link it holds; no link, no card
     QVector<Reaction> reactions;         // under the message: each emoji, how many members chose it, whether the reader did
     quint64 reacted()const{quint64 h=0;for(const auto& r:reactions)h=h*131+qHash(r.id)+qHash(r.count.value_or(QString{}))*7+quint64(r.selected)*3+qHash(r.label)*11;return h*59;}
@@ -47,7 +47,7 @@ struct TimelineRow {
         return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)^(qHash(nameColor)*43)^(quint64(edited)*47)
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
               |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
-            ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
+            ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyAuthorId+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
             ^(quint64(editing)*53)^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1)^reacted()^(qHash(preview.id+preview.url+preview.title+preview.description+preview.site)*61)^(quint64(qHash(preview.jpeg))*67);
     }
 };
@@ -123,7 +123,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
         row.replyTo=parents.first();const auto* original=known.value(row.replyTo,nullptr);
         if(!original){row.replyMissing=true;return;}
         row.replyAuthor=original->author.isEmpty()?"Miner "+original->authorId.left(6):original->author;
-        row.replyExcerpt=timelineExcerpt(original->body);
+        row.replyAuthorId=original->authorId;row.replyExcerpt=timelineExcerpt(original->body);
         if(!row.own&&!in.self.isEmpty()&&original->authorId==in.self)row.mentionsMe=true;
     };
     QVector<TimelineRow> rows;rows.reserve(in.entries.size()+in.pending.size()+in.cards.size());
