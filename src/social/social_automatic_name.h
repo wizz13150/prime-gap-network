@@ -146,7 +146,7 @@ class AutomaticPublicName final:public QObject {
    if(!invalid.isEmpty()){weak->finish("unavailable",invalid);return;}
    NameLinkPacket kept;
    if(!saved.isEmpty()&&decodeNameLinkPacket(saved,weak->identity_.genesis,kept).isEmpty()&&kept.action=="bind"&&
-      kept.socialScript==weak->identity_.subject&&(kept.nativeScript==weak->native_?kept.previous!=weak->head_:renames)){
+      kept.socialScript==weak->identity_.subject&&(kept.nativeScript!=weak->native_||kept.previous!=weak->head_)){
     if(!renames){
      // This consent follows a name the registry does not show any more. On a rebuilt chain a first consent is signed again;
      // on the same chain the names are still arriving from the network: a second first name would be a lasting conflict.

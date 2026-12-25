@@ -102,7 +102,8 @@ public:
             QVector<int> places;
             for (int k = 0; k < 4; ++k)
                 if (count(rosettes, gapRosetteWaitingRole, k) > 0 && count(paid, gapRosetteCountsRole, k) > count(rosettes, gapRosetteCountsRole, k)) places.append(k);
-            if (!places.isEmpty() && read_.contains(id)) { begin(Rosettes, &rosettes).places = places; waited_.remove(id); }
+            if (!places.isEmpty()) waited_.remove(id);
+            if (!places.isEmpty() && read_.contains(id)) begin(Rosettes, &rosettes).places = places;
             changed += any;
         });
         old_.clear();

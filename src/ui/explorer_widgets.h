@@ -251,10 +251,11 @@ public:
     // A new Gold: the border turns gold, then fades back.
     void glow(){light_.play(2400,QEasingCurve::Linear);}
     // 41A: what a pot holds, as a level that stays in its card: `share` of the most this computer has seen in it.
-    void fill(double share,const QColor& color){if(share==level_)return;before_=level_;level_=share;color_=color;update();}
+    void fill(double share,const QColor& color){before_=level_;if(share==level_)return;level_=share;color_=color;update();}
     double level()const{return level_;}
     // A pot took coins in, or a block paid from it: its level goes to the new one. How much is the figure, exact at once.
-    void pour(bool in,const QColor& color){in_=in;color_=color;pour_.play(in?1100:800,QEasingCurve::Linear);}
+    // At the top of its scale the level itself does not move: what came in then rises from the level it had, `held` of the new one.
+    void pour(bool in,const QColor& color,double held=1){in_=in;color_=color;if(in&&before_>=level_)before_=level_*std::clamp(held,0.,.92);pour_.play(in?1100:800,QEasingCurve::Linear);}
     void hold(int ms){pour_.hold(ms);}
     bool moving()const{return light_.moving()||pour_.moving();}
 protected:

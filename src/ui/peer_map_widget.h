@@ -734,7 +734,8 @@ private:
         // The block this node holds too: one that a peer only announces starts nothing before it is here.
         for (const auto& peer : peers_) height = std::max(height, peer.commonBlock);
         const bool newBlock = comparable && commonHeight_ >= 0 && height > commonHeight_;
-        commonHeight_ = height;
+        // The highest one told: a peer that leaves with it does not make it news again.
+        commonHeight_ = comparable ? std::max(commonHeight_, height) : height;
         if (!comparable) { block_ = -1; return 0; }
 
         int end = 0;
