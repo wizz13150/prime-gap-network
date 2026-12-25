@@ -3,6 +3,7 @@
 #include "ui/light_miner_limit.h"
 #include "ui/loading_outline.h"
 #include "ui/motion_paint.h"
+#include "ui/refresh_button.h"
 
 // The network index (Beta 136): the word for the whole network beside the mode switch, and the window it opens.
 // Horizon computes nothing here: every number and the word come from the full node's /v1/network-index
@@ -267,7 +268,7 @@ class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
     static constexpr double Margin = 20;
-    static constexpr int RefreshWidth = 164;
+    static constexpr int RefreshWidth = 150;
     explicit NetworkIndexView(QWidget* parent) : QWidget(parent)
     {
         setObjectName("pgn-network-index-picture");
@@ -673,6 +674,7 @@ public:
         refresh_->setObjectName("pgn-network-index-refresh");
         refresh_->setToolTip(QStringLiteral("Ask the full nodes again now."));
         refresh_->setAutoDefault(false);
+        dressRefreshButton(refresh_);
         connect(refresh_, &QPushButton::clicked, this, [this] { if (onRefresh) onRefresh(); });
         new LoadingOutline(refresh_, [this] { return reading && reading() ? QStringLiteral("Asking the nodes\u2026") : QString{}; });
         resize(960, 620);
@@ -702,7 +704,7 @@ protected:
     {
         QDialog::resizeEvent(event);
         layout()->activate();
-        refresh_->setGeometry(view_->width() - int(NetworkIndexView::Margin) - NetworkIndexView::RefreshWidth, 14, NetworkIndexView::RefreshWidth, 30);
+        refresh_->setGeometry(view_->width() - int(NetworkIndexView::Margin) - NetworkIndexView::RefreshWidth, 18, NetworkIndexView::RefreshWidth, 22);
     }
 
 private:
