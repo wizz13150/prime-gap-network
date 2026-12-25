@@ -1,3 +1,4 @@
+#include "ui/open_part.h"
 #include "ui/work_table_search.h"
 #include <QLineEdit>
 #pragma once
@@ -336,9 +337,9 @@ public:
         registryHeader->addWidget(registrySummary_, 1);
         if (participantReader_) box->addLayout(registryHeader);
         else { delete registryHeader; registryToggle->hide(); registrySummary_->hide(); }
-        registryPanel_ = new QWidget(this);
+        registryPanel_ = new openPart::Panel(this);
         auto* registryBox = new QVBoxLayout(registryPanel_);
-        registryBox->setContentsMargins(0, 0, 0, 0);
+        registryBox->setContentsMargins(13, 8, 10, 10);
         registry_ = new QTreeWidget;
         registry_->setObjectName("pgn-audit-registry-table");
         registry_->setHeaderLabels({"Operator ID", "Signing script", "Audit permission"});
@@ -417,7 +418,7 @@ public:
             status_->setText(number.isEmpty()?QStringLiteral("Loading audit reports…"):QString("Looking up Ticket %1…").arg(number));
             QTimer::singleShot(WorkTicketSearchDelayMs,this,[this,generation]{if(searchGeneration_==generation)refresh();});
         });
-        detail_ = new QTreeWidget;
+        detail_ = new openPart::Tree;
         detail_->setObjectName("pgn-audit-report-details");
         detail_->setHeaderLabels({"Evidence", "Value"});
         detail_->setColumnWidth(0, 270);

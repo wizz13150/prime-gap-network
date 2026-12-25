@@ -1,3 +1,4 @@
+#include "ui/open_part.h"
 #include "app/horizon_user_paths.h"
 #include "ui/record_submission_view.h"
 #include "ui/loading_outline.h"
@@ -87,6 +88,9 @@ class RecordSubmissionView final:public QWidget {
         if(ticketMode_){const auto pairs=pairs_;work_.setFuture(QtConcurrent::run([referenceFile,pairs,cancelled]{return science::collectRecordSubmissionsFromPairs(pairs,referenceFile,cancelled.get());}));return;}
         work_.setFuture(QtConcurrent::run([root,referenceFile,cancelled]{return science::collectRecordSubmissions(pgn::app::mutableDataRoot(root)+"/runtime/scientific-history.sqlite",referenceFile,cancelled.get());}));
     }
+protected:
+    // The list opens under its title, on the ground of every opened part.
+    void paintEvent(QPaintEvent*) override{if(text_->isVisible()){QPainter p(this);openPart::paint(p,text_->geometry().adjusted(-8,-5,0,5));}}
 public:
     void observeEligibility(std::function<void(const QJsonArray&)> observer){eligibility_=std::move(observer);}
     RecordSubmissionView(QString root,QWidget* parent,bool ticketMode):QWidget(parent),root_(std::move(root)),ticketMode_(ticketMode){

@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/open_part.h"
 #include "wallet/core_console_rpc.h"
 #include "ui/wallet_motion.h"
 #include "ui/core_console_commands.h"
@@ -248,9 +249,9 @@ private:
 };
 
 // The output tree draws its own fold arrows, in the wallet's colours.
-class ConsoleOutputTree final : public QTreeWidget {
+class ConsoleOutputTree final : public openPart::Tree {
 public:
-    using QTreeWidget::QTreeWidget;
+    using Tree::Tree;
     std::function<void()> onCopy;  // Ctrl+C on a line
 protected:
     void keyPressEvent(QKeyEvent* event) override

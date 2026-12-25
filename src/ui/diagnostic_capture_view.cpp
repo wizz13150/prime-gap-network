@@ -1,3 +1,4 @@
+#include "ui/open_part.h"
 #include "ui/diagnostic_capture_view.h"
 #include "ui/loading_outline.h"
 #include "ui/screen_motion.h"
@@ -206,7 +207,7 @@ public:
   for(auto* button:{inspectStorage_,cleanStorage_}){button->setMinimumHeight(34);button->setEnabled(false);storageButtons->addWidget(button);}storageButtons->addStretch();storageBox->addLayout(storageButtons);
   storageStatus_=new QLabel("Storage maintenance is not configured.",maintenance);storageStatus_->setObjectName("pgn-diagnostics-storage-status");storageStatus_->setTextFormat(Qt::PlainText);storageStatus_->setWordWrap(true);storageStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);storageBox->addWidget(storageStatus_);
   scanStatus_=new QLabel(maintenance);scanStatus_->setWordWrap(true);storageBox->addWidget(scanStatus_);
-  storageTree_=new QTreeWidget(maintenance);storageTree_->setObjectName("pgn-storage-folders");
+  storageTree_=new pgn::ui::openPart::Tree(maintenance);storageTree_->setObjectName("pgn-storage-folders");
   storageTree_->setHeaderLabels({"Folder","File size","Details"});
   storageTree_->header()->setSectionResizeMode(0,QHeaderView::Stretch);
   storageTree_->hide();

@@ -1,5 +1,6 @@
 #pragma once
 #include <QRegularExpression>
+#include "ui/open_part.h"
 #include "ui/range_start_text.h"
 #include "ui/work_table_search.h"
 #include "social/social_mining_operator.h"
@@ -1510,7 +1511,7 @@ searchProgress_=new WorkSearchIndicator(table_->viewport());searchProgress_->set
         // Alex 22 Dec 2026: the filters fold away behind the chevron, and stay folded the next time.
         filterLines_=lines;filterTop_=top;fold_->setChecked(QSettings().value("network-work/filters-folded").toBool());foldFilters(fold_->isChecked(),false);
         connect(fold_,&QToolButton::toggled,this,[this](bool folded){foldFilters(folded,true);});
-        details_=new QTreeWidget;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
+        details_=new openPart::Tree;details_->setObjectName("pgn-network-ticket-evidence");details_->setHeaderLabels({"Evidence","Value"});details_->setColumnWidth(0,175);details_->setWordWrap(true);details_->setTextElideMode(Qt::ElideNone);details_->setUniformRowHeights(false);details_->setMinimumSize(280,140);details_->setStyleSheet("QTreeWidget{font:12px 'Segoe UI';} QTreeWidget::item{padding:1px 1px;}");details_->setIndentation(12);
         // The eye goes first to what a beginner needs (Alex, 13 Dec 2026): the ticket, its stage, the audits and who ran
         // them stand out; long proofs and hashes stay readable but quiet.
         evidenceDraft_=std::make_unique<QTreeWidget>();evidenceDraft_->setColumnCount(2);
