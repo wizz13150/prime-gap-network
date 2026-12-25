@@ -86,12 +86,12 @@ int main()
     Need(Branch{}.Add(200, 600, 6, 2812).Add(1, 2400, 6, 2812).Merit(true), 2822, "settled, a long wait");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(1, 2400, 6, 2812).Add(1, 5, 0, 2812).Merit(true), 2822, "settled, a block five seconds later");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(1, 2400, 6, 2812).Add(1, 600, 24, 2812).Merit(true), 2822, "settled, then its tickets");
-    // Power doubles: all of it is seen two hours later, and two hours after it is gone.
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(13, 600, 12, 2822).Merit(true), 2884, "settled, twice the power");
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(36, 600, 3000, 3377).Add(13, 600, 6, 3377).Merit(true), 2822, "settled, 500 times the network left");
+    // Power doubles: all of it is seen an hour later, and an hour after it is gone.
+    Need(Branch{}.Add(200, 600, 6, 2812).Add(7, 600, 12, 2822).Merit(true), 2884, "settled, twice the power");
+    Need(Branch{}.Add(200, 600, 6, 2812).Add(36, 600, 3000, 3377).Add(7, 600, 6, 3377).Merit(true), 2822, "settled, 500 times the network left");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(3, -5, 0, 2812).Merit(true), 2822, "settled, dates that go back");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(3, 0, 0, 2812).Merit(true), 2822, "settled, equal times");
-    Need(Branch{}.Add(3000, 1, 1, 2812).Merit(true), 3240, "settled, 3000 blocks in 3000 seconds: 3000 tickets in the 2820 before the last mark");
+    Need(Branch{}.Add(3000, 1, 1, 2812).Merit(true), 3238, "settled, 3000 blocks in 3000 seconds: 3000 tickets in the 2880 before the last mark");
     // The chain itself, 24 Dec 2026: blocks 988 to 1002, seconds since the block before and audited tickets.
     Branch real;
     real.Add(60, 600, 7, 2838);

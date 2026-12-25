@@ -21,10 +21,7 @@ namespace pgn::core::steady_gold {
 using discussion::Integer;
 
 inline constexpr int64_t Window{3600}, Spacing{600}; // The last hour; one Gold every ten minutes.
-// What the two audits of a ticket take, and the time read. On the chain, blocks 996 to 1061, they took 40 s to 5 min, most
-// of them two to three. With such times, falls of 0.3 or more after 8.7 % of the blocks today, 1.3 % over one hour, 0.1 %
-// over two, for the same six Golds an hour.
-inline constexpr int64_t AuditTime{180}, SettledWindow{7200};
+inline constexpr int64_t AuditTime{120};             // What the two audits of a ticket take.
 inline constexpr unsigned ObservedGaps{15400}, ObservedTickets{2557};
 inline constexpr unsigned Reference{2500};   // Merit 25, in hundredths.
 inline constexpr unsigned P{120};
@@ -101,7 +98,7 @@ std::optional<unsigned> SettledHundredths(const Index& parent, unsigned minimum,
         if (!count) return {};
         counted += *count;
         seconds = until - marked(*block->pprev);
-        if (seconds >= SettledWindow) break;
+        if (seconds >= Window) break;
     }
     return Nearest((counted * ObservedGaps * Spacing << (P / 2)) / (Integer{ObservedTickets} * std::max(Spacing, seconds)), minimum, maximum);
 }
