@@ -404,9 +404,11 @@ const difficulty=()=>known(D.difficulty)?Number(D.difficulty.toFixed(4)).toStrin
 const who=r=>r?.mine?(D.name||'You'):r?.name||'Unnamed miner';
 
 const refGlyph=()=>svg('0 0 14 14','<path d="M2.6 5.2A4.8 4.8 0 1 1 2.2 7.6M2.2 2.4v3h3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" fill="none"/>','ico');
+let risen=0; // the place this miner took from another one
 function rankRows(){
- // This miner and the one just ahead, or the first two when it is not ranked.
- const all=D.ranks||[],mine=all.findIndex(r=>r.mine),from=Math.max(0,mine-1);
+ // This miner and the one just ahead, or the one it has just passed; the first two when it is not ranked.
+ const all=D.ranks||[],mine=all.findIndex(r=>r.mine),passed=mine>=0&&all[mine].rank===risen&&mine+1<all.length;
+ const from=Math.max(0,passed?mine:mine-1);
  return all.slice(from,from+2);
 }
 const ranks=()=>rankRows().map(r=>`<span data-rank="${safe(r.owner)}" class="${r.mine?'self':''}"><i>#${r.rank}</i><b>${safe(who(r))}</b><em>${r.mine?'7d':''}</em></span>`).join('');
@@ -837,9 +839,10 @@ function updateStrip(old){
   const el=dash.querySelector(`.stat[data-open="${id}"]`);
   roll(el.querySelector('.num'),value);swap(el.querySelector('.caption'),caption);
  }
+ const place=(D.ranks||[]).find(r=>r.mine)?.rank,up=known(place)&&known(old.place)&&place<old.place?old.place-place:0;
+ if(up)risen=place;
  const next=ranks();
  if(next===old.ranks)return;
- const place=(D.ranks||[]).find(r=>r.mine)?.rank,up=known(place)&&known(old.place)&&place<old.place?old.place-place:0;
  if(up)rankChange(up);else $('.rankbox').innerHTML=next;
 }
 function updateMine(old){
