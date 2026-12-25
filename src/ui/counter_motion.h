@@ -8,6 +8,23 @@
 #include <QRegion>
 
 namespace pgn::ui {
+// The light under a counter that has just changed: strong under its figure, on the right, and gone before its name.
+inline void counterLight(QPainter& p, const QRectF& line, const QColor& plain, qreal light)
+{
+    if (light <= 0) return;
+    const QColor color = motion::warm(plain);
+    QLinearGradient wash(line.topLeft(), line.topRight());
+    wash.setColorAt(0, motion::faded(color, 0));
+    wash.setColorAt(.35, motion::faded(color, .05 * light));
+    wash.setColorAt(1, motion::faded(color, .34 * light));
+    p.setPen(Qt::NoPen);
+    p.setBrush(wash);
+    p.drawRoundedRect(line, 5, 5);
+    QLinearGradient thread(line.topLeft(), line.topRight());
+    thread.setColorAt(.4, motion::faded(plain, 0));
+    thread.setColorAt(1, motion::faded(plain, .9 * light));
+    p.fillRect(QRectF(line.left() + 5, line.bottom() - 1, line.width() - 10, 1), thread);
+}
 class CounterMotion {
 public:
     static constexpr int Roll = 380, Grow = 420, Lit = 1200, Rare = 3000;

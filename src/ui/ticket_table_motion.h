@@ -5,6 +5,7 @@
 // bottom. Only the rows on the screen are compared, and only the cells that changed are painted again.
 #include "ui/gap_rosette.h"
 #include "ui/motion_marks.h"
+#include "ui/motion_material.h"
 #include "ui/rows_open.h"
 
 #include <QHeaderView>
@@ -156,9 +157,7 @@ private:
             QPainter p(this);
             p.setRenderHint(QPainter::Antialiasing);
             p.setOpacity(light);
-            p.setPen(QPen(QColor(105, 239, 197, 120), 1));
-            p.setBrush(QColor("#0c3a34"));
-            p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), height() / 2. - .5, height() / 2. - .5);
+            material::plate(p, QRectF(rect()).adjusted(.5, .5, -.5, -.5), height() / 2. - .5, QColor(105, 239, 197, 170), 1, QColor("#69efc5"), .8);
             p.setPen(QColor("#69efc5"));
             p.setFont(font());
             p.drawText(rect(), Qt::AlignCenter, text);
@@ -224,10 +223,12 @@ private:
             const qreal front = at.left() + 6 + (std::min(at.width() - 6, 190)) * u;
             former(p, one, at, QRectF(front, at.top(), at.right() + 1 - front, at.height()));
             if (u > 0) {
-                QLinearGradient light(front - 26, 0, front, 0);
+                const qreal wide = std::min<qreal>(54, front - at.left());
+                QLinearGradient light(front - 54, 0, front, 0);
                 light.setColorAt(0, motion::faded(one.now, 0));
-                light.setColorAt(1, motion::faded(one.now, .4 * (1 - u)));
-                p.fillRect(QRectF(std::max<qreal>(at.left(), front - 26), at.center().y() - 9, std::min<qreal>(26, front - at.left()), 18), light);
+                light.setColorAt(.96, motion::faded(motion::between(one.now, QColor("#ffffff"), .3), .62 * (1 - u * u)));
+                light.setColorAt(1, motion::faded(QColor("#ffffff"), .9 * (1 - u * u)));
+                p.fillRect(QRectF(front - wide, at.center().y() - 9, wide, 18), light);
             }
         }
         // The edge of the row follows the pill.
@@ -243,9 +244,8 @@ private:
         else if (u < 1) p.fillRect(QRectF(middle.x() - 8 + 16 * (2 * u - 1), at.top(), 17 - 16 * (2 * u - 1), at.height()), one.ground);
         const qreal ring = motion::part(age, Cross / 2., Ring);
         if (ring > 0 && ring < 1) {
-            p.setPen(QPen(motion::faded(one.now, .8 * (1 - ring)), 1.4));
-            p.setBrush(Qt::NoBrush);
-            p.drawEllipse(middle, 7 + 4.2 * ring, 7 + 4.2 * ring);
+            motion::drawGlow(p, middle, 13, one.now, .7 * motion::bump(ring, 0, .8));
+            material::ripple(p, middle, 6, 12.5, one.now, ring, 1.7);
         }
     }
     void rosettes(QPainter& p, const Cell& one, int, const QRect& at, qreal age) const
@@ -256,7 +256,11 @@ private:
             const QRectF place(at.right() - 5 - (4 - k) * GapRosetteSlot, at.top(), GapRosetteSlot, at.height());
             const qreal u = motion::soft((age - turn * Next) / Fill);
             if (u < 1) former(p, one, at, QRectF(place.left(), place.top(), place.width(), place.height() * (1 - u)));
-            motion::drawGlow(p, QPointF(place.left() + 9, place.center().y()), 11, meritColor(tiers[k]), .7 * motion::bump(age - turn * Next, 300, 780));
+            // Filled, it shines: its coins have arrived.
+            const QPointF middle(place.left() + 9, place.center().y());
+            const qreal mine = age - turn * Next;
+            motion::drawGlow(p, middle, 14, meritColor(tiers[k]), .9 * motion::bump(mine, 260, 780));
+            material::ripple(p, middle, 6, 14, meritColor(tiers[k]), motion::part(mine, Fill - 60, Fill + 300), 1.5);
         }
     }
     void step()

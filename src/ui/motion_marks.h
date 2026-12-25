@@ -19,14 +19,36 @@ private:
     QElapsedTimer last_;
 };
 
-// The light that crosses a line once, then fades: the gesture of the block list.
-inline void sweep(QPainter& p, const QRectF& line, const QColor& color, qreal at)
+// The light that crosses a line once, then fades: the gesture of the block list. A bright front runs over the line and
+// leaves it tinted; the tint, and the mark on its left edge, go out slowly.
+inline void sweep(QPainter& p, const QRectF& line, const QColor& plain, qreal at)
 {
-    if (at <= 0 || at >= 1) return;
-    static const auto arrive = enter();
-    const qreal strength = .27 * (1 - part(at, .35, 1));
-    p.fillRect(QRectF(line.left(), line.top(), line.width() * eased(arrive, part(at, 0, .35)), line.height()), faded(color, strength));
-    p.fillRect(QRectF(line.left(), line.top(), 3, line.height()), faded(color, 3 * strength));
+    if (at <= 0 || at >= 1 || line.isEmpty()) return;
+    const QColor color = warm(plain);
+    static const auto run = bezier({.3, .1}, {.3, 1});
+    const qreal u = part(at, 0, .5), tail = std::clamp(line.width() * .38, 60., 420.), rest = 1 - soft(part(at, .4, 1));
+    const qreal front = line.left() + (line.width() + tail) * eased(run, u);
+    const QColor bright = between(color, QColor("#ffffff"), .35);
+    QLinearGradient light(front - tail, 0, front, 0);
+    light.setColorAt(0, faded(color, .15 * rest));
+    light.setColorAt(.7, faded(color, .15 * rest + .13 * (1 - u)));
+    light.setColorAt(.97, faded(bright, .15 * rest + .3 * (1 - u * .6)));
+    light.setColorAt(1, faded(bright, 0));
+    p.fillRect(QRectF(line.left(), line.top(), std::min(line.width(), front - line.left()), line.height()), light);
+    // A thread of light along the lower edge, under the front only.
+    if (u < 1) {
+        QLinearGradient thread(front - tail * .7, 0, front, 0);
+        thread.setColorAt(0, faded(bright, 0));
+        thread.setColorAt(.9, faded(bright, .85));
+        thread.setColorAt(1, faded(bright, 0));
+        const qreal from = std::max(line.left(), front - tail * .7), to = std::min(line.right(), front);
+        if (to > from) p.fillRect(QRectF(from, line.bottom() - 1.2, to - from, 1.2), thread);
+    }
+    QLinearGradient mark(0, line.top(), 0, line.bottom());
+    mark.setColorAt(0, faded(color, .35 * rest));
+    mark.setColorAt(.5, faded(plain, rest));
+    mark.setColorAt(1, faded(color, .35 * rest));
+    p.fillRect(QRectF(line.left(), line.top(), 3, line.height()), mark);
 }
 // The rosette of the tables, `height` high around `at`; `open` is the part of its folds already unfolded.
 inline void rosette(QPainter& p, MeritTier tier, const QPointF& at, qreal height, qreal open = 1)

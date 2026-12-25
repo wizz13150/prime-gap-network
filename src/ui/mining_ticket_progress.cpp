@@ -808,7 +808,8 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    if(background.width()>=14)motion::drawCheck(painter,background.center(),.8,look.tick,QColor("#04261f"),1.8);
    if(look.ring>0){
     painter.setBrush(Qt::NoBrush);painter.setPen(QPen(faded(color,int(255*look.ring)),1.6));
-    painter.drawRoundedRect(background.adjusted(-1.5,-1.5,1.5,1.5),4,4);
+    const double out=6*(1-look.ring);painter.drawRoundedRect(background.adjusted(-1.5-out,-1.5-out,1.5+out,1.5+out),4+out,4+out);
+    material::gleam(painter,background,3,QColor("#ffffff"),1-look.ring,.75);
    }
    // Each slice carries its name in its own colour; a narrow slice keeps a
    // short form instead of a clipped word.

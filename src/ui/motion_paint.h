@@ -18,6 +18,13 @@ inline qreal eased(const QEasingCurve& curve, qreal x) { return curve.valueForPr
 inline qreal bump(qreal at, qreal from, qreal to) { return at <= from || at >= to ? 0. : std::sin(M_PI * (at - from) / (to - from)); }
 inline QColor faded(QColor color, qreal opacity) { color.setAlphaF(float(color.alphaF() * std::clamp(opacity, 0., 1.))); return color; }
 
+// Gold laid thin over dark blue turns olive. Its light, and the glass it colours, are the same gold a little warmer.
+inline QColor warm(const QColor& color)
+{
+    const int hue = color.hsvHue();
+    return hue < 44 || hue > 60 ? color : QColor::fromHsv(39, int(color.hsvSaturation() * .86), color.value(), color.alpha());
+}
+
 // Only the digits that differ roll, the last one first. Both numbers are real readings: nothing in between is shown.
 inline void rollText(QPainter& p, const QRectF& box, const QString& from, const QString& to, qreal u, const QColor& color, bool right = false)
 {

@@ -1,7 +1,7 @@
 #pragma once
 // The passes of a measurement, one after the other: the one that runs is lit, with no invented progress inside it; a pass
 // that ends fills its box, is checked, and its rate stands beside the others. At the end a line shows the result.
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 #include "ui/render/chart_bubble.h"
 
 #include <QVector>
@@ -64,7 +64,7 @@ protected:
             p.setPen(now ? QPen(motion::faded(mint, .6), 1) : QPen(Qt::NoPen));
             p.setBrush(now ? motion::faded(mint, .28) : QColor("#0d262c"));
             p.drawRoundedRect(QRectF(x + .5, 2.5, wide - 1, 8), 4, 4);
-            if (fill > 0) { p.setPen(Qt::NoPen); p.setBrush(i ? mint : quiet); p.drawRoundedRect(QRectF(x, 2, std::max(8., wide * fill), 9), 4, 4); }
+            if (fill > 0) { p.setPen(Qt::NoPen); p.setBrush(i ? mint : quiet); p.drawRoundedRect(QRectF(x, 2, std::max(8., wide * fill), 9), 4, 4); if (latest) material::gleam(p, QRectF(x, 2, wide, 9), 4, QColor("#ffffff"), motion::part(ms, 200, 780), .8); }
             p.setFont(ChartTextFont(12));
             p.setPen(done ? strong : now ? text : quiet);
             const auto name = i ? QString("Pass %1").arg(i) : QString(p.fontMetrics().horizontalAdvance("Warm-up (not counted)") < wide - 22 ? "Warm-up (not counted)" : "Warm-up");
@@ -72,9 +72,17 @@ protected:
             if (done) motion::drawCheck(p, QPointF(x + wide - 9, 24), .75, latest ? motion::part(ms, 60, 350) : 1, mint);
             if (!done || !i || best <= 0) continue;
             const double tall = room * rates_[i].rate / best * rise, bar = std::min(80., wide * .7);
+            const QRectF body(x + (wide - bar) / 2, base - tall, bar, tall);
+            const double fresh = latest ? motion::bump(ms, 0, PassMs) : 0;
+            QLinearGradient lit(body.topLeft(), QPointF(body.left(), base));
+            lit.setColorAt(0, motion::between(QColor("#3fb89a"), QColor("#a9ffe2"), fresh));
+            lit.setColorAt(1, QColor("#0f4a48"));
+            if (fresh > 0) motion::drawGlow(p, {body.center().x(), body.top()}, bar * .75, mint, .7 * fresh);
             p.setPen(Qt::NoPen);
-            p.setBrush(motion::between(QColor("#1c7f70"), mint, .4 + (latest ? .5 * motion::bump(ms, 0, PassMs) : 0)));
-            p.drawRoundedRect(QRectF(x + (wide - bar) / 2, base - tall, bar, tall), 4, 4);
+            p.setBrush(lit);
+            p.drawRoundedRect(body, 4, 4);
+            p.setPen(QPen(motion::faded(QColor("#d8fff3"), .55 + .45 * fresh), 1.4));
+            p.drawLine(QPointF(body.left() + 4, body.top() + .7), QPointF(body.right() - 4, body.top() + .7));
             p.setPen(motion::faded(strong, latest ? motion::part(ms, 0, 250) : 1));
             p.setFont(ChartTextFont(12));
             p.drawText(QRectF(x, base - room - 20, wide, 16), Qt::AlignCenter, p.fontMetrics().elidedText(rates_[i].text, Qt::ElideRight, int(wide)));

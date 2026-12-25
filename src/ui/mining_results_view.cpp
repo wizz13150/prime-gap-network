@@ -94,7 +94,15 @@ public:
             QColor color=plain?QColor("#69efc5"):shade.color();color.setAlpha((plain?41:64)+(gesture?qRound(70*gesture->light):0));
             const QRectF cell=QRectF(option.rect).adjusted(0,3,0,-3);
             painter->save();painter->setRenderHint(QPainter::Antialiasing);painter->setPen(Qt::NoPen);painter->setBrush(color);
-            painter->drawRoundedRect(QRectF(cell.left(),cell.top(),std::max(2.,cell.width()*share),cell.height()),2,2);
+            const QRectF bar(cell.left(),cell.top(),std::max(2.,cell.width()*share),cell.height());
+            painter->drawRoundedRect(bar,2,2);
+            if(gesture){
+                // Its end is lit while it grows, as the front of something that advances.
+                const auto light=plain?color:motion::warm(shade.color());const double wide=std::min(46.,bar.width());
+                QLinearGradient front(bar.right()-wide,0,bar.right(),0);front.setColorAt(0,motion::faded(QColor(light.rgb()),0));front.setColorAt(1,motion::faded(QColor(light.rgb()),.75*gesture->light));
+                painter->fillRect(QRectF(bar.right()-wide,bar.top(),wide,bar.height()),front);
+                painter->fillRect(QRectF(bar.right()-1.5,bar.top(),1.5,bar.height()),motion::faded(QColor("#ffffff"),.8*gesture->light));
+            }
             painter->restore();
         }
         const auto average=index.data(StatisticAverageBarRole);

@@ -12,7 +12,7 @@
 #include "ui/audit_status_presentation.h"
 #include "ui/gap_flow_motion.h"
 #include "ui/gap_rosette.h"
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 #include "ui/render/chart_bubble.h"
 #include <QElapsedTimer>
 #include <QHash>
@@ -149,11 +149,14 @@ public:
     const BlockLife& life() const { return life_; }
     void setEmptyText(const QString& text) { empty_ = text; update(); }
     // Two audits for each range handed in: a ticket that is ready had both.
-    QString auditsDone() const
+    // The outline of the block being built closes with the audits of the tickets it holds.
+    double auditsShare() const { const auto [done, all] = auditsCount(); return all ? double(done) / all : 0.; }
+    QString auditsDone() const { const auto [done, all] = auditsCount(); return all ? QString("%1 of %2 audits done").arg(done).arg(all) : QString(); }
+    std::pair<int, int> auditsCount() const
     {
         int done = 0, all = 0;
         for (const auto& t : life_.tickets) if (const int column = columnOf(t.stage); column > 0 && rank(t.stage) >= 0) { all += 2; done += column == 2 ? 2 : std::min(2, t.passed); }
-        return all ? QString("%1 of %2 audits done").arg(done).arg(all) : QString();
+        return {done, all};
     }
     int frames() const { return frames_; }
     qint64 paintNs() const { return paintNs_; }
@@ -230,8 +233,7 @@ protected:
         }
         p.drawPixmap(0, 0, ground_);
         if (!life_.live && t >= SealMs) for (const auto& l : lanes_) if (l.owner == life_.finder) ribbon(p, l.box.right(), l.box.center().y(), block_.left(), portY(l.box.center().y()), 0, QColor("#ffd700"), true);
-        for (const auto& l : lanes_) drawLane(p, l, t);
-        for (const auto& r : payees_) drawPayee(p, r, t);
+        drawSides(p, t);
         if (life_.live) drawBuilt(p);
         else { drawBlock(p, t); drawChain(p, t, 0, 2); drawFlights(p, t); drawSteps(p, t); }
         paintNs_ = cost.nsecsElapsed();
@@ -295,7 +297,7 @@ private:
     // ---- Where everything stands, for this size ----
     void build()
     {
-        ground_ = {};
+        ground_ = sides_ = {};
         stamps_.clear();
         lanes_.clear();
         payees_.clear();
@@ -470,26 +472,35 @@ private:
     }
 
     // ---- The drawing ----
+    // The way between a miner and the block, as wide as the share it carries: brighter towards where things go.
     static void ribbon(QPainter& p, double x1, double y1, double x2, double y2, double share, QColor color, bool strong)
     {
         QPainterPath path(QPointF(x1, y1));
         const double mid = (x1 + x2) / 2;
         path.cubicTo(mid, y1, mid, y2, x2, y2);
-        color.setAlpha(strong ? 190 : 105);
+        QLinearGradient along(x1, 0, x2, 0);
+        along.setColorAt(0, motion::faded(color, strong ? .55 : .16));
+        along.setColorAt(1, motion::faded(color, strong ? .95 : .52));
         p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(color, 1.4 + share * 13, Qt::SolidLine, Qt::FlatCap));
+        p.setPen(QPen(QBrush(along), 1.4 + share * 13, Qt::SolidLine, Qt::FlatCap));
+        p.drawPath(path);
+        if (share * 13 < 3) return;
+        QLinearGradient core(x1, 0, x2, 0);
+        core.setColorAt(0, motion::faded(color.lighter(150), .10));
+        core.setColorAt(1, motion::faded(color.lighter(165), .60));
+        p.setPen(QPen(QBrush(core), 1.1, Qt::SolidLine, Qt::FlatCap));
         p.drawPath(path);
     }
-    static void box(QPainter& p, const QRectF& r, bool lit, const QColor& edge)
+    static void box(QPainter& p, const QRectF& r, bool lit, const QColor& edge, const QColor& tint = QColor("#69efc5"), double light = 0)
     {
-        p.setPen(QPen(lit ? QColor("#69efc5") : edge, 1));
-        p.setBrush(QColor("#0a2830"));
-        p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 7, 7);
+        const auto in = r.adjusted(.5, .5, -.5, -.5);
+        material::shadow(p, in, 7, 4);
+        material::plate(p, in, 7, lit ? QColor("#69efc5") : edge, lit ? 1.4 : 1, tint, lit ? std::max(light, .35) : light);
     }
     // One ticket. first, second: how far the check mark of each audit is drawn.
     static void drawTicket(QPainter& p, const QRectF& r, const QString& number, const QColor& color, double first, double second, bool hollow, bool lit)
     {
-        const QColor back("#061b22"), done = stageColor("audits_passed");
+        const QColor done = stageColor("audits_passed");
         if (r.width() < 40) {  // too many for a number: a square, brighter with each audit
             const double strength = hollow ? 0. : .35 + .3 * first + .3 * second;
             p.setPen(QPen(lit ? QColor("#e8fffb") : color, lit ? 1.8 : 1.1));
@@ -497,9 +508,9 @@ private:
             p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 2, 2);
             return;
         }
-        p.setPen(QPen(lit ? QColor("#e8fffb") : color, lit ? 1.8 : 1.2));
-        p.setBrush(hollow ? back : motion::between(back, color, .18));
-        p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 5, 5);
+        const auto in = r.adjusted(.7, .7, -.7, -.7);
+        if (hollow) { material::well(p, in, 5); p.setPen(QPen(lit ? QColor("#e8fffb") : color, lit ? 1.8 : 1.2)); p.setBrush(Qt::NoBrush); p.drawRoundedRect(in, 5, 5); }
+        else material::plate(p, in, 5, lit ? QColor("#e8fffb") : color, lit ? 1.8 : 1.2, color, .8);
         const bool large = r.height() > 36;
         p.setFont(ChartTextFont(large ? 13 : 12));
         p.setPen(QColor("#e8fffb"));
@@ -508,10 +519,16 @@ private:
         const double u[]{first, second};
         for (int k = 0; k < 2; ++k) {
             const QPointF at(r.center().x() - 9 + 18 * k, r.bottom() - 12);
-            p.setPen(QPen(u[k] > 0 ? done : QColor("#3c5a60"), 1.2));
-            p.setBrush(u[k] > 0 ? QBrush(motion::faded(done, .18)) : QBrush(Qt::NoBrush));
-            p.drawEllipse(at, 5.5, 5.5);
-            motion::drawCheck(p, at, .72, u[k], done, 1.6);
+            // An audit still to come is an empty place; one handed in fills it with light, and its mark is cut in it.
+            const double full = motion::soft(u[k] * 2), size = 5.6 + 1.5 * motion::bump(u[k], 0, 1);
+            p.setPen(QPen(QColor("#45686e"), 1.1));
+            p.setBrush(QColor(2, 14, 18, 150));
+            p.drawEllipse(at, 5.4, 5.4);
+            if (full <= 0) continue;
+            p.setPen(Qt::NoPen);
+            p.setBrush(motion::faded(done, full));
+            p.drawEllipse(at, size, size);
+            motion::drawCheck(p, at, .66, motion::part(u[k], .2, 1), QColor("#05231f"), 1.8);
         }
     }
     // The same ticket, from a picture kept until the layout changes: hundreds of them cost nothing to lay down.
@@ -538,18 +555,11 @@ private:
         gapRosetteIcon(tier, false).paint(&p, QRect(-12, -14, 24, 28));
         p.restore();
     }
-    // Something that flies, with its short tail.
+    // Something that flies: the tail follows the way it really came.
     static void dot(QPainter& p, QPointF from, QPointF to, double u, double seed, double seconds, const QColor& color, double radius, double freedom)
     {
-        const auto at = livingFlowPoint(from, to, u, seed, seconds, freedom), tail = livingFlowPoint(from, to, std::max(0., u - .06), seed, seconds, freedom);
-        const auto glow = motion::faded(color, .24);
-        p.setPen(QPen(glow, radius * 1.3, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(tail, at);
-        p.setPen(Qt::NoPen);
-        p.setBrush(glow);
-        p.drawEllipse(at, radius * 2.1, radius * 2.1);
-        p.setBrush(color);
-        p.drawEllipse(at, radius, radius);
+        const double seen = std::min(1., 9 * u);
+        material::comet(p, [&](int k) { return livingFlowPoint(from, to, std::max(0., u - .021 * k), seed, seconds - .013 * k, freedom); }, color, radius, seen);
     }
 public:
     // What a miner did in the block, whole at any width: the words before the numbers go first (the gold rosette beside them
@@ -563,18 +573,43 @@ public:
         return last;
     }
 private:
+    // The miners on both sides change a few times in a film: they are painted again only at an instant that changes them.
+    void drawSides(QPainter& p, int t)
+    {
+        if (life_.live) {
+            for (const auto& l : lanes_) drawLane(p, l, t);
+            for (const auto& r : payees_) drawPayee(p, r, t);
+            return;
+        }
+        QString key = hover_ + QString("|%1|%2").arg(std::clamp(t, GoldAt - 250, GoldAt + 450)).arg(devicePixelRatioF());
+        if (t < StepAt[Audits]) key += QString("|%1").arg(std::count_if(ticketAt_.cbegin(), ticketAt_.cend(), [t](int at) { return t < at; }));
+        for (const auto& r : payees_) key += QString("|%1").arg(std::clamp(t, r.paidAt, r.paidAt + 700));
+        if (sides_.isNull() || key != sidesFor_) {
+            sidesFor_ = key;
+            sides_ = QPixmap(size() * devicePixelRatioF());
+            sides_.setDevicePixelRatio(devicePixelRatioF());
+            sides_.fill(Qt::transparent);
+            QPainter g(&sides_);
+            g.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+            for (const auto& l : lanes_) drawLane(g, l, t);
+            for (const auto& r : payees_) drawPayee(g, r, t);
+        }
+        p.drawPixmap(0, 0, sides_);
+    }
     void drawLane(QPainter& p, const LaneBox& l, int t) const
     {
-        box(p, l.box, !l.owner.isEmpty() && hover_ == "m" + l.owner, QColor("#17434d"));
-        const auto in = l.box.adjusted(10, 3, -10, -3);
         const bool finder = !life_.live && l.owner == life_.finder && !l.owner.isEmpty() && t >= GoldAt - 250;
+        const double found = finder ? motion::part(t, GoldAt - 250, GoldAt + 250) : 0.;
+        box(p, l.box, !l.owner.isEmpty() && hover_ == "m" + l.owner, motion::between(QColor("#1d4f59"), QColor("#a08a14"), found), QColor("#ffd700"), .8 * found);
+        if (finder) material::gleam(p, l.box, 7, QColor("#fff3b0"), motion::part(t, GoldAt - 250, GoldAt + 450), .4);
+        const auto in = l.box.adjusted(10, 3, -10, -3);
         double room = in.width();
         if (finder) { gapRosetteIcon(MeritTier::Gold, false).paint(&p, QRect(int(in.right()) - 16, int(in.center().y()) - 9, 16, 19)); room -= 22; }
         // The tickets it has not handed over yet.
         int left = 0;
         if (!life_.live && t < StepAt[Audits]) for (const int i : l.tickets) left += t < ticketAt_[i];
-        for (int k = 0; k < std::min(left, 5); ++k) p.fillRect(QRectF(in.right() - 8 - k * 11, in.top() + 5, 8, 8), stageColor("pending_audits"));
-        if (left) room -= std::min(left, 5) * 11 + 4;
+        for (int k = 0; k < std::min(left, 5); ++k) material::plate(p, QRectF(in.right() - 9.5 - k * 12, in.top() + 5.5, 9, 7), 2, stageColor("pending_audits"), 1.1, stageColor("pending_audits"), 1);
+        if (left) room -= std::min(left, 5) * 12 + 4;
         p.setFont(ChartTextFont(13));
         p.setPen(QColor(l.more ? "#9fc4c4" : "#e8fffb"));
         p.drawText(QRectF(in.left(), in.top(), room, 18), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(l.more ? others(l.more, lanes_.size()) : nameOf(l.owner), Qt::ElideMiddle, int(room)));
@@ -620,7 +655,13 @@ private:
         const double here = life_.live || t >= Whole ? 1. : motion::part(t, r.paidAt, r.paidAt + 280);
         p.save();
         p.setOpacity(motion::between(.36, 1, here));
-        box(p, r.box, !r.payee.owner.isEmpty() && hover_ == "m" + r.payee.owner, r.payee.golds ? QColor("#5d5215") : QColor("#17434d"));
+        const bool hovered = !r.payee.owner.isEmpty() && hover_ == "m" + r.payee.owner;
+        box(p, r.box, hovered, r.payee.golds ? QColor("#8a7717") : QColor("#1d4f59"), QColor(r.payee.golds ? "#ffd700" : "#69efc5"), r.payee.golds ? .7 : 0);
+        if (!life_.live && t < Whole) {
+            const auto light = QColor(r.payee.golds ? "#ffd700" : "#69efc5");
+            material::gleam(p, r.box, 7, r.payee.golds ? QColor("#fff3b0") : QColor("#c9fff0"), motion::part(t, r.paidAt, r.paidAt + 700), .42);
+            if (const double u = motion::bump(t, r.paidAt, r.paidAt + 700); u > 0) { p.setPen(QPen(motion::faded(light, .8 * u), 1.6)); p.setBrush(Qt::NoBrush); p.drawRoundedRect(r.box.adjusted(.5, .5, -.5, -.5), 7, 7); }
+        }
         const auto in = r.box.adjusted(10, 3, -10, -3);
         p.setFont(ChartTextFont(13));
         const auto coins = r.payee.coins > 0 && money ? money(r.payee.coins) : QString();
@@ -651,16 +692,22 @@ private:
     // A block of the chain, with its tickets in it.
     void drawBlock(QPainter& p, int t)
     {
-        const double seal = motion::part(t, SealMs, SealMs + 420);
+        using namespace motion;
+        const double seal = part(t, SealMs, SealMs + 420), flash = bump(t, SealMs - 60, SealMs + 900);
         const QRectF b = block_;
-        if (seal > 0 && seal < 1) {
-            p.setPen(QPen(motion::faded(QColor("#ffd700"), .6 * (1 - seal)), 2.5));
+        const QColor shine("#ffd700"), mint("#69efc5");
+        material::shadow(p, b, 10, 10);
+        if (flash > 0) drawGlow(p, b.center(), b.width() * .95, shine, .5 * flash);
+        // Hollow while it fills up, its outline closing with each ticket and each audit that comes in; then the Gold seals it.
+        if (seal < 1) material::well(p, b, 10);
+        if (seal > 0) { p.save(); p.setOpacity(p.opacity() * seal); material::plate(p, b, 10, {}, 0, shine, .5); p.restore(); }
+        if (seal < 1) drawEdge(p, b, 10, 0, filled(t), faded(mint, .85 * (1 - seal)), 2);
+        if (seal > 0) {
+            p.setPen(QPen(faded(material::golden(mint, seal), .5 + .5 * std::max(flash, 0.)), 1.5 + .9 * flash));
             p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(b.adjusted(-14 * seal, -14 * seal, 14 * seal, 14 * seal), 14, 14);
+            p.drawRoundedRect(b, 10, 10);
+            material::gleam(p, b, 10, QColor("#fff3b0"), part(t, SealMs + 60, SealMs + 820), .5);
         }
-        p.setPen(QPen(motion::between(QColor("#3fb89a"), QColor("#c9a800"), seal), 1.4, seal > 0 ? Qt::SolidLine : Qt::DashLine));
-        p.setBrush(motion::between(QColor("#08242b"), QColor("#1b1c0c"), seal));
-        p.drawRoundedRect(b, 10, 10);
         const auto in = b.adjusted(12, 5, -12, -5);
         const bool low = b.height() < 150;
         p.setFont(ChartTextFont(15, true));
@@ -669,9 +716,7 @@ private:
         for (int i = 0; i < cells_.size(); ++i) {
             const auto& r = cells_[i];
             if (r.isEmpty() || t >= ticketAt_[i] + TicketMs) continue;
-            p.setPen(QPen(QColor("#256573"), 1, Qt::DashLine));
-            p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), std::min(5., r.width() / 4), std::min(5., r.width() / 4));
+            material::well(p, r.adjusted(.5, .5, -.5, -.5), std::min(5., r.width() / 4));
         }
         for (int i = 0; i < cells_.size(); ++i) if (!cells_[i].isEmpty() && t >= ticketAt_[i] + TicketMs) drawCell(p, i, t);
         // What it holds so far, in the words of the final picture.
@@ -693,7 +738,25 @@ private:
             p.setPen(motion::faded(QColor("#ffd700"), seal));
             p.drawText(QRectF(in.left(), base, in.width(), 18), Qt::AlignCenter, low ? tickets(n) + " · " + merit : merit);
         }
-        if (!life_.finder.isEmpty() && t >= SealMs) rosette(p, MeritTier::Gold, corner(), motion::between(44, low ? 26 : 32, motion::eased(motion::enter(), (t - SealMs) / 300.)));
+        if (!life_.finder.isEmpty() && t >= SealMs) {
+            material::ripple(p, corner(), 10, 54, shine, part(t, SealMs, SealMs + 620), 2.4);
+            material::sparks(p, corner(), low ? 38 : 58, shine, part(t, SealMs, SealMs + 780));
+            // It is pressed on the block: large, then a little too small, then right.
+            const double u = part(t, SealMs, SealMs + 460), press = u >= 1 ? 1. : 1 + std::pow(2., -8 * u) * std::cos(u * 9) * .55;
+            rosette(p, MeritTier::Gold, corner(), (low ? 26 : 32) * press);
+        }
+    }
+    // The share of what this block takes that has come in at this instant: its tickets, then their audits.
+    double filled(int t) const
+    {
+        const int n = int(ticketAt_.size());
+        if (!n) return t >= StepAt[Gold] ? 1. : 0.;
+        double in = 0;
+        for (int i = 0; i < n; ++i) {
+            in += motion::part(t, ticketAt_[i] + TicketMs - 80, ticketAt_[i] + TicketMs + 160);
+            for (int k = 0; k < 2; ++k) in += motion::part(t, checkedAt_[i][k] - 40, checkedAt_[i][k] + 200);
+        }
+        return in / (3. * n);
     }
     static QString tickets(int n) { return QString("%1 ticket%2").arg(n).arg(n == 1 ? "" : "s"); }
     QPointF corner() const { return block_.topRight() + QPointF(-6, 6); }
@@ -707,6 +770,14 @@ private:
         const bool lit = hover_ == "t" + one.number;
         if ((a <= 0 || a >= 1) && (b <= 0 || b >= 1) && (whole <= 0 || whole >= 1)) stamp(p, cells_[i], one.number, color, a > 0, b > 0, false, lit);
         else drawTicket(p, cells_[i], one.number, color, a, b, false, lit);
+        // It has just landed; an audit has just been handed in; both are there.
+        const auto& r = cells_[i];
+        const auto shine = [&](double u, const QColor& light) { if (u <= 0) return; p.setPen(QPen(motion::faded(light, u), 1 + 1.4 * u)); p.setBrush(Qt::NoBrush); p.drawRoundedRect(r.adjusted(.7, .7, -.7, -.7), std::min(5., r.width() / 4), std::min(5., r.width() / 4)); };
+        shine(.8 * (1 - motion::part(t, ticketAt_[i] + TicketMs, ticketAt_[i] + TicketMs + 320)), QColor("#fff0cf"));
+        if (r.width() < 40) return;
+        if (r.height() > 36) for (int k = 0; k < 2; ++k) material::ripple(p, {r.center().x() - 9 + 18 * k, r.bottom() - 12}, 5, 15, stageColor("audits_passed"), motion::part(t, checkedAt_[i][k], checkedAt_[i][k] + 420), 1.4);
+        const int done = std::max(checkedAt_[i][0], checkedAt_[i][1]);
+        material::gleam(p, r, 5, QColor("#d8fff3"), motion::part(t, done + 40, done + 520), .42);
     }
     // Everything on its way at this instant of the film.
     void drawFlights(QPainter& p, int t) const
@@ -718,11 +789,15 @@ private:
             if (u <= 0 || u >= 1) continue;
             const auto to = cells_[i].isEmpty() ? QRectF(block_.center() - QPointF(4, 4), QSizeF(8, 8)) : cells_[i];
             const auto at = livingFlowPoint(gate(life_.tickets[i].owner), to.center(), u, flowSeed(std::uint32_t(i) * 2654435761u + 7u), seconds, 24);
-            const double size = motion::between(.35, 1, motion::soft(u));
+            // It comes nearer, flies over the block a little larger than its place, and lands.
+            const double size = motion::between(.3, 1, motion::soft(u * 1.35)) + .13 * motion::bump(u, .45, 1), high = motion::bump(u, 0, 1);
+            const QRectF card(-to.width() / 2, -to.height() / 2, to.width(), to.height());
             p.save();
-            p.translate(at);
+            p.setOpacity(std::min(1., 6 * u));
+            p.translate(at - QPointF(0, 7 * high));
             p.scale(size, size);
-            drawTicket(p, QRectF(-to.width() / 2, -to.height() / 2, to.width(), to.height()), life_.tickets[i].number, stageColor("pending_audits"), 0, 0, false, false);
+            material::shadow(p, card, 5, 3 + 11 * high);
+            drawTicket(p, card, life_.tickets[i].number, stageColor("pending_audits"), 0, 0, false, false);
             p.restore();
         }
         for (int k = 0; k < audits_.size(); ++k) {
@@ -734,9 +809,10 @@ private:
             dot(p, gate(a.owner), to, u, flowSeed(std::uint32_t(k) * 2654435761u + 11u), seconds, stageColor("audits_committed"), 3, 18);
         }
         if (const double u = double(t - GoldAt) / GoldMs; u > 0 && u < 1 && !life_.finder.isEmpty()) {
-            const auto at = livingFlowPoint(gate(life_.finder), corner(), u, .42, seconds, 20);
-            motion::drawGlow(p, at, 26, QColor("#ffd700"), .9);
-            rosette(p, MeritTier::Gold, at, 24);
+            const auto way = [&](int k) { return livingFlowPoint(gate(life_.finder), corner(), std::max(0., u - .024 * k), .42, seconds - .016 * k, 20); };
+            material::comet(p, way, QColor("#ffd700"), 7, .8, 14);
+            motion::drawGlow(p, way(0), 34, QColor("#ffd700"), .9);
+            rosette(p, MeritTier::Gold, way(0), 22 + 26 * motion::soft(u));
         }
         for (int k = 0; k < coins_.size(); ++k) {
             const auto& c = coins_[k];
@@ -746,17 +822,25 @@ private:
             const QPointF from(block_.right() - 10, block_.center().y()), to(r.left(), r.center().y());
             const double seed = flowSeed(std::uint32_t(k) * 2654435761u + 13u);
             if (c.audit) { dot(p, from, to, u, seed, seconds, stageColor("audits_committed"), 3.4, 16); continue; }
-            const auto at = livingFlowPoint(from, to, u, seed, seconds, 16);
-            motion::drawGlow(p, at, 13, meritColor(c.tier), .7);
-            rosette(p, c.tier, at, 15);
+            const auto way = [&](int k) { return livingFlowPoint(from, to, std::max(0., u - .02 * k), seed, seconds - .013 * k, 16); };
+            material::comet(p, way, meritColor(c.tier), 3.6, .7 * std::min(1., 8 * u));
+            rosette(p, c.tier, way(0), 17 + 3 * motion::bump(u, 0, 1));
         }
         // The block goes down to its place in the chain.
         if (const double u = double(t - JoinAt) / JoinMs; u > 0 && u < 1 && !chain_.isEmpty()) {
-            const double v = motion::eased(motion::standard(), u);
+            // A copy of the sealed block gets small on its way down, and lands as a link.
+            const double v = motion::eased(motion::standard(), u), small = motion::part(v, .55, 1);
             const auto& to = chain_.first();
-            p.setPen(QPen(motion::faded(QColor("#ffd700"), .9), 1.6));
-            p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(QRectF(motion::between(block_.left(), to.left(), v), motion::between(block_.top(), to.top(), v), motion::between(block_.width(), to.width(), v), motion::between(block_.height(), to.height(), v)), motion::between(10, 6, v), motion::between(10, 6, v));
+            const QRectF now(motion::between(block_.left(), to.left(), v), motion::between(block_.top(), to.top(), v), motion::between(block_.width(), to.width(), v), motion::between(block_.height(), to.height(), v));
+            p.save();
+            p.setOpacity(std::min(1., 5 * u) * motion::between(.72, 1, v));
+            material::shadow(p, now, motion::between(10, 6, v), 12 * (1 - v) + 3);
+            material::plate(p, now, motion::between(10, 6, v), QColor("#ffd700"), 1.6, QColor("#ffd700"), .8);
+            QFont large = ChartTextFont(motion::between(26, 12, v) + .5, small > .5);
+            p.setFont(large);
+            p.setPen(QColor("#ffe45c"));
+            p.drawText(now, Qt::AlignCenter, QString::number(life_.height));
+            p.restore();
         }
     }
     // The steps, and how far the film is. A click goes back to a step, the hand can drag it.
@@ -765,29 +849,40 @@ private:
         const auto bar = stepBar();
         if (bar.width() < 80) return;
         static const char* const names[]{"Tickets", "Audits", "Gold", "Payments", "Chain"};
-        const double y = bar.bottom() - 3;
-        p.setPen(QPen(QColor("#17434d"), 3, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(bar.left(), y), QPointF(bar.right(), y));
+        const double y = bar.bottom() - 4;
         const double x = bar.left() + bar.width() * t / Whole;
-        if (t < Whole) { p.setPen(QPen(QColor("#3fb89a"), 3, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(bar.left(), y), QPointF(x, y)); }
-        p.setFont(ChartTextFont(12));
+        const bool playing = t < Whole;
+        p.setPen(QPen(QColor("#0f323a"), 4, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(bar.left(), y), QPointF(bar.right(), y));
+        if (playing && x > bar.left()) {
+            QLinearGradient done(bar.left(), 0, x, 0);
+            done.setColorAt(0, QColor("#1f6f68"));
+            done.setColorAt(1, QColor("#69efc5"));
+            p.setPen(QPen(QBrush(done), 4, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(bar.left(), y), QPointF(x, y));
+        }
         for (int k = 0; k < 5; ++k) {
             const double at = bar.left() + bar.width() * StepAt[k] / Whole, next = k < 4 ? bar.left() + bar.width() * StepAt[k + 1] / Whole : bar.right() + 12;
-            const bool now = t < Whole && t >= StepAt[k] && (k == 4 || t < StepAt[k + 1]);
-            p.fillRect(QRectF(at - 1, y - 4, 2, 8), QColor(now ? "#69efc5" : "#2f6b74"));
-            p.setPen(QColor(now || hover_ == QString("s%1").arg(k) ? "#69efc5" : "#9fc4c4"));
-            if (p.fontMetrics().horizontalAdvance(names[k]) <= next - at - 4) p.drawText(QRectF(at, bar.top(), next - at, 17), Qt::AlignLeft | Qt::AlignVCenter, names[k]);
+            const bool now = playing && t >= StepAt[k] && (k == 4 || t < StepAt[k + 1]), pointed = hover_ == QString("s%1").arg(k), passed = !playing || t >= StepAt[k];
+            p.setPen(QPen(QColor("#061b22"), 1.4));
+            p.setBrush(QColor(now || pointed ? "#69efc5" : passed ? "#3a9c8c" : "#2a5a63"));
+            p.drawEllipse(QPointF(at, y), 3.6, 3.6);
+            p.setFont(ChartTextFont(12, now));
+            p.setPen(QColor(now || pointed ? "#69efc5" : "#9fc4c4"));
+            if (p.fontMetrics().horizontalAdvance(names[k]) <= next - at - 4) p.drawText(QRectF(at - 3, bar.top() - 1, next - at + 3, 17), Qt::AlignLeft | Qt::AlignVCenter, names[k]);
         }
+        // Where the film is: the hand takes it there.
+        if (playing) motion::drawGlow(p, {x, y}, 15, QColor("#69efc5"), .7);
         p.setPen(QPen(QColor("#061b22"), 1.5));
-        p.setBrush(QColor(t < Whole ? "#69efc5" : "#5f8f92"));
+        p.setBrush(QColor(playing ? "#e8fffb" : "#7fb3b1"));
         p.drawEllipse(QPointF(x, y), 5, 5);
     }
     // The block being built and its three columns, without what is in them.
     void drawFrame(QPainter& p) const
     {
-        p.setPen(QPen(QColor("#3fb89a"), 1.4, Qt::DashLine));
-        p.setBrush(QColor("#08242b"));
-        p.drawRoundedRect(block_, 10, 10);
+        material::shadow(p, block_, 10, 10);
+        material::well(p, block_, 10);
+        motion::drawEdge(p, block_, 10, 0, auditsShare(), motion::faded(QColor("#69efc5"), .85), 2);
         const auto in = block_.adjusted(12, 6, -12, -6);
         p.setFont(ChartTextFont(15, true));
         p.setPen(QColor("#e8fffb"));
@@ -805,9 +900,7 @@ private:
         static const char* const names[]{"Searching", "In audit", "Ready"};
         for (int k = 0; k < 3; ++k) {
             const auto& c = columns_[k];
-            p.setPen(QPen(QColor("#17434d"), 1));
-            p.setBrush(QColor("#04161b"));
-            p.drawRoundedRect(c.box, 8, 8);
+            material::well(p, c.box, 8);
             const auto head = c.box.adjusted(9, 4, -9, 0);
             p.setFont(ChartTextFont(12, true));
             p.setPen(QColor("#9fc4c4"));
@@ -839,8 +932,10 @@ private:
             const bool fresh = change->isEmpty();
             motion::drawGlow(p, r.center(), r.width() * .7 + 6, color, .5 * motion::bump(ms, 0, NewsMs));
             p.setOpacity(fresh ? u : 1.);
+            material::shadow(p, fresh ? r.translated(0, -14 * (1 - u)) : r, 5, 9 * motion::bump(ms, 0, PlaceMs));
             drawTicket(p, fresh ? r.translated(0, -14 * (1 - u)) : r, one.number, color, one.passed > 0, one.passed > 1, hollow, lit);
             p.setOpacity(1);
+            material::gleam(p, r, 5, QColor("#d8fff3"), motion::part(ms, PlaceMs - 40, NewsMs), .45);
         }
         if (!news_.moving()) return;
         // Who handed an audit in: from the auditor to the ticket.
@@ -853,6 +948,7 @@ private:
             }
         }
     }
+    static double snapped(double u) { return u <= 0 ? 0. : u >= 1 ? 1. : 1 + std::pow(2., -9 * u) * std::sin((u * 9 - .75) * 2.0944) * 1.1; }
     // What waits is on the left of the line, what is in the chain on its right, the newest first: the way mempool.space
     // shows a chain, and the way the list on the left of this page reads from top to bottom.
     void drawChain(QPainter& p, int t, int first, int last)
@@ -869,10 +965,8 @@ private:
             // The newest block has joined the chain: the next one is already waited for.
             if (const double u = motion::part(t, JoinAt + JoinMs, JoinAt + JoinMs + 380); life_.height == tip && u > 0 && x - gap - wide > 8) {
                 p.setOpacity(u);
-                p.setPen(QPen(QColor("#3fb89a"), 1.2, Qt::DashLine));
-                p.setBrush(QColor("#0a2830"));
                 const QRectF next(x - gap - wide, y, wide, tall);
-                p.drawRoundedRect(next, 6, 6);
+                material::well(p, next, 6);
                 p.setPen(QColor("#69efc5"));
                 p.drawText(next, Qt::AlignCenter, QString::number(life_.height + 1));
                 p.setOpacity(1);
@@ -884,13 +978,22 @@ private:
             const QRectF one(x, y, wide, tall);
             chain_.append(one);
             if (i < first || i >= last) { x += wide + gap; continue; }
-            if (i && !(i == 1 && life_.live)) { p.setPen(QPen(QColor(i == 1 && !there ? "#23474b" : "#3f8f8a"), 2, i == 1 && !there ? Qt::DotLine : Qt::SolidLine)); p.drawLine(QPointF(x - gap + 1, y + tall / 2), QPointF(x - 1, y + tall / 2)); }
             if (i == 1 && life_.live) line(x - gap / 2);
-            p.setPen(QPen(QColor(hover_ == QString("h%1").arg(h) ? "#69efc5" : pending ? "#3fb89a" : !i ? "#c9a800" : "#256573"), 1.2, pending ? Qt::DashLine : Qt::SolidLine));
-            p.setBrush(QColor(!i && !pending ? "#1b1c0c" : "#0a2830"));
-            p.drawRoundedRect(one, 6, 6);
-            p.setPen(QColor(pending ? "#69efc5" : !i ? "#ffd700" : "#9fc4c4"));
+            const bool pointed = hover_ == QString("h%1").arg(h), newest = !i && !pending;
+            const double lit = newest ? 1 - .5 * motion::part(t, JoinAt + JoinMs, Whole) : 0;
+            if (pending) material::well(p, one, 6);
+            else {
+                if (newest) motion::drawGlow(p, one.center(), wide * .85, QColor("#ffd700"), .8 * motion::bump(t, JoinAt + JoinMs, Whole));
+                material::plate(p, one, 6, pointed ? QColor("#69efc5") : newest ? QColor("#d9b90a") : QColor("#2c6f78"), pointed || newest ? 1.5 : 1.1, newest ? QColor("#ffd700") : QColor("#69efc5"), newest ? lit : pointed ? .5 : 0);
+            }
+            p.setFont(ChartTextFont(12, newest));
+            p.setPen(QColor(pending ? "#69efc5" : newest ? "#ffe45c" : "#a9cccb"));
             p.drawText(one, Qt::AlignCenter, QString::number(h));
+            // The ring that holds it to the newer one: closed when that one has joined the chain.
+            if (i && !(i == 1 && life_.live)) {
+                const double closed = i > 1 || (!life_.live && t >= Whole) ? 1. : i == 1 && there ? snapped(motion::part(t, JoinAt + JoinMs, JoinAt + JoinMs + 420)) : 0.;
+                material::ring(p, QRectF(x - gap / 2 - 10, y + tall / 2 - 4.5, 20, 9), closed, motion::between(QColor("#3a7f82"), QColor("#ffd700"), i == 1 && there ? 1 - motion::part(t, JoinAt + JoinMs + 300, Whole) : 0));
+            }
             x += wide + gap;
         }
     }
@@ -973,8 +1076,8 @@ private:
     bool seen_{};
     QString hover_, empty_;
     // What was painted once
-    QPixmap ground_;
-    QString groundFor_;
+    QPixmap ground_, sides_;
+    QString groundFor_, sidesFor_;
     QHash<std::pair<QString, quint64>, QPixmap> stamps_;
     int frames_{};
     qint64 paintNs_{};

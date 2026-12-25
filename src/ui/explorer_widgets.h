@@ -4,7 +4,7 @@
 #include "ui/calm_motion.h"
 #include "ui/gap_rosette.h"
 #include "ui/horizon_tray.h"
-#include "ui/motion_paint.h"
+#include "ui/motion_marks.h"
 #include "ui/wallet_style.h"
 #include <QApplication>
 #include <QClipboard>
@@ -164,7 +164,7 @@ private:
     static void copy(const QTableWidgetItem* it){QApplication::clipboard()->setText(copied(it));}
     int at()const{return int(light_.at()*(gold_?LightMs:SlideMs));}
     QRect band()const{const int last=std::min(lit_,rowCount())-1;return last<0?QRect():QRect(0,rowViewportPosition(0),viewport()->width(),rowViewportPosition(last)+rowHeight(last)-rowViewportPosition(0));}
-    void sweep(QPainter& p,const QRect& on)const{const double u=light_.at(),front=on.width()*std::min(1.,u/.35);QColor gold(255,215,0,int(70*(1-std::max(0.,(u-.35)/.65))));p.fillRect(QRectF(on.left(),on.top(),front,on.height()),gold);gold.setAlpha(std::min(255,gold.alpha()*3));p.fillRect(QRectF(0,on.top(),3,on.height()),gold);}
+    void sweep(QPainter& p,const QRect& on)const{motion::sweep(p,on,QColor("#ffd700"),light_.at());}
     void endSlide(){if(!before_.isNull()||slide_){before_=after_={};if(std::exchange(slide_,0))viewport()->update();}fresh_=false;}
     // What a new row says can come a moment after it: it is shown at once, even on its way.
     void step(){if(slide_&&!sliding())return endSlide();if(slide_&&std::exchange(fresh_,false)){const int kept=std::exchange(slide_,0);after_=viewport()->grab();slide_=kept;}viewport()->update(sliding()?viewport()->rect():band());}

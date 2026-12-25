@@ -5,6 +5,7 @@
 // short way: between two full paintings, only the squares of the arcs that slide are painted again, on the plain ground of
 // their card. The figure inside an arc is always the last measurement, never a value between two.
 #include "ui/motion_marks.h"
+#include "ui/motion_material.h"
 #include "ui/render/horizon_device_visuals.h"
 
 #include <QElapsedTimer>
@@ -91,6 +92,16 @@ public:
             p.fillRect(box(ring), ring.card);
             HorizonDeviceVisuals::gauge(p, ring.center, ring.radius, at(*arc), ring.color, ring.value, ring.label, ring.labelWidth, 4., 7,
                                         false, ring.valueColor, nullptr, ring.splitUnits);
+            // The end of an arc on its way is the brightest point of it.
+            if (const qreal u = way(*arc); u > 0 && u < 1) {
+                const qreal turn = (225. - 270. * std::clamp(at(*arc), 0., 1.)) * M_PI / 180., light = std::sin(M_PI * std::sqrt(u));
+                const QPointF tip = ring.center + QPointF(std::cos(turn), -std::sin(turn)) * ring.radius;
+                p.setClipRect(QRectF(box(ring)) & ring.strip);
+                motion::drawGlow(p, tip, 8, ring.color, light);
+                p.setPen(Qt::NoPen);
+                p.setBrush(motion::faded(QColor("#ffffff"), .9 * light));
+                p.drawEllipse(tip, 2.4, 2.4);
+            }
             p.restore();
         }
     }
@@ -111,6 +122,7 @@ private:
         return QRectF(ring.center.x() - r, ring.center.y() - r, 2 * r, 2 * r).toAlignedRect();
     }
     bool moving(const Arc& arc) const { return motion_.moving() && arc.from != arc.to; }
+    qreal way(const Arc& arc) const { return moving(arc) ? motion::part(motion_.at() * length_, arc.starts, arc.starts + arc.lasts) : 1.; }
     qreal at(const Arc& arc) const
     {
         if (!moving(arc)) return arc.to;
@@ -159,7 +171,24 @@ public:
         const qreal closed = motion::between(from_, steps.x(), curve.valueForProgress(motion::part(time, 0, Close))) / steps.y();
         const qreal ready = last_ ? motion::part(time, Close, Close + Ready) : 0., left = last_ ? motion::part(time, Close + Ready, Close + Ready + Leave) : 0.;
         p.save();
-        motion::drawEdge(p, card, 17, 0, closed, motion::faded(motion::between(QColor("#ffd46b"), color, ready), 1 - left), 2.6);
+        const auto light = motion::faded(motion::between(QColor("#ffc85a"), color, ready), 1 - left);
+        motion::drawEdge(p, card, 17, 0, closed, motion::faded(light, .22), 7);
+        motion::drawEdge(p, card, 17, 0, closed, light, 2.4);
+        // Its end runs ahead, white hot; it goes out when the step has ended.
+        if (motion_.moving() && closed > 0 && time < Close + 120) {
+            const qreal hot = motion::bump(time, -40, Close + 120);
+            for (const auto& [length, strength] : {std::pair{.05, .35}, {.022, .6}, {.008, 1.}})
+                motion::drawEdge(p, card, 17, std::max(0., closed - length), closed, motion::faded(QColor("#fff6dd"), strength * hot), 2.6);
+        }
+        // Closed: the card has started, and a light goes over it once.
+        if (last_) {
+            material::gleam(p, card, 17, motion::between(color, QColor("#ffffff"), .5), motion::part(time, Close + 40, Close + Ready + 260), .3);
+            if (const qreal out = motion::part(time, Close, Close + Ready + 100); out > 0 && out < 1) {
+                p.setPen(QPen(motion::faded(color, .7 * (1 - out)), 2 * (1 - out) + .4));
+                p.setBrush(Qt::NoBrush);
+                p.drawRoundedRect(card.adjusted(-7 * out, -7 * out, 7 * out, 7 * out), 17 + 7 * out, 17 + 7 * out);
+            }
+        }
         p.restore();
     }
     motion::Motion& clock() { return motion_; }

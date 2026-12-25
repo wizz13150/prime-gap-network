@@ -3,6 +3,7 @@
 // times a second while it works, from its own clock: what is drawn on it reads that clock and adds no beat. Only the
 // rosette of a Gold, which leaves the rail, has its own movement and its own sheet.
 #include "ui/motion_marks.h"
+#include "ui/motion_material.h"
 
 #include <QJsonObject>
 #include <QPointer>
@@ -101,7 +102,13 @@ inline void arcs(QPainter& p, QPointF at, qreal radius, qreal closed, const QCol
     for (const int start : {100, 280}) {
         if (closed < 1) { p.setPen(QPen(motion::faded(waiting, .32), 1.4, Qt::SolidLine, Qt::RoundCap)); p.drawArc(ring, start * 16, 160 * 16); }
         if (closed > 0) { p.setPen(QPen(passed, 1.8, Qt::SolidLine, Qt::RoundCap)); p.drawArc(ring, start * 16, qRound(160 * 16 * closed)); }
+        // Each arc is drawn by a point of light.
+        if (closed > 0 && closed < 1) {
+            const qreal turn = (start + 160 * closed) * M_PI / 180;
+            motion::drawGlow(p, at + QPointF(std::cos(turn), -std::sin(turn)) * radius, 6, passed, 1);
+        }
     }
+    if (closed > .9 && closed < 1) motion::drawGlow(p, at, radius * 2.2, passed, (closed - .9) * 6);
     p.restore();
 }
 // The blocks that carry the last settled reports of this session, at the end of the thread.
@@ -112,9 +119,19 @@ inline void kept(QPainter& p, QPointF at, qreal opacity)
     if (opacity <= 0) return;
     const QPolygonF hexagon{{0, -4.6}, {4, -2.2}, {4, 2.2}, {0, 4.6}, {-4, 2.2}, {-4, -2.2}};
     p.save();
-    p.setPen(QPen(motion::faded(QColor("#ffd700"), .85 * opacity), 1.1));
-    p.setBrush(motion::faded(QColor("#1b1c0c"), opacity));
-    p.drawPolygon(hexagon.translated(at));
+    // A small cube of gold: its three faces, the upper one in the light.
+    p.setOpacity(p.opacity() * opacity);
+    p.translate(at);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor("#e0b51c"));
+    p.drawPolygon(QPolygonF{{0, -4.6}, {4, -2.2}, {0, .2}, {-4, -2.2}});
+    p.setBrush(QColor("#7d5f0f"));
+    p.drawPolygon(QPolygonF{{-4, -2.2}, {0, .2}, {0, 4.6}, {-4, 2.2}});
+    p.setBrush(QColor("#4b380c"));
+    p.drawPolygon(QPolygonF{{4, -2.2}, {0, .2}, {0, 4.6}, {4, 2.2}});
+    p.setPen(QPen(QColor(255, 226, 92, 210), .8));
+    p.setBrush(Qt::NoBrush);
+    p.drawPolygon(hexagon);
     p.restore();
 }
 // What has just happened to this report, in words, for the time to read them.
@@ -130,10 +147,12 @@ inline void says(QPainter& p, QPointF at, const QRectF& inside, const QString& t
     const qreal width = QFontMetricsF(font).horizontalAdvance(text) + 18;
     QRectF pill(at.x() - width / 2, at.y() - 9, width, 18);
     pill.moveLeft(std::clamp(pill.left(), inside.left(), std::max(inside.left(), inside.right() - width)));
+    // It rises to its place as it appears.
+    pill.translate(0, 5 * (1 - motion::soft(motion::part(age, 100, 380))));
     p.setOpacity(p.opacity() * opacity);
-    p.setPen(QPen(motion::faded(color, .7), 1));
-    p.setBrush(QColor(4, 22, 28, 235));
-    p.drawRoundedRect(pill, 9, 9);
+    material::shadow(p, pill, 9, 5);
+    material::plate(p, pill, 9, motion::faded(color, .8), 1, color, .45);
+    material::gleam(p, pill, 9, QColor("#ffffff"), motion::part(age, 260, 900), .35);
     p.setPen(color);
     p.drawText(pill, Qt::AlignCenter, text);
     p.restore();
@@ -193,20 +212,34 @@ protected:
         if (light > 0) motion::drawGlow(p, lens, 74, gold, .45 * light);
         if (measured > 0 && here > 0) {
             p.setOpacity(here);
-            p.setPen(Qt::NoPen);
-            p.setBrush(gold);
-            for (const int side : {-1, 1}) p.drawEllipse(lens + QPointF(24 * side, 0), 4 + 1.5 * light, 4 + 1.5 * light);
-            p.setPen(QPen(gold, 2));
-            p.drawLine(lens + QPointF(-24, 0), lens + QPointF(-24 + 48 * measured, 0));
+            // Two primes, bright as stars, and the light that measures what lies between them.
+            const QPointF one = lens + QPointF(-24, 0), other = lens + QPointF(24, 0), now = one + (other - one) * measured;
+            QLinearGradient beam(one, other);
+            beam.setColorAt(0, QColor("#ffb52e"));
+            beam.setColorAt(.5, QColor("#fff2b0"));
+            beam.setColorAt(1, QColor("#ffb52e"));
+            p.setPen(QPen(motion::faded(QColor("#ffb52e"), .28), 7, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(one, now);
+            p.setPen(QPen(QBrush(beam), 2.2, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(one, now);
+            for (const auto& [at, lit] : {std::pair{one, 1.}, {other, motion::part(measured, .82, 1)}}) {
+                motion::drawGlow(p, at, 15, gold, .9 * lit);
+                p.setPen(Qt::NoPen);
+                p.setBrush(motion::between(QColor("#7a6414"), gold, lit));
+                p.drawEllipse(at, 4 + 1.4 * light * lit, 4 + 1.4 * light * lit);
+                p.setBrush(motion::faded(QColor("#fffbe6"), lit));
+                p.drawEllipse(at, 1.9, 1.9);
+            }
+            if (measured < 1) motion::drawGlow(p, now, 12, QColor("#fff2b0"), 1);
+            material::ripple(p, other, 5, 34, gold, motion::part(time, Arrive + 640, Arrive + 1200), 2);
+            // While it is being measured, the length is not written.
             QFont figures("Consolas");
             figures.setPixelSize(12);
             figures.setBold(true);
             p.setFont(figures);
             const QRectF under(lens.x() - 34, lens.y() + 6, 68, 15);
-            p.setOpacity(here * measured);
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(3, 22, 29, 240));
-            p.drawRoundedRect(under, 4, 4);
+            p.setOpacity(here * motion::part(measured, .8, 1));
+            material::plate(p, under, 5, motion::faded(gold, .5), .9, gold, .5);
             p.setPen(gold);
             p.drawText(under, Qt::AlignCenter, QString("Δ %1").arg(now_.gap));
             p.setOpacity(1);
@@ -217,9 +250,9 @@ protected:
             p.setOpacity(said);
             p.setFont(words(lens).second);
             const auto box = words(lens).first;
-            p.setPen(QPen(motion::faded(gold, .55), 1));
-            p.setBrush(QColor(3, 18, 24, 238));
-            p.drawRoundedRect(box, 11, 11);
+            material::shadow(p, box, 11, 6);
+            material::plate(p, box, 11, motion::faded(gold, .8), 1.1, gold, .7);
+            material::gleam(p, box, 11, QColor("#fff3b0"), motion::part(time, 1560, 2300), .5);
             p.setPen(gold);
             p.drawText(box, Qt::AlignCenter, words());
             p.setOpacity(1);
@@ -229,11 +262,16 @@ protected:
             const auto [at, size] = flight(time, lens, line);
             const qreal fade = line.isNull() ? here : 1;
             motion::drawGlow(p, at, size, gold, .6 * fade * open);
+            material::sparks(p, at, 46, gold, motion::part(time, 1720, 2380));
+            if (time > Leave) material::comet(p, [&](int k) { return flight(std::max<qreal>(Leave, time - 16 * k), lens, line).first; }, gold, size * .22, .7 * fade * motion::bump(time, Leave, Land + 60), 12);
             p.setOpacity(fade);
             motion::rosette(p, MeritTier::Gold, at, size, open);
             p.setOpacity(1);
         }
-        if (time >= Land && !line.isNull()) motion::sweep(p, line, gold, motion::part(time, Land, All));
+        if (time >= Land && !line.isNull()) {
+            motion::sweep(p, line, gold, motion::part(time, Land, All));
+            material::ripple(p, flight(Land, lens, line).first, 8, 28, gold, motion::part(time, Land, Land + 450), 2);
+        }
     }
 
 private:
@@ -287,9 +325,10 @@ private:
         if (time < Leave + 300) next += QRectF(lens.x() - 76, lens.y() - 76, 152, 152).toAlignedRect() | words(lens).first.adjusted(-2, -2, 2, 2).toAlignedRect();
         if (time >= Leave && time < Land + 60) {
             const auto [at, size] = flight(time, lens, line);
-            next += QRectF(at.x() - size - 2, at.y() - size - 2, 2 * size + 4, 2 * size + 4).toAlignedRect();
+            const auto tail = flight(std::max<qreal>(Leave, time - 200), lens, line).first;
+            next += (QRectF(at, tail).normalized().adjusted(-size - 2, -size - 2, size + 2, size + 2)).toAlignedRect();
         }
-        if (time >= Land) next += line.toAlignedRect();
+        if (time >= Land && !line.isNull()) next += line.toAlignedRect() | QRectF(flight(Land, lens, line).first - QPointF(31, 31), QSizeF(62, 62)).toAlignedRect();
         update(dirty_ + next);
         dirty_ = next;
     }

@@ -56,7 +56,7 @@ class MiningSessionSummary final:public QWidget {
     }
     void paintLine(QPainter& p,const Line& line)const{
         const auto gesture=counts_.gesture(line.key);
-        if(gesture){p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(motion::faded(line.color,.12*gesture->light));p.drawRoundedRect(line.rect.adjusted(-4,0,4,0),5,5);p.setRenderHint(QPainter::Antialiasing,false);}
+        if(gesture){p.setRenderHint(QPainter::Antialiasing);counterLight(p,line.rect.adjusted(-4,0,4,0),line.color,gesture->light);p.setRenderHint(QPainter::Antialiasing,false);}
         p.setFont(line.font);const auto metrics=p.fontMetrics();const int usable=int(line.rect.width());
         const int vw=std::min(int(usable*.68),std::max(34,metrics.horizontalAdvance(line.value)+4));
         p.setPen(QColor("#9fc7c3"));p.drawText(line.rect.adjusted(0,0,-vw-6,0),Qt::AlignLeft|Qt::AlignVCenter,metrics.elidedText(line.label,Qt::ElideRight,std::max(1,usable-vw-6)));
