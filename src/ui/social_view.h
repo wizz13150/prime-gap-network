@@ -148,6 +148,7 @@ public:
     std::function<void(int)> unreadTotalChanged;
     // The miners of the ranking since the start of the chain, each time it is read.
     std::function<void(qint64)> onMinersSoFar;
+    std::function<void(const social::Snapshot&)> onLeaderboardReading;
 private:
     int unreadTotal_{};
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;

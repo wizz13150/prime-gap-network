@@ -148,6 +148,10 @@ void AuditAnimationView::setRecordBlocks(const QJsonArray& records){
 void AuditAnimationView::setPowerReader(Power read){impl_->power=std::move(read);powerChanged();}
 void AuditAnimationView::powerChanged(){if(isVisible())impl_->publishWork();}
 void AuditAnimationView::keepTicketSeries(const QString& file,const QString& genesis){impl_->series.keepIn(file,genesis);}
+void AuditAnimationView::observeTicketSeries(std::function<void(const QString&, const QJsonArray&)> receive)
+{
+ impl_->series.onCommitted=std::move(receive);
+}
 void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
  if(impl_->animation||!read)return;
@@ -332,6 +336,7 @@ void AuditAnimationView::refresh(){
   }
   if(!error.isEmpty()){d.status->setText(d.last.isEmpty()?QStringLiteral("Waiting for the node\u2019s audit activity"):QStringLiteral("Last activity known \u00b7 the node answers late, trying again"));d.status->setToolTip(error);guard->setProperty("pgn_audit_animation_error",error);d.arrangeLine(*guard);return;}
   d.reset=false;d.last=view;const auto state=view.value("state").toObject();d.height=state.value("height").toInteger();d.hash=state.value("bestblockhash").toString();
+  if(guard->onConfirmedActivity)guard->onConfirmedActivity(view);
   if(d.graphShown())d.series.observe(d.hash,int(d.height));
   const auto rows=auditAnimationRows(view);
   d.watched=d.displayed;QSet<QString> ids;for(const auto& id:d.displayed)ids.insert(id.toString());for(const auto& row:rows){const auto report=row.toObject();bool active=false;for(const auto& j:report.value("jobs").toArray()){const auto job=j.toObject();active|=job.value("state")=="committed"||(job.value("state")=="assigned"&&!job.value("expired").toBool());}if(active&&d.watched.size()<32&&!ids.contains(report.value("request_id").toString())){d.watched.append(report.value("request_id"));ids.insert(report.value("request_id").toString());}}

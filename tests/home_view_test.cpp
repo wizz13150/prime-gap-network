@@ -333,7 +333,7 @@ int main(int argc, char** argv)
     view.present(initial);
 
     const auto knownReading = text(view, QStringLiteral("homeReading"));
-    check(knownReading.contains(QStringLiteral("25 Dec")) && knownReading.contains(QStringLiteral("22:12")),
+    check(knownReading.contains(QStringLiteral("2026-12-25 22:12 UTC")),
           QStringLiteral("the initial reading exposes the caller's date and time"));
     activate(view, QStringLiteral("homeRefresh"));
     check(refreshes == 1, QStringLiteral("Refresh requests a real reread from the caller"));
@@ -391,6 +391,23 @@ int main(int argc, char** argv)
     auto* banner = view.findChild<QWidget*>(QStringLiteral("homeBanner"));
     check(banner && !banner->isVisible(), QStringLiteral("the banner is absent without a caller announcement"));
     savePicture(output, view, QStringLiteral("home-no-notice"));
+
+    HomeState partial;
+    partial.readAt = observation();
+    partial.node.chain = QStringLiteral("Gold testnet");
+    partial.node.height = 874;
+    partial.node.peers = 8;
+    partial.node.lightServed = 9;
+    partial.totals.miners = 5;
+    view.present(partial);
+    auto* unmeasured = view.findChild<QWidget*>(QStringLiteral("homeBlocksVerified"));
+    auto* currentPeers = view.findChild<QWidget*>(QStringLiteral("homePeers"));
+    check(unmeasured && !unmeasured->isVisible() && currentPeers && currentPeers->isVisible(),
+          QStringLiteral("a partial snapshot hides the unavailable node count"));
+    savePicture(output, view, QStringLiteral("home-partial-1370"));
+    view.resize(1100, 680);
+    savePicture(output, view, QStringLiteral("home-partial-1100"));
+    view.resize(1370, 915);
 
     auto changing = initial;
     std::vector<qint64> updateTimes;

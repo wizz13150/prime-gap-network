@@ -44,6 +44,12 @@ public:
                        bool testnet, bool light, QWidget* parent);
     int pageCount() const;
     void showReceivingSetup();
+    void showTransaction(const QString& txid);
+    std::function<void(bool reset)> onAccountReading;
+    const std::optional<QJsonObject>& displayedSums() const { return sums_; }
+    const std::shared_ptr<const WalletHistoryList>& displayedHistory() const { return list_; }
+    const QString& unit() const { return unit_; }
+    bool amountsHidden() const { return walletAmountsHidden(); }
     void selectProvider(WalletAccountRequest request, std::function<bool()> ready, bool light);
     void resetDisplayedWallet();
     void refreshWallet();
@@ -67,7 +73,6 @@ protected:
 private:
     QWidget* balancesPage(NetworkMetricsHub*);
     void createSendPage();
-    void showTransaction(const QString& txid);
     QWidget* receivePage();
     QWidget* historyPage();
     void updateProviderControls();

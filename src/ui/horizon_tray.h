@@ -5,6 +5,7 @@
 #include "ui/horizon_tray_hover.h"
 #include "ui/motion_material.h"
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QGuiApplication>
@@ -16,9 +17,11 @@
 #include <QPainterPath>
 #include <QPointer>
 #include <QScreen>
+#include <QSettings>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QToolButton>
+#include <QHBoxLayout>
 #include <QWidget>
 #include <cmath>
 #include <QtMath>
@@ -106,6 +109,45 @@ public:
     bool shown()const{return shown_&&isVisible();}
     motion::Motion& fade(){return fade_;}
     void setMark(const QPixmap& mark){mark_=mark;}
+    void addDashboard(QWidget* summary){
+        dashboard_=summary;
+        dashboard_->setParent(this);
+        auto* bar=new QWidget(this);
+        bar->setObjectName("pgn-tray-tabs");
+        bar->setGeometry(12,6,width()-24,29);
+        bar->setStyleSheet("QWidget#pgn-tray-tabs{background:transparent;}"
+            "QToolButton{background:#08242b;color:#c9eee7;border:1px solid #256573;border-radius:5px;padding:4px;}"
+            "QToolButton:checked,QToolButton:hover{background:#0d4948;color:#ffffff;}");
+        auto* layout=new QHBoxLayout(bar);
+        layout->setContentsMargins(0,0,0,0);
+        layout->setSpacing(6);
+        auto* tabs=new QButtonGroup(this);
+        for(const auto& title:{QStringLiteral("Mining"),QStringLiteral("Dashboard")}){
+            auto* button=new QToolButton(bar);
+            button->setText(title);
+            button->setCheckable(true);
+            button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+            tabs->addButton(button,title=="Dashboard"?1:0);
+            layout->addWidget(button);
+        }
+        dashboardSelected_=QSettings().value("home/tray_dashboard",false).toBool();
+        tabs->button(dashboardSelected_?1:0)->setChecked(true);
+        connect(tabs,&QButtonGroup::idClicked,this,[this](int id){
+            if(dashboardSelected_==(id==1))return;
+            dashboardSelected_=id==1;
+            QSettings().setValue("home/tray_dashboard",dashboardSelected_);
+            if(dashboardSelected_){values_.finish();block_.finish();peers_.finish();}
+            layoutCard();
+            updatePulse();
+            if(onDashboardVisibility)onDashboardVisibility(dashboardVisible());
+            if(onCardSize)onCardSize();
+            update();
+        });
+        layoutCard();
+    }
+    bool dashboardVisible()const{return dashboardSelected_&&isVisible();}
+    std::function<void(bool)> onDashboardVisibility;
+    std::function<void()> onCardSize;
     void setState(const TrayCardState& state){
         const auto drawn=bars();
         const auto before=std::exchange(state_,state);history_.append(state.rate);while(history_.size()>60)history_.removeFirst();
@@ -119,7 +161,9 @@ public:
             const auto& now=state.workers[i];const bool same=known&&i<before.workers.size()&&before.workers[i].name==now.name&&before.workers[i].progress>=0&&now.progress>=0;
             from_.append(same?drawn.value(i,now.progress):now.progress);turned_.append(same&&!now.ticket.isEmpty()&&!before.workers[i].ticket.isEmpty()&&before.workers[i].ticket!=now.ticket);
             turned|=turned_.last();moved|=from_.last()!=now.progress;}
-        setFixedHeight(heightFor(state));update();
+        layoutCard();
+        if(dashboardSelected_)return;
+        update();
         const auto changed=[&](int row){return row<state.rows.size()&&before_[row]!=state.rows[row].value;};
         if(changed(1))block_.play(LightMs,QEasingCurve::Linear);
         if(changed(3))peers_.play(LightMs,QEasingCurve::Linear);
@@ -138,8 +182,12 @@ public:
             out.append(!values_.moving()||i>=from_.size()?to:turned_[i]?to*motion::soft((ms-320)/320):motion::between(from_[i],to,motion::soft(ms/320)));}
         return out;}
 protected:
-    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);if(!calmMotion())pulse_.start();}
-    void hideEvent(QHideEvent* event)override{pulse_.stop();QWidget::hideEvent(event);}
+    void showEvent(QShowEvent* event)override{
+        QWidget::showEvent(event);updatePulse();if(onDashboardVisibility)onDashboardVisibility(dashboardVisible());
+    }
+    void hideEvent(QHideEvent* event)override{
+        pulse_.stop();QWidget::hideEvent(event);if(onDashboardVisibility)onDashboardVisibility(false);
+    }
     static constexpr int Top=52,Tiles=116,Chart=118,WorkerHead=26,WorkerRow=46;
     static int heightFor(const TrayCardState& s){return Top+Tiles+Chart+WorkerHead+int(std::max<qsizetype>(1,s.workers.size()))*WorkerRow+10;}
     static QString axis(double value){
@@ -153,6 +201,8 @@ protected:
         QPainterPath path;path.addRoundedRect(frame,10,10);
         QLinearGradient back(frame.topLeft(),frame.bottomLeft());back.setColorAt(0,QColor("#0b2a31"));back.setColorAt(1,QColor("#061a1f"));
         p.fillPath(path,back);p.setPen(QPen(QColor("#256573"),1));p.drawPath(path);
+        if(dashboardSelected_)return;
+        p.translate(0,tabHeight());
         const bool calm=calmMotion();
         const double t=calm?0:clock_.elapsed()/1000.0;
         if(state_.live&&!calm){const double x=frame.left()+std::fmod(t*140,frame.width()+80)-40;
@@ -236,10 +286,25 @@ protected:
     }
 private:
     static constexpr int RollMs=380,LightMs=1100,FadeInMs=160,FadeOutMs=120;
-    QRect tiles()const{return {8,Top,width()-16,Tiles};}
-    QRect cards()const{return {8,Top+Tiles+Chart+WorkerHead-4,width()-16,height()};}
+    int tabHeight()const{return dashboard_?38:0;}
+    void layoutCard(){
+        if(dashboard_){
+            dashboard_->setVisible(dashboardSelected_);
+            const int height=dashboard_->sizeHint().height();
+            dashboard_->setGeometry(12,tabHeight()+5,width()-24,height);
+            if(dashboardSelected_){setFixedHeight(tabHeight()+height+17);return;}
+        }
+        setFixedHeight(tabHeight()+heightFor(state_));
+    }
+    void updatePulse(){
+        if(isVisible()&&!dashboardSelected_&&!calmMotion())pulse_.start();
+        else pulse_.stop();
+    }
+    QRect tiles()const{return {8,tabHeight()+Top,width()-16,Tiles};}
+    QRect cards()const{return {8,tabHeight()+Top+Tiles+Chart+WorkerHead-4,width()-16,height()};}
     TrayCardState state_;QList<double> history_;QPixmap mark_;QElapsedTimer clock_;QTimer pulse_;
     bool known_{},shown_{};int length_{RollMs};QStringList before_;QList<double> from_;QList<bool> turned_;
+    QWidget* dashboard_{};bool dashboardSelected_{};
     motion::Motion values_{this},block_{this,[this]{return tiles();}},peers_{this,[this]{return tiles();}},fade_{this};
 };
 
@@ -273,6 +338,12 @@ public:
     HorizonTray(QWidget* window,Sample sample,QObject* parent=nullptr):QObject(parent),window_(window),sample_(std::move(sample)){
         // A pointer that only crosses the icon opens nothing: it must rest there, as on every other icon of Windows.
         dwell_.setSingleShot(true);dwell_.setInterval(DwellMs);QObject::connect(&dwell_,&QTimer::timeout,this,[this]{if(stillThere())showCard(spot_);});
+        card_.onCardSize=[this]{
+            if(!card_.isVisible())return;
+            const auto* screen=QGuiApplication::screenAt(card_.geometry().center());
+            if(!screen||!screen->availableGeometry().contains(card_.geometry())||
+                !card_.geometry().contains(QCursor::pos()))placeCard(spot_);
+        };
         button_=new QToolButton;button_->setObjectName("pgn-hide-to-tray");button_->setAutoRaise(true);button_->setFixedSize(34,30);
         button_->setIcon(hideIcon());button_->setIconSize(QSize(22,22));button_->setCursor(Qt::PointingHandCursor);
         button_->setAccessibleName("Hide beside the clock");button_->setFocusPolicy(Qt::StrongFocus);
@@ -312,14 +383,19 @@ public:
     }
     void restore(){if(!window_)return;window_->showNormal();window_->raise();window_->activateWindow();}
     void showCard(const QRect& anchor){
+        spot_=anchor;
         card_.setState(trayCardState(sample_?sample_():QJsonObject{},railProgress()));
+        placeCard(anchor);
+        card_.appear();
+    }
+    void placeCard(const QRect& anchor){
         const auto* screen=QGuiApplication::screenAt(anchor.center());
         const QRect area=screen?screen->availableGeometry():QRect(0,0,1920,1080);
         QPoint at(anchor.center().x()-card_.width()/2,anchor.top()-card_.height()-8);
         if(at.y()<area.top())at.setY(anchor.bottom()+8);
         at.setX(qBound(area.left()+8,at.x(),area.right()-card_.width()-8));
         at.setY(qBound(area.top()+8,at.y(),area.bottom()-card_.height()-8));
-        card_.move(at);card_.appear();
+        card_.move(at);
     }
     // The pointer is on the icon: once it has rested there, the card opens and stays while the pointer does.
     void pointerOnIcon(){

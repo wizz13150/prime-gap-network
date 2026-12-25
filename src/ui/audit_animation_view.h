@@ -17,6 +17,8 @@ public:
  AuditAnimationView(Reader,Projection,QWidget* parent=nullptr);
  ~AuditAnimationView()override;
  void setTicketSeriesReader(TicketSeriesReader::Read read);
+ void observeTicketSeries(std::function<void(const QString&, const QJsonArray&)> receive);
+ std::function<void(const QJsonObject&)> onConfirmedActivity;
  // The graph kept on this computer, so that a start draws it at once and reads only the blocks found since.
  void keepTicketSeries(const QString& file,const QString& genesis);
  // The blocks whose Gold beat the best merit of the chain, for the graph: rows [height, merit as shown, colour "#rrggbb"].

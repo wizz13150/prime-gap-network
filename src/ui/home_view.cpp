@@ -2,6 +2,7 @@
 
 #include "ui/block_explorer_view.h"
 #include "ui/compute_lease_presentation.h"
+#include "ui/date_text.h"
 #include "ui/gap_rosette.h"
 #include "ui/loading_outline.h"
 #include "ui/motion.h"
@@ -73,13 +74,12 @@ QString known(const std::optional<QString>& value) { return value && !value->isE
 QString clockTime(const QDateTime& value)
 {
     static const auto utc = QTimeZone::utc();
-    return value.isValid() ? leaseDateText(value.toSecsSinceEpoch(), utc).right(5) : unknown;
+    return value.isValid() ? dateText(value.toSecsSinceEpoch(), utc).right(5) : unknown;
 }
 
 QString fullTime(const QDateTime& value)
 {
-    return value.isValid() ? QLocale(QLocale::English).toString(value.toUTC().date(), QStringLiteral("d MMM"))
-        + QStringLiteral(" · %1 UTC").arg(clockTime(value)) : unknown;
+    return value.isValid() ? utcDateText(value.toSecsSinceEpoch()) : unknown;
 }
 
 QString periodName(HomePeriod period)
@@ -454,11 +454,21 @@ void HomeSummary::present(const HomeState& state, HomeMode effectiveMode)
 {
     const auto mining = effectiveMode == HomeMode::Mining;
     d_->mode->setText(mining ? QStringLiteral("Mining") : QStringLiteral("Full node"));
-    d_->work->setText(mining
-        ? QStringLiteral("%1 · %2").arg(state.mining.ticket ? QStringLiteral("Ticket %1").arg(*state.mining.ticket) : unknown, percent(state.mining.progress))
-        : QStringLiteral("%1 peers").arg(count(state.node.peers)));
-    d_->chain->setText(QStringLiteral("%1 · %2").arg(known(state.node.chain), count(state.node.height)));
-    d_->age->setText(state.node.blockAgeSeconds ? explorerDuration(qint64(*state.node.blockAgeSeconds)) : unknown);
+    QStringList work, chain;
+    if (mining) {
+        if (state.mining.ticket) work << QStringLiteral("Ticket %1").arg(*state.mining.ticket);
+        if (state.mining.progress) work << percent(state.mining.progress);
+    } else if (state.node.peers) {
+        work << QStringLiteral("%1 peers").arg(count(state.node.peers));
+    }
+    if (state.node.chain) chain << *state.node.chain;
+    if (state.node.height) chain << count(state.node.height);
+    d_->work->setText(work.join(QStringLiteral(" · ")));
+    d_->work->setVisible(!work.isEmpty());
+    d_->chain->setText(chain.join(QStringLiteral(" · ")));
+    d_->chain->setVisible(!chain.isEmpty());
+    d_->age->setText(state.node.blockAgeSeconds ? explorerDuration(qint64(*state.node.blockAgeSeconds)) : QString{});
+    d_->age->setVisible(state.node.blockAgeSeconds.has_value());
 }
 
 struct HomeView::Display {
@@ -492,11 +502,13 @@ struct HomeView::Display {
     std::array<QPushButton*, 2> modes{};
     std::array<RollingValue*, 5> totals{};
     std::array<QLabel*, 5> captions{};
+    std::array<QFrame*, 4> totalRules{};
+    QLabel* totalsEmpty{};
     QStackedWidget* computer{};
     LocalPicture *minerPicture{}, *nodePicture{};
     QLabel *device{}, *ticket{}, *stage{}, *eta{}, *best{}, *auditOne{}, *auditTwo{}, *extra{};
     std::array<QLabel*, 4> nodeValues{};
-    QLabel *ticketSeriesTitle{}, *difficulty{}, *walletChange{}, *walletUnit{}, *immature{};
+    QLabel *ticketSeriesTitle{}, *difficulty{}, *walletChange{}, *walletUnit{}, *walletEmpty{}, *immature{};
     QWidget* paymentRows{};
     QLabel* paymentsEmpty{};
     RollingValue* balance{};
@@ -665,16 +677,17 @@ void HomeView::Display::buildToday()
     layout->addLayout(head);
 
     auto* strip = row(0);
-    const std::array titles{QStringLiteral("Ranges mined"), QStringLiteral("Largest gap, project"),
+    const std::array titles{QStringLiteral("Ranges settled"), QStringLiteral("Largest gap, project"),
         QStringLiteral("Largest gap, you"), QStringLiteral("Coins issued"), QStringLiteral("Miners")};
     const std::array props{"homeRanges", "homeProjectGap", "homeOwnGap", "homeIssued", "homeMiners"};
     const std::array tones{white, gold, mint, white, white};
     for (int i = 0; i < int(totals.size()); ++i) {
         if (i) {
-            auto* divider = new QFrame;
-            divider->setProperty("homeRule", true);
-            divider->setFixedWidth(1);
-            strip->addWidget(divider);
+            auto* rule = new QFrame;
+            rule->setProperty("homeRule", true);
+            rule->setFixedWidth(1);
+            totalRules[i - 1] = rule;
+            strip->addWidget(rule);
         }
         auto* tile = new QWidget;
         auto* figures = column(tile, 9, 1, 0);
@@ -694,6 +707,8 @@ void HomeView::Display::buildToday()
         figures->addWidget(captions[i]);
         strip->addWidget(tile, 1);
     }
+    totalsEmpty = label(QStringLiteral("Waiting for verified totals for this period"), 13, dim);
+    strip->addWidget(totalsEmpty, 1);
     layout->addLayout(strip, 1);
 }
 
@@ -736,7 +751,7 @@ void HomeView::Display::buildMining()
     readings->setHorizontalSpacing(12);
     readings->setVerticalSpacing(3);
     const std::array titles{QStringLiteral("Blocks verified"), QStringLiteral("Audit proofs checked"),
-        QStringLiteral("Light Miners served"), QStringLiteral("Peers now")};
+        QStringLiteral("Light Miner links"), QStringLiteral("Peers now")};
     const std::array objects{"homeBlocksVerified", "homeAuditProofs", "homeLightServed", "homePeers"};
     for (int i = 0; i < int(titles.size()); ++i) {
         auto* item = new QWidget;
@@ -745,7 +760,7 @@ void HomeView::Display::buildMining()
         nodeValues[i]->setObjectName(objects[i]);
         figures->addWidget(nodeValues[i]);
         figures->addWidget(label(titles[i], 12, dim));
-        readings->addWidget(item, i / 2, i % 2);
+        readings->addWidget(item, i / 2, i % 2, Qt::AlignVCenter);
     }
     extra = label(unknown, 12, dim);
     extra->setObjectName("homeCorpus");
@@ -865,6 +880,8 @@ void HomeView::Display::buildWallet()
     money->addWidget(balance);
     walletUnit = label(unknown, 15, dim, true);
     money->addWidget(walletUnit, 0, Qt::AlignVCenter);
+    walletEmpty = label(QStringLiteral("Waiting for wallet balance"), 13, dim);
+    money->addWidget(walletEmpty);
     money->addStretch();
     figures->addLayout(money);
     walletChange = label(unknown, 13, mint);
@@ -1032,6 +1049,7 @@ void HomeView::Display::place(int width)
         metric->setFont(type(wrap ? 25 : shortPanel ? 27 : 39, true));
         metric->setMinimumHeight(metric->fontMetrics().height());
     }
+    for (auto* value : nodeValues) value->setFont(type(shortPanel ? 17 : 23, true));
     balance->setFont(type(shortPanel ? 28 : 33, true));
     featureValue->setFont(type(shortPanel ? 22 : 27, true));
     newsGrid->setHorizontalSpacing(shortPanel ? 12 : 17);
@@ -1072,13 +1090,24 @@ void HomeView::Display::updateToday()
     periods[int(period)]->setChecked(true);
     auto day = state.readAt.toUTC().date();
     if (period == HomePeriod::Yesterday) day = day.addDays(-1);
+    if (state.periodDay.isValid()) day = state.periodDay;
+    date->setVisible(day.isValid() && period != HomePeriod::AllTime);
     date->setText(day.isValid() && period != HomePeriod::AllTime
-        ? QLocale(QLocale::English).toString(day, QStringLiteral("d MMM yyyy")) + QStringLiteral(" · UTC") : unknown);
+        ? utcDateText(day.startOfDay(QTimeZone::UTC).toSecsSinceEpoch()).left(10) + QStringLiteral(" UTC") : unknown);
     totals[0]->setText(count(state.totals.ranges));
     totals[1]->setText(count(state.totals.bestGap));
     totals[2]->setText(count(state.totals.personalGap));
     totals[3]->setText(amount(state.totals.issued, false, true));
     totals[4]->setText(count(state.totals.miners));
+    const std::array available{bool(state.totals.ranges), bool(state.totals.bestGap), bool(state.totals.personalGap),
+        bool(state.totals.issued), bool(state.totals.miners)};
+    bool hasTotal = false;
+    for (size_t i = 0; i < totals.size(); ++i) {
+        totals[i]->parentWidget()->setVisible(available[i]);
+        if (i) totalRules[i - 1]->setVisible(hasTotal && available[i]);
+        hasTotal |= available[i];
+    }
+    totalsEmpty->setVisible(!hasTotal);
     const auto caption = [](const QString& words, const QString& value) {
         return value == unknown ? unknown : words.arg(value);
     };
@@ -1090,6 +1119,7 @@ void HomeView::Display::updateToday()
     captions[4]->setText(state.totals.minersChange
         ? QStringLiteral("%1%2").arg(*state.totals.minersChange > 0 ? QStringLiteral("+") : QString{},
                                     explorerNumber(*state.totals.minersChange)) : unknown);
+    for (auto* detail : captions) detail->setVisible(detail->text() != unknown);
     ticketSeriesTitle->setText(state.period
         ? QStringLiteral("Tickets settled · %1 · UTC").arg(heading.toLower())
         : QStringLiteral("Tickets settled · UTC"));
@@ -1113,8 +1143,12 @@ void HomeView::Display::updateComputer()
     minerPicture->show(state);
     nodePicture->show(state);
     const std::array readings{state.node.blocksVerified, state.node.proofsChecked, state.node.lightServed, state.node.peers};
-    for (int i = 0; i < int(readings.size()); ++i) nodeValues[i]->setText(count(readings[i]));
+    for (int i = 0; i < int(readings.size()); ++i) {
+        nodeValues[i]->setText(count(readings[i]));
+        nodeValues[i]->parentWidget()->setVisible(readings[i].has_value());
+    }
     extra->setText(QStringLiteral("Extra corpus · %1").arg(known(state.node.extraCorpus)));
+    extra->setVisible(state.node.extraCorpus.has_value());
     ticket->setText(state.mining.ticket ? QStringLiteral("Ticket %1").arg(*state.mining.ticket) : unknown);
     stage->setText(known(state.mining.stage));
     eta->setText(state.mining.etaSeconds
@@ -1123,6 +1157,13 @@ void HomeView::Display::updateComputer()
     auditOne->setText(QStringLiteral("Audit 1 · %1").arg(known(state.mining.firstAudit)));
     auditTwo->setText(QStringLiteral("Audit 2 · %1").arg(known(state.mining.secondAudit)));
     difficulty->setText(QStringLiteral("Difficulty · %1").arg(quantity(state.node.difficulty)));
+    eta->setVisible(state.mining.etaSeconds.has_value());
+    best->setVisible(state.mining.bestGap.has_value());
+    auditOne->setVisible(state.mining.firstAudit.has_value());
+    auditTwo->setVisible(state.mining.secondAudit.has_value());
+    difficulty->setVisible(state.node.difficulty.has_value());
+    ticketSeriesTitle->setVisible(bool(state.settledTickets));
+    ticketSeries->setVisible(bool(state.settledTickets));
     if (!hasReading || ticketsChart != state.settledTickets) {
         ticketsChart = state.settledTickets;
         ticketSeries->setUtc(true);
@@ -1160,14 +1201,20 @@ void HomeView::Display::paintStory(Story& story, const HomeFact* fact, bool paym
 
 void HomeView::Display::updateWallet()
 {
-    balance->setText(amount(state.wallet.balance));
+    balance->setText(state.wallet.amountsHidden ? QStringLiteral("••••") : amount(state.wallet.balance));
     balance->setToolTip(state.wallet.balance ? wallet::formatAtomicPgn(*state.wallet.balance, true) : unknown);
+    balance->setVisible(state.wallet.amountsHidden || state.wallet.balance.has_value());
     walletUnit->setText(known(state.wallet.unit));
+    walletUnit->setVisible(state.wallet.balance.has_value() && state.wallet.unit.has_value());
+    walletEmpty->setVisible(!state.wallet.amountsHidden && !state.wallet.balance);
     walletChange->setText(state.wallet.todayChange
         ? QStringLiteral("%1 today").arg(amount(state.wallet.todayChange, true)) : unknown);
+    walletChange->setVisible(state.wallet.todayChange.has_value());
     if (state.wallet.address) walletChange->setToolTip(explorerShortHash(*state.wallet.address, 8));
     else walletChange->setToolTip({});
     immature->setText(state.wallet.immature ? QStringLiteral("%1 not spendable yet").arg(amount(state.wallet.immature)) : unknown);
+    immature->setVisible(state.wallet.immature.has_value());
+    balanceSeries->setVisible(bool(state.wallet.history));
     if (!hasReading || walletChart != state.wallet.history) {
         walletChart = state.wallet.history;
         balanceSeries->setUtc(true);
@@ -1176,7 +1223,8 @@ void HomeView::Display::updateWallet()
     earlierPayments = state.wallet.payments;
     const auto paymentCount = earlierPayments ? earlierPayments->size() : 0;
     paymentsEmpty->setVisible(!paymentCount);
-    paymentsEmpty->setText(earlierPayments ? QStringLiteral("No recent payments") : unknown);
+    paymentsEmpty->setText(state.wallet.amountsHidden ? QStringLiteral("Amounts hidden")
+        : earlierPayments ? QStringLiteral("No recent payments") : QStringLiteral("Waiting for wallet history"));
     for (std::size_t i = 0; i < payments.size(); ++i)
         paintStory(payments[i], i < paymentCount ? &(*earlierPayments)[i] : nullptr, true);
 }
@@ -1186,8 +1234,9 @@ void HomeView::Display::updateNews()
     earlierNews = state.chainNews;
     model.present(earlierNews);
     const auto empty = !earlierNews || earlierNews->empty();
-    newsEmpty->setText(earlierNews ? QStringLiteral("No new headlines") : unknown);
+    newsEmpty->setText(earlierNews ? QStringLiteral("No new headlines") : QStringLiteral("Waiting for chain headlines"));
     newsEmpty->setVisible(empty);
+    allNews->setEnabled(!empty);
     if (countNews) countNews->setText(earlierNews
         ? QStringLiteral("%1 headlines").arg(count(earlierNews->size())) : unknown);
 
@@ -1246,8 +1295,8 @@ void HomeView::Display::updateFacts()
     updateWallet();
     updateNews();
     updateStamp();
-    sync->setText(known(state.node.sync));
-    openUpdates->setText(state.node.updates ? QStringLiteral("Updates · %1").arg(*state.node.updates) : QStringLiteral("Updates · —"));
+    sync->setText(state.node.sync.value_or(QString{}));
+    openUpdates->setText(state.node.updates ? QStringLiteral("Updates · %1").arg(*state.node.updates) : QStringLiteral("Updates"));
 }
 
 void HomeView::Display::apply(HomeState value, std::span<const HomeEvent> events)
@@ -1264,8 +1313,8 @@ void HomeView::Display::apply(HomeState value, std::span<const HomeEvent> events
     if (!hasReading || earlierNews != state.chainNews || previous.readAt.toUTC().date() != state.readAt.toUTC().date()
         || previous.chainNewsCoversToday != state.chainNewsCoversToday || previous.wallet.unit != state.wallet.unit) updateNews();
     updateStamp();
-    sync->setText(known(state.node.sync));
-    openUpdates->setText(state.node.updates ? QStringLiteral("Updates · %1").arg(*state.node.updates) : QStringLiteral("Updates · —"));
+    sync->setText(state.node.sync.value_or(QString{}));
+    openUpdates->setText(state.node.updates ? QStringLiteral("Updates · %1").arg(*state.node.updates) : QStringLiteral("Updates"));
 
     // Keep distinct areas independent within the same reading, and consume
     // events even while the user is away so they cannot replay later.
@@ -1394,6 +1443,17 @@ void HomeView::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
     if (d_ && event->type() == QEvent::WindowStateChange && isMinimized()) d_->finish();
+}
+void HomeView::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (onVisibility) onVisibility();
+}
+void HomeView::hideEvent(QHideEvent* event)
+{
+    QWidget::hideEvent(event);
+    if (d_) d_->finish();
+    if (onVisibility) onVisibility();
 }
 
 } // namespace pgn::ui
