@@ -59,7 +59,8 @@ ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView& view,const CBlo
             const auto tickets=[&](const CBlockIndex& block){
                 return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);};
             const auto quote=SteadyTargetActive(gold_rules,parent.GetMedianTimePast())
-                ?steady_gold::Quote(parent,target->minimum_q16,target->maximum_q16,tickets)
+                ?steady_gold::Quote(parent,target->minimum_q16,target->maximum_q16,tickets,
+                    SettledTargetActive(gold_rules,parent.GetMedianTimePast()))
                 :hourly_gold::Quote(parent,target->minimum_q16,target->maximum_q16,tickets,
                     HourlyTenthsActive(gold_rules,parent.GetMedianTimePast()));
             if(!quote)return {ChainRangePolicyVerdict::MissingHistory,{}};
