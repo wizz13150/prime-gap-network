@@ -1366,16 +1366,18 @@ class AutonomousRounds:
                                                      and self._open_to(key, slot, actor, since)
                                                      and self._allowed(key, slot, actor, since)
                                                      for key, slot, _ in keys)
-                        if held and len(keys) == 1:
-                            # None on the same draw, or while the new one cannot be read yet: asked again in 3 s.
-                            redraw = self._redraw(*keys[0], actor, since)
-                            if redraw is not None:
-                                return dict(request=request, accepted=False, outranked=False, redraw=redraw)
+                        # Before the draw is answered: an audit kept for the end of a long ticket is asked for on its
+                        # first draw, and its lease ran out after two minutes (Astra, report 7, 24 Dec 2026).
                         for key, slot, _ in keys if held else ():
                             grant = self._granted(key, slot)
                             if grant and grant["until"] - time.monotonic() < TAKE_HOLD_SECONDS - COMPUTING_SECONDS:
                                 self._prolong(key, slot, int(time.time()))
                                 grant["told"] = None  # signed and sent by ComputingKind.pieces
+                        if held and len(keys) == 1:
+                            # None on the same draw, or while the new one cannot be read yet: asked again in 3 s.
+                            redraw = self._redraw(*keys[0], actor, since)
+                            if redraw is not None:
+                                return dict(request=request, accepted=False, outranked=False, redraw=redraw)
                         return dict(request=request, accepted=held, outranked=outranked)
                 time.sleep(max(0.0, min(settled - time.time(), HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1)))
         accepted, crossed, foreign = True, [], False
