@@ -918,11 +918,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    }
   }
   auto* lightStatus=useLocalCore?nullptr:gatewayStatus;
-  const auto displayGoldTestnetHead=[networkSummary](const QString& height,const QString& state,const char* color,bool syncing){
+  const auto displayGoldTestnetHead=[networkSummary](const QString& height,const QString& state,const char* color,bool syncing,qint64 tipTime=0){
    const auto style=QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(QString::fromLatin1(color));
    if(networkSummary->styleSheet()!=style)networkSummary->setStyleSheet(style);
    networkSummary->setBusy(syncing);
-   networkSummary->setHead(height,state);
+   networkSummary->setHead(height,state,tipTime);
   };
   const auto displayWalletConnection=[walletButton](bool online,const QString& tooltip){
    const auto icon=[](const QColor& color){
@@ -971,7 +971,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      condition==Condition::Unavailable?QString("CORE READ UNAVAILABLE · RETRYING"):QString("NETWORK STATUS · REFRESHING");
     const bool stopped=condition==Condition::Disconnected||condition==Condition::Unverified;
     if(goldOnlyTestnet)displayGoldTestnetHead(anchor?QString::number(anchor->height):QString{},
-      stopped?QString("CONNECTION UNAVAILABLE"):QString("CONNECTING"),stopped?"#ffbd69":"#8dccff",!stopped);
+      stopped?QString("CONNECTION UNAVAILABLE"):QString("CONNECTING"),stopped?"#ffbd69":"#8dccff",!stopped,anchor?anchor->tipTime.value_or(0):0);
     else{
      const auto waitingStyle=QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(stopped?"#ff6474":"#8dccff");
      if(networkSummary->styleSheet()!=waitingStyle)networkSummary->setStyleSheet(waitingStyle);
@@ -1004,7 +1004,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto coordinationSize=pgn::ui::nativeBlockStorageSuffix(storage,*anchor,"coordination_bytes");
    const auto gold=testnetMode?pgn::ui::walletGoldBlockReading(inspectWallet,*anchor,now):std::nullopt;
    if(goldOnlyTestnet){
-    displayGoldTestnetHead(coordinationHeight,state,attention?"#ffbd69":syncing?"#8dccff":"#69efc5",syncing);
+    displayGoldTestnetHead(coordinationHeight,state,attention?"#ffbd69":syncing?"#8dccff":"#69efc5",syncing,anchor->tipTime.value_or(0));
    }else if(testnetMode){
     const auto goldCount=gold?QString::number(gold->count):QStringLiteral("—");
     networkSummary->setText(QString("TESTNET · GOLD BLOCKS %1 · COORDINATION BLOCKS %2 · %3 · %4")

@@ -23,10 +23,11 @@ int main(int argc,char** argv)
  const auto pass=[&](int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms){app.processEvents();QThread::msleep(1);}};
  const auto styled=[](const char* color){return QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(color);};
  QWidget footer;footer.resize(1100,34);
- NetworkStatusLabel label("NETWORK · CONNECTING",&footer);label.setGeometry(12,5,900,24);
+ NetworkStatusLabel label("NETWORK · CONNECTING",&footer);label.setGeometry(12,4,900,26);
  ChainCatchUpLine line(&footer,&label);
  const auto shoot=[&](const char* name){if(!folder.isEmpty())picture(footer,2).save(folder+'/'+name+".png");};
- const auto read=[&](const char* height,const char* state,bool busy){label.setStyleSheet(styled(busy?"#8dccff":"#69efc5"));label.setBusy(busy);label.setHead(height,state);};
+ qint64 tip=QDateTime::currentSecsSinceEpoch()-190;
+ const auto read=[&](const char* height,const char* state,bool busy){label.setStyleSheet(styled(busy?"#8dccff":"#69efc5"));label.setBusy(busy);label.setHead(height,state,tip);};
  footer.show();pass(50);
 
  // Before any height, the plain label; the first height moves nothing.
@@ -45,24 +46,32 @@ int main(int argc,char** argv)
  label.motion().hold(160);shoot("2-annonce");label.motion().finish();shoot("3-annonce");
  check(line.isHidden(),"one block behind is not a catch-up");
  read("977","UP TO DATE",false);check(label.motion().moving(),"a verified block did not move");
- for(const int at:{120,280,520,700,900}){label.motion().hold(at);shoot(qPrintable(QString("4-valide-%1").arg(at)));}
+ for(const int at:{120,300,480,620,760,900,1080,1250,1400,1550,1800}){label.motion().hold(at);shoot(qPrintable(QString("4-valide-%1").arg(at)));}
  label.motion().finish();
  const auto after=picture(label);
- {NetworkStatusLabel fresh("",&footer);fresh.setGeometry(label.geometry());fresh.setStyleSheet(label.styleSheet());fresh.setHead("977","UP TO DATE");fresh.show();
+ {NetworkStatusLabel fresh("",&footer);fresh.setGeometry(label.geometry());fresh.setStyleSheet(label.styleSheet());fresh.setHead("977","UP TO DATE",tip);fresh.show();
   check(picture(fresh)==after,"the last image is not the one of a first reading at 977");fresh.hide();}
  check(rest.size()==after.size()&&rest!=after,"the number did not change");
 
  // Twenty blocks in one reading: one movement. The same reading again: none.
- read("997","UP TO DATE",false);check(label.motion().moving(),"twenty blocks");label.motion().hold(560);shoot("5-vingt");label.motion().finish();
+ read("997","UP TO DATE",false);check(label.motion().moving(),"twenty blocks");label.motion().hold(1100);shoot("5-vingt");label.motion().finish();
  read("997","UP TO DATE",false);check(!label.motion().moving(),"the same reading moved");
 
  // The cost: what is painted during one block, and nothing after.
  Paints paints;label.installEventFilter(&paints);pass(50);paints.count=0;
- read("998","UP TO DATE",false);pass(1500);const int moved=paints.count;
- check(moved>5&&moved<110,"paints of one block");check(paints.area.boundingRect().right()<label.width()-250,"the empty side of the footer was painted");
+ read("998","UP TO DATE",false);pass(2400);const int moved=paints.count;
+ check(moved>5&&moved<170,"paints of one block");check(paints.area.boundingRect().right()<label.width()-250,"the empty side of the footer was painted");
  paints.count=0;pass(1000);check(paints.count==0,"painted at rest");
  read("999","UP TO DATE",false);label.motion().hold(600);{QImage image(label.size(),QImage::Format_ARGB32_Premultiplied);QElapsedTimer t;t.start();for(int i=0;i<200;++i)label.render(&image);std::cout<<"block: "<<moved<<" paints, "<<t.nsecsElapsed()/200/1000<<" us each"<<std::endl;}
  label.motion().finish();
+
+ // The next block: the time since the last one, never a figure that is not known.
+ using Label=NetworkStatusLabel;
+ check(Label::age(0)=="now"&&Label::age(59)=="now"&&Label::age(60)=="1 min"&&Label::age(3599)=="59 min"&&Label::age(7300)=="2 h"&&Label::age(90000)=="1 d","the age of the last block");
+ {const auto known=picture(label);tip-=300;read("999","UP TO DATE",false);check(!label.motion().moving()&&picture(label)!=known,"eight minutes look like three");
+  shoot("9-huit-minutes");tip=0;read("999","UP TO DATE",false);check(picture(label)!=known,"an unknown time is written");shoot("9-inconnu");tip=QDateTime::currentSecsSinceEpoch()-190;read("999","UP TO DATE",false);}
+ // A narrow window keeps two links, and nothing is cut.
+ label.resize(620,26);shoot("9-etroit");label.resize(900,26);
 
  // Catching up: the line follows the readings, the numbers roll, and it leaves once caught up.
  read("1212 / 1976","SYNCING",true);check(!line.isHidden()&&!line.motion().moving(),"the first share is there at once");
