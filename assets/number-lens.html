@@ -377,12 +377,17 @@ tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{backg
 .lens-large .svg-tools.zoom+.viz-scroll>svg,.lens-large .svg-tools.zoom+svg{display:block;width:min(100%,max(var(--lens-least),calc((100vh - var(--lens-around) - 24px)*var(--lens-ratio))))!important;min-width:0;max-width:none!important;height:auto;margin:0 auto}
 .range-error{flex:1 0 100%;margin:4px 0 0;color:#ffb762;font-size:12px}.range-error[hidden]{display:none}
 .range input[aria-invalid=true]{border-color:#ffb762}
-/* The menu folds into a thin strip. */
+/* The menu folds to its icons: each stays one click away, its name beside the pointer (Alex, 25 Dec 2026). */
 #lens-rail .rail-fold{width:28px;min-height:26px;justify-content:center;padding:0;margin:0 0 4px auto;color:#93b8c4}
-.shell.railed.rail-folded{grid-template-columns:40px minmax(0,1fr)}
-.rail-folded #lens-rail{padding:6px 4px;overflow:hidden}
-.rail-folded #lens-rail-list{display:none}
-.rail-folded #lens-rail .rail-fold{margin:0 auto}.rail-folded #lens-rail .rail-fold svg{transform:scaleX(-1)}
+.shell.railed.rail-folded{grid-template-columns:46px minmax(0,1fr)}
+.rail-folded #lens-rail{padding:6px 5px;scrollbar-width:none}
+.rail-folded #lens-rail button{width:34px;min-height:32px;justify-content:center;padding:0;gap:0;margin:0 auto}
+.rail-folded #lens-rail button .rail-name,.rail-folded #lens-rail button small{display:none}
+.rail-folded #lens-rail .rail-fold svg{transform:scaleX(-1)}
+#rail-tip{position:fixed;z-index:60;transform:translateY(-50%);padding:5px 11px;border:1px solid #2a6d68;border-radius:6px;background:#0c2c32;color:#e8fffb;font:13px "Segoe UI",system-ui,sans-serif;white-space:nowrap;pointer-events:none;box-shadow:0 6px 18px #0008}
+#rail-tip[hidden]{display:none}#rail-tip small{margin-left:9px;color:#93b8c4;font-size:11px}
+/* The picture or the table that holds the wheel. */
+.has-wheel{outline:2px solid #69efc5;outline-offset:2px;border-radius:4px}
 </style><style>.pgn-boot main.shell{visibility:hidden}
 .lens-reading .pane:not([hidden]) .plate:has(svg[role="img"]){background-image:linear-gradient(var(--green),var(--green));background-repeat:no-repeat;background-size:var(--lens-read,0%) 3px;transition:background-size .25s linear}
 .lens-read .pane:not([hidden]) .plate:has(svg[role="img"]){animation:lens-read-end .5s ease-in forwards}@keyframes lens-read-end{from{background-size:100% 3px}to{background-size:100% 0}}</style><script>// The browser paints its first markup (title band and the old top tabs)
@@ -4281,17 +4286,24 @@ show(location.hash.slice(1));
   const count = family => [...routes.keys()].filter(k => catalogue.views[k]?.[0] === family).length;
   const lessonCount = lessonKeys.filter(k => routes.has(k)).length;
   const svg = d => '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="' + d + '"/></svg>';
-  list.innerHTML = '<button type="button" class="start" data-key="start">' + svg("M3 9l6-6 6 6M5 8v7h8V8") + "Start here</button>" +
+  const name = words => '<span class="rail-name">' + esc(words) + "</span>";
+  list.innerHTML = '<button type="button" class="start" data-key="start">' + svg("M3 9l6-6 6 6M5 8v7h8V8") + name("Start here") + "</button>" +
     '<p class="sep"></p>' + order.filter(f => catalogue.families.some(x => x[0] === f)).map(f =>
-      '<button type="button" data-key="' + f + '">' + svg(icons[f]) + esc(catalogue.families.find(x => x[0] === f)[1]) + "<small>" + count(f) + "</small></button>").join("") +
-    '<p class="sep">Shortcuts</p><button type="button" data-key="lessons" data-open-lessons>' + svg("M2 6l7-3 7 3-7 3zM5 8v4l4 2 4-2V8") + "Lessons<small>" + lessonCount + "</small></button>" +
-    '<button type="button" data-key="all">' + svg("M3 3h5v5H3zM10 3h5v5h-5zM3 10h5v5H3zM10 10h5v5h-5z") + "All tools<small>" + routes.size + "</small></button>";
+      '<button type="button" data-key="' + f + '">' + svg(icons[f]) + name(catalogue.families.find(x => x[0] === f)[1]) + "<small>" + count(f) + "</small></button>").join("") +
+    '<p class="sep">Shortcuts</p><button type="button" data-key="lessons" data-open-lessons>' + svg("M2 6l7-3 7 3-7 3zM5 8v4l4 2 4-2V8") + name("Lessons") + "<small>" + lessonCount + "</small></button>" +
+    '<button type="button" data-key="all">' + svg("M3 3h5v5H3zM10 3h5v5h-5zM3 10h5v5H3zM10 10h5v5h-5z") + name("All tools") + "<small>" + routes.size + "</small></button>";
   shell.classList.add("railed");
-  // The menu folds into a thin strip and stays so for the next visits (Alex, 20 Dec 2026).
+  // The menu folds to its icons and stays so for the next visits (Alex, 20 and 25 Dec 2026).
   const folded = value => { shell.classList.toggle("rail-folded", value); const b = byId("lens-rail").querySelector("[data-rail-fold]");
     b.setAttribute("aria-label", value ? "Show the menu" : "Hide the menu"); b.title = b.getAttribute("aria-label"); try { localStorage.setItem("pgn-lens-rail-folded", value ? "1" : ""); } catch {} };
   try { folded(localStorage.getItem("pgn-lens-rail-folded") === "1"); } catch {}
   byId("lens-rail").querySelector("[data-rail-fold]").addEventListener("click", () => folded(!shell.classList.contains("rail-folded")));
+  const tip = document.createElement("div"); tip.id = "rail-tip"; tip.hidden = true; tip.setAttribute("role", "tooltip"); document.body.append(tip);
+  const nameAt = ev => { const b = shell.classList.contains("rail-folded") && ev.target.closest?.("#lens-rail-list button"); tip.hidden = !b; if (!b) return;
+    const box = b.getBoundingClientRect(), n = b.querySelector("small")?.textContent;
+    tip.innerHTML = esc(b.querySelector(".rail-name").textContent) + (n ? "<small>" + n + (n === "1" ? " view" : " views") + "</small>" : ""); tip.style.left = box.right + 9 + "px"; tip.style.top = box.top + box.height / 2 + "px"; };
+  for (const type of ["pointerover", "focusin"]) byId("lens-rail").addEventListener(type, nameAt);
+  for (const type of ["pointerleave", "focusout", "click"]) byId("lens-rail").addEventListener(type, () => { tip.hidden = true; });
   const familyOf = id => catalogue.views[id]?.[0] || null;
   let viaLessons = false;
   function paint() {
@@ -5496,7 +5508,7 @@ show(location.hash.slice(1));
       '<button type="button" data-zoom="left" aria-label="Move left">←</button><button type="button" data-zoom="right" aria-label="Move right">→</button>' +
       '<button type="button" data-zoom="up" aria-label="Move up">↑</button><button type="button" data-zoom="down" aria-label="Move down">↓</button>' +
       '<button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="all">Reset view</button>' +
-      '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · Shift + drag zooms into a box · double-click shows everything</span></div>' +
+      '<span class="state">Showing everything</span><span class="hint">Click, then the wheel zooms · drag moves · Shift + drag zooms into a box · double-click shows everything</span></div>' +
       '<div class="viz-scroll medium"><svg data-chart="' + id + '" tabindex="0" viewBox="0 0 ' + charts[id].w + " " + charts[id].h + '" role="img" aria-label="' + esc(o.title) + '. Arrow keys move, plus and minus zoom, zero shows everything."></svg></div>' +
       '<div class="plate-foot">' + (charts[id].keys ? keys(charts[id].keys) : "") + '<p class="readout" aria-hidden="true"></p><p class="tip" hidden></p><p class="chance-note" hidden></p><div class="detail" hidden></div>' +
       '<p class="meta hint">Click a point for its detail. The window is kept for your next visit.</p></div></section>';
@@ -6742,7 +6754,7 @@ show(location.hash.slice(1));
       bar.innerHTML = '<button type="button" data-svgz="left" aria-label="Move left">←</button><button type="button" data-svgz="right" aria-label="Move right">→</button>' +
         '<button type="button" data-svgz="up" aria-label="Move up">↑</button><button type="button" data-svgz="down" aria-label="Move down">↓</button>' +
         '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Reset view</button><button type="button" data-enlarge aria-pressed="false">Enlarge</button>' +
-        '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · double-click shows everything</span>';
+        '<span class="state">Showing everything</span><span class="hint">Click, then the wheel zooms · drag moves · double-click shows everything</span>';
       const holder = svg.closest(".viz-scroll") || svg;
       holder.before(bar);
       svg.lensBar = bar;
@@ -6766,6 +6778,33 @@ show(location.hash.slice(1));
     if (dragged) { dragged = false; ev.stopPropagation(); ev.preventDefault(); }
   }, true);
   const pointAt = (svg, ev) => { const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height]; };
+  // The wheel belongs to the page (Alex, 25 Dec 2026: "il me reste 5 mm a droite et 5 mm a gauche" to scroll). A click in a
+  // picture or a long table gives it the wheel, and its outline says so; Escape or a click elsewhere gives it back.
+  // Ctrl + wheel zooms at once. A picture enlarged over the whole tab has no page behind it: it keeps the wheel.
+  const holders = "svg[data-chart],svg[data-lens],#live-plot,.wb-table,.table-scroll,.viz-scroll";
+  let held = null;
+  const tall = box => box.scrollHeight > box.clientHeight + 1;
+  const holderAt = el => { const svg = el.closest?.("svg[data-chart],svg[data-lens],#live-plot"); if (svg) return svg;
+    for (let box = el.closest?.(".wb-table,.table-scroll,.viz-scroll"); box; box = box.parentElement?.closest(".wb-table,.table-scroll,.viz-scroll")) if (tall(box)) return box;
+    return null; };
+  // A redrawn picture is a new element: it is known by its place in its view.
+  const placeIn = el => { const pane = el.closest(".pane"); return pane ? pane.id + "|" + [...pane.querySelectorAll(holders)].indexOf(el) : ""; };
+  const heldNow = () => { if (!held) return null; const [pane, at] = held.split("|"), p = document.getElementById(pane); return p && !p.hidden ? p.querySelectorAll(holders)[Number(at)] || null : null; };
+  const markHeld = () => { const now = heldNow(); if (held && !now) held = null; for (const el of document.querySelectorAll(".has-wheel")) if (el !== now) el.classList.remove("has-wheel"); now?.classList.add("has-wheel"); };
+  const hold = el => { held = el ? placeIn(el) || null : null; markHeld(); };
+  addEventListener("pointerdown", ev => { if (ev.button === 0) hold(holderAt(ev.target)); }, true);
+  addEventListener("keydown", ev => { if (ev.key === "Escape" && held) hold(null); }, true);
+  new MutationObserver(() => { if (held) markHeld(); }).observe(byId("usage-panel") || document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
+  addEventListener("wheel", ev => {
+    const el = holderAt(ev.target);
+    if (!el || ev.ctrlKey || el === heldNow() || ev.target.closest(".lens-large")) return;
+    ev.stopImmediatePropagation();
+    if (el.matches("svg") && !el.closest(".wb-table,.table-scroll,.viz-scroll")) return;  // the browser scrolls the page itself
+    const box = el.matches("svg") ? el.closest(".wb-table,.table-scroll,.viz-scroll") : el;
+    if (!tall(box) || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+    ev.preventDefault();
+    scrollBy(0, ev.deltaY * (ev.deltaMode === 1 ? 33 : ev.deltaMode === 2 ? innerHeight : 1));
+  }, {capture: true, passive: false});
   document.addEventListener("wheel", ev => {
     const svg = ev.target.closest?.("svg[data-lens]");
     if (!svg) return;
