@@ -89,7 +89,7 @@
       bar.innerHTML = '<button type="button" data-svgz="left" aria-label="Move left">←</button><button type="button" data-svgz="right" aria-label="Move right">→</button>' +
         '<button type="button" data-svgz="up" aria-label="Move up">↑</button><button type="button" data-svgz="down" aria-label="Move down">↓</button>' +
         '<button type="button" data-svgz="out" aria-label="Zoom out">−</button><button type="button" data-svgz="in" aria-label="Zoom in">+</button><button type="button" data-svgz="all" disabled>Show all</button><button type="button" data-enlarge aria-pressed="false">Enlarge</button>' +
-        '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · double-click shows everything</span>';
+        '<span class="state">Showing everything</span><span class="hint">Click, then the wheel zooms · drag moves · double-click shows everything</span>';
       const holder = svg.closest(".viz-scroll") || svg;
       holder.before(bar);
       svg.lensBar = bar;
@@ -113,6 +113,33 @@
     if (dragged) { dragged = false; ev.stopPropagation(); ev.preventDefault(); }
   }, true);
   const pointAt = (svg, ev) => { const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height]; };
+  // The wheel belongs to the page (Alex, 25 Dec 2026: "il me reste 5 mm a droite et 5 mm a gauche" to scroll). A click in a
+  // picture or a long table gives it the wheel, and its outline says so; Escape or a click elsewhere gives it back.
+  // Ctrl + wheel zooms at once. A picture enlarged over the whole tab has no page behind it: it keeps the wheel.
+  const holders = "svg[data-chart],svg[data-lens],#live-plot,.wb-table,.table-scroll,.viz-scroll";
+  let held = null;
+  const tall = box => box.scrollHeight > box.clientHeight + 1;
+  const holderAt = el => { const svg = el.closest?.("svg[data-chart],svg[data-lens],#live-plot"); if (svg) return svg;
+    for (let box = el.closest?.(".wb-table,.table-scroll,.viz-scroll"); box; box = box.parentElement?.closest(".wb-table,.table-scroll,.viz-scroll")) if (tall(box)) return box;
+    return null; };
+  // A redrawn picture is a new element: it is known by its place in its view.
+  const placeIn = el => { const pane = el.closest(".pane"); return pane ? pane.id + "|" + [...pane.querySelectorAll(holders)].indexOf(el) : ""; };
+  const heldNow = () => { if (!held) return null; const [pane, at] = held.split("|"), p = document.getElementById(pane); return p && !p.hidden ? p.querySelectorAll(holders)[Number(at)] || null : null; };
+  const markHeld = () => { const now = heldNow(); if (held && !now) held = null; for (const el of document.querySelectorAll(".has-wheel")) if (el !== now) el.classList.remove("has-wheel"); now?.classList.add("has-wheel"); };
+  const hold = el => { held = el ? placeIn(el) || null : null; markHeld(); };
+  addEventListener("pointerdown", ev => { if (ev.button === 0) hold(holderAt(ev.target)); }, true);
+  addEventListener("keydown", ev => { if (ev.key === "Escape" && held) hold(null); }, true);
+  new MutationObserver(() => { if (held) markHeld(); }).observe(byId("usage-panel") || document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
+  addEventListener("wheel", ev => {
+    const el = holderAt(ev.target);
+    if (!el || ev.ctrlKey || el === heldNow() || ev.target.closest(".lens-large")) return;
+    ev.stopImmediatePropagation();
+    if (el.matches("svg") && !el.closest(".wb-table,.table-scroll,.viz-scroll")) return;  // the browser scrolls the page itself
+    const box = el.matches("svg") ? el.closest(".wb-table,.table-scroll,.viz-scroll") : el;
+    if (!tall(box) || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+    ev.preventDefault();
+    scrollBy(0, ev.deltaY * (ev.deltaMode === 1 ? 33 : ev.deltaMode === 2 ? innerHeight : 1));
+  }, {capture: true, passive: false});
   document.addEventListener("wheel", ev => {
     const svg = ev.target.closest?.("svg[data-lens]");
     if (!svg || !(ev.ctrlKey || ev.shiftKey)) return;
@@ -223,27 +250,6 @@
     }
     return waiting === 0;
   };
-  // Back to the standard settings of one view; the pinned gap is not a setting and stays.
-  const resetPane = pane => {
-    const saved = kept();
-    for (const c of controls(pane)) {
-      saved?.set("ctl:" + c.id, null);
-      if (c.type === "checkbox") { if (c.checked !== c.defaultChecked) { c.checked = c.defaultChecked; c.dispatchEvent(new Event("change", {bubbles: true})); } }
-      else if (c.matches("select")) { const d = [...c.options].find(o => o.defaultSelected) || c.options[0]; if (d && c.value !== d.value) { c.value = d.value; c.dispatchEvent(new Event("change", {bubbles: true})); } }
-    }
-    for (const id of window.pgnLensChart?.ids() || []) if (pane.querySelector('[data-chart="' + id + '"]')) window.pgnLensChart.reset(id);
-    for (const svg of pane.querySelectorAll("svg[data-lens]")) setWindow(svg, JSON.parse(svg.dataset.lensBox));
-    // The changes above were saved by the page's own listener; forgetting comes last.
-    for (const c of controls(pane)) saved?.set("ctl:" + c.id, null);
-  };
-  const foot = pane => {
-    if (/^native-(start|tools|source-export|data-access|findings-notebook)$/.test(pane.id) || pane.querySelector(":scope > .kit-foot")) return;
-    const p = document.createElement("p");
-    p.className = "kit-foot meta";
-    p.innerHTML = 'Your settings and zoom for this view are kept on this computer, for this chain. <button type="button" data-reset-pane>Back to the standard view</button>';
-    pane.appendChild(p);
-  };
-  document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-reset-pane]"); if (b) resetPane(paneOf(b)); });
 
   // ---- "ln" in the labels of the figures is set in a serif face (a small l and a capital I look the same in the sans-serif of the page). Text of cards and sentences is left alone: a box of its own would cut the line.
   const lnFix = root => {
@@ -262,7 +268,7 @@
   };
   // ---- Follow the panes.
   const touch = queued(pane => {
-    enhance(pane); if (large?.pane === pane) shape(); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
+    enhance(pane); if (large?.pane === pane) shape(); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
     const id = kept()?.name("x");
     if (pane.hidden || !id || pane.dataset.lensRestored === id) return;
     // Options of some lists arrive with the data: ask again on the next changes, ten times at most.

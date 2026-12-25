@@ -45,7 +45,8 @@ int main(int argc,char** argv)
 
  // The cost of a reading.
  Paints paints;map.installEventFilter(&paints);
- change(3,[](auto& p){more(p,true,"*other*",9000);});read();pass(60);
+ change(3,[](auto& p){more(p,true,"*other*",9000);});read();
+ for(int wait=0;wait<100&&paints.count<4;++wait)pass(10); // the first picture is the whole map: the next ones are the packet
  const auto box=map.rect();check(paints.area.boundingRect().width()<box.width()*.75,"one packet painted the whole map");
  pass(1500);const int moved=paints.count;check(moved<=38,"more than 24 images a second");paints.count=0;pass(1000);check(paints.count==0,"painted at rest");
  for(int i:{0,1,2,3,4,5})change(i,[](auto& p){more(p,true,"*other*",9000);more(p,false,"pgnwork",9000);});

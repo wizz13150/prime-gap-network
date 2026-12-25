@@ -96,7 +96,12 @@ protected:
                     p.drawArc(box, start, span);
                 }
                 p.setPen(QPen(part.second, wrong ? 9 + 3 * motion::bump(u, 0, 1) : 9, Qt::SolidLine, Qt::FlatCap));
-                if (u > 0) p.drawArc(box, start, u < 1 ? int(span * u) : span);
+                // One small arc for each check, as many as were made.
+                const double each = 360. * 16 / total, gap = total > 1 ? std::min(3. * 16, each * .3) : 0;
+                for (int i = 0; i < part.first; ++i) {
+                    const double done = std::clamp(u * part.first - i, 0., 1.);
+                    if (done > 0) p.drawArc(box, start - int(i * each + gap / 2), -std::max(1, int((each - gap) * done)));
+                }
                 if (u > 0 && u < 1) { // the head of the ring while it fills
                     const double head = (start + span * u) / 16. * M_PI / 180;
                     const QPointF spot = QRectF(box).center() + QPointF(std::cos(head) * QRectF(box).width() / 2, -std::sin(head) * QRectF(box).height() / 2);

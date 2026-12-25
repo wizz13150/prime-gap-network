@@ -194,9 +194,12 @@ public:
     {
         setObjectName("pgn-diagnostics-track");
         setFixedHeight(36);
-        setToolTip("One line for each second recorded, as high as what it wrote");
+        setToolTip("One line for each second recorded, as high as what it wrote.\nAn amber mark: Horizon noted an event at that second, told in Timeline.");
     }
-    void clear() { sizes_.clear(); most_ = 1; move_.finish(); update(); }
+    void clear() { sizes_.clear(); events_.clear(); most_ = 1; move_.finish(); update(); }
+    // Horizon noticed something while the recording runs: a mark stays on the line of that second.
+    void event(const QColor& color) { if (sizes_.isEmpty()) return; events_.insert(int(sizes_.size()) - 1, color); move_.play(NewMs, QEasingCurve::Linear); update(); }
+    int events() const { return int(events_.size()); }
     void add(qint64 bytes)
     {
         sizes_.append(bytes);
@@ -226,6 +229,12 @@ protected:
             p.setBrush(motion::between(QColor("#e8fffb"), QColor("#2aa587"), u));
             const double tall = r.height() * motion::eased(motion::enter(), u / .5);
             p.drawRoundedRect(QRectF(r.left(), r.bottom() - tall, r.width(), tall), 1.5, 1.5);
+            if (const auto told = events_.constFind(i); told != events_.cend()) {
+                const double x = r.center().x();
+                p.setBrush(*told);
+                p.drawRect(QRectF(x - .75, 4, 1.5, height() - 9));
+                p.drawEllipse(QPointF(x, 6), 3.2, 3.2);
+            }
         }
     }
 
@@ -240,6 +249,7 @@ private:
         return {8. + place * Step, height() - 5 - tall, 5, tall};
     }
     QList<qint64> sizes_;
+    QHash<int, QColor> events_;
     qint64 most_{1};
     motion::Motion move_;
 };

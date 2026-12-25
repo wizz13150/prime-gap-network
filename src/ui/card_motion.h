@@ -162,6 +162,8 @@ public:
         last_ = steps.x() == steps.y();
         motion_.play(last_ ? Close + Ready + Leave : Close, QEasingCurve::Linear);
     }
+    // While it tells the steps, nothing else goes round the card.
+    bool tells() const { return steps_.now().value_or(QPoint()).y() > 0; }
     void paint(QPainter& p, const QRectF& card, const QColor& color) const
     {
         const auto steps = steps_.now().value_or(QPoint());

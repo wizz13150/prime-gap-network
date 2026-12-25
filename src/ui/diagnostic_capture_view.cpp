@@ -160,6 +160,9 @@ class DiagnosticCaptureView final:public QWidget {
   const auto before=bytes_;
   if(!appendSample(samples_,bytes_)){stop();state("Capture capacity reached · save the retained recording");return;}
   track_->add(bytes_-before);
+  // Horizon noticed something since the sample before: a mark stays on this second.
+  const auto told=[this](qsizetype i){return i<0?-1:samples_.at(i).toObject().value("events_recorded").toInteger(-1);};
+  if(const auto now=told(samples_.size()-1),was=told(samples_.size()-2);was>=0&&now>was)track_->event(QColor("#ffad4a"));
   progress();
  }
  void startRecording(){

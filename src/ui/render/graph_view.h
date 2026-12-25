@@ -44,22 +44,6 @@ inline constexpr std::size_t FrontierTimeRangePresetCount =
 
 inline constexpr int FrontierGraphIntervalCount = 6;
 
-struct FrontierTimelinePresetState {
-    int intervalHours{4};
-    bool fullHistory{false};
-    bool zoomActive{false};
-};
-
-inline FrontierTimelinePresetState FrontierApplyTimelinePreset(
-    const FrontierTimelinePresetState& current, int intervalHours)
-{
-    FrontierTimelinePresetState next = current;
-    next.intervalHours = std::clamp(intervalHours, 1, 24);
-    next.zoomActive = false;
-    // Dataset selection and time-window selection are orthogonal.  Choosing
-    // 1H/4H/12H/1D must never silently switch FULL HISTORY to CURRENT RUN.
-    return next;
-}
 
 inline FrontierGraphView FrontierPanSingleGraphAxis(const FrontierGraphView& current,
                                                      bool timeAxis,
@@ -92,47 +76,7 @@ inline FrontierGraphView FrontierPanGraphView(const FrontierGraphView& current,
             current.minMerit + meritShift, current.maxMerit + meritShift};
 }
 
-inline FrontierGraphView FrontierScaleGraphAxis(const FrontierGraphView& current,
-                                                 bool timeAxis,
-                                                 double dragPixels)
-{
-    const double factor = std::exp(std::clamp(dragPixels, -500.0, 500.0) / 180.0);
-    FrontierGraphView next = current;
-    if (timeAxis) {
-        const double center = (current.minTimeMs + current.maxTimeMs) / 2.0;
-        const double half = std::max(500.0, (current.maxTimeMs - current.minTimeMs) * factor / 2.0);
-        next.minTimeMs = center - half;
-        next.maxTimeMs = center + half;
-    } else {
-        const double center = (current.minMerit + current.maxMerit) / 2.0;
-        const double half = std::max(0.025, (current.maxMerit - current.minMerit) * factor / 2.0);
-        next.minMerit = center - half;
-        next.maxMerit = center + half;
-    }
-    return next;
-}
 
-inline FrontierGraphView FrontierScaleGapGraphAxis(const FrontierGraphView& current,
-                                                    bool gapAxis,
-                                                    double dragPixels)
-{
-    const double factor = std::exp(std::clamp(dragPixels, -500.0, 500.0) / 180.0);
-    FrontierGraphView next = current;
-    if (gapAxis) {
-        const double center = (current.minTimeMs + current.maxTimeMs) / 2.0;
-        const double half = std::max(0.5,
-            (current.maxTimeMs - current.minTimeMs) * factor / 2.0);
-        next.minTimeMs = center - half;
-        next.maxTimeMs = center + half;
-    } else {
-        const double center = (current.minMerit + current.maxMerit) / 2.0;
-        const double half = std::max(0.025,
-            (current.maxMerit - current.minMerit) * factor / 2.0);
-        next.minMerit = center - half;
-        next.maxMerit = center + half;
-    }
-    return next;
-}
 
 inline double FrontierNiceNumericStep(double rawStep)
 {
@@ -272,15 +216,6 @@ inline std::vector<double> FrontierVisibleMeritTicks(const FrontierGraphView& vi
     return result;
 }
 
-enum class FrontierNowViewportRelation { Before, Inside, After };
-
-inline FrontierNowViewportRelation FrontierNowRelation(const FrontierGraphView& view,
-                                                        double nowMs)
-{
-    if (nowMs < view.minTimeMs) return FrontierNowViewportRelation::Before;
-    if (nowMs > view.maxTimeMs) return FrontierNowViewportRelation::After;
-    return FrontierNowViewportRelation::Inside;
-}
 
 inline double FrontierClampMarkerCoordinate(double value, double minimum, double maximum,
                                             double margin)
@@ -294,12 +229,6 @@ inline bool FrontierGraphDragExceedsThreshold(double deltaX, double deltaY,
     return std::hypot(deltaX, deltaY) >= threshold;
 }
 
-inline bool FrontierScreenPointsCluster(double leftX, double leftY,
-                                        double rightX, double rightY,
-                                        double radius = 12.0)
-{
-    return std::hypot(leftX - rightX, leftY - rightY) <= radius;
-}
 
 inline FrontierGraphView FrontierZoomGraphView(const FrontierGraphView& current,
                                                 double cursorXRatio,

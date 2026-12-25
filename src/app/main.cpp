@@ -341,6 +341,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
  pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
  app.installEventFilter(new pgn::ui::ClickFocus(&app));
+ new HorizonNativeFrameTheme(&app);
  QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
  // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.
@@ -725,7 +726,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto currentChoices=context.current;
    startupWindow.finish();
    firstRunWindow=std::make_unique<pgn::ui::FirstRunWindow>(std::move(context));
-   new HorizonNativeFrameTheme(firstRunWindow.get());
    scopeWindow=firstRunWindow.get();
    std::optional<std::pair<pgn::ui::FirstRunResult,pgn::app::FirstRunAnswers>> outcome;
    QEventLoop waiting;
@@ -897,7 +897,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  else window.resize(1380,970);
  window.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
  auto* shell=new QWidget;auto* box=new QVBoxLayout(shell);box->setContentsMargins(0,0,0,0);box->setSpacing(0);
-  new HorizonNativeFrameTheme(&window);
   auto* top=new QFrame;top->setObjectName("horizonCoinNavigation");top->setStyleSheet(HorizonPrimaryNavigationStyle());auto* topBox=new QHBoxLayout(top);topBox->setContentsMargins(14,5,14,5);topBox->setSpacing(8);top->setFixedHeight(43);
  auto* pgn=new MiningStatusButton("PGN\nPRIME GAP SEARCH",top);pgn->setMinimumWidth(HorizonPrimaryTabWidth);pgn->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);pgn->setCursor(Qt::PointingHandCursor);pgn->setCheckable(true);pgn->setChecked(true);
   pgn->setObjectName("pgn-primary-mining-tab");pgn->setFixedHeight(33);topBox->addWidget(pgn);
@@ -1068,7 +1067,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // width, measured on their own labels in their own font (the checked tab's 5 px edge and the notification dot included),
  // never below HorizonPrimaryTabWidth.
  auto* socialNotification=pgn::ui::attachNotificationDot(socialButton);
- // The PGN tab grows when its mining cards appear (one status dot each): all three follow, and the dot moves with SOCIAL's corner.
+ // The PGN tab grows when its mining cards appear (one small card each): all three follow, and the dot moves with SOCIAL's corner.
  const auto sharePrimaryWidth=[pgn,walletButton,socialButton,socialNotification]{
   int need=std::max(HorizonPrimaryTabWidth,pgn->neededWidth());
   for(QAbstractButton* b:{static_cast<QAbstractButton*>(pgn),static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)}){
@@ -1078,7 +1077,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   socialNotification->move(need-socialNotification->width()-3,3);};
  sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
  for(auto* tab:{walletButton,socialButton})new pgn::ui::PrimaryTabLight(tab);
- auto* identity=new QLabel("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");identity->setStyleSheet("color:#7dacb5;font:8px monospace;");identity->setWordWrap(true);identity->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);topBox->addWidget(identity,1);
+ topBox->addStretch(1);
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
   pgn::ui::configureMiningDashboard(canvas);miningLayout->addWidget(canvas);auto* ticketProgressRail=new pgn::ui::MiningTicketProgress;miningLayout->addWidget(ticketProgressRail);ticketProgressRail->bindSourceCanvas(canvas);
@@ -1101,7 +1100,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* records=pgn::ui::createRecordSubmissionView(root,nullptr,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
  auto* productivityTimer=new QTimer(&window);productivityTimer->setObjectName("pgn-productivity-clock");productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
  auto* bookings=new pgn::booking::BookingModel(root,&window);
- if(bookings->source().localValidation)identity->setText("PGN HORIZON · LOCAL ENGINE VALIDATION · NO NETWORK ACCEPTANCE");
  pgn::ui::bindBookingModel(canvas,bookings);
  inspectCanvas=canvas;
  if(!testnetMode)pgn::ui::bindObservationCatalog(canvas,pgn::app::mutableDataRoot(root)+"/runtime/prototype-observations.sqlite");
@@ -1286,6 +1284,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   done({},QStringLiteral("Waiting for the ticket series source"));
  });
+ if(networkPower){
+  animation->setPowerReader([feed=QPointer<pgn::ui::NetworkPowerFeed>(networkPower)](const std::vector<qint64>& times){
+   return feed?feed->at(times):std::vector<std::optional<double>>(times.size());});
+  networkPower->changed=[before=networkPower->changed,graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{if(before)before();if(graph)graph->powerChanged();};
+ }
  showRecordBlocks=[animation=QPointer<pgn::ui::AuditAnimationView>(animation)](const QJsonArray& records){if(animation)animation->setRecordBlocks(records);};
  networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);networkWork->graphStep=[graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{return graph?graph->loadingStep():QString{};};auditAnimation=animation;}
 #endif
@@ -1575,15 +1578,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return wallet->finishBeforeClose(closeOwned);
    });
   }
-  if(useLocalCore)inspectWallet=pgn::ui::createWalletCoreView(root,[canvas,identity,miningResults,networkObservation,displayNetwork,gatewayStatus](const auto& observation){
+  if(useLocalCore)inspectWallet=pgn::ui::createWalletCoreView(root,[canvas,miningResults,networkObservation,displayNetwork,gatewayStatus](const auto& observation){
    *networkObservation=observation;displayNetwork();
     if(gatewayStatus)gatewayStatus->observeNativeHead(observation?observation->height:-1,
         observation?observation->tipHash:QString{});
     pgn::ui::observeMiningNetworkTip(miningResults,observation?observation->genesis:QString{},
         observation?observation->tipHash:QString{},observation?observation->height:-1);
   pgn::ui::presentNetwork(canvas,observation);
-  identity->setText(observation?"PRIME GAP NETWORK · VERIFIED WALLET CORE · GPU SOURCE / INDEPENDENT PROOF":
-   "PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");
  },testnetMode,protectedWallet,protectedAtStartup);
   else{
    auto* hub=new pgn::ui::NetworkMetricsHub([lightStatus](int span,auto consume){
@@ -1600,7 +1601,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      hub->observeTip(installedGenesis,tip,height);
     };
    }
-   identity->setText(QStringLiteral("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF"));
    displayNetwork();
   }
   if(useLocalCore){
@@ -1998,7 +1998,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    for(auto it=controllers.begin();it!=controllers.end();++it){if(cpus.size()>=8)break;cpus.append(select(it.value().toObject(),{"state","host","device_id","enabled","controller_connected","requested_threads","threads_active","active_workers","resident_workers","machine_load_percent","positions_per_second","rate_positions_per_second","completed_positions","total_positions","inflight_pieces","buffered_closed_pieces","wall_active_seconds","error","cpu_telemetry","memory_pages"}));}
    const auto* components=window.findChild<QWidget*>("pgn-component-status-strip");
    const auto software=pgn::ui::diagnosticComponentSnapshot(components?components->property("pgn_component_local_snapshot").toJsonObject():QJsonObject{});
-   return QJsonObject{{"network",network},{"software",software},{"hardware",canvas->property("pgn_diagnostic_hardware").toJsonObject()},{"cpu",cpus},{"mining_control",pgn::ui::diagnosticMiningStartup(canvas)},
+   return QJsonObject{{"events_recorded",pgn::diagnostics::recordedEvents()},{"network",network},{"software",software},{"hardware",canvas->property("pgn_diagnostic_hardware").toJsonObject()},{"cpu",cpus},{"mining_control",pgn::ui::diagnosticMiningStartup(canvas)},
     {"ticket",select(canvas->property("pgn_network_ticket_frame").toJsonObject(),{"ticket_number","ticket_id","work_role","phase","bits","start","end","positions","positions_total","current","minimum_gap","speed_rate","average_rate","compute_tests_rate","source_age_ns","network_notice"})}};
   };
   auto* diagnostics=pgn::ui::createDiagnosticCaptureView(exporter,diagnosticSample);

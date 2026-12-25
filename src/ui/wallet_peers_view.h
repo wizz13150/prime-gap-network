@@ -215,7 +215,9 @@ private:
  void askCore(const QString& method,const QJsonArray& params,const QString& done){
   if(!act_)return;acts_->setEnabled(false);const QPointer<WalletPeersView> weak(this);
   act_(method,params,[weak,done](QJsonValue,QString error){
-   if(!weak)return;weak->acts_->setEnabled(true);weak->acted_->setText(error.isEmpty()?done:"Nothing changed: "+error.left(200));weak->acted_->show();
+   if(!weak)return;weak->acts_->setEnabled(true);weak->acted_->setText(error.isEmpty()?done:
+    // A late answer is not a refusal: the node may have done it, and the list read again below tells.
+    error.contains("Core RPC read failed")?QString("The node answers late, so this may already be done. The list below tells once it is read again."):"Nothing changed: "+error.left(200));weak->acted_->show();
    if(error.isEmpty()){weak->map_->setSelectedPeer(-1);weak->selectRow(-1);} // in the table too, or the next reading chooses it again
    weak->readBlocked();weak->refresh();
   });

@@ -17,10 +17,12 @@ class DarkCaption(unittest.TestCase):
             attrs = [[20, 1]] + ([[19, 1]] if mode == 'fallback' else []) + palette
             refresh = attrs + [['redraw', True]]
             recreate = attrs + [['frame', True], ['redraw', True]]
-            for step in ['show', 'minimize', 'restore', 'activate', 'newWindow']:
+            strangers = [call for call in sequence['frameless'] if call[0] == 'frame']
+            self.assertEqual(strangers, [])
+            for step in ['show', 'minimize', 'restore', 'activate', 'newWindow', 'dialog']:
                 with self.subTest(mode=mode, step=step):
                     calls = sequence[step]
-                    first = recreate if step in ['show', 'newWindow'] else refresh
+                    first = recreate if step in ['show', 'newWindow', 'dialog'] else refresh
                     self.assertEqual(calls[:len(first)], first)
                     # Multiple display events may be coalesced by Qt. They must
                     # never resize or move the frame or repeat SWP_FRAMECHANGED.

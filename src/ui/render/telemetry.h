@@ -53,58 +53,6 @@ struct FrontierGapEvent {
     std::optional<int> computeShift;
 };
 
-std::optional<FrontierGapEvent> LoadFrontierExactGapReceipt(
-    const QString& path,
-    QString& error,
-    const QStringList& candidateTelemetrySources = {});
-
-struct FrontierIndexedExactReceipt {
-    QString path;
-    QString fileSha256;
-    FrontierGapEvent event;
-};
-
-struct FrontierExactReceiptDirectoryScan {
-    QVector<FrontierIndexedExactReceipt> added;
-    qulonglong inventoryCount{0};
-    qulonglong filesDiscovered{0};
-    qulonglong unchangedFiles{0};
-    qulonglong hashedFiles{0};
-    qulonglong parsedFiles{0};
-    qulonglong duplicateFiles{0};
-    qulonglong rejectedFiles{0};
-    QStringList errors;
-};
-
-// Incremental create-only receipt inventory.  Unchanged files are never
-// rehashed or reparsed; a previously incomplete/rejected file is retried only
-// after its size or timestamp changes.
-class FrontierExactReceiptDirectoryIndex {
-public:
-    explicit FrontierExactReceiptDirectoryIndex(QStringList candidateTelemetrySources = {});
-    FrontierExactReceiptDirectoryScan scan(const QString& directoryPath);
-    // Scan only a bounded number of directory entries.  The cursor is kept
-    // internally so a large receipt directory can be attached one event-loop
-    // slice at a time without blocking the first Horizon frame.
-    FrontierExactReceiptDirectoryScan scanStep(const QString& directoryPath,
-                                                qsizetype maximumEntries,
-                                                bool* complete = nullptr);
-
-private:
-    struct Entry {
-        qint64 size{-1};
-        qint64 modifiedUtcMs{-1};
-        QString fileSha256;
-        bool accepted{false};
-    };
-
-    QStringList m_candidateTelemetrySources;
-    QHash<QString, Entry> m_entries;
-    QSet<QString> m_acceptedHashes;
-    QString m_scanDirectory;
-    QFileInfoList m_scanReceipts;
-    qsizetype m_scanCursor{0};
-};
 
 struct FrontierResourceDevice {
     // Raw driver observation, never a rolling frequency or inferred zero.
@@ -157,11 +105,6 @@ struct FrontierResourceTelemetrySnapshot {
     QVector<FrontierResourceDevice> devices;
 };
 
-// Decode the driver's supported/active masks, never infer NONE from missing data.
-void FrontierApplyGpuClockMasks(const QString& supported, const QString& active,
-                                FrontierResourceDevice& device);
-
-FrontierResourceTelemetrySnapshot LoadFrontierResourceTelemetry(const QString& path);
 
 struct FrontierTelemetrySnapshot {
     bool authoritative{false};

@@ -83,6 +83,9 @@ inline QString miningProblemRead(const QString& reason,bool offline)
   {"retired an unissued|^Ticket issuer changed","Ticket issuer changed"},
   {"lease expired|^Ticket expired","Ticket expired · asking for a new one"},
   {"^No network$","No network"},
+  // The proof was not built here: the gateway has nothing to do with it, and the miner tries again by itself.
+  {"^Gold report retained\\. (?!Waiting to retry)|^Report kept · proof","Report kept · proof not ready, retrying"},
+  {"^Gold (catalogue|candidate|claim) retained|^Gold kept","Gold kept · proof not ready, retrying"},
   {"report retained|^Report kept","Report kept · gateway not answering"},
   {"audit answer retained|audit receipt waiting|^Audit kept","Audit kept · gateway not answering"},
   {"audit confirmation differs","Gateway confirmed another audit"},
@@ -155,7 +158,7 @@ inline QString miningAttentionStatus(const QString& reason){return miningProblem
 inline bool miningMessageIsProblem(const QString& message)
 {
  static const QRegularExpression problem("^Waiting for |waiting to retry|waiting for retry|waiting for the relay|"
-                                         "needs attention|could not|report retained|retrying in \\d+ s",
+                                         "needs attention|could not|(report|catalogue|candidate|claim) retained|retrying in \\d+ s",
                                          QRegularExpression::CaseInsensitiveOption);
  return problem.match(message).hasMatch();
 }

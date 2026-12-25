@@ -67,7 +67,6 @@ private:
  bool downloading_{};
  bool keepDownloadInBackground();
  void restorePrevious();
- QPointer<QFutureWatcher<QJsonObject>> localWatcher_;
  pgn::update::ComponentUpdateService* service_{};pgn::update::ComponentUpdateDeployment deployment_;
  QJsonObject localSnapshot_,published_,preparedRequest_;QTimer* resultPoll_{};
  QByteArray inventoryProfileIdentity_,preparedProfileIdentity_;

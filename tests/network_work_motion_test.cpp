@@ -104,7 +104,7 @@ void windowOfTickets(const QString& pictures)
         auto view = std::make_unique<NetworkWorkView>([&](int, NetworkWorkView::Result done) { done(node.page(), {}); }, [](const QString&, NetworkWorkView::Result done) { done({}, "none"); }, nullptr,
             [&](const QString& start, const QString& end, int bins, auto done) {
                 if (bins == 26 && !boxes.isEmpty()) return done(ticketBoxes(node, start, end, boxes), {});
-                if (bins != 1) return done({}, "no map here");
+                if (bins != ScientificCoveragePresentation::RangeBoxes) return done({}, "no map here");
                 ++asked;
                 check(start == "150000000000000000000" && end == "151000000000000000000", "the whole window is asked, from 1.50e20 to 1.51e20");
                 auto value = broken ? QJsonObject{} : windowCount(node, start, end, counted);
@@ -179,6 +179,33 @@ void windowOfTickets(const QString& pictures)
     check(!banner->telling(), "boxes of another block tell no story");
     pass(1300);
     check(drawn(*view) == expected(*view, 56), "and the band says its new numbers");
+    // Alex, 25 Dec 2026: the window box by box at every moment, not only while its first hole is filled. The front stands on
+    // the first missing ticket, a box with a hole is never full, and an answer cut another way keeps the plain bar.
+    {
+        auto coverage = scientificCoveragePresentation(node.page());
+        coverage.countRange(56);
+        check(coverage.firstHole > 0 && coverage.firstHole < 1, "the first missing ticket stands in the window");
+        const auto picture = [&](const ScientificCoveragePresentation& said) {
+            CoverageBanner one; one.setObjectName(banner->objectName()); one.resize(banner->size()); one.present(said);
+            return one.grab().toImage();
+        };
+        auto boxed = coverage;
+        boxed.rangeBoxes = QVector<double>(ScientificCoveragePresentation::RangeBoxes, 0);
+        for (int k = 0; k < 20; ++k) boxed.rangeBoxes[k] = k < 3 ? 1 : k % 4 ? .5 : 0;
+        const auto image = picture(boxed);
+        check(image != picture(coverage), "the boxes are drawn at rest");
+        const auto amber = [](const QImage& shown) { int n = 0; for (int x = 0; x < shown.width() * 3 / 4; ++x) { const auto c = shown.pixelColor(x, 24); n += c.red() > 90 && c.red() > c.blue() + 30; } return n; };
+        check(amber(image) > 0 && !amber(picture(coverage)), "the amber front stands on the first missing ticket");
+        auto away = boxed; away.firstHole = -1;
+        check(!amber(picture(away)), "no front when the first hole is in another window");
+        auto full = boxed, almost = boxed; full.rangeBoxes[10] = 1; almost.rangeBoxes[10] = .999;
+        check(picture(full) != picture(almost), "a box with one hole left is never full");
+        CoverageBanner grows; grows.setObjectName(banner->objectName()); grows.resize(banner->size()); grows.show(); grows.present(boxed); pass(60);
+        auto next = boxed; next.rangeBoxes[21] = .4; ++next.confirmedTickets; ++next.rangeTickets;
+        grows.present(next); pass(1300);
+        check(grows.grab().toImage() == picture(next), "a new ticket fills its box, and the last image is the plain one");
+        if (!pictures.isEmpty()) image.save(pictures + "/window-boxes.png");
+    }
     // A node that never answers holds nothing.
     node.confirmed += 1; node.tip = QString(64, '4'); counted = 57; holds = true;
     read(*view); pass(4600); read(*view); pass(1300);

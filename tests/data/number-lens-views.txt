@@ -57,3 +57,4 @@ gap-scale-live
 residue-ring-live
 provenance-live
 close-pairs
+workbench-live

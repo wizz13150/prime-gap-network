@@ -5,7 +5,9 @@
 #include "ui/render/pill_switch.h"
 #include "ui/render/time_zone_switch.h"
 #include <algorithm>
+#include <cmath>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFileInfo>
@@ -50,7 +52,19 @@ struct AuditAnimationView::Impl{
   if(periods&&periods->checkedId()>=0)series.publish({{"action","period"},{"seconds",periods->checkedId()}});
   series.publish({{"action","zone"},{"local",!(zone&&zone->isChecked())}});
   if(!records.isEmpty())series.publish({{"action","records"},{"records",records}});
+  publishWork();
   series.open();
+ }
+ // Seven days, one reading every five minutes: 2017 points. A range is 250e12 positions.
+ Power power;
+ void publishWork(){
+  if(!power||!series.publish||!graphShown())return;
+  constexpr qint64 step=300,days=7*86400;const auto end=QDateTime::currentSecsSinceEpoch()/step*step;
+  std::vector<qint64> times;times.reserve(days/step+1);for(auto at=end-days;at<=end;at+=step)times.push_back(at);
+  const auto read=power(times);QJsonArray points;
+  for(std::size_t i=0;i<times.size()&&i<read.size();++i)
+   points.append(QJsonArray{times[i],read[i]?QJsonValue(std::round(*read[i]*3600./250.e12*100.)/100.):QJsonValue(QJsonValue::Null)});
+  series.publish({{"action","work"},{"points",points}});
  }
  QJsonArray records;
  // One line under the band (Alex, 20 Dec 2026): what the pointer reads on the graph at the left, its legend and buttons at
@@ -131,6 +145,8 @@ void AuditAnimationView::setRecordBlocks(const QJsonArray& records){
  if(impl_->records==records)return;impl_->records=records;
  if(impl_->graphShown()&&impl_->series.publish)impl_->series.publish({{"action","records"},{"records",records}});
 }
+void AuditAnimationView::setPowerReader(Power read){impl_->power=std::move(read);powerChanged();}
+void AuditAnimationView::powerChanged(){if(isVisible())impl_->publishWork();}
 void AuditAnimationView::keepTicketSeries(const QString& file,const QString& genesis){impl_->series.keepIn(file,genesis);}
 void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -152,7 +168,7 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  d.graphBar->setObjectName("pgn-audit-graph-bar");d.graphBar->setStyleSheet("#pgn-audit-graph-bar,#pgn-audit-graph-bar QLabel{background:transparent;}");
  auto* bar=new QHBoxLayout(d.graphBar);bar->setContentsMargins(0,0,0,0);bar->setSpacing(6);
  const std::pair<QString,const char*> keys[]{
-  {QStringLiteral("\u2014 Tickets settled per hour"),"#5fd3a8"},{QStringLiteral("\u2501 2 h average"),"#ffffff"},
+  {QStringLiteral("\u2014 Tickets computed per hour"),"#5fd3a8"},{QStringLiteral("\u2501 Settled, 4 h average"),"#ffffff"},
   {QStringLiteral("\u25cf Blocks"),"#ffd700"}};
  for(const auto& [label,color]:keys){
   auto* key=new QLabel(label,d.graphBar);
@@ -178,7 +194,7 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  d.animation=new PillSwitch(this);
  d.animation->setObjectName("pgn-audit-mode-animation");d.animation->setText("Animation");
  d.animation->setAccessibleName("Animation instead of graph");
- d.animation->setToolTip("On: the live 3D animation of the audits. Off: the tickets settled per hour.");
+ d.animation->setToolTip("On: the live 3D animation of the audits. Off: the tickets computed and settled per hour.");
  d.animation->setEnabled(d.ready);
  line->addWidget(d.animation);d.arrangeLine(*this);
  connect(d.animation,&QCheckBox::toggled,this,[this](bool animate){
@@ -263,7 +279,7 @@ void AuditAnimationView::showEvent(QShowEvent* event){
   impl_->status->setToolTip({});
  }
  prepareRenderer();
- QTimer::singleShot(0,this,[this]{refresh();});
+ QTimer::singleShot(0,this,[this]{refresh();powerChanged();});
 }
 void AuditAnimationView::hideEvent(QHideEvent* event){impl_->series.stop();++impl_->generation;impl_->reset=true;impl_->preview=false;impl_->displayed={};
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)

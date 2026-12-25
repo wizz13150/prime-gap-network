@@ -250,23 +250,26 @@ public:
     void lead(std::function<void()> open){onOpen=std::move(open);setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::TabFocus);setProperty("pgn_leads",true);}
     // A new Gold: the border turns gold, then fades back.
     void glow(){light_.play(2400,QEasingCurve::Linear);}
-    // A pot took coins in, or a block paid from it. A pot has no size, so no level stays: the colour rises through the card
-    // and fades, or drains out of it. How much is the figure, which is exact at once.
-    void pour(bool in,const QColor& color){in_=in;color_=color;pour_.play(in?1100:800,QEasingCurve::Linear);}
+    // 41A: what a pot holds, as a level that stays in its card: `share` of the most this computer has seen in it.
+    void fill(double share,const QColor& color){if(share!=level_||!pour_.moving())before_=level_;if(share==level_)return;level_=share;color_=color;update();}
+    double level()const{return level_;}
+    // A pot took coins in, or a block paid from it: its level goes to the new one. How much is the figure, exact at once.
+    // At the top of its scale the level itself does not move: what came in then rises from the level it had, `held` of the new one.
+    void pour(bool in,const QColor& color,double held=1){in_=in;color_=color;if(in&&before_>=level_)before_=level_*std::clamp(held,0.,.92);pour_.play(in?1100:800,QEasingCurve::Linear);}
     void hold(int ms){pour_.hold(ms);}
     bool moving()const{return light_.moving()||pour_.moving();}
 protected:
     void mouseReleaseEvent(QMouseEvent* e)override{if(e->button()==Qt::LeftButton&&rect().contains(e->position().toPoint())&&onOpen)onOpen();}
     void keyPressEvent(QKeyEvent* e)override{if(onOpen&&(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter||e->key()==Qt::Key_Space))onOpen();else QFrame::keyPressEvent(e);}
-    void paintEvent(QPaintEvent* e)override{QFrame::paintEvent(e);if(!moving())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        if(pour_.moving()){const double u=pour_.at(),rise=motion::eased(motion::standard(),in_?u/.55:u),level=in_?rise:1-rise,strong=in_?1-motion::part(u,.55,1):1;const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);
+    void paintEvent(QPaintEvent* e)override{QFrame::paintEvent(e);if(!moving()&&level_<=0)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        if(!pour_.moving())material::liquid(p,QRectF(rect()).adjusted(1,1,-1,-1),8,color_,level_,.6,0,0,.45);else{const double u=pour_.at(),rise=motion::eased(motion::standard(),in_?u/.55:u),level=motion::between(before_,level_,rise),strong=.6+.4*motion::bump(u,0,1);const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);
             // The surface moves with what comes in or goes out, and is still again when the level is.
             material::liquid(p,in,8,color_,level,strong,2.4*std::sin(M_PI*std::min(1.,in_?u/.8:u)),u*13,.45);if(in_)material::gleam(p,in,8,motion::warm(color_),motion::part(u,.45,.95),.28);}
         if(light_.moving()){const double u=light_.at(),rest=1-motion::soft(motion::part(u,.25,1));const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);const QColor gold("#ffd700"),warm=motion::warm(gold);
             QLinearGradient wash(in.topLeft(),in.bottomLeft());wash.setColorAt(0,motion::faded(warm,.2*rest));wash.setColorAt(1,motion::faded(warm,.05*rest));p.setPen(Qt::NoPen);p.setBrush(wash);p.drawRoundedRect(in,8,8);
             motion::drawEdge(p,in,8,0,motion::soft(motion::part(u,0,.2)),motion::faded(gold,rest),2);material::gleam(p,in,8,QColor("#fff3c4"),motion::part(u,.06,.4),.34);}}
 private:
-    motion::Motion light_{this},pour_{this};bool in_{};QColor color_;
+    motion::Motion light_{this},pour_{this};bool in_{};QColor color_;double level_{},before_{};
 };
 
 // The block being built, above the blocks already found: what the network is doing now, in one line.
@@ -360,7 +363,7 @@ protected:
         if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("Best for this gap length %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
         const QPointF point(at(here),y);const QColor shine("#ffd700");motion::drawGlow(p,point,26,motion::warm(shine),.22+.6*motion::bump(ms,150,ClimbMs));
         if(asked)material::ripple(p,point,8,30,shine,motion::part(ms,880,ClimbMs),2);if(known&&merit_>record_)material::sparks(p,point,32,shine,motion::part(ms,900,ClimbMs));
-        material::bead(p,point,7,shine,QPen(QColor("#061b22"),2));
+        gapRosetteIcon(MeritTier::Gold,false).paint(&p,QRect(qRound(point.x())-9,qRound(point.y())-10,18,21));
         const auto gold=QString("This Gold %1").arg(merit_,0,'f',2);const double end2=label(at(merit_),y-31,gold,QColor("#ffd700"),left);
         // How far it passed what was asked, when there is room to say it.
         if(const auto over=QString("%1 above the minimum").arg(merit_-target_,0,'f',2);merit_>=target_){const double w=m.horizontalAdvance(over);const auto ink=motion::faded(QColor("#9fc4c4"),motion::part(ms,900,1200));

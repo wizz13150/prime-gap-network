@@ -1,0 +1,381 @@
+#include "ui/recovery_view.h"
+
+#include "ui/explorer_widgets.h"
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QImage>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSlider>
+#include <QTextStream>
+
+#include <array>
+#include <cstdlib>
+#include <limits>
+
+namespace {
+
+using namespace pgn::ui;
+using namespace std::chrono;
+using namespace std::chrono_literals;
+
+const QString dash = QStringLiteral("—");
+const std::string chainHash = "a41f9c023d05ff7146e872e3a9d67a149f06dec1cef78d19ad04487516c31a84";
+const std::string otherHash = "a41f77be3d05ff7146e872e3a9d67a149f06dec192e78d19ad04ab109fbc77be";
+const sys_days epoch = year{2026}/12/1;
+const std::array<RecoveryTicketId, 29> gaps{98, 251, 343, 489, 550, 744, 892, 983, 1070, 1218, 1319, 1460,
+    1674, 1795, 1940, 2095, 2201, 2374, 2462, 2556, 2719, 2991, 3071, 3259, 3403, 3558, 3694, 3881, 4029};
+
+void check(bool passed, const char* message)
+{
+    if (passed) return;
+    QTextStream(stderr) << "FAIL: " << message << Qt::endl;
+    std::exit(1);
+}
+
+template <typename Widget>
+Widget* control(RecoveryView& view, const char* key)
+{
+    // The test drives the normal widgets and the same callbacks as the host.
+    auto* widget = view.findChild<QWidget*>(QString::fromLatin1(key));
+    auto* wanted = dynamic_cast<Widget*>(widget);
+    check(wanted != nullptr, key);
+    return wanted;
+}
+
+RecoveryState audited()
+{
+    RecoveryState state;
+    state.phase = RecoveryPhase::Idle;
+    state.tickets.emplace();
+    for (RecoveryTicketId id = 1; id <= 4131; ++id) state.tickets->push_back({id, true, {}, {}});
+    for (std::size_t i = 0; i < gaps.size(); ++i) {
+        auto& ticket = (*state.tickets)[gaps[i] - 1];
+        ticket.local = false;
+        if (i % 3 == 0) {
+            ticket.source = RecoverySource::Available;
+            ticket.sourceName = "Robert’s node";
+        } else if (i % 3 == 1) {
+            ticket.source = RecoverySource::NoKnownSource;
+        } else {
+            ticket.source = RecoverySource::Available;
+            ticket.sourceName = "Dejan · miner";
+        }
+    }
+    state.peers = std::vector<RecoveryPeer>{{"robert", "Robert’s node", 4117, {}},
+        {"mart", "Mart’s node", 3902, {}}, {"dejan", "Dejan · miner", 40, {}}};
+    state.measuredHundredthTime = 2500ms;
+    state.freeBytes = 84200000000;
+    return state;
+}
+
+RecoveryPlan preview(const RecoveryState& state, const RecoverySelection& selection)
+{
+    if (!state.tickets) return {};
+    RecoveryPlan plan;
+    plan.tickets.emplace();
+    std::uint64_t total = 0;
+    auto budget = std::numeric_limits<std::uint64_t>::max();
+    if (selection.scope == RecoveryScope::Duration) {
+        if (!state.measuredHundredthTime) return {};
+        budget = duration_cast<milliseconds>(*selection.duration).count() / state.measuredHundredthTime->count();
+    }
+    for (const auto& ticket : *state.tickets) {
+        if (ticket.local != false || ticket.source != RecoverySource::NoKnownSource) continue;
+        if (selection.scope == RecoveryScope::Zone && (ticket.id < *selection.firstTicket || ticket.id > *selection.lastTicket)) continue;
+        if (selection.scope == RecoveryScope::Dates) {
+            const auto date = epoch + days{std::int64_t(ticket.id / 150)};
+            if (date < *selection.firstDate || date > *selection.lastDate) continue;
+        }
+        if (selection.scope == RecoveryScope::Count && plan.tickets->size() == *selection.count) break;
+        if (total == budget) break;
+        const auto saved = state.work && state.work->ticket == ticket.id ? state.work->saved.value_or(0) : 0;
+        plan.tickets->push_back(ticket.id);
+        total += std::min<std::uint64_t>(100 - saved, budget - total);
+    }
+    plan.hundredths = total;
+    if (state.measuredHundredthTime) plan.bytes = plan.tickets->size() * 12000;
+    return plan;
+}
+
+class Proof {
+public:
+    Proof(RecoveryView& view, QDir directory) : view_(view), directory_(std::move(directory)) {}
+
+    QImage png(const QString& name)
+    {
+        QCoreApplication::processEvents();
+        const auto image = view_.grab().toImage();
+        check(!image.isNull() && image.size() == view_.size(), "full-size capture");
+        check(image.save(directory_.filePath(name + QStringLiteral(".png"))), "write PNG");
+        ++count_;
+        return image;
+    }
+
+    void frames(const QString& name, bool scope = false)
+    {
+        check(scope ? view_.selectionAnimating() : view_.dashboardAnimating(), "expected event motion");
+        const auto times = scope ? std::array{35, 115, 215, 335, 475} : std::array{40, 180, 350, 555, 770};
+        QImage previous;
+        int changes = 0;
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            if (scope) view_.holdSelection(times[i]); else view_.holdDashboard(times[i]);
+            auto image = png(QStringLiteral("%1-%2").arg(name).arg(i + 1));
+            if (i && previous != image) ++changes;
+            previous = std::move(image);
+        }
+        check(changes >= 2, "five samples reveal a visible progression");
+        settle();
+    }
+
+    void settle()
+    {
+        view_.holdDashboard(10000);
+        view_.holdSelection(10000);
+        QCoreApplication::processEvents();
+        check(!view_.dashboardAnimating() && !view_.selectionAnimating(), "both motions end");
+    }
+
+    int count() const { return count_; }
+private:
+    RecoveryView& view_;
+    QDir directory_;
+    int count_{};
+};
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    QApplication::setStyle("Fusion");
+    check(app.arguments().size() == 2, "usage: pgn-recovery-view-test <image-directory>");
+    const QDir output(app.arguments().at(1));
+    check(QDir().mkpath(output.absolutePath()), "create output directory");
+
+    int starts = 0, stops = 0, refreshes = 0, resumes = 0;
+    RecoverySelection requested;
+    RecoveryView view({preview, [&](const auto& selection) { ++starts; requested = selection; },
+        [&] { ++stops; }, [&] { ++refreshes; }, [&] { ++resumes; }});
+    view.resize(1160, 730);
+    view.show();
+    QCoreApplication::processEvents();
+    Proof proof(view, output);
+
+    const auto push = [&](const char* name) { return control<QPushButton>(view, name); };
+    const auto edit = [&](const char* name) { return control<QLineEdit>(view, name); };
+    const auto stat = [&](const char* name) { return control<QLabel>(view, name)->text(); };
+    const auto estimate = [&] { return control<QWidget>(view, "recoveryEstimate")->accessibleName(); };
+    const auto* table = control<ExplorerTable>(view, "recoveryHoles");
+
+    view.present({});
+    check(!view.dashboardAnimating() && !view.selectionAnimating(), "first reading is still");
+    check(stat("recoveryCoverage") == dash && stat("recoveryMissing") == dash
+          && stat("recoverySpeed") == dash && stat("recoveryFreeSpace") == dash, "unknown readings are dashes");
+    check(estimate().contains(QStringLiteral("Lists: —")) && !push("recoveryStart")->isEnabled(), "unknown plan");
+    proof.png(QStringLiteral("01-empty"));
+
+    auto state = audited();
+    view.present(state);
+    proof.frames(QStringLiteral("49a-01-detection"));
+    check(table->rowCount() == int(gaps.size()) && stat("recoveryMissing") == "29", "observed holes");
+    check(estimate().contains(QStringLiteral("Lists: 10.")), "only remaining rebuild candidates in preview");
+    proof.png(QStringLiteral("02-holes"));
+    view.present(state);
+    check(!view.dashboardAnimating(), "same snapshot is still");
+
+    (*state.peers)[0].incoming = RecoveryIncoming{10, 120000};
+    (*state.peers)[2].incoming = RecoveryIncoming{9, {}};
+    (*state.tickets)[gaps[0] - 1].source = RecoverySource::Receiving;
+    (*state.tickets)[gaps[3] - 1].source = RecoverySource::Requested;
+    state.transfers = {{1, "robert", gaps[0], false}, {2, "dejan", gaps[2], false},
+        {3, "robert", gaps[9], false}};
+    view.present(state);
+    check(table->rowCount() == 29, "incoming list keeps its hole");
+    check(table->item(0, 1)->text() == "Arriving" && table->item(3, 1)->text() == "Requested",
+          "a request and an observed transfer have distinct states");
+    proof.frames(QStringLiteral("49a-02-incoming"));
+    proof.png(QStringLiteral("03-receiving"));
+
+    (*state.tickets)[gaps[0] - 1].local = true;
+    ++*(*state.peers)[0].lists;
+    (*state.peers)[0].incoming = RecoveryIncoming{9, 108000};
+    view.present(state);
+    check(table->rowCount() == 28, "verified local list closes its hole");
+    proof.frames(QStringLiteral("49a-03-verified-list"));
+
+    push("recoveryStart")->click();
+    check(starts == 1 && requested.scope == RecoveryScope::All && stops == 0, "Start requests only the all plan");
+    state.phase = RecoveryPhase::Running;
+    state.work = RecoveryWork{gaps[1], 36, 37, RecoveryStep::Check, chainHash, {}};
+    view.present(state);
+    proof.settle();
+    state.work->saved = 37;
+    state.work->current = 38;
+    state.work->step = RecoveryStep::Compute;
+    view.present(state);
+    check(stat("recoverySaved") == "37 of 100" && table->rowCount() == 28, "a saved hundredth keeps the ticket hole");
+    proof.frames(QStringLiteral("49a-04-saved-hundredth"));
+    proof.png(QStringLiteral("04-running"));
+    view.resize(950, 730);
+    check(view.width() == 950, "dashboard fits its minimum width");
+    proof.png(QStringLiteral("15-narrow"));
+    view.resize(1160, 730);
+
+    push("recoveryStop")->click();
+    check(stops == 1 && starts == 1, "Stop delegates");
+    check(push("recoveryStop")->isEnabled(), "the caller confirms the stop");
+    state.phase = RecoveryPhase::Stopped;
+    state.work->current.reset();
+    state.work->step.reset();
+    view.present(state);
+    proof.frames(QStringLiteral("49a-05-stop"));
+    proof.png(QStringLiteral("05-stopped"));
+    check(push("recoveryStart")->text() == "Resume" && stat("recoverySaved") == "37 of 100", "stop preserves saved work");
+
+    push("recoveryZone")->click();
+    check(push("recoveryStart")->isEnabled() && estimate().contains(QStringLiteral("Lists: —")),
+          "an unfinished draft does not block the saved job");
+    push("recoveryStart")->click();
+    check(resumes == 1 && starts == 1, "resume delegates to the saved job");
+    push("recoveryAll")->click();
+    proof.settle();
+    state.phase = RecoveryPhase::Resumed;
+    state.work->current = 38;
+    state.work->step = RecoveryStep::Compute;
+    view.present(state);
+    check(stat("recoveryWorkNote").contains(QStringLiteral("continues at 38")), "recovery resumes at the caller's hundredth");
+    proof.frames(QStringLiteral("49a-06-resume"));
+    proof.png(QStringLiteral("06-resumed"));
+
+    state.phase = RecoveryPhase::Running;
+    state.work->step = RecoveryStep::Check;
+    state.work->calculated = otherHash;
+    view.present(state);
+    check(stat("recoveryStatus").startsWith(QStringLiteral("Fingerprint differs")), "explicit mismatch");
+    check(table->rowCount() == 28 && stat("recoverySaved") == "37 of 100", "mismatch does not erase durable work or close a hole");
+    check(control<QLabel>(view, "recoveryExpected")->accessibleDescription() == QString::fromStdString(chainHash)
+        && control<QLabel>(view, "recoveryCalculated")->accessibleDescription() == QString::fromStdString(otherHash), "complete fingerprints");
+    proof.frames(QStringLiteral("49a-07-fingerprint-differs"));
+    proof.png(QStringLiteral("07-fingerprint-differs"));
+
+    auto shared = state;
+    shared.work.reset();
+    (*shared.tickets)[gaps[1] - 1].local = true;
+    shared.transfers = {{4, "mart", gaps[1], true}, {5, "robert", gaps[1], true}};
+    view.present(shared);
+    proof.frames(QStringLiteral("49a-08-sharing"));
+
+    shared.phase = RecoveryPhase::Complete;
+    view.present(shared);
+    check(stat("recoveryStatus") == "Selected work complete." && table->rowCount() == 27,
+          "a completed selection does not imply full coverage");
+
+    for (auto& ticket : *state.tickets) ticket.local = true;
+    for (auto& peer : *state.peers) peer.incoming.reset();
+    (*state.peers)[0].lists = state.tickets->size();
+    (*state.peers)[1].lists = state.tickets->size();
+    state.phase = RecoveryPhase::Complete;
+    state.work.reset();
+    state.transfers.clear();
+    view.present(state);
+    check(stat("recoveryMissing") == "0" && table->rowCount() == 0
+        && stat("recoveryStatus") == "Every list is here.", "known full coverage");
+    proof.frames(QStringLiteral("49a-09-complete"));
+    proof.png(QStringLiteral("08-complete"));
+
+    state = audited();
+    view.hide();
+    view.present(state);
+    view.show();
+    QCoreApplication::processEvents();
+    check(!view.dashboardAnimating(), "hidden changes do not start motion");
+    proof.png(QStringLiteral("09-plan-all"));
+    edit("recoveryFirstTicket")->setText(QStringLiteral("1700"));
+    edit("recoveryLastTicket")->setText(QStringLiteral("3000"));
+    push("recoveryZone")->click();
+    check(estimate().contains(QStringLiteral("Lists: 3.")), "zone projection");
+    proof.frames(QStringLiteral("50a-01-zone"), true);
+    proof.png(QStringLiteral("10-plan-zone"));
+
+    edit("recoveryDurationValue")->setText(QStringLiteral("1200"));
+    push("recoveryDuration")->click();
+    check(estimate().contains(QStringLiteral("Lists: 5.")) && estimate().contains(QStringLiteral("20 min")), "time budget includes a partial list");
+    check(control<QSlider>(view, "recoveryDurationSlider")->isEnabled(), "duration slider follows measured work");
+    proof.frames(QStringLiteral("50a-02-duration"), true);
+    proof.png(QStringLiteral("11-plan-duration"));
+    check(starts == 1 && resumes == 1 && stops == 1, "changing plans launches no work");
+    push("recoveryStart")->click();
+    check(starts == 2 && requested.duration == 1200s, "duration is passed in wall-clock time");
+
+    edit("recoveryFirstDate")->setText(QStringLiteral("2026-12-10"));
+    edit("recoveryLastDate")->setText(QStringLiteral("2026-12-19"));
+    push("recoveryDates")->click();
+    proof.frames(QStringLiteral("50a-03-dates"), true);
+    proof.png(QStringLiteral("12-plan-dates"));
+    push("recoveryStart")->click();
+    check(starts == 3 && requested.firstDate == sys_days{year{2026}/12/10}
+          && requested.lastDate == sys_days{year{2026}/12/19}, "date range delegated");
+    edit("recoveryLastDate")->setText(QStringLiteral("2026-02-30"));
+    check(!push("recoveryStart")->isEnabled() && estimate().contains(QStringLiteral("Lists: —")), "invalid dates cannot start");
+
+    edit("recoveryCountValue")->setText(QStringLiteral("2"));
+    push("recoveryCount")->click();
+    proof.frames(QStringLiteral("50a-04-count"), true);
+    proof.png(QStringLiteral("13-plan-count"));
+    push("recoveryStart")->click();
+    check(starts == 4 && requested.count == 2 && stops == 1, "count delegated");
+    state.measuredHundredthTime.reset();
+    state.freeBytes.reset();
+    view.present(state);
+    check(estimate().contains(QStringLiteral("Lists: 2. Time on this card: —. Space for the lists: —."))
+        && stat("recoveryFreeSpace") == dash, "missing measurements do not invent an estimate");
+    push("recoveryAll")->click();
+    proof.frames(QStringLiteral("50a-05-back-to-all"), true);
+    check(starts == 4 && resumes == 1 && stops == 1, "selector transitions never launch work");
+
+    RecoveryState large;
+    large.tickets.emplace();
+    large.tickets->reserve(20000);
+    for (RecoveryTicketId id = 1; id <= 20000; ++id) large.tickets->push_back({id, false, RecoverySource::NoKnownSource, {}});
+    large.phase = RecoveryPhase::Running;
+    large.work = RecoveryWork{1, 0, 1, RecoveryStep::Compute, {}, {}};
+    view.hide();
+    QElapsedTimer clock;
+    clock.start();
+    view.present(large);
+    const auto mount = clock.nsecsElapsed();
+    view.show();
+    QCoreApplication::processEvents();
+    check(table->rowCount() == 20000, "all 20,000 holes are represented in the native table");
+    proof.png(QStringLiteral("14-twenty-thousand"));
+
+    qint64 worst = 0, total = 0, submit = 0;
+    for (unsigned i = 1; i <= 30; ++i) {
+        large.work->saved = i;
+        large.work->current = i + 1;
+        clock.restart();
+        view.present(large);
+        submit += clock.nsecsElapsed();
+        view.holdDashboard(300);
+        const auto rendered = view.grab();
+        check(!rendered.isNull(), "render live update for 20,000 tickets");
+        const auto elapsed = clock.nsecsElapsed();
+        worst = std::max(worst, elapsed);
+        total += elapsed;
+    }
+    proof.settle();
+
+    push("recoveryRefresh")->click();
+    large.refreshStep = "Comparing lists";
+    view.present(large);
+    check(refreshes == 1 && starts == 4 && resumes == 1 && stops == 1, "Refresh delegates only");
+    check(push("recoveryRefresh")->property("pgn_loading_step") == QStringLiteral("Comparing lists"), "outline follows the real refresh step");
+    QTextStream(stdout) << QStringLiteral("%1 PNGs | 20,000 tickets: mount %2 ms, live mean %3 ms, worst %4 ms (30 updates, snapshot mean %5 ms)")
+        .arg(proof.count()).arg(mount / 1e6, 0, 'f', 2).arg(total / 30e6, 0, 'f', 2)
+        .arg(worst / 1e6, 0, 'f', 2).arg(submit / 30e6, 0, 'f', 2) << Qt::endl;
+    check(mount < 2'000'000'000 && total / 30 < 33'000'000, "20,000 tickets retain an interactive update budget");
+    QTextStream(stdout) << "PASS recovery-view" << Qt::endl;
+    return 0;
+}

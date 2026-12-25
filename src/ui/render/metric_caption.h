@@ -65,11 +65,4 @@ inline QString compactMetricCaption(const std::optional<double>& value)
     const int places=ratio.numerator>=ratio.denominator*100?0:ratio.numerator>=ratio.denominator*10?1:2;
     return metric_detail::fixed(ratio,places,true)+units[unit];
 }
-
-inline QString fixedMetricCaption(const std::optional<double>& value,int places)
-{
-    if(!value||!std::isfinite(*value)||*value<0||places<0||places>6)return QStringLiteral("—");
-    const auto text=metric_detail::fixed(metric_detail::exact(*value),places,false);
-    return text.size()>8?compactMetricCaption(value):text;
-}
 } // namespace pgn::ui

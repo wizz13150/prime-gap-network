@@ -98,6 +98,8 @@ private:
 // One recorder per application; a no-op before it exists and after it is gone.
 void installRecorder(FlightRecorder* recorder);
 void recordEvent(const QString& kind, const QJsonObject& detail = {});
+// How many events this session noted, -1 without a recorder.
+qint64 recordedEvents();
 void recordTransition(const QString& channel, const QJsonObject& state);
 // Leaves a small marker when Horizon itself crashes, reported at the next start.
 void installCrashMarker(const QString& file);

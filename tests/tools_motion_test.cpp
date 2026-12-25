@@ -142,6 +142,10 @@ void recording()
     alone.show();
     for (int i = 0; i < 40; ++i) alone.add(300 + 90 * (i * 7 % 11));
     pass(600);
+    const auto plain = shot(&alone);
+    alone.event(QColor("#ffad4a"));
+    pass(600);
+    check(alone.events() == 1 && shot(&alone) != plain, "30A: an event leaves its mark on the track");
     Paints paints(&alone);
     alone.add(900);
     pass(20);
@@ -257,6 +261,7 @@ void took()
     column->addWidget(roomy);
     auto* row = new QHBoxLayout;
     auto* tight = new QPushButton("Refresh");
+    tight->setFixedWidth(tight->fontMetrics().horizontalAdvance("Refresh") + 12);
     row->addWidget(tight);
     row->addStretch(1);
     column->addLayout(row);

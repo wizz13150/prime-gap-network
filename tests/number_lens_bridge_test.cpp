@@ -96,6 +96,26 @@ int main(int argc, char** argv)
         require(!pageLink(page, "javascript:alert(1)"), "A script link was accepted");
         require(!pageLink(page, QString(3000, 'a')), "An oversized link was accepted");
 
+        // A packet of any size reaches the page whole, letters of two halves included (25 Dec 2026: 540 KB were refused).
+        {
+            const QString letter = QString::fromUcs4(U"\U0001D11E");
+            require(lensCalls({{"channel", "merits"}}) == QStringList{"window.pgnNumberLensApply?.({\"channel\":\"merits\"});"}, "A short packet no longer leaves in one call");
+            for (const int count : {4, 5, 700, 300000}) {
+                const QJsonObject packet{{"channel", "merits"}, {"points", QString("a\"\\") + letter.repeated(count)}};
+                const auto calls = lensCalls(packet, count == 300000 ? 256 * 1024 : 7);
+                require(calls.size() > 1, "A long packet leaves in one call");
+                QString whole;
+                for (const auto& call : calls) {
+                    static const QRegularExpression shape(QStringLiteral("\\Awindow\\.pgnNumberLensPart\\?\\.\\((.*)\\[0\\],([0-9]+),([0-9]+)\\);\\z"), QRegularExpression::DotMatchesEverythingOption);
+                    const auto match = shape.match(call);
+                    require(match.hasMatch() && match.captured(2).toLongLong() == whole.size(), "A part does not say where it goes");
+                    whole += QJsonDocument::fromJson(match.captured(1).toUtf8()).array().at(0).toString();
+                    require(match.captured(3).toLongLong() >= whole.size(), "A part goes past the end");
+                }
+                require(QJsonDocument::fromJson(whole.toUtf8()).object() == packet, "The parts do not give the packet back");
+            }
+        }
+
         // The shipped page: every export and every external link it offers must work.
         if (argc > 1) {
             QFile asset(QString::fromLocal8Bit(argv[1]));

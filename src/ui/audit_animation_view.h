@@ -5,6 +5,8 @@
 #include <QJsonObject>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 namespace pgn::ui {
 class AuditAnimationView final:public QWidget{
 public:
@@ -20,6 +22,11 @@ public:
  // The blocks whose Gold beat the best merit of the chain, for the graph: rows [height, merit as shown, colour "#rrggbb"].
  // Sent to the page only when the list changed, and again each time the graph is shown.
  void setRecordBlocks(const QJsonArray& records);
+ // What the cards of the network compute, in positions per second, at each time asked: the green curve. The same reading as
+ // the wallet's graph (NetworkPowerFeed); powerChanged says that it has something new.
+ using Power=std::function<std::vector<std::optional<double>>(const std::vector<qint64>&)>;
+ void setPowerReader(Power read);
+ void powerChanged();
  void preview();
  // What the graph is still waiting for, empty once it is drawn.
  QString loadingStep()const;

@@ -57,6 +57,8 @@ def devices():
 
 def frame_source():
     header = (SRC/'ui/render/horizon_native_frame.h').read_text(encoding='utf-8')
+    # The hide button of the title bar places its own window: not part of this scene.
+    header = header[:header.index('// Place of a fourth caption button')]
     begin = header.index('    const HWND handle =')
     end = header.index('    if (!setAttribute) return;',begin)
     # Keep Qt's event filter and the dark caption commands. Replace only the HWND,
@@ -67,7 +69,7 @@ def frame_source():
         raise ValueError('Recheck the native frame simulation boundary')
     header = header.replace('SetWindowPos(', 'scene::position(').replace('RedrawWindow(', 'scene::repaint(')
     main = (SRC/'app/main.cpp').read_text(encoding='utf-8')
-    start = main.index('new HorizonNativeFrameTheme(&window);')
+    start = main.index('new HorizonNativeFrameTheme(&app);')
     return ((HERE/'incident_dark_frame.cpp').read_text(encoding='utf-8')
             .replace('/* THEME */',header)
             .replace('/* INSTALL */',main[start:main.index(';',start)+1]))

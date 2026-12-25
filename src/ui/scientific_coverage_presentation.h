@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 namespace pgn::ui {
 struct ScientificCoveragePresentation {
     QString text, tooltip;
@@ -20,6 +21,10 @@ struct ScientificCoveragePresentation {
     // them between rangeStart and rangeEnd. -1 until then.
     qint64 rangeTickets{-1},rangeTotal{};
     QString rangeStart,rangeEnd;
+    // The same tickets, box by box from the first to the last (Alex, 25 Dec 2026): the share confirmed in each. Empty until
+    // the node counted them. firstHole: where the first missing ticket stands in the window, from 0 to 1; -1 outside it.
+    static constexpr int RangeBoxes=50;
+    QVector<double> rangeBoxes;double firstHole{-1};
     void countRange(qint64 tickets);
     // The next tickets nobody holds yet, lowest first, when the issuer gave them. Empty otherwise.
     QStringList nextUnissued;

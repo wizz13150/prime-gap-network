@@ -1394,10 +1394,8 @@ public:
             t.paid=store.paidRosettes(t.number,read);tickets.append(t);}
         return tickets;
     }
-    QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.astray?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     // Social's Record ranges; nothing before the blocks are read.
-    std::optional<QVector<social::RankedRange>> bestRanges(qint64 from)const{if(!rewardStore_)return {};return rewardStore_->bestRanges(from,100);}
     // The same ranges read beside the interface, by a connection of their own that only reads; answered later on the
     // interface's thread. false: the file could not be read now. A store kept in memory answers at once.
     void readBestRanges(qint64 from,std::function<void(std::optional<QVector<social::RankedRange>>,bool)> done){
@@ -1632,9 +1630,6 @@ private:
     void copyText(QPushButton* button,const QString& text){if(text.isEmpty())return;QApplication::clipboard()->setText(text);if(button->property("pgn_copied").toBool())return;button->setProperty("pgn_copied",true);const auto before=button->text();const int width=button->minimumWidth();button->setMinimumWidth(button->width());button->setText("Copied ✓");
         QTimer::singleShot(1300,button,[button,before,width]{button->setText(before);button->setMinimumWidth(width);button->setProperty("pgn_copied",false);});}
 public:
-    void showAllRewards(){setRewardsMineOnly(false);setQuery({},{},{});}
-    void showBlocks(){openPage(BlocksPage);}
-    void showRewards(){openPage(RewardsPage);}
     void setRewardsMineOnly(bool on){
         myMiner_->setChecked(on);allMiners_->setChecked(!on);if(on){queryLabel_.clear();queryScript_.clear();queryTicket_.clear();queryChip_->hide();}
         rewardPage_=0;rewardFacts_={};fillRewards();
@@ -1763,11 +1758,20 @@ public:
         readChain(value);if(tipBefore<0||tip_<=tipBefore||!tipNews_||!isVisible())return;
         // A block just came in: each figure it changed rolls, and a pot takes in or pays out.
         for(const auto& was:shown){static_cast<ExplorerLine*>(was.line)->changed(was.text,QColor("#ffd700"));
-            if(was.line!=rosettePot_&&was.line!=auditPot_)continue;const double now=was.line->property("pgn_coins").toDouble();if(now!=was.coins&&was.text!=QStringLiteral("—"))static_cast<ExplorerFact*>(was.line->parentWidget())->pour(now>was.coins,was.line==rosettePot_?QColor("#ffd700"):QColor("#70badb"));}
+            if(was.line!=rosettePot_&&was.line!=auditPot_)continue;const double now=was.line->property("pgn_coins").toDouble();if(now!=was.coins&&was.text!=QStringLiteral("—")&&was.line->text()!=QStringLiteral("—"))static_cast<ExplorerFact*>(was.line->parentWidget())->pour(now>was.coins,was.line==rosettePot_?QColor("#ffd700"):QColor("#70badb"),now>0?was.coins/now:0);}
+    }
+    // A pot has no size: its level is told against the most this computer has seen in it on this chain.
+    void potLevel(QLabel* line,const char* pot,const QJsonObject& value,const QColor& color){
+        const double now=line->property("pgn_coins").toDouble();const auto genesis=value.value("genesis").toString().left(16);if(line->text()==QStringLiteral("—")){static_cast<ExplorerFact*>(line->parentWidget())->fill(0,color);return;}
+        const auto key=QString("explorer/pot-most/%1/%2").arg(genesis,pot);auto most=line->property("pgn_pot_most").toDouble();
+        if(line->property("pgn_pot_chain").toString()!=genesis){most=QSettings().value(key,0.).toDouble();line->setProperty("pgn_pot_chain",genesis);line->setProperty("pgn_pot_most",most);}
+        if(now>most){most=now;line->setProperty("pgn_pot_most",most);if(!genesis.isEmpty())QSettings().setValue(key,most);}
+        static_cast<ExplorerFact*>(line->parentWidget())->fill(now>0&&most>0?.1+.62*now/most:0.,color);
     }
     void readChain(const QJsonObject& value){
         const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);coinLabel(minted_,value.value("minted_atomic"));
         coinLabel(rosettePot_,value.value("near_miss_pool_atomic"));coinLabel(auditPot_,value.value("audit_pool_atomic"));
+        potLevel(rosettePot_,"rosettes",value,QColor("#ffd700"));potLevel(auditPot_,"audits",value,QColor("#70badb"));
         tipHeight_->setText(exactLedger?QString::number(ledger):"—");
         if(!exactLedger)return;const int tip=int(value.value("tip_height").toInteger(ledger));const auto top=value.value("blocks").toArray().first().toObject();const auto time=top.value("height").toInteger(-1)==tip?top.value("time").toInteger():0;
         if(tip!=tip_){tipNews_=time>0&&explorerNews(today()-time,waited(),tipTime_>0?time-tipTime_:0,tip_<0?0:tip-tip_);tipMs_=ms();tipSeenAt_=today();tipTime_=0;}if(time>0)tipTime_=time;const bool news=tipNews_;

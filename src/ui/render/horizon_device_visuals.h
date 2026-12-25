@@ -94,21 +94,6 @@ inline QColor identityColor(QHash<QString,QColor>& cache,const QString& stableId
     }
 
 inline QColor rateColor(){return QColor(QStringLiteral("#b58cff"));}
-// Per-device, per-unit ring calibration: this class never averages its input.
-// PGN's separately requested display-only gap filter runs before drawing;
-// position/test rates remain raw. Resource percentages stay true linear values.
-class DynamicGaugeScale {
-public:
-    double fraction(const QString& key,double value,double linearCeiling=0.) {
-        if(!std::isfinite(value)||value<0)return 0.;
-        if(linearCeiling>0)return std::clamp(value/linearCeiling,0.,1.);
-        double& peak=m_peaks[key];peak=std::max(peak,value);
-        const double ceiling=std::pow(10.,std::ceil(std::log10(std::max(1.,peak*1.15))));
-        return std::clamp(std::log1p(value)/std::log1p(ceiling),0.,1.);
-    }
-private:
-    QHash<QString,double> m_peaks;
-};
 inline QLinearGradient glass(const QRectF& pod,bool active){
     QLinearGradient ground(pod.topLeft(),pod.bottomRight());
     ground.setColorAt(0.,active?QColor(6,47,43,255):QColor(4,35,36,255));

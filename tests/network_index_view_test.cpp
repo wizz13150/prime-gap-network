@@ -8,12 +8,14 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <iostream>
 #include "paints_at_rest.h"
@@ -145,7 +147,7 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     QTemporaryDir node;
     dialog.setLightMinerLimit(node.path());
     auto* choice = dialog.findChild<QComboBox*>("pgn-light-miner-limit-choice");
-    check(choice && choice->currentText() == "Automatic, up to 64", "without a choice the node measures its own places");
+    check(choice && choice->currentText() == "Automatic, up to 64 of 96", "without a choice the node measures its own places");
     if (!choice) return;
     const auto choose = [&](int most) {
         choice->setCurrentIndex(choice->findData(most));
@@ -343,6 +345,37 @@ static void labelAndCards(const QJsonObject& cases, const QString& captures) {
         QApplication::processEvents();
     }
     check(asked == 6, "keyboard activation asks once per opening");
+    // The Refresh button of the window (Alex, 25 Dec 2026): it asks at once, says so, and tells a silence.
+    {
+        label->setFocus();
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(label, &press);
+        selector->setNetworkIndex(cases.value("fluid").toObject());
+        auto* dialog = host.findChild<QDialog*>("pgn-network-index-details");
+        auto* refresh = dialog ? dialog->findChild<QPushButton*>("pgn-network-index-refresh") : nullptr;
+        check(refresh && refresh->isVisible(), "the window has its Refresh button");
+        if (refresh) {
+            const int before = asked;
+            const auto calm = dialog->grab().toImage();
+            refresh->click();
+            QElapsedTimer seen;
+            seen.start();
+            while (seen.elapsed() < 300) QApplication::processEvents(QEventLoop::AllEvents, 20);
+            check(asked == before + 1, "Refresh asks the nodes at once");
+            check(refresh->text().startsWith("Asking the nodes") || refresh->findChild<QWidget*>("pgn-loading-outline")->isVisible(), "the button shows the reading");
+            if (!captures.isEmpty()) dialog->grab().save(QDir(captures).filePath("refresh-lecture.png"));
+            selector->setNetworkIndex({});
+            while (seen.elapsed() < 1000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+            check(!refresh->findChild<QWidget*>("pgn-loading-outline")->isVisible(), "the reading ends");
+            const auto silent = dialog->grab().toImage();
+            check(silent != calm, "a silence is told");
+            if (!captures.isEmpty()) silent.save(QDir(captures).filePath("refresh-sans-reponse.png"));
+            selector->setNetworkIndex(cases.value("fluid").toObject());
+            if (!captures.isEmpty()) dialog->grab().save(QDir(captures).filePath("refresh-repos.png"));
+        }
+        if (dialog) dialog->close();
+        QApplication::processEvents();
+    }
     selector->setNetworkIndex(QJsonObject{{"unsupported", true}});
     check(label->text() == "Network · Unknown", "an older full node gives unknown, never an error");
 }

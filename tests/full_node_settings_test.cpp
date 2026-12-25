@@ -212,8 +212,8 @@ static void fullNodeAnswers() {
                                          {"coverage", QJsonObject{{"proven", 2}, {"declared", 0}, {"known", 2}}}});
     check(label->text() == "Network · Busy", "the full node's word is shown");
     check(label->toolTip().contains("From 2 proven full nodes of 2 known."), "the coverage is named");
-    auto* hint = selector.findChild<QToolButton*>("pgn-startup-gateway-exchanges-hint");
-    check(hint && hint->toolTip().contains("seen in the chain over 24 hours"), "the help says which nodes are added up");
+    check(label->toolTip().contains("seen in the chain over 24 hours") && !selector.findChild<QToolButton*>(),
+          "the word itself says which nodes are added up: no question mark beside it");
 }
 
 int main(int argc, char** argv) {

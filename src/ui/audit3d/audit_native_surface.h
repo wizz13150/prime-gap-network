@@ -26,6 +26,7 @@
 #include <shlwapi.h>
 #include <WebView2.h>
 #include "sdk_uuid_mingw.h"
+#include "ui/number_lens_bridge.h"
 
 namespace pgn::audit3d {
 template<class Interface,class... Args> class Callback final:public Interface{
@@ -194,17 +195,7 @@ public:
  void suspend(){latest_={};if(web_&&!numberLens_)web_->ExecuteScript(L"window.pgnAuditSuspend?.()",nullptr);}
  void presentNumberLens(const QJsonObject& packet){
   if(!numberLens_||!loaded_||!web_)return;
-  auto json=QJsonDocument(packet).toJson(QJsonDocument::Compact);
-  // One ExecuteScript call carries at most this much; past it the page is told why, instead of staying on "Loading".
-  constexpr qsizetype maximumPacketBytes=528*1024;
-  if(json.size()>maximumPacketBytes){
-   QJsonObject refused{{"status","unavailable"},{"error",QStringLiteral("This view's data is too large to display (%1 KB; the limit is %2 KB).")
-                                                        .arg(json.size()/1024).arg(maximumPacketBytes/1024)}};
-   if(packet.value("channel").isString())refused.insert("channel",packet.value("channel"));
-   json=QJsonDocument(refused).toJson(QJsonDocument::Compact);
-  }
-  const auto script=(QStringLiteral("window.pgnNumberLensApply?.(")+QString::fromUtf8(json)+QStringLiteral(");")).toStdWString();
-  web_->ExecuteScript(script.c_str(),nullptr);
+  for(const auto& call:pgn::ui::number_lens::lensCalls(packet))web_->ExecuteScript(call.toStdWString().c_str(),nullptr);
  }
  void setPrewarming(bool value){prewarming_=value;fit();}
  void present(const QJsonObject& value){latest_=value;if(!loaded_||!web_)return;const auto script=(QString("window.pgnAuditApply?.(")+QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact))+QStringLiteral(");")).toStdWString();web_->ExecuteScript(script.c_str(),nullptr);}
@@ -216,7 +207,6 @@ public:
   auto callback=new Callback<ICoreWebView2ExecuteScriptCompletedHandler,HRESULT,LPCWSTR>([done](HRESULT hr,LPCWSTR json){done(SUCCEEDED(hr)&&json?QString::fromWCharArray(json):QString{});return S_OK;});
   const auto text=script.toStdWString();if(FAILED(web_->ExecuteScript(text.c_str(),callback)))done({});callback->Release();
  }
- void probePaths(){if(web_)web_->ExecuteScript(L"window.pgnAuditTrajectoryProbe?.()",nullptr);}
  void project(const QJsonObject& value){if(loaded_&&web_){const auto script=(QString("window.pgnAuditProject?.(")+QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact))+QStringLiteral(");")).toStdWString();web_->ExecuteScript(script.c_str(),nullptr);}}
  void capture(const QString& path,std::function<void(bool)> done){
   if(!web_){done(false);return;}IStream* stream{};if(FAILED(CreateStreamOnHGlobal(nullptr,TRUE,&stream))){done(false);return;}

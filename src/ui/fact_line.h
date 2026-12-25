@@ -7,7 +7,7 @@
 #include <QTextDocument>
 
 namespace pgn::ui {
-// One line of facts parted by " \u00b7 ", the block first and bold: "Block 874 \u00b7 23/12/2026 02:28 \u00b7 Rate 30 tickets/h". Where the place
+// One line of facts parted by " \u00b7 ", the block first and bold: "Block 874 \u00b7 23/12/2026 02:28 \u00b7 Computed 30.0 tickets/h". Where the place
 // is short, whole facts leave and none is cut in the middle: first the hour, which the axis below shows too, then the last
 // ones. The tooltip keeps the whole line.
 class FactLine final : public QLabel {
@@ -50,14 +50,15 @@ private:
         const auto all = line_.split(mark());
         auto facts = all;
         if (block() && facts.size() > 2 && !fits(facts)) facts.removeAt(1);
-        while (facts.size() > 1 && !fits(facts)) facts.removeLast();
+        bool last = true; // the last fact, and its colour, stay when only the hour leaves
+        while (facts.size() > 1 && !fits(facts)) { facts.removeLast(); last = false; }
         const bool whole = facts.size() == all.size(), alone = facts.size() == 1;
         if (alone && !fits(facts)) facts[0] = fontMetrics().elidedText(facts[0], Qt::ElideRight, contentsRect().width());
         shown_ = facts;
         QString text = block() ? "<b>" + facts.first().toHtmlEscaped() + "</b>" : facts.first().toHtmlEscaped();
         for (qsizetype n = 1; n < facts.size(); ++n) {
             const auto fact = facts[n].toHtmlEscaped();
-            const bool own = ink_.isValid() && whole && n + 1 == facts.size();
+            const bool own = ink_.isValid() && last && n + 1 == facts.size();
             text += own ? "<span style='color:" + ink_.name() + "'>" + mark() + fact + "</span>" : mark() + fact;
         }
         if (text != this->text()) setText(text);

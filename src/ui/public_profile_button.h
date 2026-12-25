@@ -65,7 +65,6 @@ public:
         updateGeometry();
         update();
     }
-    bool namePending() const { return pending_; }
 
     QSize sizeHint() const override {
         const auto suffix = pending_ ? fontMetrics().horizontalAdvance(pendingSuffix()) : 0;
@@ -506,8 +505,8 @@ inline void askToPublishName(QWidget* button,const QString& name,std::function<v
     question->setObjectName("pgn-public-profile-confirm");
     question->setAttribute(Qt::WA_DeleteOnClose);
     question->setTextFormat(Qt::PlainText);
-    question->setInformativeText("This is permanent. Once the network has accepted a name for your profile, everyone can see it "
-                                 "and it can be neither changed nor removed.");
+    question->setInformativeText("Everyone sees this name in place of your present one. Your miner, its history and its rewards stay the same. "
+                                 "You can choose another name later.");
     auto* publish=question->addButton("Publish",QMessageBox::AcceptRole);
     question->setDefaultButton(QMessageBox::Cancel);
     styleProfileDialog(question);
@@ -658,7 +657,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     save->setObjectName("pgn-public-profile-save"); save->setFixedWidth(profileSideButtonWidth);
     row->addWidget(field,1); row->addWidget(save); layout->addLayout(row);
     auto* hint = new QLabel("Shown on reports, in Chat and on the leaderboard. Published when you press Enter, "
-                            "press Publish or close this window. A published name is permanent.",panel);
+                            "press Publish or close this window. You can change a published name; your history stays.",panel);
     hint->setProperty("profileRole","hint"); hint->setWordWrap(true); layout->addWidget(hint);
     auto* state = new QLabel(panel); state->setObjectName("pgn-public-profile-save-state"); state->setWordWrap(true);
     auto* registration = new QLabel("Waiting for the mining controller.",panel);

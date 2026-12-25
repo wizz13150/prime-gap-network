@@ -97,7 +97,6 @@ public:
  QJsonArray observations()const{return rows;}
  std::function<QString(const QString&,const QString&)> blockTooltip;
  double axisStart()const{return lo;}double axisEnd()const{return hi;}
- QPointF pointForOwner(QString owner)const{for(const auto&h:hits)if(h.second["owner"].toString()==owner&&h.second["status"].toString()=="DECLARED_RESERVED")return h.first.center();return QPointF(-1,-1);}
  void clickReset(){setProperty("pgn_manual_atlas_view",true);reset->click();}
  HorizonGraphResetButton* resetControl()const{return reset;}
  QRectF jobRect(const QString& id)const{for(const auto& h:hits)if(h.second["id"].toString()==id)return h.first;return {};}

@@ -127,7 +127,7 @@ inline int runHorizonWatchdog(const QByteArray& mark,pid_t parent){
 }
 inline pid_t& horizonWatchdogPid(){static pid_t pid=0;return pid;}
 // Called once, early, while Horizon is still single-threaded.
-inline QString bindChildrenToHorizon(const char* argv0=nullptr){
+inline QString bindChildrenToHorizon(){
  if(horizonWatchdogPid())return {};
  // No PR_SET_CHILD_SUBREAPER: detached grandchildren would become zombies of
  // Horizon and still answer kill(pid,0) after they exit.
@@ -145,7 +145,6 @@ inline QString bindChildrenToHorizon(const char* argv0=nullptr){
   execl(self,self,"--horizon-watchdog",mark.constData(),parentText.constData(),static_cast<char*>(nullptr));
   _exit(127);
  }
- (void)argv0;
  horizonWatchdogPid()=child;
  return {};
 }
