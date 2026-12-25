@@ -13,7 +13,6 @@
 #include <pgn/ticket_start_target.h>
 
 #include <algorithm>
-#include <atomic>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -62,8 +61,8 @@ inline std::vector<unsigned char> DuePaymentPayload(const DueGold& due)
     return payload.data;
 }
 
-// The earliest time allowed after the block before it: every node builds the same block. A run of them moves the median by
-// one second every six blocks; one too far ahead of the clock waits (ChainstateManager::DuePaymentBlock).
+// The earliest time allowed after the block before it: every node builds the same block, and a run of them stays inside
+// the few seconds a block may be ahead of the clock.
 inline int64_t DuePaymentTime(const CBlockIndex& parent)
 {
     return std::max<int64_t>(parent.GetBlockTime(), parent.GetMedianTimePast() + 1);
@@ -82,7 +81,6 @@ struct AuditedGap {
 using AuditedGaps = KeptByBlock<AuditedGap, 16384>;
 
 // The gaps of the reports whose audits stand in carrier, in the order they are paid. The branch of carrier fixes them.
-// No gap comes twice: a list is in strict order, and a block settles one report per range (ticket_unique_from).
 // Null: this node lacks a part of its own history, named in its log.
 inline AuditedGaps::Receipts ReadAuditedGaps(const CCoinsView& view, const CBlockIndex& tip, const CBlockIndex& carrier,
     const NativeRequestHistoryArchive& history, const NativeBlockScienceBudget& budget, const ChainRangePolicy& ranges)
@@ -90,9 +88,8 @@ inline AuditedGaps::Receipts ReadAuditedGaps(const CCoinsView& view, const CBloc
     using namespace compact_gold_audit;
     auto& kept = AuditedGaps::Instance();
     if (auto gaps = kept.Find(carrier.GetBlockHash())) return gaps;
-    const auto missing = [&](std::string_view what) { // once: the node asks again every second
-        static std::atomic<int32_t> told{0};
-        if (told.exchange(carrier.nHeight) != carrier.nHeight) LogError("PGN: the payments due after block %d cannot be read: %s", carrier.nHeight, what);
+    const auto missing = [&](std::string_view what) {
+        LogError("PGN: the payments due after block %d cannot be read: %s", carrier.nHeight, what);
         return AuditedGaps::Receipts{};
     };
     const auto& chain = ranges.Chain();

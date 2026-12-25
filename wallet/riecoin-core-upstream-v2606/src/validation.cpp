@@ -5046,15 +5046,12 @@ void ChainstateManager::PayDueGolds()
 {
     // ProcessNewBlock calls this after each block, these included. What it leaves, the next call finds.
     if (m_paying_golds.exchange(true)) return;
-    const struct Done {
-        std::atomic_bool& paying;
-        ~Done() { paying = false; }
-    } done{m_paying_golds};
-    while (const auto block = m_interrupt ? nullptr : DuePaymentBlock()) {
+    while (const auto block = DuePaymentBlock()) {
         if (ProcessNewBlock(block, /*force_processing=*/true, nullptr)) continue;
         LogError("PGN: the block that pays a due Gold was refused");
         break;
     }
+    m_paying_golds = false;
 }
 
 MempoolAcceptResult ChainstateManager::ProcessTransaction(const CTransactionRef& tx, bool test_accept)
