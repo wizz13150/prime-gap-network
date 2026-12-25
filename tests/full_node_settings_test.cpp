@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <iostream>
 
 static int failures = 0;
