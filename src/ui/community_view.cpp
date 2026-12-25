@@ -38,7 +38,6 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QTabWidget>
-#include <QScrollArea>
 #include <algorithm>
 
 namespace pgn::ui {

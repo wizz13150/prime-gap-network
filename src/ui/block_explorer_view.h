@@ -1394,10 +1394,8 @@ public:
             t.paid=store.paidRosettes(t.number,read);tickets.append(t);}
         return tickets;
     }
-    QList<qint64> goldBlocksOf(const QString& request)const{return rewardStore_&&!rw_.astray?rewardStore_->goldBlocks(request):QList<qint64>{};}
     // Tab 02 shows the Gold merits read here: once it is opened, the read runs even while this view is hidden.
     // Social's Record ranges; nothing before the blocks are read.
-    std::optional<QVector<social::RankedRange>> bestRanges(qint64 from)const{if(!rewardStore_)return {};return rewardStore_->bestRanges(from,100);}
     // The same ranges read beside the interface, by a connection of their own that only reads; answered later on the
     // interface's thread. false: the file could not be read now. A store kept in memory answers at once.
     void readBestRanges(qint64 from,std::function<void(std::optional<QVector<social::RankedRange>>,bool)> done){
@@ -1632,9 +1630,6 @@ private:
     void copyText(QPushButton* button,const QString& text){if(text.isEmpty())return;QApplication::clipboard()->setText(text);if(button->property("pgn_copied").toBool())return;button->setProperty("pgn_copied",true);const auto before=button->text();const int width=button->minimumWidth();button->setMinimumWidth(button->width());button->setText("Copied ✓");
         QTimer::singleShot(1300,button,[button,before,width]{button->setText(before);button->setMinimumWidth(width);button->setProperty("pgn_copied",false);});}
 public:
-    void showAllRewards(){setRewardsMineOnly(false);setQuery({},{},{});}
-    void showBlocks(){openPage(BlocksPage);}
-    void showRewards(){openPage(RewardsPage);}
     void setRewardsMineOnly(bool on){
         myMiner_->setChecked(on);allMiners_->setChecked(!on);if(on){queryLabel_.clear();queryScript_.clear();queryTicket_.clear();queryChip_->hide();}
         rewardPage_=0;rewardFacts_={};fillRewards();

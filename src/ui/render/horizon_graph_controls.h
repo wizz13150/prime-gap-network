@@ -12,20 +12,8 @@
 // The original Gapcoin graph controls, shared by every coin workspace.
 namespace HorizonGraphControls {
 // Shared Gapcoin-sized plot; extra height belongs to the central work area.
-inline qreal miningHeight(qreal sceneHeight) {
-    return std::clamp(sceneHeight*.41,qreal(250),qreal(300));
-}
-inline QRectF miningPanel(qreal width,qreal height,qreal minimumTop) {
-    const qreal w=std::min(std::max(qreal(1),width-16),std::clamp((width-56)*.91,qreal(900),qreal(1200)));
-    const qreal h=std::min(miningHeight(height-108),std::max(qreal(1),height-minimumTop-8));
-    return QRectF((width-w)/2,height-h-8,w,h);
-}
 inline QRectF miningRail(qreal width,qreal top,const QRectF& graph) {
     return QRectF(68,top,std::max(qreal(1),width-136),std::max(qreal(62),graph.top()-top-12));
-}
-inline qreal railLineY(const QRectF& rail,int index) {
-    return rail.height()<=80 ? rail.top()+(index?48:27)
-                            : rail.top()+rail.height()*(index?.70:.36);
 }
 inline void drawToggle(QPainter& painter, const QRectF& area,
                        const QString& label, bool selected)
@@ -79,40 +67,6 @@ inline void drawTimeRange(QPainter& painter,const QRectF& rect,int index,bool se
 }
 }
 
-class HorizonTimeRangeSelector final : public QWidget {
-public:
-    explicit HorizonTimeRangeSelector(QWidget* parent=nullptr):QWidget(parent) {
-        setFixedSize(227,41);setCursor(Qt::PointingHandCursor);
-    }
-    void setSelected(int index){if(m_selected==index)return;m_selected=index;update();}
-    int selected() const{return m_selected;}
-    void setSelectionHandler(std::function<void(int)> callback){m_select=std::move(callback);}
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);
-        for(int i=0;i<int(FrontierTimeRangePresetCount);++i)
-            HorizonGraphControls::drawTimeRange(painter,HorizonGraphControls::timeRangeButton(i),i,m_selected==i);
-    }
-    void mousePressEvent(QMouseEvent* event) override {
-        if(event->button()==Qt::LeftButton)for(int i=0;i<int(FrontierTimeRangePresetCount);++i)
-            if(HorizonGraphControls::timeRangeButton(i).contains(event->position())) {
-                if(m_select)m_select(i);event->accept();return;
-            }
-        QWidget::mousePressEvent(event);
-    }
-    bool event(QEvent* event) override {
-        if(event->type()==QEvent::ToolTip) {
-            auto* help=static_cast<QHelpEvent*>(event);
-            for(int i=0;i<int(FrontierTimeRangePresetCount);++i)
-                if(HorizonGraphControls::timeRangeButton(i).contains(help->pos())) {
-                    QToolTip::showText(help->globalPos(),HorizonGraphControls::timeRangeTooltip(i),this);return true;
-                }
-        }
-        return QWidget::event(event);
-    }
-private:
-    int m_selected{-1};std::function<void(int)> m_select;
-};
 
 class HorizonGraphToggleButton : public QPushButton {
 public:

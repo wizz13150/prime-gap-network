@@ -31,31 +31,3 @@ inline bool FrontierProofRevisionDominates(std::string_view previous,
     return static_cast<int>(FrontierProofStateRank(incoming)) >
         static_cast<int>(FrontierProofStateRank(previous));
 }
-
-struct FrontierPhysicalGapIdentity {
-    std::string runId;
-    std::string leftIndex;
-    std::string rightIndex;
-    std::string leftEndpoint;
-    std::string rightEndpoint;
-    std::string candidateId;
-};
-
-inline bool FrontierSamePhysicalGap(const FrontierPhysicalGapIdentity& left,
-                                    const FrontierPhysicalGapIdentity& right)
-{
-    const bool sameEndpoints = !left.leftEndpoint.empty() && !left.rightEndpoint.empty() &&
-        left.leftEndpoint == right.leftEndpoint && left.rightEndpoint == right.rightEndpoint;
-    if (sameEndpoints) return true;
-
-    // Global indices are only meaningful inside the producer run that owns
-    // them.  Endpoints and stable candidate ids, on the other hand, identify
-    // the same mathematical gap even when it is mirrored, verified, or
-    // replayed through another telemetry stream.
-    if (left.runId.empty() || left.runId != right.runId) return false;
-    const bool sameIndices = !left.leftIndex.empty() && !left.rightIndex.empty() &&
-        left.leftIndex == right.leftIndex && left.rightIndex == right.rightIndex;
-    const bool sameCandidate = !left.candidateId.empty() &&
-        left.candidateId == right.candidateId;
-    return sameIndices || sameCandidate;
-}

@@ -2,7 +2,6 @@
 
 #include "update/code_file_digest.h"
 #include <QDir>
-#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>

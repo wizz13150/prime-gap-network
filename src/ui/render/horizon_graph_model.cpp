@@ -12,12 +12,6 @@
 
 namespace {
 
-constexpr qint64 kMinuteMs = 60LL * 1000LL;
-constexpr qint64 kHourMs = 60LL * kMinuteMs;
-constexpr qint64 kDayMs = 24LL * kHourMs;
-constexpr qint64 kWeekMs = 7LL * kDayMs;
-constexpr qint64 kMonthMs = 30LL * kDayMs;
-
 QString lower(QStringView value)
 {
     return value.toString().trimmed().toLower();
@@ -202,16 +196,6 @@ void inferBounds(const QVector<FrontierGraphEvent>& events,
     }
 }
 
-void configureBounds(const FrontierGraphQuery& query, LodAccumulator* accumulator)
-{
-    if (query.axis == FrontierGraphXAxis::Time && query.maxTimeMs > query.minTimeMs) {
-        accumulator->setBounds(query.minTimeMs, query.maxTimeMs);
-    } else if (query.axis == FrontierGraphXAxis::Length && query.maxLength > query.minLength) {
-        accumulator->setBounds(static_cast<double>(query.minLength),
-                               static_cast<double>(query.maxLength));
-    }
-}
-
 bool inQuery(const FrontierGraphEvent& event, const FrontierGraphQuery& query)
 {
     if (query.axis == FrontierGraphXAxis::Time) {
@@ -225,22 +209,6 @@ bool inQuery(const FrontierGraphEvent& event, const FrontierGraphQuery& query)
 }
 
 } // namespace
-
-QString FrontierGraphRangeLabel(FrontierGraphRange range)
-{
-    for (const FrontierGraphRangePreset& preset : FrontierGraphRangePresets()) {
-        if (preset.range == range) return QString::fromLatin1(preset.label);
-    }
-    return QStringLiteral("All");
-}
-
-std::optional<qint64> FrontierGraphRangeDurationMs(FrontierGraphRange range)
-{
-    for (const FrontierGraphRangePreset& preset : FrontierGraphRangePresets()) {
-        if (preset.range == range) return preset.durationMs;
-    }
-    return std::nullopt;
-}
 
 FrontierGraphStatus FrontierClassifyGraphStatus(QStringView status,
                                                 QStringView networkOutcome)

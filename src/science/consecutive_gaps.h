@@ -29,7 +29,6 @@ namespace pgn::science::consecutive {
 inline constexpr int MaxGap = 72;      // gap matrix: gaps 2 .. 72
 inline constexpr int Bins = MaxGap / 2;
 inline constexpr int MaxTripleGap = 36;  // triplets: gaps 2 .. 36 each
-inline constexpr int TripleBins = MaxTripleGap / 2;
 inline constexpr std::array<int, 3> Moduli = {3, 4, 10};
 inline constexpr std::uint64_t DefaultSeed = 20261209;
 inline constexpr std::uint64_t DefaultWidth = 10000000;
