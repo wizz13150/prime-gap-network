@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 // Rewards of the block explorer: the reading of read_awards (horizon_range_awards.py) on synthetic coinbases.
 // Two Gold blocks: the first publishes three rosette claims, the second pays them from the pots of their colours.
 #include "header_fit.h"
@@ -306,6 +307,14 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      const auto two=store.settled(2);require(two.size()==1&&two[0].report.ticketNumber=="9"&&two[0].report.auditors==QStringList{"bb","aa"}&&two[0].paid==QList<int>{2,0,1,0},"a settled ticket lost its auditors or what it was paid");
      require(store.ticketSettled("8").size()==1&&store.ticketSettled("8")[0].report.auditors==QStringList{"aa","aa"}&&store.ticketSettled("").isEmpty(),"the report of a ticket is not found by its number");
      const auto who=store.miners(3);require(who.size()==2&&who[0].owner=="aa"&&who[0].last100==2&&who[0].golds==2&&who[0].first==1&&who[0].last==3&&who[0].rosettes==2&&who[0].coins==250&&who[1].last1000==1,"the shares of the miners are wrong");
+     // The sheet of a miner says what the ranking of the chain says, whichever way its key is given.
+     {const auto id=QString::fromLatin1(QCryptographicHash::hash(QByteArray::fromHex("aa"),QCryptographicHash::Sha256).toHex());
+      const auto known=store.career(id,{}),named=store.career("none",{"aa"}),stranger=store.career("none",{});const auto figures=store.figures("aa",3);
+      require(known&&named&&stranger&&stranger->golds==0&&stranger->days.isEmpty(),"a miner the chain never paid was given Golds");
+      require(known->golds==2&&named->golds==2&&known->last100==2&&known->golds==figures.golds.size()&&known->longest==figures.streak&&known->tip==3,"the sheet of a miner and the ranking count two different things");
+      int counted=0;for(const auto& day:known->days)counted+=day.second;require(counted==2,"the graph of a miner lost a Gold");
+      require(known->recent.size()==2&&known->recent[0].height==3&&known->recent[1].height==1&&known->streak==1,"the last Golds of a miner are not the newest first");
+      require(std::isnan(figures.best)==std::isnan(known->best.merit)&&(std::isnan(figures.best)||figures.best==known->best.merit),"the best Gold of a miner is not the one of the ranking");}
      const auto best=store.bestGolds(0,2);require(best.size()==2&&best[0].gold.height==1&&std::isnan(best[0].before)&&best[1].gold.height==2&&std::abs(best[1].before-28.5)<1e-9&&store.bestGolds(2,5).size()==1,"the best Golds are not in order");
      { // 25 October 2026 lasts 25 hours in Paris: half past midnight and half past eleven at night are the same day.
       const QTimeZone paris("Europe/Paris");require(paris.isValid(),"the time zones of this computer are missing");Store days;require(days.open({},genesis,"policy")&&days.add(block(1,1792881000LL,{award(K::Gold,"aa","1",100,1)}),28*65536,"l")&&days.add(block(2,1792967400LL,{award(K::Gold,"aa","2",100,2)}),28*65536,"l"),"fixture days");

@@ -4,6 +4,7 @@
 #pragma once
 #include "ui/audit_assignment_display.h"
 #include "ui/loading_outline.h"
+#include "ui/refresh_button.h"
 #include "ui/audit_status_presentation.h"
 #include "ui/position_range_item.h"
 #include "wallet/core_runtime.h"
@@ -426,7 +427,8 @@ public:
         auto* controls = new QHBoxLayout;
         previous_ = new QPushButton("Previous reports");
         next_ = new QPushButton("Next reports");
-        auto* reload = new QPushButton("Refresh audits");
+        auto* reload = new QPushButton("Refresh");
+        dressRefreshButton(reload);
         previous_->setObjectName("pgn-audit-previous");
         next_->setObjectName("pgn-audit-next");
         reload->setObjectName("pgn-audit-refresh");
