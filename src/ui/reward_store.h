@@ -31,7 +31,7 @@ public:
     static constexpr qint64 JournalBytes=4*1024*1024;  // the journal is moved into the file from this length on
     // Golds, rosettes (Silver, Bronze, Rust) and audit pay, as the Rewards table filters them.
     enum class Group { All=-1,Golds,Rosettes,Audits };
-    static Group groupOf(Kind kind){return kind==Kind::Gold||kind==Kind::Quadrigantium?Group::Golds:kind==Kind::Audit?Group::Audits:Group::Rosettes;}
+    static constexpr Group groupOf(Kind kind){return kind==Kind::Gold||kind==Kind::Quadrigantium?Group::Golds:kind==Kind::Audit?Group::Audits:Group::Rosettes;}
     struct Filter { QString owner,ticket;Group group{Group::All}; };
     struct Totals { qint64 gold{},rosette{},audit{};qint64 golds{},rosettes{},audits{}; qint64 rows()const{return golds+rosettes+audits;} };
     struct Last { int height{};QString hash;QByteArray ledger; };
