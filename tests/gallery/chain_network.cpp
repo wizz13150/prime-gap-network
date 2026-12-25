@@ -155,7 +155,14 @@ Scene* coverage()
     auto after = scientificCoveragePresentation(node.page());
     after.countRange(49);
     auto* scene = surface(banner, {1060, CoverageBanner::BandHeight});
-    scene->play([banner, after] { banner->present(after); }, 1200);
+    // Tickets 32 to 57: 41 and 44 are missing, then 41 is confirmed, with 50 and 52.
+    CoverageBanner::Piece piece{32, {}, {}};
+    for (int number = 32; number < 58; ++number) {
+        const bool was = number < 41 || number == 42 || number == 43 || (number > 44 && number < 49);
+        piece.was.append(was);
+        piece.now.append(was || number == 41 || number == 50 || number == 52);
+    }
+    scene->play([banner, after, piece] { banner->tell(piece); banner->present(after); }, CoverageBanner::PieceMs + 400);
     return scene;
 }
 

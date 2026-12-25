@@ -322,7 +322,7 @@ private:
         const QPointF lens = lens_();
         const auto line = landing();
         QRegion next;
-        if (time < Leave + 300) next += QRectF(lens.x() - 76, lens.y() - 76, 152, 152).toAlignedRect() | words(lens).first.adjusted(-2, -2, 2, 2).toAlignedRect();
+        if (time < Leave + 300) next += QRectF(lens.x() - 76, lens.y() - 76, 152, 152).toAlignedRect() | words(lens).first.adjusted(-8, -8, 8, 10).toAlignedRect();
         if (time >= Leave && time < Land + 60) {
             const auto [at, size] = flight(time, lens, line);
             const auto tail = flight(std::max<qreal>(Leave, time - 200), lens, line).first;

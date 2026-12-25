@@ -91,6 +91,10 @@ protected:
                 const int turn = wrong ? total - bad + (k == 2 ? counts.watch : 0) : before;
                 const double from = turn * pace + (wrong ? LastMs : 0), u = fill_.moving() ? motion::part(ms, from, from + part.first * pace + ArcMs) : 1;
                 if (!wrong) before += part.first;
+                if (wrong && !running_ && u < 1) { // said above already: its place is shown at once, its light comes last
+                    p.setPen(QPen(motion::faded(part.second, .5), 9, Qt::SolidLine, Qt::FlatCap));
+                    p.drawArc(box, start, span);
+                }
                 p.setPen(QPen(part.second, wrong ? 9 + 3 * motion::bump(u, 0, 1) : 9, Qt::SolidLine, Qt::FlatCap));
                 if (u > 0) p.drawArc(box, start, u < 1 ? int(span * u) : span);
                 if (u > 0 && u < 1) { // the head of the ring while it fills
@@ -235,6 +239,7 @@ public:
             l->setContentsMargins(8, 5, 8, 5);
             auto* name = new QLabel(pgn::diagnostics::checkGroupName(g));
             name->setStyleSheet("color:#8fb9bd;font-size:11px;");
+            name->setContentsMargins(0, 0, 16, 0);  // the check mark is drawn there
             auto* value = new QLabel;
             value->setObjectName("pgn-doctor-strip-value-" + groupKey(g));
             value->setWordWrap(true);  // the counts are words now ("2 of 4 OK · 1 problem"): two lines in a narrow card

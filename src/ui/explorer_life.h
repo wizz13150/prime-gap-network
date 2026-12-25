@@ -458,6 +458,22 @@ private:
         for (const auto& l : lanes_) if (l.owner == owner) return {l.box.right(), l.box.center().y()};
         return lanes_.isEmpty() || !lanes_.last().more ? QPointF(left_.right(), left_.center().y()) : QPointF(lanes_.last().box.right(), lanes_.last().box.center().y());
     }
+    // A ticket that comes into its column: a new one, or one of several that change stage together.
+    bool arrives(int i) const
+    {
+        const auto change = changed_.constFind(life_.tickets[i].number);
+        return change != changed_.cend() && (change->isEmpty() || (changed_.size() > 1 && columnOf(*change) != columnOf(life_.tickets[i].stage)));
+    }
+    // How much of a ticket is seen while several change place together.
+    double seen(int i) const
+    {
+        const auto from = stood_.constFind(life_.tickets[i].number);
+        if (!news_.moving() || changed_.size() < 2 || from == stood_.cend() || arrives(i)) return 1;
+        const auto way = from->topLeft() - cells_[i].topLeft();
+        const double u = newsTime() / double(PlaceMs);
+        return std::abs(way.x()) + std::abs(way.y()) < 1 ? 1 : u < Leaves ? 1 - motion::soft(u / Leaves) : motion::soft(motion::part(u, Leaves, .65));
+    }
+    static constexpr double Leaves = .3;
     // The place a ticket of the block being built is drawn at, now.
     QRectF standing(int i) const
     {
@@ -466,6 +482,10 @@ private:
         if (!news_.moving() || from == stood_.cend() || to.isEmpty()) return to;
         const double u = motion::eased(motion::standard(), newsTime() / double(PlaceMs));
         const auto was = from.value();
+        if (changed_.size() > 1) {
+            // Several at once would cross each other: each one leaves its place and comes back in the new one.
+            return newsTime() < PlaceMs * Leaves && !arrives(i) ? was : to;
+        }
         // It hops over the others when it changes column.
         const double hop = std::abs(was.left() - to.left()) > to.width() && changed_.contains(life_.tickets[i].number) ? 10 * std::sin(M_PI * u) : 0;
         return {motion::between(was.left(), to.left(), u), motion::between(was.top(), to.top(), u) - hop, motion::between(was.width(), to.width(), u), motion::between(was.height(), to.height(), u)};
@@ -577,6 +597,14 @@ private:
     void drawSides(QPainter& p, int t)
     {
         if (life_.live) {
+            for (const auto& l : lanes_) drawLane(p, l, t);
+            for (const auto& r : payees_) drawPayee(p, r, t);
+            return;
+        }
+        // While something moves there, a picture kept for one frame would cost more than it saves.
+        const auto within = [t](int from, int to) { return t > from && t < to; };
+        if (within(GoldAt - 250, GoldAt + 450) || std::any_of(payees_.cbegin(), payees_.cend(), [&](const auto& r) { return within(r.paidAt, r.paidAt + 700); })) {
+            sides_ = {};
             for (const auto& l : lanes_) drawLane(p, l, t);
             for (const auto& r : payees_) drawPayee(p, r, t);
             return;
@@ -718,6 +746,7 @@ private:
             if (r.isEmpty() || t >= ticketAt_[i] + TicketMs) continue;
             material::well(p, r.adjusted(.5, .5, -.5, -.5), std::min(5., r.width() / 4));
         }
+        drawComing(p, t); // behind those that have landed: their numbers stay readable
         for (int i = 0; i < cells_.size(); ++i) if (!cells_[i].isEmpty() && t >= ticketAt_[i] + TicketMs) drawCell(p, i, t);
         // What it holds so far, in the words of the final picture.
         const int n = int(life_.tickets.size());
@@ -779,8 +808,8 @@ private:
         const int done = std::max(checkedAt_[i][0], checkedAt_[i][1]);
         material::gleam(p, r, 5, QColor("#d8fff3"), motion::part(t, done + 40, done + 520), .42);
     }
-    // Everything on its way at this instant of the film.
-    void drawFlights(QPainter& p, int t) const
+    // The tickets on their way to the block at this instant of the film.
+    void drawComing(QPainter& p, int t) const
     {
         if (t >= Whole) return;
         const double seconds = t / 1000.;
@@ -800,6 +829,12 @@ private:
             drawTicket(p, card, life_.tickets[i].number, stageColor("pending_audits"), 0, 0, false, false);
             p.restore();
         }
+    }
+    // The audits, the Gold and the coins on their way.
+    void drawFlights(QPainter& p, int t) const
+    {
+        if (t >= Whole) return;
+        const double seconds = t / 1000.;
         for (int k = 0; k < audits_.size(); ++k) {
             const auto& a = audits_[k];
             const double u = double(t - a.at) / AuditMs;
@@ -926,12 +961,25 @@ private:
             if (cells_[i].isEmpty() || (change != changed_.cend()) != told) continue;
             const auto r = standing(i);
             const bool hollow = one.stage == "reserved" || one.stage == "audits_assigned", lit = hover_ == "t" + one.number;
-            if (!told || !news_.moving()) { stamp(p, r, one.number, stageColor(one.stage), one.passed > 0, one.passed > 1, hollow, lit); continue; }
-            const double u = motion::eased(motion::standard(), ms / double(PlaceMs));
+            if (!told || !news_.moving()) {
+                p.setOpacity(seen(i));
+                stamp(p, r, one.number, stageColor(one.stage), one.passed > 0, one.passed > 1, hollow, lit);
+                p.setOpacity(1);
+                continue;
+            }
+            const bool fresh = arrives(i);
+            const auto left = stood_.constFind(one.number);
+            if (fresh && left != stood_.cend() && ms < PlaceMs * Leaves) {
+                // It fades from the column it leaves before it comes into the next one.
+                p.setOpacity(1 - motion::soft(ms / (PlaceMs * Leaves)));
+                stamp(p, left.value(), one.number, stageColor(*change), one.passed > 0, one.passed > 1, *change == "reserved" || *change == "audits_assigned", false);
+                p.setOpacity(1);
+                continue;
+            }
+            const double u = motion::eased(motion::standard(), fresh && changed_.size() > 1 ? motion::part(ms, PlaceMs * .5, PlaceMs) : ms / double(PlaceMs));
             const auto color = !change->isEmpty() ? motion::between(stageColor(*change), stageColor(one.stage), u) : stageColor(one.stage);
-            const bool fresh = change->isEmpty();
             motion::drawGlow(p, r.center(), r.width() * .7 + 6, color, .5 * motion::bump(ms, 0, NewsMs));
-            p.setOpacity(fresh ? u : 1.);
+            p.setOpacity(fresh ? u : seen(i));
             material::shadow(p, fresh ? r.translated(0, -14 * (1 - u)) : r, 5, 9 * motion::bump(ms, 0, PlaceMs));
             drawTicket(p, fresh ? r.translated(0, -14 * (1 - u)) : r, one.number, color, one.passed > 0, one.passed > 1, hollow, lit);
             p.setOpacity(1);

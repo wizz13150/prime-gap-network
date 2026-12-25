@@ -222,7 +222,8 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
     balanceHint_->setStyleSheet(WalletHintStyle());
     balanceHint_->setWordWrap(true);
     sumsBox->addWidget(balanceHint_);
-    sumsBox->addStretch();
+    // Where the cause of a change is written, under the figures: always there, so that nothing moves when it comes.
+    sumsBox->addItem(new QSpacerItem(0, WalletBalanceCause::Line + 4, QSizePolicy::Minimum, QSizePolicy::Expanding));
     auto* row = new QHBoxLayout;
     row->setSpacing(8);
     for (int i = 1; i < 3; ++i) {
@@ -247,6 +248,7 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
     sumsBox->addLayout(row);
     for (int i = 0; i < 3; ++i) rolls_[i] = new WalletRoll(balances_[i]);
     cause_ = new WalletBalanceCause(balances_[0]);
+    cause_->floor = [this] { return balanceHint_->isVisible() ? balanceHint_->y() : pendingCaption_->y(); };
     cause_->nameOf = [this](const QJsonObject& entry) {
         const auto* contact = book_.find(withPayee(entry).value("address").toString());
         return contact ? contact->name : QString{};

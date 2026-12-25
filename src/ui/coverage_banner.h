@@ -9,6 +9,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QToolTip>
+#include <QVector>
 namespace pgn::ui {
 // The band on top of Network work (Alex, 20 Dec 2026): the whole domain, one box per bit length, then the range under
 // way, then the ticket counters. Without a verified summary it stays a plain label that says so.
@@ -53,6 +54,13 @@ public:
     // Laid over its figure: one click opens the first missing ticket in the table (24 Dec 2026).
     QPushButton* const openFirst=new QPushButton(this);
     QString firstMissing()const{return coverage_.available?coverage_.firstMissing:QString{};}
+    // The first missing ticket is confirmed (24A, the missing piece): the tickets around it, one box each, as the node gave
+    // them before and now. Their boxes take the place of the bar while its piece falls in and the front glides over all
+    // that was done already, up to the next hole.
+    struct Piece{qint64 first{};QVector<bool> was,now;};
+    static constexpr int PieceMs=3600;
+    void tell(const Piece& piece){told_=piece;}
+    bool telling()const{return story_&&motion_.moving();}
     explicit CoverageBanner(QWidget* parent=nullptr):QLabel(parent){
         setFixedHeight(BandHeight);setAlignment(Qt::AlignCenter);setText("The progress of the search shows here as soon as the node gives it");
         motion_.onStep=[this]{if(!motion_.moving())update();else if(!pace_.skip(motion_))update(movingPart());};
@@ -66,10 +74,16 @@ public:
         const bool sameRange=coverage.rangeStart==coverage_.rangeStart&&coverage_.rangeTickets>=0;
         const bool grew=coverage_.available&&coverage.available&&(coverage.confirmedTickets>coverage_.confirmedTickets||(sameRange&&coverage.rangeTickets>coverage_.rangeTickets));
         const bool same=coverage_.available&&coverage.available&&coverage.confirmedTickets==coverage_.confirmedTickets&&coverage.firstMissing==coverage_.firstMissing&&coverage.rangeStart==coverage_.rangeStart&&coverage.rangeTickets==coverage_.rangeTickets;
-        if(!same)motion_.finish();
+        if(!same){motion_.finish();story_=false;}
         if(grew){before_=coverage_;if(!sameRange||coverage.rangeDone<before_.rangeDone)before_.rangeDone=coverage.rangeDone;}
+        const auto told=std::exchange(told_,Piece{});
+        if(grew&&told.first>0&&told.was.size()==told.now.size()&&!told.now.isEmpty()){
+            const auto from=before_.firstMissing.toLongLong(),to=coverage.firstMissing.toLongLong();
+            story_=to>from&&from>=told.first&&from<told.first+told.now.size()&&told.now[from-told.first];
+            if(story_)piece_=told;
+        }
         coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);placeFirst();update();
-        if(grew)motion_.play(Glide,QEasingCurve::Linear);
+        if(grew)motion_.play(length(),QEasingCurve::Linear);
     }
     // What each part shows, in plain words and nothing else (Alex, 20 Dec 2026).
     QString explain(int x)const{
@@ -100,16 +114,15 @@ protected:
                 rule(range-Gap/2);
                 if(counters){
                     rule(tickets-Gap/2);
-                    const double rolled=motion::part(motion_.at()*Glide,0,Roll);
-                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink,const QString& old){
+                    const auto cell=[&](int x,const QString& title,const QString& value,const char* ink,const QString& old,double rolled){
                         // A billion tickets fits at full size; beyond, the figure shrinks rather than being cut (Alex, 20 Dec 2026).
                         int size=25;while(size>11&&wide(figure(size),value)>counters/2-14)--size;
                         put(p,x,HeadLine,title,heading(),ink);
                         if(rolled>=1||old==value){put(p,x,52,value,figure(size),Bright);return;}
                         p.setFont(figure(size));const QFontMetricsF metrics(p.font());
                         motion::rollText(p,QRectF(x,52-metrics.ascent(),counters/2,metrics.height()),old,value,rolled,QColor(Bright));};
-                    cell(tickets,"CONFIRMED TICKETS",QString::number(coverage_.confirmedTickets),Title,QString::number(before_.confirmedTickets));
-                    cell(tickets+counters/2,"FIRST MISSING TICKET",coverage_.firstMissing,"#f3c66b",before_.firstMissing);
+                    cell(tickets,"CONFIRMED TICKETS",QString::number(coverage_.confirmedTickets),Title,QString::number(before_.confirmedTickets),turned(FillAt));
+                    cell(tickets+counters/2,"FIRST MISSING TICKET",coverage_.firstMissing,"#f3c66b",before_.firstMissing,turned(ThereAt));
                 }
                 return;
             }
@@ -121,9 +134,43 @@ private:
     ScientificCoveragePresentation before_;motion::Motion motion_{this};motion::Pace pace_;
     // The bar of the window until it stands, and the two counters while their digits roll.
     QRegion movingPart()const{
-        const auto at=places();QRegion part(at.range-2,BarTop-4,at.right+4,BarHeight+8);
-        if(at.counters&&motion_.at()*Glide<Roll+80)part+=QRect(at.tickets,HeadLine+6,at.counters,height()-HeadLine-8);
+        const auto at=places();const double ms=motion_.at()*length();
+        QRegion part(at.range-6,BarTop-6,at.right+12,story_?height()-BarTop+4:BarHeight+12);
+        const auto rolls=[&](int from){return story_?ms>from-40&&ms<from+Roll+80:ms<Roll+80;};
+        if(at.counters&&rolls(FillAt))part+=QRect(at.tickets,HeadLine+6,at.counters/2,height()-HeadLine-8);
+        if(at.counters&&rolls(ThereAt))part+=QRect(at.tickets+at.counters/2,HeadLine+6,at.counters/2,height()-HeadLine-8);
         return part;
+    }
+    static constexpr int FillAt=620,LeaveAt=1350,ThereAt=2100; // the piece falls in, the front leaves, the front is there
+    Piece told_,piece_;bool story_{};
+    int length()const{return story_?PieceMs:Glide;}
+    double turned(int from)const{return motion::part(motion_.at()*length(),story_?from:0,(story_?from:0)+Roll);}
+    // The boxes of the tickets around the piece, over the place of the bar.
+    void drawPiece(QPainter& p,int x,int width,double ms)const{
+        const int n=int(piece_.now.size());const auto from=before_.firstMissing.toLongLong()-piece_.first,to=std::min<qint64>(coverage_.firstMissing.toLongLong()-piece_.first,n);
+        const double step=double(width+2)/n;const QColor amber("#f3c66b"),mint("#69efc5"),done("#2aa587"),pale("#e6fff6");
+        const double front=motion::between(double(from),double(to),motion::eased(motion::standard(),motion::part(ms,LeaveAt,ThereAt+150)));
+        for(int i=0;i<n;++i){
+            const QRectF box(x+i*step+.5,BarTop+.5,std::max(1.,step-3),BarHeight-1);const auto shape=rounded(box,2.5);
+            p.fillPath(shape,QColor("#0a2c33"));
+            const bool piece=i==from;
+            const double u=!piece_.now[i]?0:piece_.was[i]&&!piece?1:motion::soft(motion::part(ms,FillAt,FillAt+420));
+            if(u>0){
+                // It lights up where the front goes over it.
+                const double near=ms>LeaveAt&&ms<ThereAt+400?std::max(0.,1-std::abs(front-i-.5)/2.2):0,fresh=piece_.was[i]&&!piece?0:1-motion::part(ms,ThereAt,ThereAt+700);
+                const QRectF full(box.left(),box.bottom()-box.height()*u,box.width(),box.height()*u);
+                const auto ink=motion::between(motion::between(done,mint,fresh),pale,.7*near);
+                QLinearGradient light(full.topLeft(),full.bottomLeft());light.setColorAt(0,motion::between(ink,pale,.18));light.setColorAt(1,ink.darker(116));
+                p.save();p.setClipPath(shape,Qt::IntersectClip);p.fillRect(full,light);p.restore();
+            }
+            if(u<1){QPen edge(motion::faded(amber,(piece||i==to?.95:.42)*(1-u)),1);p.setPen(edge);p.setBrush(Qt::NoBrush);p.drawPath(shape);}
+            if(piece)motion::drawGlow(p,box.center(),22,mint,.95*motion::bump(ms,FillAt+120,FillAt+1000));
+        }
+        const double at=x+front*step-1;
+        motion::drawGlow(p,{at,BarTop+BarHeight/2.},15,amber,.55+.4*motion::bump(ms,ThereAt-100,ThereAt+700));
+        QLinearGradient line(0,BarTop-5,0,BarTop+BarHeight+5);line.setColorAt(0,motion::faded(amber,.2));line.setColorAt(.5,QColor("#ffe2a0"));line.setColorAt(1,motion::faded(amber,.2));
+        p.fillRect(QRectF(at-1,BarTop-5,2,BarHeight+10),line);
+        facts(p,x,width,{"Ticket",QString::number(piece_.first)},{"First missing",ms<ThereAt+Roll/2?before_.firstMissing:coverage_.firstMissing},{"to",QString::number(piece_.first+n-1)});
     }
     void placeFirst(){
         const auto at=places();const auto number=firstMissing();const bool shown=at.counters&&!number.isEmpty();
@@ -165,20 +212,27 @@ private:
     void drawRange(QPainter& p,int x,int width)const{
         const auto& c=coverage_;
         head(p,x,width,"CURRENT WINDOW","",c.rangePercent);
+        if(telling()){
+            const double ms=motion_.at()*PieceMs,boxes=std::min(motion::part(ms,140,340),1-motion::part(ms,PieceMs-360,PieceMs-180));
+            if(boxes>0){p.save();p.setOpacity(boxes);drawPiece(p,x,width,ms);p.restore();return;}
+            p.setOpacity(ms<200?1-motion::part(ms,0,140):motion::part(ms,PieceMs-180,PieceMs));
+        }
         const QRectF bar(x+.5,BarTop+.5,width-1,BarHeight-1);const auto shape=rounded(bar,BarHeight/2.0);
         p.fillPath(shape,QColor("#0a2c33"));
         static const auto curve=motion::standard();
         const double shown=motion_.moving()?motion::between(before_.rangeDone,c.rangeDone,motion::eased(curve,motion_.at())):c.rangeDone;
         if(shown>0){
-            const QRectF done(bar.left(),bar.top(),std::max<double>(BarHeight,bar.width()*shown),bar.height());
+            // As long as the work is; four pixels at least, so that the first tickets are seen.
+            const QRectF done(bar.left(),bar.top(),std::max(4.,bar.width()*std::min(1.,shown)),bar.height());
             QLinearGradient light(done.topLeft(),done.topRight());light.setColorAt(0,QColor("#1c7f70"));light.setColorAt(1,QColor("#69efc5"));
-            p.fillPath(rounded(done,BarHeight/2.0),light);
+            p.save();p.setClipPath(shape,Qt::IntersectClip);p.fillRect(done,light);
             // The light falls on the part just won.
             if(motion_.moving()&&before_.rangeDone<c.rangeDone){
-                p.save();p.setClipPath(shape);motion::drawGlow(p,{done.right()-4,done.center().y()},26,QColor("#d9fff1"),.9*motion::bump(motion_.at(),0,1));p.restore();}
+                motion::drawGlow(p,{done.right(),done.center().y()},26,QColor("#d9fff1"),.9*motion::bump(motion_.at(),0,1));}
+            p.restore();
         }
         p.setPen(QColor("#1b555c"));p.setBrush(Qt::NoBrush);p.drawPath(shape);
-        facts(p,x,width,{"From",c.rangeFrom},{"Tickets",QString("%1 / %2").arg(c.rangeTickets<0?QString("\u2026"):QString::number(c.rangeTickets)).arg(c.rangeTotal)},{"To",c.rangeTo});
+        facts(p,x,width,{"From",c.rangeFrom},{"Tickets",QString("%1 / %2").arg(c.rangeTickets<0?QString("\u2026"):QString::number(c.rangeTickets)).arg(c.rangeTotal)},{"To",c.rangeTo});p.setOpacity(1);
     }
 };
 }

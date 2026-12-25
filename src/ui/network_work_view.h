@@ -897,25 +897,71 @@ private:
             if(kept.size()==4&&kept[0]==genesis&&kept[1]==block)window_={kept[1],kept[2],kept[3].toLongLong()};
         }
         const bool known=window_.block==block&&window_.start==coverage.rangeStart,asked=windowAsked_==block+coverage.rangeStart;
+        // The count of this very block is on its way: the band keeps its last numbers until it is there.
+        if(asked&&coverage.available&&!coverage_->firstMissing().isEmpty())return;
         if(!coverage.available||!windowReader_||known||asked){showBand(coverage);return;}
         if(coverage_->firstMissing().isEmpty())showBand(coverage);
         const auto ask=block+coverage.rangeStart;windowAsked_=ask;const QPointer<NetworkWorkView> guard(this);
-        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,ask,coverage,genesis,block](QJsonObject value,QString error){
+        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,ask,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
             if(!guard||guard->windowAsked_!=ask)return;
             guard->windowAsked_.clear();
             if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,genesis,coverage.rangeStart,coverage.rangeEnd,1);
-            if(error.isEmpty()){
+            // A count that failed: the other figures go on beside the last one. A count made at a newer block than the page
+            // would say more tickets than they do: the band keeps its last numbers, once, and the next page asks again.
+            const bool exact=error.isEmpty()&&value.value("bestblockhash").toString()==block;
+            const bool kept=!exact&&guard->window_.start==coverage.rangeStart&&guard->window_.tickets>=0;
+            if(kept&&error.isEmpty()&&!std::exchange(guard->windowHeld_,true))return;
+            if(exact)guard->windowHeld_=false;
+            if(error.isEmpty()&&!kept){
                 const auto tickets=value.value("totals").toObject().value("audits_passed").toObject().value("tickets").toInteger(-1);
-                // Counted at a newer block: shown, and asked again with the next page.
-                const bool exact=value.value("bestblockhash").toString()==block;
                 guard->window_={exact?block:QString("-"),coverage.rangeStart,tickets};
                 if(exact)QSettings().setValue(WindowKey,QStringList{genesis,block,coverage.rangeStart,QString::number(tickets)});
             }
-            guard->showBand(coverage);
+            guard->tellPiece(coverage,where,genesis);
         });
     }
+    // The tickets around the first missing one, one by one (24A). Read again at each block, so that the day it is confirmed
+    // the band shows what was done before and what is done now. Without them the band only slides its bar.
+    struct Around{QString genesis;qint64 first{},missing{};pgn::wallet::AtlasInteger start,width;QVector<bool> done;};
+    static constexpr int AroundTickets=26,AroundBefore=9;
+    static std::optional<Around> aroundFirst(const QJsonObject& coverage,const QString& genesis,qint64 missing){
+        try{
+            Around at;at.genesis=genesis;at.missing=missing;at.width=pgn::wallet::atlasInteger(coverage.value("range_width"));
+            const auto end=pgn::wallet::atlasInteger(coverage.value("contiguous_end"));if(missing<1||at.width<=0)return {};
+            const auto before=std::min<qint64>(AroundBefore,missing-1);at.first=missing-before;at.start=end-at.width*before;return at;
+        }catch(const std::exception&){return {};}
+    }
+    void readAround(const Around& at,std::function<void(QVector<bool>)> give){
+        const auto text=[](const pgn::wallet::AtlasInteger& n){return QString::fromStdString(n.str());};
+        const auto start=text(at.start),end=text(at.start+at.width*AroundTickets);const QPointer<NetworkWorkView> guard(this);
+        windowReader_(start,end,AroundTickets,[guard,at,start,end,give=std::move(give)](QJsonObject value,QString error){
+            if(!guard)return;
+            if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,at.genesis,start,end,AroundTickets);
+            QVector<bool> done;
+            if(error.isEmpty())for(const auto& one:value.value("bins").toArray()){
+                const auto box=one.toObject();if(pgn::wallet::atlasInteger(box.value("end"))-pgn::wallet::atlasInteger(box.value("start"))!=at.width)break;
+                done.append(box.value("stages").toObject().value("audits_passed").toObject().value("tickets").toInteger()>0);
+            }
+            give(done.size()==AroundTickets?done:QVector<bool>{});
+        });
+    }
+    void tellPiece(const ScientificCoveragePresentation& coverage,const QJsonObject& where,const QString& genesis){
+        const auto turn=++aroundTurn_;const QPointer<NetworkWorkView> guard(this);
+        const auto keep=[guard,turn,where,genesis,missing=coverage.firstMissing.toLongLong()]{
+            const auto at=aroundFirst(where,genesis,missing);if(!guard||!at)return;
+            guard->readAround(*at,[guard,turn,at=*at](QVector<bool> done)mutable{
+                if(guard->aroundTurn_!=turn)return;at.done=std::move(done);guard->around_=std::move(at);});};
+        const auto old=around_;const auto missing=coverage.firstMissing.toLongLong();
+        if(old.done.isEmpty()||old.genesis!=genesis||missing<=old.missing||coverage_->firstMissing().toLongLong()!=old.missing){showBand(coverage);keep();return;}
+        readAround(old,[guard,turn,old,coverage,keep](QVector<bool> done){
+            if(guard->aroundTurn_!=turn)return;
+            if(!done.isEmpty())guard->coverage_->tell({old.first,old.done,done});
+            guard->showBand(coverage);keep();
+        });
+    }
+    Around around_;quint64 aroundTurn_{};
     static constexpr const char* WindowKey="network/window_tickets";
-    WindowCount window_;QString windowAsked_;TicketAtlasView::Reader windowReader_;
+    WindowCount window_;bool windowHeld_{};QString windowAsked_;TicketAtlasView::Reader windowReader_;
     ScientificCoveragePresentation presentCoverage(const QJsonObject& page){
         const auto coverage=scientificCoveragePresentation(page);presentBand(coverage,page);
         // Robert 20 Dec 2026: the ticket bar opens a few tickets before the first missing one, not on the settled history.
