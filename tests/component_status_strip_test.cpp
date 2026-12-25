@@ -140,9 +140,12 @@ int main(int argc,char** argv){
  status->presentPublished(signedCatalog);if(button->swapMotion().moving())return 22;
  auto older=signedCatalog;auto rows=older.value("components").toArray();auto first=rows[0].toObject();first.insert("version","2026.12.30.1");rows[0]=first;older.insert("components",rows);
  status->presentPublished(older);button->swapMotion().hold(200);shoot("maj-disponible");settle();shoot("maj-disponible-fin");
- updates->click();app.processEvents();
- auto* dialog=status->findChild<pgn::ui::ComponentVersionsDialog*>("pgn-component-versions");
+ updates->click();
+ auto* dialog=dynamic_cast<pgn::ui::ComponentVersionsDialog*>(status->findChild<QDialog*>("pgn-component-versions"));
  if(!dialog)return 18;
+ const auto* whatsNew=dialog->findChild<QPushButton*>("pgn-components-whats-new");
+ if(!whatsNew||!whatsNew->isVisible())return 44;
+ app.processEvents();
  const auto bytes=[&](const char* stage,double done,double total){dialog->presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage",stage},{"component",""},{"completed",done},{"total",total}});app.processEvents();};
  bytes("download",4820000,48200000);const int wide=updates->width();if(updates->text()!="Updates · 4.8 of 48.2 MB")return 23;
  settle();if(qAbs(button->shownPart()-.1)>.001)return 24;

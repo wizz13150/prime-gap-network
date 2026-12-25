@@ -1,0 +1,298 @@
+[
+  {
+    "version": "148",
+    "title": "PGN Horizon Beta 148 · Gold Testnet",
+    "date": "2026-12-25",
+    "added": [
+      "Network Work (tab 02) · CURRENT WINDOW shows its 4,000 tickets as boxes, with a line on the first missing ticket.",
+      "Name · A miner can change its public name in PROFILE and keep its history, its Golds and its payments."
+    ],
+    "improved": [
+      "Movements completed · Each rosette pot keeps its level visible, filling when coins come in and emptying when they are paid.",
+      "Movements completed · The Gold merit scale, the record of a gap, the checks of a payment and the changes of a peer now follow the whole path of what happened.",
+      "Network Work (tab 02) · The green curve shows work computed by the cards, and the white line shows settled tickets averaged over four hours."
+    ],
+    "fixed": [
+      "Movements completed · Several movements of Beta 147 were incomplete and now play to the end, with the result visible after they stop.",
+      "Messages · A late answer of the node is said in plain words, no longer shown as a refusal.",
+      "Messages · A Gold proof that could not be built is no longer blamed on the gateway."
+    ],
+    "impact": {
+      "miner": "Change your public name without losing history or payments, and compare computed work with tickets settled over four hours.",
+      "node": "See clearer reports of late responses and peer activity while keeping the Beta 146 Core and network rules.",
+      "light_miner": "Keep using a Beta 146 or 147 node and the same mining engine, with the new name and clearer screen feedback."
+    }
+  },
+  {
+    "version": "147",
+    "title": "PGN Horizon Beta 147 · Gold Testnet",
+    "date": "2026-12-25",
+    "added": [
+      "Explorer · The block being built shows three columns: searching, in audit, ready.",
+      "Wallet · A payment that waits can be replaced with a higher-fee transaction while the amounts sent to its recipients stay the same.",
+      "Network · A ticket number that nobody has yet offers the closest tickets before and after it.",
+      "Network · One click on FIRST MISSING TICKET opens that number.",
+      "Keyboard · Ctrl+1 to Ctrl+7 and Ctrl+Tab change tab, Alt+1 and Alt+2 change page in Social."
+    ],
+    "improved": [
+      "Show, don't tell · Each movement on screen now comes from something that really happened: a report handed in, an audit, a Gold, a block, a payment.",
+      "Show, don't tell · Nothing moves without a reason, nothing runs on a hidden screen, and everything stays still when Windows is set to show no animations.",
+      "Mining and Network Work · Tab 01 shows the difficulty that a range gets when it starts now, no longer the one of the last block.",
+      "Mining and Network Work · Tab 01 costs less processor time than in Beta 146 while a card is mining.",
+      "Mining and Network Work · The network chart draws no line across a long time without a block.",
+      "Mining and Network Work · Small progress reads \"<1%\", no longer \"0%\".",
+      "Explorer · The life of a block is back at the first opening.",
+      "Explorer · Each ticket takes its place in the block, gets its two audits, then the Gold closes it and the coins leave.",
+      "Explorer · Dates, hours and names are never cut, and the whole address stands beside the name of a miner.",
+      "Explorer · The exports credit each gap as \"Miner name, PGN\".",
+      "Explorer · The page of a miner shows its rosettes paid, and those that wait for the next Gold.",
+      "Wallet · A payment is followed from the signature to its six confirmations.",
+      "Wallet · Horizon works out the fee itself from the prepared payment before it shows it.",
+      "Wallet · A locked wallet locks again as soon as the payment is signed.",
+      "Wallet · The address book is the same everywhere: one address is one contact, however it is written.",
+      "Wallet · Balances, History, Receive and Earnings show what has just changed, and why.",
+      "Network · Peers arrive, leave and pass blocks on in front of you.",
+      "Network · The chain height at the bottom of the window is now a small piece of the chain.",
+      "Network · Tab 02 opens with what it showed when Horizon was closed, then reads the news.",
+      "Network · CURRENT WINDOW now counts every confirmed ticket of the window, not only those in a row.",
+      "Network · When the first missing ticket is confirmed, its box fills among its neighbours and the front moves on to the next hole.",
+      "Chat and leaderboard · A message leaves the field and takes its place, a reaction settles, a miner passes another one.",
+      "Chat and leaderboard · Names and large counts are shown whole in the leaderboard."
+    ],
+    "fixed": [
+      "Explorer · A Gold is no longer drawn under a difficulty that is not its own.",
+      "Wallet · From the PGN Core wallet, a payment made of several mining rewards no longer stops with \"response exceeds\": each reward carries the whole first transaction of its block, and Horizon now reads them all.",
+      "Wallet · Receive never proposes an address that Horizon made for its own mining."
+    ],
+    "impact": {
+      "miner": "See the difficulty that a new range will get, spend less CPU on the mining tab and follow paid or waiting rosettes.",
+      "node": "See peers and their block traffic, with the same Core and network rules as Beta 146.",
+      "light_miner": "Use the improved wallet and Explorer with a Beta 146 node; cached tickets appear when tab 02 opens."
+    }
+  },
+  {
+    "version": "146",
+    "title": "PGN Horizon Beta 146 · Gold Testnet",
+    "date": "2026-12-24",
+    "added": [],
+    "improved": [
+      "Difficulty · The target is six Golds an hour, with any number of miners.",
+      "Difficulty · The difficulty follows the number of audited tickets recorded in the blocks of the last hour, with Robert's formula.",
+      "Difficulty · It is worked out again at each block, from the times of the blocks only.",
+      "Difficulty · The minimum stays at 27.5.",
+      "Difficulty · A ticket keeps the difficulty of the moment its range started, as in Beta 144."
+    ],
+    "fixed": [
+      "Difficulty · It is computed to the nearest 0.01 to correct the excess Golds per hour caused by rounding to 0.1."
+    ],
+    "impact": {
+      "miner": "Difficulty targets six Golds per hour and rounds to 0.01; tickets keep the difficulty from when their ranges started.",
+      "node": "Update Core to follow the chain after the new difficulty rule activates on 24 December.",
+      "light_miner": "The client and mining engine stay on the Beta 145 versions; use a node that follows the Beta 146 rule."
+    }
+  },
+  {
+    "version": "145",
+    "title": "PGN Horizon Beta 145 · Gold Testnet",
+    "date": "2026-12-24",
+    "added": [
+      "Explorer · The life of a block: a live scene of the block being built, with the miners at work, their tickets and their audits, fed by what your node reports.",
+      "Explorer · Mine shows your own blocks.",
+      "Explorer · Miners, records and charts have their own views.",
+      "Explorer · Share copies a block as text or as a picture.",
+      "Wallet · Address book: names, colours and notes, used in Send, History and the payment review.",
+      "Wallet · The way of a payment: a live scene from your wallet to the block, fed by your node, until the payment is settled.",
+      "Wallet · Receive makes a payment request you can copy and paste into Send to fill the payment details.",
+      "Chat · Reactions under messages appear separately from messages in the history.",
+      "Chat · Roles, channels and categories, managed from Chat settings by the owners.",
+      "Chat · Moderation from a right-click: timeout, ban, remove a message or a reaction.",
+      "Chat · A link to YouTube, GitHub, Wikipedia, arXiv or OEIS shows a card with its title.",
+      "Number Lens (tab 03) · Your reports shows the gaps found by this computer.",
+      "Number Lens (tab 03) · Lists can be saved as an Excel workbook that keeps every prime whole.",
+      "Diagnostics, Benchmark and lists · Vanity is built again on Windows and keeps its files in your user folder."
+    ],
+    "improved": [
+      "Words · Across the app, range means the calculation, audit means its verification, and ticket means the whole work item.",
+      "Explorer · Each block shows who found it, and its page starts with its Gold.",
+      "Explorer · Follow marks a miner with a star and counts its new Golds.",
+      "Explorer · One sentence tells what is special about each block.",
+      "Explorer · The search understands a block, a miner, a name, a ticket or a date such as \"yesterday\".",
+      "Explorer · Two miners can be compared side by side.",
+      "Explorer · Every list can be exported.",
+      "Explorer · Every word is explained on hover, and in one panel with F1.",
+      "Explorer · When no block arrives, the page says so and for how long.",
+      "Wallet · Send shows the payment as you type: who, how much, the fee, the total and what remains.",
+      "Wallet · One payment can go to up to twenty people.",
+      "Wallet · Look-alike addresses are pointed out before you pay.",
+      "Wallet · History goes back to the first payment, with a search, dates, a sum for each day, private notes and Export….",
+      "Wallet · Earnings adds up what your Golds, rosettes and audits paid.",
+      "Wallet · Amounts can be hidden with one click.",
+      "Wallet · A backup can be restored from the app and never replaces a wallet.",
+      "Wallet · A damaged backup is said to be damaged.",
+      "Wallet · The wallet on screen is always named, and Back up wallet… says what the file is for.",
+      "Tickets (tab 02) · Searching stays on the tickets being computed, also when hundreds are open.",
+      "Tickets (tab 02) · The tooltip says when it is deduced.",
+      "Tickets (tab 02) · A button that is off says why.",
+      "Tickets (tab 02) · Evidence is never cut.",
+      "Number Lens (tab 03) · Export buttons say how many lines the file will hold, and what is on screen is what is written.",
+      "Number Lens (tab 03) · A file is written whole or not at all, with progress and Cancel.",
+      "Number Lens (tab 03) · The Workbench answers with a hundred thousand gaps.",
+      "Diagnostics, Benchmark and lists · An empty list says what will fill it, and a wait always ends.",
+      "Diagnostics, Benchmark and lists · A click on the Timeline shows that moment.",
+      "Diagnostics, Benchmark and lists · A card in Health leads to its check.",
+      "Diagnostics, Benchmark and lists · Restart node tells the reason at once when the node refuses to start."
+    ],
+    "fixed": [
+      "Wallet · A payment whose answer was lost is never sent twice.",
+      "Diagnostics, Benchmark and lists · When Windows runs out of memory for a moment, Horizon drops that one action instead of closing.",
+      "Diagnostics, Benchmark and lists · Horizon opens again by itself on Windows if it was open when Windows Update restarted the computer.",
+      "Diagnostics, Benchmark and lists · When the node stops without a reason, Horizon starts it again by itself."
+    ],
+    "impact": {
+      "miner": "Track Golds and earnings, follow miners, and export your own reported gaps; the Beta 144 mining engine stays in use.",
+      "node": "Horizon reports a refused node restart and restarts a node that stops without a reason; the Beta 144 Core stays in use.",
+      "light_miner": "Explorer, wallet, chat and exports gain the same new tools without any change to the network rules."
+    }
+  },
+  {
+    "version": "144",
+    "title": "PGN Horizon Beta 144 · Gold Testnet",
+    "date": "2026-12-24",
+    "added": [
+      "Mining · The next ticket is reserved as the present one starts, so the card has its next work ready.",
+      "Node · The node owner may set a lower limit in the Network window.",
+      "Node · Restart node is available in the profile window.",
+      "Tickets (tab 02) · A ticket shows Reserved until its range starts, then Searching in turquoise."
+    ],
+    "improved": [
+      "New search interval, same chain · The search moves back to 1.48e20 while the chain, coins, Golds and results stay in place.",
+      "New search interval, same chain · Ticket 1 now starts at 1.48e20 and every earlier ticket gains 8,000 in its number, so ticket 3294 becomes 11294 with its gaps and coins intact.",
+      "New search interval, same chain · No new ticket is given out at 1.51e20 or above.",
+      "New search interval, same chain · Tickets already taken there before the change stay valid.",
+      "New search interval, same chain · Tickets are drawn among 500 instead of 100.",
+      "New search interval, same chain · Everybody must install this version or a later one to keep following the chain after the new rules activate.",
+      "New search interval, same chain · On first start after the update, a node that mined alone on an incompatible version discards that branch and reads the chain again.",
+      "Mining · The card continues from a ticket through its audits and into the next ticket, though a heavily loaded node can still cause a short pause.",
+      "Mining · A ticket held ahead is never computed if another miner reserved it first and finished it.",
+      "Mining · \"Stop after this ticket\" also handles the ticket held ahead.",
+      "Mining · Slow cards ask for it near the end.",
+      "Mining · The full node's own miner also reserves its next ticket ahead.",
+      "Mining · From 24 December at 11:00 UTC, a mining identity supports up to four GPUs across its computers, with a second identity needed beyond four.",
+      "Audits · A ticket audited twice waits for its block and no longer expires.",
+      "Audits · The report known longest goes first, and waiting reports keep their order.",
+      "Audits · Each card of a miner is offered audits of its own.",
+      "Audits · After a restart, a card finds the audits it had already started.",
+      "Audits · Audits keep their draw when a block is replaced.",
+      "Audits · The next audits are reserved as soon as a ticket starts, for every miner.",
+      "Audits · From 24 December, 11:00 UTC, a reserved ticket or audit expires after 2 hours instead of 1.",
+      "Golds and rosettes · Blocks can hold 2 MB.",
+      "Golds and rosettes · The oldest reports enter first.",
+      "Golds and rosettes · The proof of a rosette is 9 times shorter, so many more reports and rosettes fit in one block.",
+      "Golds and rosettes · A Gold beaten by another block no longer holds back the miner's next reports.",
+      "Golds and rosettes · Rosettes travel to every node as soon as they are handed over, and nodes tell their neighbours about the newest ones waiting.",
+      "Golds and rosettes · A miner hands over every near miss that a block may still pay, once.",
+      "Golds and rosettes · A node keeps a rosette until payment, and the miner automatically resends any rosette it previously gave up too early.",
+      "Network and Light Miners · A Light Miner without a node is placed before the spare connections of the others.",
+      "Network and Light Miners · A question from a neighbour is no longer dropped because other nodes are asking at the same time.",
+      "Network and Light Miners · A busy node keeps its Light Miners: only two minutes of silence end the connection.",
+      "Network and Light Miners · A returned ticket can be reserved again by every neighbour.",
+      "Network and Light Miners · A node that has just joined ranks two rival reservations correctly, even when it learns of them late.",
+      "Node · The first synchronisation of the present chain took 48 seconds instead of 405 on our test server.",
+      "Node · A full node measures and advertises how many Light Miners it supports.",
+      "Node · The Core keeps one program folder, also after a chain reset.",
+      "Tickets (tab 02) · Merits and rosettes follow each new block while the tab is open.",
+      "Tickets (tab 02) · The graph is kept between two starts, and only new blocks are read.",
+      "Tickets (tab 02) · A computer that cannot draw in 3D keeps its graph line.",
+      "Reports · The report list, CSV and file export include all reports in newest-first order.",
+      "Number Lens (tab 03) · No list and no export stops at a maximum any more.",
+      "Number Lens (tab 03) · Every reading shows on an animated Refresh button.",
+      "Number Lens (tab 03) · Timeline and Health show it too.",
+      "Leaderboard · Miners are ranked by validated tickets.",
+      "Leaderboard · The Gold counter is no longer limited to 100.",
+      "Leaderboard · The leaderboard is kept between two starts, and each block is read only once for all periods."
+    ],
+    "fixed": [
+      "Mining · A refused or useless request for the next ticket never ends the card's work.",
+      "Golds and rosettes · Rosettes of tickets without a Gold are kept when they arrive early.",
+      "Golds and rosettes · two blocks close together could disagree on the audit that pays a rosette, and stop the chain.",
+      "Golds and rosettes · a ticket keeps the difficulty read at reservation until it is paid, so a change while it runs cannot lose a Gold or a near miss.",
+      "Node · A node stopped by a full disk starts again once there is room.",
+      "Node · After a system error, the local server starts again instead of going silent."
+    ],
+    "impact": {
+      "miner": "The search starts at 1.48e20 with tickets renumbered, ahead-of-time reservations, persistent audits and a four-GPU limit per identity.",
+      "node": "Update to follow the same chain under the new rules; a node that mined an incompatible branch will reread the chain on first start.",
+      "light_miner": "Busy nodes allow two minutes of silence, and clients without a node get connection priority."
+    }
+  },
+  {
+    "version": "143.1",
+    "title": "PGN Horizon Beta 143.1 · Gold Testnet",
+    "date": "2026-12-23",
+    "added": [],
+    "improved": [
+      "Opening Horizon · Tickets (tab 02) opens at once on the last tickets known to this computer, with the time coverage above them, and completes itself when the node answers.",
+      "Opening Horizon · Number Lens (tab 03) keeps published gaps locally and reads just the new blocks on startup.",
+      "Opening Horizon · The first reading of the published gaps asks for sixteen blocks at a time instead of one.",
+      "Opening Horizon · Extremes per ticket now takes about half a second instead of about two minutes per start, with slight last-digit differences for a few very wide intervals.",
+      "Opening Horizon · Cleaning up old installations waits until Horizon is idle, instead of competing with the start."
+    ],
+    "fixed": [
+      "Opening Horizon · On Ubuntu, tab 03 could stay on “Not connected” but now fills with the published gaps automatically.",
+      "Display · Rosettes in tab 02 are no longer cut at the top of their row, and no longer flicker.",
+      "Display · On Ubuntu, tabs 02 and 03 no longer flash white while they open.",
+      "Display · Closing Horizon stops the comparisons of tab 03 at once, instead of waiting for them."
+    ],
+    "impact": {
+      "miner": "See cached tickets at startup, with rosettes that no longer flicker or clip.",
+      "node": "Opening Number Lens reads new blocks from the node and batches the first read; Core stays on the Beta 143 version.",
+      "light_miner": "Tickets show cached results on opening, and Number Lens fills on Ubuntu once data arrives."
+    }
+  },
+  {
+    "version": "143",
+    "title": "PGN Horizon Beta 143 · Gold Testnet",
+    "date": "2026-12-22",
+    "added": [
+      "Mining (tab 01) · In Session, a white line shows your average for an equal number of positions once you have enough history, except for Gold if its target changed.",
+      "Tickets (tab 02) · On a full node, rosettes appear on a ticket's row before they are paid, as soon as your node knows them: pale with a hollow badge while they wait, bright with a full badge once paid.",
+      "Number Lens (tab 03) · New view Closest large gaps, in Sizes & extremes: the closest and the furthest pairs of gaps above a chosen length.",
+      "Horizon · Diagnostics name the last crash and the last miner error."
+    ],
+    "improved": [
+      "Mining (tab 01) · Active miners replaces Reporting miners once the tickets are read: it also counts the miners who hold a ticket they have not handed back.",
+      "Tickets (tab 02) · Block dots are gold, distinct from the tickets being searched.",
+      "Tickets (tab 02) · On a full node, the block of the current best merit (30 or more) wears the ranking's colour for that merit, and the line above the graph names it.",
+      "Tickets (tab 02) · The tab opens at the top of the table with no ticket selected.",
+      "Tickets (tab 02) · The last page of tickets kept on this computer completes it at opening.",
+      "Tickets (tab 02) · The 3D model of Animation is read ahead, behind the graph.",
+      "Tickets (tab 02) · Switches are outlined when they are on.",
+      "Tickets (tab 02) · Search and filters fold behind a chevron, Refresh has its own button, and pages are centred with a page field.",
+      "Tickets (tab 02) · A new block updates the table and the panel beside it in place, without a reload.",
+      "Number Lens (tab 03) · The six checks are rewritten in plain words, in two groups.",
+      "Number Lens (tab 03) · Smaller dots, and ranges as narrow as 1.5e20 to 1.51e20.",
+      "Leaderboard, Block Explorer and network · Top 100 ranges shows the Gold difficulty each range was judged by.",
+      "Leaderboard, Block Explorer and network · Merits from 30 wear the ranking's colours, ranges without a Gold show their ticket, and miners keep their names after a restart.",
+      "Leaderboard, Block Explorer and network · The Rosette pot says what its coins are and when they are paid.",
+      "Leaderboard, Block Explorer and network · The window behind Network, top right, is redrawn as one picture: every full node with its connections and its requests, the room left on the network, the Light Miners connected, and three health lamps.",
+      "Leaderboard, Block Explorer and network · The peer map separates your direct connections from the network.",
+      "Leaderboard, Block Explorer and network · Large numbers are written 1.5e20 throughout the tabs.",
+      "Chat · The last messages read are kept: they show at once when Horizon opens, while the node starts, and stay on screen when it stops answering.",
+      "Chat · The counter counts messages only.",
+      "Horizon · Rosettes, merits, the last page of tickets, the Top 100 ranges and the 3D model are read or written beside the interface, so they no longer hold the window.",
+      "Horizon · The card beside the clock opens only while the pointer is on the icon, and the button that hides Horizon sits in the title bar.",
+      "Horizon · Loading buttons have clean corners."
+    ],
+    "fixed": [
+      "Leaderboard, Block Explorer and network · A node that answers late no longer shows a technical error above the ranking.",
+      "Chat · A message whose confirmation is late stays on its way, and its words no longer come back into the box.",
+      "Horizon · A click no longer leaves a button outlined; the outline is for the keyboard.",
+      "Horizon · Closing Horizon always ends, even when Windows leaves it waiting."
+    ],
+    "impact": {
+      "miner": "See your own session average, more complete counts of active miners and mining diagnostics.",
+      "node": "See your node’s connections, requests and health, plus its unpaid rosettes.",
+      "light_miner": "See paid rosettes and connected Light Miners in the network view; node failover can still take about three minutes."
+    }
+  }
+]

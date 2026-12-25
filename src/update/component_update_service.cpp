@@ -249,7 +249,7 @@ QJsonObject componentUpdateRequest(const ComponentUpdateDeployment& deployment,c
     QJsonArray installed,selection;
     // Catalogue discovery is read-only and must also describe an older public
     // build. Preparation/installation retain the actual verified version floor.
-    for(const auto& value:(action=="check"||action=="inspect_storage"||action=="clean_storage")?QJsonArray{}:snapshot.value("components").toArray()){
+    for(const auto& value:(action=="check"||action=="release_notes"||action=="inspect_storage"||action=="clean_storage")?QJsonArray{}:snapshot.value("components").toArray()){
         const auto item=value.toObject();
         const auto status=item.value("state");
         if(status!="matched_local_manifest"
@@ -313,6 +313,43 @@ QString componentUpdateRollbackFingerprint(const QString& genesis){
     if(!QStringList{"shutdown_failed","shutdown_refused","startup_failed","activation_failed","recovered_previous"}
         .contains(value.value("state").toString()))return {};
     return QString::fromLatin1(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex());
+}
+
+std::optional<qint64> componentUpdateInstalledSequence(const QString& genesis,const QString& runningDirectory)
+{
+    const auto state=updateStateDirectory(genesis);
+    if(state.isEmpty()||runningDirectory.isEmpty()||componentUpdateNeedsRecovery(genesis))return std::nullopt;
+    const auto store=state+"/installation";
+    const auto selector=readBoundedResult(store+"/current.json");
+    if(selector.value("schema")!="PGN_ACTIVE_COHORT_V1"||selector.value("genesis_hash")!=genesis)return std::nullopt;
+    const QFileInfo cohort(selector.value("cohort").toString()),cohorts(store+"/cohorts");
+    static const QRegularExpression cohortName("^[0-9a-f]{20}$");
+    if(!cohort.isAbsolute()||!cohortName.match(cohort.fileName()).hasMatch()||cohort.isSymLink()||
+       !cohort.isDir()||cohorts.isSymLink()||cohort.canonicalPath()!=cohorts.canonicalFilePath()||
+       cohort.canonicalFilePath()!=QFileInfo(runningDirectory).canonicalFilePath())return std::nullopt;
+    const QFileInfo inventory(cohort.canonicalFilePath()+"/components.json");
+    if(!inventory.isFile()||inventory.isSymLink())return std::nullopt;
+    QFile file(inventory.absoluteFilePath());
+    constexpr qint64 limit=2*1024*1024;
+    if(!file.open(QIODevice::ReadOnly)||file.size()>limit)return std::nullopt;
+    const auto raw=file.read(limit+1);
+    const auto hash=QString::fromLatin1(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex());
+    if(raw.size()>limit||selector.value("inventory_sha256")!=hash)return std::nullopt;
+
+    // A restore keeps the highest allowed update sequence in the current
+    // selector. For display, recover the release identity of its older build.
+    auto release=selector;
+    const auto journal=readBoundedResult(store+"/transaction.json");
+    if(journal.value("schema")=="PGN_COHORT_ACTIVATION_V1"){
+        const auto candidate=journal.value("candidate").toObject(),before=journal.value("before").toObject();
+        if(journal.value("state")=="recovered_previous")release=before;
+        else if(candidate.value("rollback")==QJsonValue(true)&&candidate.value("cohort")==selector.value("cohort"))
+            release=before.value("previous").toObject();
+    }
+    const auto sequence=release.value("sequence").toInteger();
+    if(release.value("cohort")!=selector.value("cohort")||release.value("inventory_sha256")!=hash||
+       sequence<=0||sequence>=9007199254740992LL)return std::nullopt;
+    return sequence;
 }
 
 std::optional<QString> componentUpdatePreviousVersion(const QString& genesis,const QString& runningDirectory){
@@ -609,7 +646,7 @@ bool ComponentUpdateService::busy()const{return !settled_;}
 bool ComponentUpdateService::start(const QJsonObject& request){
     if(busy())return false;
     const auto action=request.value("action").toString();
-    if(action!="check"&&action!="prepare"&&action!="prepare_install"&&action!="inspect_storage"&&action!="clean_storage"&&action!="retire_installations")return false;
+    if(action!="check"&&action!="release_notes"&&action!="prepare"&&action!="prepare_install"&&action!="inspect_storage"&&action!="clean_storage"&&action!="retire_installations")return false;
     const auto data=QJsonDocument(request).toJson(QJsonDocument::Compact);
     if(data.size()>MessageLimit)return false;
     const auto scope=deployment_.context.value("genesis_hash").toString();
@@ -625,13 +662,13 @@ bool ComponentUpdateService::start(const QJsonObject& request){
     if(retirement)idleRetirement.insert(scope,this);
     const bool preparation=action=="prepare"||action=="prepare_install";
     if(preparation)foregroundPreparations[scope].insert(this);
-    if(onStatus)onStatus(action=="retire_installations"?"Cleaning obsolete installations…":action=="inspect_storage"?"Inspecting unused update files…":action=="clean_storage"?"Cleaning verified unused files…":action=="check"?"Checking signed component versions…":"Downloading and verifying the selected components…");
+    if(onStatus)onStatus(action=="retire_installations"?"Cleaning obsolete installations…":action=="inspect_storage"?"Inspecting unused update files…":action=="clean_storage"?"Cleaning verified unused files…":action=="check"?"Checking signed component versions…":action=="release_notes"?"Loading signed release notes…":"Downloading and verifying the selected components…");
     if(!guard)return true;
     const auto launch=[guard,operation=diagnosticOperation_,action]{
         if(!guard||guard->settled_||guard->diagnosticOperation_!=operation||
             guard->process_->state()!=QProcess::NotRunning)return;
         if(guard->cancelled_){guard->complete();return;}
-        guard->timer_->start(action=="check"||action=="inspect_storage"?60000:600000);
+        guard->timer_->start(action=="release_notes"?15000:action=="check"||action=="inspect_storage"?60000:600000);
         guard->process_->start();
     };
     const auto cleanup=preparation&&!cancelled_?idleRetirement.value(scope):QPointer<ComponentUpdateService>{};
@@ -666,9 +703,14 @@ void ComponentUpdateService::complete(){
     if(error.isEmpty()&&(process_->exitStatus()!=QProcess::NormalExit||process_->exitCode()!=0))error=result.value("error").toString("The update operation failed.").left(512);
     const bool storage=action_=="inspect_storage"||action_=="clean_storage";
     const bool retirement=action_=="retire_installations";
-    if(error.isEmpty()&&!storage&&!retirement&&!result.value("publisher_authenticated").toBool())error="The update result has no verified publisher identity.";
-    const auto expected=retirement?QString("PGN_UPDATE_RETIREMENT_RESULT_V1"):storage?QString("PGN_DIAGNOSTIC_STORAGE_V1"):action_=="check"?QString("PGN_AUTHENTICATED_COMPONENT_VIEW_V1"):action_=="prepare"?QString("PGN_AUTHENTICATED_STAGE_RECEIPT_V1"):QString("PGN_UPDATE_INSTALL_PREPARATION_V1");
+    const bool notes=action_=="release_notes";
+    if(error.isEmpty()&&!storage&&!retirement&&!notes&&!result.value("publisher_authenticated").toBool())error="The update result has no verified publisher identity.";
+    const auto expected=retirement?QString("PGN_UPDATE_RETIREMENT_RESULT_V1"):storage?QString("PGN_DIAGNOSTIC_STORAGE_V1"):notes?QString("PGN_RELEASE_NOTES_VIEW_V1"):action_=="check"?QString("PGN_AUTHENTICATED_COMPONENT_VIEW_V1"):action_=="prepare"?QString("PGN_AUTHENTICATED_STAGE_RECEIPT_V1"):QString("PGN_UPDATE_INSTALL_PREPARATION_V1");
     if(error.isEmpty()&&result.value("schema").toString()!=expected)error="The update helper returned an unexpected result type.";
+    if(error.isEmpty()&&notes&&(!result.value("release_notes").isArray()||!result.value("release_version").isString()
+        ||result.value("sequence").toInteger(-1)<=0||!result.value("publisher_authenticated").isBool()
+        ||result.value("publisher_authenticated").toBool()==result.value("release_notes").toArray().isEmpty()))
+        error="The helper returned invalid release notes.";
     if(error.isEmpty()&&retirement&&result.value("process_control_performed")!=QJsonValue(false))error="The updater returned an invalid retirement result.";
     if(error.isEmpty()&&storage&&(!result.value("process_control_performed").isBool()||result.value("process_control_performed").toBool()
         ||!result.value("cleaned").isBool()||result.value("cleaned").toBool()!=(action_=="clean_storage")||!result.value("cache").isObject()))error="The storage helper returned an invalid maintenance result.";

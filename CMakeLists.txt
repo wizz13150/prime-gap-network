@@ -1678,6 +1678,11 @@ target_include_directories(pgn-component-updates-dialog-test PRIVATE src)
 target_compile_features(pgn-component-updates-dialog-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-component-updates-dialog-test PRIVATE pgn-wallet-view)
 add_test(NAME component-updates-dialog COMMAND pgn-component-updates-dialog-test)
+add_executable(pgn-component-release-notes-dialog-test tests/component_release_notes_dialog_test.cpp)
+target_link_libraries(pgn-component-release-notes-dialog-test PRIVATE pgn-wallet-view)
+target_compile_features(pgn-component-release-notes-dialog-test PRIVATE cxx_std_20)
+add_test(NAME component-release-notes-dialog COMMAND pgn-component-release-notes-dialog-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/release-notes/release-notes-148-166.json" -platform offscreen)
 set_tests_properties(component-catalog PROPERTIES TIMEOUT 15 LABELS "components;synthetic")
 
 find_package(Python3 QUIET COMPONENTS Interpreter)

@@ -165,6 +165,9 @@ public:
   if(dialog_){dialog_->show();dialog_->raise();dialog_->activateWindow();return;}
   if(retry_)retry_->stop();
   dialog_=new ComponentVersionsDialog(context_,this);dialog_->setAttribute(Qt::WA_DeleteOnClose);
+  const auto installed=property("pgn_component_local_snapshot").toJsonObject();
+  if(!installed.isEmpty())dialog_->presentLocal(installed);
+  if(remoteFresh_)dialog_->presentPublished(property("pgn_component_authenticated_catalog").toJsonObject());
   const QPointer<ComponentStatusStrip> guard(this);
   dialog_->onPublishedCatalog=[guard](const QJsonObject& value){if(guard)guard->presentPublished(value);};
   dialog_->onPublishedFailure=[guard](const QString& error){if(guard)guard->presentUpdateFailure(error);};

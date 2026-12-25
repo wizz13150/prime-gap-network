@@ -1,6 +1,8 @@
 #include "app/horizon_user_paths.h"
 #include "ui/component_versions_dialog.h"
+#include "ui/dialog_style.h"
 #include "ui/loading_outline.h"
+#include "ui/refresh_button.h"
 #include "wallet/installed_core_binding.h"
 #include "update/component_catalog.h"
 #ifdef Q_OS_WIN
@@ -22,22 +24,115 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
+#include <QPainterPath>
 #include <QMessageBox>
 #include <QColor>
 #include <QPushButton>
+#include <QShortcut>
+#include <QStyledItemDelegate>
+#include <QTextBrowser>
 #include <QProgressBar>
+#include <QDate>
+#include <QRegularExpression>
 #include <QTableWidget>
 #include <QTimer>
 #include <QFontMetrics>
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
+#include <utility>
 namespace pgn::ui {
 namespace {
 const QStringList ids{"ui","core","gpu","cpu"},names{"Interface","Core","GPU engine (local)","CPU engine (local)"};
 QString codeDirectory(const QString& path){const QFileInfo info(path);return info.isDir()?info.canonicalFilePath():QString{};}
 QLabel* label(const QString& text={}){auto* value=new QLabel(text);value->setTextFormat(Qt::PlainText);value->setWordWrap(true);return value;}
-QTableWidget* table(const QStringList& headers){auto* value=new QTableWidget(0,headers.size());value->setHorizontalHeaderLabels(headers);value->verticalHeader()->hide();value->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);value->horizontalHeader()->setStretchLastSection(true);value->horizontalHeader()->setFixedHeight(32);value->setEditTriggers(QAbstractItemView::NoEditTriggers);value->setSelectionBehavior(QAbstractItemView::SelectRows);value->setSelectionMode(QAbstractItemView::SingleSelection);return value;}
+constexpr int ItemPresentation = Qt::UserRole + 1;
+QString megabytes(qint64 bytes)
+{
+ return bytes < 10000 && bytes > 0 ? QStringLiteral("<0.01 MB")
+    : QLocale::c().toString(double(bytes) / 1000000.0, 'f', 2) + QStringLiteral(" MB");
+}
+QString notesKey(const QString& version, qint64 sequence)
+{
+ return version + '/' + QString::number(sequence);
+}
+bool matchesNotesChain(const QString& genesis,const QJsonValue& candidate)
+{
+ return genesis.isEmpty()||!candidate.isString()||candidate==genesis;
+}
+QString componentDownloadSize(const QJsonObject& component)
+{
+ const auto compressed=component.value("compressed_bytes").toInteger();
+ if(compressed>0)return QStringLiteral("%1 ZIP").arg(megabytes(compressed));
+ const auto unpacked=component.value("payload_bytes").toInteger();
+ return unpacked>0?QStringLiteral("%1 unpacked").arg(megabytes(unpacked)):QString{};
+}
+class ComponentLineDelegate final : public QStyledItemDelegate
+{
+public:
+ using QStyledItemDelegate::QStyledItemDelegate;
+
+ void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+ {
+  if(index.column()==0){
+   QStyledItemDelegate::paint(painter,option,index);
+   if(index.data(Qt::CheckStateRole)==Qt::Checked){
+    auto item=option;
+    initStyleOption(&item,index);
+    const auto indicator=item.widget->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,&item,item.widget);
+    const auto center=indicator.center();
+    QPainterPath check;
+    check.moveTo(center.x()-3.5,center.y()+0.1);
+    check.lineTo(center.x()-0.7,center.y()+2.8);
+    check.lineTo(center.x()+4.3,center.y()-3.2);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(QPen(QColor(panelColor::Surface),1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    painter->drawPath(check);
+    painter->restore();
+   }
+   return;
+  }
+  if(index.column()>=4){
+   QStyledItemDelegate::paint(painter,option,index);
+   return;
+  }
+  auto row=option;
+  initStyleOption(&row,index);
+  row.text.clear();
+  row.features &= ~QStyleOptionViewItem::HasDisplay;
+  row.widget->style()->drawControl(QStyle::CE_ItemViewItem,&row,painter,row.widget);
+  const bool badge=index.column()==3;
+  const auto content=badge?index.data().toString():index.data(ItemPresentation).toString();
+  auto area=option.rect.adjusted(8,0,-8,0);
+  painter->save();
+  painter->setClipRect(option.rect);
+  auto font=option.font;
+  font.setPixelSize(12);
+  font.setWeight(badge?QFont::DemiBold:QFont::Normal);
+  painter->setFont(font);
+  const QFontMetrics metrics(font);
+  if(badge){
+   const auto color=index.data(Qt::ForegroundRole).value<QBrush>().color();
+   auto shade=color;
+   shade.setAlpha(32);
+   const int width=qMin(area.width(),metrics.horizontalAdvance(content)+18);
+   const QRect pill(area.x(),area.center().y()-10,width,21);
+   painter->setRenderHint(QPainter::Antialiasing);
+   painter->setPen(Qt::NoPen);
+   painter->setBrush(shade);
+   painter->drawRoundedRect(pill,10,10);
+   painter->setPen(color);
+   area=pill.adjusted(9,0,-9,0);
+  }else{
+   painter->setPen(QColor(index.column()==1?panelColor::Text:panelColor::Secondary));
+  }
+  painter->drawText(area,Qt::AlignVCenter|Qt::AlignLeft,metrics.elidedText(content,Qt::ElideRight,area.width()));
+  painter->restore();
+ }
+};
 void identifyInstalledCpu(ComponentVersionsContext& context,const QString& app){
  // This dialog inventories the installed local update components, just as for
  // GPU/Core/UI. A remote worker profile describes execution, not local bytes.
@@ -88,7 +183,18 @@ static QJsonObject inspectResolvedLocalComponentVersions(const ComponentVersions
   snapshot.insert("manifest_state","invalid");reason="The local component manifest is unavailable or invalid.";
   if(file.open(QIODevice::ReadOnly)&&file.size()<=2*1024*1024){QJsonParseError parse;const auto doc=QJsonDocument::fromJson(file.readAll(),&parse);const auto manifest=doc.object();const auto components=manifest.value("components").toArray();bool valid=parse.error==QJsonParseError::NoError&&doc.isObject()&&manifest.value("schema")=="PGN_COMPONENT_MANIFEST_V1"&&components.size()<=4&&manifest.value("components").isArray()&&manifest.value("published").isBool()&&(manifest.value("network")=="testnet"||manifest.value("network")=="main");
    for(const auto& value:components){const auto entry=value.toObject();const auto id=entry.value("id").toString();if(!pgn::update::componentId(id)||declarations.contains(id)){valid=false;break;}declarations.insert(id,entry);}
-   if(valid){snapshot.insert("manifest_state","valid");snapshot.insert("published",manifest.value("published"));snapshot.insert("network",manifest.value("network"));if(pgn::update::versionText(manifest.value("release_version").toString()))snapshot.insert("release_version",manifest.value("release_version"));reason="Component has no declared matching local version.";}
+   if(valid){
+    snapshot.insert("manifest_state","valid");
+    snapshot.insert("published",manifest.value("published"));
+    snapshot.insert("network",manifest.value("network"));
+    if(pgn::update::versionText(manifest.value("release_version").toString()))
+     snapshot.insert("release_version",manifest.value("release_version"));
+    const auto fallback=manifest.value("sequence").toInteger();
+    const auto sequence=pgn::update::componentUpdateInstalledSequence(context.genesisHash,
+        QFileInfo(context.manifestPath).absolutePath()).value_or(fallback);
+    if(sequence>0)snapshot.insert("sequence",sequence);
+    reason="Component has no declared matching local version.";
+   }
    else declarations={};
   }
  }
@@ -150,40 +256,169 @@ static bool updateRestartRequired(){
  return QCoreApplication::instance()->property(RestartRequiredProperty).toBool();
 }
 ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext context,QWidget* parent):QDialog(parent),context_(std::move(context)){
- setObjectName("pgn-component-versions");setWindowTitle("Software updates");resize(850,400);
+ setObjectName("pgn-component-versions");
+ setWindowTitle("Software updates");
+ resize(850,400);
  auto font=QFontDatabase::systemFont(QFontDatabase::GeneralFont);
 #ifdef Q_OS_WIN
  font.setFamily("Segoe UI");
 #endif
- font.setPointSize(10);setFont(font);
- setStyleSheet("QDialog{background:#061219;color:#dcefeb;}QLabel,QTableWidget,QPushButton{color:#dcefeb;}QTableView::indicator{width:14px;height:14px;border:1px solid #5ea596;border-radius:3px;background:#102c35;}QTableView::indicator:checked{background:#71d8bd;}QLabel,QTableWidget,QPushButton,QHeaderView::section{font-family:'"+font.family()+"';font-size:10pt;}QTableWidget{background:#091d25;border:1px solid #28505e;border-radius:8px;gridline-color:#173741;}QHeaderView::section{background:#102c35;color:#9fcacb;border:0;padding:8px;}QPushButton{padding:8px 14px;border:1px solid #2d5c68;border-radius:6px;background:#102c35;}QPushButton:hover{border-color:#5ad9bd;}QPushButton:disabled{color:#65818b;}QPushButton#pgn-components-prepare,QPushButton#pgn-components-install{background:#e5b96b;color:#14202a;font-weight:600;}");
- auto* box=new QVBoxLayout(this);box->setSizeConstraint(QLayout::SetMinimumSize);box->setContentsMargins(20,18,20,18);box->setSpacing(12);
- auto* title=label("Keep Horizon up to date");title->setStyleSheet("font-size:18px;font-weight:600;color:#f2f9f7;");box->addWidget(title);
- box->addWidget(label("Choose individual components or select every available update. Nothing installs automatically."));
- localSummary_=label("Checking installed files…");localSummary_->setObjectName("pgn-components-local-summary");box->addWidget(localSummary_);
- components_=table({"Component","Installed","Available","Status"});components_->setObjectName("pgn-components-table");components_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);components_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Fixed);components_->setColumnWidth(0,200);components_->verticalHeader()->setDefaultSectionSize(34);components_->setRowCount(ids.size());
+ font.setPixelSize(13);
+ setFont(font);
+ setStyleSheet(dialogStyle()+QStringLiteral(
+   "QTableWidget#pgn-components-table{gridline-color:transparent;}"
+   "QTableWidget#pgn-components-table::item{border-bottom:1px solid %1;padding:0 6px;}"
+   "QTableWidget#pgn-components-table::indicator{width:13px;height:13px;border:1px solid %2;"
+   "border-radius:3px;background:%3;}"
+   "QTableWidget#pgn-components-table::indicator:checked{background:%4;border-color:%4;}"
+   "QProgressBar{border:1px solid %1;border-radius:5px;text-align:center;color:%5;background:%3;}"
+   "QProgressBar::chunk{background:%6;border-radius:4px;}"
+   ).arg(panelColor::Line,panelColor::Secondary,panelColor::Raised,panelColor::Accent,panelColor::Text,panelColor::Selected));
+ auto* body=new QVBoxLayout(this);
+ body->setContentsMargins(22,18,22,18);
+ body->setSpacing(0);
+ overviewPage_=new QWidget(this);
+ body->addWidget(overviewPage_);
+ auto* box=new QVBoxLayout(overviewPage_);
+ box->setContentsMargins(0,0,0,0);
+ box->setSpacing(10);
+
+ auto* headline=new QHBoxLayout;
+ versionHeading_=label("Horizon");
+ versionHeading_->setObjectName("pgn-components-version-heading");
+ versionHeading_->setProperty("horizonDialogText","title");
+ headline->addWidget(versionHeading_,1);
+ whatsNew_=new QPushButton("What's new");
+ whatsNew_->setObjectName("pgn-components-whats-new");
+ dressDialogButton(whatsNew_);
+ whatsNew_->hide();
+ headline->addWidget(whatsNew_);
+ refresh_=new QPushButton("Check for updates");
+ refresh_->setObjectName("pgn-components-check");
+ dressRefreshButton(refresh_);
+ refresh_->setStyleSheet(refresh_->styleSheet()+QStringLiteral(
+     "QPushButton:focus{border-color:%1;}QPushButton:disabled{background:%2;color:%3;border-color:%4;}")
+     .arg(panelColor::Focus,panelColor::Raised,panelColor::Secondary,panelColor::Line));
+ headline->addWidget(refresh_);
+ box->addLayout(headline);
+
+ status_=label("Available versions are checked against signed publisher metadata.");
+ status_->setObjectName("pgn-components-status");
+ status_->setFont(font);
+ status_->setStyleSheet(QStringLiteral("QLabel{font-size:13px;font-weight:500;color:%1;}").arg(panelColor::Text));
+ status_->setAlignment(Qt::AlignLeft|Qt::AlignTop);
+ statusViewport_=new QScrollArea(this);
+ statusViewport_->setObjectName("pgn-components-status-viewport");
+ statusViewport_->setWidget(status_);
+ statusViewport_->setWidgetResizable(true);
+ statusViewport_->setFrameShape(QFrame::NoFrame);
+ statusViewport_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+ statusViewport_->viewport()->setStyleSheet(QStringLiteral("background:%1;").arg(panelColor::Surface));
+ box->addWidget(statusViewport_);
+
+ auto* componentsHeader=new QHBoxLayout;
+ auto* componentsLabel=label("Components");
+ componentsLabel->setProperty("horizonDialogText","section");
+ componentsHeader->addWidget(componentsLabel);
+ componentsHeader->addStretch();
+ installedNotes_=new QPushButton("Installed version");
+ installedNotes_->setObjectName("pgn-components-installed-notes");
+ installedNotes_->setToolTip("Show the signed notes for the installed release");
+ dressDialogButton(installedNotes_);
+ installedNotes_->hide();
+ componentsHeader->addWidget(installedNotes_);
+ selectAll_=new QPushButton("Select available updates");
+ selectAll_->setObjectName("pgn-components-select-all");
+ dressDialogButton(selectAll_);
+ componentsHeader->addWidget(selectAll_);
+ box->addLayout(componentsHeader);
+
+ components_=new QTableWidget(ids.size(),4);
+ components_->setObjectName("pgn-components-table");
+ components_->setAccessibleName("Update components and versions");
+ components_->setHorizontalHeaderLabels({"Component","Installed → available","Download","Status"});
+ components_->horizontalHeader()->hide();
+ components_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+ components_->horizontalHeader()->setStretchLastSection(true);
+ components_->verticalHeader()->hide();
+ components_->verticalHeader()->setDefaultSectionSize(38);
+ components_->setColumnWidth(0,206);
+ components_->setColumnWidth(1,124);
+ components_->setColumnWidth(2,132);
+ components_->setShowGrid(false);
+ components_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+ components_->setSelectionBehavior(QAbstractItemView::SelectRows);
+ components_->setSelectionMode(QAbstractItemView::SingleSelection);
  components_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+ components_->setItemDelegate(new ComponentLineDelegate(components_));
  box->addWidget(components_);
  components_->ensurePolished();
  const auto fitTable=[this]{
   const auto* bar=components_->horizontalScrollBar();
   const int horizontal=bar->maximum()>0?bar->sizeHint().height():0;
-  components_->setFixedHeight(components_->horizontalHeader()->height()+components_->verticalHeader()->length()+2*components_->frameWidth()+horizontal);
+  components_->setFixedHeight(components_->verticalHeader()->length()+2*components_->frameWidth()+horizontal);
  };
  connect(components_->horizontalScrollBar(),&QScrollBar::rangeChanged,this,[fitTable](int,int){fitTable();});
  fitTable();
- auto* line=new QHBoxLayout;selectAll_=new QPushButton("Select available updates");selectAll_->setObjectName("pgn-components-select-all");refresh_=new QPushButton("Check for updates");refresh_->setObjectName("pgn-components-check");line->addWidget(selectAll_);line->addStretch();line->addWidget(refresh_);box->addLayout(line);
- status_=label("Available versions are checked against signed publisher metadata.");status_->setObjectName("pgn-components-status");status_->setAlignment(Qt::AlignLeft|Qt::AlignTop);
- statusViewport_=new QScrollArea(this);statusViewport_->setObjectName("pgn-components-status-viewport");statusViewport_->setWidget(status_);statusViewport_->setWidgetResizable(true);
- statusViewport_->setFrameShape(QFrame::NoFrame);statusViewport_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
- statusViewport_->viewport()->setStyleSheet("background:#061219;");status_->setStyleSheet("background:#061219;color:#dcefeb;");
- box->addWidget(statusViewport_);updateStatusExtent();
- progress_=new QProgressBar;progress_->setObjectName("pgn-components-progress");progress_->setMinimumHeight(22);progress_->hide();box->addWidget(progress_);
- auto* controls=new QHBoxLayout;auto* close=new QPushButton("Close");close->setObjectName("pgn-components-close");controls->addWidget(close);
- restore_=new QPushButton("Restore previous version");restore_->setObjectName("pgn-components-restore");restore_->hide();controls->addWidget(restore_);
- connect(restore_,&QPushButton::clicked,this,[this]{restorePrevious();});controls->addStretch();cancel_=new QPushButton("Cancel download");cancel_->hide();controls->addWidget(cancel_);
- prepare_=new QPushButton("Download selected");prepare_->setObjectName("pgn-components-prepare");prepare_->setEnabled(false);controls->addWidget(prepare_);install_=new QPushButton("Restart and install");install_->setObjectName("pgn-components-install");install_->hide();controls->addWidget(install_);box->addLayout(controls);
- connect(close,&QPushButton::clicked,this,&QDialog::close);new LoadingOutline(refresh_,[this]{return localBusy_?QStringLiteral("Checking installed files\u2026"):QString{};});connect(refresh_,&QPushButton::clicked,this,[this]{refreshLocal();});
+ localSummary_=label("Checking installed files…");
+ localSummary_->setObjectName("pgn-components-local-summary");
+ localSummary_->setProperty("horizonDialogText","secondary");
+ box->addWidget(localSummary_);
+ downloadTotal_=label();
+ downloadTotal_->setObjectName("pgn-components-download-total");
+ downloadTotal_->setProperty("horizonDialogText","secondary");
+ downloadTotal_->hide();
+ box->addWidget(downloadTotal_);
+
+ progressSteps_=label();
+ progressSteps_->setTextFormat(Qt::RichText);
+ progressSteps_->setObjectName("pgn-components-progress-steps");
+ progressSteps_->hide();
+ box->addWidget(progressSteps_);
+ progress_=new QProgressBar;
+ progress_->setObjectName("pgn-components-progress");
+ progress_->setFixedHeight(22);
+ progress_->hide();
+ box->addWidget(progress_);
+
+ auto* controls=new QHBoxLayout;
+ auto* close=new QPushButton("Close");
+ close->setObjectName("pgn-components-close");
+ dressDialogButton(close);
+ controls->addWidget(close);
+ restore_=new QPushButton("Restore previous version");
+ restore_->setObjectName("pgn-components-restore");
+ dressDialogButton(restore_,DialogButton::Dangerous);
+ restore_->hide();
+ controls->addWidget(restore_);
+ connect(restore_,&QPushButton::clicked,this,[this]{restorePrevious();});
+ controls->addStretch();
+ cancel_=new QPushButton("Cancel download");
+ cancel_->setObjectName("pgn-components-cancel");
+ dressDialogButton(cancel_);
+ cancel_->hide();
+ controls->addWidget(cancel_);
+ prepare_=new QPushButton("Download selected");
+ prepare_->setObjectName("pgn-components-prepare");
+ dressDialogButton(prepare_,DialogButton::Primary);
+ prepare_->setEnabled(false);
+ controls->addWidget(prepare_);
+ install_=new QPushButton("Restart and install");
+ install_->setObjectName("pgn-components-install");
+ dressDialogButton(install_,DialogButton::Primary);
+ install_->hide();
+ controls->addWidget(install_);
+ box->addLayout(controls);
+ buildNotesPage(body);
+ updateStatusExtent();
+ connect(close,&QPushButton::clicked,this,&QDialog::close);
+ new LoadingOutline(refresh_,[this]{
+  if(localBusy_)return QStringLiteral("Checking installed files…");
+  if(serviceWatcher_||(service_&&service_->busy()&&!downloading_&&!installStarted_))
+   return QStringLiteral("Checking signed versions…");
+  return QString{};
+ });
+ connect(refresh_,&QPushButton::clicked,this,[this]{refreshLocal();});
  connect(selectAll_,&QPushButton::clicked,this,[this]{
   for(int row=0;row<components_->rowCount();++row){
    auto* item=components_->item(row,0);
@@ -247,20 +482,367 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
              :RestartRequiredMessage);
   }
  });
+ updateRows();
  QTimer::singleShot(0,this,[this]{refreshLocal();});
 }
-ComponentVersionsDialog::~ComponentVersionsDialog(){closing_=true;if(service_){service_->onResult={};service_->onError={};service_->onStatus={};service_->onProgress={};if(service_->busy())service_->cancel();}}
+ComponentVersionsDialog::~ComponentVersionsDialog()
+{
+ closing_=true;
+ if(service_){service_->onResult={};service_->onError={};service_->onStatus={};service_->onProgress={};if(service_->busy())service_->cancel();}
+ if(notesService_){notesService_->onResult={};notesService_->onError={};if(notesService_->busy())notesService_->cancel();}
+}
+void ComponentVersionsDialog::buildNotesPage(QVBoxLayout* body)
+{
+ notesPage_=new QWidget(this);
+ notesPage_->setObjectName("pgn-components-notes-page");
+ auto* page=new QVBoxLayout(notesPage_);
+ page->setContentsMargins(0,0,0,0);
+ page->setSpacing(10);
+ auto* header=new QHBoxLayout;
+ notesBack_=new QPushButton("Back");
+ notesBack_->setObjectName("pgn-components-notes-back");
+ dressDialogButton(notesBack_);
+ header->addWidget(notesBack_);
+ notesHeading_=label();
+ notesHeading_->setProperty("horizonDialogText","title");
+ header->addWidget(notesHeading_,1);
+ page->addLayout(header);
+
+ notesSearch_=new QLineEdit;
+ notesSearch_->setObjectName("pgn-components-notes-search");
+ notesSearch_->setAccessibleName("Search release notes");
+ notesSearch_->setPlaceholderText("Search release notes (Ctrl+F)");
+ notesSearch_->setClearButtonEnabled(true);
+ page->addWidget(notesSearch_);
+
+ auto* notice=new QHBoxLayout;
+ notesState_=label();
+ notesState_->setObjectName("pgn-components-notes-status");
+ notesState_->setProperty("horizonDialogText","secondary");
+ notice->addWidget(notesState_);
+ notice->addStretch();
+ notesRetry_=new QPushButton("Retry notes");
+ notesRetry_->setObjectName("pgn-components-notes-retry");
+ dressDialogButton(notesRetry_);
+ notice->addWidget(notesRetry_);
+ page->addLayout(notice);
+ new LoadingOutline(notesRetry_,[this]{
+  return notesDeploymentWatcher_||!notesInFlight_.isEmpty()?QStringLiteral("Reading…"):QString{};
+ });
+
+ notesText_=new QTextBrowser;
+ notesText_->setObjectName("pgn-components-notes-text");
+ notesText_->setAccessibleName("Signed release notes");
+ notesText_->setOpenLinks(false);
+ notesText_->setOpenExternalLinks(false);
+ notesText_->setFocusPolicy(Qt::StrongFocus);
+ notesText_->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+ notesText_->document()->setDocumentMargin(12);
+ page->addWidget(notesText_,1);
+ body->addWidget(notesPage_);
+ notesPage_->hide();
+ connect(whatsNew_,&QPushButton::clicked,this,[this]{openNotes(false);});
+ connect(installedNotes_,&QPushButton::clicked,this,[this]{openNotes(true);});
+ connect(notesBack_,&QPushButton::clicked,this,&ComponentVersionsDialog::closeNotes);
+ connect(notesRetry_,&QPushButton::clicked,this,&ComponentVersionsDialog::fetchNotes);
+ connect(notesSearch_,&QLineEdit::textChanged,this,[this]{renderNotes();});
+ auto* find=new QShortcut(QKeySequence::Find,notesPage_);
+ find->setContext(Qt::WidgetWithChildrenShortcut);
+ connect(find,&QShortcut::activated,this,[this]{notesSearch_->setFocus();notesSearch_->selectAll();});
+}
+void ComponentVersionsDialog::updateNotesControls()
+{
+ const auto installed=localSnapshot_.value("release_version").toString();
+ const auto available=published_.value("release_version").toString();
+ const bool ownCatalogue=matchesNotesChain(context_.genesisHash,published_.value("genesis"));
+ if(installed!=installedNotesRelease_){
+  installedNotesRelease_=installed;
+  installedNotesSequence_=0;
+ }
+ if(!installed.isEmpty()){
+  const auto manifestSequence=localSnapshot_.value("sequence").toInteger();
+  if(manifestSequence>0)installedNotesSequence_=manifestSequence;
+  else if(ownCatalogue&&installed==available&&published_.value("sequence").toInteger()>0)
+   installedNotesSequence_=published_.value("sequence").toInteger();
+ }
+ bool hasUpdate=false;
+ for(int row=0;row<components_->rowCount();++row){
+  const auto* state=components_->item(row,3);
+  if(state&&state->text()=="Update available")hasUpdate=true;
+ }
+ const auto releaseComparison=pgn::update::componentVersionComparison(installed,available);
+ const bool hasOffer=publishedFresh_&&ownCatalogue&&(hasUpdate||(releaseComparison&&*releaseComparison<0));
+ versionHeading_->setText(hasOffer&&!available.isEmpty()?
+    QStringLiteral("Horizon %1 → %2").arg(installed.isEmpty()?QStringLiteral("—"):installed,available)
+    : installed.isEmpty()?QStringLiteral("Horizon"):QStringLiteral("Horizon %1").arg(installed));
+ whatsNew_->setVisible(hasOffer);
+ installedNotes_->setVisible(!installed.isEmpty());
+ const auto bytes=published_.value("bundle_download_bytes").toInteger();
+ downloadTotal_->setText(bytes>0?QStringLiteral("Shared package up to %1. Cached files can reduce transfer.").arg(megabytes(bytes)):QString{});
+ downloadTotal_->setVisible(hasOffer&&bytes>0);
+}
+void ComponentVersionsDialog::openNotes(bool installed)
+{
+ const auto& source=installed?localSnapshot_:published_;
+ notesInstalled_=installed;
+ notesOffer_=installed?QJsonObject{}:source;
+ if(!installed){
+  const auto selection=selected();
+  QJsonArray components;
+  for(const auto& item:source.value("components").toArray())
+   if(selection.contains(item.toObject().value("id").toString()))components.append(item);
+  notesOffer_.insert("components",components);
+ }
+ notesRelease_=source.value("release_version").toString();
+ notesDisplayRelease_=notesRelease_;
+ notesSequence_=installed?installedNotesSequence_:source.value("sequence").toInteger();
+ notesFrom_=installed?previousVersion_.value_or(QString{}):localSnapshot_.value("release_version").toString();
+ notesError_.clear();
+ if(installed&&notesSequence_<=0)useLatestNotes();
+ notesHeading_->setText(installed?QStringLiteral("Installed version · Horizon %1").arg(notesDisplayRelease_)
+     : notesRelease_.isEmpty()?QStringLiteral("What's new"):QStringLiteral("What's new · Horizon %1").arg(notesRelease_));
+ overviewHeight_=height();
+ overviewPage_->hide();
+ notesPage_->show();
+ resize(width(),qMax(overviewHeight_,560));
+ notesSearch_->clear();
+ notesSearch_->setFocus();
+ fetchNotes();
+}
+void ComponentVersionsDialog::closeNotes()
+{
+ notesPage_->hide();
+ overviewPage_->show();
+ resize(width(),overviewHeight_);
+ fitContentHeight();
+ auto* previous=notesInstalled_?installedNotes_:whatsNew_;
+ (previous->isVisible()?previous:refresh_)->setFocus();
+}
+void ComponentVersionsDialog::presentNotesFailure()
+{
+ notesInFlight_.clear();
+ if(notesInstalled_&&!notesPage_->isHidden()&&notesService_&&useLatestNotes()){
+  QTimer::singleShot(0,this,[this]{if(!notesPage_->isHidden())fetchNotes();});
+  return;
+ }
+ notesError_="Signed release notes are temporarily unavailable.";
+ renderNotes();
+}
+bool ComponentVersionsDialog::useLatestNotes()
+{
+ if(!matchesNotesChain(context_.genesisHash,published_.value("genesis")))return false;
+ const auto available=published_.value("release_version").toString();
+ const auto sequence=published_.value("sequence").toInteger();
+ const auto comparison=pgn::update::componentVersionComparison(notesDisplayRelease_,available);
+ if(!comparison||*comparison>0||sequence<=0||notesKey(notesRelease_,notesSequence_)==notesKey(available,sequence))
+  return false;
+ notesRelease_=available;
+ notesSequence_=sequence;
+ return true;
+}
+void ComponentVersionsDialog::prefetchOfferedNotes()
+{
+ if(!service_||!notesPage_->isHidden()||whatsNew_->isHidden()||notesDeploymentWatcher_||!notesInFlight_.isEmpty())return;
+ const auto release=published_.value("release_version").toString();
+ const auto sequence=published_.value("sequence").toInteger();
+ if(!release.isEmpty()&&sequence>0&&!notesByRelease_.contains(notesKey(release,sequence)))startNotesRequest(release,sequence);
+}
+void ComponentVersionsDialog::fetchNotes()
+{
+ notesError_.clear();
+ const auto key=notesKey(notesRelease_,notesSequence_);
+ if(notesByRelease_.contains(key)){renderNotes();return;}
+ if(notesRelease_.isEmpty()||notesSequence_<=0){presentNotesFailure();return;}
+ if(notesDeploymentWatcher_||!notesInFlight_.isEmpty()){renderNotes();return;}
+ if(!notesService_&&(!service_||!matchesNotesChain(context_.genesisHash,deployment_.context.value("genesis_hash")))){
+  auto* watcher=new QFutureWatcher<PreparedDeployment>(this);
+  notesDeploymentWatcher_=watcher;
+  connect(watcher,&QFutureWatcher<PreparedDeployment>::finished,this,[this,watcher]{
+   const auto result=watcher->result();
+   watcher->deleteLater();
+   notesDeploymentWatcher_=nullptr;
+   if(closing_||notesPage_->isHidden())return;
+   if(!result.error.isEmpty()||(!context_.genesisHash.isEmpty()
+       &&context_.genesisHash!=result.deployment.context.value("genesis_hash").toString())){
+    presentNotesFailure();return;
+   }
+   notesDeployment_=result.deployment;
+   notesService_=new pgn::update::ComponentUpdateService(notesDeployment_,this);
+   fetchNotes();
+  });
+  watcher->setFuture(QtConcurrent::run([root=QFileInfo(context_.manifestPath).absolutePath(),testnet=context_.testnet]{
+   PreparedDeployment result;
+   try{result.deployment=pgn::update::componentUpdateDeployment(root,testnet);}
+   catch(const std::exception& error){result.error=QString::fromUtf8(error.what());}
+   return result;
+  }));
+  renderNotes();
+  return;
+ }
+ startNotesRequest(notesRelease_,notesSequence_);
+ renderNotes();
+}
+void ComponentVersionsDialog::startNotesRequest(const QString& release,qint64 sequence)
+{
+ if(!notesService_){
+  if(!matchesNotesChain(context_.genesisHash,deployment_.context.value("genesis_hash")))return;
+  notesDeployment_=deployment_;
+  notesService_=new pgn::update::ComponentUpdateService(notesDeployment_,this);
+ }
+ notesService_->onResult=[this](const QJsonObject& value){
+  const auto expected=std::exchange(notesInFlight_,QString{});
+  const auto received=notesKey(value.value("release_version").toString(),value.value("sequence").toInteger());
+  if(received==expected)presentReleaseNotes(value);
+  if(notesPage_->isHidden())return;
+  const auto displayed=notesKey(notesRelease_,notesSequence_);
+  if(expected!=displayed)QTimer::singleShot(0,this,[this]{if(!notesPage_->isHidden())fetchNotes();});
+  else if(!notesByRelease_.contains(displayed))presentNotesFailure();
+ };
+ notesService_->onError=[this](const QString&){
+  const auto expected=std::exchange(notesInFlight_,QString{});
+  if(notesPage_->isHidden())return;
+  if(expected==notesKey(notesRelease_,notesSequence_))presentNotesFailure();
+  else QTimer::singleShot(0,this,[this]{if(!notesPage_->isHidden())fetchNotes();});
+ };
+ try{
+  auto inquiry=pgn::update::componentUpdateRequest(notesDeployment_,localSnapshot_,
+      QFileInfo(context_.manifestPath).absolutePath(),context_.mutableDataRoot,"release_notes",ids);
+  inquiry.insert("release_version",release);
+  inquiry.insert("release_sequence",sequence);
+  const auto key=notesKey(release,sequence);
+  notesInFlight_=key;
+  if(!notesService_->start(inquiry)&&notesInFlight_==key){
+   notesInFlight_.clear();
+   if(!notesPage_->isHidden())presentNotesFailure();
+  }
+ }catch(const std::exception&){if(!notesPage_->isHidden())presentNotesFailure();}
+}
+void ComponentVersionsDialog::presentReleaseNotes(const QJsonObject& value)
+{
+ if(value.value("schema")!="PGN_RELEASE_NOTES_VIEW_V1"
+    ||value.value("publisher_authenticated")!=QJsonValue(true)
+    ||!value.value("release_notes").isArray())return;
+ const auto version=value.value("release_version").toString();
+ const auto sequence=value.value("sequence").toInteger();
+ if(!pgn::update::versionText(version)||sequence<=0)return;
+ notesByRelease_.insert(notesKey(version,sequence),value.value("release_notes").toArray());
+ if(!notesPage_->isHidden()&&version==notesRelease_&&sequence==notesSequence_)renderNotes();
+}
+void ComponentVersionsDialog::renderNotes()
+{
+ if(notesPage_->isHidden())return;
+ const auto source=notesByRelease_.constFind(notesKey(notesRelease_,notesSequence_));
+ const bool loaded=source!=notesByRelease_.constEnd();
+ const bool loading=!loaded&&(notesDeploymentWatcher_||!notesInFlight_.isEmpty());
+ const auto query=notesSearch_->text().trimmed();
+ notesRetry_->setVisible(!loaded);
+ notesRetry_->setEnabled(!loading);
+ notesState_->setText(loading?QStringLiteral("Reading signed release notes…")
+                            :!loaded?notesError_:QString{});
+ notesState_->setVisible(!notesState_->text().isEmpty());
+ if(!loaded){
+  notesText_->clear();
+  return;
+ }
+
+ QString html;
+ const bool pending=!notesInstalled_;
+ if(pending&&query.isEmpty()){
+  html=QStringLiteral("<p><b>Before installing</b><br>Downloading leaves mining running. "
+       "Restarting to install pauses local mining and stops Horizon's managed Core while it switches versions.</p>");
+  QStringList sizes;
+  for(const auto& item:notesOffer_.value("components").toArray()){
+   const auto component=item.toObject();
+   const auto index=ids.indexOf(component.value("id").toString());
+   if(index<0)continue;
+   const auto size=componentDownloadSize(component);
+   if(!size.isEmpty())sizes<<QStringLiteral("%1 · %2").arg(names[index].toHtmlEscaped(),size.toHtmlEscaped());
+  }
+  const auto bundle=notesOffer_.value("bundle_download_bytes").toInteger();
+  if(bundle>0&&!notesOffer_.value("components").toArray().isEmpty())
+   sizes<<QStringLiteral("Shared package up to %1").arg(megabytes(bundle).toHtmlEscaped());
+  if(!sizes.isEmpty())html+=QStringLiteral("<p><b>Download sizes</b><br>%1</p>").arg(sizes.join("<br>"));
+ }
+ int releases=0;
+ for(const auto& entry:*source){
+  const auto note=entry.toObject();
+  const auto version=note.value("version").toString();
+  const auto ceiling=pgn::update::componentVersionComparison(version,notesDisplayRelease_);
+  const auto floor=pgn::update::componentVersionComparison(version,notesFrom_);
+  if(!ceiling||*ceiling>0||(floor&&*floor<=0))continue;
+  const auto title=note.value("title").toString();
+  const QRegularExpression versionInTitle(QStringLiteral("(?<![\\d.])%1(?![\\d.])").arg(QRegularExpression::escape(version)));
+  const auto headingText=versionInTitle.match(title).hasMatch()?title:QStringLiteral("%1 · %2").arg(version,title);
+  const auto date=QDate::fromString(note.value("date").toString(),Qt::ISODate);
+  const auto publishedDate=QLocale::c().toString(date,"d MMMM yyyy");
+  QString searchable=version+' '+title+' '+note.value("date").toString()+' '+publishedDate;
+  QString section=QStringLiteral("<h2 style='color:%1'>%2</h2><p style='color:%3'>%4</p>")
+   .arg(panelColor::Accent,headingText.toHtmlEscaped(),panelColor::Secondary,publishedDate.toHtmlEscaped());
+  const auto addText=[&](const QString& text){
+   searchable+=' '+text;
+   return text.toHtmlEscaped();
+  };
+  for(const auto& heading:QStringList{"Added","Improved","Fixed"}){
+   searchable+=' '+heading;
+   section+=QStringLiteral("<h3>%1</h3>").arg(heading);
+   const auto bullets=note.value(heading.toLower()).toArray();
+   if(bullets.isEmpty()){
+    section+=QStringLiteral("<p style='color:%1'>No changes listed.</p>").arg(panelColor::Secondary);
+    continue;
+   }
+   section+=QStringLiteral("<ul>");
+   for(const auto& item:bullets)section+=QStringLiteral("<li>%1</li>").arg(addText(item.toString()));
+   section+=QStringLiteral("</ul>");
+  }
+  const auto impact=note.value("impact").toObject();
+  section+=QStringLiteral("<p><b>Miners:</b> %1<br><b>Node operators:</b> %2<br><b>Light Miners:</b> %3</p>")
+   .arg(addText(impact.value("miner").toString()),addText(impact.value("node").toString()),addText(impact.value("light_miner").toString()));
+  searchable+=QStringLiteral(" Miners Node operators Light Miners");
+  if(query.isEmpty()||searchable.contains(query,Qt::CaseInsensitive)){
+   html+=section;
+   ++releases;
+  }
+ }
+ if(!releases)html+=query.isEmpty()?QStringLiteral("<p>Signed release notes are unavailable for this version.</p>")
+    : QStringLiteral("<p>No release notes match “%1”.</p>").arg(query.toHtmlEscaped());
+ notesText_->setHtml(QStringLiteral("<body style='color:%1'>%2</body>").arg(panelColor::Text,html));
+ if(!query.isEmpty()){
+  QList<QTextEdit::ExtraSelection> matches;
+  auto cursor=notesText_->document()->find(query);
+  while(!cursor.isNull()){
+   QTextEdit::ExtraSelection match;
+   match.cursor=cursor;
+   match.format.setBackground(QColor(panelColor::Selected));
+   match.format.setForeground(QColor(panelColor::Text));
+   matches.append(match);
+   cursor=notesText_->document()->find(query,cursor);
+  }
+  notesText_->setExtraSelections(matches);
+ }
+}
 void ComponentVersionsDialog::resizeEvent(QResizeEvent* event){
  QDialog::resizeEvent(event);
- if(event->oldSize().width()!=event->size().width())updateStatusExtent();
+ if(components_&&event->oldSize().width()!=event->size().width()){
+  const bool compact=width()<740;
+  components_->setColumnWidth(0,compact?166:206);
+  components_->setColumnWidth(1,compact?102:124);
+  components_->setColumnWidth(2,compact?104:132);
+  if(components_->columnCount()==5){
+   components_->setColumnHidden(2,compact);
+   components_->setColumnWidth(3,180);
+  }
+  updateStatusExtent();
+ }
 }
 void ComponentVersionsDialog::setStatus(const QString& message){
  status_->setText(message);
  updateStatusExtent();
 }
 void ComponentVersionsDialog::fitContentHeight(){
- if(!isVisible())return;
+ if(!isVisible()||!notesPage_->isHidden())return;
  auto* body=layout();
+ overviewPage_->layout()->invalidate();
+ body->invalidate();
  body->activate();
  const int target=body->hasHeightForWidth()?body->heightForWidth(width()):body->sizeHint().height();
  if(target>0&&target!=height())resize(width(),target);
@@ -296,6 +878,8 @@ bool ComponentVersionsDialog::keepDownloadInBackground(){
    QMessageBox::NoButton,this);
   auto* stay=box.addButton(inspecting?"Continue in background":"Keep downloading",QMessageBox::AcceptRole);
   auto* stop=box.addButton("Stop download",QMessageBox::DestructiveRole);
+  dressDialogButton(stay,DialogButton::Primary);
+  dressDialogButton(stop,DialogButton::Dangerous);
   box.setDefaultButton(stay);box.exec();
   keep=box.clickedButton()!=stop;
  }
@@ -318,6 +902,7 @@ void ComponentVersionsDialog::closeEvent(QCloseEvent* event){
  QDialog::closeEvent(event);
 }
 void ComponentVersionsDialog::reject(){
+ if(!notesPage_->isHidden()){closeNotes();return;}
  if(resultPoll_->isActive()||keepDownloadInBackground()){
   hide();
   return;
@@ -331,12 +916,14 @@ void ComponentVersionsDialog::setBusy(bool busy){
  busy_=busy;
  if(!busy)downloading_=false;
  components_->setColumnCount(4);
+ components_->setColumnHidden(2,false);
  setProperty("pgn_update_progress",QVariant{});
  progress_->setToolTip({});
  progress_->setFormat(busy?QStringLiteral("Starting…"):QString{});
  progress_->setRange(0,busy?0:1);
  progress_->reset();
  progress_->setVisible(busy);
+ updateProgressSteps();
  const bool actionsEnabled=!busy&&!updateRestartRequired();
  refresh_->setEnabled(actionsEnabled);components_->setEnabled(actionsEnabled);selectAll_->setEnabled(actionsEnabled);
  prepare_->setEnabled(actionsEnabled&&(recoveryNeeded_||!selected().isEmpty()));install_->setEnabled(actionsEnabled&&!preparedRequest_.isEmpty());
@@ -344,23 +931,41 @@ void ComponentVersionsDialog::setBusy(bool busy){
  cancel_->setVisible(busy&&!installStarted_);
  fitContentHeight();
 }
+void ComponentVersionsDialog::updateProgressSteps(const QString& phase)
+{
+ const auto stages=QStringList{"Download","Verify","Install","Restart"};
+ const int current=phase=="download"?0:phase=="verify"?1:phase=="prepare"||phase=="drain"?2:
+                   phase=="startup"||phase=="committed"?3:-1;
+ progressSteps_->setVisible(current>=0);
+ if(current<0)return;
+ QStringList timeline;
+ for(int i=0;i<stages.size();++i){
+  const auto color=i==current?panelColor::Focus:i<current?panelColor::Accent:panelColor::Secondary;
+  timeline<<QStringLiteral("<span style='color:%1'>%2 %3</span>")
+     .arg(color,i<current||phase=="committed"?QStringLiteral("✓"):i==current?QStringLiteral("●"):QStringLiteral("○"),stages[i]);
+ }
+ progressSteps_->setText(timeline.join(QStringLiteral(" &nbsp;·&nbsp; ")));
+}
 void ComponentVersionsDialog::presentProgress(const QJsonObject& value){
  if(!pgn::update::validComponentUpdateProgress(value))return;
  const auto stage=value.value("stage").toString(),component=value.value("component").toString();
  const QMap<QString,QString> labels{{"metadata","Checking signed versions"},{"download","Downloading shared package"},{"verify","Verifying components"},{"prepare","Preparing installation"},{"drain","Saving mining checkpoints and stopping Core"},{"startup","Restarting and checking Horizon"},{"committed","Installation completed"}};
  const auto done=value.value("completed").toInteger(),total=value.value("total").toInteger();
+ updateProgressSteps(stage);
  const auto set=[&](QProgressBar* bar){bar->show();if(total>0){
   // A bar counts up to 2,147,483,647: a larger package keeps its true share, and its exact bytes in the text.
-  const qint64 scale=1+(total-1)/2147483647;bar->setRange(0,int(total/scale));bar->setValue(done==total?int(total/scale):int(done/scale));const bool megabytes=stage=="download"||stage=="verify";const auto amount=megabytes?QString("%1 / %2 MB").arg(double(done)/1000000.0,0,'f',1).arg(double(total)/1000000.0,0,'f',1):QString("%1 / %2%3").arg(done).arg(total).arg(stage=="prepare"?" files":"");bar->setFormat(bar==progress_?labels.value(stage)+" · %p% · "+amount:amount);bar->setToolTip(labels.value(stage)+" · "+amount);}else{bar->setRange(0,0);bar->setFormat(labels.value(stage));}};
+  const qint64 scale=1+(total-1)/2147483647;bar->setRange(0,int(total/scale));bar->setValue(done==total?int(total/scale):int(done/scale));const bool bytes=stage=="download"||stage=="verify";const auto divisor=total<100000?1000.0:1000000.0;
+  const auto amount=bytes?QString("%1 / %2 %3").arg(double(done)/divisor,0,'f',1).arg(double(total)/divisor,0,'f',1).arg(total<100000?"kB":"MB")
+   :QString("%1 / %2%3").arg(done).arg(total).arg(stage=="prepare"?" files":"");
+  bar->setFormat(bar==progress_?labels.value(stage)+" · %p% · "+amount:amount);bar->setToolTip(labels.value(stage)+" · "+amount);}else{bar->setRange(0,0);bar->setFormat(labels.value(stage));}};
  if(component.isEmpty()){set(progress_);setStatus(labels.value(stage));}
- else{const int row=ids.indexOf(component);if(row>=0){components_->setColumnCount(5);components_->setHorizontalHeaderItem(4,new QTableWidgetItem("Progress"));auto* cell=components_->cellWidget(row,4);auto* bar=cell?cell->findChild<QProgressBar*>():nullptr;if(!bar){auto* frame=new QWidget;
+ else{const int row=ids.indexOf(component);if(row>=0){components_->setColumnCount(5);components_->setColumnWidth(3,180);components_->setColumnHidden(2,width()<740);components_->setHorizontalHeaderItem(4,new QTableWidgetItem("Progress"));auto* cell=components_->cellWidget(row,4);auto* bar=cell?cell->findChild<QProgressBar*>():nullptr;if(!bar){auto* frame=new QWidget;
    auto* inside=new QHBoxLayout(frame);inside->setContentsMargins(8,5,8,5);
-   bar=new QProgressBar(frame);bar->setObjectName("pgn-component-row-progress");bar->setMinimumWidth(132);
-   bar->setAlignment(Qt::AlignCenter);bar->setStyleSheet("QProgressBar#pgn-component-row-progress{background:#0d303a;"
-    "color:#e3ffff;border:1px solid #2b6570;border-radius:5px;text-align:center;font-size:12px;font-weight:600;}"
-    "QProgressBar#pgn-component-row-progress::chunk{background:#207d73;border-radius:4px;}");
+   bar=new QProgressBar(frame);bar->setObjectName("pgn-component-row-progress");bar->setMinimumWidth(95);
+   bar->setAlignment(Qt::AlignCenter);
    inside->addWidget(bar);components_->setCellWidget(row,4,frame);}set(bar);}}
  setProperty("pgn_update_progress",value);
+ fitContentHeight();
 }
 void ComponentVersionsDialog::updateRecovery(){
  const auto genesis=context_.genesisHash.isEmpty()?deployment_.context.value("genesis_hash").toString():context_.genesisHash;
@@ -388,7 +993,9 @@ void ComponentVersionsDialog::restorePrevious(){
  else{
   QMessageBox box(QMessageBox::Question,"Restore previous version",question,QMessageBox::NoButton,this);
   auto* restore=box.addButton("Restore and restart",QMessageBox::AcceptRole);
-  box.addButton(QMessageBox::Cancel);box.setDefaultButton(QMessageBox::Cancel);box.exec();
+  dressDialogButton(restore,DialogButton::Dangerous);
+  dressDialogButton(box.addButton(QMessageBox::Cancel));
+  box.setDefaultButton(QMessageBox::Cancel);box.exec();
   confirmed=box.clickedButton()==restore;
  }
  if(!confirmed)return;
@@ -406,7 +1013,24 @@ void ComponentVersionsDialog::refreshLocal(){
  if(localBusy_||busy_||installStarted_||closing_)return;
  if(updateRestartRequired()){setBusy(false);setStatus(RestartRequiredMessage);return;}
  coreRepairOffered_=false;
+ const auto previousGenesis=context_.genesisHash;
  context_=refreshComponentVersionsContext(context_);
+ if(previousGenesis!=context_.genesisHash){
+  if(!notesPage_->isHidden())closeNotes();
+  if(notesDeploymentWatcher_){
+   notesDeploymentWatcher_->disconnect(this);
+   notesDeploymentWatcher_->deleteLater();
+   notesDeploymentWatcher_.clear();
+  }
+  if(auto* retired=std::exchange(notesService_,nullptr)){
+   retired->onResult={};retired->onError={};
+   if(retired->busy())retired->cancel();
+   retired->deleteLater();
+  }
+  notesByRelease_.clear();notesInFlight_.clear();
+  installedNotesSequence_=0;
+  installedNotesRelease_.clear();
+ }
  const auto profile=context_.profileIdentity;
  if(preparedRequest_.value("action")=="install"&&preparedProfileIdentity_!=profile)invalidatePreparedUpdate();
  localBusy_=true;refresh_->setEnabled(false);localSummary_->setText("Checking installed files…");
@@ -443,10 +1067,31 @@ void ComponentVersionsDialog::updateRows(){
    name->setFlags(name->flags()|Qt::ItemIsUserCheckable);
    name->setCheckState((update&&chosen.isEmpty())||chosen.contains(ids[index])?Qt::Checked:Qt::Unchecked);
   }
-  components_->setItem(index,0,name);components_->setItem(index,1,new QTableWidgetItem(known?local.value("version").toString():"Unverified"));components_->setItem(index,2,new QTableWidgetItem(available.value("version").toString("—")));
-  auto* state=new QTableWidgetItem(!known?"Local version unverified":!publishedFresh_&&!available.isEmpty()?"Last check outdated":!comparison?"Not checked":*comparison<0?"Update available":repair?"Repair required":*comparison==0?"Up to date":"Newer local build");state->setForeground(update||repair?QColor("#e5b96b"):comparison&&*comparison==0?QColor("#70d8bb"):QColor("#a0b7c0"));state->setToolTip(local.value("reason").toString()+"\nLast successful check: "+published_.value("checked_at_utc").toString("not available"));components_->setItem(index,3,state);
+  const auto installedVersion=known?local.value("version").toString():QStringLiteral("Unverified");
+  const auto offeredVersion=available.value("version").toString("—");
+  auto* installedItem=new QTableWidgetItem(installedVersion);
+  const auto versionRoute=installedVersion==offeredVersion||offeredVersion=="—"?installedVersion:
+     QStringLiteral("%1 → %2").arg(installedVersion,offeredVersion);
+  installedItem->setData(ItemPresentation,versionRoute);
+  installedItem->setData(Qt::AccessibleTextRole,versionRoute);
+  installedItem->setToolTip(versionRoute);
+  auto* offeredItem=new QTableWidgetItem(offeredVersion);
+  const auto size=update||repair?componentDownloadSize(available):QString{};
+  offeredItem->setData(ItemPresentation,size.isEmpty()?QStringLiteral("—"):size);
+  offeredItem->setData(Qt::AccessibleTextRole,size);
+  offeredItem->setToolTip(size.isEmpty()?QString{}:
+     QStringLiteral("%1. The transfer can also include archive headers or use cached files.").arg(size));
+  components_->setItem(index,0,name);
+  components_->setItem(index,1,installedItem);
+  components_->setItem(index,2,offeredItem);
+  auto* state=new QTableWidgetItem(!known?"Local version unverified":!publishedFresh_&&!available.isEmpty()?"Last check outdated":!comparison?"Not checked":*comparison<0?"Update available":repair?"Repair required":*comparison==0?"Up to date":"Newer local build");
+  state->setForeground(repair?QColor(panelColor::Danger):update?QColor(panelColor::Focus):
+     comparison&&*comparison==0?QColor(panelColor::Accent):QColor(panelColor::Secondary));
+  state->setToolTip(local.value("reason").toString()+"\nLast successful check: "+published_.value("checked_at_utc").toString("not available"));
+  components_->setItem(index,3,state);
  }
  prepare_->setEnabled(!busy_&&!updateRestartRequired()&&!selected().isEmpty());
+ updateNotesControls();
 }
 QJsonObject ComponentVersionsDialog::request(const QString& action,const QStringList& selected)const{return pgn::update::componentUpdateRequest(deployment_,localSnapshot_,QFileInfo(context_.manifestPath).absolutePath(),context_.mutableDataRoot,action,selected);}
 void ComponentVersionsDialog::withUpdateService(std::function<void()> next){
@@ -540,7 +1185,7 @@ void ComponentVersionsDialog::presentPublished(const QJsonObject& value,const QS
    :unknown?QString("No updates found for verified components. Some local versions could not be verified.")
    :QString("All components are up to date.");
  }
- setStatus(summary);status_->setToolTip({});updateRecovery();
+ setStatus(summary);status_->setToolTip({});updateRecovery();prefetchOfferedNotes();
 }
 void ComponentVersionsDialog::prepareSelected(){
  if(busy_||installStarted_||updateRestartRequired())return;
@@ -577,6 +1222,7 @@ void ComponentVersionsDialog::startPreparation(const QStringList& wanted){
  if(inventoryProfileIdentity_!=componentProfileIdentity(context_)){invalidatePreparedUpdate();return;}
  preparedProfileIdentity_=inventoryProfileIdentity_;
  setStatus("Preparing the selected update…");
+ prefetchOfferedNotes();
  // FailedToStart can settle this request synchronously inside start().
  // Never overwrite the terminal callback's setBusy(false) on return.
  downloading_=true;

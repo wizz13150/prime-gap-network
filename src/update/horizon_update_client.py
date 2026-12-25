@@ -4,6 +4,7 @@ This module never launches a payload, changes installed code, controls a miner,
 or accesses wallet files. Activation remains a separate lifecycle transaction.
 The caller supplies the build-pinned bootstrap root, not a downloaded trust key.
 """
+import base64
 import hashlib
 import errno
 import json
@@ -12,21 +13,30 @@ import shutil
 import tempfile
 import uuid
 from contextlib import contextmanager
+from datetime import date
 from itertools import combinations
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from tuf.api.metadata import Metadata, Targets
 from tuf.ngclient import Updater
+from tuf.ngclient._internal.trusted_metadata_set import TrustedMetadataSet
 from tuf.ngclient.config import UpdaterConfig
 from tuf.ngclient.fetcher import FetcherInterface
 from tuf.api.exceptions import (DownloadError, DownloadLengthMismatchError,
-                                LengthOrHashMismatchError)
+                                LengthOrHashMismatchError, RepositoryError)
 import stage_component_bundle as stage
 import horizon_update_progress as progress
 from horizon_update_bootstrap import REPOSITORIES
 
 MAX_CATALOG = 128 * 1024
+MAX_RELEASE_NOTES = 64 * 1024
+RELEASE_VERSION = re.compile(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){0,3}\Z')
+UPDATER_CONFIG = UpdaterConfig(max_root_rotations=32, max_delegations=1,
+                              root_max_length=262144, timestamp_max_length=16384,
+                              snapshot_max_length=262144, targets_max_length=1048576,
+                              app_user_agent='PGN-Horizon-Updater')
 # Signed metadata of the release a preparation used. TUF's own bounds apply to
 # each part; the whole record stays far below this file bound.
 MAX_EVIDENCE = 2 * 1024 * 1024
@@ -43,6 +53,64 @@ NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,180}\Z')
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def release_notes_name(version, sequence):
+    stage.require(type(version) is str and RELEASE_VERSION.fullmatch(version)
+                  and stage._integer(sequence, 1, 2**53-1), 'Invalid release notes identity')
+    return f'release-notes-{version}-{sequence}.json'
+
+
+def parse_release_notes(raw, version):
+    stage.require(len(raw) <= MAX_RELEASE_NOTES, 'Release notes exceed their byte limit')
+    notes = stage._json(raw.decode('utf-8'))
+    stage.require(type(notes) is list and 1 <= len(notes) <= 128, 'Invalid release notes history')
+
+    def plain(text, maximum):
+        stage.require(type(text) is str and text == text.strip() and 0 < len(text) <= maximum
+                      and all(char.isprintable() or char in '\u00a0\u202f' for char in text),
+                      'Invalid release notes text')
+
+    previous = None
+    for record in notes:
+        stage._keys(record, 'version title date added improved fixed impact')
+        label = record['version']
+        stage.require(type(label) is str and RELEASE_VERSION.fullmatch(label), 'Invalid release notes version')
+        order = tuple(int(part) for part in label.split('.'))
+        order += (0,) * (4 - len(order))
+        stage.require(previous is None or order < previous, 'Release notes history must decrease')
+        previous = order
+        plain(record['title'], 160)
+        day = record['date']
+        stage.require(type(day) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}', day)
+                      and date.fromisoformat(day).isoformat() == day, 'Invalid release notes date')
+        count = 0
+        for section in ('added', 'improved', 'fixed'):
+            lines = record[section]
+            stage.require(type(lines) is list, 'Invalid release notes section')
+            for text in lines:
+                plain(text, 1024)
+            count += len(lines)
+        stage.require(count > 0, 'Release notes entry is empty')
+        stage._keys(record['impact'], 'miner node light_miner')
+        for text in record['impact'].values():
+            plain(text, 1024)
+    stage.require(notes[0]['version'] == version, 'Release notes describe a different release')
+    return notes
+
+
+def _keep_release_notes(receipt, signed, raw):
+    stage._plain_chain(receipt)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    record = dict(targets=base64.b64encode(signed).decode('ascii'),
+                  notes=base64.b64encode(raw).decode('ascii'))
+    pending = receipt.with_name('.pending-notes-' + uuid.uuid4().hex)
+    try:
+        with pending.open('x', encoding='ascii') as stream:
+            json.dump(record, stream, separators=(',', ':'))
+        os.replace(pending, receipt)
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 # Shared OS lock also protects staging/installation writers across crashes.
@@ -297,10 +365,7 @@ class AuthenticatedUpdates:
         updater = WindowsCacheUpdater if os.name == 'nt' else Updater
         return updater(str(self.metadata), self.metadata_url, str(self.targets),
                        self.target_url, fetcher=fetcher or self.fetcher, bootstrap=self.bootstrap,
-                       config=UpdaterConfig(max_root_rotations=32, max_delegations=1,
-                           root_max_length=262144, timestamp_max_length=16384,
-                           snapshot_max_length=262144, targets_max_length=1048576,
-                           app_user_agent='PGN-Horizon-Updater'))
+                       config=UPDATER_CONFIG)
 
     def _signed_target(self, updater, name, maximum):
         stage.require(type(name) is str and NAME.fullmatch(name), 'Flat bounded target name required')
@@ -572,20 +637,122 @@ class AuthenticatedUpdates:
         with locked_cache(self.cache):
             self._pins.clear()
             self._cache_size()  # Validate paths without reclaiming the current target yet.
-            catalog, manifest, components, chosen, target = self._catalog(self._updater(), selected)
+            updater = self._updater()
+            catalog, manifest, components, chosen, target = self._catalog(updater, selected)
             # Also retire leftovers from old helper versions on the first
             # successful check. Keep this authenticated catalogue pinned, so
             # ordinary subsequent checks need not fetch an unchanged copy.
             self._cleanup_unused()
+            artifact = updater.get_targetinfo(catalog['bundle_target'])
+            sizes = getattr(artifact, 'custom', None)
+            compressed = sizes.get('component_compressed_bytes') if type(sizes) is dict else None
+            bundle_bytes = getattr(artifact, 'length', None)
+            if not stage._integer(bundle_bytes, 1, MAX_TARGET):
+                bundle_bytes = None
+            if (bundle_bytes is None or type(compressed) is not dict
+                    or set(compressed) != set(components)
+                    or not all(stage._integer(size, 1, bundle_bytes) for size in compressed.values())
+                    or sum(compressed.values()) > bundle_bytes):
+                compressed = {}
+            rows = []
+            for component in chosen:
+                record = components[component]
+                row = {key: record[key] for key in ('id', 'version', 'abi', 'dependencies')}
+                row['payload_bytes'] = sum(file['bytes'] for file in record['files'])
+                if component in compressed:
+                    row['compressed_bytes'] = compressed[component]
+                rows.append(row)
             return dict(schema='PGN_AUTHENTICATED_COMPONENT_VIEW_V1',
                         publisher_authenticated=True, bootstrap_sha256=self.bootstrap_sha256,
                         catalog_sha256=target.hashes['sha256'],
                         network=manifest['network'], genesis=manifest['genesis_hash'],
                         sequence=manifest['sequence'], release_version=manifest['release_version'],
-                        components=[{key: components[c][key] for key in
-                                    ('id', 'version', 'abi', 'dependencies')} for c in chosen],
+                        components=rows,
+                        bundle_download_bytes=bundle_bytes,
                         bundle_target=catalog['bundle_target'], installation_performed=False,
                         warning=self.cache_cleanup_warning)
+
+    def _notes_root(self):
+        # A local copy of the trusted root set. Notes cannot update the cache's
+        # anti-rollback state or take its writer lock during a network request.
+        config = UPDATER_CONFIG
+        trusted = TrustedMetadataSet(self.bootstrap, config.envelope_type)
+        history = self.metadata / 'root_history'
+        lower = trusted.root.version + 1
+        for version in range(lower, lower + config.max_root_rotations):
+            path = history / f'{version}.root.json'
+            if not path.is_file():
+                break
+            trusted.update_root(stage._read_plain(path, config.root_max_length))
+        return trusted
+
+    @staticmethod
+    def _notes_target(targets, name):
+        target = targets.targets.get(name)
+        stage.require(target is not None and type(target.length) is int
+                      and 0 < target.length <= MAX_RELEASE_NOTES
+                      and stage.DIGEST.fullmatch(target.hashes.get('sha256', '')),
+                      'Release notes are absent or exceed their signed size limit')
+        return target
+
+    def _load_kept_notes(self, receipt, trusted, name):
+        # Expired snapshots do not invalidate historical display. Still verify
+        # the targets-role signature with the current cached trust root and the
+        # exact release's target name, length and hashes on every read.
+        kept = json.loads(stage._read_plain(receipt, 2 * UPDATER_CONFIG.targets_max_length))
+        stage._keys(kept, 'targets notes')
+        stage.require(all(type(value) is str for value in kept.values()), 'Invalid release notes evidence')
+        targets = Metadata.from_bytes(base64.b64decode(kept['targets'], validate=True))
+        stage.require(type(targets.signed) is Targets, 'Invalid release notes evidence')
+        trusted.root.verify_delegate('targets', targets.signed_bytes, targets.signatures)
+        target = self._notes_target(targets.signed, name)
+        raw = base64.b64decode(kept['notes'], validate=True)
+        target.verify_length_and_hashes(raw)
+        return raw
+
+    def _fetch_release_notes(self, trusted, name):
+        config = UPDATER_CONFIG
+        trusted.update_timestamp(stage._read_plain(self.metadata/'timestamp.json', config.timestamp_max_length))
+        trusted.update_snapshot(stage._read_plain(self.metadata/'snapshot.json', config.snapshot_max_length))
+        signed = stage._read_plain(self.metadata/'targets.json', config.targets_max_length)
+        targets = trusted.update_delegated_targets(signed, 'targets', 'root')
+        target = self._notes_target(targets, name)
+        path = f'{target.hashes["sha256"]}.{name}' if trusted.root.consistent_snapshot else name
+        with self.fetcher.download_file(self.target_url + path, target.length) as stream:
+            target.verify_length_and_hashes(stream)
+            stream.seek(0)
+            raw = stream.read(target.length)
+        return signed, raw
+
+    def release_notes(self, version, sequence):
+        name = release_notes_name(version, sequence)
+        # Optional files live outside the update cache scanned by preparation.
+        receipt = self.cache.parent / 'release-notes' / self.bootstrap_sha256 / name
+        unavailable = (OSError, stage.StageError, ValueError, RecursionError, DownloadError, RepositoryError)
+        result = dict(schema='PGN_RELEASE_NOTES_VIEW_V1', publisher_authenticated=False,
+                      release_version=version, sequence=sequence, release_notes=[])
+        try:
+            trusted = self._notes_root()
+        except unavailable:
+            return result
+        try:
+            if receipt.is_file():
+                raw = self._load_kept_notes(receipt, trusted, name)
+                notes = parse_release_notes(raw, version)
+                return dict(result, publisher_authenticated=True, release_notes=notes)
+        except unavailable:
+            pass
+        try:
+            signed, raw = self._fetch_release_notes(trusted, name)
+            notes = parse_release_notes(raw, version)
+        except unavailable:
+            return result
+        try:
+            _keep_release_notes(receipt, signed, raw)
+        except (OSError, stage.StageError):
+            # A full or read-only cache must still allow the current display.
+            pass
+        return dict(result, publisher_authenticated=True, release_notes=notes)
 
     def prepare(self, selected):
         # Returned paths are cache entries. Installation must use prepared()
