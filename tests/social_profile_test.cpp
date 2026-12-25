@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QMouseEvent>
 #include <QDialog>
+#include <QPointer>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QPlainTextEdit>
@@ -210,10 +211,10 @@ static void view(const QString& path){
       const auto key=[&](int k){QKeyEvent press(QEvent::KeyPress,k,Qt::NoModifier);QApplication::sendEvent(table,&press);};
       table->setCurrentCell(0,0);key(Qt::Key_Right);check(chosen()==days()[3].action,"The arrows do not go to the next day");key(Qt::Key_Home);check(chosen()==days()[0].action,"Home does not go to the first day");key(Qt::Key_End);check(chosen()==days().last().action,"End does not go to the newest day");
       for(const auto& action:{QString("golds"),QString("recent"),QString("streak"),QString("work"),QString("identity"),QString("award:1"),days()[8].action}){
-       click(table->viewport(),action==days()[8].action?days()[8].rect.center():button(action));QApplication::processEvents();auto* detail=social.findChild<QDialog*>("pgn-social-miner-detail");
+       click(table->viewport(),action==days()[8].action?days()[8].rect.center():button(action));QApplication::processEvents();const QPointer<QDialog> detail=social.findChild<QDialog*>("pgn-social-miner-detail");
        check(detail&&detail->isVisible(),("Nothing opens behind "+action).toUtf8().constData());
        if(action=="golds"){auto* list=detail->findChild<QTableWidget*>("pgn-social-miner-golds");check(list&&list->rowCount()==5&&list->item(0,0)->text()=="1157","The list of the Golds is not whole");opened.clear();emit list->cellClicked(1,0);check(opened==QString(64,'b'),"A Gold of the list does not open its block");QApplication::processEvents();}
-       delete detail;}
+       delete detail.data();}  // opening the block of a Gold already closed it
       check(table->expandedOperator()=="op-a","A detail folded the sheet");}
      // Another miner beside: chosen in the list of those who have a Gold.
      {click(table->viewport(),button("compare"));auto* menu=social.findChild<QMenu*>("pgn-social-compare");check(menu&&menu->actions().size()==3&&menu->actions()[2]->text().startsWith("Bo")&&menu->actions()[2]->isEnabled(),"The miners to compare with are not offered");

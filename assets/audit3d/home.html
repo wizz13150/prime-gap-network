@@ -400,7 +400,7 @@ const hours=(i=state.period)=>{
 const sum=a=>a.reduce((x,y)=>x+(y??0),0);
 const plural=(n,one,many=one+'s')=>`${fmt(n)} ${n===1?one:many}`;
 const merit=n=>known(n)?Number(n).toFixed(2):none;
-const difficulty=()=>known(D.difficulty)?Number(D.difficulty.toFixed(5)).toString():none;
+const difficulty=()=>known(D.difficulty)?Number(D.difficulty.toFixed(4)).toString():none;
 const who=r=>r?.mine?(D.name||'You'):r?.name||'Unnamed miner';
 
 const refGlyph=()=>svg('0 0 14 14','<path d="M2.6 5.2A4.8 4.8 0 1 1 2.2 7.6M2.2 2.4v3h3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" fill="none"/>','ico');
