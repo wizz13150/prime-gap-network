@@ -274,7 +274,7 @@ static void FourCards()
     const auto owner = GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()));
     const auto admits = [&](const GoldChainRules& rules, int64_t issued, unsigned char number) {
         Fixture f;
-        f.deadline = issued + 3600;
+        f.deadline = issued + 7200;
         f.generation[0] = number;
         f.generation[1] = 1; // never null
         const auto lease = SelfLease(f, key, owner, owner, GoldSelfReservationIdentity(f.chain), f.range);
@@ -283,9 +283,9 @@ static void FourCards()
     for (int byte{0}; byte < 256; ++byte) {
         const auto number = static_cast<unsigned char>(byte);
         const bool place = number % 32 < 4; // the two high bits are random
-        Need(FourCardsAllow(four, from + 3600, number) == place, "One of four places, for the ticket and the next one");
-        Need(FourCardsAllow(four, from + 3599, number), "A ticket issued before keeps its number until its end");
-        Need(FourCardsAllow(SelfReservationGoldRules, from + 3600, number), "Without the rule every number stands");
+        Need(FourCardsAllow(four, from + 7200, number) == place, "One of four places, for the ticket and the next one");
+        Need(FourCardsAllow(four, from + 7199, number), "A ticket issued before keeps its number until its end");
+        Need(FourCardsAllow(SelfReservationGoldRules, from + 7200, number), "Without the rule every number stands");
     }
     for (const unsigned char number : {0, 3, 32, 35, 64, 195}) Need(admits(four, from, number), "The first four GPUs");
     for (const unsigned char number : {4, 31, 36, 63, 68}) {
