@@ -10,6 +10,7 @@
 #include <QNetworkReply>
 #include <QBuffer>
 #include <iostream>
+#include <stdexcept>
 
 using namespace pgn;
 using namespace pgn::ui;
@@ -288,9 +289,16 @@ int main(int argc,char** argv) {
     check(app.platformName()=="offscreen","offscreen platform required");
     check(QDir::currentPath()==QDir::fromNativeSeparators(qEnvironmentVariable("PGN_HORIZON_HOME")),
           "private working directory required");
-    std::string input;
-    std::getline(std::cin,input);
-    const QJsonObject out{{"rates",walletRates()},{"clock",elapsed(QJsonDocument::fromJson(
-        QByteArray::fromStdString(input)).array())},{"history",history()},{"network",connection()}};
+    check(argc==2,"one mining view required");
+    const auto section=QString::fromLatin1(argv[1]);
+    QJsonObject out;
+    if(section=="rates")out.insert(section,walletRates());
+    else if(section=="clock"){
+        std::string input;
+        std::getline(std::cin,input);
+        out.insert(section,elapsed(QJsonDocument::fromJson(QByteArray::fromStdString(input)).array()));
+    }else if(section=="history")out.insert(section,history());
+    else if(section=="network")out.insert(section,connection());
+    else throw std::invalid_argument("unknown mining view");
     std::cout<<QJsonDocument(out).toJson(QJsonDocument::Compact).constData()<<'\n';
 }

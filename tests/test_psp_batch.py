@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -10,7 +11,12 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src/engine/shared_composite'))
 import psp_batch as batch
-HELPER=Path(sys.argv.pop(1))if len(sys.argv)>1 else None
+HELPER = None
+if __name__ == "__main__" and len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+    HELPER = Path(sys.argv.pop(1)).resolve()
+elif "PGN_CMAKE_BUILD" in os.environ:
+    suffix = ".exe" if os.name == "nt" else ""
+    HELPER = Path(os.environ["PGN_CMAKE_BUILD"]).resolve() / ("pgn-cpu-composite-overlay-test-helper" + suffix)
 N=160696461657079906273
 P,Q=2142738313,74995840921
 
@@ -90,13 +96,14 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(AttributeError):page.data=b''
         self.assertEqual(self.batch.pseudoprime_count,1)
 
-    @unittest.skipUnless(HELPER is not None,'native helper provided byCTest')
     def test_actual_shared_native_parser_and_bitmap_consumer(self):
+        if HELPER is None or not HELPER.is_file():
+            raise FileNotFoundError("Set PGN_CMAKE_BUILD to the directory of pgn-cpu-composite-overlay-test-helper")
         with tempfile.TemporaryDirectory()as tmp:
             path=Path(tmp)/'page.pgncmp';path.write_bytes(self.batch.pages(self.start,10**12)[0].data)
             lo=(N-90)//30*30;length=batch.PAGE_POSITIONS
-            commands=f'PAGE {self.start>>64} {self.start&batch.MASK} {length} {path}\nMAP {lo>>64} {lo&batch.MASK} 64\n'
-            result=subprocess.run([str(HELPER)],input=commands.encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+            commands=f'PAGE {self.start>>64} {self.start&batch.MASK} {length} {path.name}\nMAP {lo>>64} {lo&batch.MASK} 64\n'
+            result=subprocess.run([str(HELPER)],cwd=tmp,input=commands.encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace'))
             got=json.loads(result.stdout)
             classes=(1,7,11,13,17,19,23,29)

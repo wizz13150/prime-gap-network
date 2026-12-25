@@ -62,7 +62,7 @@ def fixture_code():
     pick = part(app,'if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){',
                 'const auto match=std::find_if(sample->devices.cbegin()')
     register = part(app,'canvas->setProperty("pgn_managed_source_device",device->deviceId);',
-                    'pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});')
+                    '// Voie B: the architecture and the name of every card').rsplit('{', 1)[0]
     start = app.index('canvas->setProperty("pgn_source_only_control",true);')
     initial = app[start:app.index(';',start)+1]
     following = app[start+len(initial):].lstrip()

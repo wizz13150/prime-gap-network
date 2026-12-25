@@ -66,6 +66,13 @@ QJsonObject light(const QJsonObject& value){
     const QString state=QDir::currentPath();
     const bool paired=false;
     const auto pendingUpdateResume=std::make_shared<QJsonArray>(value.value("resume").toArray());
+    // No independent card worker is active in these admission cases.
+    constexpr bool cardWorkersLive=false;
+    struct IdleCardWorkers {
+        bool running(const QString&) const { return false; }
+        QString rememberedAttached() const { std::abort(); }
+    } idle;
+    const auto* cardWorkers=&idle;
     QProcessEnvironment environment;
     QString profileGpu;
     QObject properties;

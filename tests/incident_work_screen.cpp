@@ -1,4 +1,6 @@
 #include "ui/network_work_view.h"
+#include "ui/network_power_feed.h"
+#include "ui/remembered_work_page.h"
 #include "diagnostics/gateway_identity.h"
 #include <stdexcept>
 #include <QNetworkReply>
@@ -129,12 +131,16 @@ int main(int argc,char** argv){
     Feed local{work(recent),trusted(TestPin,true)},remote{};
     auto* gatewayStatus=statusOf().contains("PGN_HORIZON_OWNED_WORK_DISCOVERY")?&local:&remote;
     auto* lightStatus=&remote;
+    const auto seenWorkPage=std::make_shared<bool>(false);
+    const auto lastWorkPage=std::make_shared<RememberedWorkPage>(QDir::current().filePath("work-page.json"),true);
+    NetworkPowerFeed* networkPower=nullptr;
     /* READER */
     NetworkWorkView view([workReader](int offset,auto consume){workReader(offset,{},std::move(consume));},
         [workReader](const QString& id,auto consume){workReader(0,id,std::move(consume));},nullptr,
         [](const QString& from,const QString& to,int,auto consume){consume(atlas(from,to),{});});
     view.resize(1360,820);
     view.show();
+    view.prepareStartupMap();
     app.processEvents();
     auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
     auto* bar=static_cast<TicketAtlasView*>(view.findChild<QWidget*>("pgn-ticket-atlas"));

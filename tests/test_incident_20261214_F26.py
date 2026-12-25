@@ -10,10 +10,12 @@ def captures():
     layout = code(SCENE, 'function auditProjectionLayoutPlan(', 'function layoutProjectionKey(')
     initialize = code(SCENE, 'async function initialize()', 'window.pgnAuditApply=')
     capture = code(ASSETS / 'audit_network_controller.js', 'function captureTorso()', 'function torsoSupport(')
-    return run_scene(layout + initialize + capture + """
+    ready_notice = code(ASSETS / 'audit_native_rail.mjs', 'window.chrome?.webview?.postMessage(JSON.stringify({event:\'ready\'}))', '\n')
+    return run_scene(layout + initialize + capture + '\nconst pageReady = () => ' + ready_notice + ";\n" + """
 const entities=['one'], entity=entities[0], controllers=new Map();
-const window={}, history=[], events=[], hips={}, side={clone(){return this}}, front=side;
-let scene,torsoProfile,ready=false,latest=null,plan,resize=null;
+const history=[], events=[], hips={}, side={clone(){return this}}, front=side;
+const window={chrome:{webview:{postMessage:wire=>events.push(JSON.parse(wire).event)}}};
+let scene,torsoProfile,ready=false,latest=null,pendingPreview=null,plan,resize=null;
 const point=y=>({y,sub(o){this.y-=o.y},dot(){return 0}});
 const v=()=>point(0),world=()=>point(plan.vertical);
 const same=()=>0;
@@ -38,6 +40,7 @@ window.pgnCreateAuditController=()=>{captureTorso();return torsoProfile};
 async function trial(height,width=960){
  actor.clientWidth=width;
  ready=false;plan=null;resize=null;controllers.clear();events.length=0;actor.clientHeight=height;
+ pageReady();
  let error='';
  try{await initialize()}catch(e){
    if(!(e instanceof TypeError && String(e).includes('min')))throw e;

@@ -23,6 +23,8 @@ class Capture(unittest.TestCase):
             env.update(HOME=tmp, USERPROFILE=tmp, APPDATA=tmp, LOCALAPPDATA=tmp, XDG_CONFIG_HOME=tmp)
             # The fast entry exercises the actual exporter and rejects damaged
             # and oversized entries. The unrelated 60 s GUI deadline is tested in CTest.
-            result = subprocess.check_output([exe, "--quick"], cwd=folder, env=env, text=True, timeout=60)
+            result = subprocess.run([exe, "--quick"], cwd=folder, env=env, capture_output=True,
+                                    text=True, errors="replace", timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             for name in ("D05-cancel-refuse-retry", "D07-invalid-archive", "D07-exporter-limits"):
-                self.assertIn("PASS " + name, result)
+                self.assertIn("PASS " + name, result.stdout)

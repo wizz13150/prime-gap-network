@@ -15,6 +15,7 @@ class CloseGuard(Dialogue):
 
         gateway = PlannedWorkGateway.__new__(PlannedWorkGateway)
         gateway.genesis = self.genesis
+        gateway._gold_plan_cache = None
         gateway._call = call
         gateway._head = self.a._head
         gateway.archive_free_gold = True

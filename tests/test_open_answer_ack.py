@@ -1,7 +1,13 @@
 """Ownership-specific acknowledgements. No network or real profile."""
+from pathlib import Path
+import sys
 import unittest
 from threading import Lock
 from types import SimpleNamespace
+
+SOURCE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(SOURCE / name) for name in ("src/engine/gold", "src/engine/runtime_host", "src/protocol")]
+
 from compact_audit_worker import CompactAuditHandoff, OpenAuditJob
 from light_work_client import WorkServiceUnavailable, WorkConnectionError
 
@@ -12,7 +18,7 @@ class AnswerAck(unittest.TestCase):
         job = OpenAuditJob(SimpleNamespace(subject=subject, audit=SimpleNamespace(report=SimpleNamespace(range_number=219))), {})
         heads = iter(("21" * 32, "22" * 32))
         events, calls, pending = [], [], []
-        cycle = SimpleNamespace(client=None, _report_state_lock=Lock(),
+        cycle = SimpleNamespace(client=SimpleNamespace(genesis="ab" * 32), _report_state_lock=Lock(),
                                 note_completed_computation=lambda: None, _ready_head=lambda: next(heads))
         handoff = CompactAuditHandoff(cycle, None, None, events.append)
         handoff.answer_open_audit = lambda *a: [

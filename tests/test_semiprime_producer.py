@@ -1,7 +1,12 @@
 """Windows producer CLI: independent exhaustive small-domain oracle and refusal."""
 from pathlib import Path
 import hashlib,json,os,struct,subprocess,sys,tempfile,time,unittest
-EXE=Path(sys.argv.pop(1)).resolve()if len(sys.argv)>1 else None
+EXE = None
+if __name__ == "__main__" and len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+    EXE = Path(sys.argv.pop(1)).resolve()
+elif "PGN_CMAKE_BUILD" in os.environ:
+    suffix = ".exe" if os.name == "nt" else ""
+    EXE = Path(os.environ["PGN_CMAKE_BUILD"]).resolve() / ("pgn-psp-tail-producer" + suffix)
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src/engine/runtime_host'))
 from horizon_residual_bundle import bind
@@ -12,6 +17,11 @@ def prime(n):
 
 
 class ScopedProducerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if EXE is None or not EXE.is_file():
+            raise FileNotFoundError("Set PGN_CMAKE_BUILD to the directory of pgn-psp-tail-producer")
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.base=Path(self.tmp.name)

@@ -10,8 +10,15 @@ import sys
 import tempfile
 import unittest
 
-WORKER, MAPPER = map(str, sys.argv[1:3])
-del sys.argv[1:3]
+WORKER = MAPPER = None
+if __name__ == "__main__" and len(sys.argv) >= 3 and not any(arg.startswith("-") for arg in sys.argv[1:3]):
+    WORKER, MAPPER = (str(Path(arg).resolve()) for arg in sys.argv[1:3])
+    del sys.argv[1:3]
+elif "PGN_CMAKE_BUILD" in os.environ:
+    build = Path(os.environ["PGN_CMAKE_BUILD"]).resolve()
+    suffix = ".exe" if os.name == "nt" else ""
+    WORKER = str(build / ("pgn-cpu-composite-worker-test-helper" + suffix))
+    MAPPER = str(build / ("pgn-cpu-composite-overlay-test-helper" + suffix))
 MASK = (1 << 64) - 1
 LOWER = 160696461657079905863
 START = LOWER - 10000
@@ -39,6 +46,11 @@ def selected_cpu():
 
 
 class CompositeOverlayTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not all(path and Path(path).is_file() for path in (WORKER, MAPPER)):
+            raise FileNotFoundError("Set PGN_CMAKE_BUILD to the directory of the two CPU composite test helpers")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='pgn-cpu-composite-')
         self.addCleanup(self.temp.cleanup)

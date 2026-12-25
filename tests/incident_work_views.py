@@ -1,7 +1,6 @@
 """R21/R23. The real atlas and benchmark pages with synthetic events."""
 from functools import lru_cache
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +10,10 @@ import incident_native as native
 
 HERE = Path(__file__).parent.resolve()
 SRC = native.ROOT / 'src'
+SOCIAL_VIEW_SOURCES = tuple(SRC / name for name in (
+    'ui/social_view.cpp', 'ui/social_access_dialog.cpp',
+    'ui/social_forum_thread.cpp', 'social/social_core_service.cpp',
+))
 
 
 def part(text, first, stop):
@@ -64,14 +67,9 @@ def benchmark_source():
 
 @lru_cache(maxsize=1)
 def benchmark():
-    build = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
-    names = ('mining-ui wallet-runtime mining-model catalog-projection source-history '
-             'booking scientific-archive verification-journal-reader exact-rpc-money')
-    libs = [build / ('libpgn-' + name + '.a') for name in names.split()]
-    extras = [SRC/'ui/benchmark_cpu_page.cpp','-Wl,--start-group',*libs,'-Wl,--end-group',
-              '-L'+str(native.qt_prefix()/'lib'),'-lQt6Concurrent','-lz','-lsqlite3']
-    if os.name == 'nt':
-        extras += '-ld3d11 -ldxgi -ldxguid -ld3d12 -lws2_32 -lmpr -luserenv'.split()
+    # Link the two pages beside the extracted Benchmark view from this checkout.
+    extras = [SRC/'ui/benchmark_cpu_page.cpp', SRC/'ui/memory_benchmark_view.cpp',
+              SRC/'mining/memory_benchmark_search.cpp']
     return probe('benchmark-view.cpp', benchmark_source(), extras, ('correct', 'wrong'))
 
 
@@ -91,6 +89,5 @@ def name_source():
 
 @lru_cache(maxsize=1)
 def names():
-    build = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
-    return probe('public-views.cpp',name_source(),[SRC/'ui/social_view.cpp',build/'libpgn-social-view.a'],
+    return probe('public-views.cpp',name_source(),SOCIAL_VIEW_SOURCES,
                  ('current','replaced'))

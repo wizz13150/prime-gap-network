@@ -1,11 +1,22 @@
 #include "ui/network_work_view.h"
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <iostream>
 
 using pgn::ui::NetworkWorkView;
 
 int main(int argc, char **argv)
 {
+    QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
+    QTemporaryDir settings;
+    if (!settings.isValid()) return 6;
+    app.setOrganizationName("Isolated");
+    app.setApplicationName("NetworkWorkExpiredLease");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
     const auto id = QString(64, 'c');
     const auto head = QString(64, 'b');
     const auto genesis = QString(64, 'a');
@@ -28,6 +39,10 @@ int main(int argc, char **argv)
         });
     view.resize(1200,850);
     view.show();
+    // Read through the production action; opening queues a separate refresh.
+    auto *refresh=view.findChild<QPushButton *>("pgn-work-refresh");
+    if(!refresh)return 3;
+    refresh->click();
     app.processEvents();
     auto *table = view.findChild<QTableWidget *>("pgn-network-ticket-table");
     auto *tree = view.findChild<QTreeWidget *>();
@@ -57,9 +72,6 @@ int main(int argc, char **argv)
     page.insert("bestblockhash",QString(64,'f'));
     detail=page;
     detail.insert("reports",QJsonArray{report});
-    auto *refresh=view.findChild<QPushButton *>("pgn-work-refresh");
-    // By its name: while a read is under way the button shows that step instead of its own text.
-    if(!refresh)return 3;
     refresh->click();
     app.processEvents();
     if(table->rowCount()!=1||field("Owned interval")!="Unavailable"||!field("Positions").isEmpty())return 4;

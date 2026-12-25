@@ -4,32 +4,33 @@ import subprocess
 import tempfile
 import unittest
 
-from incident_native import CORE, ROOT, TESTS, build
+from incident_mode_view import wallet_linker_inputs
+from incident_native import TESTS, build
 
 HEADERS = r'''
 #include <QtWidgets/QtWidgets>
-#include <QCryptographicHash>
+#include <QSettings>
+#include <QTextDocumentFragment>
 #include "ui/wallet_core_view.h"
 #include "ui/wallet_history_view.h"
 #include "ui/wallet_style.h"
 #include "wallet/currency_units.h"
 #include "wallet/exact_rpc_money.h"
 
-namespace pgn::ui {
-// No metrics provider. Only the unrelated network chart is replaced by a blank widget.
-QWidget* createNetworkMetricsView(NetworkMetricsHub*) { return new QWidget; }
-namespace {
 '''
 
 PROBE = r'''
-} // namespace pgn::ui
-
 int main(int argc, char** argv) {
     if (argc == 4 && QByteArray(argv[1]) == "--fake-worker")
         return fakeWorker(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
-    QApplication app(argc, argv);
     QTemporaryDir dir;
     if (!dir.isValid()) return 2;
+    qputenv("PGN_HORIZON_HOME", dir.path().toUtf8());
+    QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName("PGN ARB4 data fixture");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, dir.path());
     const auto script = dir.filePath("pages.txt"), counter = dir.filePath("calls.txt");
     const pgn::app::HorizonC3Command worker{QCoreApplication::applicationFilePath(),
                                             {"--fake-worker", script, counter}};
@@ -52,9 +53,12 @@ int main(int argc, char** argv) {
     for (auto* button : panel->findChildren<QPushButton*>())
         if (button->text() == "Refresh wallet") refresh = button;
     if (!balance || !table || !status || !empty || !refresh) return 3;
+    const auto balanceText = [&] {
+        return QTextDocumentFragment::fromHtml(balance->text()).toPlainText();
+    };
     auto visible = [&](qint64 amount, QChar id) {
         const auto money = pgn::wallet::formatAtomicPgn(amount);
-        return balance->text() == money + " PGN" && table->rowCount() == 1
+        return balanceText() == money + " PGN" && table->rowCount() == 1
             && table->item(0, 0) && table->item(0, 0)->toolTip().contains(QString(64, id))
             && table->item(0, 3) && table->item(0, 3)->text() == money
             && panel->property("pgn_wallet_history_rows").toInt() == 1 && empty->isHidden();
@@ -94,32 +98,28 @@ int main(int argc, char** argv) {
     cleared["summary"] = page;
     reload({QJsonDocument(cleared).toJson(QJsonDocument::Compact)}, 1);
     check(table->rowCount() == 0 && !empty->isHidden()
-          && balance->text() == pgn::wallet::formatAtomicPgn(0) + " PGN", "valid empty snapshot");
+          && balanceText() == pgn::wallet::formatAtomicPgn(0) + " PGN", "valid empty snapshot");
     if (failures) return 1;
     std::cout << "ARB4 OK partial stalled interrupted resumed replaced cleared" << std::endl;
 }
 '''
 
 
+def probe_source():
+    fixture = (TESTS / "light_wallet_reading_test.cpp").read_text(encoding="utf-8")
+    provider, marker, _ = fixture.partition("int main(")
+    if not marker:
+        raise ValueError("Missing Light wallet provider fixture")
+    return provider + HEADERS + PROBE
+
+
 class HistoryDuringReading(unittest.TestCase):
     def test_interrupted_then_replaced(self):
-        fixture = (TESTS / "light_wallet_reading_test.cpp").read_text(encoding="utf-8")
-        provider, marker, _ = fixture.partition("int main(")
-        self.assertTrue(marker)
-        code = (ROOT / "src/ui/wallet_core_view.cpp").read_text(encoding="utf-8")
-        # Carry the actual panel and Light factory verbatim, omitting only the
-        # separate full-node constructor and neighboring full-node window.
-        panel = code[code.index("class WalletAccountPanel final:"):code.index(" explicit WalletAccountPanel(")]
-        panel += code[code.index(" WalletAccountPanel(WalletAccountRequest"):code.index("class WalletCoreView final")]
-        factory = code[code.index("QWidget* createLightWalletAccountView("):code.index("bool showProtectedWalletReceive(")]
-        money = [ROOT / "src/wallet/exact_rpc_money.cpp", CORE / "pgn/exact_amount.cpp"]
-        lib = CORE / "univalue/lib"
-        money += [lib / f"univalue{suffix}.cpp" for suffix in ("", "_get", "_read", "_write")]
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             source = directory / "ARB4.cpp"
-            source.write_text(provider + HEADERS + panel + "\n}\n" + factory + PROBE, encoding="utf-8")
-            exe, env = build(source, directory, includes=[CORE / "univalue/include", lib], extra=money)
+            source.write_text(probe_source(), encoding="utf-8")
+            exe, env = build(source, directory, extra=wallet_linker_inputs())
             result = subprocess.run([exe], cwd=directory, env=env, capture_output=True,
                                     timeout=90, text=True, errors="replace")
             self.assertEqual(result.returncode, 0, result.stderr[-1600:])

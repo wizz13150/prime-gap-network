@@ -32,7 +32,7 @@ int main(int argc,char** argv){
     results->resize(1400,920);
     results->show();
     rail.bindResultsView(results.get());
-    auto* table=results->findChild<QTableWidget*>("pgn-results-recent");
+    auto* table=dynamic_cast<QTableWidget*>(results->findChild<QObject*>("pgn-results-recent"));
     if(!table)return 5;
     app.processEvents();
     // Exercise two successive batches before the first stagger has elapsed.

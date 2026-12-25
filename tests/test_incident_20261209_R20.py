@@ -5,7 +5,7 @@ from incident_mining_screen import readings
 
 class NetworkWhileIdle(unittest.TestCase):
     def test_missing_address_explained_on_rail_only_when_needed(self):
-        views = readings()['network']
+        views = readings('network')['network']
         absent, idle = views['noAddress'], views['idle']
         self.assertEqual(absent['stage'], 'needs_address')
         self.assertIn('receiving address', absent['detail'])
@@ -14,7 +14,7 @@ class NetworkWhileIdle(unittest.TestCase):
         self.assertNotIn('Wallet', idle['status'])
 
     def test_network_reads_without_local_computation_or_an_address(self):
-        views = readings()['network']
+        views = readings('network')['network']
         for mode in ('noAddress', 'idle'):
             with self.subTest(mode=mode):
                 rows = views[mode]['panel']

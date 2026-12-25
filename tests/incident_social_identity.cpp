@@ -2,6 +2,7 @@
 #include "ui/social_view.h"
 #include "social/social_drafts.h"
 #include "ui/render/horizon_notification_dot.h"
+#include "ui/render/primary_tab_light.h"
 #include "ui/render/mining_status_button.h"
 #include <QApplication>
 #include <QDir>

@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -10,7 +11,12 @@ import unittest
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE_PROJECTION = Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 and not sys.argv[1].startswith('-') else None
+NATIVE_PROJECTION = None
+if __name__ == "__main__" and len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+    NATIVE_PROJECTION = Path(sys.argv.pop(1)).resolve()
+elif "PGN_CMAKE_BUILD" in os.environ:
+    suffix = ".exe" if os.name == "nt" else ""
+    NATIVE_PROJECTION = Path(os.environ["PGN_CMAKE_BUILD"]).resolve() / ("pgn-native-audit-commitment-test" + suffix)
 sys.path.insert(0, str(ROOT / 'src/protocol'))
 sys.path.insert(0, str(ROOT / 'src/engine/runtime_host'))
 from horizon_network_audits import NetworkAudits

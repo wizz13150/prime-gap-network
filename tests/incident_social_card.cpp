@@ -25,9 +25,34 @@ static social::Snapshot ranking(bool newcomer) {
     return snapshot;
 }
 
+static void observeTime(const char* label, qint64 local, bool timestamp) {
+    using namespace pgn::social;
+    ChainCards display;
+    Snapshot before, after;
+    before.window=after.window=Window::AllTime;
+    before.leaderboardPeriod=LeaderboardPeriod{QString(64,'a'),90,{},0};
+    after.leaderboardPeriod=LeaderboardPeriod{QString(64,'b'),91,{},1};
+    Miner miner;
+    miner.id="one-public-miner";
+    miner.name="Test";
+    if(timestamp)miner.lastActivity.value=QDateTime::fromSecsSinceEpoch(1000,QTimeZone::utc());
+    after.miners.push_back(miner);
+    if(!display.observe(&before,after,QDateTime::fromSecsSinceEpoch(local,QTimeZone::utc())) ||
+            display.cards().size()!=1)throw std::logic_error("missing new miner card");
+    const auto& c=display.cards()[0];
+    if(c.kind!=ChainCard::Kind::NewMiner || c.minerId!=miner.id)throw std::logic_error("wrong card");
+    const QString text=c.title+" "+c.text;
+    const bool localLabel=text.contains("local",Qt::CaseInsensitive)||text.contains("seen here",Qt::CaseInsensitive)
+                         ||text.contains("this device",Qt::CaseInsensitive)||text.contains("this client",Qt::CaseInsensitive);
+    std::cout<<label<<" "<<(c.time.isValid()?c.time.toSecsSinceEpoch():-1)<<" "<<localLabel<<"\n";
+}
+
 struct Display { QImage pixels;QString accessible; };
 int main(int argc,char** argv){
     QApplication app(argc,argv);
+    observeTime("observed2030", 20 * 3600 + 30 * 60, false);
+    observeTime("observed2100", 21 * 3600, false);
+    observeTime("chainDated", 21 * 3600, true);
     ui::SocialChatList chat;
     auto* painter=new ui::SocialMessageDelegate(&chat);
     chat.setMessageDelegate(painter);

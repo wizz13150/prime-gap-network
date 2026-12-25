@@ -15,6 +15,7 @@
 #include <QSettings>
 #include <QElapsedTimer>
 #include <iostream>
+#include <stdexcept>
 
 namespace pgn::diagnostics { void recordEvent(QString,QJsonObject){} }
 namespace pgn::ui {
@@ -22,12 +23,22 @@ struct NetworkWorkView : QObject {
     QString last;
     void setMiningIdentity(QString,QString address){last=address;}
 };
-void readWalletPublicNameIdentity(QWidget*,std::function<void(QJsonObject,QString)>){std::abort();}
+void readWalletPublicNameIdentity(QWidget*,std::function<void(QJsonObject,QString)>){throw std::logic_error("unexpected Core identity lookup");}
 }
 
 namespace {
 using namespace pgn;
 using Role=app::HorizonRole;
+// This scenario always has the synthetic local identity before and after restart.
+bool fixtureIdentityPresent(const QString& path)
+{
+#ifdef Q_OS_WIN
+    const auto name = QStringLiteral("work-key.dpapi");
+#else
+    const auto name = QStringLiteral("work-key.secret-ref");
+#endif
+    return path == QDir::current().filePath(name);
+}
 const QString genesis(64,'a');
 const QString miner="tpgn1"+QString(34,'z');
 const QString core="tpgn1"+QString(34,'y');
@@ -44,7 +55,7 @@ QJsonObject identity(const QString& root,Role role){
     QWidget window;
     auto* toolsButton=ui::createPublicProfileButton(&window);
     auto* canvas=&window;
-    struct NoPortable { void prepareExisting(){std::abort();} };
+    struct NoPortable { void prepareExisting(){throw std::logic_error("unexpected portable profile");} };
     NoPortable *portableProfile=nullptr;
     auto ownMiningAddress=std::make_shared<std::function<void(QString)>>();
     QString socialAddress;
@@ -55,7 +66,7 @@ QJsonObject identity(const QString& root,Role role){
     /* DETECT */
     int count=0;
     ui::WalletAccountRequest protectedWallet=[&](QString method,QJsonArray args,auto done){
-        if(method!="miningIdentity"||!args.isEmpty())std::abort();
+        if(method!="miningIdentity"||!args.isEmpty())throw std::logic_error("unexpected method for the synthetic identity");
         ++count;
         done(miner,{});
     };
@@ -83,7 +94,7 @@ QJsonObject identity(const QString& root,Role role){
     auto sync=[&]{ /* DISPLAY */ };
     if(useLocalCore)sync();
     auto* field=toolsButton->findChild<QPlainTextEdit*>("pgn-public-audit-address");
-    if(!field)std::abort();
+    if(!field)throw std::logic_error("no profile address field");
     return {{"role",app::horizonRoleLabel(role)},{"profile",field->toPlainText()},
             {"work",work.last},{"social",socialAddress},{"provider",bool(pairedNameWallet())},
             {"mining",display.mining},{"node",display.node},{"asked",count}};
@@ -93,7 +104,7 @@ struct Worker {
     int starts=0;
     bool running()const{return starts>0;}
     bool start(){++starts;return true;}
-    void requestStop(){std::abort();}
+    void requestStop(){throw std::logic_error("unexpected worker stop");}
 };
 
 int probe(const QString& mode){
@@ -101,14 +112,6 @@ int probe(const QString& mode){
     const auto root=QDir::currentPath();
     const auto data=app::mutableDataRoot(root);
     if(!data.startsWith(root+"/")||!QDir().mkpath(data))return 2;
-    // The local provider detects a zero-byte presence marker only.
-#ifdef Q_OS_WIN
-    QFile present(root+"/work-key.dpapi");
-#else
-    QFile present(root+"/work-key.secret-ref");
-#endif
-    if(!present.open(QIODevice::WriteOnly|QIODevice::NewOnly))return 3;
-    present.close();
     const auto path=app::horizonRoleFile(data);
     if(!app::saveHorizonRole(path,mode=="full"?Role::FullNode:Role::LightMiner))return 4;
     const auto startupRole=app::readHorizonRole(true,path);
@@ -123,7 +126,7 @@ int probe(const QString& mode){
     auto closeOwned=[&]{
         const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
         /* COMMIT */
-        if(!finish())std::abort();
+        if(!finish())throw std::logic_error("could not commit the staged role");
     };
     auto pendingUpdateResume=std::make_shared<QJsonArray>();
     auto* canvas=&window;
@@ -180,7 +183,7 @@ int probe(const QString& mode){
     /* REQUEST */
     for(int sample=0;sample<2;++sample){
         /* MATCH */
-        if(!switchTo->isEmpty())std::abort();
+        if(!switchTo->isEmpty())throw std::logic_error("unexpected manual device switch");
         /* ON */
     }
     const QJsonObject out{{"before",before},{"after",after},{"switch",bool(restart)},
@@ -198,5 +201,10 @@ int main(int argc,char** argv){
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,QDir::currentPath());
     if(argc!=2||app.platformName()!="offscreen"||QDir::currentPath()!=QDir::fromNativeSeparators(qEnvironmentVariable("PGN_HORIZON_HOME")))return 1;
-    return probe(QString::fromLatin1(argv[1]));
+    try {
+        return probe(QString::fromLatin1(argv[1]));
+    } catch (const std::exception& error) {
+        std::cerr << "mode fixture: " << error.what() << '\n';
+        return 1;
+    }
 }

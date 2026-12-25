@@ -86,21 +86,26 @@ def _clock(folder):
     return [first, paused, resumed, later, following]
 
 
-@lru_cache(maxsize=1)
-def readings():
+@lru_cache(maxsize=4)
+def readings(*sections):
+    sections = sections or ('history',)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve()
         source = folder / 'mining-screen.cpp'
         source.write_text(_source(), encoding='utf-8')
-        frames = _clock(folder)
         exe, env = native.build(source, folder, extra=['-L'+str(native.qt_prefix()/'lib'),
                                                        '-lQt6Concurrent', '-lsqlite3'])
         env.update(HOME=str(folder), USERPROFILE=str(folder), APPDATA=str(folder),
                    LOCALAPPDATA=str(folder), XDG_CONFIG_HOME=str(folder), XDG_DATA_HOME=str(folder),
                    XDG_CACHE_HOME=str(folder), PGN_HORIZON_HOME=str(folder))
-        packet = json.dumps(frames).encode('utf-8')
-        return json.loads(subprocess.check_output([exe], cwd=folder, env=env, input=packet, timeout=30))
+        observations = {}
+        for section in sections:
+            frames = _clock(folder) if section == 'clock' else []
+            packet = json.dumps(frames).encode('utf-8')
+            raw = subprocess.check_output([exe, section], cwd=folder, env=env, input=packet, timeout=30)
+            observations.update(json.loads(raw))
+        return observations
 
 
 if __name__ == '__main__':
-    print(json.dumps(readings(), indent=2, ensure_ascii=False))
+    print(json.dumps(readings('rates', 'clock', 'history', 'network'), indent=2, ensure_ascii=False))
