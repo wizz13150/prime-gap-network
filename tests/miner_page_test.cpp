@@ -83,14 +83,14 @@ static Figures read(const QString& path)
         const auto row = value.toObject();
         social::Miner miner;
         miner.id = row["id"].toString();
-        miner.name = row["name"].toString().startsWith("Miner ") ? QString{} : row["name"].toString();
+        miner.name = row["name"].toString();
         miner.validatedSearchPositions = counter(row["p"]);
         miner.ticketsReported = counter(row["reported"]);
         miner.ticketsValidated = counter(row["n"]);
         miner.validatedAudits = counter(row["a"]);
         miner.lastActivityHeight = counter(row["last"]);
         for (int i = 0; i < 5; ++i) miner.rosettes[i] = counter(row["m"].toArray()[i]);
-        if (!miner.name.isEmpty()) {
+        if (!miner.name.startsWith("Miner ")) {
             social::PublicIdentity identity;
             identity.operatorId = miner.id;
             identity.signingScripts = {miner.id};   // the figures name the owners by their identity
