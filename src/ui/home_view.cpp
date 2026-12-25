@@ -1195,7 +1195,7 @@ void HomeView::Display::paintStory(Story& story, const HomeFact* fact, bool paym
         story.heading->setText(caption);
         story.sub->setText(clockTime(fact->time));
         story.amount->setText(amount(fact->amount, true));
-        if (fact->amount) story.amount->setToolTip(wallet::formatAtomicPgn(*fact->amount, true));
+        story.amount->setToolTip(fact->amount ? wallet::formatAtomicPgn(*fact->amount, true) : QString{});
     }
 }
 

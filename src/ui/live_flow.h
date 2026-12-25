@@ -52,7 +52,7 @@ public:
     void step(int ms)
     {
         if (!motion::Motion::possible(on_)) { sent_.clear(); timer_.stop(); return; }
-        ms = std::clamp(ms, 0, 250);  // after a pause the dots go on from where they were
+        ms = std::clamp(ms, 0, timer_.interval() + 250);  // after a pause the dots go on from where they were
         for (auto& dot : sent_) dot.at += ms;
         for (std::size_t i = 0; i < rates_.size(); ++i) {
             auto& rate = rates_[i];
@@ -87,7 +87,15 @@ private:
     {
         const bool busy = !sent_.empty() || std::any_of(rates_.begin(), rates_.end(), [](const Rate& rate) { return rate.perSecond > 0; });
         if (!busy || !motion::Motion::possible(on_)) return timer_.stop();
-        if (!timer_.isActive()) { clock_.start(); timer_.start(); }
+        // Between two dots nothing moves: the next look is when the next one leaves.
+        int next = FrameMs;
+        if (sent_.empty()) {
+            next = 60'000;
+            for (const auto& rate : rates_) if (rate.perSecond > 0) next = std::min(next, int(1000 * (1 - rate.due) / rate.perSecond) + 1);
+            next = std::max(next, int(FrameMs));
+        }
+        if (!timer_.isActive()) { clock_.start(); timer_.start(next); }
+        else if (timer_.interval() != next) timer_.setInterval(next);
     }
     QWidget* on_;
     QTimer timer_;

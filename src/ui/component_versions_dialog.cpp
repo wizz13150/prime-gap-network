@@ -596,7 +596,9 @@ void ComponentVersionsDialog::openNotes(bool installed)
  notesRelease_=source.value("release_version").toString();
  notesDisplayRelease_=notesRelease_;
  notesSequence_=installed?installedNotesSequence_:source.value("sequence").toInteger();
- notesFrom_=installed?previousVersion_.value_or(QString{}):localSnapshot_.value("release_version").toString();
+ notesFrom_=localSnapshot_.value("release_version").toString();
+ // The components still to install of a release already here: its own notes, from the version before it.
+ if(installed||notesFrom_==notesRelease_)notesFrom_=previousVersion_.value_or(QString{});
  notesError_.clear();
  if(installed&&notesSequence_<=0)useLatestNotes();
  notesHeading_->setText(installed?QStringLiteral("Installed version · Horizon %1").arg(notesDisplayRelease_)
@@ -899,6 +901,8 @@ void ComponentVersionsDialog::closeEvent(QCloseEvent* event){
   event->ignore();
   return;
  }
+ // The cross closes the window; Escape and Back return from the notes to the list (reject).
+ if(!notesPage_->isHidden())closeNotes();
  QDialog::closeEvent(event);
 }
 void ComponentVersionsDialog::reject(){

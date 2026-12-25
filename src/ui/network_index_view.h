@@ -93,18 +93,6 @@ inline QString networkIndexSentence(const QJsonObject& index)
     return QStringLiteral("The full node reports this network rating.");
 }
 
-inline bool networkIndexRatio(const QJsonValue& value)
-{
-    const auto ratio = value.toDouble(-1);
-    return ratio >= 0 && ratio <= 1;
-}
-
-inline QString networkIndexPercent(const QJsonValue& value)
-{
-    if (!networkIndexRatio(value)) return QStringLiteral("—");
-    return QStringLiteral("%1 %").arg(std::lround(100 * value.toDouble()));
-}
-
 inline QString networkIndexAge(qint64 seconds)
 {
     if (seconds < 60) return QStringLiteral("%1 s").arg(qMax<qint64>(0, seconds));
@@ -156,9 +144,9 @@ struct NetworkIndexHealth {
 };
 
 struct NetworkIndexNode {
-    QString owner;
+    QString owner, id;
     bool own{}, counted{}, full{};
-    int used{-1}, places{-1}, light{};
+    int used{-1}, places{-1}, light{}, lightPlaces{};  // lightPlaces: what the node offers Light Miners now
     qint64 requests{-1}, age{};
 };
 
@@ -233,6 +221,7 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
         const auto work = o.value("places").toObject().value("work").toArray(), light = o.value("places").toObject().value("light").toArray();
         NetworkIndexNode node;
         node.owner = o.value("owner").toString();
+        node.id = o.value("node").toString();
         node.own = o.value("own").toBool();
         node.counted = o.value("proven").toBool();
         node.full = o.value("saturated").toBool();
@@ -242,6 +231,7 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
             node.used = work.at(0).toInt();
             node.places = work.at(1).toInt();
             node.light = light.size() == 2 ? qBound(0, light.at(0).toInt(), node.used) : 0;
+            node.lightPlaces = light.size() == 2 ? qMax(node.light, light.at(1).toInt()) : node.light;
         }
         out.nodes.append(node);
     }
@@ -290,7 +280,7 @@ public:
         change_.onDone = [this] { left_.clear(); cameFrom_.clear(); update(); };
     }
     // The last request came back without an index: the picture stays, and says that it is the one from before.
-    void setUnanswered(bool on) { if (std::exchange(unanswered_, on) != on) update(); }
+    void setUnanswered(bool on) { if (std::exchange(unanswered_, on) != on) { pace(); update(); } }
     void present(NetworkIndexPicture picture, qint64 ageMs)
     {
         const bool changed = seen_ && !same(picture_, picture);
@@ -327,11 +317,12 @@ public:
     // reading. The first one, or another run of Core, compares with nothing.
     void exchanged(const QJsonArray& peers)
     {
-        QHash<qint64, std::pair<qint64, qint64>> now;
+        // The same number after a restart of Core is another connection.
+        QHash<std::pair<qint64, qint64>, std::pair<qint64, qint64>> now;
         for (const auto& value : peers) {
             const auto peer = value.toObject();
             const auto id = peer.value("id").toInteger(-1), out = peer.value("bytessent").toInteger(-1), in = peer.value("bytesrecv").toInteger(-1);
-            if (id >= 0 && out >= 0 && in >= 0) now.insert(id, {out, in});
+            if (id >= 0 && out >= 0 && in >= 0) now.insert({id, peer.value("conntime").toInteger()}, {out, in});
         }
         const int own = ownLink();
         const bool first = !heard_.isValid() || heard_.elapsed() > QuietMs;
@@ -418,8 +409,7 @@ private:
     static QStringList names(const NetworkIndexPicture& picture)
     {
         QStringList out;
-        QHash<QString, int> count;
-        for (const auto& node : picture.nodes) out.append(node.owner + u'#' + QString::number(count[node.owner]++));
+        for (const auto& node : picture.nodes) out.append(node.owner + u'#' + node.id);
         return out;
     }
     int ownLink() const
@@ -427,12 +417,12 @@ private:
         for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) if (picture_.nodes[i].own) return int(i);
         return -1;
     }
-    // The other nodes at the pace they announced; this computer's own link shows its real exchanges instead, when it can.
+    // The other nodes at the pace they announced, as long as the engine answers; this computer's own link shows its real exchanges instead, when it can.
     void pace()
     {
         std::vector<double> rates;
         const int own = hearsItsCore() ? ownLink() : -1;
-        for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) rates.push_back(int(i) == own || !picture_.live ? 0 : double(picture_.nodes[i].requests));
+        for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) rates.push_back(int(i) == own || !picture_.live || unanswered_ ? 0 : double(picture_.nodes[i].requests));
         flow_.setRates(rates);
     }
     QRect figures() const { return QRectF(width() - Margin - Side, Header, Side, map().height()).toAlignedRect(); }
@@ -543,7 +533,7 @@ private:
         const auto area = map();
         panel(p, area);
         text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
-        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is a connection, each dot an exchange"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is a connection, dots move at the pace of the exchanges"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
         const auto count = qMin<qsizetype>(picture_.nodes.size(), Most);
         if (!count) {
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
@@ -629,14 +619,17 @@ private:
         });
     }
 
+    // What Light Miners may still take now: never more than the node announced, nor than its owner chose since.
+    int openPlaces(const NetworkIndexNode& node) const { return qMax(0, qMin(node.lightPlaces, ownLimit_) - node.light); }
+
     // The places of a node in the words of the choice below: this computer's own limit is the one its owner chose.
     QString placesText(const NetworkIndexNode& node, bool compact) const
     {
         if (node.used < 0) return {};
         const int nodes = node.used - node.light;
         if (compact) return QStringLiteral("Light %1 \u00b7 nodes %2").arg(node.light).arg(nodes);
-        const auto light = !node.own || ownLimit_ < 0 ? QString::number(node.light)
-            : node.light > ownLimit_ ? QStringLiteral("%1, limit %2").arg(node.light).arg(ownLimit_) : QStringLiteral("%1 of %2").arg(node.light).arg(ownLimit_);
+        const int free = node.own && ownLimit_ >= 0 ? openPlaces(node) : -1;
+        const auto light = free < 0 ? QString::number(node.light) : free ? QStringLiteral("%1, %2 open").arg(node.light).arg(free) : QStringLiteral("%1, none open").arg(node.light);
         return QStringLiteral("Light Miners %1 \u00b7 nodes %2").arg(light).arg(nodes);
     }
 
@@ -651,9 +644,9 @@ private:
         const double step = 360.0 / places, gap = places > 1 ? qMin(4.0, step * .3) : 0;
         const QRectF ring(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius);
         // What the owner chose below is seen in the ring: the free connections that Light Miners may still take.
-        const int limit = node.own && !faded ? ownLimit_ : -1;
-        const auto segment = [faded, limit](const NetworkIndexNode& of, int i) {
-            if (i >= of.used) return i - of.used < limit - of.light ? open() : track();
+        const int free = node.own && !faded && ownLimit_ >= 0 ? openPlaces(node) : 0;
+        const auto segment = [faded, free](const NetworkIndexNode& of, int i) {
+            if (i >= of.used) return i - of.used < free ? open() : track();
             return faded ? QColor("#5f8790") : of.full ? QColor("#ff9d77") : i < of.light ? amber() : teal();
         };
         for (int i = 0; i < places; ++i) {
@@ -738,7 +731,7 @@ private:
     bool seen_{}, unanswered_{};
     QPixmap still_; // the map without its dots, while they cross
     LiveFlow flow_{this};
-    QHash<qint64, std::pair<qint64, qint64>> counted_;  // Core's peer id: bytes sent, bytes received
+    QHash<std::pair<qint64, qint64>, std::pair<qint64, qint64>> counted_;  // Core's peer id and connection time: bytes sent, received
     QElapsedTimer heard_;
     int ownLimit_{-1};
     QRegion crossed_;  // where the dots were drawn last

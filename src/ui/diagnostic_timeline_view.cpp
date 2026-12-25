@@ -330,6 +330,9 @@ public:
     {
         // What happened since the last reading: the entries newer than the newest one known. The first reading is no event.
         const auto known = [](const TimelineEntry& e) { return QStringLiteral("%1|%2|%3").arg(e.atMs).arg(e.kind, e.sentence); };
+        // The chosen lines are events, not places in the list: they stay chosen where they go, and leave with their event.
+        QSet<QString> chosen;
+        for (const auto& index : table->selectionModel()->selectedRows()) if (index.row() < entries.size()) chosen.insert(known(entries[index.row()]));
         qsizetype fresh = 0;
         if (told && !newest.isEmpty()) { while (fresh < list.size() && known(list[fresh]) != newest) ++fresh; if (fresh == list.size()) fresh = 0; }
         newest = list.isEmpty() ? QString() : known(list.first());
@@ -368,6 +371,9 @@ public:
             table->setItem(row, 1, group);
             table->setItem(row, 2, what);
         }
+        table->clearSelection();
+        for (int row = 0; row < entries.size() && !chosen.isEmpty(); ++row)
+            if (chosen.contains(known(entries[row]))) table->selectionModel()->select(table->model()->index(row, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
         table->resizeRowsToContents();
         apply();
         if (!fresh) return;

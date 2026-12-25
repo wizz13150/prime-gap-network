@@ -315,7 +315,11 @@ public:
         setMinimumSize(420, 320);
         setAccessibleName(QStringLiteral("Map of connected peers"));
         read_.onStep = [this] { step(); };
-        read_.onDone = [this] { scene_ = {}; sceneShown_.clear(); };
+        read_.onDone = [this] {
+            scene_ = {};
+            sceneShown_.clear();
+            if (auto next = std::exchange(next_, std::nullopt)) setPeers(std::move(next->first), next->second, true);
+        };
         glide_.onStep = [this] {
             const int frame = glide_.moving() ? int(glide_.at() * (glideDelay_ + GlideMs) * ImagesPerSecond / 1000) : -1;
             if (std::exchange(glideFrame_, frame) != frame || frame < 0) update(gliding());
@@ -330,6 +334,8 @@ public:
     // the Work list alone) the same reading is drawn again.
     void setPeers(std::vector<PeerFacts> peers, qint64 now, bool reading = false)
     {
+        // Someone comes or leaves: that is seen to its end, and what was read meanwhile follows it.
+        if (reading && read_.moving() && (!arrived_.isEmpty() || !gone_.empty())) { next_.emplace(std::move(peers), now); return; }
         QHash<qint64, QPointF> drawnAt;
         for (const auto& placed : placed_) drawnAt.insert(peers_[placed.index].id, drawn(placed));
         glide_.finish();
@@ -1211,6 +1217,7 @@ private:
     QRegion painted_;
     QPixmap scene_;
     QString sceneShown_;
+    std::optional<std::pair<std::vector<PeerFacts>, qint64>> next_;
     motion::Motion read_{this}, glide_{this};
 };
 

@@ -247,9 +247,9 @@ private:
             nextCheck_ = elapsed + 15000;
             runDoctor();
         }
-        // The Timeline page is live: it reads again as soon as an event was written, three seconds apart at the least,
+        // The Timeline page is live: it reads again at the first look after an event was written, one reading at a time,
         // and after half a minute without one, so that its "now" moves.
-        if (recorder_ && sources_.timeline && sources_.timeline->isVisible() && elapsed >= nextTimeline_) {
+        if (recorder_ && !reading_ && sources_.timeline && sources_.timeline->isVisible() && elapsed >= nextTimeline_) {
             const auto written = recorder_->status()["recorded"].toInteger();
             if (written != timelineRead_ || elapsed >= nextTimeline_ + 27000) {
                 nextTimeline_ = elapsed + 3000;

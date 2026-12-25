@@ -1,5 +1,6 @@
 #include "ui/recovery_view.h"
 #include "ui/refresh_button.h"
+#include "ui/slider_style.h"
 
 #include "ui/explorer_widgets.h"
 #include "ui/loading_outline.h"
@@ -237,6 +238,7 @@ struct RecoveryView::Display {
     RecoveryView* view;
     Actions actions;
     RecoveryState state;
+    bool asked = false;
     RecoverySelection selection;
     RecoveryPlan plan;
     bool hasReading{};
@@ -324,10 +326,6 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
         QPushButton#recoveryStart:enabled:hover { background:#a0f7df; }
         QPushButton:disabled { background:#081d22; color:#789da0; border-color:#193941; }
         QLineEdit { padding:0 9px; selection-background-color:#14695f; }
-        QSlider::groove:horizontal { height:4px; background:#17434d; border-radius:2px; }
-        QSlider::sub-page:horizontal { background:#69efc5; border-radius:2px; }
-        QSlider::handle:horizontal { background:#e8fffb; width:12px; margin:-4px 0; border-radius:6px; }
-        QSlider:focus { border:1px solid #e8fffb; border-radius:5px; }
         QTableWidget#recoveryHoles {
             background:#061b22; alternate-background-color:#082129; color:#e8fffb; border:0;
             selection-background-color:#123a40; selection-color:#e8fffb;
@@ -336,7 +334,7 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
         QScrollBar:vertical { width:8px; background:#061b22; margin:0; }
         QScrollBar::handle:vertical { border-radius:4px; background:#256573; min-height:24px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-    )"));
+    )") + sliderStyle());
 
     auto* layout = new QVBoxLayout(view);
     layout->setContentsMargins(20, 9, 20, 11);
@@ -502,6 +500,8 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     planHeader->addWidget(start);
     planLayout->addLayout(planHeader);
     QObject::connect(start, &QPushButton::clicked, view, [this] {
+        asked = true;  // one request until the next state answers it
+        start->setEnabled(false);
         if (state.phase == RecoveryPhase::Stopped) {
             if (actions.resume) actions.resume();
         } else if (actions.start) {
@@ -647,6 +647,7 @@ void RecoveryView::Display::prepareTickets(const RecoveryState& previous, Change
 
 void RecoveryView::Display::setState(RecoveryState next)
 {
+    asked = false;
     if (hasReading && state == next) {
         showPlan(false);
         return;
@@ -729,7 +730,7 @@ void RecoveryView::Display::showFacts()
     auto message = QStringLiteral("Compare the chain with your lists.");
     auto tone = dim;
     if (mismatch(state.work)) {
-        message = QStringLiteral("Fingerprint differs. Nothing was overwritten.");
+        message = QStringLiteral("Fingerprint differs.");
         tone = rust;
     } else if (state.phase == RecoveryPhase::Stopped) {
         message = QStringLiteral("Recovery stopped. Saved work is kept.");
@@ -944,7 +945,6 @@ void RecoveryView::Display::showWork()
     QString note;
     auto tone = dim;
     if (mismatch(state.work)) {
-        note = QStringLiteral("Nothing was overwritten.");
         tone = rust;
     } else if (state.phase == RecoveryPhase::Stopped || state.phase == RecoveryPhase::Resumed) {
         if (state.work->saved) note = QStringLiteral("%1 hundredths saved").arg(*state.work->saved);
@@ -1062,8 +1062,8 @@ void RecoveryView::Display::updateActions()
     refresh->setEnabled(bool(actions.refresh));
     const bool stopped = state.phase == RecoveryPhase::Stopped;
     start->setText(stopped ? QStringLiteral("Resume") : QStringLiteral("Start"));
-    start->setEnabled(stopped ? bool(actions.resume) : bool(actions.start) && !running(state)
-                      && valid(selection) && plan.tickets && !plan.tickets->empty());
+    start->setEnabled(!asked && (stopped ? bool(actions.resume) : bool(actions.start) && !running(state)
+                      && valid(selection) && plan.tickets && !plan.tickets->empty()));
     stop->setEnabled(bool(actions.stop) && running(state));
 }
 

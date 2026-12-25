@@ -652,7 +652,12 @@ ComponentUpdateService::~ComponentUpdateService(){
     if(!settled_)recordDiagnostic(diagnosticOperation_,action_,{{"event","failed"},{"reason","closed_during_update"}},
                                  deployment_.context.value("genesis_hash").toString());
     settled_=true;timer_->stop();
-    if(process_->state()!=QProcess::NotRunning){process_->kill();process_->waitForFinished(1000);}
+    // A program still running ends by itself after the window: nobody waits for it.
+    if(process_->state()!=QProcess::NotRunning){
+        process_->disconnect(this);process_->setParent(nullptr);
+        connect(process_,&QProcess::finished,process_,&QObject::deleteLater);
+        process_->kill();
+    }
 }
 bool ComponentUpdateService::busy()const{return !settled_;}
 bool ComponentUpdateService::start(const QJsonObject& request){

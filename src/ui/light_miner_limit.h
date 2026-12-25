@@ -18,6 +18,7 @@ inline constexpr int LightMinerPlacesMost = 64;  // light_frames.py, MAX_LIGHT_P
 // 32 more connections of a node are kept for full nodes (node_load.py, WORK_INBOUND_PLACES: 96 in all). The window says
 // the owner's number alone, above and below alike (Alex, 25 Dec 2026: "si je dis 6, je m'attends a ce qu'il y ait 6 en haut").
 inline constexpr int FullNodePlaces = 32;
+inline constexpr int PlacesAhead = 12;       // light_frames.py, SURE_PLACES
 
 inline QString lightMinerLimitPath(const QString& directory) { return QDir(directory).filePath("light-miners.json"); }
 
@@ -83,7 +84,7 @@ private:
     void explain()
     {
         const int most = choice_->currentData().toInt();
-        note_->setText(most < 0 ? QStringLiteral("Your node opens them as this computer can. %1 more are kept for full nodes.").arg(FullNodePlaces)
+        note_->setText(most < 0 || most > PlacesAhead ? QStringLiteral("Your node opens %1 ahead of need, while this computer keeps up. %2 more are kept for full nodes.").arg(PlacesAhead).arg(FullNodePlaces)
                        : most   ? QStringLiteral("Those already connected keep their place.")
                                 : QStringLiteral("New Light Miners go to the other nodes."));
     }
