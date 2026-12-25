@@ -69,7 +69,6 @@ int main(int argc, char** argv)
         window.resize(1440, 740);
         window.show();
         window.activateWindow();
-        for (auto* button : panel->findChildren<QPushButton*>()) if (button->text() == "Refresh wallet") button->setObjectName("pgn-wallet-refresh");
         settle(400);
         auto* table = panel->findChild<QTableWidget*>("pgn-wallet-transactions");
         const auto read = [&] { core.tip += "+"; click(window, "pgn-wallet-refresh"); settle(150); };

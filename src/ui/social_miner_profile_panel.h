@@ -429,8 +429,8 @@ public:
             const int named = std::max(1, int(std::ceil(52 / step)));
             const bool shown = (b.count - 1 - i) % named == 0;
             if (shown || i == chosen) {
-                const bool near = !shown || (i != chosen && std::abs(i - chosen) * step < 52 && (b.count - 1 - chosen) % named != 0);
-                if (i == chosen || !near) {
+                const bool beside = !shown || (i != chosen && std::abs(i - chosen) * step < 52 && (b.count - 1 - chosen) % named != 0);
+                if (i == chosen || !beside) {
                     const int at = std::clamp(middle - 32, plot.left() - 8, plot.right() - 56);
                     text(out, QRect(step >= 64 ? middle - 32 : at, plot.top() + plot.height() + 5, 64, 16), date(b.days(i).second), i == chosen ? Text : TextMuted, 11, QFont::Normal, Qt::AlignCenter);
                 }

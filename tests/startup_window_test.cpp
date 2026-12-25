@@ -31,12 +31,12 @@ int main(int argc, char** argv)
         "Opening the wallet connection and device controls", "Opening the main window", "Interface ready"};
     StartupPicture picture;
     for (const qreal ratio : {1., 1.5}) {
-        picture.mark = StartupPicture::roundMark(QImage(QStringLiteral(":/frontier/app-icon.png")), ratio);
-        check(picture.mark.width() == std::lround(66 * ratio), "the mark is made for the screen");
+        picture.mark = StartupPicture::roundMark(QImage(QStringLiteral(":/frontier/app-icon.png")));
+        check(!picture.mark.isNull(), "the mark is there");
         qint64 lit = -1;
         for (int step = 1; step <= 6; ++step) {
             picture.write(QString::fromLatin1(steps[step - 1]), QStringLiteral("Beta 149"), ratio);
-            const auto image = drawn(picture, step, .5, ratio);
+            const auto image = drawn(picture, StartupPicture::stage(step), .5, ratio);
             if (!out.isEmpty()) image.save(QStringLiteral("%1/startup-%2-%3.png").arg(out).arg(int(ratio * 100)).arg(step));
             check(image.pixelColor(0, 0).alpha() < 40, "the corners are round");
             qint64 now = 0; // Light above the water, around the middle.

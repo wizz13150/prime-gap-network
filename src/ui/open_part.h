@@ -3,6 +3,7 @@
 // edge on the left that ties it to the line it belongs to, and a rule that closes it.
 #pragma once
 
+#include <QHeaderView>
 #include <QPainter>
 #include <QRect>
 #include <QTreeWidget>
@@ -21,7 +22,10 @@ inline void paint(QPainter& p, const QRect& area)
 // A tree whose opened rows are such a part.
 class Tree : public QTreeWidget {
 public:
-    using QTreeWidget::QTreeWidget;
+    explicit Tree(QWidget* parent = nullptr) : QTreeWidget(parent)
+    {
+        header()->setStyleSheet(QStringLiteral("QHeaderView::section{font:600 12px 'Segoe UI';}"));  // the letters of its rows
+    }
 protected:
     void drawRow(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {

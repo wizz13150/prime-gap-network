@@ -390,7 +390,12 @@ tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{backg
 .pane #line-verdict:hover{border-color:var(--tone)}#line-verdict i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--tone)}#line-verdict span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
 .pane #line-star{width:30px;padding:0;display:grid;place-items:center}#line-star svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linejoin:round}#line-star[aria-pressed=true] svg{fill:#ffd479;stroke:#ffd479}
 .pane #line-details[aria-expanded=true]{background:#0b3939;border-color:#63dfb3;color:#e8fffb}
-.pane .ctx-refresh{margin:0;min-height:30px}.line-acts .ctx-pin{margin:0;font:12px "Segoe UI",system-ui,sans-serif}
+*{scrollbar-width:thin;scrollbar-color:#23606a #03131a}
+::-webkit-scrollbar{width:10px;height:10px;background:#03131a}::-webkit-scrollbar-thumb{background:#23606a;border-radius:5px}::-webkit-scrollbar-thumb:hover{background:#45a999}::-webkit-scrollbar-corner{background:#03131a}
+:is(.ctx-refresh,#live-refresh,[data-ask="refresh-declared"]):is(button){display:inline-flex;align-items:center;gap:6px;height:22px;min-height:0;padding:0 12px 0 9px;border:1px solid #2b8a7c;border-radius:7px;background:#0d3a40;color:#d7fff5;font:600 12px "Segoe UI",system-ui,sans-serif}
+:is(.ctx-refresh,#live-refresh,[data-ask="refresh-declared"]):is(button)::before{content:"";flex:none;width:14px;height:14px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23d7fff5' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.6 5.2A4.8 4.8 0 1 1 2.2 7.6M2.2 2.4v3h3'/%3E%3C/svg%3E")}
+:is(.ctx-refresh,#live-refresh,[data-ask="refresh-declared"]):is(button):hover{background:#12525a;border-color:#2b8a7c}
+.pane .ctx-refresh{margin:0;min-height:22px}.line-acts .ctx-pin{margin:0;font:12px "Segoe UI",system-ui,sans-serif}
 .lens-line[data-bare="1"] :is(.line-thread,#line-star,#line-details),.lens-line[data-bare="1"]>#line-verdict{display:none}
 .lens-work{display:flex;align-items:flex-start;gap:12px}.lens-work>#view-panel{flex:1 1 0;min-width:0}
 #lens-side{flex:0 0 330px;position:sticky;top:14px;max-height:calc(100vh - 28px);overflow-y:auto;border:1px solid #17434d;border-radius:8px;background:#061b22;padding:12px;animation:side-in .18s ease-out}@keyframes side-in{from{opacity:0;transform:translateX(16px)}}

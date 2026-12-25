@@ -92,6 +92,7 @@ public:
  void observeGatewaySearch(const QString& tip,const QJsonObject& sample){metrics_->observeGatewaySearch(tip,sample);}
  NetworkMetricsHub* networkMetrics()const{return metrics_;}
  void inspectBlock(const QString& hash){if(networkPages_)networkPages_->setCurrentWidget(networkExplorer_);networkExplorer_->inspectHash(hash); }
+ void inspectReference(const QString& reference){if(networkPages_)networkPages_->setCurrentWidget(networkExplorer_);networkExplorer_->inspect(reference);}
  explicit WalletCoreView(const QString& root,WalletObservationSink observe,bool testnet,
                         WalletAccountRequest protectedWallet,bool hasProtectedWallet)
   : miningRequest_(std::move(protectedWallet)) {
@@ -119,8 +120,7 @@ public:
   managementBox->setContentsMargins(20,8,20,16);managementBox->setSpacing(10);
   auto* backToOverview=new QPushButton("← Back to overview");backToOverview->setObjectName("pgn-wallet-overview");
   backToOverview->setAccessibleName("Back to overview");backToOverview->setToolTip("Back to overview (Alt+Left)");
-  backToOverview->setStyleSheet(dataPanelStyle());
-  managementBox->addWidget(backToOverview,0,Qt::AlignLeft);managementScroll->setWidget(managementContent);
+  headingRow->addWidget(backToOverview);backToOverview->hide();managementScroll->setWidget(managementContent);  // where "Manage wallets…" was
   walletPages->addWidget(managementScroll);walletPages->setCurrentIndex(0);
   connect(manageWallets,&QPushButton::clicked,this,[walletPages,backToOverview]{
    walletPages->setCurrentIndex(1);backToOverview->setFocus(Qt::OtherFocusReason);
@@ -258,7 +258,7 @@ public:
   qobject_cast<QLabel*>(placeholder_)->setWordWrap(true);
   viewport_->addWidget(placeholder_,1);
   workspace->addTab(createVanityView(root,runtime_,{},testnet),"Vanity");
-  const auto contextualHeader=[heading,manageWallets,workspace,walletPages,accountPicker](int){const int page=workspace->currentIndex();const bool managing=page==0&&walletPages->currentIndex()==1;heading->setText(managing?"Wallet management":"PGN WALLET");heading->setVisible(page==0);manageWallets->setVisible(page==0&&!managing);if(accountPicker)accountPicker->setVisible(page==0&&!managing);};connect(workspace,&QTabWidget::currentChanged,this,contextualHeader);connect(walletPages,&QStackedWidget::currentChanged,this,contextualHeader);contextualHeader(workspace->currentIndex());
+  const auto contextualHeader=[heading,manageWallets,backToOverview,workspace,walletPages,accountPicker](int){const int page=workspace->currentIndex();const bool managing=page==0&&walletPages->currentIndex()==1;heading->setText(managing?"Wallet management":"PGN WALLET");heading->setVisible(page==0);manageWallets->setVisible(page==0&&!managing);backToOverview->setVisible(managing);if(accountPicker)accountPicker->setVisible(page==0&&!managing);};connect(workspace,&QTabWidget::currentChanged,this,contextualHeader);connect(walletPages,&QStackedWidget::currentChanged,this,contextualHeader);contextualHeader(workspace->currentIndex());
   auto* navigation=HorizonCoinNavigation(workspace,{
    {"01 WALLET","BALANCES + PAYMENTS"},{"02 NETWORK","BLOCKS + ACTIVITY"},
    {"03 VANITY","PERSONAL ADDRESS"}},this);
@@ -772,6 +772,7 @@ void requestWalletSocial(QWidget* widget,const QString& method,const QJsonArray&
 void signWalletSocial(QWidget* widget,const QString& address,const QString& genesis,const QString& script,const QByteArray& message,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->signSocialEnvelope(address,genesis,script,message,std::move(consume));else consume({},"Wallet Social signer unavailable");}
 void verifyWalletSocial(QWidget* widget,const QString& genesis,const QString& script,const QByteArray& message,const QString& signature,std::function<void(bool,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->verifySocialEnvelope(genesis,script,message,signature,std::move(consume));else consume(false,"Wallet Social verifier unavailable");}
 void inspectWalletBlock(QWidget* widget,const QString& hash){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->inspectBlock(hash);}
+void inspectWalletReference(QWidget* widget,const QString& reference){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->inspectReference(reference);}
 std::optional<pgn::wallet::GoldBlockReading> walletGoldBlockReading(const QWidget* widget,
     const pgn::wallet::ChainObservation& tip,const QDateTime& now){
  if(const auto* view=dynamic_cast<const WalletCoreView*>(widget))return view->goldBlockReading(tip,now);

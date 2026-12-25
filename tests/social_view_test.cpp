@@ -4,6 +4,8 @@
 #include "ui/social_view.h"
 #include "ui/social_leaderboard_table.h"
 #include "ui/social_channel_delegate.h"
+#include "ui/social_merit_page.h"
+#include "ui/calm_motion.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/render/horizon_primary_navigation.h"
@@ -34,6 +36,9 @@
 #include <QSettings>
 #include <iostream>
 #include <stdexcept>
+#include <QDateTimeEdit>
+#include <QTextEdit>
+#include "social_news_checks.h"
 #include "social_v4_checks.h"
 #include "social_chat_checks.h"
 #include "social_leaderboard_utc_checks.h"
@@ -154,7 +159,11 @@ static void checkMeritThreads(QApplication& app,const QString& path){
     auto* title=find<QLabel>(view,"pgn-social-global-channel");
     const auto activate=[&](QListWidgetItem* item){rail->setCurrentItem(item);rail->itemActivated(item);app.processEvents();};
     QVector<social::ChainGold> canonical{gold(1,30,-1),gold(2,31,30)};
+    auto* page=static_cast<ui::SocialMeritPage*>(find<QWidget>(view,"pgn-social-merit-page"));
+    activate(day);
+    check(!find<QAbstractScrollArea>(view,"pgn-social-merit-history")->isVisible(),"Unread blocks tell no history");
     view.setChainGolds(canonical);
+    check(!page->moving(),"The first reading of the blocks sets nothing in motion");
     check(day->data(ui::ChannelUnreadRole).toInt()==0,"First index read must not create unread records");
     activate(parent);
     check(overview->isVisible(),"Activating the parent shows the three holders");
@@ -162,12 +171,22 @@ static void checkMeritThreads(QApplication& app,const QString& path){
     find<QPushButton>(view,"pgn-social-merit-open-2")->click();
     check(rail->currentItem()==day&&title->text().endsWith("Today")&&!overview->isVisible(),"Parent button opens the Today thread");
     const auto* bounds=find<QLabel>(view,"pgn-social-merit-interval");
+    auto* history=find<QAbstractScrollArea>(view,"pgn-social-merit-history");
+    auto* messages=find<QListWidget>(view,"pgn-social-list-0");
+    check(history->isVisible()&&history->accessibleName().endsWith("2")&&!messages->isVisible(),"The thread tells its records on the page, not in the message list");
+    check(day->data(ui::ChannelRecordMeritRole).toDouble()==31,"The rail tells the best merit of the day");
     check(bounds->isVisible()&&!bounds->text().isEmpty(),"The day's UTC boundaries are visible in local time");
     check(rooms.size()==before,"A local thread must not issue another room read");
     canonical<<gold(3,32,31);
     view.setChainGolds(canonical);
     check(day->data(ui::ChannelUnreadRole).toInt()==0&&rail->item(2)->data(ui::ChannelUnreadRole).toInt()==1,
           "A fresh record is read in the open thread only");
+    check(page->moving()==!ui::calmMotion(),"A record that falls under the eyes of the reader is shown falling");
+    check(history->accessibleName().endsWith("3"),"A fallen record joins the history of the open thread");
+    auto* search=find<QLineEdit>(view,"pgn-social-search-0");
+    search->setText("32.00");app.processEvents();
+    check(history->accessibleName().endsWith("1"),"The search box filters the records");
+    search->clear();app.processEvents();
     canonical.removeLast();
     view.setChainGolds(canonical);
     check(rail->item(2)->data(ui::ChannelUnreadRole).toInt()==0,"A reorganisation clears orphan unread records");
@@ -191,6 +210,12 @@ int main(int argc,char** argv){
     QTemporaryDir temp;check(temp.isValid(),"No temporary draft directory");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path()+"/settings");
+    if(app.arguments().contains("--news")){
+        test::newscheck::rules();
+        test::newscheck::transport(temp.path()+"/transport");
+        test::newscheck::widgets(app,temp.path()+"/widgets",qEnvironmentVariable("PGN_SOCIAL_CAPTURE"));
+        return 0;
+    }
     checkMeritThreads(app,temp.path()+"/merit/drafts.json");
     test::v4::run(app,temp.path()+"/v4-contract");
     test::chat::run(temp.path()+"/send-contract/drafts.json");
@@ -211,9 +236,9 @@ int main(int argc,char** argv){
     escaped.replies.insert("ninth","no");check(!escapedStore.save(A(),escaped).isEmpty(),"Reply draft limit missing");
     {
         ui::SocialView local(temp.path()+"/local/drafts.json");local.resize(1280,677);local.show();app.processEvents();
-        check(local.findChildren<QScrollArea*>().isEmpty(),"A whole-page scroll area remains");
         auto* tabs=find<QTabWidget>(local,"pgn-social-sections");
-        check(tabs->count()==4&&tabs->isTabVisible(0)&&tabs->isTabVisible(3)&&!tabs->isTabVisible(1)&&!tabs->isTabVisible(2),"Only Chat/Leaderboard may be visible; preserve dormant pages");
+        check(tabs->widget(0)->findChildren<QScrollArea*>().isEmpty()&&tabs->widget(3)->findChildren<QScrollArea*>().isEmpty(),"Chat and Leaderboard have no whole-page scroll area");
+        check(tabs->count()==5&&tabs->isTabVisible(0)&&tabs->isTabVisible(3)&&!tabs->isTabVisible(1)&&!tabs->isTabVisible(2)&&!tabs->isTabVisible(4),"Chat/Leaderboard stay visible and News requires a verified role");
         check(tabs->tabText(0)=="Chat"&&tabs->tabText(3)=="Leaderboard","Incorrect active subtab names");
         for(const auto hidden:{social::Section::Publications,social::Section::Forum}){local.selectSection(hidden);check(tabs->currentIndex()==0,"selectSection reopened a retired page");}
         for(auto* label:local.findChildren<QLabel*>())check(!label->text().contains("People, ideas")&&!label->text().contains("SOCIAL / COMMUNITY"),"Hero or marketing header remains");

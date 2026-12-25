@@ -2,6 +2,7 @@
 #include "ui/date_text.h"
 #include "ui/wallet_style.h"
 #include "ui/loading_outline.h"
+#include "ui/refresh_button.h"
 #include "ui/peer_map_widget.h"
 #include "ui/node_presence.h"
 #include <QButtonGroup>
@@ -82,7 +83,7 @@ public:
    modes->addButton(button);tools->addWidget(button);(QString(name)=="map"?mapMode_:tableMode_)=button;
   }
   tools->addSpacing(8);
-  refresh_=new QPushButton("Refresh peers");refresh_->setObjectName("pgn-peers-refresh");tools->addWidget(refresh_);layout->addLayout(tools);
+  refresh_=new QPushButton("Refresh");refresh_->setObjectName("pgn-peers-refresh");refresh_->setToolTip("Read the peers of this node again.");dressRefreshButton(refresh_);tools->addWidget(refresh_);layout->addLayout(tools);
   pages_=new QStackedWidget;pages_->setObjectName("pgn-peers-pages");layout->addWidget(pages_,1);
 
   // The map, its legend, and the detail card.

@@ -426,6 +426,18 @@ struct State {
     bool muted(const QString& member,qint64 at)const{
         if(owner(member))return false;const auto it=mutes.constFind(member);
         return it!=mutes.cend()&&at>=it->since&&at<it->until;}
+    int newsRank(const QString& member)const{
+        if(owner(member))return 3;
+        if(banned(member))return 0;
+        const auto held=grants.value(member);
+        const auto admin=roles.constFind(QStringLiteral("administrator"));
+        if(held.contains(QStringLiteral("administrator"))&&admin!=roles.cend()&&admin->perms.contains(perm::Admin))return 2;
+        const auto mod=roles.constFind(QStringLiteral("moderator"));
+        return held.contains(QStringLiteral("moderator"))&&mod!=roles.cend()&&mod->perms.contains(perm::Messages)?1:0;
+    }
+    struct NewsRank {qint64 at{};int rank{};};
+    QHash<QString,QVector<NewsRank>> newsRanks;
+    QHash<QString,QVector<Sanction>> newsOwnerGaps;
     // The height of a member: the position of the highest role held. It protects against those placed lower.
     int rank(const QString& member)const{
         if(owner(member))return Top;int best=0;
@@ -795,8 +807,10 @@ inline std::array<int,6> heightsOf(const State& s,const QString& member,const QS
         const bool all=role->perms.contains(perm::Admin);
         for(int p=0;p<6;++p)if(all||role->perms.contains(tracked[p]))out[p]=qMax(out[p],role->position);}
     return out;}
-inline State replay(const State& base,const QVector<Event>& events,const QHash<QString,QHash<QString,int>>& levels,bool keepLog,const State::Dips& steady={}){
+inline State replay(const State& base,const QVector<Event>& events,const QHash<QString,QHash<QString,int>>& levels,bool keepLog,const State::Dips& steady={},bool trackNews=false){
     State s=base;s.levels=levels;s.steadyFrom=steady;s.dips.clear();
+    if(trackNews)for(auto it=base.grants.cbegin();it!=base.grants.cend();++it){
+        const auto rank=base.newsRank(it.key());if(rank>0)s.newsRanks[it.key()].append({base.snapshotAt,rank});}
     // Rule C for the removals an owner's picture carried: the picture knows the height each was asked from up to its
     // own date; the lowest height its author held since counts too, so that a role taken away then given again does
     // not make the message leave a second time.
@@ -812,6 +826,7 @@ inline State replay(const State& base,const QVector<Event>& events,const QHash<Q
     int place=-1;
     for(const auto& event:events){
         s.clock=event.time;++place;
+        QHash<QString,int> newsBefore;
         const bool snapshot=event.snapParts>0;bool counted=false;
         for(int i=0;i<event.ops.size();++i){
             const auto op=event.ops[i].toObject();
@@ -826,6 +841,7 @@ inline State replay(const State& base,const QVector<Event>& events,const QHash<Q
                 s.log.append({event.time,event.author,no.isEmpty()?describe(s,op):describe(s,op)+QStringLiteral(" \u2014 refused: ")+no,no.isEmpty(),event.id,removal?op.value("id").toString():QString{}});}
             if(no.isEmpty()){
                 const auto touched=heightsTouched(s,op);QVector<std::array<int,6>> before;for(const auto& member:touched)before<<heightsOf(s,member,tracked);
+                if(trackNews)for(const auto& member:touched)if(!newsBefore.contains(member))newsBefore.insert(member,s.newsRank(member));
                 apply(s,event,i,op);counted=true;
                 for(int m=0;m<touched.size();++m){const auto after=heightsOf(s,touched[m],tracked);if(after==before[m])continue;
                     for(int p=0;p<6;++p)if(after[p]!=before[m][p]){auto& list=s.dips[touched[m]][tracked[p]];
@@ -834,6 +850,8 @@ inline State replay(const State& base,const QVector<Event>& events,const QHash<Q
                         // member, not by the moment between its two lines.
                         if(list.last().decision==place)list.last().height=after[p];else list.append({event.time,after[p],place});}}}
         }
+        for(auto it=newsBefore.cbegin();it!=newsBefore.cend();++it){
+            const auto rank=s.newsRank(it.key());if(rank!=it.value())s.newsRanks[it.key()].append({event.time,rank});}
         // Only a decision that counted moves the clock of the chat: a date made up by someone without any right
         // (far in the future, say) delays nobody.
         if(counted){s.latest=qMax(s.latest,event.time);++s.events;}
@@ -852,7 +870,7 @@ inline bool carriesVote(const Event& event){
 }
 // `named`: the codes that speak for an owner today. `groups`: which owner each of them speaks for, where an owner
 // has several codes (owners are miners); a code not listed there is an owner by itself.
-inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHash<QString,QString>& groups={}){
+inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHash<QString,QString>& groups={},bool trackNews=false){
     // 0. Owners are miners, and the chain says which chat codes speak for them today (`owners`). An owner who renewed
     //    their code says which one was theirs and until when: what the old code signed until then is read as signed by
     //    the new one, pictures included; what it signs afterwards is a stranger's. So a renewal loses nothing, and a
@@ -972,8 +990,79 @@ inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHas
             for(const auto& p:role->perms){auto& held=levels[member.key()];if(held.value(p,-1)<next)held.insert(p,next);}}
         threshold=next;
     }
-    auto state=detail::replay(base,events,levels,true,steady);state.formers=std::move(formers);
+    auto state=detail::replay(base,events,levels,true,steady,trackNews);state.formers=std::move(formers);
     state.votes=std::move(votes);state.words=std::move(said);state.incomplete=partial;return state;
+}
+
+// News retains the signed decisions it has already read. A new picture supplies the next baseline while the
+// earlier decisions continue to prove the mandates of announcements from before that picture.
+inline void extendNewsHistory(State& current,const QVector<Event>& proofs,const QSet<QString>& owners,const QHash<QString,QString>& groups){
+    if(current.snapshotAt<=0||proofs.isEmpty())return;
+    QList<qint64> cuts{current.snapshotAt};
+    struct Parts{qint64 at{};int count{};QSet<int> indices;};
+    QHash<QString,Parts> pictures;
+    for(const auto& proof:proofs){
+        if(proof.snapParts<=0||proof.snapAt>=current.snapshotAt||(!owners.contains(proof.author)&&!current.formers.contains(proof.author)))continue;
+        auto& picture=pictures[proof.author+u'/'+proof.snapId];
+        if(!picture.count){picture.at=proof.snapAt;picture.count=proof.snapParts;}
+        if(picture.count!=proof.snapParts||picture.at!=proof.snapAt)picture.count=-1;
+        else picture.indices.insert(proof.snapIndex);
+    }
+    for(const auto& picture:pictures)if(picture.count>0&&picture.count==picture.indices.size())cuts.append(picture.at);
+    std::sort(cuts.begin(),cuts.end());cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+    QHash<QString,QVector<State::NewsRank>> history;
+    const auto merge=[&history](const auto& timeline,qint64 floor,qint64 until){
+        for(auto it=history.begin();it!=history.end();++it){
+            if(it->isEmpty()||!it->last().rank)continue;
+            const auto ranks=timeline.constFind(it.key());int rank=0;
+            if(ranks!=timeline.cend())for(const auto& entry:*ranks){if(entry.at>floor)break;rank=entry.rank;}
+            if(rank!=it->last().rank)it->append({floor,rank});
+        }
+        for(auto it=timeline.cbegin();it!=timeline.cend();++it){
+            auto& target=history[it.key()];int opening=0;
+            for(const auto& item:*it){if(item.at>floor)break;opening=item.rank;}
+            if(opening&&(target.isEmpty()||!target.last().rank))target.append({floor,opening});
+            for(const auto& item:*it)if(item.at>floor&&item.at<=until&&(target.isEmpty()||item.rank!=target.last().rank))target.append(item);
+        }
+    };
+    qint64 floor=0;
+    for(const auto cut:cuts){
+        QVector<Event> earlier;
+        for(const auto& proof:proofs)if(proof.snapParts>0?proof.snapAt<cut:proof.time<=cut)earlier.append(proof);
+        const auto before=resolve(std::move(earlier),owners,groups,true);
+        // resolve() judges ordinary decisions after the last complete picture even if a newer one is incomplete.
+        merge(before.newsRanks,floor,cut);floor=cut;
+    }
+    merge(current.newsRanks,current.snapshotAt,std::numeric_limits<qint64>::max());
+    current.newsRanks=std::move(history);
+}
+
+inline void extendNewsOwnerHistory(State& current,const QVector<Event>& events,const QSet<QString>& owners,const QHash<QString,QString>& groups){
+    QVector<Event> words;
+    for(const auto& event:events){
+        if(event.snapParts>0||!owners.contains(event.author))continue;
+        QJsonArray ops;
+        for(const auto& value:event.ops){const auto type=value.toObject().value("t").toString();
+            if(type=="oust"||type=="oust-")ops.append(value);}
+        if(!ops.isEmpty()){auto word=event;word.ops=std::move(ops);words.append(std::move(word));}
+    }
+    std::sort(words.begin(),words.end(),[](const Event& a,const Event& b){return a.time!=b.time?a.time<b.time:a.id<b.id;});
+    QVector<Event> prefix;
+    QHash<QString,qint64> open;
+    QHash<QString,QVector<Sanction>> intervals;
+    for(const auto& word:words){
+        prefix.append(word);const auto state=resolve(prefix,owners,groups);
+        for(auto it=open.begin();it!=open.end();){
+            if(state.ousted.contains(it.key())){++it;continue;}
+            intervals[it.key()].append({it.value(),word.time});it=open.erase(it);
+        }
+        for(auto it=state.ousted.cbegin();it!=state.ousted.cend();++it){
+            const auto prior=open.value(it.key(),it->from);open.insert(it.key(),qMin(prior,it->from));
+        }
+    }
+    for(auto it=open.cbegin();it!=open.cend();++it)intervals[it.key()].append({it.value(),std::numeric_limits<qint64>::max()});
+    for(const auto& owner:owners)if(const auto saved=intervals.constFind(groups.value(owner,owner));saved!=intervals.cend())
+        current.newsOwnerGaps.insert(owner,*saved);
 }
 
 // ---- Taking a decision. ----

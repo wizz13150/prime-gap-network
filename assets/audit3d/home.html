@@ -1,0 +1,1074 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Home</title>
+<style>
+:root{
+ --vh:calc((100vh + 155px)/100);
+ color-scheme:dark;--base:#010b10;--surface:#041920;--raised:#0a2830;--stroke:#1b505a;
+ --white:#e8fffb;--dim:#a1c8cc;--mint:#69efc5;--blue:#8dccff;--gold:#ffd700;--amber:#ffbd69;
+ --mono:Consolas,"Cascadia Mono",monospace;--gap:clamp(8px,calc(var(--vh)*1.2),13px);
+ --pad:clamp(13px,1.4vw,21px);--vpad:clamp(10px,calc(var(--vh)*1.48),16px);
+ --edge:cubic-bezier(.2,0,.38,.9)
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p{margin:0}
+body{background:#010609;font:14px/1.35 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;color:var(--white)}
+button,input,select{font:inherit;color:inherit;font-variant-numeric:tabular-nums}
+button{border:0;background:none;cursor:pointer;padding:0;text-align:inherit;border-radius:6px;position:relative}
+button:disabled{cursor:default}
+button:not(:disabled):hover{background-color:#10353c;color:#fff}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #ffcf8a;outline-offset:2px;z-index:2}
+button:not(:disabled):active{filter:brightness(1.23)}
+svg{display:block;flex:none}svg.ico{width:18px;height:18px}
+b,strong,h1,h2,h3{font-weight:600}small,.sm{font-size:13px;color:var(--dim)}
+.dim{color:var(--dim)}.mint{color:var(--mint)}.gold{color:var(--gold)}.blue{color:var(--blue)}.amber{color:var(--amber)}
+.mono{font-family:var(--mono)}.row,.between,.pair,.heading,.btn,.nav,.titlebar,.foot,.meta,.tool,.tag,.name{display:flex;align-items:center;gap:8px}
+.between,.heading{justify-content:space-between}
+.fill{flex:1;min-width:0}.right{margin-left:auto}
+.btn{display:inline-flex;justify-content:center;min-height:32px;padding:0 15px;border:1px solid #337884;background:#092932;font-size:13px;font-weight:600;border-radius:8px;white-space:nowrap;color:#c7f5eb}
+.btn:hover,.tab:hover{border-color:var(--mint)}
+.btn.primary{background:var(--mint);color:#04161b;border-color:var(--mint);padding:0 22px}
+.btn.primary:hover{background:#94ffdb;color:#03191b}
+.btn svg.ico,.tool svg.ico,.tag svg.ico{width:15px;height:15px}
+.chip{padding:4px 14px;min-height:28px;border:1px solid #30717b;border-radius:18px;background:#08242d;font-size:13px;color:#c9eee7}
+.chip[aria-pressed=true],.tool[aria-pressed=true]{color:#e8fffb;background:#124742;border-color:var(--mint);font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--mint);display:inline-block;flex:none}
+.dot.off{background:#fc6678;box-shadow:0 0 0 2px #03151c,0 0 0 3px #8f4250}
+#frame{height:clamp(760px,calc(var(--vh)*100),1080px);min-width:1000px;max-width:1540px;margin:auto;display:flex;flex-direction:column;background:#010b10}
+header,.foot{flex:none}
+.titlebar{height:34px;background:#01090e;padding:0 10px 0 6px;font-size:12px;gap:7px}
+.tools{display:flex;gap:6px;align-items:center;margin:auto}
+.tool{height:25px;padding:0 10px;justify-content:center;background:#061920;border:1px solid #244850;gap:6px;color:#ccedec;font-size:12px}
+.tool.example{color:#ffce90;border-color:#785c33;background:#211d15;font-weight:600}
+.segment{display:flex;gap:0}.segment button{border-radius:0}.segment button:first-child{border-radius:6px 0 0 6px}.segment button:last-child{border-radius:0 6px 6px 0}
+.chrome{display:flex;gap:34px;padding:0 4px 0 16px;color:#7f9497;font:14px "Segoe UI Symbol",sans-serif}
+.nav{height:46px;padding:4px 9px 6px;border-bottom:1px solid #165362;background:#01070b;gap:8px}
+.tab{height:35px;width:clamp(124px,11vw,150px);border:1px solid #154550;border-radius:9px;padding:0 12px;display:flex;align-items:center;gap:9px;color:#8dcbd6;background:#03151c;text-align:left;font:700 10px/1.05 "Bahnschrift Condensed","Bahnschrift","Segoe UI",sans-serif}
+.tab span span{display:block;white-space:nowrap;font-size:9px;margin-top:1px}
+.tab[aria-current]{padding-inline:9px;gap:6px;background:#0a3535;color:var(--mint);border:1px solid var(--mint);border-left:5px solid #ffad4a}
+.tab .ico{width:17px;height:17px}.tab .dot{margin-left:auto}#mail{background:#ff6474}.tab .outline{z-index:2}.tab[data-open=wallet] .dot{margin-left:2px}.tab[data-open=wallet]{gap:7px}
+.identity{color:#87b2bc;font:8px/1.2 "Bahnschrift","Segoe UI",sans-serif;margin-right:auto}
+.navtag{background:#092027;border:1px solid #27505a;height:30px;border-radius:9px;padding:0 12px;color:#b1e6e5;font-size:12px;white-space:nowrap}
+.user,.role{border-radius:18px}.user{min-width:98px;background:#11272d}.avatar{display:grid;place-items:center;border-radius:50%;width:20px;height:20px;font:bold 11px var(--mono);color:#230818;background:#d57699}
+.toggle{height:16px;width:31px;border-radius:16px;background:#25665e;display:flex;align-items:center;justify-content:end;padding-right:3px}
+.toggle:after{content:"";width:11px;height:11px;background:#8debd1;border-radius:50%}
+.help{width:22px;height:28px;text-align:center;color:#8dccff}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);grid-template-rows:clamp(36px,calc(var(--vh)*4.7),48px) minmax(0,1fr) minmax(0,2.1fr) minmax(0,1.36fr);grid-template-areas:"notice notice" "today today" "mine wallet" "news news";gap:var(--gap);padding:var(--gap) clamp(10px,1vw,15px)}
+main.quiet{grid-template-rows:minmax(0,1fr) minmax(0,2.15fr) minmax(0,1.45fr);grid-template-areas:"today today" "mine wallet" "news news"}
+.panel,.banner{min-height:0;min-width:0;border:1px solid var(--stroke);border-radius:11px;background:var(--surface);padding:var(--vpad) var(--pad);position:relative}
+.panel{display:flex;flex-direction:column}
+.banner{grid-area:notice;background:linear-gradient(100deg,#291d0b,#1a150d);border-color:#855d28;color:#ffe1b3;display:flex;align-items:center;gap:12px;padding-block:0;font-size:14px}
+.banner:not(:disabled):hover{background:#33240d}.banner .ico{color:var(--amber)}.banner .right{font-size:13px;color:#ebc995}
+.banner .tag{font-weight:600;color:#ffbe61;padding-right:14px;border-right:1px solid #775735}
+.today{grid-area:today}.mine{grid-area:mine}.wallet{grid-area:wallet}.news{grid-area:news}
+.heading{flex:none;min-height:31px;gap:12px}
+h1,h2{display:flex;align-items:center;gap:9px;color:var(--mint);font-size:16px;line-height:1.2}
+.heading .meta{gap:7px;font-size:13px;color:var(--dim)}
+.heading .meta:not(:empty){border-left:1px solid #30555b;padding-left:13px}
+.stats{flex:1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:center;margin:clamp(6px,calc(var(--vh)*1.2),16px) -6px 0}
+.stat{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:2px clamp(14px,1.85vw,30px);height:100%;min-width:0}
+.stat:first-child{padding-left:6px}.stat+.stat:before{content:"";height:84%;width:1px;left:0;position:absolute;top:8%;background:#1b4952}
+.stat .label{display:flex;align-items:center;gap:7px;color:#bddcde;font-size:14px;white-space:nowrap}
+.stat .label .ico{color:#80bac4;width:16px;height:16px}
+.stat .num{font-size:clamp(32px,min(3.08vw,calc(var(--vh)*4.45)),44px);line-height:1.27;font-weight:600;letter-spacing:-.8px}
+.stat .caption{color:var(--dim);font-size:14px;white-space:nowrap}
+.stat .mark{position:absolute;right:9px;top:10%;color:var(--mint);opacity:0}
+.stat:is(:hover,:focus-visible) .mark{opacity:1}
+.mine-body{flex:1;display:grid;grid-template-rows:minmax(0,1.22fr) minmax(0,1fr);min-height:0}
+.focus-area{display:flex;align-items:center;gap:clamp(12px,1.5vw,25px);min-height:0;margin-block:5px}
+.focus-area .diagram{height:100%;flex:0 0 33%;display:grid;place-items:center;min-width:0}
+.diagram svg{width:100%;height:100%;max-height:160px;position:absolute;inset:0;margin:auto}
+.localstats{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;align-self:stretch;gap:3px 8px;align-items:center}
+.localstats button{padding:3px 10px;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.localstats strong{font:600 clamp(23px,calc(var(--vh)*3.04),32px)/1.26 "Segoe UI",sans-serif}
+.localstats small{font-size:14px;white-space:nowrap}
+.ring{height:100%;aspect-ratio:1;max-width:26%;display:grid;place-items:center}
+.ring>svg{height:100%;width:100%;position:absolute;inset:0;margin:auto}
+.ring strong{position:relative;font-size:clamp(23px,calc(var(--vh)*3),32px);letter-spacing:-1px}
+.ticket{display:grid;grid-template-columns:auto auto;flex:1;gap:6px 10px;align-items:center}
+.ticket .t-name{font-size:clamp(24px,calc(var(--vh)*3.15),33px);font-weight:600;letter-spacing:-.45px}
+.ticket .stage{color:var(--mint);font-size:14px;justify-self:end}
+.ticket button:not(.t-name){padding:3px 0}
+.audits{display:flex;gap:10px;align-items:center;grid-column:span 2;color:var(--dim);font-size:13px}
+.audits button{display:inline-flex;align-items:center;gap:6px;color:#9ad5ec}
+.audits button .ico{width:15px}
+.chart{min-height:0;border-top:1px solid #20444c;display:flex;flex-direction:column;padding-top:clamp(7px,calc(var(--vh)*1.23),14px)}
+.chart .between{padding-bottom:5px}.chart .between b{font-size:14px;color:#ceeae8}.readout{font:13px var(--mono);color:var(--mint)}
+.hist button{display:flex;align-items:end;justify-content:center;min-width:0;border-radius:3px}
+.hist i{display:block;width:100%;border-radius:3px 3px 1px 1px;background:linear-gradient(#2c9389,#196059);border-top:1px solid #46b9a2}
+.hist .selected i,.hist button:hover i,.hist button:focus-visible i{background:linear-gradient(#95f7ce,#48c9a5);border-color:#bcffe1}
+.axis{font:12px/1.4 var(--mono);color:var(--dim);display:flex;justify-content:space-between;margin-top:4px}
+.funds{display:flex;align-items:center;gap:12px;margin:4px 0;flex:1.18;min-height:0}
+.amount{font-size:clamp(28px,min(2.62vw,calc(var(--vh)*3.9)),38px);font-weight:600;letter-spacing:-.9px;line-height:1.28;display:block;white-space:nowrap}
+.amount .unit{color:#b4d7da;font-size:.57em;letter-spacing:0}
+.money .pair{margin-top:4px;gap:6px;font-size:13px}.money{padding-block:3px}
+.trans{flex:1.36;min-height:0;display:flex;flex-direction:column}
+.trans .between{font-size:13px;color:var(--dim);padding:2px 0 4px}
+.payment,.listrow{display:flex;align-items:center;gap:10px;border-top:1px solid #194149;border-radius:0;flex:1;min-height:0}
+.payment{font-size:14px}.payment .ico,.payment .rosette{margin:0 1px 0 0;width:20px;height:23px}
+.payment time{color:var(--dim);font-size:13px;min-width:43px}.payment b{font:600 15px var(--mono);color:var(--mint)}
+.actions{display:flex;gap:9px;align-items:center;margin-top:clamp(6px,calc(var(--vh)*1.15),13px)}
+.actions .right{color:var(--dim);font-size:13px}.actions .right b{color:#e8fffb}
+.stories{display:grid;grid-template-columns:1.2fr 1fr 1fr;grid-template-rows:repeat(2,minmax(0,1fr));column-gap:clamp(16px,1.8vw,27px);flex:1;min-height:0;margin-top:clamp(7px,calc(var(--vh)*1),13px)}
+.feature,.story{display:flex;flex-direction:column;justify-content:center;align-items:stretch;min-width:0;gap:5px;border-radius:0;text-align:left}
+.feature{grid-row:span 2;position:relative;padding:0 14px 0 0}
+.feature:after{content:"";height:100%;width:1px;background:#1a4550;position:absolute;right:0}
+.story{border-top:1px solid #22515a;flex-direction:row;align-items:center;justify-content:flex-start;gap:12px}
+.story .textgroup{display:flex;flex-direction:column;gap:5px;flex:1;min-width:0}
+.story strong,.feature strong{font-size:clamp(16px,1.33vw,20px);line-height:1.19}
+.story small,.feature small{font-size:13px}
+.story .ico,.story .rosette{height:32px;width:28px}.story .chev{width:14px;height:14px;color:#7cadb7}
+.story:is(:hover,:focus-visible) .chev{color:var(--mint)}
+.feature .kicker{color:var(--gold);font-size:13px;display:flex;align-items:center;gap:6px;font-weight:600}
+.feature .kicker time{color:var(--dim);font-weight:400;margin-left:auto}
+.feature strong{font-size:clamp(20px,2vw,29px);letter-spacing:-.45px}.feature strong em{font-size:.64em;font-style:normal;color:var(--dim);letter-spacing:0;font-weight:400}
+.discovery-box{display:block;position:relative;height:41%;max-height:78px;margin:2px 0}
+.feature svg.discovery{width:100%;height:calc(100% - 9px)}
+.interval{position:absolute;inset:auto 0 0;font:13px/1 "Segoe UI",sans-serif;text-align:center;color:#fff0af}
+.proof-pair{display:flex;justify-content:space-between;position:absolute;inset:auto 1% 0;font:12px/1 var(--mono);color:#e1ce84}
+.story:before{content:"";position:absolute;top:-1px;left:0;width:38px;height:2px;background:#6292a0}
+.story[data-open=payout]:before,.story[data-open=record]:before{background:#d7b93d}
+.story[data-open=minegap]:before,.story[data-open=first]:before{background:#56cbae}
+.localstats small{line-height:1.26}.localstats strong{font-variant-numeric:tabular-nums}
+.localstats .scope{color:#89b5b9;font-size:12px}
+@media(max-width:1130px){.tab[aria-current]{padding-inline:6px}.nav .tab{min-width:127px}.stat .mark{display:none}}
+.foot{height:37px;padding:0 9px 0 12px;border-top:1px solid #24606b;background:#061820;font:12px var(--mono);color:var(--mint)}
+.foot .dot{width:6px;height:6px;box-shadow:0 0 7px #69efc588;margin-right:7px}
+.chain{display:flex;align-items:center;gap:12px;margin:0 6px}
+.block{font:bold 12px var(--mono);width:52px;height:25px;background:linear-gradient(#11373b,#061a21);text-align:center;border:1px solid #32717b;color:#9fd3d6}
+.block:first-child{color:#8ab9be}.block:last-child{color:#f2fffb;border:2px solid #69efc5;background:linear-gradient(#17605c,#061a21)}
+.foot .age,.foot .updates{height:26px;padding:0 10px;border:1px solid #2e7e7b;background:#082029;color:#c7edeb}
+.foot .updates{min-width:172px;text-align:center;height:29px;font:12px "Segoe UI",sans-serif;color:var(--amber);border-color:#234650}
+.status{color:#a7d6d5;text-align:center;font:13px "Segoe UI",sans-serif}
+dialog{border:1px solid #337884;background:#051a22;color:var(--white);border-radius:13px;width:min(560px,92vw);padding:0;box-shadow:0 20px 70px #000b}
+dialog::backdrop{background:#00090db8}
+.dhead,.dbody,.dfoot{padding:18px 22px}.dhead{border-bottom:1px solid var(--stroke);background:#082830}
+.dhead h2{font-size:19px;color:var(--white);margin-top:5px}.dhead small{font-size:12px;color:var(--mint);letter-spacing:.5px}
+.dhead .close{border-radius:50%;width:30px;height:30px;display:grid;place-items:center}
+.dbody{max-height:calc(var(--vh)*62);overflow:auto;scrollbar-color:#387877 #061b22;line-height:1.55}.dbody p{margin-bottom:13px}
+.dbody .listrow{padding:10px 0;width:100%;min-height:40px}.listrow .value{margin-left:auto;text-align:right;font-weight:600;max-width:65%;overflow-wrap:anywhere}
+.dbody .btn{margin-top:13px}.dbody .listrow .ico{color:#8dccff}
+.dfoot{border-top:1px solid var(--stroke);padding-block:12px}
+.dfoot small{font-size:12px}
+.address{overflow-wrap:anywhere;padding:12px;background:#011218;border:1px solid #285661;border-radius:6px;display:block;font:15px/1.6 var(--mono);user-select:all;color:#cbf5ef}
+.menu{position:fixed;z-index:10;min-width:215px;padding:5px;display:grid;gap:3px;border:1px solid #377984;background:#061b22;border-radius:9px;box-shadow:0 8px 26px #000a}
+.menu button{font-size:14px;padding:9px 13px}.menu button[aria-pressed=true]{color:var(--mint);background:#10383f}
+[hidden]{display:none!important}.sr{position:fixed;left:0;top:0;clip-path:inset(50%);height:1px;width:1px;overflow:hidden;white-space:nowrap}
+.empty{display:grid;place-content:center;justify-items:center;gap:5px;text-align:center;flex:1;align-self:stretch;color:var(--dim);font-size:14px;grid-column:1/-1;grid-row:1/-1}
+.empty b{font-size:16px;color:var(--white)}
+.panel{isolation:isolate}
+.outline{position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);pointer-events:none}
+@media(max-width:1260px){.identity{font-size:8px;max-width:180px}.navtag{padding:0 9px}.chrome{gap:21px}.tools{gap:4px}.tool{padding:0 8px}.localstats button{padding-inline:5px}.story{gap:9px}.story .ico,.story .rosette{width:24px}.story .chev{width:12px}.money .pair,.actions .right,.story small,.feature small,.payment time{font-size:12px}.actions .btn{padding-inline:14px}.focus-area{gap:9px}.focus-area .diagram{flex-basis:30%}.audits{gap:7px}.payment{gap:7px;font-size:13px}.story strong{font-size:16px}.stat .caption{font-size:13px}.name{gap:6px}.ticket .stage{font-size:13px}.ticket{font-size:13px}}
+@media(max-width:1170px){.identity{display:none}.nav .identity+.navtag{margin-left:auto}.nav{gap:6px}.chrome{gap:16px;padding-left:4px}.tools{margin-right:auto}.story .chev{display:none}.meta,.heading .meta{font-size:12px}.audits{font-size:12px}.stat .label{font-size:13px}.stat{padding-inline:14px}.localstats small{font-size:13px}.localstats .scope{font-size:12px}.localstats{grid-template-columns:1fr 1.16fr}.titlebar{font-size:11px}.actions .btn{padding-inline:12px}.btn{padding-inline:12px}.funds{gap:8px}}
+@media(max-height:720px){
+ .titlebar{height:31px}.nav{height:43px}.nav .tab{height:33px}.foot{height:33px}
+ .panel{padding-block:10px}.btn{min-height:29px}.heading{min-height:29px}.stats{margin-top:5px}
+ .stat{gap:0;padding-block:0}.stat .num{font-size:clamp(29px,calc(var(--vh)*4.05),35px)}.stat .caption{font-size:13px}
+ .focus-area{margin-block:2px}.localstats{gap:0 5px}.localstats .scope{font-size:12px}.localstats button{gap:1px}.chart{padding-top:6px}.axis{margin-top:2px}
+ .ticket{gap:3px 8px}.ticket .t-name{font-size:24px}.audits{gap:7px}.funds{margin-block:0}.money .pair{margin-top:2px}.money{padding:0}
+ .payment .rosette,.payment .ico{height:20px;width:17px}.trans .between{padding:0 0 2px;font-size:12px}.actions{margin-top:6px}.stories{margin-top:6px}
+ .story .textgroup,.feature{gap:3px}.story strong{font-size:16px}.discovery-box{height:38%;margin:1px 0}.interval{font-size:12px;bottom:0}.proof-pair{font-size:12px}.feature strong{font-size:21px}
+ .heading h2,.heading h1{font-size:15px}.banner{font-size:13px}
+}
+[hidden]{display:none!important}
+#refresh{height:22px;min-height:22px;min-width:0;background:#0d3a40;border:1px solid #2b8a7c;border-radius:7px;color:#d7fff5;font:600 12px "Segoe UI";padding:0 12px 0 9px;gap:6px;margin-left:4px}
+#refresh:hover{background:#12525a}#refresh:active{background:#082d31}
+#refresh.busy{background:#1b2420;border-color:transparent;color:var(--amber)}
+#refresh .ico{width:14px;height:14px}.outline{overflow:visible}
+#notice{min-width:120px}.tool[aria-pressed=true]:hover{background:#185456}
+#sourceLabel{color:#8ab9be;margin-inline:4px;font-size:12px}
+#frame{height:clamp(768px,calc(var(--vh)*100),1080px)}
+.modes{display:flex;align-items:center;margin-left:auto;gap:6px}
+.modes .tool{height:28px;font-size:13px;border-color:#30717b;color:#b8dadd}
+.modes .tool[aria-pressed=true]{color:var(--mint);border-color:#69efc5;background:#0e3938}
+#auto{font-size:12px;padding:4px 7px;color:#96b9bb;display:flex;align-items:center;gap:4px}
+#auto[aria-pressed=true]{color:var(--mint)}#auto .dot{width:5px;height:5px;background:currentColor}
+#auto[aria-pressed=false] .dot{background:none;border:1px solid currentColor}
+.mine .heading{gap:9px}.mine-body{grid-template-rows:minmax(0,1.14fr) minmax(0,1fr)}
+.focus-area{position:relative}.diagram small{position:absolute;bottom:0}
+.localstats button{padding-block:1px}.localstats strong{font-size:clamp(20px,calc(var(--vh)*2.85),30px)}
+.localstats small{font-size:13px}.localstats{position:relative;padding-bottom:24px}
+.localstats .extra{position:absolute;inset:auto 0 0;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:6px;color:var(--dim);font-size:12px;padding-block:2px}
+.extra .ico{width:14px;height:14px}.extra .right{font:12px var(--mono);color:#abcccd}
+#modePanel .ring{flex-shrink:0}#modePanel .ring>div{z-index:1;display:grid;place-items:center}
+#modePanel .ring small{font-size:12px;line-height:1.1}.stage.idle,.stage.idle .dot{color:var(--dim)}.stage.idle .dot{background:var(--dim)}
+.stage{gap:6px}.ticket .stage{white-space:nowrap}#modePanel .ticket{position:relative;min-width:0}
+#dialBadge,#silverBadge{position:absolute;right:4%;bottom:4%;display:grid;place-items:center}
+#silverBadge{right:auto;left:4%}
+#dialBadge svg,#silverBadge svg{display:block;width:27px;height:31px}
+@media(max-height:720px){#dialBadge svg,#silverBadge svg{width:21px;height:24px}}
+.chart{padding-top:clamp(6px,calc(var(--vh)*1),12px)}
+.chart .between{padding-bottom:8px}.chart .between b{font-size:13px}
+.plot{position:relative;flex:1;min-height:0;margin:3px 0 0 32px;border-bottom:1px solid #42737c;border-left:1px solid #42737c}
+.tick{position:absolute;left:0;right:0;height:1px;background:#1a3b43;pointer-events:none}
+.tick span{position:absolute;right:calc(100% + 8px);transform:translateY(-50%);white-space:nowrap;color:#a6c9cc;font:12px var(--mono)}
+.hist{position:absolute;inset:0;display:grid;grid-template-columns:repeat(24,1fr);gap:clamp(3px,.36vw,6px);padding-inline:3px}
+.hist button{align-items:flex-end}.hist button.selected:before{content:"";position:absolute;inset:0 auto 0 50%;border-left:1px dashed #7ccfbd}
+.hist button i{z-index:1;position:relative;transform-origin:bottom}
+.hist button.selected i:after{content:"";position:absolute;left:50%;top:0;transform:translate(-50%,-55%);width:5px;height:5px;border:1px solid #002728;border-radius:50%;background:#c9fff0}
+.chart .axis{margin-left:31px}.axis{margin-top:5px;line-height:1.15}
+[data-open=target]{font-size:12px;color:#aed2d5;white-space:nowrap;padding:1px 5px}
+[data-open=target] b{color:#ffdc91}
+.funds{flex:1.26;gap:15px;margin-block:6px}
+.spark{position:relative;flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:center;gap:4px;max-height:111px;padding:1px 0 0}
+.spark .plot{margin:5px 5px 0 47px;min-height:36px}.spark .axis{margin:2px 0 0 46px;font-size:11px}
+.spark .axis{position:relative;margin-right:5px}
+.spark .axis span:nth-child(2){position:absolute;left:51.72414%;transform:translateX(-50%)}
+.spark .tick span{font-size:11px;right:calc(100% + 6px)}
+.spark .readout{font-size:12px;text-align:right;white-space:nowrap;line-height:1.15}
+.trace{display:block;position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.cross{position:absolute;top:0;bottom:0;border-left:1px dashed #8debd0;pointer-events:none}
+.cross:after{position:absolute;content:"";top:var(--y);left:-.5px;width:7px;height:7px;border-radius:50%;background:var(--mint);border:1px solid #12373c;transform:translate(-50%,-50%);box-shadow:0 0 0 3px #69efc524}
+#digits,.roll{display:inline-block;font-variant-numeric:tabular-nums}
+.roll{position:relative;overflow:hidden;vertical-align:bottom;line-height:inherit}.roll span{display:inline-block}.roll .prior{inset:0;position:absolute}
+#credit{color:var(--mint);white-space:nowrap}.money .pair{display:flex;flex-wrap:wrap}
+.stat:last-child{padding-right:7px}.rankbox{display:grid;gap:3px;position:absolute;right:6px;top:50%;transform:translateY(-50%);width:50%;max-width:123px}
+.rankbox>span{position:relative;display:flex;justify-content:space-between;align-items:center;gap:5px;color:#a7cdcf;font-size:12px;line-height:18px}
+.rankbox .self{color:#83f3c9}.rankbox i{font:12px var(--mono);color:inherit}.rankbox b{margin-right:auto}.rankbox em{font:11px var(--mono)}
+.stat .rankbox{pointer-events:none}.stat .rankbox .self{font-weight:600}
+.discovery-box{height:35%;min-height:32px;display:grid;align-content:center;gap:3px;margin:0 0 3px}
+.discovery-box .proof-pair{position:relative;inset:auto;align-items:center;line-height:1.2}
+.discovery-box .interval{position:static;font:12px "Segoe UI",sans-serif}.measure{position:relative;height:14px;margin:1px 7px}
+.measure:after{content:"";position:absolute;inset:6px 0 auto;height:5px;background:repeating-linear-gradient(90deg,#988340 0 1px,transparent 1px 5%);border-top:1px solid #caaa44}
+.measure i{position:absolute;z-index:1;top:1px;left:-6px;background:#ffda46;border:3px solid #463607;width:12px;height:12px;border-radius:50%;outline:1px solid #ffdc65;box-shadow:0 0 11px #ffd70048}
+.measure i+i{right:-6px;left:auto}
+.feature,.story,.payment{overflow:hidden}.story small{line-height:1.25}
+.story strong,.story small,.feature .kicker{display:flex;align-items:center;gap:6px}
+.story .textgroup{line-height:1.2;overflow:hidden}
+.story strong,.feature strong{position:relative;overflow:hidden}
+#glance{display:flex;align-items:center;gap:6px;color:#a6cbd3;font-size:12px;white-space:nowrap;line-height:1.2}
+#glance .wire{stroke-width:4;stroke-dasharray:none}#glance .bead circle:first-child{stroke-width:5}
+#glance>svg{width:42px;height:26px}#glance:empty{display:none}
+#glance b{color:#9edcff}#glance .rosette{width:16px;height:20px}
+@media(max-width:1140px){#glance{gap:3px;font-size:11px}#glance>svg{width:32px}#glance .optional{display:none}}
+.kicker .rosette{flex:none}
+.foot{position:relative;gap:8px}.foot .chain{width:244px;margin:0;position:relative;overflow:hidden;height:34px;gap:0;display:block}
+.chain .block{position:absolute;top:4px;left:0;will-change:auto;transform-origin:center;border-radius:6px;background:linear-gradient(#103740,#0a262e,#071d25);box-shadow:inset 0 2px #ffffff10,0 2px 3px #0005}
+.chain .block.tip{border-color:var(--mint);color:#fff;background:linear-gradient(#17605c,#061a21)}
+.chain .coupler{position:absolute;display:block;left:-17px;top:6px;width:20px;height:9px;box-shadow:0 0 0 2px #061820,inset 0 0 0 1px #0e2d36;border:2px solid #61adb0;border-radius:6px;pointer-events:none}
+.chain .block:not(.tip){border-width:1px;color:#a2c9d0}
+.chain .socket{position:absolute;top:4px;left:194px;height:25px;border:1px dashed #27535a;border-radius:6px;width:47px;background:#041318}
+.foot .age{position:relative}.age svg{position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);overflow:visible}
+.foot .updates.ready{color:var(--mint);background:linear-gradient(100deg,#12353a,#174e44)}
+.foot .status{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#events{flex:none;display:flex;align-items:center;gap:4px;background:#010b10;padding:5px 11px 6px;border-top:1px solid #16414a;overflow:auto;scrollbar-width:thin;scrollbar-color:#245e69 #04161b}
+#events button{height:26px;flex:1 0 auto;padding:0 4px;white-space:nowrap;border:1px solid #22434d;color:#aacdd1;font-size:clamp(11px,.86vw,12px);display:flex;align-items:center;justify-content:center;gap:5px;background:#061920}
+#events button:hover,#events button.on{color:#d9fff6;background:#0b373c;border-color:#4bc9b0}
+#events #minute{color:#80f4cb;border-color:#38746c;background:#09312f;font-weight:600}
+#events #minute .ico{width:13px;height:13px}
+#events button:focus-visible{outline-offset:0}
+#events button[data-event=gold]{color:#ffda65}#events button[data-event=rosette]{color:#c3d6e5}
+@media(max-width:1320px){
+ #events{display:grid;grid-template-columns:repeat(9,auto);gap:3px}
+ #events #minute{grid-row:span 2;height:100%}
+ #events button{height:22px;font-size:11px;padding-inline:3px}
+}
+.film{pointer-events:none;position:absolute;z-index:4;inset:0;overflow:hidden;border-radius:inherit}
+.beam{width:38%;position:absolute;inset:0 auto 0 0;display:block;background:linear-gradient(to right,#68efc514,#68efc541 68%,#cdfcef70 96%,transparent);border-bottom:1px solid #aaffd6}
+.glint{pointer-events:none;position:absolute;inset:0;z-index:5;overflow:hidden;border-radius:inherit}
+.glint>i{position:absolute;inset:0 auto 0 0;background:linear-gradient(100deg,transparent,#ffda6580,transparent);width:26%}
+.gem{position:absolute;z-index:6;inset:-4px -1px 27px -4px;display:grid;grid-template-columns:auto 1fr;align-items:center;justify-content:center;gap:18px;border:1px solid #947438;background:linear-gradient(100deg,#191b13,#102023 68%,#0b2026);border-radius:8px;padding:2px 14px;pointer-events:none}
+.gem .rosette{height:clamp(41px,calc(var(--vh)*5.6),64px);width:auto}.gem b{font-size:clamp(15px,calc(var(--vh)*1.9),21px);line-height:1.12;color:var(--gold)}
+.gem .measure{margin-block:2px;height:11px}.gem .proof-pair{position:static;gap:10px;font-size:11px}
+.gem .proof-pair span:nth-child(2){color:var(--dim);font:11px "Segoe UI",sans-serif}
+@media(max-height:720px){.gem{inset:-5px -1px 23px -4px;gap:9px}.gem .measure{height:8px;margin-block:0}.gem .proof-pair{font-size:10px}}
+.gem .goldBody{width:100%}.gem .rosette{transform-origin:center}
+#tape{min-height:0;flex:1;padding:var(--gap) clamp(10px,1vw,15px);display:grid;gap:var(--gap);grid-template-columns:1.15fr 1fr;grid-template-rows:auto auto 1fr}
+#tape>.wide{grid-column:1/-1}.tapeHead{padding:9px var(--pad);background:#0b2b30;border:1px solid #30635d;border-radius:10px}
+.tapeHead .btn{min-height:29px}#tape .stats{min-height:105px}#tape .stat{min-height:90px}
+#tape .num{font-size:clamp(21px,2.2vw,34px)}#tape .caption{font-size:12px}#tape .label{font-size:13px}
+#tape .plot{margin:28px 12px 0 35px;max-height:320px}#tape .axis{margin:7px 4px 20px 34px}
+#tape .samplepoint{position:absolute;width:14px;height:14px;transform:translate(-50%,50%);border:2px solid #70f4c8;background:#0d3935;border-radius:50%}
+#tape .samplepoint.selected{background:#dffdf6;box-shadow:0 0 0 5px #69efc533}
+.tapeList{display:grid;grid-template-rows:repeat(4,minmax(0,1fr));min-height:0;flex:1;gap:6px;margin:14px 0}
+#tape .entry{display:flex;align-items:center;border:1px solid #1e4c54;border-radius:9px;gap:16px;background:#07212a;padding:8px 14px;position:relative;overflow:hidden}
+#tape .entry .ico{height:27px;width:27px;color:var(--mint)}#tape .entry b{font-size:17px}
+#tape .entry p{margin-top:4px;color:#b4d7da;font-size:13px}#tape .entry .right{font:14px var(--mono);color:#9feccc}
+#tape .entry:first-child{border-color:#519589;background:#0c3337}
+#tape .heading{gap:12px}#tape h2{flex-shrink:0}#tape .readout{font-size:12px}
+#tape .note{font-size:13px;line-height:1.55;color:var(--dim);padding-top:12px;border-top:1px solid #24515c;margin-top:auto}
+#tape .stats{margin-block:0}.tapeTime{min-width:85px;color:var(--mint);font:600 15px var(--mono)}
+@media(max-width:1210px){
+ .heading .meta{font-size:12px}.modes{gap:3px}.modes .tool{padding:0 8px}
+ .mine .heading{gap:6px}.mine .btn{padding-inline:10px}.stat{padding-inline:15px}.rankbox{right:1px}
+ .funds{gap:7px}.amount{font-size:27px}.localstats small{font-size:12px}
+ .localstats .extra{font-size:11px}.extra .right{font-size:11px}.chart .between b{font-size:12px}
+ .mine .heading .meta{border:0;padding:0}.chart .readout{font-size:12px}
+ [data-open=target]{font-size:11px}.story .textgroup small{font-size:12px}.story .textgroup strong{font-size:15px}
+ .foot{font-size:11px;gap:5px}.foot .updates{font-size:11px}.status{font-size:12px}
+ #events button{height:21px}
+}
+@media(max-height:720px){
+ .mine-body{grid-template-rows:minmax(0,1.2fr) minmax(0,1fr)}
+ .chart .between{padding-bottom:6px}.localstats strong{font-size:20px}.localstats{padding-bottom:21px}
+ .localstats small,.localstats .extra{font-size:12px}.chart{padding-top:4px}
+ .stats{margin-top:3px}.stat .caption{font-size:12px}.stat .num{font-size:28px}
+ .chart .axis{font-size:11px;margin-top:3px}.chart .tick span{font-size:10px}
+ .funds{margin-block:3px}.spark .plot{min-height:30px}.spark{gap:3px}
+ .spark .axis{margin-top:0}.spark .tick span,.spark .axis,.rankbox>span{font-size:10px}
+ .rankbox>span{line-height:14px}.rankbox{gap:0}.discovery-box{margin:0;height:29%}
+ .feature,.story .textgroup{gap:2px}.story .textgroup small,.feature small{font-size:12px}
+ .feature .kicker{font-size:12px}.ticket .t-name{font-size:22px}.ticket{gap:2px 7px}
+ .ticket .stage,.audits,.ticket button:not(.t-name){font-size:12px}.actions{margin-top:4px}
+ .payment{font-size:13px}.mine .heading .meta{font-size:11px}
+ #tape .entry{padding-block:4px}.tapeList{margin-block:7px}
+}
+@media(prefers-reduced-motion:reduce){*,*:after,*:before{animation:none!important;transition:none!important}}
+main{height:clamp(605px,100vh,925px);min-width:1000px;max-width:1540px;margin:0 auto;background:#010b10}
+/* Below this height the bars of Horizon are 10 px thinner. */
+/* Dialogs sit in the middle of the window of Horizon, not of this page. */
+#detail{bottom:5px}
+@media(max-height:720px){:root{--vh:calc((100vh + 145px)/100)}main{height:max(615px,100vh)}#detail{bottom:3px}}
+.listrow .rosette{width:17px;height:20px}.dbody button.listrow{border-radius:0;text-align:left}.dbody button.listrow .ico{width:15px;height:15px}
+.prime{display:block;overflow-wrap:anywhere;padding:9px 12px;background:#011218;border:1px solid #285661;border-radius:6px;font:14px/1.5 var(--mono);user-select:text;color:#cbf5ef}
+.dbody .discovery-box{height:auto;margin:0 0 14px}
+</style>
+</head>
+<body>
+<main id="dashboard" aria-label="Home"></main>
+<dialog id="detail" aria-labelledby="dtitle"></dialog>
+<div id="live" class="sr" aria-live="polite" aria-atomic="true"></div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const dash=$('#dashboard'), detail=$('#detail');
+const none='—', known=v=>v!==null&&v!==undefined&&v!=='';
+const fmt=n=>known(n)?Number(n).toLocaleString('en-US'):none;
+// Amounts arrive in hundredths of a coin.
+const money=n=>known(n)?(n/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):none;
+const coins=n=>!known(n)?none:n%100&&n<100000?money(n):fmt(Math.round(n/100));
+const signed=n=>!known(n)?none:(n<0?'−':'+')+money(Math.abs(n));
+const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const svg=(view,body,cls='',attrs='')=>`<svg class="${cls}" viewBox="${view}" aria-hidden="true" focusable="false" ${attrs}>${body}</svg>`;
+const paths={
+ home:'M3 11 12 3 21 11 M5 10v10h5v-6h4v6h5V10', arrow:'m9 6 6 6-6 6', close:'M6 6l12 12M6 18 18 6',
+ announce:'M3 10v4h4l12 5V5L7 10zm4 4 2 6h3l-2-5m10-6a4 4 0 0 1 0 6',
+ calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18M7 14h2m3 0h2m-7 3h2',
+ wallet:'M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12a2 2 0 0 0 2 2h15V8m0 4h-5a2 2 0 0 0 0 4h5',
+ mine:'M3 4h18v13H3zM8 21h8m-4-4v4M6 13l4-4 3 3 5-5',
+ peer:'M9 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 1 0 0 7ZM2 20v-2a7 5 0 0 1 14 0v2m0-16a3.5 3.5 0 0 1 0 6m2 3q4 1 4 6',
+ range:'M7 4H3v16h4M17 4h4v16h-4M7 12h10M10 9l-3 3 3 3m4-6 3 3-3 3',
+ coins:'M4 7a7 3 0 1 0 14 0A7 3 0 1 0 4 7M4 7v4c0 4 14 4 14 0V7M4 11v4c0 4 14 4 14 0v-4',
+ news:'M5 20h14V4H5v14a2 2 0 0 1-4 0V9h4M9 8h6m-6 4h6m-6 4h4',
+ send:'M5 19 19 5M6 5h13v13', receive:'M19 5 5 19m13 0H5V6',
+ refresh:'M20 10a8 8 0 1 0-1 7m1-13v6h-6', replay:'M4 10a8 8 0 1 1 1 7M4 4v6h6m1-1 5 3-5 3z',
+ check:'m4 12 5 5L20 6', audit:'M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM8 12l3 3 5-6',
+ block:'m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10',
+ newminer:'M9 11a4 4 0 1 0 0-8 4 4 0 1 0 0 8ZM2 20v-1a7 5 0 0 1 14 0v1m0-11h6m-3-3v6',
+ signal:'M4 19v-5m6 5V9m6 10V4'
+};
+const ic=(k,cls='')=>svg('0 0 24 24',`<path d="${paths[k]}" stroke="currentColor" stroke-width="${k==='signal'?3:1.75}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,'ico '+cls);
+const dot=(off=false)=>`<i class="dot${off?' off':''}"></i>`;
+const array=(n,fn)=>Array.from({length:n},(_,i)=>fn(i)).join('');
+const point=(i,r,x=12,y=10.5,steps=32)=>[x+Math.cos(i*Math.PI*2/steps)*r,y+Math.sin(i*Math.PI*2/steps)*r].map(v=>v.toFixed(2)).join(',');
+function medal(tier='Gold',size=22){
+ const color={Gold:'#ffd700',Silver:'#c0c0c0',Bronze:'#cd7f32',Rust:'#ff6474'}[tier];
+ const wheel=i=>point(i,i%2?8.2:10);
+ return svg('0 0 24 28',`<g fill="${color}"><path d="M7 15 4 26 9 23 12 26 13 16 M12 16 13 26 17 23 21 26 17 15" opacity=".85"/>
+ ${array(32,i=>`<path d="M12 10.5L${wheel(i)} ${wheel(i+1)}Z" opacity="${i%2?.83:1}"/>`)}
+ <circle cx="12" cy="10.5" r="5.7" fill="#10272c" stroke="${color}" stroke-width=".85"/><circle cx="12" cy="10.5" r="2.3"/></g>`,'rosette',`height="${size}" width="${size*24/28}"`);
+}
+const action=(id,label,cls='btn',tip='')=>`<button data-open="${id}" class="${cls}" ${tip?`title="${tip}"`:''}>${label}</button>`;
+const post=message=>window.chrome?.webview?.postMessage(JSON.stringify({event:'atlas',...message}));
+const open=(target,id='')=>post({action:'open',target,id:String(id)});
+const periodNames=['Today','Yesterday','All days'];
+const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const two=n=>String(n).padStart(2,'0');
+const day=s=>{const d=new Date(s*1000);return `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`};
+const clock=s=>{const d=new Date(s*1000);return two(d.getUTCHours())+':'+two(d.getUTCMinutes())};
+const midnight=()=>Math.floor(D.now/86400)*86400;
+// The hour today, the day before.
+const when=s=>s>=midnight()?clock(s):day(s).slice(0,-5);
+const dayOf=i=>i===2?'Through '+day(D.now):day(midnight()-86400*i);
+
+// What Horizon last said. A reading without a value shows a dash, never a zero.
+const blank=()=>({now:Math.floor(Date.now()/1000),spans:[{},{},{}],mining:{audits:[]},node:{},wallet:{},payments:[],ranks:[],unit:'PGN'});
+let D=blank(),started=false;
+const state={manual:null,period:0,get mode(){return this.manual||(D.mining.running?'gpu':'node')}};
+const span=(i=state.period)=>D.spans[i]||{};
+const hours=(i=state.period)=>{
+ const values=span(i).hours;if(!values)return null;
+ const last=i===0?Math.floor((D.now-midnight())/3600):23;
+ return values.map((n,h)=>h>last?null:n);
+};
+const sum=a=>a.reduce((x,y)=>x+(y??0),0);
+const plural=(n,one,many=one+'s')=>`${fmt(n)} ${n===1?one:many}`;
+const merit=n=>known(n)?Number(n).toFixed(2):none;
+const difficulty=()=>known(D.difficulty)?Number(D.difficulty.toFixed(5)).toString():none;
+const who=r=>r?.mine?(D.name||'You'):r?.name||'Unnamed miner';
+
+const refGlyph=()=>svg('0 0 14 14','<path d="M2.6 5.2A4.8 4.8 0 1 1 2.2 7.6M2.2 2.4v3h3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" fill="none"/>','ico');
+function rankRows(){
+ // This miner and the one just ahead, or the first two when it is not ranked.
+ const all=D.ranks||[],mine=all.findIndex(r=>r.mine),from=Math.max(0,mine-1);
+ return all.slice(from,from+2);
+}
+const ranks=()=>rankRows().map(r=>`<span data-rank="${safe(r.owner)}" class="${r.mine?'self':''}"><i>#${r.rank}</i><b>${safe(who(r))}</b><em>${r.mine?'7d':''}</em></span>`).join('');
+function minersCaption(){
+ const n=span().miners,before=span(1).miners;
+ if(!known(n))return 'Waiting for the chain';
+ if(state.period===2)return 'With a validated range';
+ if(state.period===1||!known(before))return 'With a validated range';
+ const d=n-before;
+ return d===0?'As many as yesterday':`${Math.abs(d)} ${d>0?'more':'less'} than yesterday`;
+}
+function stats(){
+ const d=span(),gap=d.gap||{},mine=d.personal||{};
+ return [
+ ['ranges',ic('range'),'Ranges mined',fmt(d.ranges),known(d.mine)?`${fmt(d.mine)} by you`:'Confirmed by the chain',''],
+ ['largest',medal('Gold',19),'Largest gap, project',fmt(gap.gap),known(gap.merit)?`Merit ${merit(gap.merit)}`:'None yet','gold'],
+ ['personal',medal(mine.tier||'Silver',19),'Largest gap, you',fmt(mine.gap),known(mine.merit)?`Merit ${merit(mine.merit)}`:'None yet','mint'],
+ ['issued',ic('coins'),'Coins issued',coins(d.issued),known(d.earned)?`${coins(d.earned)} to you`:'By the chain',''],
+ ['miners',ic('peer'),'Miners',fmt(d.miners),minersCaption(),'']
+ ];
+}
+function strip(){
+ return `<section class="panel today"><div class="heading"><h1>${ic('calendar')}${periodNames[state.period]}</h1>
+ <span class="meta">${dayOf(state.period)} · UTC</span><div class="row right">
+ ${periodNames.map((name,i)=>`<button class="chip" data-period="${i}" aria-pressed="${i===state.period}">${name}</button>`).join('')}
+ <button class="btn" id="refresh">${refGlyph()}Refresh</button></div></div>
+ <div class="stats">${stats().map(([id,icon,label,value,caption,col])=>action(id,`<span class="label">${icon}${label}</span>
+ <span class="num ${col}">${value}</span><span class="caption">${caption}</span>${id==='miners'?`<span class="rankbox" aria-label="Seven day leaderboard">${ranks()}</span>`:ic('arrow','mark')}`,'stat',`View ${label.toLowerCase()} · ${periodNames[state.period]}`)).join('')}</div></section>`;
+}
+
+const coords=[[18,33],[50,15],[119,10],[188,15],[220,33],[13,84],[225,84],[119,141],[82,9],[156,9],[13,58],[225,58]];
+const lamps=[[31,122],[207,122],[119,117],[66,128],[172,128]];
+const peersShown=(d=D)=>Math.min(coords.length,d.node.peers||0);
+const lampsShown=()=>Math.min(lamps.length,D.node.light||0);
+function peerSymbol(id){
+ const [x,y]=coords[id-1];
+ return `<g data-peer="${id}"><path class="wire" d="M119 75 ${x} ${y}" stroke="#3b8196" stroke-dasharray="4 3"/><g class="bead" transform="translate(${x} ${y})"><circle r="6.8" fill="#0c303e" stroke="#4689a8"/><circle r="2.7" fill="#9edcff"/></g></g>`;
+}
+const peerSymbols=()=>array(peersShown(),i=>peerSymbol(i+1));
+const lampSymbols=()=>lamps.slice(0,lampsShown()).map(([x,y])=>`<path d="M119 76 ${x} ${y-5}" stroke="#53c6a9" stroke-width="1.5"/><g transform="translate(${x} ${y})" stroke="#72eec5" stroke-width="1.5"><rect x="-9" y="-7" width="18" height="12" rx="2" fill="#0b3436"/><path d="M-5 8H5"/></g>`).join('');
+function nodeDiagram(){
+ return svg('0 0 238 154',`<defs>
+ <radialGradient id="aura"><stop stop-color="#35e4ac" stop-opacity=".24"/><stop offset="1" stop-color="#35e4ac" stop-opacity="0"/></radialGradient>
+ <linearGradient id="lid" x2="1" y2="1"><stop stop-color="#268577"/><stop offset="1" stop-color="#0f373e"/></linearGradient></defs>
+ <ellipse cx="119" cy="77" rx="104" ry="76" fill="url(#aura)"/>
+ <g stroke="#23545b" stroke-width=".9" fill="none"><ellipse cx="119" cy="72" rx="105" ry="60" stroke-dasharray="2 5"/>
+ <ellipse cx="119" cy="72" rx="76" ry="47" stroke-dasharray="3 5"/></g>
+  <g id="connections">${peerSymbols()}</g>
+ <g id="lamps">${lampSymbols()}</g>
+ ${[14,0,-14].map(y=>`<g transform="translate(0 ${y})" stroke="#62d9bc" stroke-width="1.4" stroke-linejoin="round">
+ <path d="m85 59 34-15 34 15v11l-34 15-34-15Z" fill="#08292d"/><path d="m85 59 34 15 34-15-34-15Z" fill="url(#lid)"/>
+ <path d="M119 74v11M91 67l7 3"/><circle cx="145" cy="68" r="1.6" stroke="none" fill="#9affa8"/></g>`).join('')}
+ <path d="m110 45 7 3 12-6" fill="none" stroke="#c6ffeb" stroke-width="2.5" stroke-linecap="round"/>`);
+}
+const scope=()=>['today','yesterday','all days'][state.period];
+const nodes=()=>[['verified',span().blocks,'Blocks verified','mint'],['checks',span().proofs,'Audit proofs checked',''],['light',D.node.light,'Light Miners served','mint'],['peers',D.node.peers,'Peers now','blue']];
+const stage=()=>D.mining.running?(D.mining.stage||'Starting'):'Idle';
+const auditText=n=>D.mining.audits?.[n-1]||(D.mining.running?'After the range':'Idle');
+const passed=n=>D.mining.audits?.[n-1]==='Passed';
+const checkMark=()=>svg('0 0 24 24','<circle cx="12" cy="12" r="10" stroke="currentColor" fill="none"/><path d="M7.6 12.2 10.6 15.4 16.8 8.4" pathLength="1" stroke="currentColor" stroke-width="1.8" fill="none"/>','ico');
+const percent=(d=D)=>known(d.mining.progress)?Math.round(100*d.mining.progress):null;
+function left(){
+ const s=D.mining.eta;
+ if(!D.mining.running)return known(percent())?'Last known progress':'No range on this computer';
+ if(percent()===100)return 'Range complete';
+ if(!known(s))return 'Measuring the time left';
+ return `About <b>${s>=3600?`${Math.floor(s/3600)} h ${two(Math.floor(s%3600/60))} min`:s>=60?`${Math.floor(s/60)} min ${two(s%60)} s`:s+' s'}</b> left`;
+}
+const ticketName=()=>D.mining.ticket?'Ticket '+safe(D.mining.ticket):D.mining.running?'Next ticket':'No ticket';
+function computer(){
+ if(state.mode==='node')return `<div class="focus-area" id="modePanel">${action('peers',nodeDiagram()+`<span class="sr">${fmt(D.node.peers)} peers and ${fmt(D.node.light)} Light Miner connections</span>`,'diagram','Inspect connections')}
+ <div class="localstats">${nodes().map(([id,n,label,col])=>action(id,`<strong id="local-${id}" class="${col}">${fmt(n)}</strong><small>${label}${['checks','verified'].includes(id)?` <span class="scope">· ${scope()}</span>`:''}</small>`,'',label)).join('')}
+ ${action('extra',ic('range')+`Extra corpus <span class="right">${safe(D.node.extra||'Not available')}</span>`,'extra')}</div></div>`;
+ const p=percent();
+ const dial=svg('0 0 154 154',`<g transform="rotate(-90 77 77)">${array(60,i=>`<path d="M${point(i,69,77,77,60)}L${point(i,i%5?72:75,77,77,60)}" stroke="#28545d" stroke-width="${i%5?1:1.8}"/>`)}
+ <circle cx="77" cy="77" r="58" fill="#061e25" stroke="#113943" stroke-width="10"/><circle id="progress" cx="77" cy="77" r="58" fill="none" stroke="#69efc5" stroke-width="10" stroke-linecap="${p?'round':'butt'}" pathLength="100" stroke-dasharray="${p||0} 100"/></g>`);
+ const tier=D.mining.tier;
+ return `<div class="focus-area" id="modePanel">${action('ticket',dial+`<div><strong id="pct">${known(p)?p+'%':none}</strong><small>Cycle</small></div><span id="dialBadge">${tier==='Gold'?medal():''}</span><span id="silverBadge">${tier&&tier!=='Gold'?medal(tier):''}</span>`,'ring','Local cycle progress')}
+ <div class="ticket">${action('ticket',ticketName(),'t-name')}<span class="stage row ${D.mining.running?'':'idle'}">${dot()}<span id="stage">${safe(stage())}</span></span>
+ ${action('eta',left(),'')}${action('best',`Best gap &nbsp; <b id="best" class="mint">${fmt(D.mining.best)}</b>`,'right')}
+ <div class="audits">Service audits${[1,2].map(n=>action('audit'+n,(passed(n)?checkMark():ic('audit'))+`Audit ${n} · <span>${safe(auditText(n))}</span>`,passed(n)?'mint':'')).join('')}</div></div></div>`;
+}
+const hour=i=>two(i)+':00';
+const bartext=i=>`${hour(i)} · ${fmt(hours()?.[i])}`;
+// Two equal steps, read at a glance.
+function nice(top){
+ if(!(top>0))return 10;
+ const unit=10**Math.floor(Math.log10(top/2)),step=[1,1.5,2,2.5,3,4,5,7.5,10].map(m=>m*unit).find(s=>s*2>=top);
+ return Math.max(2,Math.ceil(step)*2);
+}
+const scaleTop=(i=state.period)=>nice(Math.max(...(hours(i)||[0]).map(v=>v||0)));
+function ticks(vals){return vals.map((v,i)=>`<span class="tick" style="bottom:${100*i/(vals.length-1)}%"><span>${fmt(v)}</span></span>`).join('')}
+let barIndex=null;
+function chart(){
+ const a=hours(),top=scaleTop(),last=a?a.findLastIndex(v=>v!==null):-1;
+ const chosen=barIndex!==null&&known(a?.[barIndex])?barIndex:last;
+ return `<div class="chart"><div class="between"><b>Tickets settled · ${periodNames[state.period].toLowerCase()} · UTC</b>
+ ${action('target',`Difficulty <b id="difficulty">${difficulty()}</b>`,'','Network target')}<output class="readout" id="barinfo">${chosen<0?none:bartext(chosen)}</output></div>
+ <div class="plot">${ticks([0,top/2,top])}${a?`<div class="hist" role="group" aria-label="Settled tickets. Use arrow keys to inspect each bar.">${a.map((v,i)=>v===null?'<span></span>':`<button data-hour="${i}" class="${i===chosen?'selected':''}" tabindex="${i===chosen?0:-1}" aria-label="${bartext(i)} tickets"><i style="height:${v/top*100}%"></i></button>`).join('')}</div>`:waiting()}</div>
+ <div class="axis">${['00:00','06:00','12:00','18:00','24:00'].map(t=>`<span>${t}</span>`).join('')}</div></div>`;
+}
+const waiting=()=>`<div class="empty">${D.node.full===false?'Read by a full node':'Reading the chain…'}</div>`;
+function glance(){
+ if(state.mode==='gpu')return `<button id="glance" data-open="peers" title="Connected peers">${svg('0 0 238 154','<g id="connections">'+peerSymbols()+'</g><circle cx="119" cy="75" r="13" fill="#6eefc4"/>')}<span><b id="local-peers">${fmt(D.node.peers)}</b> peers</span></button>`;
+ if(!D.mining.running)return '<span id="glance"></span>';
+ return `<button id="glance" data-open="ticket"><span class="optional">${ticketName()}</span><b id="miniProgress">${known(percent())?percent()+'%':none}</b><span id="miniAudit" class="mint">${passed(1)||passed(2)?'✓':''}</span><span id="miniFound">${D.mining.tier?medal(D.mining.tier):''}</span></button>`;
+}
+const modeLabel=()=>state.mode==='node'?'Full node':D.mining.running?safe(D.mining.device||'Mining'):'Miner idle';
+function mining(){
+ return `<section class="panel mine"><div class="heading"><h2>${ic('mine')}Mining</h2><span class="meta" id="modeLabel">${dot(!D.mining.running&&state.mode==='gpu')}${modeLabel()}</span>${glance()}
+ <div class="modes" role="group" aria-label="Computer view"><div class="segment"><button class="tool" data-mode="gpu" aria-pressed="${state.mode==='gpu'}">Mining</button><button class="tool" data-mode="node" aria-pressed="${state.mode==='node'}">Full node</button></div>
+ <button id="auto" aria-pressed="${!state.manual}" title="Follow this computer’s mining status">${dot()}Auto</button></div><button class="btn" data-go="mining">Open Mining</button></div>
+ <div class="mine-body">${computer()}${chart()}</div></section>`;
+}
+
+// The balance is known now; each movement since then gives it back at every hour before.
+const curveStart=()=>Math.min(midnight(),Math.floor(D.now/3600)*3600-22*3600)-3600;
+const samples=()=>{const out=[];for(let t=curveStart();t<D.now;t+=3600)out.push(t);out.push(D.now);return out};
+const balanceAt=t=>known(D.wallet.balance)?D.wallet.balance-sum((D.wallet.moves||[]).filter(m=>m[0]>t).map(m=>m[1])):null;
+const curve=()=>samples().map(balanceAt);
+const today=()=>known(D.wallet.balance)?D.wallet.balance-balanceAt(midnight()):null;
+function curveScale(a=curve()){
+ // Two equal steps with the curve in their middle.
+ const low=Math.min(...a),high=Math.max(...a),room=Math.max(1000,high-low),unit=10**Math.floor(Math.log10(room/2));
+ const step=[1,2,2.5,5,10,20].map(m=>m*unit).find(s=>s*2>=room*1.15),fine=step/5;
+ let base=Math.floor((low+high-2*step)/2/fine)*fine;
+ if(base+2*step<high)base+=fine;
+ base=Math.max(0,base);
+ return [base,base+step,base+2*step];
+}
+const walletX=t=>100*(t-curveStart())/(D.now-curveStart());
+const walletY=(n,scale)=>100*(scale[2]-n)/(scale[2]-scale[0]);
+const tickMoney=n=>n>=100000?fmt(Math.round(n/100)):(n/100).toLocaleString('en-US',{maximumFractionDigits:2});
+function pathFor(a=curve(),scale=curveScale(a)){
+ const t=samples();return a.map((n,i)=>`${i?'L':'M'}${walletX(t[i])} ${walletY(n,scale)}`).join(' ');
+}
+let pointIndex=null;
+function spark(){
+ if(!known(D.wallet.balance))return `<span class="spark"><span class="empty">${D.wallet.hidden?'Amounts are hidden':'Waiting for the wallet'}</span></span>`;
+ const a=curve(),t=samples(),scale=curveScale(a),line=pathFor(a,scale),i=pointIndex===null?a.length-1:Math.min(pointIndex,a.length-1),middle=t[Math.floor((t.length-1)/2)];
+ return `<button class="spark" id="balanceGraph" aria-label="Available balance in ${D.unit}. Use arrow keys for samples. Enter for details." data-open="curve">
+ <output id="curveInfo" class="readout">${clock(t[i])} UTC · ${money(a[i])} ${D.unit}</output>
+ <span class="plot">${scale.map((v,k)=>`<span class="tick" style="bottom:${50*k}%"><span>${tickMoney(v)}</span></span>`).join('')}
+ ${svg('0 0 100 100',`<defs><linearGradient id="tint" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#4fdfb3" stop-opacity=".33"/><stop offset="1" stop-color="#4fdfb3" stop-opacity=".01"/></linearGradient></defs>
+ <path id="walletArea" d="${line} V100H0Z" fill="url(#tint)"/><path id="walletLine" d="${line}" fill="none" stroke="#69efc5" stroke-width="2.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`,'trace','preserveAspectRatio="none"')}
+ <span class="cross" style="left:${walletX(t[i])}%;--y:${walletY(a[i],scale)}%"></span></span>
+ <span class="axis"><span>${clock(t[0])}</span><span>${clock(middle)}</span><span>Now</span></span></button>`;
+}
+function inspectBalance(i){
+ const a=curve(),t=samples(),cross=$('.spark .cross');if(!cross)return;
+ const at=Math.max(0,Math.min(a.length-1,i));pointIndex=at===a.length-1?null:at;
+ cross.style.left=walletX(t[at])+'%';cross.style.setProperty('--y',walletY(a[at],curveScale(a))+'%');
+ $('#curveInfo').textContent=clock(t[at])+' UTC · '+money(a[at])+' '+D.unit;
+}
+const payIcon=k=>k==='Audit'?ic('audit','blue'):k==='Received'?ic('receive','mint'):k==='Sent'?ic('send','dim'):medal(k);
+const payName=p=>p.tier==='Received'||p.tier==='Sent'?'Transfer':p.ticket?'Ticket '+safe(p.ticket):'Block '+p.block;
+const payTitle=p=>p.tier+(p.count>1?' × '+p.count:'')+' · '+payName(p);
+const pay=p=>action('pay:'+p.key,`${payIcon(p.tier)}<span>${payTitle(p)}</span><time class="right">${when(p.time)}</time><b>${signed(p.amount)}</b>`,'payment',`View ${p.tier.toLowerCase()} payment`);
+const paymentRows=()=>(D.payments||[]).slice(0,3).map(pay).join('')||`<div class="empty">${D.wallet.hidden?'Payments are hidden with the amounts.':known(D.wallet.balance)?'No recent payments to show.':'Waiting for the wallet'}</div>`;
+function wallet(){
+ return `<section class="panel wallet"><div class="heading"><h2>${ic('wallet')}Wallet</h2><span class="meta">Available</span><button class="btn right" data-go="wallet">Open wallet</button></div>
+ <div class="funds">${action('wallet',`<span class="amount"><span id="digits">${D.wallet.hidden?'•••':money(D.wallet.balance)}</span> <span class="unit">${D.unit}</span></span><span class="pair mint"><span id="change">${known(today())?signed(today())+' today':''}</span><span id="credit"></span></span>`,'money','Available balance and change since midnight UTC')}
+ ${spark()}</div>
+ <div class="trans"><div class="between"><b>Latest payments</b><span>UTC · ${D.unit}</span></div>${paymentRows()}</div>
+ <div class="actions"><button class="btn primary" data-go="send">${ic('send')}Send</button><button class="btn" data-go="receive">${ic('receive')}Receive</button>
+ ${action('immature',`<b>${coins(D.wallet.immature)}</b> not spendable yet`,'right','View immature rewards')}</div></section>`;
+}
+
+function measure(gap){
+ return `<span class="discovery-box"><span class="measure"><i></i><i></i></span>
+ <span class="proof-pair"><span>p</span><span class="interval">${fmt(gap-1)} integers between primes</span><span>p + ${fmt(gap)}</span></span></span>`;
+}
+// The latest facts of the chain, the most recent evidence first. A slot without a fact takes the next one.
+function headlines(){
+ const d=span(0),out=[];
+ const gap=d.gap||span(1).gap,old=!d.gap;
+ if(gap)out.push({slot:'featured',key:'featured:'+gap.lower,fact:gap,old});
+ const paid=D.paid;
+ if(paid)out.push({slot:'payout',key:'payout:'+paid.block,title:`Block ${paid.block} paid ${paid.mine?'your':'a'} ${paid.tier}`,sub:`${when(paid.time)} · ${paid.ticket?'Ticket '+safe(paid.ticket):paid.mine?paid.tier:safe(who(paid))} · ${paid.mine?'+':''}${money(paid.amount)} ${D.unit}`,icon:ic('block','gold'),go:['block',paid.block]});
+ const mine=d.personal;
+ if(mine)out.push({slot:'minegap',key:'minegap:'+mine.lower,title:`Your best today · ${fmt(mine.gap)}`,sub:`${when(mine.time)} · ${mine.tier} · Merit ${merit(mine.merit)}`,icon:medal(mine.tier)});
+ const candidate=D.candidate;
+ if(candidate)out.push({slot:'candidate',key:'candidate:'+candidate.gap,title:`Record to submit · ${fmt(candidate.gap)}`,sub:`${safe(D.name||'You')} · Local verification passed`,icon:medal('Gold')});
+ const best=D.record;
+ if(best)out.push({slot:'record',key:'record:'+best.block,title:`New merit record · ${merit(best.merit)}`,sub:`${when(best.time)} · ${safe(who(best))} · Block ${best.block}`,icon:medal('Gold')});
+ const first=D.first;
+ if(first)out.push({slot:'first',key:'first:'+first.block,title:`New miner · ${safe(who(first))}`,sub:`${when(first.time)} · First Gold · Block ${first.block}`,icon:ic('newminer','mint')});
+ const streak=D.streak;
+ if(streak)out.push({slot:'streak',key:'streak:'+streak.block,title:`${streak.count} Golds in a row · ${safe(who(streak))}`,sub:`${when(streak.time)} · Up to block ${streak.block}`,icon:medal('Gold')});
+ return out;
+}
+function headlineHTML(h){
+ if(h.slot==='featured'){const d=h.fact;return action(h.slot,`<span class="kicker">${medal('Gold')} Largest gap ${h.old?'yesterday':'today'}<time>${clock(d.time)} UTC</time></span>
+ <strong>${fmt(d.gap)} <em>· Merit ${merit(d.merit)}</em></strong>${measure(d.gap)}
+ <small>${safe(who(d))} · ${d.ticket?`Ticket ${safe(d.ticket)} · Both audits passed`:`Block ${d.block}`}</small>`,'feature','View this gap').replace('<button ',`<button data-key="${h.key}" `)}
+ return action(h.slot,`${h.icon}<span class="textgroup"><strong>${h.title}</strong><small>${h.sub}</small></span>${ic('arrow','chev')}`,'story','View proof').replace('<button ',`<button data-key="${h.key}" `);
+}
+const front=()=>headlines().slice(0,5);
+function news(){
+ const rows=front();
+ return `<section class="panel news"><div class="heading"><h2>${ic('news')}Headlines</h2><span class="meta">Latest from the chain · UTC</span>${action('allnews','All news','btn right')}</div>
+ <div class="stories">${rows.map(headlineHTML).join('')||`<div class="empty"><b>${D.node.full===false?'Chain news come with a full node':span(0).ranges===undefined?'Reading the chain':'No new headlines'}</b>New discoveries appear after verification.</div>`}</div></section>`;
+}
+const noticeHTML=()=>`<button class="banner" data-open="announcement"><span class="tag">${ic('announce')}Announcement</span><b id="message">${safe(D.notice.text)}</b><span class="right">${noticeSource()}</span></button>`;
+const noticeSource=()=>[D.notice.source?safe(D.notice.source):'',D.notice.time?(D.notice.time>=midnight()?clock(D.notice.time)+' UTC':day(D.notice.time)):''].filter(Boolean).join(' · ');
+function draw(){
+ stopEffects();
+ dash.classList.toggle('quiet',!D.notice);
+ dash.innerHTML=(D.notice?noticeHTML():'')+strip()+mining()+wallet()+news();
+ refreshLabel();
+}
+const say=s=>{$('#live').textContent=s};
+// One frame driver. An effect owns its final paint, so another reading can
+// replace one movement without clearing its neighbours.
+const systemCalm=matchMedia('(prefers-reduced-motion: reduce)');
+let raf=0,previousPaint=-Infinity,read=null,lastRead=null;
+const reduced=()=>systemCalm.matches;
+const effects=new Map(),clamp=x=>Math.max(0,Math.min(1,x)),part=(x,a,b)=>clamp((x-a)/(b-a)),soft=x=>(x=clamp(x),x*x*(3-2*x));
+const lerp=(a,b,u)=>a+(b-a)*u;
+function bezier(x1,y1,x2,y2){
+ const point=(a,b,x)=>3*a*(1-x)*(1-x)*x+3*b*(1-x)*x*x+x*x*x;
+ return u=>{if(u<=0||u>=1)return clamp(u);let a=0,b=1;for(let i=0;i<12;i++){const m=(a+b)/2;if(point(x1,x2,m)<u)a=m;else b=m}return point(y1,y2,(a+b)/2)};
+}
+const standard=bezier(.2,0,.38,.9),enter=bezier(0,0,.38,.9),slide=bezier(.45,0,.12,1),run=bezier(.3,.1,.3,1);
+function wake(){if(!raf&&!document.hidden&&(effects.size||read))raf=requestAnimationFrame(frame)}
+function finish(key){
+ const e=effects.get(key);if(!e)return;effects.delete(key);e.draw(1,e.ms);e.done?.();
+}
+function stopEffects(){for(const k of [...effects.keys()])finish(k)}
+function animate(key,ms,draw,done){
+ finish(key);
+ if(reduced()||document.hidden){draw(1,ms);done?.();return}
+ effects.set(key,{ms,draw,done,start:performance.now()});draw(0,0);wake();
+}
+function frame(now){
+ raf=0;if(document.hidden)return;
+ if(now-previousPaint>=30||read?.needsFrame){
+  previousPaint=now;
+  if(read)paintRefresh(now);
+  for(const [key,e] of effects){
+   const elapsed=Math.max(0,now-e.start);
+   if(elapsed>=e.ms)finish(key);else e.draw(elapsed/e.ms,elapsed);
+  }
+ }
+ wake();
+}
+systemCalm.addEventListener('change',()=>{if(reduced())stopEffects()});
+// Hidden time moves nothing: the page shows its last reading when it returns.
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){cancelAnimationFrame(raf);raf=0;return}
+ stopEffects();previousPaint=-Infinity;wake();
+});
+function roll(el,value,duration=380){
+ if(!el)return;
+ const key=el;finish(key);
+ const from=el.textContent,to=String(value);if(from===to)return;
+ if(reduced()||document.hidden){el.textContent=to;return}
+ const same=from.length===to.length,changed=same?[...to].filter((c,i)=>from[i]!==c).length:1;
+ const cells=[];
+ el.setAttribute('aria-label',to);el.replaceChildren();
+ const turn=(old,next)=>{
+  const box=document.createElement('span'),a=document.createElement('span'),b=document.createElement('span');
+  box.className='roll';box.setAttribute('aria-hidden','true');a.className='prior';a.textContent=old;b.textContent=next;box.append(a,b);
+  el.append(box);cells.push([a,b]);
+ };
+ if(!same)turn(from,to);
+ else [...to].forEach((c,i)=>from[i]===c?el.append(c):turn(from[i],c));
+ animate(key,duration,u=>cells.forEach(([a,b],i)=>{
+  const delay=changed>1?.3*(changed-i-1)/(changed-1):0,v=soft((u-delay)/.7);
+  a.style.transform=`translateY(${-100*v}%)`;b.style.transform=`translateY(${100*(1-v)}%)`;
+  a.style.opacity=1-v;b.style.opacity=v;
+ }),()=>{el.textContent=to;el.removeAttribute('aria-label')});
+}
+function swap(el,text,ms=240){
+ if(!el)return;finish(el);const old=el.textContent;if(old===text)return;
+ animate(el,ms,u=>{
+  const out=u<.2,come=soft((u-.2)/.5),value=out?old:text;
+  if(el.textContent!==value)el.textContent=value;
+  el.style.opacity=out?1-.7*u/.2:.4+.6*come;
+  el.style.transform=`translateY(${out?-2*u/.2:4*(1-come)}px)`;
+ },()=>{el.style.opacity='';el.style.transform=''});
+}
+function sweep(el,ms=1200,gold=false){
+ if(!el||reduced())return;
+ const mark=document.createElement('span');mark.className=gold?'glint':'film';mark.setAttribute('aria-hidden','true');
+ mark.innerHTML=gold?'<i></i>':'<i class="beam"></i>';el.append(mark);
+ const beam=mark.firstChild;
+ animate(mark,ms,u=>{const x=gold?u:run(part(u,0,.5));beam.style.transform=`translateX(${-100+(gold?530:363)*x}%)`;mark.style.opacity=1-soft(part(u,.4,1))},()=>mark.remove());
+}
+function reveal(el,ms=620,clip=false){
+ if(!el)return;
+ animate(el,ms,u=>{
+  const y=Math.round(100*(1-enter(u)));
+  el.style.transform=`translateY(${-y}%)`;el.style.opacity=.15+.85*enter(u);
+  if(clip)el.style.clipPath=`inset(${y}% 0 0 0)`;
+ },()=>{el.style.transform='';el.style.opacity='';el.style.clipPath=''});
+}
+function openMedal(el,ms=900){
+ if(!el)return;
+ const folds=[...el.querySelectorAll('path')],ribbon=folds.shift();
+ animate(el,ms,u=>{
+  const n=Math.round(32*part(u,0,.8));
+  for(let i=0;i<folds.length;i++)folds[i].style.visibility=i<n?'':'hidden';
+  ribbon.style.opacity=.85*part(u,.6,1);
+ });
+}
+function peerChange(id,joining){
+ const host=$('#connections');if(!host)return;
+ const key='peer'+id;finish(key);
+ if(joining)host.insertAdjacentHTML('beforeend',peerSymbol(id));
+ const g=host.querySelector(`[data-peer="${id}"]`);if(!g)return;
+ const wire=g.querySelector('.wire'),bead=g.querySelector('.bead'),[x,y]=coords[id-1];
+ const at=p=>`${119+(x-119)*p} ${75+(y-75)*p}`;
+ g.insertAdjacentHTML('beforeend','<circle r="2.9" fill="#c9eee7" class="reply"/>');
+ const reply=g.lastElementChild;
+ animate(key,joining?3500:2500,(u,t)=>{
+  const open=joining?soft(part(t,650,1130)):1-soft(part(t,0,520));
+  wire.setAttribute('d',joining?`M${at(0)}L${at(open)}`:`M${at(0)}L${at(.5*open)} M${at(1-.5*open)}L${at(1)}`);
+  const form=joining?enter(part(t,0,2600)):1-soft(part(t,520,2500));
+  bead.setAttribute('transform',`translate(${x} ${y}) scale(${form})`);bead.style.opacity=form;
+  const ping=t<1650?part(t,1200,1620):part(t,1650,2070);
+  reply.style.opacity=joining&&ping>0&&ping<1?1:0;reply.setAttribute('transform',`translate(${at(t<1650?soft(ping):1-soft(ping))})`);
+ },()=>{if(!joining)g.remove();else reply.remove()});
+}
+function finding(tier){
+ const isGold=tier==='Gold',dial=$(isGold?'#dialBadge':'#silverBadge');
+ if(!dial){
+  const found=$('#miniFound');
+  if(found){found.innerHTML=medal(tier);openMedal(found.lastChild)}
+  if(state.mode==='node')sweep($('[data-mode=gpu]'),900,true);
+  return;
+ }
+ dial.innerHTML=medal(tier,28);if(!isGold)openMedal(dial.firstChild);
+ if(!isGold||reduced())return;
+ const el=document.createElement('div');el.className='gem';el.setAttribute('aria-hidden','true');
+ el.innerHTML=medal('Gold',80)+`<div class="goldBody"><b>Gold found · ${fmt(D.mining.best)}</b><div class="measure"><i></i><i></i></div><div class="proof-pair"><span>p</span><span>${ticketName()} · Awaiting verification</span><span>p + ${fmt(D.mining.best)}</span></div></div>`;
+ $('.ticket').append(el);
+ const icon=el.querySelector('svg'),paths=[...icon.querySelectorAll('path')],measure=el.querySelector('.measure'),box=icon.getBoundingClientRect(),to=dial.getBoundingClientRect();
+ const moveX=to.left+to.width/2-box.left-box.width/2,moveY=to.top+to.height/2-box.top-box.height/2;
+ dial.style.visibility='hidden';
+ animate('found',4500,(u,t)=>{
+  const fly=standard(part(t,2700,3550)),opening=part(t,900,1800);
+  dial.style.visibility=t<3550?'hidden':'';
+  el.style.opacity=enter(part(t,0,180))*(1-soft(part(t,3550,4500)));
+  icon.style.opacity=1-part(t,3470,3550);
+  icon.style.transform=`translate(${fly*moveX}px,${fly*moveY}px) scale(${1-fly*.62})`;
+  measure.style.transform=`scaleX(${enter(part(t,180,900))})`;
+  paths.forEach((p,i)=>p.style.visibility=(i===0?opening>=.6:i<=Math.round(32*part(opening,0,.8)))?'':'hidden');
+ },()=>{dial.style.visibility='';el.remove()});
+}
+function setMode(mode){
+ const before=state.mode;state.manual=mode;post({action:'mode',value:mode||'auto'});
+ if(before!==state.mode)updatePanel();
+ $('#auto').setAttribute('aria-pressed',String(!state.manual));
+ say((mode?'Manual · ':'Auto · ')+(state.mode==='gpu'?'Mining':'Full node'));
+}
+function updatePanel(){
+ finish('found');coords.forEach((_,i)=>finish('peer'+(i+1)));
+ $('#glance').outerHTML=glance();
+ $('#modePanel').outerHTML=computer();$('#modeLabel').innerHTML=dot(!D.mining.running&&state.mode==='gpu')+modeLabel();
+ $$('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(state.mode===b.dataset.mode)));
+}
+// Horizon reads its sources again; the figure is the time until the new reading is on screen.
+function refreshLabel(){
+ const b=$('#refresh');if(!b)return;
+ b.classList.remove('busy');b.removeAttribute('aria-disabled');b.removeAttribute('aria-busy');b.style.width='';
+ b.innerHTML=refGlyph()+(lastRead===null?'Refresh':`Refresh · ${lastRead} ms`);
+ b.title=lastRead===null?'Read again':`Last read and display · ${lastRead} ms`;
+}
+function busyLabel(){
+ const b=$('#refresh');b.classList.add('busy');b.setAttribute('aria-busy','true');b.setAttribute('aria-disabled','true');
+ b.innerHTML=`Reading…${svg('0 0 106 22','<rect x="1.5" y="1.5" width="103" height="19" rx="7" stroke-width="1.8" fill="none" stroke="#ffcf8a" stroke-dasharray="23 77" pathLength="100"/>','outline','preserveAspectRatio="none"')}`;
+ b.style.width='110px';read.rect=b.querySelector('rect');
+}
+function refresh(){
+ if(read)return;
+ read={start:performance.now(),needsFrame:true};busyLabel();post({action:'refresh'});wake();
+}
+function finishRead(next){if(read&&next.refreshed){read.ready=true;read.needsFrame=true;wake()}}
+function paintRefresh(now){
+ const r=read,elapsed=Math.max(0,now-r.start);r.needsFrame=false;
+ if(r.ready&&!r.measured){
+  if(r.painted)r.measured=Math.max(1,Math.round(performance.now()-r.start));
+  else {r.painted=true;r.needsFrame=true}
+ }
+ if(r.measured&&(reduced()||elapsed>=450)){lastRead=r.measured;read=null;refreshLabel();say(`Home refreshed · ${lastRead} ms`);return}
+ if(elapsed>20000){read=null;refreshLabel();say('Some readings did not answer');return}
+ if(!reduced())r.rect.setAttribute('stroke-dashoffset',-100*(elapsed%1600)/1600);
+}
+function cancelRead(){if(read){read=null;refreshLabel()}}
+function confirmAudit(n){
+ const b=$('[data-open=audit'+n+']');
+ if(!b){const icon=$('#miniAudit');if(icon&&passed(n)){icon.textContent='✓';reveal(icon,700)}return}
+ b.querySelector('span').textContent=auditText(n);b.classList.toggle('mint',passed(n));
+ b.querySelector('svg').outerHTML=passed(n)?checkMark():ic('audit');
+ if(!passed(n))return;
+ const check=b.querySelector('path');
+ animate('audit'+n,700,(u,t)=>{b.style.color=t<350?'#9ad5ec':'#69efc5';check.setAttribute('stroke-dasharray',`${soft(u)} 1`)},()=>{b.style.color=''});
+}
+function rankChange(places){
+ const box=$('.rankbox');if(!box)return;
+ const hovered=box.closest('button').matches(':hover');
+ box.innerHTML=ranks();
+ const rows=[...box.children],mine=box.querySelector('.self');if(!mine)return;
+ if(rows[1]&&!hovered){
+  const step=rows[1].offsetTop-rows[0].offsetTop;
+  animate('rank',620,u=>rows.forEach((r,i)=>{
+   const t=standard(u);
+   r.style.transform=`translateY(${(i?-1:1)*step*(1-t)}px)`;
+   if(i)r.style.opacity=soft((Math.abs(t-.5)-.28)/.22);
+  }),()=>rows.forEach(r=>{r.style.opacity='';r.style.transform=''}));
+ }
+ sweep(mine,1600);
+ if(!reduced()){const note=mine.querySelector('em');note.textContent='↑'+places;animate('gain',10240,(_,t)=>{if(t>=10000)note.style.opacity=1-part(t,10000,10240)},()=>{note.textContent='7d';note.style.opacity=''})}
+}
+function progress(before){
+ const next=percent();if(next===before)return;
+ const label=known(next)?next+'%':none;
+ if(!$('#progress')){roll($('#miniProgress'),label,340);return}
+ const path=$('#progress');$('#pct').textContent=label;path.setAttribute('stroke-linecap',next?'round':'butt');
+ animate('progress',340,u=>path.setAttribute('stroke-dasharray',`${lerp(before||0,next||0,standard(u))} 100`));
+}
+// Each reading is compared with the one before: a movement always follows a change the chain, the node, the wallet or
+// the miner reported. The same reading twice moves nothing.
+function updateStrip(old){
+ if(old.day!==midnight()){const focused=document.activeElement?.dataset?.period;$('.today').outerHTML=strip();refreshLabel();if(read)busyLabel();if(focused)$(`[data-period="${focused}"]`)?.focus({preventScroll:true});return}
+ for(const [id,,,value,caption] of stats()){
+  const el=dash.querySelector(`.stat[data-open="${id}"]`);
+  roll(el.querySelector('.num'),value);swap(el.querySelector('.caption'),caption);
+ }
+ const next=ranks();
+ if(next===old.ranks)return;
+ const place=(D.ranks||[]).find(r=>r.mine)?.rank,up=known(place)&&known(old.place)&&place<old.place?old.place-place:0;
+ if(up)rankChange(up);else $('.rankbox').innerHTML=next;
+}
+function updateMine(old){
+ const same=old.mode===state.mode&&old.data.mining.running===D.mining.running&&old.data.mining.ticket===D.mining.ticket;
+ if(!same){
+  updatePanel();
+  if(old.data.mining.running!==D.mining.running)sweep($('.mine .heading'),900);
+  else if(old.data.mining.ticket!==D.mining.ticket&&state.mode==='gpu')reveal($('.t-name'),620,true);
+ }else{
+  $('#modeLabel').innerHTML=dot(!D.mining.running&&state.mode==='gpu')+modeLabel();
+  progress(percent(old.data));
+  if(state.mode==='gpu'){
+   swap($('#stage'),stage());
+   const eta=$('[data-open=eta]');if(eta.innerHTML!==left())eta.innerHTML=left();
+   if(percent()===100&&percent(old.data)!==100)sweep($('.ticket'),1200);
+   roll($('#best'),fmt(D.mining.best));
+  }
+  const order=[undefined,null,'Rust','Bronze','Silver','Gold'];
+  if(order.indexOf(D.mining.tier)>Math.max(1,order.indexOf(old.data.mining.tier)))finding(D.mining.tier);
+  for(const n of [1,2])if(auditText(n)!==(old.audits[n-1]))confirmAudit(n);
+ }
+ if(state.mode==='node'){
+  for(const [id,n] of nodes())if(id!=='peers')roll($('#local-'+id),fmt(n));
+  const lights=$('#lamps');if(lights&&old.lamps!==lampsShown())lights.innerHTML=lampSymbols();
+ }
+ const before=peersShown(old.data),now=peersShown();
+ if(same)for(let id=before+1;id<=now;id++)peerChange(id,true);
+ if(same)for(let id=before;id>now;id--)peerChange(id,false);
+ if(same&&before!==now&&state.mode==='gpu')sweep($('#glance'),now>before?3500:2500);
+ roll($('#local-peers'),fmt(D.node.peers));
+ updateChart(old);
+}
+function updateChart(old){
+ const a=hours();roll($('#difficulty'),difficulty());
+ if(old.day!==midnight()||!a||!old.hours||old.top!==scaleTop()||a.some((v,i)=>(v===null)!==(old.hours[i]===null))){
+  const focused=document.activeElement?.dataset?.hour;$('.chart').outerHTML=chart();if(focused)$(`[data-hour="${focused}"]`)?.focus({preventScroll:true});return;
+ }
+ a.forEach((v,i)=>{
+  const from=old.hours[i];if(v===null||v===from)return;
+  const bar=$(`[data-hour="${i}"]`),mark=bar.querySelector('i');bar.setAttribute('aria-label',bartext(i)+' tickets');
+  if(bar.classList.contains('selected'))$('#barinfo').textContent=bartext(i);
+  animate('bar'+i,420,u=>mark.style.height=lerp(from,v,standard(u))/old.top*100+'%');
+ });
+}
+function updateWallet(old){
+ const before=old.data.wallet;
+ if(before.hidden!==D.wallet.hidden||known(before.balance)!==known(D.wallet.balance)||D.unit!==old.data.unit||old.day!==midnight()){$('.wallet').outerHTML=wallet();return}
+ if(!known(D.wallet.balance))return;
+ roll($('#digits'),money(D.wallet.balance),620);swap($('#change'),signed(today())+' today');
+ const line=$('#walletLine'),held=$('.spark').matches(':hover');
+ if(line&&!held)$('.spark').outerHTML=spark();
+ const more=$('[data-open=immature] b');roll(more,coins(D.wallet.immature));
+ const rows=(D.payments||[]).slice(0,3),had=new Set((old.data.payments||[]).map(p=>p.key)),fresh=rows.filter(p=>!had.has(p.key));
+ if(!fresh.length&&rows.map(p=>p.key).join()===(old.data.payments||[]).slice(0,3).map(p=>p.key).join())return;
+ const parent=$('.trans');$$('.trans>:not(.between)').forEach(el=>el.remove());parent.insertAdjacentHTML('beforeend',paymentRows());
+ for(const p of fresh)arrive(p);
+ const received=sum(fresh.map(p=>Math.max(0,p.amount)));
+ if(received>0){
+  const credit=$('#credit');credit.textContent=signed(received)+' received';
+  animate('credit',6700,(u,t)=>{credit.style.opacity=part(t,0,300)*(1-part(t,6300,6700))},()=>{credit.textContent=''});
+ }
+}
+function arrive(p){
+ const row=[...$$('.payment')].find(el=>el.dataset.open==='pay:'+p.key);if(!row)return;
+ if(!$('.trans').matches(':hover,:focus-within'))reveal(row,620,true);sweep(row,1800);
+}
+function updateNews(old){
+ const rows=front(),slots=rows.map(r=>r.slot).join();
+ if(!$('.stories .story,.stories .feature')||slots!==old.slots){
+  const had=new Set(old.keys);$('.news').outerHTML=news();
+  if(old.keys.length)rows.filter(r=>!had.has(r.key)).forEach(announce);
+  return;
+ }
+ for(const h of rows){
+  const el=$(`.stories [data-open="${h.slot}"]`);
+  if(el.dataset.key===h.key){const same=headlineHTML(h);if(el.outerHTML!==same&&!el.matches(':focus'))el.outerHTML=same;continue}
+  const focused=el===document.activeElement;el.outerHTML=headlineHTML(h);
+  if(focused)$(`.stories [data-open="${h.slot}"]`).focus({preventScroll:true});
+  announce(h);
+ }
+}
+function announce(h){
+ const row=$(`.stories [data-open="${h.slot}"]`);if(!row)return;
+ const title=row.querySelector('strong');
+ if(h.slot==='candidate'){title.style.color='#ffdf77';reveal(title,350,true);sweep(title,1800,true);return}
+ if(!row.matches(':hover,:focus-within'))reveal(row.querySelector('.textgroup')||title,620,true);
+ sweep(row,1800,h.slot==='record');openMedal(row.querySelector('.rosette'));
+}
+function updateNotice(old){
+ const before=old.data.notice;
+ if(!before&&!D.notice)return;
+ if(before&&!D.notice){$('.banner').remove();dash.classList.add('quiet');return}
+ if(!before){dash.classList.remove('quiet');dash.insertAdjacentHTML('afterbegin',noticeHTML())}
+ else if(before.text===D.notice.text&&before.time===D.notice.time)return;
+ else{swap($('#message'),D.notice.text);$('.banner .right').innerHTML=noticeSource()}
+ sweep($('.banner'),400,true);
+}
+const remember=()=>({data:D,day:midnight(),mode:state.mode,hours:hours(),top:scaleTop(),ranks:ranks(),place:(D.ranks||[]).find(r=>r.mine)?.rank,audits:[auditText(1),auditText(2)],lamps:lampsShown(),slots:front().map(r=>r.slot).join(),keys:front().map(r=>r.key)});
+let chain={};
+window.pgnAuditApply=next=>{
+ // Nothing is drawn before the chain has answered.
+ if(!started&&!next.read)return;
+ const old=remember();
+ if(next.chain)chain=next.chain;
+ D={...blank(),...chain,...next,mining:{audits:[],...next.mining},node:{...next.node},wallet:{...next.wallet}};
+ if(!started)state.manual=next.mode||null;
+ const known=started&&!next.quiet&&!document.hidden;started=true;
+ if(!known)draw();
+ else{updateNotice(old);updateStrip(old);updateMine(old);updateWallet(old);updateNews(old)}
+ if(detail.open)refreshDetail();
+ finishRead(next);
+ requestAnimationFrame(()=>window.chrome?.webview?.postMessage('{"event":"presented"}'));
+};
+window.pgnAuditSuspend=()=>{stopEffects();cancelRead()};
+
+// What a figure is made of. The place that owns it is one button away.
+const kv=(label,value)=>`<div class="listrow"><span>${label}</span><span class="value">${value}</span></div>`;
+const table=rows=>rows.filter(r=>known(r[1])).map(r=>kv(...r)).join('');
+const jump=(key,label,value='')=>`<button class="listrow" data-open="${key}"><span>${label}</span><span class="value">${value}</span>${ic('arrow')}</button>`;
+const visit=(target,label,id='')=>`<button class="btn" data-go="${target}" data-id="${safe(id)}">${label}</button>`;
+const blockLink=n=>visit('block','Open block '+n,n);
+function gapInfo(d,mine){
+ if(!d)return ['Gap',mine?'Your largest gap':'Largest gap','<p>None is confirmed in this period yet.</p>'];
+ return [periodNames[state.period]+' · Gap',`${fmt(d.gap)} · Merit ${merit(d.merit)}`,measure(d.gap)+table([['Miner',safe(who(d))],['Rosette',d.tier],['Ticket',d.ticket&&safe(d.ticket)],['Block',d.block],['Time',`${day(d.time)} · ${clock(d.time)} UTC`]])+`<p>First prime p</p><code class="prime">${safe(d.lower)}</code>`+blockLink(d.block)];
+}
+function inspector(key){
+ const d=span(),name=periodNames[state.period];
+ if(key.startsWith('hour')){
+  const i=+key.slice(4),v=hours()?.[i],total=sum(hours()||[]);
+  return ['Network work · '+name,hour(i)+' UTC'+(state.period===2?' · All days':''),table([['Settled tickets',fmt(v)],['Period total',fmt(total)],['Share of period',total?(100*v/total).toFixed(1)+'%':none],['Counted at','Settlement by a block']])+visit('ticket','Open Network work')];
+ }
+ if(key.startsWith('pay:')){
+  const p=(D.payments||[]).find(x=>'pay:'+x.key===key);
+  if(!p)return ['Wallet','Payment','<p>This payment is no longer among the latest ones.</p>'];
+  return ['Wallet · Payment details',payTitle(p),table([['Amount',signed(p.amount)+' '+D.unit],['Time',`${day(p.time)} · ${clock(p.time)} UTC`],['Paid in',p.block&&'Block '+p.block],['Spendable',p.mature===undefined?null:p.mature?'Yes':'After 100 confirmations']])+(p.block?blockLink(p.block):visit('payment','Open in Wallet',p.txid))];
+ }
+ switch(key){
+  case 'ranges':return [name,'Ranges mined','<p>Each validated ticket is one searched range. Audits are counted separately.</p>'+table([['Validated ranges',fmt(d.ranges)],['By you',fmt(d.mine)],['By other miners',fmt(known(d.mine)?d.ranges-d.mine:null)],['Your share',d.ranges?(100*d.mine/d.ranges).toFixed(1)+'%':null]])+visit('ticket','Open Network work')];
+  case 'largest':return gapInfo(d.gap,false);
+  case 'personal':return gapInfo(d.personal,true);
+  case 'featured':return gapInfo(span(0).gap||span(1).gap,false);
+  case 'minegap':return gapInfo(span(0).personal,true);
+  case 'issued':return [name,'Coins issued',table([['New coins',money(d.issued)+' '+D.unit],['Paid to you',money(d.earned)+' '+D.unit]])+'<p>Rewards are grouped by the time of the block that pays them. A payment may still be immature. Transfers create no coins.</p>'+visit('block','Open Block explorer')];
+  case 'miners':return ['Last 7 days','Leaderboard',(D.ranks||[]).map(r=>kv(`#${r.rank} &nbsp; ${safe(who(r))}`,`${plural(r.golds,'Gold')} · ${plural(r.ranges,'range')}`)).join('')+`<p>${fmt(d.miners)} with a validated range · ${name.toLowerCase()}. One miner can use several computers.</p>`+visit('miners','Open leaderboard')];
+  case 'ticket':case 'eta':case 'best':case 'audit1':case 'audit2':return ['Mining · This computer',ticketName(),table([['Graphics card',D.mining.device&&safe(D.mining.device)],['Cycle',known(percent())?percent()+'%':none],['Stage',safe(stage())],['Best gap so far',fmt(D.mining.best)],['Rosette',D.mining.tier&&D.mining.tier+' · awaiting verification'],['Service audit 1',safe(auditText(1))],['Service audit 2',safe(auditText(2))]])+visit('mining','Open Mining')];
+  case 'wallet':case 'curve':return ['Wallet','Available balance',table([['Available',money(D.wallet.balance)+' '+D.unit],['Since midnight UTC',signed(today())],['Not spendable yet',money(D.wallet.immature)+' '+D.unit]])+(known(D.wallet.balance)?samples().map((t,i)=>kv(clock(t)+' UTC',money(curve()[i]))).reverse().join(''):'')+visit('wallet','Open wallet')];
+  case 'immature':return ['Wallet','Immature rewards',kv('Not spendable yet',money(D.wallet.immature)+' '+D.unit)+'<p>A reward can be spent after 100 confirmations. It then joins the available balance.</p>'+visit('wallet','Open wallet')];
+  case 'payout':return D.paid?['Block explorer','Block '+D.paid.block,table([['Paid',D.paid.tier],['Miner',safe(who(D.paid))],['Ticket',D.paid.ticket&&safe(D.paid.ticket)],['Amount',money(D.paid.amount)+' '+D.unit],['Time',`${day(D.paid.time)} · ${clock(D.paid.time)} UTC`]])+blockLink(D.paid.block)]:['Block explorer','Latest payment','<p>None yet.</p>'];
+  case 'record':return ['Merit record','New merit record · '+merit(D.record?.merit),table([['Miner',safe(who(D.record))],['Previous highest merit',merit(D.record?.best)],['Gap',fmt(D.record?.gap)],['Time',`${day(D.record.time)} · ${clock(D.record.time)} UTC`]])+blockLink(D.record.block)];
+  case 'candidate':return ['Record to submit','Gap '+fmt(D.candidate?.gap),table([['Merit',merit(D.candidate?.merit)],['Status','Local verification passed']])+visit('candidate','Open Mining')];
+  case 'first':return ['New miner',safe(who(D.first))+' found a first Gold',table([['First Gold','Block '+D.first.block],['Merit',merit(D.first.merit)],['Gap',fmt(D.first.gap)],['Time',`${day(D.first.time)} · ${clock(D.first.time)} UTC`]])+blockLink(D.first.block)];
+  case 'streak':return ['Golds in a row',safe(who(D.streak)),table([['Golds in a row',D.streak.count],['Latest','Block '+D.streak.block]])+blockLink(D.streak.block)];
+  case 'allnews':return ['Chain news','All news',headlines().map(h=>jump(h.slot,h.slot==='featured'?`Largest gap ${h.old?'yesterday':'today'} · ${fmt(h.fact.gap)}`:h.title)).join('')+(D.golds||[]).map(g=>`<button class="listrow" data-go="block" data-id="${g.block}">${medal('Gold')}<span>Block ${g.block} · ${safe(who(g))}</span><span class="value">Merit ${merit(g.merit)} · ${when(g.time)}</span></button>`).join('')];
+  case 'target':return ['Network','Difficulty '+difficulty(),table([['Merit a Gold must reach',difficulty()],['Chain height',fmt(D.height)]])+'<p>The chain sets it so that Golds keep their pace.</p>'+visit('ticket','Open Network work')];
+  case 'extra':return ['Full node','Extra corpus',kv('On this computer',safe(D.node.extra||'Not available'))+'<p>Full nodes will be able to keep the detailed gaps of every audited ticket and share them. It is not part of this version.</p>'];
+  case 'verified':case 'checks':case 'light':case 'peers':return ['Full node · '+(D.node.chain||'PGN'),D.node.sync||'This node',table([['Chain height',fmt(D.height)],['Blocks verified · '+scope(),fmt(d.blocks)],['Audit proofs checked · '+scope(),fmt(d.proofs)],['Peers now',fmt(D.node.peers)],['Light Miners served',fmt(D.node.light)]])+visit('network','Open Peers')];
+  case 'announcement':return ['Announcement',safe(D.notice?.source||'PGN team'),(D.notice?[D.notice,...(D.notice.others||[])]:[]).map(n=>`<p>${safe(n.text)}</p>`+(n.link?visit('notice',safe(n.linkLabel||'Open'),n.link):'')).join('')];
+  default:return ['Home','Home','<p>Select a figure to see what it is made of.</p>'];
+ }
+}
+let historyKeys=[],returnFocus=null;
+function detailHTML(key){
+ const [context,title,body]=inspector(key);
+ return `<div class="dhead between"><div><small>${context}</small><h2 id="dtitle">${title}</h2></div><button class="close" aria-label="Close" data-close>${ic('close')}</button></div>
+ <div class="dbody">${body}</div><div class="dfoot row"><small>${day(D.now)} · ${clock(D.now)} UTC</small><span class="fill"></span>${historyKeys.length>1?'<button class="btn" data-back>Back</button>':''}<button class="btn" data-close>Close</button></div>`;
+}
+function show(key,back=false){
+ if(!detail.open){returnFocus=document.activeElement?.dataset?.open||null;historyKeys=[]}
+ if(!back){const previous=historyKeys.at(-1);if(previous)previous.scroll=$('.dbody').scrollTop;historyKeys.push({key,scroll:0})}
+ detail.innerHTML=detailHTML(key);
+ if(!detail.open)detail.showModal();
+ if(back)detail.querySelector('.dbody').scrollTop=historyKeys.at(-1).scroll;
+ detail.querySelector('.close').focus({preventScroll:true});
+}
+// An open card follows the readings without taking the reader's place.
+function refreshDetail(){
+ const body=$('.dbody'),next=inspector(historyKeys.at(-1).key)[2];
+ if(body.dataset.shown===next)return;
+ const at=body.scrollTop,held=detail.contains(document.activeElement)&&document.activeElement.closest('.dbody');
+ if(held)return;
+ body.innerHTML=next;body.dataset.shown=next;body.scrollTop=at;
+}
+detail.addEventListener('close',()=>{if(returnFocus)$(`[data-open="${CSS.escape(returnFocus)}"]`)?.focus({preventScroll:true})});
+function changePeriod(n){
+ if(state.period===n)return;
+ state.period=n;barIndex=null;
+ $('.today').outerHTML=strip();$('.chart').outerHTML=chart();
+ if(state.mode==='node')for(const [id,v] of nodes()){const el=$('#local-'+id);roll(el,fmt(v));const s=el.parentElement.querySelector('.scope');if(s)s.textContent='· '+scope()}
+ refreshLabel();if(read)busyLabel();
+ $('[data-period="'+n+'"]').focus({preventScroll:true});say(periodNames[n]+' · UTC');
+}
+function selectBar(b){
+ if(!b)return;
+ $$('[data-hour]').forEach(x=>{x.classList.toggle('selected',x===b);x.tabIndex=x===b?0:-1});
+ const i=+b.dataset.hour;barIndex=i===hours().findLastIndex(v=>v!==null)?null:i;$('#barinfo').textContent=bartext(i);
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');
+ if(!b){if(e.target===detail){const r=detail.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY>r.bottom||e.clientY<r.top)detail.close()}return}
+ const data=b.dataset;
+ if(data.close!==undefined){detail.close();return}
+ if(data.back!==undefined){historyKeys.pop();show(historyKeys.at(-1).key,true);return}
+ if(data.go){if(detail.open)detail.close();open(data.go,data.id);return}
+ if(data.open){show(data.open);return}
+ if(data.hour!=null){selectBar(b);show('hour'+data.hour);return}
+ if(b.id==='refresh'){refresh();return}
+ if(data.mode||b.id==='auto'){setMode(data.mode||null);return}
+ if(data.period!=null)changePeriod(+data.period);
+});
+document.addEventListener('pointermove',e=>{
+ const graph=e.target.closest('.spark,.hist');if(!graph)return;
+ if(graph.classList.contains('hist')){const bar=e.target.closest('[data-hour]');if(bar&&!bar.classList.contains('selected'))selectBar(bar);return}
+ const plot=graph.querySelector('.plot');if(!plot)return;
+ const rect=plot.getBoundingClientRect(),at=clamp((e.clientX-rect.left)/rect.width)*(D.now-curveStart())+curveStart(),t=samples();
+ let near=0;t.forEach((v,i)=>{if(Math.abs(v-at)<Math.abs(t[near]-at))near=i});
+ inspectBalance(near);
+});
+document.addEventListener('pointerout',e=>{if(e.target.closest?.('.spark')&&!e.relatedTarget?.closest?.('.spark'))inspectBalance(Infinity)});
+document.addEventListener('focusin',e=>{if(e.target.matches('[data-hour]'))selectBar(e.target)});
+document.addEventListener('keydown',e=>{
+ if(!detail.open&&e.target.id==='balanceGraph'&&['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Home','End'].includes(e.key)){
+  const last=samples().length-1,at=pointIndex??last;
+  e.preventDefault();inspectBalance(e.key==='Home'?0:e.key==='End'?last:at+(['ArrowLeft','ArrowDown'].includes(e.key)?-1:1));return;
+ }
+ const group=['[data-hour]','[data-period]','[data-mode]'].find(s=>e.target.matches?.(s));
+ if(!group||!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
+ e.preventDefault();const a=$$(group),index=a.indexOf(e.target),sign=['ArrowLeft','ArrowUp'].includes(e.key)?-1:1;
+ const next=a[e.key==='Home'?0:e.key==='End'?a.length-1:(index+sign+a.length)%a.length];
+ next.focus();if(group==='[data-mode]')next.click();
+});
+window.chrome?.webview?.postMessage('{"event":"ready"}');
+</script>
+</body>
+</html>

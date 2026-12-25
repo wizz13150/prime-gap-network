@@ -26,13 +26,16 @@ class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QS
 class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
 class SocialFaceBadge;
-class SocialMeritOverview;class MinerSheet;
+class MinerSheet;
+class SocialNewsWidget;
+class SocialMeritPage;
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
 public:
     explicit SocialView(QString draftPath,social::Services services={},QWidget* parent=nullptr);
     ~SocialView()override;
     void setIdentity(social::Identity identity);
+    void setNewsLinkOpener(std::function<void(const social::news::Link&)> open){services_.openNewsLink=std::move(open);}
     void setLeaderboardCacheScope(QString directory, QString genesis);
     // Recent Golds and the canonical Golds needed for the merit record windows.
     void setChainGolds(QVector<social::ChainGold> golds);
@@ -136,6 +139,7 @@ private:
     int leaderboardStartupRetries_{};
     qint64 leaderboardCacheRevision_{};
     std::array<Page,4> pages_;QTabWidget* tabs_{};QLabel *account_{},*network_{},*status_{};SocialFaceBadge* accountFace_{};QTimer autosave_;
+    SocialNewsWidget* news_{};QWidget* contextBar_{};
     bool dirty_{},loadFailed_{},loadingDraft_{},chatPreedit_{};QString loadError_,replyId_,replyPostId_;
     int sortColumn_{3};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
@@ -179,7 +183,7 @@ private:
     std::function<void(qint64,RankedRangeAnswer)> rankedRangeAsyncReader_;bool rangesBusy_{},rangesAgain_{},rangesAsked_{},rangesRead_{};
     void presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
-    SocialMeritOverview* meritOverview_{};
+    SocialMeritPage* meritPage_{};
     QLabel* meritInterval_{};
     QWidget* chatComposer_{};
     std::array<social::MeritPeriod,3> meritPeriods_;

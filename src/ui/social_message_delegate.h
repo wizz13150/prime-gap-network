@@ -189,7 +189,7 @@ public:
         const bool record=message.cardKind==Kind::MeritRecord,known=message.cardMerit>=0;
         const QColor fact=D::color(message.cardKind==Kind::Gold?D::Gold:record?D::Accent:D::Link);
         const QColor merit=known?meritInk(quint64(message.cardMerit),message.cardMerit>=4000):D::color(D::TextSoft);
-        const QColor edge=record&&known?merit:fact,miner=SocialAvatarColor(message.authorId);
+        const QColor edge=record&&known?merit:fact,miner=SocialAvatarColor(message.disc());
         const auto tint=[](QColor colour,int alpha){colour.setAlpha(alpha);return colour;};
         QPainterPath shape;shape.addRoundedRect(QRectF(card).adjusted(.5,.5,-.5,-.5),10,10);
         painter->fillPath(shape,D::color(hover?D::Raised:D::Surface));
@@ -199,7 +199,7 @@ public:
         painter->save();painter->setClipPath(shape);painter->fillRect(QRect(card.left(),card.top(),4,card.height()),edge);painter->restore();
         // The miner's disc, as everywhere in Social, with the sign of the fact on its edge.
         const int middle=card.top()+card.height()/2;const QRect disc(card.left()+16,middle-19,38,38);
-        if(!SocialDrawFace(painter,disc,message.authorId)){   // the miner's profile picture when the chat knows one
+        if(!SocialDrawFace(painter,disc,message.disc())){   // the miner's profile picture when the chat knows one
         painter->setPen(Qt::NoPen);painter->setBrush(miner);painter->drawEllipse(disc);
         painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.authorId,message.author));}
         const QPointF c(disc.right()-1,disc.bottom()-3);
@@ -213,7 +213,7 @@ public:
         int right=card.right()-16;
         const auto hundredths=[](qint64 value){return QString("%1.%2").arg(value/100).arg(value%100,2,10,QChar('0'));};
         if(known){
-            const QString value=hundredths(message.cardMerit),under=message.cardGap>0?QString("gap %1").arg(message.cardGap):QString("merit");
+            const QString value=hundredths(message.cardMerit),under=message.cardGap>0?"gap "+social::profileNumber(QString::number(message.cardGap)):QString("merit");
             const QFont big=face(record?24:20,QFont::DemiBold),small=face(11);
             // The room of five digits, so that the rosettes of every card stand in the same columns.
             const int wide=qMax(QFontMetrics(big).horizontalAdvance(value),qMax(QFontMetrics(face(24,QFont::DemiBold)).horizontalAdvance("88.88"),QFontMetrics(small).horizontalAdvance(under)));
@@ -237,17 +237,12 @@ public:
         const int line=card.top()+34;int at=left;
         QFont title=face(10,QFont::Bold);title.setLetterSpacing(QFont::AbsoluteSpacing,.5);painter->setFont(title);
         {
-         QString words=message.cardTitle.toUpper().trimmed();
-         if(record)switch(message.recordWindow){
-             case social::Window::Day:words="DAILY RECORD";break;
-             case social::Window::Week:words="WEEKLY RECORD";break;
-             default:words="ALL-TIME RECORD";break;
-         }
+         const QString words=record?QString("ALL-TIME RECORD"):message.cardTitle.toUpper().trimmed();
          const auto shown=painter->fontMetrics().elidedText(words,Qt::ElideRight,qMax(20,width-14));const int pill=painter->fontMetrics().horizontalAdvance(shown)+14;
          painter->setPen(Qt::NoPen);painter->setBrush(tint(edge,38));painter->drawRoundedRect(QRectF(at,line,pill,18),9,9);
          painter->setPen(edge);painter->drawText(QRect(at,line,pill,18),Qt::AlignCenter,shown);at+=pill+9;}
         const auto stamp=social::cardTimeLabel(message,social::timelineStamp(message.time,now,zone));
-        const QString rest=message.cardHeight>=0&&!stamp.contains("block ")?QString::fromUtf8("block %1 \u00b7 ").arg(message.cardHeight)+stamp:stamp;
+        const QString rest=message.cardHeight>=0&&!stamp.contains("block ")?"block "+social::profileNumber(QString::number(message.cardHeight))+QString::fromUtf8(" \u00b7 ")+stamp:stamp;
         // The merit a record beat stands beside the word record, never beside the gap (Alex, 20 Dec 2026).
         painter->setFont(face(12));
         if(record&&message.cardBeaten>=0){const QString beat="beat "+hundredths(message.cardBeaten);const int wide=painter->fontMetrics().horizontalAdvance(beat);

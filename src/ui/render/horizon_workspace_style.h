@@ -110,7 +110,7 @@ inline QString HorizonWorkspaceControlStyle()
         QTabBar::tab:hover { background:#105252; color:#ffffff; }
         QToolTip {
             background:#071820; color:#e8fffb; border:1px solid #4bc9b0;
-            padding:6px; font:9px monospace;
+            padding:6px 9px; font:13px 'Segoe UI';
         }
     )QSS");
 }

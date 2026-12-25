@@ -146,7 +146,7 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
     for(const auto& gold:golds){
         if(gold.recordsOnly||gold.height<=0||gold.owner.isEmpty())continue;
         const auto named=names.value(gold.owner);
-        ChainCard card;card.minerId=named.first.isEmpty()?gold.owner:named.first;card.minerName=named.second;
+        ChainCard card;card.minerId=named.first.isEmpty()?gold.owner:named.first;card.minerName=named.second;card.owner=gold.owner;
         card.time=gold.time>0?QDateTime::fromSecsSinceEpoch(gold.time,QTimeZone::utc()):QDateTime{};card.lastActivityHeight=gold.height;card.rosettes=gold.rosettes;card.gap=gold.gap;
         const bool first=gold.judged?gold.first:!seen.contains(gold.owner);seen.insert(gold.owner);if(gold.judged)best=gold.best;
         const double beaten=best;

@@ -52,6 +52,7 @@ void requestWalletSocial(QWidget*,const QString&,const QJsonArray&,std::function
 void signWalletSocial(QWidget*,const QString&,const QString&,const QString&,const QByteArray&,std::function<void(QJsonValue,QString)>);
 void verifyWalletSocial(QWidget*,const QString&,const QString&,const QByteArray&,const QString&,std::function<void(bool,QString)>);
 void inspectWalletBlock(QWidget*,const QString&);
+void inspectWalletReference(QWidget*,const QString&);
 void showWalletNetworkChart(QWidget* wallet);
 void openWalletAuditExplorer(QWidget* wallet,QWidget* owner);
 void openAuditExplorerDialog(QWidget* owner,const std::function<QWidget*(QWidget*)>& createView);

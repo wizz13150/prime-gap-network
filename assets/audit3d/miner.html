@@ -329,7 +329,7 @@ function opener(key){
   const own=earlier.filter(r=>r[1]===i),before=earlier.slice(0,-1).reduce((a,r,j)=>!a||r[3]>a.m?{h:j+1,m:r[3]}:a,null);
   let streak=0;for(let j=h-1;j>=0&&earlier[j][1]===i;j--)streak++;
   return [`Gold · Block ${h}`,`<div class="acct">${medal(1,38)}<div><h3>${esc(person(i)?.name||p.name)}</h3><small>${printStamp(time)}</small></div></div>
-  ${line('Ticket',ticket||'Audit pending')}${line('Recorded gap',fmt(gap))}${line('Gold merit',merit.toFixed(6))}
+  ${line('Ticket',ticket||'Not indexed')}${line('Recorded gap',fmt(gap))}${line('Gold merit',merit.toFixed(6))}
   ${before?line(merit>before.m?'Beat the chain record':'Previous chain high',act('b'+before.h,before.m.toFixed(6)+' · #'+before.h,'link')):line('Previous chain high','First Gold')}
   ${line('Rosettes paid by this block · all miners',fmt(settled))}
   ${line('Gold number for this miner',own.length)}${line('Consecutive Golds at this block',streak)}

@@ -3,10 +3,13 @@
 #include "ui/social_view.h"
 #include "ui/social_leaderboard_table.h"
 #include "social/social_miner_profile.h"
+#include "ui/miner_sheet.h"
+#include <QScrollBar>
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QImage>
+#include <QJsonDocument>
 #include <QMouseEvent>
 #include <QDialog>
 #include <QKeyEvent>
@@ -146,6 +149,15 @@ static void career(const QString& captures){
      for(const auto& item:items){check(r.contains(item.rect),"The comparison leaves the sheet");check(!item.text.contains("PGN")&&!item.text.contains("arned"),"What a miner earned is shown to everybody");}
      if(!captures.isEmpty()){QImage image(r.size(),QImage::Format_ARGB32);image.fill(Qt::black);{QPainter painter(&image);ui::MinerProfilePanel::paint(painter,items,r,{});}image.save(captures+QString("/compare-%1.png").arg(wide));}}
 }
+// The page of the mockup, without a web component: what it is given and where it stands.
+struct PageStub final:ui::MinerSheet{
+    QVector<QJsonObject> said;QRect sheet,seen;int warmed{},covered{};bool works{true};
+    void warm()override{if(!warmed++&&onReady)onReady();}
+    bool usable()const override{return works;}
+    void present(const QJsonObject& packet)override{said.append(packet);if(packet.contains("open"))onCommand({{"action","drawn"},{"id",packet["open"]}});}
+    void place(const QRect& all,const QRect& part)override{sheet=all;seen=part;}
+    void cover(const QRect& all,const QRect& part)override{sheet=all;seen=part;++covered;}
+};
 static void view(const QString& path){
     struct Pending{social::ReadRequest request;social::Services::Reply reply;};QVector<Pending> pending;
     QVector<QStringList> linked;
@@ -208,6 +220,32 @@ static void view(const QString& path){
       menu->actions()[2]->trigger();delete menu;check(asked.startsWith("op-b")&&has(table->profileItems(),"Comparison"),"The miner chosen is not set beside");
       click(table->viewport(),button("alone"));check(has(table->profileItems(),"Recent Golds")&&!has(table->profileItems(),"Comparison"),"The sheet does not come back to its Golds");}
      QHelpEvent help(QEvent::ToolTip,button("span:0"),table->viewport()->mapToGlobal(button("span:0")));QApplication::sendEvent(table->viewport(),&help);
+     // The page of the mockup takes the place of the sheet: the same row, the Golds of the chain one a block.
+     {social::MinedGolds chain;for(int i=0;i<250;++i)chain.append({1798000000+i*600,i%3?QString("0014aa"):QString("0014ff"),quint64(1300+i),28.5+i*.01,QString::number(i),i%5,QString::number(i,16).rightJustified(64,'0')});
+      QVector<int> asks;auto* page=new PageStub;const int before=table->rowHeight(0);
+      social.setMinerSheet(page,[&](int above,auto done){asks<<above;done(chain.mid(above));});QApplication::processEvents();
+      const auto last=[&]{for(int i=int(page->said.size())-1;i>=0;--i)if(page->said[i].contains("open"))return page->said[i];return QJsonObject{};};
+      const auto place=[&]{return table->pageRect().translated(table->viewport()->mapTo(&social,QPoint()));};
+      check(page->warmed==1&&asks==QVector<int>{0}&&table->profileItems().isEmpty()&&before!=table->rowHeight(0),"The page is not ready with the tab, or the table still draws the sheet");
+      const auto first=last();check(first["open"]=="op-a"&&first["tip"]==250&&first["from"]==0&&first["gold"].toArray().size()==250&&first["owners"].toArray()[1]=="op-a"&&first["people"].toArray().size()==2,"The page is not given the ranking and the whole chain");
+      check(first["people"].toArray()[0].toObject()["p"]=="750"&&first["people"].toArray()[0].toObject()["linkable"].toBool()&&!first["people"].toArray()[1].toObject()["linkable"].toBool(),"A row reaches the page changed");
+      check(!QString::fromUtf8(QJsonDocument(first).toJson()).contains("coin"),"What a miner earned reaches the page");
+      check(page->sheet==place()&&page->seen==(page->sheet&QRect(table->viewport()->mapTo(&social,QPoint()),table->viewport()->size())),"The page is not over the open row, or leaves the table");
+      page->onCommand({{"action","height"},{"high",700}});QApplication::processEvents();
+      check(table->rowHeight(0)==ui::LeaderboardRowHeight+700&&page->sheet==place()&&page->sheet.height()==700,"The row does not take the height of the page");
+      social.resize(1366,520);QApplication::processEvents();QApplication::processEvents();auto* bar=table->verticalScrollBar();check(bar->maximum()>100,"The tall sheet cannot be scrolled");
+      page->onCommand({{"action","wheel"},{"by",60}});check(bar->value()==60&&page->sheet==place()&&page->seen.top()>page->sheet.top()&&page->seen.bottom()<page->sheet.bottom(),"The page does not follow the wheel, or is not cut at the edges");
+      page->onCommand({{"action","dialog"}});check(page->covered==1,"A dialog does not take the tab");bar->setValue(0);check(page->covered==1&&page->sheet!=place(),"The page moves under a dialog");
+      page->onCommand({{"action","undialog"}});check(page->sheet==place(),"The page does not come back to its row");
+      social.resize(1366,900);QApplication::processEvents();QApplication::processEvents();
+      chain.append({1798000000+250*600,"0014aa",1712,36.8,QString{},3,QString(64,'e')});social.readCareer();
+      check(asks.last()==150&&last()["tip"]==251&&last()["from"]==250&&last()["gold"].toArray().size()==1,"A new block sends the whole chain again");
+      chain[240].ticket="late";social.readCareer();check(last()["from"]==240&&last()["gold"].toArray().size()==11,"A ticket settled late does not reach the page");
+      chain[200].block=QString(64,'d');chain.resize(230);social.readCareer();check(last()["tip"]==230&&last()["from"]==0,"Another chain is mixed with the old one");
+      social.setMinerCareerReader({},[&](const QString& hash){opened=hash;});opened.clear();page->onCommand({{"action","block"},{"height",3}});check(opened==chain[2].block,"A Gold of the page does not open its block");
+      page->onCommand({{"action","close"}});check(table->expandedOperator().isEmpty()&&page->seen.isEmpty()&&page->said.last()["closed"].toBool(),"The page stays over a closed row");
+      page->works=false;page->onReady();click(table->viewport(),table->visualItemRect(table->item(0,0)).center());check(!table->profileItems().isEmpty()&&page->seen.isEmpty(),"Without a web component nothing shows the miner");
+      social.setMinerSheet(nullptr,{});}
      social.setMinerCareerReader({},{});}
     check(QApplication::clipboard()->text()=="op-a","Copy did not copy the miner ID");
     click(table->viewport(),button("link"));
