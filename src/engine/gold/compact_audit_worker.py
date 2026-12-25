@@ -34,7 +34,7 @@ from payable_gaps import carries_gaps
 from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
-from self_reservations import SelfReservation
+from self_reservations import AHEAD_WORKERS, SelfReservation, workers_active
 from ticket_intent import _script
 
 
@@ -286,8 +286,10 @@ class CompactAuditHandoff:
         self._node_reading = False  # the node of the last round had not read the new block yet
         self.card_searching = False  # set by the ticket loop while its card searches a ticket: any look may take
         # Audits this card holds and has not computed: the node offers them again to their holder.
-        self._in_hand = frozenset()  # those of the lookup before the search, while look_during_search runs
+        self._in_hand = frozenset()  # those of the lookup before the search still held, while look_during_search runs
         self._extra_in_hand = set()  # those of look_during_search, until extra_done
+        self.ticket_ending = False  # set by the ticket loop some seconds before its search ends (look_again)
+        self._given_back = set()  # audits of this ticket left to the cards free before this one (gave_back)
         self._lookup_withdrawn = self._taking = False
         self._held_rebind = None
         self.rebind_wake = Event()
@@ -1510,7 +1512,7 @@ class CompactAuditHandoff:
         reports for a whole ticket (trial essai144-g, 24 Dec 2026). Returns the audits taken here, each one held."""
         from autonomous_rounds import Slot
         kept, idle, warned = [], 1.0, False
-        self._in_hand = frozenset(audit_place(audit) for audit in first if isinstance(audit, Slot))
+        places = {audit_place(audit) for audit in first if isinstance(audit, Slot)}
         try:
             while not cancelled():
                 self._sleep_until_requested(idle * uniform(0.85, 1.15), cancelled)
@@ -1518,13 +1520,32 @@ class CompactAuditHandoff:
                     break
                 idle = 1.0 if self._head_new else min(60.0, idle * 2)
                 self._head_new = False
+                held = self._held(first)
+                self._in_hand = frozenset(audit_place(audit) for audit in held if isinstance(audit, Slot))
+                still = self._held(kept)
+                self._extra_in_hand.difference_update(audit_place(audit) for audit in kept if audit not in still)
+                kept = still
                 with self._lookup_lock:
-                    # With those of an earlier look that ended late, still to compute.
-                    self._take_audits = max(0, limit - len(first) - len(self._extra_in_hand))
+                    # Only what this card really holds takes a place: an audit it was refused, or lost since, left one
+                    # empty for the whole ticket (Astra, report 7, 24 Dec 2026). With those of an earlier look that
+                    # ended late, still to compute.
+                    self._take_audits = max(0, limit - len(held) - len(self._extra_in_hand))
                 try:
                     for audit in self.open_audit_round(self.cycle._ready_head()):
-                        if isinstance(audit, Slot) and self.autonomous.take_ahead(self, audit):
-                            self._extra_in_hand.add(audit_place(audit))
+                        if not isinstance(audit, Slot):
+                            continue
+                        place = audit_place(audit)
+                        with self._lookup_lock:
+                            if place in places and cancelled():
+                                continue  # the ticket ended: its card may be computing this very one (still_wanted)
+                            self._extra_in_hand.add(place)
+                        taken = False
+                        try:
+                            taken = self.autonomous.take_ahead(self, audit)
+                        finally:
+                            if not taken:
+                                self._extra_in_hand.discard(place)
+                        if taken:
                             kept.append(audit)
                             idle = 1.0
                     if self._round_reached:
@@ -1538,12 +1559,62 @@ class CompactAuditHandoff:
                         warned = True
         finally:
             self._in_hand = frozenset()
-        return tuple(kept)
+        return self._not_given_back(kept)
 
     def search_over(self):
         """The ticket is computed: the look under way ends now, not at the end of its wait."""
         self.card_searching = False
         self._lookup_wake.set()
+
+    def search_begins(self):
+        self.card_searching, self.ticket_ending = True, False
+        self._given_back.clear()
+
+    def look_again(self):
+        """The ticket ends within seconds: one more look, for a card that is free soon."""
+        self._lookup_wake.set()
+
+    def _for_now(self, audits):
+        """In the middle of a ticket a card leaves the late audits to the cards free before it (LATE_SECONDS), and those it
+        gave back. Before it signs for what it keeps: a take closes an audit to everybody for TAKE_HOLD_SECONDS."""
+        from autonomous_rounds import _mid_ticket
+        if not _mid_ticket(self):
+            return audits
+        return tuple(audit for audit in audits if not audit.late and audit_place(audit) not in self._given_back)
+
+    def gave_back(self, audit):
+        """Its door called this audit late (_keep_ahead): not asked for again as the ticket ends, a look may take it."""
+        self._given_back.add(audit_place(audit))
+
+    def _not_given_back(self, audits):
+        from autonomous_rounds import Slot
+        return tuple(audit for audit in audits if not isinstance(audit, Slot)
+                     or audit_place(audit) not in self._given_back or self.autonomous.holds(self, audit))
+
+    def _held(self, audits):
+        """Those this card may count on: an autonomous audit only while its door's yes is kept (take_ahead)."""
+        from autonomous_rounds import Slot
+        return [audit for audit in audits if self.autonomous is None or not isinstance(audit, Slot)
+                or self.autonomous.holds(self, audit)]
+
+    def still_wanted(self, audits, limit):
+        """The audits of the lookup before the ticket to compute after it: those held, then the others where the looks of
+        the ticket left a place empty. Never one that a look has taken since: it is computed with the extra ones."""
+        from autonomous_rounds import Slot
+        audits = self._not_given_back(audits)
+        held = self._held(audits)
+        with self._lookup_lock:
+            extra = set(self._extra_in_hand)
+        kept, room = [], limit - len(held) - len(extra)
+        for audit in audits:
+            if isinstance(audit, Slot) and audit_place(audit) in extra:
+                continue
+            if not any(audit is one for one in held):
+                if room <= 0:
+                    continue
+                room -= 1
+            kept.append(audit)
+        return tuple(kept)
 
     def extra_done(self, audits):
         self._extra_in_hand.difference_update(map(audit_place, audits))
@@ -2043,6 +2114,11 @@ class CompactAuditHandoff:
         card = getattr(self.client, "worker", 0)
         if card:
             body["worker"] = card  # voie B: this card asks for its own audits; the number is signed with the request
+        if (self.card_searching and not self._take_audits and card < AHEAD_WORKERS
+                and workers_active(self.client.genesis, time())):
+            # A full card only follows its own reports: under its second number, its node looks for no audit. A node of
+            # Beta 146 reads the same number as another card's and answers as before.
+            body["worker"] = card + AHEAD_WORKERS
         # The reply to an opened Gold can assign a job to this card before anything is signed: a withdrawn lookup must
         # not ask. An autonomous audit is only offered. The node is still told of this miner's reports while its card
         # computes: that hands their rosettes over (bench zero-doublon41) and retires the settled ones.
@@ -2182,7 +2258,7 @@ class CompactAuditHandoff:
                     if self._in_hand or self._extra_in_hand:
                         taken = tuple(task for task in taken if audit_place(task) not in self._in_hand
                                       and audit_place(task) not in self._extra_in_hand)
-                    taken = taken[:max(0, self._take_audits - len(jobs))]
+                    taken = self._for_now(taken)[:max(0, self._take_audits - len(jobs))]
                     if taken and not self._begin_take():
                         taken, self._left_audits = (), True  # the ticket began while these were being checked
                     jobs.extend(taken)
