@@ -541,7 +541,7 @@ private:
         const auto area = map();
         panel(p, area);
         text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
-        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is a connection, each dot a request"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is a connection, each dot an exchange"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
         const auto count = qMin<qsizetype>(picture_.nodes.size(), Most);
         if (!count) {
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
@@ -596,7 +596,7 @@ private:
         p.setPen(Qt::NoPen);
         p.setBrush(teal());
         for (int d = 0; d < 3; ++d) p.drawEllipse(QPointF(x + 3 + 6 * d, y + 8.5), 2, 2);
-        text(p, {x + 24, y - 1, 90, 18}, QStringLiteral("requests"), 12, soft());
+        text(p, {x + 24, y - 1, 90, 18}, QStringLiteral("exchanges"), 12, soft());
         if (picture_.nodes.size() > count)
             text(p, {area.right() - 116, y - 1, 100, 18}, QStringLiteral("+ %1 more").arg(picture_.nodes.size() - count), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
