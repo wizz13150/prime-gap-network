@@ -22,6 +22,17 @@
 class QWidget : public QObject{};
 namespace pgn::app {
 //@profile
+// These cases exercise the single-worker path before card-worker activation.
+struct HorizonCardWorkers{
+ bool running(const QString&)const{return false;}
+ bool contains(const QString&)const{return false;}
+ bool full()const{return false;}
+ static QString fullMessage(){throw std::runtime_error("unexpected card worker limit");}
+ QString rememberedAttached()const{throw std::runtime_error("unexpected remembered card worker");}
+ void rememberAttached(const QString&){throw std::runtime_error("unexpected attached card worker");}
+ QString start(const QString&,int){throw std::runtime_error("unexpected card worker start");}
+ void stop(const QString&){throw std::runtime_error("unexpected card worker stop");}
+};
 }
 namespace pgn::diagnostics {
 void recordEvent(QString,QJsonObject){}
@@ -73,7 +84,7 @@ struct Process{
     architectures.push_back(env.value("PGN_HORIZON_LIGHT_LOCAL_ARCH"));
     live=true;
  }
- void write(QByteArray data){ if(data!="stop\n")throw std::runtime_error("unexpected IPC");++stops;}
+ qint64 write(QByteArray data){if(data!="stop\n")throw std::runtime_error("unexpected IPC");++stops;return data.size();}
 };
 struct Recovery{void close(){} void intent(bool){} void launching(){}};
 struct Worker{
@@ -81,7 +92,7 @@ struct Worker{
  QString m_state,m_problem;
  Box toggle,summary;
  Box *m_toggle=&toggle,*m_summary=&summary;
- bool m_stopping=false,m_requested=false,m_reconnecting=false,m_preparing=false,discardLine_=false;
+ bool m_stopping=false,m_requested=false,m_reconnecting=false,m_preparing=false,discardLine_=false,m_draining=false,m_remote=false;
  Timer m_restart,m_watch,m_countdown,m_run;
  QDateTime m_launchUtc,m_progressUtc;
  int m_failures=0,preparingCheckMs=3000,lastingRunMs=120000,longestRestartMs=60000,firstRestartMs=2000;
@@ -102,7 +113,7 @@ struct Worker{
  void showCountdown(){}
  //@worker
 };
-struct FrontierResourceDevice {QString deviceId;};
+struct FrontierResourceDevice {QString deviceId,name;};
 struct Sample {QList<FrontierResourceDevice> devices;};
 struct Paired {QString gpu,computer;};
 struct Mining {std::function<void()> changed; bool pending(){return false;} bool due(qint64){return false;}};
@@ -131,6 +142,9 @@ int main(int argc,char** argv){
  std::optional<Paired> paired;
  if(conf.contains("paired"))paired=Paired{conf["paired"].toString(),"peer"};
  bool isPaired=paired.has_value(),resumeAfterInterruption=false;
+ constexpr bool cardWorkersLive=false;
+ pgn::app::HorizonCardWorkers testCardWorkers;
+ auto cardWorkers=&testCardWorkers;
  QWidget window, surface;
  auto canvas=&surface;
  auto device=std::make_shared<FrontierResourceDevice>();
@@ -143,6 +157,7 @@ int main(int argc,char** argv){
  Worker testWorker;
  auto lightWorker=&testWorker;
  testWorker.m_state=state;
+ testWorker.m_remote=isPaired;
  if(paired)testWorker.m_process.remote=paired->gpu;
  bool wait=false;
  testWorker.beforeLaunch=[&](auto&){return wait?QString("wait"):QString{};};
@@ -169,7 +184,7 @@ int main(int argc,char** argv){
    if(value.contains("devices")){
       sample=Sample{};
       for(const auto& item:value.value("devices").toArray())
-         sample->devices.push_back({item.toObject()["id"].toString()});
+         sample->devices.push_back({item.toObject()["id"].toString(),item.toObject()["name"].toString()});
    }
    QString error;
    //@missing

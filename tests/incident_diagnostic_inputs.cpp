@@ -9,9 +9,14 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QNetworkReply>
+#include <QRegularExpression>
 #include <iostream>
 
 using namespace pgn::diagnostics;
+namespace pgn::diagnostics {
+/* PROGRAM NAME */
+}
+
 namespace {
 QJsonObject lines(const QJsonObject& report){
     QJsonObject out;

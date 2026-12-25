@@ -26,7 +26,7 @@ def source():
                                                  'reply->setReadBufferSize(limit + 1);'))
             .replace('/* ORIGIN */', _part(main, 'const bool ownGateway=issuerFreeChain&&useLocalCore;',
                                             'const auto authoritiesOf='))
-            .replace('/* READER */', _part(main, 'const auto workReader=[&inspectWallet,',
+            .replace('/* READER */', _part(main, 'const auto localPage=[&inspectWallet,',
                                            'networkWork=new pgn::ui::NetworkWorkView(')))
 
 

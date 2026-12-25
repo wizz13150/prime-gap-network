@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from incident_native import TESTS, build
+from incident_native import ROOT, TESTS, build
 
 PROBE = r'''
 #include "ui/public_profile_button.h"
@@ -137,7 +137,9 @@ class PublicName(unittest.TestCase):
             directory = Path(tmp)
             source = directory / "APN.cpp"
             source.write_text(network + PROBE, encoding="utf-8")
-            exe, env = build(source, directory, includes=[TESTS])
+            diagnostics = ROOT / "src/diagnostics"
+            exe, env = build(source, directory, includes=[TESTS],
+                             extra=[diagnostics / "flight_recorder.cpp", diagnostics / "redaction.cpp"])
             result = subprocess.run([exe], cwd=directory, env=env, capture_output=True,
                                     timeout=60, text=True, errors="replace")
             self.assertEqual(result.returncode, 0, result.stderr[-1600:])

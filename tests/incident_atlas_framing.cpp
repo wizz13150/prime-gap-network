@@ -37,6 +37,7 @@ int main(int argc,char** argv){
         [&](const QString&,const QString&,int,TicketAtlasView::Reply done){pending=std::move(done);});
     view.resize(1360,820);
     view.show();
+    view.prepareStartupMap();
     QApplication::processEvents();
     auto* bar=static_cast<TicketAtlasView*>(view.findChild<QWidget*>("pgn-ticket-atlas"));
     if(!bar||!pending)return 3;
@@ -61,8 +62,11 @@ int main(int argc,char** argv){
     out.insert("beforePage",bounds());
     firstPage();
     out.insert("focused",bounds());
-    observe("150000001000000000000","150000001100000000000");
+    observe("150000000100000000000","150000002400000000000");
     out.insert("inside",bounds());
+    observe("150000001000000000000","150000001100000000000");
+    out.insert("narrow",bounds());
+    firstPage();
     if(order!="manual")zoom();
     out.insert("manual",bounds());
     observe("151000000000000000000","151000002500000000000");

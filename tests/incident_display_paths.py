@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 import incident_native as native
+from incident_work_views import SOCIAL_VIEW_SOURCES
 
 HERE = Path(__file__).parent.resolve()
 SRC = native.ROOT / 'src'
@@ -79,8 +80,7 @@ def frame():
 
 @lru_cache(maxsize=1)
 def rankings():
-    return run('incident_first_ranking.cpp',('before','after','preload'),
-               [SRC/'ui/social_view.cpp',BUILD/'libpgn-social-view.a'])
+    return run('incident_first_ranking.cpp',('before','after','preload'),SOCIAL_VIEW_SOURCES)
 
 
 @lru_cache(maxsize=1)

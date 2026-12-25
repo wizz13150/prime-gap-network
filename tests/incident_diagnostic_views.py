@@ -1,7 +1,6 @@
 """Read-only diagnostic entry points. No active node, wallet, network or miner."""
 from functools import lru_cache
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,7 +9,6 @@ import incident_native as native
 
 HERE = Path(__file__).parent.resolve()
 SRC = native.ROOT/'src'
-BUILD = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
 
 
 def observe(source, scenes, units=(), setup=None, code=None, overlay=None):
@@ -54,17 +52,20 @@ def diagnostics_source():
     helpers = helpers.replace('QNetworkReply', 'RecordedReply')
     begin = probe.index('    const auto ignored =',probe.index('void NodeProbe::status('))
     handlers = probe[begin:probe.index('    connect(reply, &QNetworkReply::downloadProgress',begin)]
+    # Keep the name predicate without collecting this computer's inventory.
+    inventory = (SRC/'diagnostics/system_inventory.cpp').read_text(encoding='utf-8')
+    start = inventory.index('bool pgnProgram(')
+    program_name = inventory[start:inventory.index('qint64 ownMemoryBytes(', start)]
     return ((HERE/'incident_diagnostic_inputs.cpp').read_text(encoding='utf-8')
             .replace('/* CALLBACKS */',handlers.replace('    connect(', '    QObject::connect('))
-            .replace('/* CERTIFICATE FUNCTIONS */',helpers))
+            .replace('/* CERTIFICATE FUNCTIONS */',helpers)
+            .replace('/* PROGRAM NAME */', program_name))
 
 
 @lru_cache(maxsize=1)
 def readings():
-    units = [SRC/'diagnostics/checks.cpp', SRC/'diagnostics/miner_inventory.cpp',
-             BUILD/'libpgn-diagnostics.a', '-lz']
-    if os.name == 'nt':
-        units += ['-lwevtapi','-lpsapi']
+    diagnostics = SRC/'diagnostics'
+    units = [diagnostics/name for name in ('checks.cpp', 'miner_inventory.cpp', 'redaction.cpp')]
     return observe('incident_diagnostic_inputs.cpp', ['offline'], units,
                    public_certificates, diagnostics_source())['offline']
 
@@ -80,5 +81,6 @@ def social_source():
 
 @lru_cache(maxsize=1)
 def social():
-    return observe('incident_social_identity.cpp', [1,1.25,1.5,2],
-                   [SRC/'ui/social_view.cpp',BUILD/'libpgn-social-view.a'],code=social_source())
+    units = [SRC/name for name in ('ui/social_view.cpp', 'ui/social_access_dialog.cpp',
+                                   'ui/social_forum_thread.cpp', 'social/social_core_service.cpp')]
+    return observe('incident_social_identity.cpp', [1, 1.25, 1.5, 2], units, code=social_source())

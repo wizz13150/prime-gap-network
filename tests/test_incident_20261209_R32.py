@@ -10,7 +10,7 @@ class PeerDirections(unittest.TestCase):
             with self.subTest(case=case):
                 row = states[case]
                 self.assertEqual(row['peers']['state'], 'OK')
-                self.assertIn('3 connection(s)', row['peers']['evidence'])
+                self.assertEqual(row['peers']['evidence'], '3 other computers are connected.')
                 self.assertEqual(row['incoming']['state'], 'OK' if count else 'To watch')
                 expected = f'{count} incoming connection(s)' if count else 'No incoming connection'
                 self.assertTrue(row['incoming']['evidence'].startswith(expected))
