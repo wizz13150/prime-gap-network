@@ -24,7 +24,10 @@ def fixture():
 
 
 def native_payments(folder, data):
-    helper=probe().split('int main(){')[0]+r'''
+    prefix, entry, _ = probe().partition('\nint main(')
+    if not entry:
+        raise ValueError('Missing settlement probe entry point')
+    helper=prefix+r'''
 int main(){
     int cutoff;
     CAmount pot;

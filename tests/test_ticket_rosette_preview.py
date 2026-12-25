@@ -58,6 +58,7 @@ class Display(unittest.TestCase):
         self.path = str(Path(folder.name) / "claims.sqlite")
         self.gateway = PlannedWorkGateway.__new__(PlannedWorkGateway)
         self.gateway.genesis = CHAIN
+        self.gateway._gold_plan_cache = None
         self.queue = CompactGoldRosettes(self.gateway, self.path, clock=lambda: 50000)
         self.gateway.gold_settlement = SimpleNamespace(rosettes=self.queue)
         self.gateway._call = lambda *a: self.fail("Extra network call for tab 02")

@@ -47,14 +47,15 @@ QJsonObject observe(QString order){
     view.show();
     if(order=="after")view.selectSection(Section::Miners);
     view.setIdentity(identity);
-    auto* table=view.findChild<QTableWidget*>("pgn-social-miners");
-    auto* today=view.findChild<QPushButton*>("pgn-social-period-today");
-    auto* total=view.findChild<QPushButton*>("pgn-social-period-total");
+    auto* table=dynamic_cast<QTableWidget*>(view.findChild<QObject*>("pgn-social-miners"));
+    auto* today=dynamic_cast<QPushButton*>(view.findChild<QObject*>("pgn-social-period-today"));
+    auto* total=dynamic_cast<QPushButton*>(view.findChild<QObject*>("pgn-social-period-total"));
     if(!table||!today||!total)throw std::runtime_error("Ranking controls unavailable");
     auto capture=[&]{
         QJsonArray rows;
         for(int i=0;i<table->rowCount();++i){
             auto* name=table->item(i,0);
+            if(!name)throw std::runtime_error("Ranking item unavailable");
             QJsonArray row{name->data(Qt::UserRole).toString()};
             for(int col=0;col<table->columnCount();++col){
                 auto* item=table->item(i,col);

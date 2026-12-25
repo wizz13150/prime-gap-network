@@ -5,10 +5,12 @@
 #include <chain.h>
 #include <consensus/merkle.h>
 #include <validation.h>
+#include <util/translation.h>
 #include <cassert>
 #include <deque>
 #include <memory>
 #include <vector>
+extern const TranslateFn G_TRANSLATION_FUN{nullptr};
 using namespace pgn::core;
 namespace {
 struct View:CCoinsView {

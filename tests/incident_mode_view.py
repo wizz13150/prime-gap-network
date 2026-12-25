@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 import incident_native as native
+from incident_work_views import social_view_inputs
 
 HERE = Path(__file__).parent.resolve()
 SRC = native.ROOT / 'src'
@@ -47,17 +48,21 @@ def wallet_code():
             .replace('/* SETUP */', setup))
 
 
-@lru_cache(maxsize=1)
-def wallet():
+def wallet_linker_inputs():
     build = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
-    names = ('wallet-view wallet-runtime exact-rpc-money catalog-projection source-history booking '
-             'ssh-snapshot-transport component-update-service wallet-setup')
+    names = ('wallet-view wallet-pages wallet-runtime exact-rpc-money catalog-projection source-history '
+             'booking ssh-snapshot-transport component-update-service wallet-setup diagnostics')
     libs = [build / ('libpgn-' + name + '.a') for name in names.split()]
     extra = ['-Wl,--start-group', *libs, '-Wl,--end-group',
              '-L'+str(native.qt_prefix()/'lib'), '-lQt6Concurrent','-lz','-lsqlite3']
     if os.name == 'nt':
         extra += '-lole32 -lshlwapi -ld3d11 -ldxgi -ldxguid -ld3d12 -lws2_32 -lmpr -luserenv'.split()
-    return compile_view('mode-wallet.cpp', wallet_code(), ['new', 'existing', 'occupied'], extra)
+    return extra
+
+
+@lru_cache(maxsize=1)
+def wallet():
+    return compile_view('mode-wallet.cpp', wallet_code(), ['new', 'existing', 'occupied'], wallet_linker_inputs())
 
 
 def roles_code():
@@ -82,7 +87,13 @@ def roles_code():
     source = (HERE / 'incident_mode_switch.cpp').read_text(encoding='utf-8')
     source = source.replace('/* STARTUP */', main[begin:main.index('if(testnetMode){\n  const auto exporter=', begin)])
     for tag, anchors in slices.items():
-        source = source.replace('/* '+tag+' */', part(main, *anchors))
+        fragment = part(main, *anchors)
+        if tag == 'DETECT':
+            presence = 'QFileInfo(keyFile).isFile()'
+            if fragment.count(presence) != 1:
+                raise ValueError('Recheck the mode fixture’s identity-presence boundary')
+            fragment = fragment.replace(presence, 'fixtureIdentityPresent(keyFile)')
+        source = source.replace('/* '+tag+' */', fragment)
     return source
 
 
@@ -102,6 +113,4 @@ def ranking_code():
 
 @lru_cache(maxsize=1)
 def ranking():
-    build = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
-    return compile_view('mode-ranking.cpp', ranking_code(), ['publish', 'peer'],
-                        [SRC/'ui/social_view.cpp', build/'libpgn-social-view.a'])
+    return compile_view('mode-ranking.cpp', ranking_code(), ['publish', 'peer'], social_view_inputs())

@@ -1,4 +1,6 @@
 #include "ui/network_work_view.h"
+#include "ui/network_power_feed.h"
+#include "ui/remembered_work_page.h"
 #include "diagnostics/gateway_identity.h"
 #include <stdexcept>
 #include <QNetworkReply>
@@ -129,16 +131,23 @@ int main(int argc,char** argv){
     Feed local{work(recent),trusted(TestPin,true)},remote{};
     auto* gatewayStatus=statusOf().contains("PGN_HORIZON_OWNED_WORK_DISCOVERY")?&local:&remote;
     auto* lightStatus=&remote;
+    const auto seenWorkPage=std::make_shared<bool>(false);
+    const auto lastWorkPage=std::make_shared<RememberedWorkPage>(QDir::current().filePath("work-page.json"),true);
+    NetworkPowerFeed* networkPower=nullptr;
     /* READER */
     NetworkWorkView view([workReader](int offset,auto consume){workReader(offset,{},std::move(consume));},
         [workReader](const QString& id,auto consume){workReader(0,id,std::move(consume));},nullptr,
         [](const QString& from,const QString& to,int,auto consume){consume(atlas(from,to),{});});
     view.resize(1360,820);
     view.show();
+    view.prepareStartupMap();
     app.processEvents();
-    auto* table=view.findChild<QTableWidget*>("pgn-network-ticket-table");
-    auto* bar=static_cast<TicketAtlasView*>(view.findChild<QWidget*>("pgn-ticket-atlas"));
-    if(!table||!bar)return 2;
+    auto* table=dynamic_cast<QTableWidget*>(view.findChild<QObject*>("pgn-network-ticket-table"));
+    auto* bar=dynamic_cast<TicketAtlasView*>(view.findChild<QObject*>("pgn-ticket-atlas"));
+    if(!table||!bar){
+        std::cerr<<"Work table or ticket atlas unavailable\n";
+        return 2;
+    }
     view.observeAuditRows(recent);
     view.auditProjection(recent,&view);
     bar->setFixedSize(1260,250);
@@ -148,8 +157,12 @@ int main(int argc,char** argv){
     QJsonObject cells;
     for(int r=0;r<table->rowCount();++r){
         auto* ticket=table->item(r,0);
-        const auto id=ticket->data(Qt::UserRole).toString();
         auto* stage=table->item(r,4);
+        if(!ticket||!stage){
+            std::cerr<<"Missing ticket or stage at work row "<<r<<'\n';
+            return 3;
+        }
+        const auto id=ticket->data(Qt::UserRole).toString();
         const auto point=bar->inspectionPoint(id).toPoint();
         cells.insert(ticket->text(),QJsonObject{{"id",id},{"stage",stage->text()},
             {"color",stage->foreground().color().name()},{"bar",bar->ticketColor(id).name()},

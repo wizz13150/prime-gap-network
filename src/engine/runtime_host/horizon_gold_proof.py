@@ -73,11 +73,11 @@ def assemble(work, evidence, signature, *, membership=None):
     payload = (b"PGN/SCIENCE-BLOCK/1\0" + request + root + field(signed) + field(segment) + evidence["segment_index"].to_bytes(4, "little") + compact(len(siblings)) + b"".join(siblings) + evidence["record_index"].to_bytes(8, "little") + field(scientific))
     return (b"\x6a" + push(b"PGNPROOF-UNAPPROVED-1") + push(payload)).hex()
 
-def _builder_reply(builder, request):
+def _builder_reply(builder, request, timeout=40):
     builder = Path(builder)
     if not builder.is_file():
         raise RuntimeError("The native exact evidence builder is unavailable")
-    result = bounded_child([str(builder)], json.dumps(request,allow_nan=False).encode())
+    result = bounded_child([str(builder)], json.dumps(request,allow_nan=False).encode(), timeout=timeout)
     try:
         evidence = json.loads(result.stdout)
     except (ValueError,UnicodeError) as error:
@@ -89,8 +89,8 @@ def _builder_reply(builder, request):
     return evidence
 
 
-def build(builder, work, computed, lower):
-    evidence = _builder_reply(builder, dict(work=work, computed=computed, lower_prime=str(lower)))
+def build(builder, work, computed, lower, *, timeout=40):
+    evidence = _builder_reply(builder, dict(work=work, computed=computed, lower_prime=str(lower)), timeout)
     if evidence.get("verified") is not True:
         raise RuntimeError(evidence.get("error", "Exact gap proof was not produced"))
     return evidence

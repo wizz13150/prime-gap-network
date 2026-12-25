@@ -3,8 +3,10 @@
 Since 23 December the audits are taken as a ticket starts (Alex). The background lookup stopped at the first one: the
 card then gave back one audit a ticket where two are due, and its own reports were neither opened for their auditors nor
 given their rosettes before the end of the ticket (miner E27: 16 minutes)."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 import tempfile
+import threading
 from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
@@ -24,8 +26,9 @@ def slot(number, place=0, beacon="b"):
 class Door:
     """A node that hands out audits as the real one: three at most, the ones this miner holds already offered again."""
 
-    def __init__(self, miner, appear, refuse=()):
-        self.miner, self.appear, self.refuse = miner, appear, set(refuse)
+    def __init__(self, miner, appear, refuse=(), lose=None, back=None, late=()):
+        self.miner, self.appear, self.refuse, self.late = miner, appear, set(refuse), late
+        self.lose, self.back = lose, back  # (audit, second of the ticket)
         self.looks, self.held, self.done, self.begun = [], [], [], None
         handoff = miner.handoff
         handoff.autonomous = self
@@ -52,7 +55,8 @@ class Door:
         now = monotonic() - self.begun if self.begun else -1
         waiting = [slot(n) for n, at in sorted(self.appear.items()) if now >= at and n not in self.done]
         mine = [task for task in waiting if task.job.draw.report.identity[0] in self.held]
-        return tuple(mine + [task for task in waiting if task not in mine])[:3]
+        return tuple(replace(task, late=task.job.draw.report.identity[0] in self.late)
+                     for task in mine + [task for task in waiting if task not in mine])[:3]
 
     def tell_taken(self, *args, **kwargs):
         return True
@@ -62,23 +66,47 @@ class Door:
         if number in self.refuse:
             self.refuse.discard(number)
             self.appear.pop(number)
+            if self.back and self.back[0] == number:
+                self.appear[number] = self.back[1]  # its other miner left it
             return False
         if number not in self.held:
             self.held.append(number)
         return True
 
+    def holds(self, handoff, task):
+        if self.lose and self.begun and monotonic() - self.begun >= self.lose[1]:
+            self.held.remove(self.lose[0])
+            if self.lose[0] in self.late:
+                self.miner.handoff.gave_back(slot(self.lose[0]))  # its door called it late (_keep_ahead)
+            else:
+                self.appear.pop(self.lose[0])
+            self.lose = None
+        return task.job.draw.report.identity[0] in self.held
+
     def compute(self, audit, submit=None):
+        if audit.job.draw.report.identity[0] not in self.held:
+            self.miner.note("refused")
+            return False
         self.done.append(audit.job.draw.report.identity[0])
         self.miner.note("audit")
         return True
 
 
 class TheCardKeepsLooking(unittest.TestCase):
-    def ticket(self, appear, **options):
+    def ticket(self, appear, ends_known=None, **options):
+        """ends_known: the second of the first ticket at which its card says that it ends soon."""
+        @contextmanager
+        def progress(prepare, check):
+            timer = threading.Timer(ends_known, prepare)
+            timer.start()
+            try:
+                yield
+            finally:
+                timer.cancel()
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(worker, "rules_for", lambda genesis: SimpleNamespace(open_audits=True)):
             miner = base.Miner(folder)
-            miner.progress = lambda *a: nullcontext()  # nothing asks again near the end of the search
+            miner.progress = progress if ends_known else lambda *a: nullcontext()  # else nothing asks near its end
             door = Door(miner, dict(appear), **options)
             miner.run()
             before = [what for what, _ in miner.events[miner.order("ready 1"):miner.order("search 1")]]
@@ -102,6 +130,37 @@ class TheCardKeepsLooking(unittest.TestCase):
     def test_a_refused_audit_is_neither_kept_nor_computed(self):
         door, audits, _, _ = self.ticket({1: 0, 2: 1.5, 3: 1.5}, refuse=(2,))
         self.assertEqual((door.done[:2], audits), ([1, 3], 2))
+
+    def test_an_audit_refused_as_the_ticket_starts_leaves_its_place(self):
+        """Astra, report 7: three offered, two refused, and the card counted three: it took nothing more for the whole
+        ticket, reports waiting."""
+        door, audits, idle, _ = self.ticket({1: 0, 2: 0, 3: 0, 4: 1.5, 5: 1.5}, refuse=(2, 3))
+        self.assertEqual((sorted(door.done[:3]), audits), ([1, 4, 5], 3))
+        self.assertNotIn("refused", [what for what, _ in door.miner.events], "asked again for nothing")
+        self.assertLess(idle, 0.5)
+
+    def test_an_audit_lost_during_the_ticket_is_replaced(self):
+        door, audits, _, _ = self.ticket({1: 0, 2: 0, 3: 0, 4: 1.5}, lose=(3, 1.2))
+        self.assertEqual((sorted(door.done[:3]), audits), ([1, 2, 4], 3))
+
+    def test_an_audit_refused_then_free_again_is_computed_once(self):
+        door, _, _, _ = self.ticket({1: 0, 2: 0}, refuse=(2,), back=(2, 1.5))
+        self.assertEqual(door.done[:2], [1, 2])
+        self.assertEqual(len(door.done), len(set(door.done)))
+
+    def test_a_late_audit_is_left_to_free_cards_until_the_ticket_ends(self):
+        """It reserves the others as its ticket starts; seconds before its end it is the next free card."""
+        door, audits, idle, _ = self.ticket({1: 0, 2: 0}, late=(1,), ends_known=base.SEARCH - 0.6)
+        self.assertEqual((door.held[:2], sorted(door.done[:2]), audits), ([2, 1], [1, 2], 2))
+        self.assertLess(idle, 0.5)
+        door, audits, _, _ = self.ticket({1: 0, 2: 0}, late=(1,))
+        self.assertEqual((door.done[0], audits), (2, 1), "its end is not known: it leaves it")
+
+    def test_an_audit_given_back_is_not_asked_for_again_as_the_ticket_ends(self):
+        door, audits, idle, _ = self.ticket({1: 0, 2: 0, 3: 1.5}, late=(1,), ends_known=0.1, lose=(1, 1.0))
+        self.assertEqual(len(door.done), len(set(door.done)))
+        self.assertNotIn("refused", [what for what, _ in door.miner.events])
+        self.assertLess(idle, 0.5)
 
     def test_a_full_card_takes_nothing_more_and_still_looks(self):
         door, audits, _, during = self.ticket({1: 0, 2: 0, 3: 0, 4: 0, 5: 0})

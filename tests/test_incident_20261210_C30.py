@@ -10,9 +10,11 @@ from incident_native import ROOT, build
 PROBE = r"""
 #include "science/mining_results.h"
 #include "ui/merit_palette.h"
+#include "ui/counter_motion.h"
 #include <QApplication>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QJsonObject>
 #include <QLabel>
 #include <QPainter>
 #include <QStandardItemModel>
@@ -20,11 +22,18 @@ PROBE = r"""
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <iostream>
+#include <memory>
 
 namespace pgn::ui {
 @delegate@
 struct Fixture : public QWidget {
     QTableWidget *gapStatistics_ = new QTableWidget(0, 2), *meritStatistics_ = new QTableWidget(0, 2);
+    QLabel *gapTitle_ = nullptr, *meritTitle_ = nullptr;
+    struct Scope { QString selectedScope() const { return "ticket"; } } scope_;
+    Scope* sessionSummary_ = &scope_;
+    QHash<QTableWidget*, std::shared_ptr<CounterMotion>> counts_;
+    QJsonObject directPacket_;
+    QString countedScope_;
     QString end_;
     quint32 minimum_ = 0;
     @fit@
@@ -32,14 +41,19 @@ struct Fixture : public QWidget {
     Fixture() {
         @headers@
         (new QVBoxLayout(this))->addWidget(statistics);
-        for (auto *table : {gapStatistics_, meritStatistics_})
-            table->setItemDelegateForColumn(1, new StatisticBarDelegate(table));
+        for (auto *table : {gapStatistics_, meritStatistics_}) {
+            auto counts = std::make_shared<CounterMotion>(table->viewport());
+            table->setItemDelegateForColumn(1, new StatisticBarDelegate(table, counts.get()));
+            counts_.insert(table, std::move(counts));
+        }
     }
 };
 
 // Count the pixels painted on the centre line of a transparent, text-free cell.
 int widthFor(double share)
 {
+    QTableWidget table;
+    CounterMotion counts(table.viewport());
     QStandardItemModel model(1, 1);
     auto index = model.index(0, 0);
     model.setData(index, share, StatisticBarRole);
@@ -48,7 +62,7 @@ int widthFor(double share)
     QStyleOptionViewItem option;
     option.rect = image.rect();
     QPainter painter(&image);
-    StatisticBarDelegate().paint(&painter, option, index);
+    StatisticBarDelegate(&table, &counts).paint(&painter, option, index);
     painter.end();
     int width = 0;
     for (int x = 0; x < image.width(); ++x) width += qAlpha(image.pixel(x, 12)) > 0;
@@ -89,26 +103,32 @@ int main(int argc, char **argv)
     REQUIRE(correct(merit, 0, 0, 0) && correct(gaps, 0, 0, 0));
     QStringList labels;
     for (auto *label : view.findChildren<QLabel*>()) labels << label->text();
-    REQUIRE(labels.contains("GAP SIZE · cumulative · bars on a log scale"));
-    REQUIRE(labels.contains("MERIT · separate bands · bars on a log scale"));
+    REQUIRE(labels.contains("GAP SIZE · cumulative · log bars"));
+    REQUIRE(labels.contains("MERIT · separate bands · log bars"));
+    REQUIRE(view.gapTitle_->toolTip() == "GAP SIZE · cumulative · bars on a log scale");
+    REQUIRE(view.meritTitle_->toolTip() == "MERIT · separate bands · bars on a log scale");
     return 0;
 }
 """
 
 
+def probe_source():
+    source = (ROOT / 'src/ui/mining_results_view.cpp').read_text(encoding='utf-8')
+
+    def between(start, end):
+        i = source.index(start)
+        return source[i:source.index(end, i)]
+
+    # Compile the production statistics without the history readers or dashboard.
+    code = PROBE.replace('@delegate@', between('constexpr int StatisticCountRole', 'class MiningResultsView'))
+    code = code.replace('@fit@', between('void fitStatistics(', 'QColor color('))
+    code = code.replace('@present@', between('void presentStatistics(', 'void presentStatisticsScope('))
+    return code.replace('@headers@', between('auto* statistics=new QGroupBox', 'auto* divider='))
+
+
 class SessionBarsTest(unittest.TestCase):
     def test_exact_values_and_logarithmic_widths(self):
-        source = (ROOT / 'src/ui/mining_results_view.cpp').read_text(encoding='utf-8')
-
-        def between(start, end):
-            i = source.index(start)
-            return source[i:source.index(end, i)]
-
-        # Compile these production blocks verbatim. Omit the history readers and the dashboard.
-        code = PROBE.replace('@delegate@', between('constexpr int StatisticCountRole', 'class MiningResultsView'))
-        code = code.replace('@fit@', between('void fitStatistics(', 'QColor color('))
-        code = code.replace('@present@', between('void presentStatistics(', 'void presentStatisticsScope('))
-        code = code.replace('@headers@', between('auto* statistics=new QGroupBox', 'auto* divider='))
+        code = probe_source()
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)
             cpp = folder / 'c30.cpp'

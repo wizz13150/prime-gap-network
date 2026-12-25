@@ -40,6 +40,7 @@
 #include "app/horizon_reset_request.h"
 #include "app/windows_firewall_peer_rule.h"
 #include "app/windows_restart.h"
+#include "app/windows_session_end.h"
 #include <QDialogButtonBox>
 #include <QFrame>
 #include <algorithm>
@@ -670,7 +671,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #endif
                                        );
    if(!QFileInfo(host).isFile()){done({});return;}
-   pgn::engine::localRuntimeQuery(owner,host,{"--hardware"},{},[done](QJsonObject value,QString){
+   pgn::engine::localRuntimeReading(owner,host,{"--hardware"},[done](QJsonObject value,QString){
     pgn::ui::FirstRunHardware hardware;
     if(const auto sample=pgn::engine::localHardwareSnapshot(value))for(const auto& gpu:sample->devices){
      bool counted=false;const auto bytes=gpu.memoryTotalBytes.toULongLong(&counted);
@@ -777,6 +778,23 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  closeOwned=[&window,&app]{if(window.close())QTimer::singleShot(0,&app,&QCoreApplication::quit);};
  scopeWindow=&window;
+ // Windows ends the session. An ordinary close stops the miners, then the node: Windows may not wait that long, so here
+ // the node is asked at once, beside the rest of the close, and again if it was still starting or too busy.
+ const auto nodeStopped=std::make_shared<bool>(false);
+ const auto stopNode=std::make_shared<std::function<void()>>();
+ *stopNode=[&window,&inspectWallet,useLocalCore,nodeStopped,again=std::weak_ptr(stopNode)]{
+  if(!useLocalCore||!inspectWallet){*nodeStopped=true;return;}
+  pgn::ui::stopWalletCoreForClose(inspectWallet,[&window,nodeStopped,again](QString error){
+   if(error.isEmpty()){*nodeStopped=true;return;}
+   QTimer::singleShot(500,&window,[again]{if(const auto stop=again.lock())(*stop)();});
+  });
+ };
+ pgn::app::WindowsSessionEnd sessionEnd([&window]{return quintptr(window.winId());},{[&window,&closeOwned,stopNode]{
+  window.setProperty("pgn_session_ending",true);
+  (*stopNode)();
+  if(closeOwned)closeOwned();
+ },[nodeStopped]{return *nodeStopped;}});
+ app.installNativeEventFilter(&sessionEnd);
  window.setProperty("pgn_update_application_root",pgn::app::cleanApplicationRoot(root));
  window.setProperty("pgn_update_data_root",pgn::app::mutableDataRoot(root));
  window.setProperty("pgn_update_core_runtime_directory",pgn::wallet::coreRuntimeDirectory(root,testnetMode));
@@ -844,7 +862,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(alive&&epoch==alive->property("pgn_worker_close_epoch").toULongLong())closeOwned();
    });
   };
-  if(goldOnlyTestnet)pgn::ui::stopWalletCoreForClose(inspectWallet,std::move(done));
+  if(goldOnlyTestnet)pgn::ui::stopWalletCoreForClose(inspectWallet,std::move(done),[notice](QString text){
+   if(notice){notice->setText(text);notice->show();}
+  },window.property("pgn_update_shutdown").toBool());
   else pgn::ui::stopWalletCoreForUpdate(inspectWallet,std::move(done));
   return false;
  });
@@ -876,8 +896,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Tasks 81 and 82: on an issuer-free chain a Light Miner finds its full node on the network by itself.
   const bool peerLightMiner=issuerFreeChain&&!useLocalCore;
   const auto lightGatewayDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/light-gateway");
-  if(peerLightMiner)new pgn::app::HorizonLightGateway(&window,root,lightGatewayDirectory,installedGenesis,
-      pgn::wallet::managedCoreBundleRoot(root,applicationDirectory),pgn::wallet::defaultCoreDataDirectory(installedGenesis),lightState);
+  // A gateway of this computer goes on serving while a miner here finishes its ticket and the window closes.
+  const auto gatewayStillUsed=std::make_shared<std::function<bool()>>();
+  const auto keepGateway=[gatewayStillUsed]{return *gatewayStillUsed&&(*gatewayStillUsed)();};
+  if(peerLightMiner)(new pgn::app::HorizonLightGateway(&window,root,lightGatewayDirectory,installedGenesis,
+      pgn::wallet::managedCoreBundleRoot(root,applicationDirectory),pgn::wallet::defaultCoreDataDirectory(installedGenesis),lightState))->keepWhile(keepGateway);
   const auto pairedExecutor=goldOnlyTestnet?pgn::app::horizonC3Executor(lightState,installedGenesis):std::nullopt;
   const auto lightEnvironment=goldOnlyTestnet
       ?pgn::app::lightLaunchEnvironment(root,installedGenesis,lightState,false,applicationDirectory)
@@ -1024,7 +1047,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto chainSize=inspectWallet?inspectWallet->property("pgn_chain_size_bytes"):QVariant{};
    networkSummary->setToolTip((idleChain?idleHint:QString{})+verifiedTip+pgn::ui::chainDiskUsageLine(chainSize)+goldHint);
   };
-  auto* networkClock=new QTimer(&window);networkClock->setInterval(1000);QObject::connect(networkClock,&QTimer::timeout,&window,displayNetwork);networkClock->start();
+  auto* networkClock=new QTimer(&window);networkClock->setObjectName("pgn-network-clock");networkClock->setInterval(1000);QObject::connect(networkClock,&QTimer::timeout,&window,displayNetwork);networkClock->start();
  walletButton->setToolTip("Native PGN wallet integrated here, with verified chain identity and protected local keys.");
   walletButton->setFixedHeight(33);topBox->addWidget(walletButton);
  auto* socialButton=new QPushButton("SOCIAL\nCOMMUNITY SPACE",top);socialButton->setObjectName("pgn-primary-social-tab");socialButton->setCheckable(true);socialButton->setFixedSize(HorizonPrimaryTabWidth,33);socialButton->setCursor(Qt::PointingHandCursor);socialButton->setShortcut(QKeySequence("Alt+S"));socialButton->setToolTip("Chat and miner ranking. Alt+S opens Social.");topBox->addWidget(socialButton);
@@ -1063,7 +1086,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // the viewport itself may shrink so expanded Records never crosses footer.
   resultScroll->setMinimumHeight(0);resultScroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);miningLayout->addWidget(resultScroll,1);
   auto* records=pgn::ui::createRecordSubmissionView(root,nullptr,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
- auto* productivityTimer=new QTimer(&window);productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
+ auto* productivityTimer=new QTimer(&window);productivityTimer->setObjectName("pgn-productivity-clock");productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
  auto* bookings=new pgn::booking::BookingModel(root,&window);
  pgn::ui::bindBookingModel(canvas,bookings);
  inspectCanvas=canvas;
@@ -1348,7 +1371,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    roleSelector->refreshNetworkIndex=readIndex;
    const auto readWord=[roleSelector]{if(roleSelector)roleSelector->refreshNetworkWord();};
-   auto* indexTimer=new QTimer(roleSelector);indexTimer->setInterval(60000);indexTimer->setTimerType(Qt::CoarseTimer);
+   auto* indexTimer=new QTimer(roleSelector);indexTimer->setObjectName("pgn-index-clock");indexTimer->setInterval(60000);indexTimer->setTimerType(Qt::CoarseTimer);
    QObject::connect(indexTimer,&QTimer::timeout,roleSelector.data(),readWord);indexTimer->start();
    QTimer::singleShot(5000,roleSelector.data(),readWord);
   }
@@ -1406,6 +1429,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  cpuInventoryProfile.close();
  auto* cpuFleet=new pgn::mining::CpuNormalResources(&window);
+ *gatewayStillUsed=[cpu=QPointer(cpuFleet)]{return cpu&&!cpu->allStopped();};
  try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(pgn::app::mutableDataRoot(root),installedGenesis,
      startupArguments.contains("--update-healthcheck")||startupArguments.contains("--resume-mining"));}
  catch(const std::exception& error){window.setProperty("pgn_update_resume_error",QString::fromUtf8(error.what()));}
@@ -1458,7 +1482,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    [canvas](const QString& error){canvas->setProperty("pgn_cpu_inventory_error",error);});
  };
  QTimer::singleShot(0,&window,discoverCpus);
- auto* cpuDiscoveryTimer=new QTimer(&window);cpuDiscoveryTimer->setInterval(300000);
+ auto* cpuDiscoveryTimer=new QTimer(&window);cpuDiscoveryTimer->setObjectName("pgn-cpu-discovery");cpuDiscoveryTimer->setInterval(300000);
  QObject::connect(cpuDiscoveryTimer,&QTimer::timeout,&window,discoverCpus);cpuDiscoveryTimer->start();
  cpuFleet->onTelemetry=[canvas,pgn,ticketProgressRail,benchmark](const QString& device,const QJsonObject& inventory,const QJsonObject& status,bool connected){pgn::ui::presentBenchmarkCpuController(benchmark,device,status,connected);pgn::ui::presentCpuController(canvas,inventory,status,connected);ticketProgressRail->presentResourceActivity(device,status,connected);pgn->present(pgn::ui::miningCardStates(canvas));};
  cpuFleet->onControl=[canvas,pgn](const QString& device,const QString& request,bool applied,const QString& detail){pgn::ui::resolveDeviceControl(canvas,device,request,applied,detail);pgn->present(pgn::ui::miningCardStates(canvas));};
@@ -1577,8 +1601,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
     return roleSelector?roleSelector->networkLightPlaces():QString{};
    });
-   if(goldOnlyTestnet)new pgn::app::HorizonGoldGateway(&window,inspectWallet,root,
-        QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis,lightState);
+   if(goldOnlyTestnet)(new pgn::app::HorizonGoldGateway(&window,inspectWallet,root,
+        QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/gold-gateway"),installedGenesis,lightState))->keepWhile(keepGateway);
    auto snapshot=std::make_shared<QJsonObject>();
    const auto refreshBacklog=[gatewayStatus,snapshot,networkObservation,view=QPointer<QWidget>(miningResults),
                               wallet=QPointer<QWidget>(inspectWallet)]{
@@ -1614,7 +1638,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       if(usable&&gatewayStatus&&!backlog.isObject())refreshBacklog();
      });
    if(gatewayStatus){
-    auto* backlogClock=new QTimer(&window);
+    auto* backlogClock=new QTimer(&window);backlogClock->setObjectName("pgn-audit-backlog");
     backlogClock->setInterval(20000);backlogClock->setTimerType(Qt::CoarseTimer);
     QObject::connect(backlogClock,&QTimer::timeout,&window,refreshBacklog);backlogClock->start();
    }
@@ -1901,7 +1925,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(!profileSlot.isEmpty())portableProfile->readIdentity(applyIdentity);
   else pgn::ui::readWalletSocialContext(inspectWallet,{},applyIdentity);
  };
- if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setInterval(3000);
+ if(useLocalCore){auto* socialBindingTimer=new QTimer(social);socialBindingTimer->setObjectName("pgn-social-binding");socialBindingTimer->setInterval(3000);
   // Until the node answers, the chat says what it is doing: starting, or not running (Alex, 23 Dec 2026).
   const auto tellNode=[socialWeak,inspectWallet,presence=std::make_shared<pgn::ui::NodePresence>()]{if(!socialWeak)return;
    using Node=pgn::ui::SocialView::NodeState;using Is=pgn::ui::NodePresence::Is;
@@ -2815,7 +2839,17 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // Voie B (lot 144, Alex 19 Dec 2026): once worker tickets are live on this chain, every other card switched ON
    // mines too, with its own worker and its own ticket under the same identity. The attached card is worker 0.
    auto* cardWorkers=new pgn::app::HorizonCardWorkers(lightWorker,root,state,installedGenesis);
+   *gatewayStillUsed=[cpu=QPointer(cpuFleet),first=QPointer(lightWorker),cards=QPointer(cardWorkers)]{
+    return (first&&first->running())||(cards&&cards->anyRunning())||(cpu&&!cpu->allStopped());
+   };
    const bool cardWorkersLive=!paired&&issuerFreeChain&&pgn::app::workerTicketsFrom(installedGenesis)>0;
+   cardWorkers->beforeLaunch=lightWorker->beforeLaunch;cardWorkers->preparingCheckMs=lightWorker->preparingCheckMs;
+   cardWorkers->onDiagnostic=[](const QString& id,const QString& event,const QJsonObject& detail){
+    if(event=="packet")return;  // progress: it would push the line of a card that stops out of the log
+    QJsonObject line{{"device",id},{"event",event}};
+    for(const auto* field:{"pid","code","crashed","asked_to_stop","delay_ms"})if(detail.contains(field))line.insert(field,detail.value(field));
+    pgn::diagnostics::recordEvent("miner_card_process",line);
+   };
    cardWorkers->environment=[root,installedGenesis,state]{
     return pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
    };
@@ -2976,7 +3010,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // here would wait forever after every chain change (Robert, 17 Dec 2026).
    const std::function<bool()> firstRunWallet=[localWorkKey,needsLocalWallet=!pairedWallet&&!issuerFreeChain]{return !needsLocalWallet||QFileInfo(localWorkKey).isFile();};
    const auto scanInProgress=std::make_shared<bool>(false);
-   auto* hardwareTimer=new QTimer(lightWorker);
+   auto* hardwareTimer=new QTimer(lightWorker);hardwareTimer->setObjectName("pgn-card-reading");
    hardwareTimer->setInterval(5000);
    const auto closingForRestart=[alive=QPointer<QWidget>(&window),roleTransition]{
     return !alive||alive->property("pgn_closing").toBool()||alive->property("pgn_update_shutdown").toBool()||
@@ -2996,7 +3030,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      return;
     }
     *scanInProgress=true;
-    pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
+    pgn::engine::localRuntimeReading(lightWorker,hardware.program,hardware.arguments,
      [closingForRestart,paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested,cardWorkers,cardWorkersLive](QJsonObject value,QString error){
       *scanInProgress=false;
       // A late sample belongs to the closing instance. Leave every saved GPU for the next one.
@@ -3102,6 +3136,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
          const auto refused=cardWorkers->start(wanted,architecture);
          pgn::diagnostics::recordEvent("mining_card_resumed",{{"device",wanted},{"reason",refused}});
          pendingUpdateResume->removeAt(i);
+         // Still asked for: the next update or cut resumes this card too.
+         if(refused.isEmpty()){
+          auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+          intents.insert(wanted,QJsonObject{{"wanted",true}});canvas->setProperty("pgn_update_gpu_intents",intents);
+          recordMiningRequested("card worker resumed");
+         }
         }
        }
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"ready",{});
@@ -3656,10 +3696,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     });
    };
    QObject::connect(prepareTimer,&QTimer::timeout,&window,prepareLocal);prepareTimer->start();QTimer::singleShot(0,&window,prepareLocal);
-   auto* hardwareTimer=new QTimer(&window);hardwareTimer->setInterval(5000);auto readingHardware=std::make_shared<bool>(false);
+   auto* hardwareTimer=new QTimer(&window);hardwareTimer->setObjectName("pgn-card-reading");hardwareTimer->setInterval(5000);auto readingHardware=std::make_shared<bool>(false);
    const auto readHardware=[host,readingHardware,canvas,pgn,benchmark,hardwareNotice,&window]{
     if(*readingHardware||!QFileInfo::exists(host))return;*readingHardware=true;
-    pgn::engine::localRuntimeQuery(&window,host,{"--hardware"},{},[readingHardware,canvas,pgn,benchmark,hardwareNotice](QJsonObject value,QString error){
+    pgn::engine::localRuntimeReading(&window,host,{"--hardware"},[readingHardware,canvas,pgn,benchmark,hardwareNotice](QJsonObject value,QString error){
      *readingHardware=false;const auto sample=pgn::engine::localHardwareSnapshot(value);
      if(sample){pgn::ui::presentResources(canvas,*sample);pgn::ui::presentBenchmarkResources(benchmark,*sample);pgn->present(pgn::ui::miningCardStates(canvas));}
      hardwareNotice->setText(sample?"LOCAL · GPU TELEMETRY CONNECTED":"LOCAL · GPU TELEMETRY UNAVAILABLE");hardwareNotice->setToolTip(error.isEmpty()?value.value("reason").toString():error);
@@ -3684,7 +3724,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    catch(const std::exception& error){
     pgn::diagnostics::recordEvent("mining_opening_state_error",{{"error",QString::fromUtf8(error.what())}});}
   }
-  try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool()||pgn::app::windowsSessionEnding(),
+  try{pgn::update::miningCloseRequested(data,window.property("pgn_update_shutdown").toBool()||
+        window.property("pgn_session_ending").toBool()||pgn::app::windowsSessionEnding(),
        roleTransition->pending(window.property("pgn_worker_close_epoch").toULongLong()));}
   catch(const std::exception& error){
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by","closing Horizon"},{"error",QString::fromUtf8(error.what())}});

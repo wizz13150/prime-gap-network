@@ -2028,6 +2028,48 @@ void Chainstate::InvalidBlockFound(CBlockIndex* pindex, const BlockValidationSta
     }
 }
 
+void Chainstate::UnmarkedBlockRefused(const CBlockIndex& block, const BlockValidationState& state)
+{
+    AssertLockHeld(cs_main);
+    // The verdict can come from a passing local failure, so the block is not marked for good. But a block nobody marks is
+    // chosen again at once, for ever, and the node follows nothing else. Nothing goes to disk, and its children are still
+    // accepted: a good block refused by mistake is taken back by itself, and no peer is blamed.
+    constexpr int tries_in_a_row{3};
+    auto& refusal{m_unmarked_refusals[&block]};
+    if (++refusal.tries < tries_in_a_row) return;
+    refusal.set_aside_until = SteadyClock::now() + 10min;
+    LogWarning("Block %s at height %d refused %d times (%s): set aside for ten minutes",
+               block.GetBlockHash().ToString(), block.nHeight, refusal.tries, state.ToString());
+}
+
+bool Chainstate::RetryRefusedBlocks()
+{
+    AssertLockHeld(cs_main);
+    if (m_unmarked_refusals.empty() || m_blockman.LoadingBlocks()) return false;
+    bool due{false};
+    for (auto& [block, refusal] : m_unmarked_refusals) {
+        if (refusal.set_aside_until == SteadyClock::time_point{} || SetAside(*block)) continue;
+        refusal.set_aside_until = {};
+        due = true;
+        LogInfo("Block %s at height %d is tried again", block->GetBlockHash().ToString(), block->nHeight);
+    }
+    // Choosing the best chain took the block and all that follows it out of the candidates: without this they only come
+    // back with a new block.
+    if (due) {
+        for (auto& [_, block] : m_blockman.m_block_index) {
+            if (block.IsValid(BLOCK_VALID_TRANSACTIONS) && block.HaveNumChainTxs()) TryAddBlockIndexCandidate(&block);
+        }
+    }
+    return due;
+}
+
+bool Chainstate::SetAside(const CBlockIndex& block) const
+{
+    AssertLockHeld(cs_main);
+    const auto refusal{m_unmarked_refusals.find(&block)};
+    return refusal != m_unmarked_refusals.end() && SteadyClock::now() < refusal->second.set_aside_until;
+}
+
 void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, CTxUndo &txundo, int nHeight)
 {
     // mark inputs spent
@@ -3439,6 +3481,7 @@ bool Chainstate::ConnectTip(
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
+    m_unmarked_refusals.erase(pindexNew);
     m_chainman.UpdateIBDStatus();
     UpdateTip(pindexNew);
 
@@ -3503,7 +3546,7 @@ CBlockIndex* Chainstate::FindMostWorkChain()
             // which block files have been deleted.  Remove those as candidates
             // for the most work chain if we come across them; we can't switch
             // to a chain unless we have all the non-active-chain parent blocks.
-            bool fFailedChain = pindexTest->nStatus & BLOCK_FAILED_VALID;
+            bool fFailedChain = pindexTest->nStatus & BLOCK_FAILED_VALID || SetAside(*pindexTest);
             bool fMissingData = !(pindexTest->nStatus & BLOCK_HAVE_DATA);
             if (fFailedChain || fMissingData) {
                 // Candidate chain is not usable (either invalid or missing data)
@@ -3598,7 +3641,9 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
                 if (state.IsInvalid()) {
                     // The block violates a consensus rule.
                     if (state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
-                        InvalidChainFound(vpindexToConnect.front());
+                        // Only a final verdict condemns the blocks that follow, for good and on disk.
+                        if (pindexConnect->nStatus & BLOCK_FAILED_VALID) InvalidChainFound(vpindexToConnect.front());
+                        else UnmarkedBlockRefused(*pindexConnect, state);
                     }
                     state = BlockValidationState();
                     fInvalidFound = true;
@@ -5646,7 +5691,11 @@ bool ChainstateManager::LoadExternalBlockFile(
                     }
                 }
 
-                if (m_blockman.IsPruneMode() && m_blockman.m_blockfiles_indexed && pblock) {
+                // PGN: AcceptBlock proves a block on the state of its own parent. While the
+                // block files are indexed again, connect each block as it comes: left for the
+                // end, every block would first rebuild all the ones before it.
+                const bool connect_each{dbp && m_options.pgn_candidate_science_budget};
+                if ((connect_each || (m_blockman.IsPruneMode() && m_blockman.m_blockfiles_indexed)) && pblock) {
                     // must update the tip for pruning to work while importing with -loadblock.
                     // this is a tradeoff to conserve disk space at the expense of time
                     // spent updating the tip to be able to prune.
@@ -5655,7 +5704,7 @@ bool ChainstateManager::LoadExternalBlockFile(
                     // called by concurrent network message processing. but, that is not
                     // reliable for the purpose of pruning while importing.
                     if (auto result{ActivateBestChains()}; !result) {
-                        LogError("Block import could not activate the pruned chain: %s", util::ErrorString(result).original);
+                        LogError("Block import could not connect the chain: %s", util::ErrorString(result).original);
                         return false;
                     }
                 }
@@ -5677,11 +5726,17 @@ bool ChainstateManager::LoadExternalBlockFile(
                         if (m_blockman.ReadBlock(*pblockrecursive, it->second, {})) {
                             const auto& block_hash{pblockrecursive->GetHash()};
                             LogDebug(BCLog::REINDEX, "%s: Processing out of order child %s of %s", __func__, block_hash.ToString(), head.ToString());
-                            LOCK(cs_main);
                             BlockValidationState state;
-                            if (AcceptBlock(pblockrecursive, state, nullptr, true, &it->second, nullptr)) {
+                            const bool accepted{WITH_LOCK(cs_main, return AcceptBlock(pblockrecursive, state, nullptr, true, &it->second, nullptr))};
+                            if (accepted) {
                                 ++nLoaded;
                                 queue.push_back(block_hash);
+                                if (connect_each) {
+                                    if (auto result{ActivateBestChains()}; !result) {
+                                        LogError("Block import could not connect the chain: %s", util::ErrorString(result).original);
+                                        return false;
+                                    }
+                                }
                             } else if (state.IsError()) {
                                 LogError("Block import stopped at %s: %s", block_hash.ToString(), state.ToString());
                                 return false;

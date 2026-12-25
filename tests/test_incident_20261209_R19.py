@@ -47,7 +47,14 @@ class PairedMiningView(unittest.TestCase):
             for key, phase in phases.items():
                 with self.subTest(order=order, key=key):
                     card = states[key]
-                    self.assertEqual(card['phase'], phase)
+                    if key == 'waiting':
+                        step = card['startup_step']
+                        self.assertTrue(step['visible'])
+                        self.assertEqual(step['active'], 'network')
+                        self.assertGreaterEqual(step['step_elapsed_s'], 0)
+                        self.assertEqual(card['phase'], f"Joining the network · {step['step_elapsed_s']} s")
+                    else:
+                        self.assertEqual(card['phase'], phase)
                     self.assertEqual(card['dot'], '#ffad4a')
                     self.assertEqual(card['tip'], LABEL + ': ' + phase.upper())
                     self.assertEqual(card['description'], card['tip'])

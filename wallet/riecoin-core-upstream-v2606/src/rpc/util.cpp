@@ -1250,8 +1250,10 @@ std::string RPCArg::ToStringObj(const bool oneline) const
     case Type::OBJ:
     case Type::OBJ_NAMED_PARAMS:
     case Type::OBJ_USER_KEYS:
-        // Currently unused, so avoid writing dead code
-        NONFATAL_UNREACHABLE();
+        // An object inside an object: Bitcoin Core has none, PGN has (a certified
+        // audit payout, the draws of a report). `help` lists every command, so
+        // one refusal here took the whole list away.
+        return res + ToString(oneline);
     } // no default case, so the compiler can warn about missing cases
     NONFATAL_UNREACHABLE();
 }

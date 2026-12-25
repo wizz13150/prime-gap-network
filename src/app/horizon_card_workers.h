@@ -65,6 +65,11 @@ public:
         : QObject(parent), m_root(std::move(root)), m_state(std::move(state)), m_genesis(std::move(genesis)) {}
 
     std::function<QProcessEnvironment()> environment;                        // the attached worker's launch environment
+    // What the attached worker waits for and adds just before each launch: the address of this node's own gateway, or of
+    // the full node a Light Miner found. Without it the worker of another card ends at once (WIZZ, 24 Dec 2026).
+    std::function<QString(QProcessEnvironment&)> beforeLaunch;
+    int preparingCheckMs{3000};
+    std::function<void(const QString& device, const QString& event, const QJsonObject& detail)> onDiagnostic;
     std::function<void(const QString& device, const QJsonObject& packet)> onObservation;
     std::function<void(const QString& device)> onChanged;
     std::function<QString()> attachedDevice;  // the card the attached worker mines on (worker 0)
@@ -158,6 +163,11 @@ public:
                 if (!anyRunning() && onAllStopped) onAllStopped();
             };
             worker->canReconnect = [this] { return !canReconnect || canReconnect(); };
+            worker->beforeLaunch = beforeLaunch;
+            worker->preparingCheckMs = preparingCheckMs;
+            worker->onDiagnostic = [this, id](const QString& event, const QJsonObject& detail) {
+                if (onDiagnostic) onDiagnostic(id, event, detail);
+            };
             worker->onStarted = [this, id] { if (onChanged) onChanged(id); };
             at = m_workers.emplace(key(device), Card{device, number, worker, toggle, summary}).first;
         }
@@ -194,7 +204,7 @@ public:
         // Workers first: each one still refers to its toggle and label, which m_hidden owns. A worker whose process
         // is still alive can report its end while it is deleted: nothing is called back from here, and each entry
         // leaves the map before its worker is deleted (Fable audit of voie B, finding 10).
-        onObservation = nullptr; onChanged = nullptr; onAllStopped = nullptr; canReconnect = nullptr;
+        onObservation = nullptr; onChanged = nullptr; onAllStopped = nullptr; canReconnect = nullptr; onDiagnostic = nullptr;
         while (!m_workers.empty()) {
             auto* worker = m_workers.begin()->second.worker;
             m_workers.erase(m_workers.begin());

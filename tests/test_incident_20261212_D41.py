@@ -99,7 +99,7 @@ class D41(unittest.TestCase):
 
     def new_gateway(self, *, late=False):
         # A new node learned the accepted batch before receiving A's signed report.
-        packet, = self.settlement.batches.placed_relayed(0, 1)
+        (_, packet), = self.settlement.batches.placement_page(0, 0, 1, False)
         roots = self.g.roots
         self.path = "file:m15-newgateway?mode=memory&cache=shared"
         self.db = sqlite3.connect(self.path)
@@ -290,6 +290,9 @@ class FirstGold(unittest.TestCase):
             def status(self):
                 self._gold_followup_heads = {None: gateway.tip}
                 return gateway._head()
+
+            def _exchange_with_gateway(self, *call):
+                return self._exchange(*call), None
 
             def _exchange(self, method, route, schema, payload=None):
                 if route == "/v1/planned-gold-submit":

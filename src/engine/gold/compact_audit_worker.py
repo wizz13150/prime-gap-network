@@ -33,7 +33,7 @@ from open_gold_audits import OpenGoldAuditOpening, place_from_wire
 from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
-from self_reservations import SelfReservation
+from self_reservations import AHEAD_WORKERS, SelfReservation, workers_active
 from ticket_intent import _script
 
 
@@ -71,6 +71,7 @@ OPEN_REPORTS_PER_REQUEST = 8
 OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
+REPORT_ROSETTES_SECONDS = 2.0  # all the proofs that leave with a report, a few hundredths of a second each
 ROSETTES_AGAIN_SECONDS = 3600  # a proof its node refused that many times is offered again after an hour
 GOLD_FLOOR = 55, 2  # 27.5: Core never goes below (TestnetGoldFloorQ16, native_elapsed_retarget.h)
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
@@ -259,6 +260,7 @@ class CompactAuditHandoff:
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
+        self._rosettes_unbuilt = set()  # reports whose proofs were not ready in time to leave with them
         self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
         self._handover = None                  # the worker that empties the handover queue
         self._handover_idle = True
@@ -283,8 +285,10 @@ class CompactAuditHandoff:
         self._node_reading = False  # the node of the last round had not read the new block yet
         self.card_searching = False  # set by the ticket loop while its card searches a ticket: any look may take
         # Audits this card holds and has not computed: the node offers them again to their holder.
-        self._in_hand = frozenset()  # those of the lookup before the search, while look_during_search runs
+        self._in_hand = frozenset()  # those of the lookup before the search still held, while look_during_search runs
         self._extra_in_hand = set()  # those of look_during_search, until extra_done
+        self.ticket_ending = False  # set by the ticket loop some seconds before its search ends (look_again)
+        self._given_back = set()  # audits of this ticket left to the cards free before this one (gave_back)
         self._lookup_withdrawn = self._taking = False
         self._held_rebind = None
         self.rebind_wake = Event()
@@ -535,6 +539,12 @@ class CompactAuditHandoff:
                         return
                     try:
                         extras = {"deposit": state["deposit"]} if state.get("deposit") else {}
+                        try:  # a node that does not hold this report has not seen its near misses either
+                            near = self._ready_rosettes(path, report) if observation.get("staged_here") is False else None
+                        except (OSError, ValueError):
+                            near = None
+                        if near:
+                            extras["rosettes"] = near
                         self.client.stage_compact_report(state["anchor"], head, report, signature, **extras)
                     except (WorkPlanInactive, WorkRoundAlreadyAudited):
                         # A spare can see a closed range before its settlement.
@@ -883,6 +893,76 @@ class CompactAuditHandoff:
         reader.end()
         return entries
 
+    def _build_rosettes(self, state, report, seconds=None):
+        """The proofs of every near miss of one retained report, as the script a node takes; empty without any.
+        seconds: the time all of them may take together."""
+        until = None if seconds is None else monotonic() + seconds
+        # The exact generation may survive under network-report-<root>.json
+        # even if a newer ticket has replaced the unversioned report.
+        _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
+        computed = body["computed"]
+        start, end = int(computed["start"]), int(computed["end"])
+        numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
+        # The chain judges them with the target of the block that takes the report, not known yet: every gap that
+        # any target may still pay is handed over, and the node keeps those of that block (_below_window). Once the
+        # target of the start of the ticket judges them, it is the sealed one: every near miss lies under it.
+        lowest = min((numerator, denominator), GOLD_FLOOR, key=lambda target: Fraction(*target))
+        work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
+        claims = []
+        opened_roots = ((state["rosette_root"], state["gold_membership_root"])
+                        if state.get("gold_membership_root") is not None else None)
+        for gap in computed["best"]:
+            lower = gap["lower_prime"]
+            prime, length = int(lower), int(gap["gap"])
+            minimum = minimum_gap_ratio(prime,lowest[0]-3*lowest[1],lowest[1])
+            gold = minimum_gap_ratio(prime,numerator,denominator)
+            if minimum <= length < gold:
+                limit = {} if until is None else dict(timeout=until - monotonic())
+                if limit and limit["timeout"] <= 0:
+                    raise RuntimeError("The proofs of the near misses take too long")
+                evidence = build(self.rosette_builder, work, computed, lower, **limit)
+                claims.append(rosette_claim(report, dict(evidence, rosette_opened_roots=opened_roots)))
+        return rosette_batch(claims) if claims else ""
+
+    def report_rosettes(self, path, state, report):
+        """The same script, to leave in the very request that hands the report over: a miner has nothing to send, nor
+        to come back for, once its report is accepted (Alex, 24 Dec 2026). Built beside the card. Empty when there is
+        nothing to pay, or when the proofs are not ready within REPORT_ROSETTES_SECONDS, tried once: the next ticket
+        waits for this report. They then follow it at once, beside the card (report_left)."""
+        key = report.request, state.get("report_root")
+        if self.rosette_builder is None or key in self._rosettes_unbuilt or not self._offered_early(path):
+            return ""
+        try:
+            script = self._ready_rosettes(path, report)
+            if script is None:
+                script = self._build_rosettes(state, report, REPORT_ROSETTES_SECONDS)
+                atomic_bytes(self._rosette_path(path), script.encode("ascii"))
+            return script
+        except Exception:  # whatever stops them, the report leaves
+            self._rosettes_unbuilt.add(key)
+            return ""
+
+    def _ready_rosettes(self, path, report):
+        """The proofs already built for this report; None when they are not."""
+        prepared = self._rosette_path(path)
+        if prepared.is_symlink() or not prepared.is_file():
+            return None
+        raw = prepared.read_bytes()
+        return self._retained_rosette_script(raw, report) if raw else ""
+
+    def report_left(self, path, state, report, *, kept):
+        """Its report is accepted. kept: the node keeps its near misses too, nothing is left to send. Else their proofs
+        were late, or the node is an older one: they follow at once, in the background, not at the next look of a
+        miner that may be switched off by then. The node holds the report by now: nothing here may stop what follows."""
+        if kept:
+            with self._files:
+                self._rosettes_handed[report.request, state.get("report_root")] = None
+            return
+        try:
+            self._handover_rosettes(path, state, report, None)
+        except Exception:
+            pass  # offered again at its audit, as before
+
     def _offer_rosettes(self, path, state, report, head, detailed, *, handover=False):
         prepared = self._rosette_path(path)
         if prepared.is_symlink():
@@ -894,30 +974,7 @@ class CompactAuditHandoff:
         if not prepared.is_file() or (path.suffix != ".json" and not prepared.stat().st_size):
             if path.suffix == ".json" and not self._offered_early(path) and not detailed.is_file():
                 return
-            # The exact generation may survive under network-report-<root>.json
-            # even if a newer ticket has replaced the unversioned report.
-            _, body = self.cycle._retained_report(state["ticket"], state["report_root"])
-            computed = body["computed"]
-            start, end = int(computed["start"]), int(computed["end"])
-            numerator, denominator = int(body["target_numerator"]), int(body["target_denominator"])
-            # The chain judges them with the target of the block that takes the report, not known yet: every gap that
-            # any target may still pay is handed over, and the node keeps those of that block (_below_window). Once the
-            # target of the start of the ticket judges them, it is the sealed one: every near miss lies under it.
-            lowest = min((numerator, denominator), GOLD_FLOOR, key=lambda target: Fraction(*target))
-            work = dict(ticket=state["ticket"], start=str(start), length=str(end-start))
-            claims = []
-            opened_roots = ((state["rosette_root"], state["gold_membership_root"])
-                            if state.get("gold_membership_root") is not None else None)
-            for gap in computed["best"]:
-                lower = gap["lower_prime"]
-                prime, length = int(lower), int(gap["gap"])
-                minimum = minimum_gap_ratio(prime,lowest[0]-3*lowest[1],lowest[1])
-                gold = minimum_gap_ratio(prime,numerator,denominator)
-                if minimum <= length < gold:
-                    evidence = build(self.rosette_builder, work, computed,lower)
-                    claims.append(rosette_claim(report, dict(evidence, rosette_opened_roots=opened_roots)))
-            script = rosette_batch(claims) if claims else ""
-            atomic_bytes(prepared, script.encode("ascii"))
+            atomic_bytes(prepared, self._build_rosettes(state, report).encode("ascii"))
         with prepared.open("rb") as stream:
             raw = stream.read(2 * MAX_GOLD_SCRIPT_BYTES + 1)
         if len(raw) > 2 * MAX_GOLD_SCRIPT_BYTES:
@@ -1452,7 +1509,7 @@ class CompactAuditHandoff:
         reports for a whole ticket (trial essai144-g, 24 Dec 2026). Returns the audits taken here, each one held."""
         from autonomous_rounds import Slot
         kept, idle, warned = [], 1.0, False
-        self._in_hand = frozenset(audit_place(audit) for audit in first if isinstance(audit, Slot))
+        places = {audit_place(audit) for audit in first if isinstance(audit, Slot)}
         try:
             while not cancelled():
                 self._sleep_until_requested(idle * uniform(0.85, 1.15), cancelled)
@@ -1460,13 +1517,32 @@ class CompactAuditHandoff:
                     break
                 idle = 1.0 if self._head_new else min(60.0, idle * 2)
                 self._head_new = False
+                held = self._held(first)
+                self._in_hand = frozenset(audit_place(audit) for audit in held if isinstance(audit, Slot))
+                still = self._held(kept)
+                self._extra_in_hand.difference_update(audit_place(audit) for audit in kept if audit not in still)
+                kept = still
                 with self._lookup_lock:
-                    # With those of an earlier look that ended late, still to compute.
-                    self._take_audits = max(0, limit - len(first) - len(self._extra_in_hand))
+                    # Only what this card really holds takes a place: an audit it was refused, or lost since, left one
+                    # empty for the whole ticket (Astra, report 7, 24 Dec 2026). With those of an earlier look that
+                    # ended late, still to compute.
+                    self._take_audits = max(0, limit - len(held) - len(self._extra_in_hand))
                 try:
                     for audit in self.open_audit_round(self.cycle._ready_head()):
-                        if isinstance(audit, Slot) and self.autonomous.take_ahead(self, audit):
-                            self._extra_in_hand.add(audit_place(audit))
+                        if not isinstance(audit, Slot):
+                            continue
+                        place = audit_place(audit)
+                        with self._lookup_lock:
+                            if place in places and cancelled():
+                                continue  # the ticket ended: its card may be computing this very one (still_wanted)
+                            self._extra_in_hand.add(place)
+                        taken = False
+                        try:
+                            taken = self.autonomous.take_ahead(self, audit)
+                        finally:
+                            if not taken:
+                                self._extra_in_hand.discard(place)
+                        if taken:
                             kept.append(audit)
                             idle = 1.0
                     if self._round_reached:
@@ -1480,12 +1556,62 @@ class CompactAuditHandoff:
                         warned = True
         finally:
             self._in_hand = frozenset()
-        return tuple(kept)
+        return self._not_given_back(kept)
 
     def search_over(self):
         """The ticket is computed: the look under way ends now, not at the end of its wait."""
         self.card_searching = False
         self._lookup_wake.set()
+
+    def search_begins(self):
+        self.card_searching, self.ticket_ending = True, False
+        self._given_back.clear()
+
+    def look_again(self):
+        """The ticket ends within seconds: one more look, for a card that is free soon."""
+        self._lookup_wake.set()
+
+    def _for_now(self, audits):
+        """In the middle of a ticket a card leaves the late audits to the cards free before it (LATE_SECONDS), and those it
+        gave back. Before it signs for what it keeps: a take closes an audit to everybody for TAKE_HOLD_SECONDS."""
+        from autonomous_rounds import _mid_ticket
+        if not _mid_ticket(self):
+            return audits
+        return tuple(audit for audit in audits if not audit.late and audit_place(audit) not in self._given_back)
+
+    def gave_back(self, audit):
+        """Its door called this audit late (_keep_ahead): not asked for again as the ticket ends, a look may take it."""
+        self._given_back.add(audit_place(audit))
+
+    def _not_given_back(self, audits):
+        from autonomous_rounds import Slot
+        return tuple(audit for audit in audits if not isinstance(audit, Slot)
+                     or audit_place(audit) not in self._given_back or self.autonomous.holds(self, audit))
+
+    def _held(self, audits):
+        """Those this card may count on: an autonomous audit only while its door's yes is kept (take_ahead)."""
+        from autonomous_rounds import Slot
+        return [audit for audit in audits if self.autonomous is None or not isinstance(audit, Slot)
+                or self.autonomous.holds(self, audit)]
+
+    def still_wanted(self, audits, limit):
+        """The audits of the lookup before the ticket to compute after it: those held, then the others where the looks of
+        the ticket left a place empty. Never one that a look has taken since: it is computed with the extra ones."""
+        from autonomous_rounds import Slot
+        audits = self._not_given_back(audits)
+        held = self._held(audits)
+        with self._lookup_lock:
+            extra = set(self._extra_in_hand)
+        kept, room = [], limit - len(held) - len(extra)
+        for audit in audits:
+            if isinstance(audit, Slot) and audit_place(audit) in extra:
+                continue
+            if not any(audit is one for one in held):
+                if room <= 0:
+                    continue
+                room -= 1
+            kept.append(audit)
+        return tuple(kept)
 
     def extra_done(self, audits):
         self._extra_in_hand.difference_update(map(audit_place, audits))
@@ -1985,6 +2111,11 @@ class CompactAuditHandoff:
         card = getattr(self.client, "worker", 0)
         if card:
             body["worker"] = card  # voie B: this card asks for its own audits; the number is signed with the request
+        if (self.card_searching and not self._take_audits and card < AHEAD_WORKERS
+                and workers_active(self.client.genesis, time())):
+            # A full card only follows its own reports: under its second number, its node looks for no audit. A node of
+            # Beta 146 reads the same number as another card's and answers as before.
+            body["worker"] = card + AHEAD_WORKERS
         # The reply to an opened Gold can assign a job to this card before anything is signed: a withdrawn lookup must
         # not ask. An autonomous audit is only offered. The node is still told of this miner's reports while its card
         # computes: that hands their rosettes over (bench zero-doublon41) and retires the settled ones.
@@ -2124,7 +2255,7 @@ class CompactAuditHandoff:
                     if self._in_hand or self._extra_in_hand:
                         taken = tuple(task for task in taken if audit_place(task) not in self._in_hand
                                       and audit_place(task) not in self._extra_in_hand)
-                    taken = taken[:max(0, self._take_audits - len(jobs))]
+                    taken = self._for_now(taken)[:max(0, self._take_audits - len(jobs))]
                     if taken and not self._begin_take():
                         taken, self._left_audits = (), True  # the ticket began while these were being checked
                     jobs.extend(taken)

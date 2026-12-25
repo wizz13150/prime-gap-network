@@ -4,6 +4,7 @@ from incident_work_views import atlas
 
 DOMAIN = [str(2**67), str(2**95), True]
 ACTIVE = ['149999999975000000000', '150000002525000000000', False]
+NARROW = ['150000000999000000000', '150000001101000000000', False]
 
 
 class Framing(unittest.TestCase):
@@ -16,6 +17,7 @@ class Framing(unittest.TestCase):
                 self.assertEqual(frame['reply'], DOMAIN if mode == 'after' else ACTIVE)
                 self.assertEqual(frame['focused'], ACTIVE)
                 self.assertEqual(frame['inside'], ACTIVE)
+                self.assertEqual(frame['narrow'], NARROW)
                 self.assertNotEqual(frame['manual'], ACTIVE)
 
     def test_user_zoom_wins_until_explicit_active_area(self):

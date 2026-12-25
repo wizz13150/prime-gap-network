@@ -49,7 +49,7 @@ from gold_audit_proof import GoldReport
 from gold_chain_rules import rules_for
 from horizon_gold_proof import canonical_hex
 from relay_open_audits import SETTLE_DEPTH
-from self_reservations import SelfReservation
+from self_reservations import SelfReservation, reading
 from light_gateway import (ActorOrRoundNotAssigned, CoreObservationError, DECIMAL, HeadChanged, InvalidScope, SCRIPT,
                            TicketPlanInactive, _hash, _validate_signature)
 from work_relay import MAX_PIECE, STALE
@@ -317,7 +317,8 @@ class ReportKind:
             # Only the durable row can still attest that this exact reservation is live.
             return
         try:
-            piece = encode_report(self.gateway.genesis, payload)
+            # Its near misses travel as pieces of their own (EarlyRosetteKind).
+            piece = encode_report(self.gateway.genesis, {key: payload[key] for key in payload if key != "rosettes"})
         except (TypeError, ValueError):
             return
         if len(piece) > MAX_REPORT_BYTES or type(payload) is not dict or not _hash(payload.get("head_hash")):
@@ -368,7 +369,7 @@ class ReportKind:
                             AND (d.deadline>? OR d.request_id IN (SELECT value FROM json_each(?)))"""
             params = (_MAX_SCRIPT, int(self.clock()), json.dumps(list(audited_reports(g) or ())), *params)
         try:
-            with closing(sqlite3.connect(g.gold_settlement.database, timeout=0.2)) as db:
+            with reading(g.gold_settlement.database, timeout=0.2) as db:
                 rows = db.execute(f"""SELECT r.plan_anchor,r.round,r.actor_script,r.count_root,r.scientific_root,
                         r.signature,a.proof{ack}{deposit} FROM compact_gold_reports r LEFT JOIN compact_gold_assignments a
                         USING(genesis,request_id){acks}{deposits} WHERE r.genesis=? AND r.parent=?
@@ -460,7 +461,7 @@ class AuditKind:
         g, relay = self.gateway, self.audits
         now = int(self.clock())
         try:
-            with closing(sqlite3.connect(relay.database, timeout=0.2)) as db:
+            with reading(relay.database, timeout=0.2) as db:
                 rows = db.execute("""SELECT job,owner_signature FROM compact_gold_audit_slots
                     WHERE genesis=? AND answer IS NULL ORDER BY rowid DESC LIMIT ?""",
                     (g.genesis, HELD_AUDITS)).fetchall()

@@ -36,7 +36,7 @@ struct View : QObject {
    void setText(QString s){errors.append(s);}
  };
  // The Graph mode of tab 02 (16 Dec 2026), off here: this case is about the renderer.
- struct Toggle {void setEnabled(bool){} bool isChecked()const{return false;}};
+ struct Toggle {void setEnabled(bool){} bool isChecked()const{return true;}};
  struct Series {void reset(){} void publish(const QJsonObject&){} void observe(const QString&,int){}};
  struct Impl {
    bool ready=false, warming=false, reset=true;
@@ -47,18 +47,22 @@ struct View : QObject {
    QString hash;
    qint64 height=0;
    Series series;
-   Toggle* graph=nullptr;
+   Toggle* animation=nullptr;
+   bool graphShown()const{return animation&&!animation->isChecked();}
+   void showGraph(){}
+   void arrangeLine(const View&){}
  };
  Surface renderer;
  Label label;
  Button button;
+ Toggle animation;
  Impl context;
  Impl* impl_=&context;
  int renders=0;
  bool visible=false;
  bool isVisible()const{return visible;}
  View(){
-    impl_->surface=&renderer;impl_->previewButton=&button;impl_->status=&label;
+    impl_->surface=&renderer;impl_->previewButton=&button;impl_->status=&label;impl_->animation=&animation;
     //@connect
     renderer.setup();
  }

@@ -123,7 +123,7 @@ struct Assistant {
     }
     template <typename Widget> Widget* find(const char* objectName) const
     {
-        auto* widget = static_cast<Widget*>(card->findChild<QWidget*>(objectName)); // not every class has Q_OBJECT
+        auto* widget = dynamic_cast<Widget*>(card->findChild<QObject*>(objectName));
         must(widget != nullptr, std::string("widget ") + objectName);
         return widget;
     }
@@ -229,7 +229,7 @@ void names()
     a.toPage(2);
     need(a.name->maxLength() == 48 && a.name->validator(), "the field has the rules of the profile");
     need(!a.publish->isEnabled() && !a.publish->isChecked(), "nothing to publish without a name");
-    need(a.text("pgn-first-run-publish-text").contains("Publishing is your choice"), "the choice is written before any name");
+    need(a.text("pgn-first-run-publish-text").contains("permanent"), "the permanence is written before any choice");
     a.type("Wizz*31?");
     need(a.name->text() == "Wizz31", "forbidden characters are refused as they are typed");
     a.type(QString(60, 'a'));
@@ -240,14 +240,14 @@ void names()
     // and its sentence says what will happen.
     need(a.publish->isEnabled() && a.publish->isChecked(), "a typed name is published by default");
     need(a.card->answers().name == "Wizz_31" && a.card->answers().publishName, "the name goes out with no extra step");
-    need(a.text("pgn-first-run-publish-text").contains("Wizz_31") && a.text("pgn-first-run-publish-text").contains("change it later in PROFILE") &&
-         a.text("pgn-first-run-publish-text").contains("no other miner"), "the sentence names the name, says it can change and is checked first");
+    need(a.text("pgn-first-run-publish-text").contains("Wizz_31") && a.text("pgn-first-run-publish-text").contains("for good") &&
+         a.text("pgn-first-run-publish-text").contains("no other miner"), "the sentence names the name, its permanence and the uniqueness check");
     need(a.publish->accessibleDescription() == a.text("pgn-first-run-publish-text"), "screen readers hear the same sentence");
     // Unticking is respected: the name then stays on this computer.
     a.publish->click();
     need(!a.card->answers().publishName, "unticking keeps the name local");
-    need(a.text("pgn-first-run-publish-text").contains("change it later in PROFILE") && a.text("pgn-first-run-publish-text").contains("this computer only"),
-         "the unticked box says what happens: local, and a published name can change");
+    need(a.text("pgn-first-run-publish-text").contains("for good") && a.text("pgn-first-run-publish-text").contains("this computer only"),
+         "the unticked box says what happens: local, and publishing is permanent");
     // An invalid name is said in words, is not kept, and withdraws the agreement.
     a.type(" - ");
     need(a.text("pgn-first-run-name-state").startsWith("Not valid") && a.text("pgn-first-run-name-state").contains("will not be saved"),

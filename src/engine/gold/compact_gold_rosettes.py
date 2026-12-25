@@ -23,6 +23,7 @@ from horizon_gold_proof import canonical_hex, compact
 from horizon_gold_publications import Reader
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _wire
 from relay_open_audits import SETTLE_DEPTH as _KEEP_DEPTH
+from self_reservations import reading
 
 # One new confirmation head per tip plus one older head to catch up after
 # downtime. Queue scheduling never determines eligibility or payment.
@@ -488,48 +489,14 @@ class CompactGoldRosettes:
             entries = rosette_entries(script)
         except ValueError:
             raise InvalidScope("Rosette claim rejected at the selected Gold tip") from None
-        genesis, now = self.gateway.genesis, int(self.clock())
+        now = int(self.clock())
         requests = sorted({key[0][::-1].hex() for key, _ in entries})
         refused = InvalidScope("Rosette claim rejected at the selected Gold tip")
         try:
             with closing(sqlite3.connect(self.database, timeout=30, isolation_level=None)) as db:
                 db.execute("BEGIN IMMEDIATE")  # the bounds and the insertion in one writer (Astra, point a)
                 try:
-                    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
-                                     AND name='compact_gold_reports'""").fetchone() is None:
-                        raise refused
-                    for request in requests:
-                        if db.execute("SELECT 1 FROM compact_gold_reports WHERE genesis=? AND request_id=?",
-                                      (genesis, request)).fetchone() is None:
-                            raise refused  # not a report held here: nothing is kept for a stranger
-                    held = {}
-                    for request, wire in db.execute(f"""SELECT request, entry FROM compact_gold_rosette_early
-                                                        WHERE genesis=? AND request IN ({",".join("?" * len(requests))})""",
-                                                    (genesis, *requests)):
-                        held.setdefault(request, []).append(wire)
-                    keys = {request: {_key_or_none(wire) for wire in wires} for request, wires in held.items()}
-                    added = []
-                    for key, wire in entries:
-                        request = key[0][::-1].hex()
-                        if key in keys.setdefault(request, set()):
-                            continue  # one claim per near miss: a second encoding never waits beside the first
-                        keys[request].add(key)
-                        held.setdefault(request, []).append(wire)
-                        added.append((request, wire))
-
-                    def full():
-                        count, size = db.execute("""SELECT COUNT(*), COALESCE(SUM(LENGTH(entry)),0)
-                            FROM compact_gold_rosette_early WHERE genesis=?""", (genesis,)).fetchone()
-                        return count + len(added) > MAX_EARLY or size + sum(len(w) for _, w in added) > MAX_EARLY_BYTES
-
-                    if full():
-                        db.execute("DELETE FROM compact_gold_rosette_early WHERE genesis=? AND received<?",
-                                   (genesis, now - _EARLY_FORGOTTEN))
-                    if full() or any(sum(map(len, wires)) > MAX_EARLY_REPORT_BYTES for wires in held.values()):
-                        raise refused
-                    for request, wire in added:
-                        db.execute("INSERT OR IGNORE INTO compact_gold_rosette_early VALUES (?,?,?,?)",
-                                   (genesis, request, wire, now))
+                    added = self._add_early(db, requests, entries, now, refused)
                     db.execute("COMMIT")
                 except BaseException:
                     db.execute("ROLLBACK")
@@ -538,6 +505,65 @@ class CompactGoldRosettes:
             raise CoreObservationError("Gold rosette claim queue is unavailable") from error
         self.early_revision += bool(added)
         return requests
+
+    def keep_with_report(self, db, request, script):
+        """Keep the near misses that came in the same request as their report, in the transaction that stores it: a
+        report this node has accepted never waits for its miner again (bench banc144-4hc, 24 Dec 2026, plage 96: the
+        PC went off 79 s after its ticket, and ten rosettes waited 40 minutes for it to come back). Core judges them
+        once a block carries the audit (_ripen). Returns how many wait here, 0 when they cannot be kept: the report is
+        never refused for them, and its miner hands them over by the ordinary way."""
+        try:
+            entries = rosette_entries(script)
+        except ValueError:
+            return 0
+        if any(key[0][::-1].hex() != request for key, _ in entries):
+            return 0
+        refused = InvalidScope("No room for the near misses of this report")
+        try:
+            self._add_early(db, [request], entries, int(self.clock()), refused)
+        except InvalidScope:
+            return 0
+        return len(entries)
+
+    def _add_early(self, db, requests, entries, now, refused):
+        """The bounded insertion itself, inside the caller's transaction. No near miss is written when it raises refused."""
+        genesis = self.gateway.genesis
+        if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                         AND name='compact_gold_reports'""").fetchone() is None:
+            raise refused
+        for request in requests:
+            if db.execute("SELECT 1 FROM compact_gold_reports WHERE genesis=? AND request_id=?",
+                          (genesis, request)).fetchone() is None:
+                raise refused  # not a report held here: nothing is kept for a stranger
+        held = {}
+        for request, wire in db.execute(f"""SELECT request, entry FROM compact_gold_rosette_early
+                                            WHERE genesis=? AND request IN ({",".join("?" * len(requests))})""",
+                                        (genesis, *requests)):
+            held.setdefault(request, []).append(wire)
+        keys = {request: {_key_or_none(wire) for wire in wires} for request, wires in held.items()}
+        added = []
+        for key, wire in entries:
+            request = key[0][::-1].hex()
+            if key in keys.setdefault(request, set()):
+                continue  # one claim per near miss: a second encoding never waits beside the first
+            keys[request].add(key)
+            held.setdefault(request, []).append(wire)
+            added.append((request, wire))
+
+        def full():
+            count, size = db.execute("""SELECT COUNT(*), COALESCE(SUM(LENGTH(entry)),0)
+                FROM compact_gold_rosette_early WHERE genesis=?""", (genesis,)).fetchone()
+            return count + len(added) > MAX_EARLY or size + sum(len(w) for _, w in added) > MAX_EARLY_BYTES
+
+        if full():
+            db.execute("DELETE FROM compact_gold_rosette_early WHERE genesis=? AND received<?",
+                       (genesis, now - _EARLY_FORGOTTEN))
+        if full() or any(sum(map(len, wires)) > MAX_EARLY_REPORT_BYTES for wires in held.values()):
+            raise refused
+        for request, wire in added:
+            db.execute("INSERT OR IGNORE INTO compact_gold_rosette_early VALUES (?,?,?,?)",
+                       (genesis, request, wire, now))
+        return added
 
     # A claim waiting for its audit travels too (Alex, 23 Dec 2026: the rosettes of a report not audited yet showed at
     # the node of its miner alone). Core cannot judge it before the audit's block, but its place in the report can be
@@ -632,7 +658,7 @@ class CompactGoldRosettes:
         A node cut off for an hour archives the report before it sees that block: its owner is read there then."""
         from ticket_intent import _id, _script, _tagged_hash
         genesis, audited = self.gateway.genesis, {}
-        with closing(sqlite3.connect(self.database)) as db:
+        with reading(self.database) as db:
             archived = db.execute("SELECT 1 FROM sqlite_master WHERE name='expired_gold_reports'").fetchone()
             # In one row: a question a request keeps this thread waiting among busy ones (autonomous_rounds._staged).
             (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,owner)) FROM (
@@ -720,7 +746,7 @@ class CompactGoldRosettes:
         if self._ripened == head:
             return
         genesis = self.gateway.genesis
-        with closing(sqlite3.connect(self.database)) as db:
+        with reading(self.database) as db:
             requests = [request for request, in db.execute(
                 """SELECT request FROM compact_gold_rosette_early WHERE genesis=?
                    GROUP BY request ORDER BY MIN(rowid)""", (genesis,))]
@@ -833,7 +859,7 @@ class CompactGoldRosettes:
         after = self._swept[1]
         if after is None:
             return False
-        with closing(sqlite3.connect(self.database)) as db:
+        with reading(self.database) as db:
             rows = db.execute("""SELECT rowid,gap,entry FROM compact_gold_rosette_claims NOT INDEXED
                                  WHERE genesis=? AND rowid>? ORDER BY rowid LIMIT ?""",
                               (genesis, after, _SWEEP)).fetchall()

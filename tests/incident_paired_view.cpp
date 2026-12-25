@@ -11,11 +11,13 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <iostream>
+#include <stdexcept>
 
 namespace pgn::app { bool computerOffline(){return false;} }
 namespace pgn::ui { void presentBenchmarkResources(QWidget*,const FrontierResourceTelemetrySnapshot&){} }
 namespace pgn::diagnostics { void recordEvent(QString,QJsonObject){} }
 
+/* PACKET */
 /* GAPS */
 namespace {
 const QString gpu="GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
@@ -27,6 +29,8 @@ struct Signals {
     bool requested()const{return wanted;}
     bool reconnecting()const{return lost;}
     bool stopping()const{return false;}
+    bool draining()const{return false;}
+    bool canDrain()const{return false;}
     bool restarting()const{return false;}
     bool preparing()const{return false;}
     bool running()const{return wanted&&!lost;}
@@ -34,6 +38,10 @@ struct Signals {
     std::function<void()> onStarted,onMessage,onStopping;
     std::function<void(int)> onReconnecting;
     std::function<void(const QJsonObject&)> onObservation;
+};
+struct UnusedCardWorkers {
+    void rememberAttached(const QString&) { throw std::logic_error("paired selection reached the local workers"); }
+    QString start(const QString&,int) { throw std::logic_error("paired selection started a local worker"); }
 };
 struct NoFirstStart{
     bool pending()const{return false;}
@@ -73,6 +81,9 @@ QJsonObject simulate(bool firstTelemetry){
     /* DESK */
     };
     int commands=0;
+    const bool cardWorkersLive=!paired;
+    UnusedCardWorkers localCards;
+    auto* cardWorkers=&localCards;
     auto hardware=[&](QJsonObject value,QString error=QString{}){
         const bool remotelyConfigured=true;
         /* INVENTORY */
@@ -109,6 +120,7 @@ QJsonObject simulate(bool firstTelemetry){
         const auto cards=pgn->property("miningCardStates").toList();
         const auto controls=canvas->property("pgn_controlled_source_devices").toStringList();
         result.insert(name,QJsonObject{{"phase",visible.value("phase")},{"message",visible.value("status")},
+            {"startup_step",ticketProgressRail->property("pgn_mining_startup").toJsonObject()},
             {"device",frame.value("source_device")},{"position",frame.value("positions")},
             {"ticket",frame.value("ticket_id")},{"cards",QJsonArray::fromVariantList(cards)},
             {"selected",QJsonArray::fromStringList(controls)},{"rates",pgn::ui::miningDeviceRates(canvas)},

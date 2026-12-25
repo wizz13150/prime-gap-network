@@ -52,7 +52,7 @@ from open_gold_audits import (OpenGoldAuditError, OpenGoldAuditOpening, OpenRece
                               place_from_wire, place_wire, qualify, qualify_autonomous, reports_in_block,
                               ticket_subject)
 from relay_gold import decode_piece, encode_piece
-from self_reservations import WORKERS, SelfReservation, workers_active
+from self_reservations import AHEAD_WORKERS, WORKERS, SelfReservation, kept_reads, workers_active
 from work_relay import STALE
 
 OPENING, ANSWER, RECEIPT = "open-opening", "open-answer", "open-receipt"
@@ -127,6 +127,7 @@ def open_audit_route(gateway, action, payload):
             or ("worker" in payload and (action != "work" or type(card) is not int or not 0 < card < WORKERS
                                          or not workers_active(gateway.genesis, int(time.time()))))):
         raise InvalidScope("Expected an exact open audit request")
+    full, card = card >= AHEAD_WORKERS, card % AHEAD_WORKERS  # its second number: it only follows its own reports
     actor = payload["actor"]
     if type(actor) is not str or SCRIPT.fullmatch(actor) is None:
         raise InvalidScope("Expected a canonical actor script")
@@ -152,7 +153,7 @@ def open_audit_route(gateway, action, payload):
             from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET
             # A historical job already contains both slots. Preserve the old
             # wire response when there are no autonomous reports to process.
-            capacity = AUDIT_SLOTS_PER_TICKET - (2 if result["answer"] else 0)
+            capacity = 0 if full else AUDIT_SLOTS_PER_TICKET - (2 if result["answer"] else 0)
             reading = service.autonomous.reading(head["head_hash"])  # before the offers: read meanwhile, asked once more
             offers = service.autonomous.offers(actor, head["head_hash"], capacity, card)
             if reading and not offers:
@@ -2014,15 +2015,16 @@ class OpenAuditService:
             return None
 
     def _run(self):
-        while not self._stop.is_set():
-            try:
-                self.step()
-            except Exception:
-                self.stats["errors"] += 1
-            # A new tip wakes the next turn at once (LightGateway.watch_head): course zero-doublon52 saw a block read
-            # up to 1 s plus a turn after it came, and an answer of that block refused meanwhile.
-            self._wake.wait(1.0)
-            self._wake.clear()
+        with kept_reads():
+            while not self._stop.is_set():
+                try:
+                    self.step()
+                except Exception:
+                    self.stats["errors"] += 1
+                # A new tip wakes the next turn at once (LightGateway.watch_head): course zero-doublon52 saw a block read
+                # up to 1 s plus a turn after it came, and an answer of that block refused meanwhile.
+                self._wake.wait(1.0)
+                self._wake.clear()
 
     def start(self):
         self._stop.clear()

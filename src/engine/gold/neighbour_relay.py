@@ -30,6 +30,7 @@ import threading
 from time import monotonic
 
 from active_frontier import from_wire
+from self_reservations import kept_reads
 from work_relay import CONTROL_KINDS, EXCHANGE_LIFETIME, STALE, WorkRelay
 
 
@@ -324,12 +325,13 @@ class NeighbourRelay:
         self.relay.flush()
 
     def _run(self, turn):
-        while not self._stop.is_set():
-            try:
-                turn()
-            except Exception:
-                self.stats["errors"] += 1
-                self._stop.wait(.2)
+        with kept_reads():
+            while not self._stop.is_set():
+                try:
+                    turn()
+                except Exception:
+                    self.stats["errors"] += 1
+                    self._stop.wait(.2)
 
     def start(self):
         self._stop.clear()

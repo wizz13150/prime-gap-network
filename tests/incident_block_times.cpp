@@ -1,5 +1,7 @@
 #include "ui/network_work_view.h"
 #include <QJsonDocument>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <iostream>
 
 namespace {
@@ -48,12 +50,13 @@ QJsonObject test(bool late, bool mismatch=false)
     view.resize(1200,850);
     view.show();
     const auto pump=[](){ for(int n=0;n<4;++n) QApplication::processEvents(); };
+    auto* refresh = dynamic_cast<QPushButton*>(view.findChild<QObject*>("pgn-work-refresh"));
+    auto* table = dynamic_cast<QTableWidget*>(view.findChild<QObject*>("pgn-network-ticket-table"));
+    if (!refresh || !table) std::exit(3);
+    // Read through the production action. Showing the view queues its own refresh.
+    refresh->click();
     pump();
-    auto table = view.findChild<QTableWidget *>("pgn-network-ticket-table");
-    auto refresh = view.findChild<QPushButton *>("pgn-work-refresh");
-    if (!refresh) for (auto *button : view.findChildren<QPushButton *>())
-        if (button->text()=="Refresh") refresh=button;
-    if (!refresh || !table || table->rowCount()!=20) std::exit(3);
+    if (table->rowCount()!=20) std::exit(3);
     const auto date=[](qint64 seconds) {
         return QDateTime::fromSecsSinceEpoch(seconds).toString("yyyy-MM-dd HH:mm");
     };
@@ -107,15 +110,13 @@ QJsonObject staleDetail()
               });
     view.resize(1200,850);view.show();
     const auto pump=[](){for(int n=0;n<4;++n) QApplication::processEvents();};
-    pump();
-    auto* refresh=view.findChild<QPushButton *>("pgn-work-refresh");
-    if(!refresh)for(auto* button:view.findChildren<QPushButton *>())
-        if(button->text()=="Refresh")refresh=button;
+    auto* refresh=dynamic_cast<QPushButton*>(view.findChild<QObject*>("pgn-work-refresh"));
     if(!refresh)std::exit(4);
+    refresh->click();pump();
     auto selected=[&](){return view.property("pgn_selected_ticket_evidence").toJsonObject()
                              .value("bestblockhash").toString();};
     // The tab opens with no ticket selected (Alex): the reader picks one.
-    auto* table=view.findChild<QTableWidget *>("pgn-network-ticket-table");
+    auto* table=dynamic_cast<QTableWidget*>(view.findChild<QObject*>("pgn-network-ticket-table"));
     if(!table||!table->rowCount())std::exit(6);
     table->selectRow(0);pump();
     QJsonObject result{{"before",selected()}};
@@ -138,6 +139,13 @@ QJsonObject staleDetail()
 int main(int argc,char **argv)
 {
     QApplication app(argc,argv);
+    QTemporaryDir settings;
+    if (!settings.isValid()) return 7;
+    app.setOrganizationName("Isolated");
+    app.setApplicationName("NetworkBlockTimes");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
     const QJsonObject observations{{"cached",test(false)},{"late",test(true)},
                                    {"mismatch",test(false,true)},{"thin",staleDetail()}};
     std::cout << QJsonDocument(observations).toJson(QJsonDocument::Compact).toStdString();

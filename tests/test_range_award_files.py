@@ -13,7 +13,7 @@ import unittest
 import zipfile
 
 P = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(P / "tools"), str(P / "src/engine/runtime_host"), str(P / "src/protocol"), str(P / "tests")]
+sys.path[:0] = [str(P / "tools"), str(P / "src/engine/runtime_host"), str(P / "src/protocol"), str(P / "src/engine/gold"), str(P / "tests")]
 import horizon_range_awards as files
 import horizon_result_export
 from horizon_gold_proof import compact, push

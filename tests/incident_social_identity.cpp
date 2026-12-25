@@ -2,6 +2,7 @@
 #include "ui/social_view.h"
 #include "social/social_drafts.h"
 #include "ui/render/horizon_notification_dot.h"
+#include "ui/render/primary_tab_light.h"
 #include "ui/render/mining_status_button.h"
 #include <QApplication>
 #include <QDir>
@@ -37,6 +38,7 @@ QJsonArray tabs(){
         const auto image=[&]{
             const qreal factor=socialButton->devicePixelRatioF();
             QImage pixels(socialButton->size()*factor,QImage::Format_ARGB32_Premultiplied);
+            require(!pixels.isNull(),"Social tab image unavailable");
             pixels.setDevicePixelRatio(factor);
             pixels.fill(Qt::transparent);
             socialButton->render(&pixels);
@@ -96,13 +98,15 @@ QJsonObject drafts(bool legacy){
     pgn::ui::SocialView view(path,services);
     view.setIdentity(a);
     view.selectSection(Section::Chat);
-    auto* body=view.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");
-    auto* rooms=view.findChild<QListWidget*>("pgn-social-chat-channels");
-    auto* send=view.findChild<QPushButton*>("pgn-social-send-0");
+    auto* body=dynamic_cast<QPlainTextEdit*>(view.findChild<QObject*>("pgn-social-draft-body-0"));
+    auto* rooms=dynamic_cast<QListWidget*>(view.findChild<QObject*>("pgn-social-chat-channels"));
+    auto* send=dynamic_cast<QPushButton*>(view.findChild<QObject*>("pgn-social-send-0"));
     require(body&&rooms&&rooms->count()==2&&send,"Missing chat controls");
     auto choose=[&](int row){
         rooms->setCurrentRow(row);
-        require(QMetaObject::invokeMethod(rooms,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,rooms->item(row))),"Room click failed");
+        auto* room=rooms->item(row);
+        require(room,"Missing chat room");
+        require(QMetaObject::invokeMethod(rooms,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,room)),"Room click failed");
     };
     QJsonObject stages;
     const auto record=[&](QString label){
@@ -147,7 +151,15 @@ int main(int argc,char** argv){
     QThreadPool::globalInstance()->setMaxThreadCount(1);
     if(app.platformName()!="offscreen"||QDir::currentPath()!=QDir::fromNativeSeparators(qEnvironmentVariable("PGN_HORIZON_HOME")))return 2;
     try{
-        QJsonObject out{{"tabs",tabs()},{"new",drafts(false)},{"legacy",drafts(true)}};
+        require(argc<=2,"One social view required");
+        const auto section=argc==2?QString::fromLatin1(argv[1]):QStringLiteral("all");
+        QJsonObject out;
+        if(section=="all"||section=="tabs")out.insert("tabs",tabs());
+        if(section=="all"||section=="drafts"){
+            out.insert("new",drafts(false));
+            out.insert("legacy",drafts(true));
+        }
+        require(!out.isEmpty(),"Unknown social view");
         QThreadPool::globalInstance()->waitForDone();
         std::cout<<QJsonDocument(out).toJson(QJsonDocument::Compact).constData()<<'\n';
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 3;}

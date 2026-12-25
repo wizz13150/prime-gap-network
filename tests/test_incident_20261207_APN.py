@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from incident_native import TESTS, build
+from incident_native import ROOT, TESTS, build
 
 PROBE = r'''
 #include "ui/public_profile_button.h"
@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
                 if (row["state"] == "linked") {
                     social::NameLinkPacket packet;
                     need(social::decodeNameLinkPacket(n.submitted, n.genesis, packet).isEmpty()
-                         && packet.id == row["certificate_id"], "same certificate");
+                         && QJsonValue(packet.id) == row.value("certificate_id"), "same certificate");
                     row["operator_id"] = packet.statement["operator_id"];
                     row["operator_script"] = n.wallet;
                 }
@@ -137,7 +137,9 @@ class PublicName(unittest.TestCase):
             directory = Path(tmp)
             source = directory / "APN.cpp"
             source.write_text(network + PROBE, encoding="utf-8")
-            exe, env = build(source, directory, includes=[TESTS])
+            diagnostics = ROOT / "src/diagnostics"
+            exe, env = build(source, directory, includes=[TESTS],
+                             extra=[diagnostics / "flight_recorder.cpp", diagnostics / "redaction.cpp"])
             result = subprocess.run([exe], cwd=directory, env=env, capture_output=True,
                                     timeout=60, text=True, errors="replace")
             self.assertEqual(result.returncode, 0, result.stderr[-1600:])

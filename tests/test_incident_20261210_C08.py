@@ -22,7 +22,8 @@ class Issued(unittest.TestCase):
         rows[0]["deadline"] = 1797279594
         rows.reverse()
         after = page(1797389000)
-        self.assertEqual(list(after),list(reversed(list(before))))
+        self.assertEqual(list(before), [request(2), request(1), request(0)])
+        self.assertEqual(list(after), [request(2), request(0), request(1)])
         self.assertEqual(after[request(1)],before[request(1)])
         self.assertEqual(after[request(2)],before[request(2)])
         for n,deadline in enumerate((1797279594,1797275994,1797283194)):

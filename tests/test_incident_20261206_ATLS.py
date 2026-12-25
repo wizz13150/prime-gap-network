@@ -1,5 +1,5 @@
 """Public Work answers 502 while the provider certificate is expired."""
-from datetime import timedelta
+from datetime import timedelta, timezone
 from cryptography import x509
 from incident_audits_tls import LocalLink, Reply, gateway, work
 
@@ -11,8 +11,12 @@ class InternalCertificate(LocalLink):
 
         def reverse_proxy():
             cert = x509.load_pem_x509_certificate(upstream)
-            if cert.not_valid_after_utc < self.now:
-                failures.append(cert.not_valid_after_utc)
+            try:
+                expires = cert.not_valid_after_utc
+            except AttributeError:
+                expires = cert.not_valid_after.replace(tzinfo=timezone.utc)
+            if expires < self.now:
+                failures.append(expires)
                 return Reply(502, b"")
             return self.ready()
 

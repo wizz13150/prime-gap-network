@@ -842,6 +842,9 @@ private:
 
     std::map<uint64_t, std::chrono::microseconds> m_next_inv_to_inbounds_per_network_key GUARDED_BY(g_msgproc_mutex);
 
+    /** When the blocks set aside are looked at again (Chainstate::RetryRefusedBlocks). */
+    NodeClock::time_point m_next_refused_blocks_check GUARDED_BY(g_msgproc_mutex){};
+
     /** Number of nodes with fSyncStarted. */
     int nSyncStarted GUARDED_BY(cs_main) = 0;
 
@@ -2922,6 +2925,12 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         // An unverified header cannot create chain work or an index entry.
         // Only the next body can enter validation. Additional linked headers
         // are hints for transporting bodies ahead of that boundary.
+        // Remember what the peer has, as the ordinary path does below and as an
+        // inv does: without it a peer that announces by headers or compact
+        // blocks looked stuck at its first height (synced_headers), and an
+        // outbound one could be dropped as being on an old chain. An unknown
+        // hash is only noted; it counts once its body has been accepted here.
+        WITH_LOCK(cs_main, UpdateBlockAvailability(pfrom.GetId(), headers.back().GetHash()));
         if (!peer.m_pgn_body_window.Empty() || !CanServeWitnesses(peer)) return;
         static constexpr size_t MAX_NATIVE_HEADER_WINDOW{64};
         peer.m_pgn_pending_headers.clear();
@@ -5739,6 +5748,18 @@ bool PeerManagerImpl::SendMessages(CNode& node)
 
     const auto now{NodeClock::now()};
     const auto current_time{GetTime<std::chrono::microseconds>()};
+
+    // A block set aside after refusals without a final verdict comes back by itself. Not on the scheduler: it also
+    // delivers the signals that connecting blocks waits for.
+    if (now >= m_next_refused_blocks_check) {
+        m_next_refused_blocks_check = now + 30s;
+        if (WITH_LOCK(cs_main, return m_chainman.ActiveChainstate().RetryRefusedBlocks())) {
+            BlockValidationState state;
+            if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
+                LogWarning("A block set aside could not be tried again: %s", state.ToString());
+            }
+        }
+    }
 
     const auto native_body_timeout = peer.m_pgn_body_window.Speculative() && !peer.m_pgn_first_body
         ? peer.m_pgn_body_window.SuffixIdleTimeout(peer.m_pgn_first_body_wait, peer.m_pgn_body_service)

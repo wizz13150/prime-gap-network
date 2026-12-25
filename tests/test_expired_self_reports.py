@@ -498,9 +498,11 @@ class Expiry(unittest.TestCase):
         self.now = old.deadline
         client = object.__new__(LightWorkClient)
         client.genesis = CHAIN
+        client._gateways = ("door",)
+        client._preferred = "door"
 
         def local_exchange(gateway, route, payload, head, key):
-            return (self.service.offer(payload) if key == "offer" else self.service.deposit(payload)), None
+            return (self.service.offer(payload) if key == "offer" else self.service.deposit(payload)), "door"
 
         client._door_exchange = local_exchange
         piece, _ = client._door_offer(tickets, self.g.tip, ANCHOR, BOB, lambda msg: sign(BOB, msg), self.now)

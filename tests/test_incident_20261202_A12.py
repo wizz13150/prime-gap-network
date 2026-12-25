@@ -10,6 +10,7 @@ class LocalRecovery(WorkResume):
         client, audit = self.worker.client, self.handoff()
         self.assertFalse(client.door_dialogue)
         status, send = client._status_observation, client._exchange_with_gateway
+        exchange = client._exchange_at
         waits, probes = [], []
 
         def observe(**options):
@@ -21,6 +22,12 @@ class LocalRecovery(WorkResume):
                 return self.status_code(503, "not_ready", method, route, schema, payload)
             return send(method, route, schema, payload)
 
+        def direct(endpoint, method, route, schema, payload):
+            if route == "/v1/owned-ticket-state":
+                self.assertEqual((method, schema), ("POST", "PGN_LIGHT_TICKET_STATE_V1"))
+                return {"taken": False}
+            return exchange(endpoint, method, route, schema, payload)
+
         def publish(*args, **kwargs):
             self.publish(*args, **kwargs)
             if len(self.receipts) == 1:
@@ -29,10 +36,11 @@ class LocalRecovery(WorkResume):
 
         client._status_observation = observe
         client._exchange_with_gateway = post
+        client._exchange_at = direct
         audit.open_audit_round = lambda head: probes.append((head, len(self.retries), len(waits))) or ()
         audit.compute = lambda *a, **kw: self.fail("no audit is available")
         end = perf_counter() + 5
-        with patch.object(fx.cycle, "_wait_to_retry", lambda seconds, stopping: waits.append(seconds)):
+        with patch.object(fx.cycle, "_wait_to_retry", lambda seconds, stopping, woken=None: waits.append(seconds)):
             self.worker.stream_gold_plans(fx.CHAIN, 0, self.engine,
                                           lambda: len(self.receipts) >= 2 or len(waits) > 2 or perf_counter() >= end,
                                           audit_handoff=audit, publish_report=publish)

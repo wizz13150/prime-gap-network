@@ -17,7 +17,11 @@ def source():
     def part(first, stop):
         start = main.index(first)
         return main[start:main.index(stop, start)]
+    packet = part('static QJsonObject miningViewPacket(', 'static void observeMiningGaps(')
+    # Bind the packet producer to the paired feed's signal double.
+    packet = packet.replace('const pgn::app::HorizonLightWorker& worker', 'const auto& worker')
     return ((HERE / 'incident_paired_view.cpp').read_text(encoding='utf-8')
+            .replace('/* PACKET */', packet)
             .replace('/* GAPS */', part('static void observeMiningGaps(', 'struct HorizonRestart'))
             .replace('/* DESK */', part('auto* lightMining=new pgn::ui::HorizonLightMiningPresentation',
                                        '   using Presentation=pgn::ui::HorizonLightMiningPresentation;'))

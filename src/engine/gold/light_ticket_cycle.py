@@ -20,7 +20,8 @@ from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_dialogue import sign_report_release
 from gold_audit_proof import (CountCommitment, EarlyAuditScope, EarlyGoldAudit, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES,
                               publication_receipt_budget, rosette_batch, rosette_claim)
-from gold_publication import MAX_PROOF_HEX, catalogue_evidence_input, sign_publication, validate_gold_candidate
+from gold_publication import (MAX_PROOF_HEX, GoldJournal, catalogue_evidence_input, sign_publication,
+                              validate_gold_candidate)
 from horizon_gold_candidates import combined_scientific_root, iter_gold_candidates, prove_gold_candidate, qualified_gold_frontier
 from horizon_gold_proof import build, canonical_hex, scientific_commitment
 from horizon_report_outbox import ReportOutbox
@@ -1156,6 +1157,8 @@ class LightTicketCycle:
                 if follow_gold_plan:
                     prepared = tuple(audit for audit in prepared
                                      if audit.expires_at is None or audit.expires_at > time())
+                    if extra_looks and hasattr(audit_handoff, "still_wanted"):
+                        prepared = audit_handoff.still_wanted(prepared, AUDIT_SLOTS_PER_TICKET)
                 refused = run_audits(prepared)
                 if not follow_gold_plan and prepared and not stopping() and not self.draining():
                     start_next_lookup()
@@ -1176,8 +1179,10 @@ class LightTicketCycle:
                 try:
                     if prepared_audit is not None:
                         taken, prepared_audit = prepared_audit.result(), None
-                        run_audits(tuple(audit for audit in taken
-                                         if audit.expires_at is None or audit.expires_at > time()))
+                        taken = tuple(audit for audit in taken if audit.expires_at is None or audit.expires_at > time())
+                        if extra_looks and hasattr(audit_handoff, "still_wanted"):
+                            taken = audit_handoff.still_wanted(taken, AUDIT_SLOTS_PER_TICKET)
+                        run_audits(taken)
                     while extra_looks and not stopping():
                         run_extra_audits()
                         if extra_looks:
@@ -1308,8 +1313,11 @@ class LightTicketCycle:
                         network.submit(replace_if_lost, next_preparation[0])
                     # Ask the relays for the next ticket's audits now too, while the GPU still
                     # searches, so that the answer is in when the next ticket is ready.
+                    audit_handoff.ticket_ending = True  # an audit taken from now on is computed at once
                     if prepared_audit is None or not prepared_audit.done():
                         early_lookup = audit_handoff.request_lookup()
+                    elif extra_looks and hasattr(audit_handoff, "look_again"):
+                        audit_handoff.look_again()
 
                 def start_closing_check(*, early=False):
                     if not next_preparation or final_validation or stopping():
@@ -1345,6 +1353,8 @@ class LightTicketCycle:
                     reserve_next(staged, at_start=True)
                 if (follow_gold_plan and prepared_audit is not None and not self.draining()
                         and getattr(audit_handoff, "autonomous", None) is not None):
+                    if hasattr(audit_handoff, "search_begins"):
+                        audit_handoff.search_begins()
                     early_lookup = audit_handoff.request_lookup()
 
                     def look_on(first=prepared_audit, searched=searched):
@@ -1368,8 +1378,6 @@ class LightTicketCycle:
                             self._owed.setdefault(key, hour if isinstance(hour, (int, float)) else self._full_hour())
                     try:
                         try:
-                            if extra_looks:
-                                audit_handoff.card_searching = True
                             work, root = self.compute_planned(assignment, run_job, start_closing_check)
                         finally:
                             searched.set()
@@ -1912,6 +1920,23 @@ class LightTicketCycle:
                 retained[lower, gap] = dict(lower_prime=str(lower), gap=gap)
         return [retained[key] for key in sorted(retained)]
 
+    def _note_gold(self, event, body, row, **facts):
+        """One line of the Gold journal of this PC. `row` is the gap, its size and merit are written, not its place; or a
+        reading that gives several. Whatever fails here, the reading included, the publication never sees it."""
+        try:
+            if callable(row):
+                for found in row():
+                    self._note_gold(event, body, found, **facts)
+                return
+            journal = self.__dict__.get("_gold_journal")
+            if journal is None:
+                journal = self.__dict__["_gold_journal"] = GoldJournal(self.outbox.root, "miner")
+            gap = int(row["gap"])
+            journal.note(event, body["request_id"], ticket=body["ticket"], gap=gap,
+                         merit=round(gap / log(int(row["lower_prime"])), 3), **facts)
+        except Exception:
+            return  # the journal never stops a Gold
+
     def _offer_raised_gold(self, parent, intent, root, body, lower, builder):
         """The target rose above this gap while its ticket ran: it is no longer a Gold, and a rosette if its audit opened
         under the new target (bench zero-doublon68, 22 Dec 2026: 27.767 found at 27.5, audited at 27.9, never paid).
@@ -1922,6 +1947,7 @@ class LightTicketCycle:
         roots = None if intent["membership_root"] is None else (intent["rosette_root"], intent["membership_root"])
         computed = body["computed"]
         start, end = int(computed["start"]), int(computed["end"])
+        said = "the target rose above this gap: offered as a rosette"
         try:
             evidence = build(builder, dict(ticket=body["ticket"], start=str(start), length=str(end - start)), computed, lower)
             claim = rosette_claim(SimpleNamespace(request=intent["request"], scientific_root=root),
@@ -1930,9 +1956,13 @@ class LightTicketCycle:
         except WorkConnectionError as error:
             if (error.observation or {}).get("http_status") != 400:
                 return  # an outage: offered again at the next block
+            said = "the target rose above this gap: the node refused it as a rosette"
         except (OSError, RuntimeError, SubprocessError, WorkServiceUnavailable):
             return
         offered.add((intent["request"], lower))
+        for row in computed["best"]:
+            if str(row["lower_prime"]) == str(lower):
+                self._note_gold("not_sent", body, row, reason=said)
 
     def _retry_placed_gold(self, parent, intent, builder, audit_handoff, publication_lock, stopping):
         """Recover an interrupted first claim from a live signed report.
@@ -2323,6 +2353,9 @@ class LightTicketCycle:
                 and not state.get("staged_parent") and not state.get("gold_stage_attempt")
                 and rules_for(owned.chain).report_audits_from):
             state = self._merge_compact_report(path, state, gold_stage_attempt=True)
+        rosettes = audit_handoff.report_rosettes(path, state, owned) if audit_handoff is not None else ""
+        if rosettes:
+            options["rosettes"] = rosettes
         try:
             staged = self.client.stage_compact_report(anchor, parent, owned, signature, **options)
         except WorkServiceUnavailable:
@@ -2333,7 +2366,11 @@ class LightTicketCycle:
             confirmed = self.client.settled_compact_report(parent, owned.request, owned.owner)
             if confirmed is None:
                 raise
+            if audit_handoff is not None:  # its answer was lost: its near misses may still be here
+                audit_handoff.report_left(path, state, owned, kept=False)
             return {"report_included": True, "confirmed_report": confirmed}, signature
+        if audit_handoff is not None:
+            audit_handoff.report_left(path, state, owned, kept=bool(rosettes and staged.get("rosettes_kept")))
         late_pledge = staged.get("early_pledge")
         if pledge is None and late_pledge is not None:
             reference = epoch_lease_reference(owned.assigned_ticket)
@@ -2383,6 +2420,7 @@ class LightTicketCycle:
                     stop_at = self.ticket_hour_ends if retry_until is None else retry_until
                     wait = getattr(self._hour_ends, "next_wait", 0) if retry_until is None else 1
                     if stop_at is None or now + wait + (now - started) < stop_at:
+                        self._note_gold("waiting", body, selected, reason="proof not built: " + certification_failed)
                         raise GoldProofPending("Gold candidate retained for retry. " + certification_failed) from error
                     break
                 if certificate["lower_prime"] != selected["lower_prime"]:
@@ -2401,6 +2439,7 @@ class LightTicketCycle:
         sealed, body = self._retained_report(ticket, root)
         if body["genesis"] != self.client.genesis or body["request_id"] != request or body["ticket"] != ticket:
             raise ValueError("Compact Gold report differs from the local ticket")
+        self._note_gold("found", body, lambda: self._legacy_gold_candidates(body))
         placement_height = None
         if rules_for(self.client.genesis).autonomous_audits_from:
             status = self.client.status()
@@ -2450,7 +2489,10 @@ class LightTicketCycle:
                            audit_handoff, certification_failed, *, stopping=lambda: False, quote_closed=lambda: False):
         pending = self.outbox.root / "gold-pending-publication.json"
         body, root = sealed["body"], sealed["report_root"]
-        def staged_result():
+        def staged_result(reason=None):
+            if reason is not None:
+                for row, _, _ in prepared:
+                    self._note_gold("not_sent", body, row, parent=parent, reason=reason)
             return ({**staged, "gold_proof_needs_attention": True, "gold_proof_error": certification_failed}
                     if certification_failed is not None else staged)
 
@@ -2459,7 +2501,7 @@ class LightTicketCycle:
         # the initial attempt. A claimed_gold_block still ends the attempt.
         if not prepared or (staged.get("report_included") is True and
                             staged.get("initial_gold_retry") is not True):
-            return staged_result()
+            return staged_result("the report is already in a block, its Gold is followed up from there")
         deadline = (signed_ticket_hour(owned.chain, owned.assigned_ticket)
                     if staged.get("initial_gold_retry") is True else None)
         selected, membership, evidence = prepared[0]
@@ -2491,7 +2533,7 @@ class LightTicketCycle:
 
         if candidate is None:
             if closed():
-                return staged_result()
+                return staged_result("the hour of the ticket is over, or the miner is stopping")
             offer = quote(None)
             contract = offer["work"]
         else:
@@ -2500,18 +2542,20 @@ class LightTicketCycle:
             raised = None
             for candidate, membership, evidence in prepared:
                 if closed():
-                    return staged_result()
+                    return staged_result("the hour of the ticket is over, or the miner is stopping")
                 if raised is not None and not meets_target(candidate, raised):
                     continue
                 offer = quote(candidate)
                 contract = offer["work"]
                 if "claimed_gold_block" in contract:
+                    self._note_gold("accepted", body, candidate, block=contract["claimed_gold_block"],
+                                    reason="already in this block")
                     return {**staged, "claimed_gold_block": contract["claimed_gold_block"]}
                 raised = admission_target(contract)
                 if meets_target(candidate, raised):
                     break
             else:
-                return staged_result()
+                return staged_result("the target is now above this gap")
         if candidate is not None:
             selected = candidate
         try:
@@ -2594,6 +2638,12 @@ class LightTicketCycle:
         if (report["genesis"] != self.client.genesis or report["request_id"] != intent["request_id"]
                 or report["ticket"] != ticket):
             raise ValueError("Retained Gold publication differs from its ticket")
+        def gold():
+            return [intent.get("gold_candidate") or max(
+                report["computed"]["best"], key=lambda row: int(row["gap"]) / log(int(row["lower_prime"])))]
+        def note(event, **facts):
+            self._note_gold(event, report, gold, parent=intent.get("parent"), height=intent.get("height"), **facts)
+        note("sent")
         try:
             options = (dict(claim=intent["claim"], audit_receipts=intent["audit_receipts"])
                        if "claim" in intent else {})
@@ -2610,6 +2660,8 @@ class LightTicketCycle:
             # still yield the original receipt. Only an explicit refusal of
             # an expired generation or a replaced autonomous batch releases the slot.
             observed = error.observation or {}
+            # The node says why in its own journal, beside its Gold database.
+            note("refused" if observed.get("http_status") else "no_answer", reason=error)
             if (observed.get("route") == "/v1/planned-gold-submit"
                     and observed.get("http_status") == 400 and self._retire_refused_batch(intent)):
                 archive = pending.parent / "gold-declined" / (sha256(raw).hexdigest() + ".json")
@@ -2635,9 +2687,12 @@ class LightTicketCycle:
                 except (ValueError, FileNotFoundError) as error:
                     raise ValueError("The Gold parent changed and the signed report remains in its pending journal") from error
             pending.unlink()
+            note("not_sent", reason="the chain moved on: this Gold is signed again for the next block")
             if "gold_candidate" in intent:
                 self._last_gold_followup = journal.name
             return None
+        if receipt.get("accepted") is True:
+            note("accepted", block=receipt.get("block"))
         folder = self.outbox.root / "tickets" / ticket
         candidate = intent.get("gold_candidate")
         if candidate is None:
