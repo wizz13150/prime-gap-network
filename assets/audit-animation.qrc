@@ -1,5 +1,6 @@
 <RCC><qresource prefix="/">
  <file alias="network-animation.html">audit3d/network-animation.html</file>
+ <file alias="miner.html">audit3d/miner.html</file>
  <file alias="audit_network_controller.js">audit3d/audit_network_controller.js</file>
  <file alias="audit_network_scene.mjs">audit3d/audit_network_scene.mjs</file>
  <file alias="audit_activity_model.mjs">audit3d/audit_activity_model.mjs</file>

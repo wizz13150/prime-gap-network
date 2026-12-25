@@ -27,7 +27,7 @@ public:
     explicit RankedRangesTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){
         setObjectName("pgn-social-record-ranges");setAccessibleName("The 100 best ranges by rosette points");setProperty("leaderboardHoverRow",-1);setItemDelegate(new LeaderboardDelegate(this));
         auto* header=new LeaderboardHeader(this);setHorizontalHeader(header);header->setObjectName("pgn-social-record-ranges-header");header->setAccessibleName("Record ranges columns");header->setFocusPolicy(Qt::NoFocus);header->setSectionsClickable(false);
-        header->captions=QStringList{"Miner","Difficulty","Points","Best merit","Date","Range start","Ticket"};header->groups=QStringList{"","GOLD","","","","",""};header->bands={{{Quadrigantium,Rust},"ROSETTES"}};
+        header->captions=QStringList{"Miner","Difficulty","Points","Best merit","Date","Range start","Ticket"};header->groups=QStringList{"","GOLD","","","","",""};
         setHorizontalHeaderLabels({"Miner","Gold difficulty","Points","Best merit","Date","Range start","Quadrigantium","Gold","Silver","Bronze","Rust","Ticket"});
         const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* worth[]{"8 points","4 points","2 points","1 point"};
         {auto* item=horizontalHeaderItem(Quadrigantium);item->setIcon(quadrigantiumRosetteIcon());item->setToolTip(QString::fromUtf8("Quadrigantium — merit 40, counted apart from G/S/B/R"));item->setSizeHint(QSize(LeaderboardAwardWidth,58));}

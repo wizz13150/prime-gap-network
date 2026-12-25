@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PGN Horizon · Miner profile</title>
+<!-- The sheet under a row of the leaderboard: the mockup Alex chose on 25 Dec 2026 (maquettes-accueil/fiche-mineur.html),
+     its style, its drawing and its movements as they were written there, fed by pgnAuditApply(). -->
+<style>
+:root{color-scheme:dark;--base:#03131a;--deep:#020f15;--card:#082c34;--hover:#06202a;--raised:#0b333d;--sel:#10444f;--line:#173a43;--edge:#245e69;--mint:#69efc5;--dim:#7da9aa;--soft:#c9eee7;--text:#e8fffb;--gold:#ffd700;--link:#7fd4ff;--rust:#ff6474;--mono:Consolas,monospace;--cols: minmax(200px,1fr) repeat(5,clamp(41px,3.8vw,52px)) 11.6% 12.5% 7.7% 7.7% 7.1% 9%}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);background:var(--base);font:13px/1.35 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+button,select,input,textarea{font:inherit;color:inherit;font-variant-numeric:tabular-nums}
+button,select{cursor:pointer;background:transparent;border:0;padding:0;position:relative;text-align:inherit;border-radius:6px}
+button:disabled,select:disabled{cursor:default;color:var(--dim)}
+button:not(:disabled):hover{background-color:var(--raised);color:var(--text)}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--mint);outline-offset:-2px;z-index:6}
+button:active:not(:disabled){filter:brightness(1.13)}
+h1,h2,h3,p{margin:0}b,strong,h1,h2,h3{font-weight:600}h1{font-size:19px}h2{font-size:15px}h3{font-size:14px}
+small,.small{font-size:12px;color:var(--dim)}.muted{color:var(--dim)}.mono,code{font-family:var(--mono)}.mint{color:var(--mint)}.gold{color:var(--gold)}.red{color:var(--rust)}
+.row,.btn,.bar,.title,.identity,.legend,.recentLine,.dialogHead,.acct{display:flex;align-items:center;gap:8px}
+.between,.title,.dialogHead{justify-content:space-between}.right{margin-left:auto}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.btn,select{justify-content:center;white-space:nowrap;min-height:28px;padding:3px 11px;background:var(--card);border:1px solid var(--edge);font-size:12px;font-weight:600;color:var(--soft)}
+select{padding-right:7px;max-width:215px;min-width:0;text-overflow:ellipsis}option{background:var(--card);color:var(--text)}
+.btn[aria-pressed=true],.btn.active{border-color:var(--mint);color:var(--mint);background:var(--sel)}
+.link{color:var(--mint);font-size:12px;font-weight:600;padding:4px 6px}
+.icon{display:inline-block;width:16px;height:16px;flex:none;vertical-align:middle}
+#page{margin:0}
+.dot{display:inline-block;height:6px;width:6px;border-radius:50%;background:var(--mint)}
+#ranks{position:relative}.grid{width:100%;display:grid;grid-template-columns:var(--cols);align-items:center;text-align:center;border-radius:0}
+.avatar{display:inline-grid;place-items:center;flex:none;height:24px;width:24px;font-size:11px;font-weight:600;border-radius:50%;color:var(--text);overflow:hidden}
+.avatar img{height:100%;width:100%;object-fit:cover}
+.sheet{background:var(--deep);border-bottom:1px solid var(--edge);padding:0 16px 14px;position:relative}
+.core{display:grid;grid-template-columns:34% 36% 30%;padding:14px 0 12px}
+.who,.work{border-right:1px solid var(--line);padding-right:15px;min-width:0}
+.who{display:flex;flex-direction:column;justify-content:space-between;gap:7px}
+.identity{gap:12px}.identity .avatar{height:44px;width:44px;font-size:15px}.avatar.winner{border:2px solid var(--gold)}
+.identity h2{font-size:16px}.identity .line{min-width:0;flex:1}
+.identity .nameLink{font-size:16px;font-weight:600;max-width:100%;display:block}
+.idline{display:flex;gap:6px;align-items:center}
+.idline .mono{font-size:12px;color:var(--dim);display:flex;flex:1;min-width:0;white-space:nowrap;overflow:hidden}
+.idline .mono i{font-style:normal;overflow:hidden;text-overflow:ellipsis;min-width:0}.idline .mono span{flex:none}
+.idline .btn{min-height:22px;height:22px;font-size:12px;padding:1px 10px}
+.actions{margin-top:3px}.actions .btn{min-width:83px}
+.work{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:8px 10px;padding-left:14px}
+.tile{border-radius:6px;padding:6px 10px 7px;background:var(--card);display:flex;flex-direction:column;justify-content:center;align-items:stretch;min-width:0}
+.eyebrow{display:block;color:var(--dim);font-size:11px;font-weight:600;line-height:1.25;text-transform:uppercase;letter-spacing:.24px}
+.tile strong{font-size:16px;line-height:1.25;white-space:nowrap}.tile small{font-size:11px;line-height:1.24}
+.track{display:block;position:absolute;bottom:3px;left:10px;right:10px;border-radius:3px;height:2px;background:var(--line)}
+.track i{display:block;height:100%;background:var(--mint)}
+.finds{padding-left:16px;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:5px}
+.medals{display:grid;grid-template-columns:repeat(5,1fr);margin:0 0 4px;gap:2px}
+.award{display:flex;align-items:center;flex-direction:column;justify-content:center;gap:1px;padding-block:2px;min-width:0}
+.award b{font-size:14px}.award .what{font-size:11px;color:var(--dim)}.medal{display:block;flex:none;overflow:visible}
+.gapCard{width:100%;display:block}.gapCard strong{font-size:19px}.gapCard b{font-size:14px;margin-left:10px}
+.figures{border-top:1px solid var(--line);border-bottom:1px solid var(--line);display:grid;grid-template-columns:1.24fr 1fr 1fr 1.24fr;margin-bottom:12px;padding-block:10px}
+.fig{padding:1px 14px 2px;border-radius:0;border-left:1px solid var(--line);min-width:0;position:relative}
+.fig:first-child{padding-left:0;border-left:0}
+.fig .value{display:block;font-size:22px;font-weight:600;margin:2px 0;white-space:nowrap;line-height:1.25}
+.fig .unit{font-size:13px;color:var(--soft);font-weight:400}.fig small{display:block;color:var(--dim);font-size:12px}
+.fig .jump{position:absolute;top:0;right:12px;color:var(--dim)}.jump .icon{height:14px;width:14px}
+.panels{display:grid;grid-template-columns:minmax(0,1.21fr) minmax(0,1fr);gap:12px}
+.card{background:var(--base);border:1px solid var(--line);padding:10px 13px;border-radius:8px;min-width:0;position:relative}
+.title{min-height:28px;gap:8px}.title .icon{color:var(--mint)}
+.title h3{white-space:nowrap;font-size:14px}.title select{max-width:196px}
+.legend{height:26px;font-size:12px;gap:11px;white-space:nowrap}.legend b{min-width:0}.legend .dot{margin-right:5px;height:7px;width:7px}
+#hoverVal{color:var(--soft);font-family:var(--mono);font-size:12px}
+.plot{height:110px;margin:9px 5px 0 29px;position:relative;border-left:1px solid var(--edge);border-bottom:1px solid var(--edge)}
+.rule{height:1px;background:var(--line);position:absolute;left:0;right:0;pointer-events:none}
+.rule i{position:absolute;top:0;right:calc(100% + 7px);transform:translateY(-50%);color:var(--dim);font:11px var(--mono)}
+.days{position:absolute;inset:0;display:grid;grid-template-columns:repeat(9,1fr);gap:0}
+.day{border-radius:0;display:flex;align-items:flex-end;justify-content:center;gap:3px;min-height:0;height:100%}
+.day i{width:53%;display:block;background:linear-gradient(to top,#105252,#4bc9b0);border-radius:3px 3px 0 0;border-top:1px solid var(--mint)}
+.day.duo i{width:33%}.day.duo i+i{background:linear-gradient(to top,#2b2a12,#e6bd64);border-color:var(--gold)}
+.day.sel,.day:hover{background:#10444f77}.day.sel:before{content:"";position:absolute;top:0;bottom:0;left:50%;border-left:1px dashed #7da9aa;z-index:0}
+.day.sel i{background:var(--mint);position:relative}.day.sel.duo i+i{background:var(--gold)}
+.day .when{position:absolute;top:calc(100% + 5px);color:var(--dim);font-size:11px;white-space:nowrap}.day.sel .when{color:var(--text)}
+.under{margin-top:26px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--dim)}
+.under .link{padding:2px}.under b{color:var(--soft)}
+.recentLine{display:grid;grid-template-columns:1fr 1.2fr .66fr .8fr 16px;gap:6px;padding:0 3px;width:100%;text-align:right;min-height:34px;font-size:13px;border-top:1px solid var(--line);border-radius:0}
+.recentLine>span:first-child,.recentLine>span:nth-child(2){text-align:left}
+.recentLine>span:first-child{display:flex;align-items:center;gap:5px}.recentLine .icon{height:13px;width:13px;color:var(--dim)}
+.rhead{font-size:11px;color:var(--dim);border-top:0;min-height:26px}.recentLine time{font-size:12px;color:var(--soft)}
+.compare{display:grid;grid-template-columns:minmax(95px,1fr) minmax(80px,.9fr) minmax(80px,.9fr);border-top:1px solid var(--line);align-items:center;gap:6px;font-size:12px;padding:4px 3px;min-height:25px}
+.compare :not(:first-child){text-align:right}.compare.labels{border:0}.compare.labels b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.empty{padding:28px 20px;text-align:center;color:var(--dim);display:grid;place-items:center;min-height:118px;gap:8px}
+.empty b{color:var(--text);font-size:15px}
+dialog{background:var(--base);color:var(--text);border:1px solid var(--edge);border-radius:12px;max-width:min(610px,92vw);width:100%;max-height:85vh;padding:0;box-shadow:0 15px 70px #020f15cc}
+dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#020f15bd}
+.dialogHead{padding:16px;border-bottom:1px solid var(--line)}.dialogHead h2{font-size:18px}.dialogHead .btn{min-width:32px}
+.main{min-height:0;overflow:auto;scrollbar-color:var(--edge) var(--deep);padding:9px 18px 15px;overflow-wrap:anywhere}
+.main p{color:var(--soft);line-height:1.6;margin:11px 0}.main h3{margin:13px 0 6px}
+.main code{display:block;overflow-wrap:anywhere;color:var(--link);margin:6px 0}.main .recentLine{min-height:40px}
+.kv{padding:9px 1px;border-bottom:1px solid var(--line);display:flex;gap:14px;justify-content:space-between;align-items:center;font-size:13px}.kv span{color:var(--dim)}.kv b{text-align:right}
+.main input,.main textarea{background:var(--card);border:1px solid var(--edge);font-size:14px;display:block;padding:9px;width:100%;border-radius:6px;margin:9px 0}
+.main textarea{resize:vertical;min-height:85px}.main .btn{margin:5px 0}
+.main .icon{width:15px;height:15px}
+.paint{position:absolute;inset:0;overflow:hidden;pointer-events:none;border-radius:inherit}
+.paint i{position:absolute;inset:0 auto 0 0;width:38%;background:linear-gradient(100deg,transparent,#69efc542 75%,#69efc590);border-bottom:1px solid var(--mint)}
+.paint.record i{background:linear-gradient(100deg,transparent,#ffd70070,transparent);border:0}
+.badge{font-size:11px;color:var(--mint);font-weight:600;white-space:nowrap}
+[hidden]{display:none!important}
+
+:where(.narrow) .sheet{padding-inline:12px}
+:where(.narrow) .recentLine{font-size:12px}
+:where(.narrow) .who{padding-right:11px}
+:where(.narrow) .work{padding-inline:10px;gap:7px}
+:where(.narrow) .finds{padding-left:11px}
+:where(.narrow) .tile{padding:6px 7px}
+:where(.narrow) .tile strong{font-size:15px}
+:where(.narrow) .eyebrow{font-size:10px}
+:where(.narrow) .award b{font-size:13px}
+:where(.narrow) .fig{padding-inline:10px}
+:where(.narrow) .fig .value{font-size:19px}
+:where(.narrow) .fig small{font-size:11px}
+:where(.narrow) .fig .jump{right:7px}
+:where(.narrow) .actions{gap:5px}
+:where(.narrow) .actions .btn{min-width:0;padding-inline:10px}
+:where(.narrow) .title select{max-width:155px}
+:where(.narrow) .panels{gap:9px}
+:where(.narrow) .card{padding:9px 10px}
+:where(.narrow) .recentLine{gap:3px}
+:where(.narrow) .recentLine time{font-size:11px}
+:where(.narrow) .under,:where(.narrow) .legend,:where(.narrow) #hoverVal{font-size:11px}
+
+:where(.lower) .core{padding-block:10px}
+:where(.lower) .figures{padding-block:8px;margin-bottom:9px}
+:where(.lower) .plot{height:76px}
+:where(.lower) .under{margin-top:23px}
+:where(.lower) .card{padding-block:5px}
+:where(.lower) #side .recentLine{min-height:26px}
+:where(.lower) #side .rhead{min-height:21px}
+:where(.lower) .sheet{padding-bottom:8px}
+:where(.lower) .compare{min-height:20px;padding-block:2px}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+.turn{display:inline-block;position:relative;overflow:hidden;vertical-align:bottom;line-height:inherit}.turn span{display:inline-block}.turn span:first-child{position:absolute;inset:0}.rank.up,.rank.down{font-size:11px}.identity>button:first-child{display:flex;align-items:center}.identity .line{display:grid}.idline .mono i{text-align:left}.finds .medal{transform-origin:50% 50%}.award{overflow:hidden}.tile{overflow:hidden}
+/* What Alex asked after the mockup (25 Dec 2026): its own ground, three lengths of time, no coins. */
+body{background:#071e27;overflow:hidden}.sheet{background:#071e27}#view{overflow:hidden}
+.spans{display:flex;gap:5px;margin-left:auto;flex:none}.spans .btn{min-height:24px;padding:1px 8px;font-size:11px}
+.explorer{margin-top:12px}
+</style>
+</head>
+<body>
+<div id="view"><div id="page"><div id="ranks"></div></div></div>
+<dialog id="detail" aria-labelledby="dialogTitle"></dialog>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const ranks=$('#ranks'),detail=$('#detail');
+const post=message=>window.chrome?.webview?.postMessage(JSON.stringify({event:'atlas',...message}));
+
+const paths={board:'M3 19h18M5 15V9h3v6M11 15V4h3v11M17 15v-4h3v4',down:'m6 9 6 6 6-6',right:'m9 6 6 6-6 6',jump:'M6 18 18 6M7 6h11v11',refresh:'M20 10a8 8 0 1 0-1 7m1-13v6h-6',close:'m6 6 12 12M18 6 6 18',copy:'M9 9h11v12H9zM5 15H3V3h11v2',block:'m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10',proof:'m5 5 7-3 7 3v6c0 5-4 9-7 11-3-2-7-6-7-11Zm4 6 2 2 4-5'};
+const ic=k=>`<svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="${paths[k]}" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const names=['Quadrigantium','Gold','Silver','Bronze','Rust'],colors=['#b7dbd6','#ffd700','#c0c0c0','#cd7f32','#ff6474'];
+const tones=['#1f8a78','#2b7fb0','#6a62c4','#a9703a','#3f9156','#b0527e','#8a8f2e','#2f8f9c'];
+const folds=Array.from({length:32},(_,i)=>{const a=n=>[12+Math.cos(Math.PI*n/16)*(n%2?8.2:10),10.5+Math.sin(Math.PI*n/16)*(n%2?8.2:10)].map(x=>x.toFixed(2)).join(' ');return `M12 10.5L${a(i)} ${a(i+1)}Z`});
+function medal(k,h=27){
+ const c=colors[k],quad=k===0;
+ return `<svg class="medal" aria-hidden="true" viewBox="0 0 24 28" width="${h*24/28}" height="${h}" fill="${c}">
+ <path opacity=".8" d="M7 15 4 26 9 23 12 26 13 16Z"/><path opacity=".91" d="M12 16 13 26 17 23 21 26 17 15Z"/>
+ ${quad?'<path fill="#216b50" d="M8 17 6 24 8 23 10 17ZM14 17 17 23 18 24 16 17Z"/>':''}
+ <g class="folds">${folds.map((d,i)=>`<path d="${d}" fill="${quad&&i%4<2?i%2?'#174b3a':'#3d8c6c':c}" opacity="${i%2?.82:1}"/>`).join('')}</g>
+ <circle fill="#10272c" stroke="${c}" stroke-width=".8" cx="12" cy="10.5" r="5.7"/>
+ ${quad?'<path fill="#d5eeeb" d="M12 10.5v-4l4 4Z"/><path fill="#a1cdc8" d="M12 10.5h4l-4 4Z"/><path fill="#79aaa5" d="M12 10.5v4l-4-4Z"/><path d="M12 10.5H8l4-4Z"/>':'<circle cx="12" cy="10.5" r="2.3"/>'}</svg>`;
+}
+function ink(m){
+ if(m==null||m<30)return 'var(--soft)';
+ if(m>40)return '#c9a2ff';
+ const stops=[[30,168,147,255],[30.8,110,168,255],[31.4,79,208,220],[32.1,105,207,139],[32.8,230,189,100],[33.7,255,154,92],[34.5,255,100,116],[40,255,154,165]];
+ const j=Math.max(1,stops.findIndex(s=>m<=s[0])),a=stops[j-1],b=stops[j];
+ return 'rgb('+[1,2,3].map(i=>Math.round(a[i]+(b[i]-a[i])*(m-a[0])/(b[0]-a[0]))).join(',')+')';
+}
+const fmt=v=>v==null?'—':BigInt(v).toLocaleString('en-US');
+const compact=v=>v==null?'—':String(v).length>7?Number(v).toExponential(3).replace('e+','e'):String(v);
+const shortId=id=>id.slice(0,8)+'…'+id.slice(-6);
+const date=t=>new Date(t*1000).toISOString();
+const day=t=>date(t).slice(0,10),clock=t=>date(t).slice(11,19);
+const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const named=d=>d.slice(8,10)+' '+months[d.slice(5,7)-1];
+const brief=t=>named(date(t))+' '+clock(t).slice(0,5);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const line=(name,value)=>`<div class="kv"><span>${name}</span><b>${value}</b></div>`;
+const act=(key,label,cls='btn')=>`<button data-info="${key}" class="${cls}">${label}</button>`;
+const quiet=matchMedia('(prefers-reduced-motion: reduce)');
+let manualCalm=false,db={gold:[],people:[]},tip=0,openId=null,other=null,activeDay='',people=[],span=0,returnTo=null,page=0;
+const calm=()=>quiet.matches||manualCalm;
+const events=new Map();
+let raf=0,lastPaint=-Infinity;
+function endTrack(k){
+ const e=events.get(k);if(!e)return;events.delete(k);e.draw(1,e.ms);e.done?.();
+}
+function finish(){for(const k of [...events.keys()])endTrack(k);if(!events.size){cancelAnimationFrame(raf);raf=0}}
+function frame(t){
+ raf=0;if(document.hidden)return;
+ if(t-lastPaint>=30){
+  lastPaint=t;
+  for(const [k,e] of [...events]){
+   if(e!==events.get(k))continue;
+   const d=Math.max(0,t-e.t);if(d>=e.ms)endTrack(k);else e.draw(d/e.ms,d);
+  }
+ }
+ if(events.size&&!raf)raf=requestAnimationFrame(frame);
+}
+function move(k,ms,draw,done){
+ endTrack(k);if(calm()||document.hidden){draw(1,ms);done?.();return}
+ events.set(k,{ms,draw,done,t:performance.now()});draw(0,0);if(!raf)raf=requestAnimationFrame(frame);
+}
+const ease=u=>u*u*(3-2*u);
+function light(el,ms,record=false){
+ if(!el||calm())return;
+ const mark=document.createElement('span');mark.className='paint'+(record?' record':'');mark.setAttribute('aria-hidden','true');mark.innerHTML='<i></i>';el.append(mark);
+ move(mark,ms,u=>{mark.firstChild.style.transform=`translateX(${-100+370*ease(Math.min(1,1.4*u))}%)`;mark.style.opacity=Math.min(1,2*(1-u))},()=>mark.remove());
+}
+function roll(el,old,n,ms=380){
+ if(!el||old===n||old==null||calm())return;
+ const a=String(old),b=String(n);el.setAttribute('aria-label',b);
+ el.innerHTML=[...b].map((c,i)=>a.length===b.length&&a[i]===c?esc(c):`<span class="turn" aria-hidden="true"><span>${esc(a[i+a.length-b.length]||'')}</span><span>${esc(c)}</span></span>`).join('');
+ const cells=[...el.querySelectorAll('.turn')];
+ move(el,ms,u=>cells.forEach((c,i)=>{
+  const v=ease(Math.max(0,Math.min(1,u*1.25-(cells.length-1-i)/cells.length*.25)));
+  c.firstChild.style.transform=`translateY(${-100*v}%)`;c.lastChild.style.transform=`translateY(${100*(1-v)}%)`;
+ }),()=>{el.textContent=b;el.removeAttribute('aria-label')});
+}
+function unfold(el){
+ if(!el||calm())return;
+ const petals=[...el.querySelectorAll('.folds path')];
+ move(el,900,u=>{el.style.transform=`translateY(${-11*(1-ease(Math.min(1,2*u)))}px)`;el.style.opacity=Math.min(1,5*u);
+ petals.forEach((p,i)=>p.style.visibility=i<Math.round(32*Math.min(1,u/.8))?'':'hidden')},()=>{el.style.transform='';el.style.opacity=''});
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(raf);raf=0}else finish()});
+quiet.addEventListener('change',()=>{if(calm())finish()});
+function figures(i,h){
+ const xs=db.gold;let best=null,gap=null,run=0,longest=0,end=0,peak=0,peakDay='',prior=null;
+ const list=[],days={};
+ for(let j=0;j<Math.min(h,xs.length);j++){
+  const [time,owner,length,merit]=xs[j],d=blockDays[j];if(!time)continue;days[d]??=0;if(merit==null){run=0;continue}
+  if(owner===i){
+   const b={height:j+1,time,length,merit,prior};list.push(b);days[d]++;run++;
+   if(run>longest){longest=run;end=j+1}
+   if(!best||merit>best.merit)best=b;
+   if(!gap||length>gap.length)gap=b;
+  }else run=0;
+  if(prior===null||merit>prior.merit)prior={height:j+1,merit};
+ }
+ for(const [d,n] of Object.entries(days).slice(-span))if(n>peak){peak=n;peakDay=d}
+ return {list:list.reverse(),days,best,gap,run,longest,end,peak,peakDay,recent:list.filter(b=>b.height>h-100).length};
+}
+function build(){
+ // The ranking comes ready from Horizon; what it does not say is counted here from the Golds of the chain.
+ people=db.people.map(v=>{const g=figures(v.i,tip);if(!g.best&&v.gap)g.gap=v.gap;else g.gap=g.best;return {...v,...g}});
+}
+const person=i=>people.find(p=>p.i===i);
+const avatar=(p,big=false)=>`<span aria-hidden="true" class="avatar ${big&&Number(p.m[1])?'winner':''}" style="background:${p.colour||tones[p.tone]}">${p.photo?`<img alt="" src="${p.photo}">`:esc(p.initials)}</span>`;
+const shortValue=x=>x==null?'—':String(x).length>6?Number(x).toExponential(1).replace('e+','e'):String(x);
+const tile=(k,label,value,note='',pc=null)=>act(k,`<span class="eyebrow">${label}</span><strong>${value}</strong><small>${note}</small>${pc==null?'':`<span class="track"><i style="width:${pc}%"></i></span>`}`,'tile');
+const figure=(k,label,value,note)=>act(k,`<span class="eyebrow">${label}</span><span class="value">${value}</span><small>${note}</small><i class="jump">${ic('jump')}</i>`,'fig');
+const tableHead=`<div class="recentLine rhead"><span>Block</span><span>Time · UTC</span><span>Gap</span><span>Merit</span><span></span></div>`;
+const blockLine=b=>act('b'+b.height,`<span class="mint">${medal(1,18)}${b.height}</span><span><time>${brief(b.time)}</time></span><span>${b.length}</span><span style="color:${ink(b.merit)}">${b.merit.toFixed(3)}</span>${ic('right')}`,'recentLine');
+const lapse=s=>s<5400?Math.round(s/60)+' min':s<172800?(s/3600).toFixed(1)+' h':(s/86400).toFixed(1)+' days';
+function panel(p){
+ const ratio=p.reported&&Number(p.n)<=Number(p.reported)?Math.round(100*Number(p.n)/Number(p.reported)):null;
+ const age=p.last==null?'No activity':p.last===tip?'at the snapshot block':`${tip-p.last} block${tip-p.last===1?'':'s'} ago`;
+ const g=p.gap,b=p.best,beat=b?.prior&&b.merit>b.prior.merit,n=p.list.length;
+ const every=n>1?(p.list[0].time-p.list.at(-1).time)/(n-1):null;
+ const keyline=p.id?`<button class="mono" data-info="identity" aria-label="Full miner ID" title="${p.id}"><i>${p.id.slice(0,-14)}</i><span>${p.id.slice(-14)}</span></button><button class="btn" id="copy">Copy</button>`:'';
+ return `<section id="profile" class="sheet" aria-label="Miner profile">
+ <div class="core">
+  <div class="who">
+   <div class="identity"><button data-info="identity" aria-label="View profile photo and identity">${avatar(p,true)}</button><div class="line"><button class="nameLink cut" title="${esc(p.name)}" data-info="identity">${esc(p.name)}</button><small>${'Rank #'+p.rank}${p.own?' · <span class="mint">You</span>':''}${p.id?' · '+shortId(p.id):''}</small></div></div>
+   <div class="idline">${keyline}</div><div><button class="small" data-info="identity">${p.keys}</button></div>
+   <div class="actions row">${act('mention','@ Mention')}${act('messages','Messages')}<button data-info="link" class="btn"${p.linkable?'':' disabled'}>Link name</button></div>
+  </div>
+  <div class="work">
+   ${tile('work','Validated positions',compact(p.p),[p.share?p.share+'% of loaded rows':'View exact value',...p.periods].join(' · '))}
+   ${tile('work','Tickets validated',`${shortValue(p.n)} / ${p.reported==null?'—':shortValue(p.reported)}`,ratio==null?p.reported==null?'Reported unavailable':'No reports':ratio+'% of reported',ratio)}
+   ${tile('work','Audits validated',shortValue(p.a),'View work totals')}
+   ${tile('work','Last activity',p.last?'Block '+p.last:'—',age)}
+  </div>
+  <div class="finds">
+   <span class="eyebrow">Recorded discoveries</span>
+   <div class="medals">${p.m.map((n,k)=>`<button class="award" data-info="award${k}" title="${names[k]} · ${fmt(n)}" aria-label="${names[k]}, ${fmt(n)}">${medal(k,29)}<b style="color:${Number(n)?colors[k]:'var(--dim)'}">${shortValue(n)}</b><span class="what">${k?names[k]:'Quad'}</span></button>`).join('')}</div>
+   ${act(g?.height?'b'+g.height:'work',`<span class="eyebrow">${b?'Best Gold · '+(beat?'chain record, beat '+b.prior.merit.toFixed(3):b.prior?'chain high then '+b.prior.merit.toFixed(3):'first Gold on chain'):'Largest recorded gap'}</span><strong>${g?g.length:'—'}</strong>${g?`${g.merit==null?'':`<b id="best" style="color:${ink(g.merit)}">Merit ${g.merit.toFixed(2)}</b>`}${g.height?`<small> · Block ${g.height}</small>`:''}`:''}`,'gapCard')}
+  </div>
+ </div>
+ ${db.gold.length?`<div class="figures">
+  ${figure('all','Golds of the chain',`<span id="paid" class="mint">${fmt(n)}</span> <span class="unit">of ${fmt(tip)}</span>`,n?`${(100*n/tip).toFixed(1)}% of the blocks · since ${named(date(p.list.at(-1).time))}`:'No Gold recorded')}
+  ${figure('recent','Gold pace',`${p.recent} <span class="unit">/ 100 blocks</span>`,'Last 100 · through '+tip)}
+  ${figure('streak','Current streak',`${p.run} <span class="unit">in a row</span>`,'Longest streak · '+p.longest)}
+  ${figure('all','Time between Golds',every?`${lapse(every)} <span class="unit">on average</span>`:'—',n?'Last Gold · '+brief(p.list[0].time)+' UTC':'No Gold recorded')}
+ </div>
+ <div class="panels"><div class="card" id="trend"></div><div class="card" id="side"></div></div>`:''}
+ </section>`;
+}
+let counts=()=>[0,null];
+function plot(p,q){
+ const kept=Object.keys(p.days).sort().slice(-span),each=Math.max(1,Math.ceil(kept.length*7/Math.max(200,$('#trend').clientWidth-60)));
+ const ds=kept.filter((d,j)=>(kept.length-1-j)%each===0),sum=(m,d)=>{const j=kept.indexOf(d);let n=0;for(let k=Math.max(0,j-each+1);k<=j;k++)n+=m.days[kept[k]]||0;return n};
+ const wide=ds.length>12?Math.ceil(ds.length*46/Math.max(200,$('#trend').clientWidth-60)):1,thin=ds.length>40?' style="gap:0"':'',max=Math.max(...ds.flatMap(d=>[sum(p,d),q?sum(q,d):0]));
+ const unit=[1,2,5,10,20,25,30,40,50,100,200,500].find(v=>v*3>=max)||Math.ceil(max/300)*100;
+ if(!ds.includes(activeDay))activeDay=ds.at(-1);
+ const daily=n=>`<i style="height:${n/unit/3*100}%;${n?'':'visibility:hidden'}"></i>`;
+ $('#trend').innerHTML=`<div class="title"><h3>Golds by day <small>· UTC</small></h3><span class="spans">${[[7,'7 days'],[30,'30 days'],[0,'All time']].map(([n,s])=>`<button class="btn" data-span="${n}" aria-pressed="${span===n}">${s}</button>`).join('')}</span>${people.length<2?'':`<select id="compare" aria-label="Compare with another miner"><option value="">Compare with…</option>${people.filter(r=>r!==p).map(r=>`<option value="${r.i}" ${r.i===other?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`}</div>
+ <div class="legend"><b class="mint cut"><i class="dot"></i>${esc(p.name)}</b>${q?`<b class="gold cut"><i class="dot" style="background:var(--gold)"></i>${esc(q.name)}</b>`:''}<output id="hoverVal" class="right"></output></div>
+ <div class="plot">
+ ${[0,1,2,3].map(n=>`<span class="rule" style="bottom:${n*100/3}%"><i>${n*unit}</i></span>`).join('')}
+ <div class="days" style="grid-template-columns:repeat(${ds.length},1fr)" role="group" aria-label="Golds by date. Arrow keys move by day.">${ds.map((d,j)=>`<button class="day${q?' duo':''}" data-day="${d}" data-info="day${d}" aria-label="${d} UTC. ${esc(p.name)} ${sum(p,d)} Golds${q?', '+esc(q.name)+' '+sum(q,d):''}"${thin}>${daily(sum(p,d))}${q?daily(sum(q,d)):''}${(ds.length-1-j)%wide?'':`<span class="when">${named(d)}</span>`}</button>`).join('')}</div></div>
+ <div class="under"><span>${p.peak?`Best day · <b>${p.peak}</b> on ${named(p.peakDay)}`:'No Gold recorded'}</span><span>${named(ds.at(-1))} to ${clock(db.tipTime).slice(0,5)} UTC</span></div>`;
+ counts=d=>[sum(p,d),q?sum(q,d):null];inspectDay(activeDay);
+}
+function inspectDay(d){
+ if(!$('#hoverVal'))return;
+ activeDay=d;const [n,m]=counts(d);
+ $$('.day').forEach(el=>{const on=el.dataset.day===d;el.classList.toggle('sel',on);el.tabIndex=on?0:-1});
+ $('#hoverVal').textContent=`${named(d)} · ${n}${m==null?'':' / '+m}`;
+}
+function cards(){
+ const p=person(openId),q=person(other);if(!p||!$('#trend'))return;plot(p,q);
+ if(!q){
+  $('#side').innerHTML=`<div class="title"><h3>Recent Golds</h3>${p.list.length?act('all','View all '+p.list.length+' '+ic('right'),'link'):''}</div>`+(p.list.length?tableHead+p.list.slice(0,5).map(blockLine).join(''):'<div class="empty">No Gold recorded for this miner.</div>');
+  return;
+ }
+ const duel=[['Last 100 blocks',m=>m.recent+'%'],['Golds',m=>fmt(m.m[1])],['Rosettes',m=>fmt(m.m.slice(2).reduce((a,b)=>a+Number(b),0))],['Validated positions',m=>compact(m.p)],['Best merit',m=>m.best?.merit.toFixed(3)??'—'],['Current streak',m=>m.run],['Longest streak',m=>m.longest]];
+ $('#side').innerHTML=`<div class="title"><h3>Comparison</h3><button class="link" id="endCompare">Recent Golds ${ic('right')}</button></div>
+ <div class="compare labels"><small>At block ${tip}</small><b class="mint">${esc(p.name)}</b><b class="gold">${esc(q.name)}</b></div>`+duel.map(([name,value])=>`<div class="compare"><span class="muted">${name}</span><b>${value(p)}</b><b>${value(q)}</b></div>`).join('');
+}
+function draw(){
+ build();const shown=person(openId);
+ if(openId===other||!person(other))other=null;
+ ranks.innerHTML=shown?panel(shown):'';
+ if(shown)cards();
+}
+
+const printStamp=t=>day(t)+' · '+clock(t)+' UTC';
+function opener(key){
+ const p=person(openId);if(!p)return;
+ if(/^b\d+$/.test(key)){
+  const h=Number(key.slice(1)),row=db.gold[h-1];
+  if(!row||row[3]==null||h>tip)return;
+  const [time,i,gap,merit,ticket,settled]=row,prev=h>1?db.gold[h-2]:null;
+  const earlier=db.gold.slice(0,h),week=earlier.filter(r=>r[0]>time-604800);
+  const own=earlier.filter(r=>r[1]===i),before=earlier.slice(0,-1).reduce((a,r,j)=>!a||r[3]>a.m?{h:j+1,m:r[3]}:a,null);
+  let streak=0;for(let j=h-1;j>=0&&earlier[j][1]===i;j--)streak++;
+  return [`Gold · Block ${h}`,`<div class="acct">${medal(1,38)}<div><h3>${esc(person(i)?.name||p.name)}</h3><small>${printStamp(time)}</small></div></div>
+  ${line('Ticket',ticket||'Not indexed')}${line('Recorded gap',fmt(gap))}${line('Gold merit',merit.toFixed(6))}
+  ${before?line(merit>before.m?'Beat the chain record':'Previous chain high',act('b'+before.h,before.m.toFixed(6)+' · #'+before.h,'link')):line('Previous chain high','First Gold')}
+  ${line('Rosettes paid by this block · all miners',fmt(settled))}
+  ${line('Gold number for this miner',own.length)}${line('Consecutive Golds at this block',streak)}
+  ${line('Since preceding chain block',prev&&time>prev[0]?fmt(time-prev[0])+' s':'—')}
+  ${line('Higher merits in the preceding 7 days',week.filter(r=>r[3]>merit).length+' of '+week.length+' Golds')}
+  <p>Figures stop at this block. The interval measures time between blocks, not the miner’s computing time.</p><button class="btn explorer" data-open="${h}">Open in the block explorer</button>`];
+ }
+ if(key==='streak')return ['Gold streaks',line('Current run at block '+tip,p.run)+line('Longest run',p.longest)+(p.end?line('Longest run ended at',act('b'+p.end,'Block '+p.end,'link')):'')+'<p>Only consecutive block heights count. A different miner ends the run.</p>'];
+ if(key==='work')return ['Validated work',line('Validated positions',fmt(p.p))+line('Share of loaded rows',p.share?p.share+'%':'—')+line('Tickets reported',fmt(p.reported))+line('Tickets validated',fmt(p.n))+line('Audits validated',fmt(p.a))+line('Last activity',p.last?'Block '+p.last:'—')+'<p>Reported and validated are separate counters. An unavailable report count has no percentage.</p>'];
+ if(key.startsWith('award')){
+  const k=Number(key.at(-1));return [names[k]+' discoveries',`<div class="acct">${medal(k,46)}<b>${fmt(p.m[k])} recorded</b></div><p>${k===0?'Quadrigantium has its own counter. ':''}These are recorded discoveries.</p>`+(k===1&&p.list.length?act('all','View Gold blocks'):'')];
+ }
+ if(key==='identity')return ['Miner identity',`<div class="acct">${avatar(p,true)}<strong>${esc(p.name)}</strong></div><p>${p.keys}</p><code>${p.id}</code>${p.id?act('copy','Copy miner ID'):''}`];
+ if(key==='all'||key==='recent'||key.startsWith('day')){
+  const d=key.slice(3),q=person(other);
+  const items=m=>m.list.filter(b=>key==='recent'?b.height>tip-100:key==='all'||grouped(day(b.time),d));
+  const group=m=>{const a=items(m);if(a.length&&page*25>=a.length)return `<p>${esc(m.name)} · ${a.length} Golds · No more entries on this page.</p>`;return `<p><b>${esc(m.name)}</b> · ${a.length} Golds</p>`+(a.length?tableHead+a.slice(page*25,page*25+25).map(blockLine).join(''):'<p>No Gold recorded.</p>')};
+  const pages=Math.ceil(Math.max(items(p).length,q&&d.length===10?items(q).length:0)/25);
+  return [key==='all'?'All Golds':key==='recent'?'Last 100 blocks · Golds':d+' · UTC',
+   (pages>1?`<div class="row between"><button class="btn" data-page="${page-1}" ${page?'':'disabled'}>Previous</button><span>Page ${page+1} of ${pages}</span><button class="btn" data-page="${page+1}" ${page+1===pages?'disabled':''}>Next</button></div>`:'')+group(p)+(q&&d.length===10?group(q):'')];
+ }
+}
+// The day itself, or the days its bar holds.
+const grouped=(at,d)=>{const ds=$$('.day').map(e=>e.dataset.day),j=ds.indexOf(d);return at<=d&&(j>0?at>ds[j-1]:j===0||at===d)&&(j<1||at>ds[j-1])};
+let trail=[],dialogKey='';
+function showInfo(key,back=false){
+ if(!detail.open){returnTo=document.activeElement;trail=[]}
+ if(key!==dialogKey&&!back){if(detail.open)trail.push([dialogKey,page,$('.main').scrollTop]);page=0}
+ const info=opener(key);if(!info)return;
+ dialogKey=key;
+ detail.innerHTML=`<div class="dialogHead"><div class="row">${trail.length?'<button class="btn" data-back>Back</button>':''}<h2 id="dialogTitle">${info[0]}</h2></div><button class="btn" aria-label="Close" data-close>${ic('close')}</button></div><div class="main">${info[1]}<div id="copyResult" role="status" class="mint"></div></div>`;
+ if(detail.open)$('[data-close]').focus({preventScroll:true});else stage();
+}
+detail.addEventListener('close',()=>{post({action:'undialog'});dialogKey='';page=0;if(returnTo?.isConnected)returnTo.focus({preventScroll:true})});
+function copyText(s){post({action:'copy',text:s});if(detail.open)$('#copyResult').textContent='Copied'}
+function revealHistory(ms){
+ if(calm()||!$('#profile')||!person(openId)?.list.length)return;
+ const bars=$$('.day i');
+ move('open',ms,u=>bars.forEach((bar,i)=>{
+  const progress=ease(Math.max(0,Math.min(1,2*u-i/bars.length)));
+  bar.style.clipPath='inset('+100*(1-progress)+'% 0 0)';
+ }),()=>bars.forEach(bar=>bar.style.clipPath=''));
+}
+// A dialog stands over the whole tab, as in the mockup, though this page is only as large as the sheet: Horizon
+// answers with a picture of the tab, the page puts the sheet back at its place in it, and the dialog opens above.
+let framed=null,staging=0;
+function layout(){
+ if(framed&&(Math.abs(innerWidth-framed.wide)>1||Math.abs(innerHeight-framed.high)>1))framed.met?framed=null:0;else if(framed)framed.met=true;
+ const f=framed?.met?framed:null,view=$('#view').style;
+ view.cssText=f?`position:absolute;left:${f.x}px;top:${f.y}px;width:${f.width}px;height:${f.height}px`:'';
+ $('#page').style.marginTop=f?f.top+'px':'';
+ document.body.style.background=f?`#020f15 url(${f.image}) 0 0/${f.wide}px ${f.high}px no-repeat`:'';
+ document.documentElement.classList.toggle('narrow',(f?.width??innerWidth)<=1190);
+ if(f&&staging){clearTimeout(staging);staging=0;openDialog()}
+}
+function openDialog(){
+ if(detail.open||!dialogKey)return;detail.showModal();$('[data-close]').focus({preventScroll:true});
+ requestAnimationFrame(()=>requestAnimationFrame(()=>post({action:'framed'})));
+}
+function stage(){
+ if(!window.chrome?.webview||framed?.met){openDialog();return}
+ clearTimeout(staging);staging=setTimeout(()=>{staging=0;openDialog()},600);post({action:'dialog'});
+}
+// A new reading of Horizon. people: the rows of the ranking; gold: the Golds of the chain from `from`, their owner
+// a place in `owners`. Another miner opened replaces the sheet; the same one shows what the last block changed.
+const seats=new Map(),seat=id=>{if(!seats.has(id))seats.set(id,seats.size);return seats.get(id)};
+let blockDays=[],told='',openName='';
+window.pgnAuditApply=next=>{
+ if(next.frame){framed={...next.frame};layout();return}
+ if(next.window){const c=document.documentElement.classList;c.toggle('lower',next.window<=810)}
+ manualCalm=!!next.calm;if(calm())finish();
+ if(next.closed){finish();detail.close();openId=null;openName='';told='';ranks.innerHTML='';return}
+ const drawn=()=>requestAnimationFrame(()=>post({action:'drawn',id:next.open}));
+ const words=JSON.stringify([next.people,next.gold,next.open,next.from]);if(words===told){drawn();return}told=words;
+ if(next.gold){
+  db.gold.length=blockDays.length=next.from;
+  for(const [time,owner,...rest] of next.gold){db.gold.push([time,owner<0?-1:seat(next.owners[owner]),...rest]);blockDays.push(day(time))}
+ }
+ const was=person(openId),oldTip=tip;finish();
+ if(next.tip)tip=next.tip;db.tipTime=next.tipTime||db.tipTime;
+ db.people=next.people.map(p=>({...p,i:seat(p.id)}));
+ const same=openName===next.open,before=openId;openName=next.open;openId=seat(next.open);
+ if(!same){if(other===openId)other=before;activeDay='';if(detail.open)detail.close()}
+ else if(tip!==oldTip)activeDay='';
+ const picked=document.activeElement?.id;draw();if(picked==='compare')$('#compare')?.focus({preventScroll:true});drawn();
+ const p=person(openId);if(!p)return;
+ if(!same||!was){if(!next.quiet)revealHistory(before==null?400:240);return}
+ if(!was.list.length&&p.list.length){revealHistory(400);return}
+ if(next.quiet)return;
+ p.m.forEach((v,i)=>{const from=was.m[i];if(from===v)return;const slot=$(`[data-info=award${i}]`);unfold(slot.querySelector('svg'));roll(slot.querySelector('b'),shortValue(from),shortValue(v),620)});
+ if(p.list.length>was.list.length&&tip>oldTip){
+  roll($('#paid'),fmt(was.list.length),fmt(p.list.length),620);light($('.figures .fig'),620);
+  if(p.list[0].height>oldTip&&!person(other)){light($('#side .recentLine[data-info]'),1800);unfold($('#side .medal'))}
+  if(p.best.height>oldTip){const target=$('#best');light(target.closest('.gapCard'),1800,true);roll(target,'Merit '+was.best?.merit.toFixed(2),'Merit '+p.best.merit.toFixed(2),350)}
+ }
+};
+window.pgnAuditSuspend=()=>finish();
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');
+ if(!b){if(e.target===detail){const r=detail.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)detail.close()}return}
+ const a=b.dataset;
+ if(a.close!==undefined){detail.close();return}
+ if(a.back!==undefined){const [k,p,s]=trail.pop();page=p;showInfo(k,true);$('.main').scrollTop=s;return}
+ if(a.page!==undefined){page=+a.page;showInfo(dialogKey,true);$('.main').scrollTop=0;$('.main [data-page]:not(:disabled)')?.focus();return}
+ if(a.span!==undefined){span=+a.span;activeDay='';finish();const at=person(openId);build();cards();revealHistory(240);$(`[data-span="${span}"]`).focus({preventScroll:true});return}
+ if(a.open){detail.close();post({action:'block',height:+a.open});return}
+ if(b.id==='copy'||a.info==='copy'){copyText(person(openId).id);return}
+ if(['mention','messages','link'].includes(a.info)){post({action:a.info});return}
+ if(a.info){showInfo(a.info);return}
+ if(b.id==='endCompare'){other=null;cards();$('#compare').focus();return}
+});
+document.addEventListener('change',e=>{
+ if(e.target.id!=='compare')return;
+ other=e.target.value===''?null:+e.target.value;cards();$('#compare').focus({preventScroll:true});
+});
+for(const event of ['pointerover','focusin'])document.addEventListener(event,e=>{
+ const d=e.target.closest('[data-day]');if(d&&activeDay!==d.dataset.day)inspectDay(d.dataset.day);
+});
+document.addEventListener('keydown',e=>{
+ if(detail.open)return;
+ if(e.key==='Escape'){post({action:'close'});return}
+ if(!e.target.matches('.day')||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+ e.preventDefault();const rows=$$('.day'),i=rows.indexOf(e.target),step=e.key==='ArrowLeft'?-1:1;
+ rows[e.key==='Home'?0:e.key==='End'?rows.length-1:(i+step+rows.length)%rows.length].focus();
+});
+// The table scrolls, not this page; and the row is as high as the sheet.
+document.addEventListener('wheel',e=>{if(detail.open||e.ctrlKey)return;e.preventDefault();post({action:'wheel',by:e.deltaMode===1?e.deltaY*40:e.deltaY})},{passive:false});
+new ResizeObserver(()=>{const high=Math.ceil($('#page').getBoundingClientRect().height);if(high)post({action:'height',high})}).observe($('#page'));
+let across=0;const sized=()=>{layout();const wide=$('#page').clientWidth;if(wide===across)return;across=wide;if(person(openId)&&Object.keys(person(openId).days).length>12)cards()};
+addEventListener('resize',sized);sized();
+window.chrome?.webview?.postMessage('{"event":"ready"}');
+</script>
+</body>
+</html>

@@ -2,6 +2,7 @@
 #include <QThread>
 #include <functional>
 #include "ui/social_view.h"
+#include "ui/social_leaderboard_table.h"
 #include "social_news_checks.h"
 #include "ui/social_channel_delegate.h"
 #include "ui/social_merit_page.h"
@@ -315,8 +316,8 @@ int main(int argc,char** argv){
      for(int col=7;col<11;++col)check(table->horizontalHeaderItem(col)->icon().pixmap(24,28).toImage()==ui::gapRosetteIcon(tiers[col-7],false).pixmap(24,28).toImage(),"Existing Mining artwork changed");
      check(table->horizontalHeaderItem(6)->toolTip()==QString::fromUtf8("Quadrigantium — merit 40"),"Q lost its approved meaning");}
     check(!table->showGrid(),"Leaderboard still draws a vertical grid");
-    for(int row=0;row<table->rowCount();++row)check(table->rowHeight(row)==36,"Leaderboard rows exceed the36px density contract");
-    for(int n=0;n<5;++n)check(table->horizontalHeader()->logicalIndex(n+1)==6+n&&table->columnWidth(6+n)==44,"Awards are not44px immediately after Miner");
+    for(int row=0;row<table->rowCount();++row)check(table->rowHeight(row)==ui::LeaderboardRowHeight,"Leaderboard rows are not as high as in the mockup Alex chose");
+    for(int n=0;n<5;++n)check(table->horizontalHeader()->logicalIndex(n+1)==6+n&&table->columnWidth(6+n)==ui::LeaderboardAwardWidth,"Awards are not of one width immediately after Miner");
     auto* totalButton=find<QPushButton>(*view,"pgn-social-period-total");auto* todayButton=find<QPushButton>(*view,"pgn-social-period-today");
     check(totalButton->isChecked()&&!todayButton->isChecked(),"Initial segmented Total state lost");
     check(table->item(0,0)->data(Qt::UserRole)!=table->item(1,0)->data(Qt::UserRole),"Homonymous display names collapsed canonical identities");
@@ -448,7 +449,7 @@ int main(int argc,char** argv){
         auto response=snapshot(calls.last().request);response.miners=miners();response.miners[0].socialMemberId=A().subject;calls.last().reply(response,{});app.processEvents();
         auto* grid=find<QTableWidget>(ranking,"pgn-social-miners");auto* total=find<QPushButton>(ranking,"pgn-social-period-total");auto* today=find<QPushButton>(ranking,"pgn-social-period-today");
         check(grid->height()==grid->parentWidget()->height(),"Leaderboard does not fill its allocated content slot");
-        for(int size=1;size<=4;++size){auto small=response;small.miners.resize(size);ranking.refresh();pgn::test::utc::rankingRead(calls).reply(small,{});app.processEvents();bool compact=true;for(int row=0;row<grid->rowCount();++row)compact&=grid->rowHeight(row)==36;check(grid->height()==grid->parentWidget()->height()&&compact,"One-to-four-row viewport must fill its slot without stretching rows");}
+        for(int size=1;size<=4;++size){auto small=response;small.miners.resize(size);ranking.refresh();pgn::test::utc::rankingRead(calls).reply(small,{});app.processEvents();bool compact=true;for(int row=0;row<grid->rowCount();++row)compact&=grid->rowHeight(row)==ui::LeaderboardRowHeight;check(grid->height()==grid->parentWidget()->height()&&compact,"One-to-four-row viewport must fill its slot without stretching rows");}
         for(int row=0;row<grid->rowCount();++row)check(grid->item(row,0)->data(Qt::UserRole+180).toBool()==(grid->item(row,0)->data(Qt::UserRole).toString()=="missing"),"Self-row highlight inferred from name or another identity");
         today->setFocus();key(today,Qt::Key_Space);
         // The read asked by the key is waited for itself, not for a fixed time: a busy computer answers later, never differently.

@@ -25,6 +25,8 @@
 #include "ui/social_entry_delegate.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/social_leaderboard_table.h"
+#include "ui/miner_sheet.h"
+#include <QBuffer>
 #include "ui/ranked_ranges_table.h"
 #include "ui/social_icons.h"
 #include "ui/social_chat_style.h"
@@ -49,6 +51,7 @@
 #include "ui/social_forum_thread.h"
 #include <QFrame>
 #include <QMenu>
+#include "ui/miner_profile_dialog.h"
 #include <QLocale>
 #include <QClipboard>
 #include <QApplication>
@@ -232,7 +235,8 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==3){
             auto* table=new LeaderboardTable;p.ranking=table;p.ranking->setObjectName("pgn-social-miners");new EmptyHint(p.ranking,"Nobody has a validated ticket in this period yet.\nTotal shows every miner since the beginning.");
             table->onProfileAction=[this](QString action,QString id){profileAction(action,id);};
-            table->onExpanded=[this](QString id){if(id!=careerOf_){careerOf_=std::move(id);career_.reset();}readCareer();};
+            table->onExpanded=[this](QString id){if(id!=careerOf_){careerOf_=std::move(id);career_.reset();sheetDrawn_.clear();sheetDialog_=false;compareWith({});}readCareer();presentSheet();followSheet();};
+            table->onSheetMoved=[this]{followSheet();};
             auto* header=new LeaderboardHeader(p.ranking);p.ranking->setHorizontalHeader(header);
             p.ranking->setHorizontalHeaderLabels({"Miner","Validated positions","Ranges reported","Tickets validated","Audits validated","Last activity · block","Quadrigantium","Gold","Silver","Bronze","Rust","Largest recorded gap"});
             header->setSectionResizeMode(0,QHeaderView::Stretch);const int widths[]{0,158,116,116,112,152};for(int col=1;col<6;++col){header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,widths[col]);}
@@ -241,7 +245,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             // Presentation only: the current authenticated snapshot supplies no
             // exhaustive per-operator tier totals. Never infer zero/medals.
             const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};
-            for(int col=6;col<11;++col){auto* item=p.ranking->horizontalHeaderItem(col);item->setIcon(col==6?quadrigantiumRosetteIcon():gapRosetteIcon(tiers[col-7],false));item->setData(Qt::AccessibleTextRole,item->text());item->setToolTip(col==6?QString::fromUtf8("Quadrigantium — merit 40"):gapRosetteDescription(tiers[col-7],false));item->setData(Qt::AccessibleTextRole,item->toolTip());item->setData(Qt::AccessibleDescriptionRole,item->toolTip()+" · Recorded discoveries from validated reports; not coin payments. Q is independent of G/S/B/R.");header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,44);item->setSizeHint(QSize(44,58));}
+            for(int col=6;col<11;++col){auto* item=p.ranking->horizontalHeaderItem(col);item->setIcon(col==6?quadrigantiumRosetteIcon():gapRosetteIcon(tiers[col-7],false));item->setData(Qt::AccessibleTextRole,item->text());item->setToolTip(col==6?QString::fromUtf8("Quadrigantium — merit 40"):gapRosetteDescription(tiers[col-7],false));item->setData(Qt::AccessibleTextRole,item->toolTip());item->setData(Qt::AccessibleDescriptionRole,item->toolTip()+" · Recorded discoveries from validated reports; not coin payments. Q is independent of G/S/B/R.");header->setSectionResizeMode(col,QHeaderView::Fixed);header->resizeSection(col,LeaderboardAwardWidth);item->setSizeHint(QSize(LeaderboardAwardWidth,LeaderboardHeaderHeight));}
             for(int n=0;n<5;++n)header->moveSection(header->visualIndex(6+n),1+n);
             header->moveSection(header->visualIndex(11),7);
             p.ranking->horizontalHeaderItem(11)->setToolTip("Largest unique gap first disclosed in the selected UTC period by this miner, among currently qualified reports. Canonical publication header time; not physical discovery time or coin payments.");
@@ -719,7 +723,7 @@ void SocialView::setIdentity(social::Identity identity){
     leaderboardStartupRetries_=0;
     pages_[3].utcRefreshAttemptMs=0;
     auto* leaderboard=static_cast<LeaderboardTable*>(pages_[3].ranking);
-    careerOf_.clear();career_.reset();leaderboard->resetExpandedProfile();leaderboard->showLargestGap(false);if(ranges_)ranges_->layoutColumns();
+    careerOf_.clear();career_.reset();careerWith_.clear();careerOther_.reset();chain_.clear();chainSent_=0;sheetDialog_=false;leaderboard->resetExpandedProfile();presentSheet();leaderboard->showLargestGap(false);if(ranges_)ranges_->layoutColumns();
     auto& ranking=pages_[3];
     ranking.leaderboardSaved=false;
     for(const auto* id:{"week","month","hour"})if(auto* button=findChild<QPushButton*>("pgn-social-period-"+QString::fromLatin1(id)))button->hide();
@@ -1431,6 +1435,7 @@ void SocialView::setMinerCareerReader(MinerCareerReader reader,std::function<voi
 }
 // Read when the sheet opens and each time the ranking is drawn again: a new Gold of this miner then shows itself.
 void SocialView::readCareer(){
+    readChain();
     if(careerOf_.isEmpty()||!careerReader_||!pages_[3].ranking)return;
     const auto& rows=pages_[3].miners;const auto miner=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==careerOf_;});
     if(miner==rows.end())return;
@@ -1441,6 +1446,90 @@ void SocialView::readCareer(){
             const bool found=was&&now->tip>was->tip&&now->golds>was->golds;
             static_cast<LeaderboardTable*>(guard->pages_[3].ranking)->setCareer(id,now,found?was:nullptr,guard->careerSpan_);
         });
+    if(careerWith_.isEmpty())return;
+    const auto other=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==careerWith_;});
+    if(other==rows.end()){compareWith({});return;}   // no longer among the rows shown
+    careerReader_(careerWith_,other->publicIdentity?other->publicIdentity->signingScripts:QStringList{},
+        [guard=QPointer<SocialView>(this),id=careerOf_,with=careerWith_](std::optional<social::MinerCareer> read){
+            if(!guard||id!=guard->careerOf_||with!=guard->careerWith_||!read)return;
+            guard->careerOther_=std::make_shared<const social::MinerCareer>(std::move(*read));guard->showCompared();
+        });
+}
+// Another miner beside the one whose sheet is open: its row of the ranking and its Golds of the chain. Nothing: alone again.
+void SocialView::compareWith(const QString& id){
+    careerWith_=id;careerOther_.reset();
+    if(id.isEmpty())showCompared();else readCareer();
+}
+void SocialView::showCompared(){
+    if(!pages_[3].ranking||careerOf_.isEmpty())return;std::shared_ptr<social::MinerProfile> shown;
+    const auto& rows=pages_[3].miners;const auto other=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==careerWith_;});
+    if(other!=rows.end()&&careerOther_){shown=std::make_shared<social::MinerProfile>(social::minerProfile(*other,0,ownLeaderboardRow(*other),{rows,pages_[3].leaderboardPeriod,{}}));shown->career=careerOther_;}
+    static_cast<LeaderboardTable*>(pages_[3].ranking)->setCompared(careerOf_,std::move(shown));
+}
+void SocialView::setMinerSheet(MinerSheet* sheet,MinedGoldsReader reader){
+    delete sheet_;sheet_=sheet;chainReader_=std::move(reader);if(!sheet_)return;
+    sheet_->setParent(this);sheet_->onCommand=[this](const QJsonObject& command){sheetCommand(command);};
+    sheet_->onReady=[this]{
+        static_cast<LeaderboardTable*>(pages_[3].ranking)->setPaged(sheet_->usable());
+        chainSent_=0;sheetQuiet_=true;presentSheet();followSheet();};
+    sheet_->show();if(isVisible())sheet_->warm();readChain();
+}
+bool SocialView::event(QEvent* event){
+    const bool handled=QWidget::event(event);if(!sheet_)return handled;
+    // What changed while the tab was away is shown as it is now, without playing it again.
+    if(event->type()==QEvent::Show){sheet_->warm();sheetQuiet_=true;presentSheet();followSheet();}
+    if(event->type()==QEvent::Resize||event->type()==QEvent::LayoutRequest)QTimer::singleShot(0,this,[this]{followSheet();});
+    return handled;
+}
+// The last hundred blocks are read again each time: a report that settles late gives its Gold a ticket.
+void SocialView::readChain(){
+    if(!sheet_||!chainReader_)return;if(chainAsked_){chainAgain_=true;return;}chainAsked_=true;chainAgain_=false;
+    const int above=qMax(0,int(chain_.size())-100);
+    chainReader_(above,[guard=QPointer<SocialView>(this),above](std::optional<social::MinedGolds> read){
+        if(!guard)return;auto& all=guard->chain_;guard->chainAsked_=false;
+        if(read){
+            if(above&&(above+read->size()<all.size()||read->first().block!=all[above].block)){all.clear();guard->chainSent_=0;guard->readChain();return;}
+            int same=above;while(same<all.size()&&same-above<read->size()&&all[same].block==(*read)[same-above].block&&all[same].ticket==(*read)[same-above].ticket&&all[same].rosettes==(*read)[same-above].rosettes)++same;
+            if(same<above+read->size()){all.resize(above);all+=*read;guard->chainSent_=qMin(guard->chainSent_,same);guard->presentSheet();}}
+        if(guard->chainAgain_)guard->readChain();});
+}
+void SocialView::presentSheet(){
+    if(!sheet_||!sheet_->usable())return;if(careerOf_.isEmpty()){sheet_->present({{"closed",true}});return;}
+    auto people=sheetPeople_;bool known=false;
+    for(int i=0;i<people.size();++i)if(auto row=people[i].toObject();row["id"]==careerOf_){known=true;
+        if(const auto face=SocialFaces::shared().image(row["face"].toString());!face.isNull()){QByteArray bytes;QBuffer out(&bytes);out.open(QIODevice::WriteOnly);face.save(&out,"PNG");row["photo"]="data:image/png;base64,"+QString::fromLatin1(bytes.toBase64());people[i]=row;}}
+    if(!known)return;   // the ranking is being read again: the sheet keeps what it shows
+    QHash<QString,QString> owners;
+    for(const auto& miner:pages_[3].miners)if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)owners.insert(script,miner.id);
+    for(const auto& gold:chain_)if(!gold.owner.isEmpty()&&!owners.contains(gold.owner))owners.insert(gold.owner,minerSheetKeyId(gold.owner));
+    if(owners!=sheetOwners_){sheetOwners_=owners;chainSent_=0;}
+    QJsonObject packet{{"open",careerOf_},{"people",people},{"calm",calmMotion()},{"window",window()->height()}};
+    if(!chain_.isEmpty()){
+        packet.insert("tip",int(chain_.size()));packet.insert("tipTime",chain_.last().time);
+        if(chainSent_<chain_.size()){const auto chain=minerSheetChain(chain_,chainSent_,owners);for(auto it=chain.begin();it!=chain.end();++it)packet.insert(it.key(),it.value());chainSent_=int(chain_.size());}}
+    if(std::exchange(sheetQuiet_,false))packet.insert("quiet",true);
+    sheet_->present(packet);
+}
+// The page stands exactly over the ground the table keeps for it, cut at the edges of the table.
+void SocialView::followSheet(){
+    auto* table=pages_[3].ranking?static_cast<LeaderboardTable*>(pages_[3].ranking):nullptr;if(!sheet_||!table||!sheet_->usable())return;
+    const auto rect=table->pageRect();const bool shown=!rect.isEmpty()&&table->isVisible()&&!careerOf_.isEmpty()&&sheetDrawn_==careerOf_;
+    if(!shown){sheetAt_=sheetSeen_=QRect();sheetDialog_=false;sheet_->place({},{});return;}
+    auto* view=table->viewport();const auto at=view->mapTo(this,QPoint());const QRect all=rect.translated(at),seen=all&QRect(at,view->size())&QWidget::rect();
+    if(sheetDialog_)return;   // the page covers the tab; it comes back to its place with the end of the dialog
+    sheetAt_=all;sheetSeen_=seen;sheet_->place(all,seen);
+}
+void SocialView::sheetCommand(const QJsonObject& command){
+    const auto action=command["action"].toString();auto* table=static_cast<LeaderboardTable*>(pages_[3].ranking);
+    if(action=="drawn"){if(command["id"]==careerOf_&&sheetDrawn_!=careerOf_){sheetDrawn_=careerOf_;followSheet();}}
+    else if(action=="height"){if(!careerOf_.isEmpty())table->setPageHeight(command["high"].toInt());}
+    else if(action=="wheel"){auto* bar=table->verticalScrollBar();bar->setValue(bar->value()+qRound(command["by"].toDouble()));}
+    else if(action=="close"){if(table->expandedRow()>=0)table->toggleProfile(table->expandedRow());table->setFocus();}
+    else if(action=="dialog"){if(!sheetSeen_.isEmpty()){sheetDialog_=true;sheet_->cover(sheetAt_,sheetSeen_);}}
+    else if(action=="undialog"){sheetDialog_=false;const auto rect=table->pageRect().translated(table->viewport()->mapTo(this,QPoint()));if(rect!=sheetAt_)followSheet();}
+    else if(action=="block"){const int height=command["height"].toInt();if(careerBlock_&&height>0&&height<=chain_.size())careerBlock_(chain_[height-1].block);}
+    else if(action=="copy")profileAction("copy-id",careerOf_);
+    else if(action=="mention"||action=="messages"||action=="link")profileAction(action,careerOf_);
 }
 void SocialView::setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader){
     leaderboardOwnerReader_=std::move(reader);
@@ -1821,13 +1910,13 @@ void SocialView::renderMiners(){
         const QString label=window==social::Window::Day?"Today":window==social::Window::Week?"This week":"This month";
         profileContext.otherPeriods.append({label,leaderboardCache_[index]->miners});
     }
-    QHash<QString,social::MinerProfile> profiles;
+    QHash<QString,social::MinerProfile> profiles;sheetPeople_={};
     for(int row=0;row<values.size();++row){const auto& m=values[row];
         const bool own=ownLeaderboardRow(m);
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);item->setData(LeaderboardFaceRole,m.profileScript.isEmpty()?m.id:m.profileScript);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
             const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);  // the node only orders by positions
             item->setData(LeaderboardRankRole,rank);
-            if(!col){auto profile=social::minerProfile(m,rank,own,profileContext);if(m.id==careerOf_){profile.career=career_;profile.careerSpan=careerSpan_;}profiles.insert(m.id,std::move(profile));}
+            if(!col){auto profile=social::minerProfile(m,rank,own,profileContext);if(m.id==careerOf_){profile.career=career_;profile.careerSpan=careerSpan_;}if(sheet_){auto line=minerSheetRow(m,profile,services_.publicNameLink&&m.publicIdentity);line.insert("face",profile.faceSubject);sheetPeople_.append(line);}profiles.insert(m.id,std::move(profile));}
             QString info;if(!col)info=QString(own?"You\n":"")+"Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);
             else{const auto& source=counter(m,col).provenance;
                 const bool present=bool(counter(m,col).value);
@@ -1848,7 +1937,7 @@ void SocialView::renderMiners(){
           item->setToolTip(safeTip(info));item->setData(Qt::AccessibleDescriptionRole,info);p.ranking->setItem(row,col,item);}}
     auto* table=static_cast<LeaderboardTable*>(p.ranking);
     table->setProfiles(std::move(profiles),bool(services_.publicNameLink));
-    filter(3);table->refreshExpandedProfile();readCareer();
+    filter(3);table->refreshExpandedProfile();readCareer();showCompared();presentSheet();
     // The same period, sort, search and page, read from the node: only then does a new order mean that somebody was passed.
     table->endReading(QString("%1|%2|%3|%4|%5").arg(p.filter->currentIndex()).arg(sortColumn_).arg(p.leaderboardRankOffset).arg(p.leaderboardSaved||!p.loaded).arg(p.search->text()),
                       sortColumn_,p.loaded&&!p.leaderboardSaved&&sortDescending_&&sortColumn_);
@@ -1859,6 +1948,16 @@ void SocialView::profileAction(const QString& action,const QString& id){
     if(miner==rows.end())return;
     if(action.startsWith("block:")){if(careerBlock_)careerBlock_(action.mid(6));return;}
     if(action.startsWith("span:")){careerSpan_=action.mid(5).toInt();static_cast<LeaderboardTable*>(pages_[3].ranking)->setCareer(id,career_,{},careerSpan_);return;}
+    if(action=="alone"){compareWith({});return;}
+    if(action=="compare"){
+        auto* table=static_cast<LeaderboardTable*>(pages_[3].ranking);auto* menu=new QMenu(this);menu->setObjectName("pgn-social-compare");menu->setAttribute(Qt::WA_DeleteOnClose);
+        auto* none=menu->addAction("Nobody",this,[this]{compareWith({});});none->setCheckable(true);none->setChecked(careerWith_.isEmpty());menu->addSeparator();
+        for(const auto& row:rows)if(row.id!=id){
+            const auto golds=row.rosettes[1].value.value_or("0");
+            auto* entry=menu->addAction(QString(SocialDisplayName(row.id,row.name)).replace('&',"&&")+(golds=="0"?QString::fromUtf8(" · no Gold yet"):QString::fromUtf8(" · %1 Golds").arg(social::profileNumber(golds))),this,[this,with=row.id]{compareWith(with);});
+            entry->setCheckable(true);entry->setChecked(row.id==careerWith_);entry->setEnabled(golds!="0");}
+        menu->setMinimumWidth(table->placeOf("compare").width());menu->popup(table->viewport()->mapToGlobal(table->placeOf("compare").bottomLeft()+QPoint(0,3)));return;}
+    if(MinerDetail::handles(action)){MinerDetail::show(this,*miner,social::minerProfile(*miner,0,ownLeaderboardRow(*miner),{rows,pages_[3].leaderboardPeriod,{}}),action,career_,careerOther_,rows,careerWith_,careerBlock_);return;}
     if(action=="copy-id"){QApplication::clipboard()->setText(id);pageState(3,pages_[3].state,"Miner ID copied");return;}
     if(action=="link"){
         if(services_.publicNameLink&&miner->publicIdentity)services_.publicNameLink(identity_,miner->publicIdentity->signingScripts);

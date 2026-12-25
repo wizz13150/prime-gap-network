@@ -379,7 +379,6 @@ public:
     }
     // The career of a miner, under every key it signs with: one Gold a block, days of UTC. id: its identity in the
     // ranking, the hash of its first key; scripts: the keys its public name declares.
-    static constexpr int CareerGolds=5;
     std::optional<social::MinerCareer> career(const QString& id,QStringList owners)const{
         const auto newest=last();if(!open_||!newest)return {};SqlQuery q(base());q.setForwardOnly(true);
         if(!q.exec("SELECT DISTINCT owner FROM total WHERE grp=0"))return {};
@@ -389,7 +388,7 @@ public:
         const auto ask=[&](const QString& sql){q.prepare(sql);for(const auto& owner:owners)q.addBindValue(text(owner));return q.exec();};
         const auto day=[](qint64 time){return QDateTime::fromSecsSinceEpoch(time,QTimeZone::utc()).date().toJulianDay();};
         qint64 newestDay=0;q.prepare("SELECT time FROM block WHERE height=?");q.addBindValue(c.tip);if(!q.exec())return {};
-        if(q.next())newestDay=day(q.value(0).toLongLong());q.finish();
+        if(q.next()){c.tipTime=q.value(0).toLongLong();newestDay=day(c.tipTime);}q.finish();
         if(!ask("SELECT height,MIN(time) FROM award WHERE grp=0 AND owner IN ("+who+") GROUP BY height ORDER BY height"))return {};
         QMap<qint64,int> days;int run=0,before=-1;
         while(q.next()){const int h=q.value(0).toInt();++c.golds;++days[day(q.value(1).toLongLong())];c.last100+=h>c.tip-100;
@@ -400,9 +399,18 @@ public:
         const QString fields="SELECT height,time,gap,merit,block,ticket_number,best FROM award WHERE grp=0 AND ";
         if(!ask(fields+"merit IS NOT NULL AND owner IN ("+who+") ORDER BY merit DESC,height LIMIT 1"))return {};
         if(q.next()){c.best=gold();if(!q.value(6).isNull())c.before=q.value(6).toDouble();}q.finish();
-        if(!ask(fields+"owner IN ("+who+") ORDER BY height DESC,position LIMIT "+QString::number(CareerGolds)))return {};
+        if(!ask(fields+"owner IN ("+who+") ORDER BY height DESC,position"))return {};
         while(q.next())c.recent.append(gold());
         return c;
+    }
+    // The Golds of the chain above a height, one a block; none where the store starts later.
+    std::optional<social::MinedGolds> golds(int above)const{
+        const auto newest=last();if(!open_||!newest)return {};SqlQuery q(base());q.setForwardOnly(true);
+        q.prepare("SELECT b.height,b.time,b.hash,a.owner,a.gap,a.merit,a.ticket_number,s.silver+s.bronze+s.rust FROM block b LEFT JOIN award a ON a.height=b.height AND a.grp=0 LEFT JOIN summary s ON s.height=b.height WHERE b.height>? GROUP BY b.height ORDER BY b.height");
+        q.addBindValue(above);if(!q.exec())return {};social::MinedGolds out;
+        while(q.next()){const int height=q.value(0).toInt();if(height<=above)continue;out.resize(height-above);auto& g=out.back();g.time=q.value(1).toLongLong();g.block=q.value(2).toString();
+            if(q.value(3).isNull())continue;g.owner=q.value(3).toString();g.gap=q.value(4).toULongLong();if(!q.value(5).isNull())g.merit=q.value(5).toDouble();g.ticket=q.value(6).toString();g.rosettes=q.value(7).toInt();}
+        return out;
     }
     // A block whose hash starts with these characters, for the search field.
     int blockLike(const QString& start)const{if(!open_||start.size()<4)return -1;SqlQuery q(base());q.prepare("SELECT height FROM block INDEXED BY block_hash WHERE hash>=? AND hash<? LIMIT 1");q.addBindValue(start);q.addBindValue(start+"g");return q.exec()&&q.next()?q.value(0).toInt():-1;}
