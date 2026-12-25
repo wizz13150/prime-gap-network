@@ -103,6 +103,29 @@ inline void ring(QPainter& p, const QRectF& r, qreal closed, const QColor& metal
     p.restore();
 }
 
+// A circular gauge. The track is always present, including before a reading.
+inline void progressRing(QPainter& p, const QRectF& r, qreal fraction, const QColor& color)
+{
+    const qreal radius = r.width() / 2;
+    const qreal stroke = std::clamp(radius / 6, 4., 9.);
+    p.save();
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(faded(color, .26), 1));
+    for (int i = 0; i < 48; ++i) {
+        const qreal angle = std::acos(-1.) * i / 24;
+        const QPointF direction(std::sin(angle), -std::cos(angle));
+        p.drawLine(r.center() + direction * (radius + stroke / 2 + 3),
+                   r.center() + direction * (radius + stroke / 2 + (i % 4 == 0 ? 8 : 5)));
+    }
+    p.setPen(QPen(faded(color, .16), stroke));
+    p.drawEllipse(r);
+    if (fraction > 0) {
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap));
+        p.drawArc(r, 90 * 16, -qRound(std::min(fraction, 1.) * 360 * 16));
+    }
+    p.restore();
+}
+
 // A light on its way. at(k) is where it was k images ago (0: now): the tail follows its real path, thinner and darker.
 template <class Path> void comet(QPainter& p, const Path& at, const QColor& color, qreal radius, qreal opacity = 1, int tail = 9)
 {

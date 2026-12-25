@@ -33,6 +33,17 @@ class NetworkSeriesChart final : public QWidget {
 public:
     explicit NetworkSeriesChart(QWidget* parent = nullptr);
 
+    struct CompactPoint {
+        qint64 timeMs{};
+        std::optional<double> value;
+    };
+    enum class CompactStyle { Line, Bars };
+    // The single-band Home form uses the same columns, axes and point inspection.
+    // An absent point keeps its place on the time axis and leaves a gap.
+    void setCompactSeries(std::vector<CompactPoint> points, CompactStyle style, QColor colour = {}, bool zeroBaseline = false);
+    // A caller with numbered events can own the animation instead of inferring it from a new snapshot.
+    void setAutomaticArrivals(bool value);
+
     void setSnapshot(const QJsonObject& snapshot);
     void setBlockDifficulty(std::shared_ptr<const pgn::wallet::DifficultySeries> series);
     // An optional average drawn as a dashed line over the measured points; never instead of them.
@@ -58,6 +69,7 @@ protected:
     void mouseMoveEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void leaveEvent(QEvent*) override;
     bool event(QEvent*) override;
@@ -121,6 +133,9 @@ private:
     void moveOverview(const Layout&, double x);
     void notifyZoom();
     void retime();
+    QRectF compactPlot() const;
+    void paintCompact(QPainter& painter);
+    void inspectCompact(double x);
 
     std::vector<Sample> samples_;
     std::vector<Reading> readings_;
@@ -153,6 +168,15 @@ private:
     Qt::MouseButton dragButton_{Qt::NoButton};
     Drag drag_{Drag::None};
     qint64 displayedSpan_{};
+    struct CompactSeries {
+        std::vector<CompactPoint> points;
+        CompactStyle style;
+        QColor colour;
+        FrontierGraphView bounds;
+        std::optional<std::size_t> latest, selected;
+    };
+    std::optional<CompactSeries> compact_;
+    bool automaticArrivals_{true};
     bool smooth_{}, wholeChain_{}, utc_{};
 };
 }
