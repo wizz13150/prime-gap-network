@@ -168,7 +168,7 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  d.graphBar->setObjectName("pgn-audit-graph-bar");d.graphBar->setStyleSheet("#pgn-audit-graph-bar,#pgn-audit-graph-bar QLabel{background:transparent;}");
  auto* bar=new QHBoxLayout(d.graphBar);bar->setContentsMargins(0,0,0,0);bar->setSpacing(6);
  const std::pair<QString,const char*> keys[]{
-  {QStringLiteral("\u2014 Tickets computed per hour"),"#5fd3a8"},{QStringLiteral("\u2501 Settled, 2 h average"),"#ffffff"},
+  {QStringLiteral("\u2014 Tickets computed per hour"),"#5fd3a8"},{QStringLiteral("\u2501 Settled, 4 h average"),"#ffffff"},
   {QStringLiteral("\u25cf Blocks"),"#ffd700"}};
  for(const auto& [label,color]:keys){
   auto* key=new QLabel(label,d.graphBar);

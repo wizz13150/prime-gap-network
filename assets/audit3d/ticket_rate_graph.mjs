@@ -1,21 +1,22 @@
 // Network / Tickets + audits. Approved v3.2, with block timestamps in seconds.
 // Only finalized ledger rows contribute. An absent block is never a zero.
 // Seconds of blocks behind each point of a curve. Two points further apart share none of them: no line joins them.
-const Window = {rate: 3600, average: 7200};
+const Window = {rate: 3600, average: 14400};
 export function rates(blocks) {
     const points = blocks.map(([time, count], i) => ({time, count, height: i + 1}));
     points.sort((a,b) => a.time - b.time || a.height - b.height);
     // The average is taken over time, from one block to another: the tickets settled between them, divided by the time between
-    // them. An average of the points gave more weight to the moments when blocks follow each other (Alex, 25 Dec 2026).
-    let hour = 0, twoHours = 0, total = 0, sum = 0;
+    // them. An average of the points gave more weight to the moments when blocks follow each other. Four hours: tickets settle with
+    // the blocks, and on the real chain two hours moved twice as much for the same level (Alex, 25 Dec 2026).
+    let hour = 0, first = 0, total = 0, sum = 0;
     for (let i = 0; i < points.length; i++) {
         const p = points[i];
         total += p.count;
         while (p.time - points[hour].time >= Window.rate) total -= points[hour++].count;
         p.rate = total;
         sum += i ? p.count : 0;
-        while (twoHours < i && p.time - points[twoHours + 1].time >= Window.average) sum -= points[++twoHours].count;
-        p.average = sum * 3600 / Math.max(3600, p.time - points[twoHours].time);
+        while (first < i && p.time - points[first + 1].time >= Window.average) sum -= points[++first].count;
+        p.average = sum * 3600 / Math.max(3600, p.time - points[first].time);
     }
     return points;
 }
@@ -91,7 +92,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
       #pgn-ticket-graph canvas{width:100%;height:0;flex:1;cursor:crosshair;touch-action:none}
       @media(max-width:720px){#pgn-ticket-graph{font-size:10px}}
       </style>
-      <canvas role="img" aria-label="Tickets computed per hour, two-hour average of the tickets settled, and block times"></canvas>`;
+      <canvas role="img" aria-label="Tickets computed per hour, four-hour average of the tickets settled, and block times"></canvas>`;
     document.body.appendChild(host);
     const canvas=host.querySelector('canvas'), ctx=canvas.getContext('2d');
     let told='';
@@ -334,7 +335,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         const record=records.get(p.height);
         say('Block '+p.height+' · '+date(p.time,'full')+(onRail?
             ' · Tickets settled '+p.count+' · Winner '+(winners.get(p.height)??'…'):
-            (computed===null?'':' · Computed '+computed.toFixed(1)+' tickets/h')+' · Settled, 2 h average '+p.average.toFixed(1)+' tickets/h')+
+            (computed===null?'':' · Computed '+computed.toFixed(1)+' tickets/h')+' · Settled, 4 h average '+p.average.toFixed(1)+' tickets/h')+
             (record?' · Best merit '+record.merit:''),record?.color);
     }
     const custom=(begin,span)=>{

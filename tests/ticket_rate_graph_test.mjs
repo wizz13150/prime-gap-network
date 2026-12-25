@@ -7,8 +7,8 @@ function reference(rows) {
     points.forEach((p,i)=>{
         const earlier=points.slice(0,i+1);
         p.rate=earlier.filter(b=>p.time-b.time<3600).reduce((n,b)=>n+b.count,0);
-        // From the last block at least two hours older, or the first of the chain.
-        const from=Math.max(0,earlier.findLastIndex(b=>p.time-b.time>=7200));
+        // From the last block at least four hours older, or the first of the chain.
+        const from=Math.max(0,earlier.findLastIndex(b=>p.time-b.time>=14400));
         p.average=earlier.slice(from+1).reduce((n,b)=>n+b.count,0)*3600/Math.max(3600,p.time-earlier[from].time);
     });
     return points;
@@ -92,7 +92,7 @@ paint();
 assert.match(info.textContent,/Block 2 .*local/);
 // Alex 20 Dec 2026: off the chart, the newest point stays shown instead of nothing.
 canvas.onpointerleave();paint();
-assert.match(info.textContent,/Block 2 .*Settled, 2 h average/);assert.doesNotMatch(info.textContent,/Computed/);
+assert.match(info.textContent,/Block 2 .*Settled, 4 h average/);assert.doesNotMatch(info.textContent,/Computed/);
 // Alex 22 Dec 2026: a block whose Gold beat the best merit of the chain wears the colour of that merit in the
 // ranking, over the gold blocks and whatever its neighbours; the line names the merit when the pointer is on it.
 {
@@ -111,7 +111,7 @@ assert.match(info.textContent,/Block 2 .*Settled, 2 h average/);assert.doesNotMa
     canvas.onpointermove({offsetX:Math.round(record[0].x),offsetY:80});paint();
     assert.match(info.textContent,/^Block 300 .*Winner .* · Best merit 35\.86$/);assert.equal(info.ink,'#ff6474');
     canvas.onpointermove({offsetX:Math.round(record[0].x),offsetY:30});paint();
-    assert.match(info.textContent,/^Block 300 .*2 h average .* · Best merit 35\.86$/);
+    assert.match(info.textContent,/^Block 300 .*4 h average .* · Best merit 35\.86$/);
     graph.receive({action:'records',records:[]});
     assert.ok(drawn().every(d=>d.fill==='#ffd700'),'a list without records gives the gold back');
 }
@@ -137,7 +137,7 @@ assert.match(info.textContent,/Block 2 .*Settled, 2 h average/);assert.doesNotMa
     graph.receive({action:'work',points:rows});
     const level=drawn(green());
     assert.equal(level.length,25);assert.equal(new Set(level.map(l=>l[3])).size,1,'steady cards draw a level line');
-    assert.match(info.textContent,/^Block 5 .* · Computed 40\.0 tickets\/h · Settled, 2 h average /);
+    assert.match(info.textContent,/^Block 5 .* · Computed 40\.0 tickets\/h · Settled, 4 h average /);
     rows[10]=[rows[10][0],null];graph.receive({action:'work',points:rows});
     assert.equal(green().filter(l=>l[0]==='M').length,2,'a hole in the readings is not bridged');
     rows[12]=[rows[12][0],null];graph.receive({action:'work',points:rows});
