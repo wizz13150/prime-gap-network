@@ -1,5 +1,6 @@
 #pragma once
 #include "social/social_display_verifier.h"
+#include "social/social_governance.h"
 #include "social/social_leaderboard_names.h"
 #include <QSet>
 #include <QSettings>
@@ -10,7 +11,7 @@ namespace pgn::social {
 // permissions; identity remains the complete Social signing script.
 class NativeDisplayResolver final:public QObject {
  PublicDisplayRpc rpc_;Identity identity_;QHash<QString,QString> remembered_;quint64 issued_{},applied_{};
- bool revalidatingCached_{};
+
  QString chatNameCacheKey_;
  QSet<QString> legacyNamesPending_;
  static QString chatLabel(const QString& id,const QString& name){
@@ -195,25 +196,15 @@ public:
   if(snapshot.identity!=identity_||snapshot.section!=Section::Chat){done(std::move(snapshot),{});return;}
   QJsonArray targets;QSet<QString> selected;
   const auto add=[&](const QString& value){if(script(value)&&!selected.contains(value)&&targets.size()<100){targets.append(value);selected.insert(value);}};
+  add(identity_.subject);
+  for(const auto& person:snapshot.people)if(!person.roleIds.isEmpty()||
+      (snapshot.governance&&snapshot.governance->owner(person.id)))add(person.id);
   for(const auto& entry:snapshot.entries)add(entry.authorId);
   if(snapshot.participants)for(const auto& member:*snapshot.participants)add(member.id);
   if(targets.isEmpty()){done(std::move(snapshot),{});return;}
-  const bool fullyRemembered=std::all_of(selected.cbegin(),selected.cend(),[this](const QString& id){return remembered_.contains(id);});
-  Snapshot cached;
-  if(fullyRemembered){
-   if(revalidatingCached_){applyRemembered(snapshot);done(std::move(snapshot),{});return;}
-   cached=snapshot;
-   revalidatingCached_=true;
-  }
   const QPointer<NativeDisplayResolver> weak(this);
   const auto generation=++issued_;
-  auto reply=std::make_shared<std::function<void(Snapshot,QString)>>(std::move(done));
-  const auto complete=[reply](Snapshot page,QString error){if(*reply){auto deliver=std::move(*reply);*reply={};deliver(std::move(page),error);}};
-  const auto finish=[weak,complete,fullyRemembered](Snapshot page,QString error){
-   if(weak&&fullyRemembered)weak->revalidatingCached_=false;
-   complete(std::move(page),error);
-  };
-  rpc_("getsocialdisplaylinks",{QJsonValue(targets)},[weak,generation,selected,snapshot=std::move(snapshot),done=finish](QJsonValue value,QString error)mutable{
+  rpc_("getsocialdisplaylinks",{QJsonValue(targets)},[weak,generation,selected,snapshot=std::move(snapshot),done=std::move(done)](QJsonValue value,QString error)mutable{
    if(!weak)return;const auto root=value.toObject();const auto anchor=root["bestblockhash"].toString();const auto rawHeight=root["height"].toDouble(-1);
    // Older Core remains a fully usable Chat backend; absence/loading of this
    // independent capability leaves its honest script fallback in place.
@@ -224,23 +215,27 @@ public:
    if(root["schema"]!="PGN_SOCIAL_CURRENT_DISPLAY_1"||root["genesis"]!=weak->identity_.genesis||!root["current_display_only"].toBool()||!root["permissions_granted"].isBool()||root["permissions_granted"].toBool()||!hash(anchor)||rawHeight<0||rawHeight>2147483647||rawHeight!=int(rawHeight)){
     done(std::move(snapshot),{});return;
    }
-   const int height=int(rawHeight);const auto rows=root["results"].toArray();QHash<QString,QString> names;QSet<QString> seen,clear;
+   const int height=int(rawHeight);const auto rows=root["results"].toArray();QHash<QString,QString> names;QHash<QString,Snapshot::DisplayLink> links;QSet<QString> seen,clear;
    if(rows.size()>100){done(std::move(snapshot),{});return;}
    for(const auto& value:rows){
     const auto row=value.toObject();const auto social=row["social_script"].toString(),label=row["display_name"].toString();
     if(!selected.contains(social))continue;
-    if(seen.contains(social)){names.remove(social);clear.insert(social);continue;}seen.insert(social);
+    if(seen.contains(social)){names.remove(social);links.remove(social);clear.insert(social);continue;}seen.insert(social);
     if(row["complete"]!=true)continue;
     const auto state=row["state"].toString();
     if(state=="linked"&&hash(row["certificate_id"].toString())&&hash(row["operator_id"].toString())&&script(row["operator_script"].toString())&&publicLabel(label))
+    {
      names.insert(social,label);
+     links.insert(social,{row["operator_id"].toString(),row["operator_script"].toString(),label});
+    }
     else if(state=="withdrawn"||state=="unlinked"||state=="conflict")clear.insert(social);
    }
-   weak->rpc_("getblockhash",{height},[weak,generation,selected,anchor,names,clear,snapshot=std::move(snapshot),done](QJsonValue current,QString error)mutable{
+   weak->rpc_("getblockhash",{height},[weak,generation,selected,anchor,names,links,clear,snapshot=std::move(snapshot),done](QJsonValue current,QString error)mutable{
     if(!weak)return;
     if(error.isEmpty()&&current.toString()==anchor){
      if(generation>=weak->applied_){
       weak->applied_=generation;
+      snapshot.verifiedDisplayLinks=links;
       bool changed=false;
       for(const auto& key:clear){
        weak->legacyNamesPending_.remove(key);
@@ -273,7 +268,6 @@ public:
     done(std::move(snapshot),{});
    });
   });
-  if(weak&&fullyRemembered&&*reply){weak->applyRemembered(cached);complete(std::move(cached),{});}
  }
 };
 }

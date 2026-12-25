@@ -392,10 +392,13 @@ public:
                     painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,message.replyExcerpt.isEmpty()?QString("Original message not loaded"):message.replyExcerpt);
                 }else{
                     painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(D::TextSoft));
-                    const auto who=painter->fontMetrics().elidedText(message.replyAuthor,Qt::ElideRight,area.width()/3);const int used=painter->fontMetrics().horizontalAdvance(who)+8;
-                    painter->drawText(area,Qt::AlignLeft|Qt::AlignVCenter,who);
+                    const QRect avatar(area.left(),area.top()+2,16,16);
+                    SocialDrawFaceOrInitials(*painter,avatar,message.replyAuthorId,message.replyAuthor);
+                    const auto textArea=area.adjusted(22,0,0,0);
+                    const auto who=painter->fontMetrics().elidedText(message.replyAuthor,Qt::ElideRight,textArea.width()/3);const int used=painter->fontMetrics().horizontalAdvance(who)+8;
+                    painter->drawText(textArea,Qt::AlignLeft|Qt::AlignVCenter,who);
                     painter->setFont(face(12));painter->setPen(D::color(D::TextMuted));
-                    SocialEmojiDrawLine(*painter,area.adjusted(used,0,0,0),message.replyExcerpt,M::EmojiExcerpt);   // the emoji of the excerpt as pictures too
+                    SocialEmojiDrawLine(*painter,textArea.adjusted(used,0,0,0),message.replyExcerpt,M::EmojiExcerpt);   // the emoji of the excerpt as pictures too
                 }
             }
             const QRect avatar(r.left()+M::AvatarLeft,top,M::Avatar,M::Avatar);

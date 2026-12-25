@@ -4,6 +4,8 @@
 #include "ui/social_dark.h"
 #include "ui/loading_outline.h"
 #include "ui/social_presentation.h"
+#include "ui/social_face_cache.h"
+#include <QStyledItemDelegate>
 #include "ui/wallet_style.h"
 #include "ui/render/pill_switch.h"
 #include <QApplication>
@@ -512,13 +514,28 @@ QWidget* SocialAccessDialog::membersPage(){
     auto* page=new QWidget;auto* row=new QHBoxLayout(page);row->setContentsMargins(0,0,0,0);row->setSpacing(12);
     auto* left=new QVBoxLayout;left->setSpacing(8);
     memberSearch_=new QLineEdit;memberSearch_->setObjectName("pgn-social-member-search");memberSearch_->setPlaceholderText("Search a member");memberSearch_->setClearButtonEnabled(true);left->addWidget(memberSearch_);
-    members_=new QListWidget;members_->setObjectName("pgn-social-member-list");members_->setFixedWidth(300);members_->setAccessibleName("Members of the chat");left->addWidget(members_,1);
+    class MemberFaces final:public QStyledItemDelegate {
+    public:
+        using QStyledItemDelegate::QStyledItemDelegate;
+        void initStyleOption(QStyleOptionViewItem* option,const QModelIndex& index)const override{
+            QStyledItemDelegate::initStyleOption(option,index);
+            option->icon=SocialFaceIcon(index.data(IdRole).toString(),index.data().toString().section('\n',0,0));
+            option->decorationSize=QSize(20,20);
+            option->features|=QStyleOptionViewItem::HasDecoration;
+        }
+    };
+    members_=new QListWidget;members_->setItemDelegate(new MemberFaces(members_));
+    SocialFaces::shared().watch(members_->viewport());
+    members_->setObjectName("pgn-social-member-list");members_->setFixedWidth(300);members_->setAccessibleName("Members of the chat");left->addWidget(members_,1);
     left->addWidget(label("Someone who never wrote here: paste their chat identity (in the members column, Copy full identity).","note"));
     auto* add=new QHBoxLayout;add->setSpacing(8);addMember_=new QLineEdit;addMember_->setObjectName("pgn-social-member-identity");addMember_->setPlaceholderText("0014\u2026 (44 characters)");addMember_->setMaxLength(44);add->addWidget(addMember_,1);
     addMemberButton_=key("Add","pgn-social-member-add",true);add->addWidget(addMemberButton_);left->addLayout(add);
     auto* holder=new QWidget;holder->setFixedWidth(300);holder->setLayout(left);left->setContentsMargins(0,0,0,0);row->addWidget(holder);
     auto* card=panel();memberCard_=card;auto* box=column(card,14,10);
-    memberName_=label({},"title");memberName_->setObjectName("pgn-social-member-name");box->addWidget(memberName_);
+    auto* heading=new QHBoxLayout;
+    memberFace_=new SocialFaceBadge(32,card);heading->addWidget(memberFace_);
+    memberName_=label({},"title");memberName_->setObjectName("pgn-social-member-name");heading->addWidget(memberName_,1);
+    box->addLayout(heading);
     auto* identity=new QHBoxLayout;identity->setSpacing(8);memberId_=label({},"note");memberId_->setObjectName("pgn-social-member-id");memberId_->setTextInteractionFlags(Qt::TextSelectableByMouse);memberId_->setWordWrap(false);identity->addWidget(memberId_,1);
     copyMember_=key("Copy identity","pgn-social-member-copy",true);identity->addWidget(copyMember_);box->addLayout(identity);
     memberState_=label({},"value");memberState_->setObjectName("pgn-social-member-state");box->addWidget(memberState_);
@@ -564,7 +581,7 @@ void SocialAccessDialog::fillMembers(){
 }
 void SocialAccessDialog::loadMember(){
     const bool known=!member_.isEmpty();const auto now=nowMs();
-    memberName_->setText(known?name(member_):QString("Choose a member"));memberId_->setText(member_);copyMember_->setEnabled(known);
+    memberFace_->setSubject(member_,name(member_));memberName_->setText(known?name(member_):QString("Choose a member"));memberId_->setText(member_);copyMember_->setEnabled(known);
     QString state;
     if(!known)state.clear();
     else if(rules_->owner(member_))state="Owner: written in Horizon itself, every permission, cannot be sanctioned.";

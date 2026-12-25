@@ -17,7 +17,7 @@ int main(int argc,char** argv){
     // From a member's file to the picture that travels.
     expect(drawn(1920,1080).save(temp.filePath("wide.png"))&&drawn(700,2000,true).save(temp.filePath("tall.jpg"),"jpeg",95)&&drawn(40,40).save(temp.filePath("small.png"))&&drawn(8,8).save(temp.filePath("tiny.png")),"The trial files could not be written");
     QString error;
-    for(const auto* name:{"wide.png","tall.jpg","small.png"}){
+    for(const auto* name:{"wide.png","tall.jpg","small.png","tiny.png"}){
         const auto made=faces::prepare(temp.filePath(name),&error);
         expect(!made.isEmpty()&&made.size()<=faces::MaxBytes&&faces::checked(made).size()==QSize(faces::Side,faces::Side),"A photo is not made into a small square picture");
         const auto texts=faces::encode(made,"0123456789abcdef");
@@ -36,8 +36,28 @@ int main(int argc,char** argv){
     // What is not a picture, or not one Horizon accepts, is refused with a reason.
     {QFile junk(temp.filePath("junk.png"));expect(junk.open(QIODevice::WriteOnly)&&junk.write(QByteArray(5000,'x'))>0,"No junk file");}
     {QFile empty(temp.filePath("empty.png"));expect(empty.open(QIODevice::WriteOnly),"No empty file");}
-    for(const auto* name:{"junk.png","empty.png","tiny.png","missing.png"}){error.clear();expect(faces::prepare(temp.filePath(name),&error).isEmpty()&&!error.isEmpty(),"A file that is not a usable picture was accepted, or refused without a reason");}
+    for(const auto* name:{"junk.png","empty.png","missing.png"}){error.clear();expect(faces::prepare(temp.filePath(name),&error).isEmpty()&&!error.isEmpty(),"A file that is not a usable picture was accepted, or refused without a reason");}
     expect(faces::prepare(temp.path(),&error).isEmpty(),"A folder was accepted as a picture");
+    // Two one-pixel frames, red then blue. The wire image must use the first frame.
+    {
+        QFile gif(temp.filePath("two-frames.gif"));
+        const auto bytes=QByteArray::fromHex(
+            "47494638396101000100800000ff00000000ff"
+            "21f90400010000002c0000000001000100000202440100"
+            "21f90400010000002c00000000010001000002024c01003b");
+        expect(gif.open(QIODevice::WriteOnly)&&gif.write(bytes)==bytes.size(),"No animated fixture");
+        gif.close();
+        const auto image=faces::checked(faces::prepare(gif.fileName(),&error));
+        expect(!image.isNull()&&image.pixelColor(48,48).red()>200&&image.pixelColor(48,48).blue()<40,
+               "An animated image must use its first frame");
+    }
+    {
+        QFile huge(temp.filePath("huge.png"));
+        expect(huge.open(QIODevice::WriteOnly)&&huge.resize(faces::MaxFileBytes+1),"No large-file fixture");
+        huge.close();
+        error.clear();
+        expect(faces::readSource(huge.fileName(),&error).isNull()&&error.contains("30 MB"),"The file limit must be checked before decoding");
+    }
     // Bytes from the network: only a JPEG of exactly the expected size is decoded.
     const auto good=bytesOf(drawn(faces::Side,faces::Side),"jpeg",80);
     expect(!faces::checked(good).isNull(),"A well-formed picture is refused");

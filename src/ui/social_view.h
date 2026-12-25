@@ -22,6 +22,7 @@ class QLabel;class QLineEdit;class QPlainTextEdit;class QPushButton;class QTabWi
 class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QStackedWidget;
 class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
+class SocialFaceBadge;
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
 public:
@@ -116,7 +117,7 @@ private:
     bool leaderboardWarmInFlight_{};
     int leaderboardStartupRetries_{};
     qint64 leaderboardCacheRevision_{};
-    std::array<Page,4> pages_;QTabWidget* tabs_{};QLabel *account_{},*network_{},*status_{};QTimer autosave_;
+    std::array<Page,4> pages_;QTabWidget* tabs_{};QLabel *account_{},*network_{},*status_{};SocialFaceBadge* accountFace_{};QTimer autosave_;
     bool dirty_{},loadFailed_{},loadingDraft_{},chatPreedit_{};QString loadError_,replyId_,replyPostId_;
     int sortColumn_{3};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
@@ -153,8 +154,8 @@ private:
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
     void renderMembers();           // people of the channel and miners at work, from data already loaded
     void nameFromChain(social::Snapshot& snapshot);   // a person the node names only by their script takes the name of their miner
-    void followMiners();            // the Chat is on screen: the ranking is read again when the chain moved, for who is mining
-    QString presenceTip_;qint64 presenceAfter_{};
+    QHash<QString, QString> memberAliases_, memberNames_, memberColors_;
+    void projectPeople(social::Snapshot& snapshot);
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
     void loadKnownSigners();QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);
@@ -163,7 +164,7 @@ private:
     void presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
     void rebuildChainCards();
-    QWidget* replyBar_{};QLabel* replyLabel_{};QString chatReplyId_;
+    QWidget* replyBar_{};SocialFaceBadge* replyFace_{};QLabel* replyLabel_{};QString chatReplyId_;
     // The preview of a link. While the message is written nothing is asked of the site: a line above the box only
     // says that a preview will be added. Once the message is posted its page is asked, and the preview is sent after
     // the message as a message that answers it. `linkEpoch_` moves when previews are turned off: a page that
@@ -191,6 +192,7 @@ private:
 public:
     // The member's own profile picture, from the profile menu: choose a file, or remove the picture.
     void chooseFace(bool remove=false);
+    void publishProfilePicture(QByteArray jpeg, bool remove, std::function<void(bool, QString)> done);
 private:
     void publishFace(const QString& file,bool remove);
     void editMessage(const QString& id,const QString& text,const QString& channel);

@@ -11,6 +11,7 @@ class QMessageBox;
 class QVBoxLayout;class QLabel;class QLineEdit;class QListWidget;class QListWidgetItem;class QPushButton;class QComboBox;class QTabWidget;
 class QStackedWidget;class QTableWidget;class QToolButton;class QCheckBox;class QWidget;class QFrame;
 namespace pgn::ui {
+class SocialFaceBadge;
 // The settings of the chat: roles, members, channels, sanctions, and the log of what was decided.
 //
 // Organised like the server settings of Discord (a list of pages on the left; a role opens on Display, Permissions
@@ -42,7 +43,7 @@ private:
     QString role_,roleColor_;bool roleDirty_{},roleLoading_{};QSet<QString> roleHolders_;
     // Members
     QListWidget *members_{},*memberRoles_{};QLineEdit *memberSearch_{},*addMember_{},*banReason_{};QPushButton *addMemberButton_{},*copyMember_{},*applyRoles_{},*timeout_{},*endTimeout_{},*ban_{},*unban_{};
-    QComboBox* timeoutFor_{};QLabel *memberName_{},*memberId_{},*memberState_{},*memberNote_{};QWidget* memberCard_{};
+    QComboBox* timeoutFor_{};QLabel *memberName_{},*memberId_{},*memberState_{},*memberNote_{};QWidget* memberCard_{};SocialFaceBadge* memberFace_{};
     QString member_;bool memberRolesDirty_{};
     // Channels
     QListWidget *rooms_{},*writers_{},*reactors_{};QPushButton *newRoom_{},*newCategory_{},*roomUp_{},*roomDown_{},*saveRoom_{},*deleteRoom_{};

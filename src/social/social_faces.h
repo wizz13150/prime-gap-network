@@ -71,30 +71,54 @@ inline QImage checked(const QByteArray& bytes){
     QImage image;if(!reader.read(&image)||image.size()!=QSize(Side,Side))return {};
     return image.convertToFormat(QImage::Format_RGB32);
 }
-// The member's own file, made into the picture that travels: cut to a square around its centre, reduced, and
-// compressed until it fits. Empty with `error` set when the file is not an image Horizon reads.
-inline QByteArray prepare(const QString& file,QString* error=nullptr){
-    const auto fail=[&](const char* why){if(error)*error=QString::fromLatin1(why);return QByteArray{};};
+inline QImage readSource(const QString& file, QString* error = nullptr) {
+    const auto fail=[&](const char* reason){if(error)*error=QString::fromLatin1(reason);return QImage{};};
     const QFileInfo info(file);
     if(!info.isFile()||info.size()<=0)return fail("This file cannot be read.");
-    if(info.size()>MaxFileBytes)return fail("This file is too large (30 MB at most).");
-    QImageReader reader(file);reader.setAutoTransform(true);reader.setDecideFormatFromContent(true);
+    if(info.size()>MaxFileBytes)return fail("Choose an image under 30 MB.");
+    QImageReader reader(file);
+    reader.setAutoTransform(true);
+    reader.setDecideFormatFromContent(true);
+    const auto format=reader.format();
     const auto size=reader.size();
-    if(!reader.canRead()||!size.isValid()||size.width()<16||size.height()<16)return fail("This file is not a picture Horizon can read (JPEG, PNG, GIF).");
-    if(qint64(size.width())*size.height()>64000000)return fail("This picture is too large (64 million points at most).");
-    // Decoded already reduced when the format allows it: a phone's photo never fills the memory.
-    const int small=qMin(size.width(),size.height());
-    if(small>Side*4)reader.setScaledSize(size*(double(Side*4)/small));
-    QImage image;if(!reader.read(&image)||image.isNull())return fail("This picture could not be read.");
-    const int side=qMin(image.width(),image.height());
-    image=image.copy((image.width()-side)/2,(image.height()-side)/2,side,side).scaled(Side,Side,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
-    // Transparent parts take the chat's background.
-    QImage flat(Side,Side,QImage::Format_RGB32);flat.fill(QColor("#061b22"));{QPainter painter(&flat);painter.drawImage(0,0,image);}
+    if((format!="jpeg"&&format!="png"&&format!="gif")||!reader.canRead()||size.isEmpty())
+        return fail("Choose a readable JPEG, PNG or GIF.");
+    if(qint64(size.width())*size.height()>64000000)return fail("Choose an image under 64 million pixels.");
+    constexpr int maxSourceSide=Side*16;
+    if(qMax(size.width(),size.height())>maxSourceSide) {
+        const auto scaled=size.scaled(maxSourceSide,maxSourceSide,Qt::KeepAspectRatio);
+        reader.setScaledSize({qMax(1,scaled.width()),qMax(1,scaled.height())});
+    }
+    // Read the first frame. The network stores a still JPEG.
+    QImage image;
+    if(!reader.read(&image)||image.isNull())return fail("This picture could not be read.");
+    image.setDevicePixelRatio(1);
+    return image;
+}
+
+inline QByteArray encodeCrop(const QImage& image, const QRectF& source, QString* error = nullptr) {
+    const auto fail=[&](const char* reason){if(error)*error=QString::fromLatin1(reason);return QByteArray{};};
+    if(image.isNull()||source.isEmpty())return fail("Choose an image first.");
+    QImage flat(Side,Side,QImage::Format_RGB32);
+    flat.fill(QColor("#061b22"));
+    {
+        QPainter painter(&flat);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(QRectF(0,0,Side,Side),image,source);
+    }
     for(int quality=86;quality>=30;quality-=8){
-        QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
         if(!flat.save(&buffer,"jpeg",quality))return fail("This picture could not be prepared.");
         if(bytes.size()<=MaxBytes&&!checked(bytes).isNull())return bytes;
     }
     return fail("This picture could not be made small enough.");
 }
-} // namespace pgn::social::faces
+
+inline QByteArray prepare(const QString& file,QString* error=nullptr){
+    const auto image=readSource(file,error);
+    if(image.isNull())return {};
+    const int side=qMin(image.width(),image.height());
+    return encodeCrop(image,QRectF((image.width()-side)/2.,(image.height()-side)/2.,side,side),error);
+}} // namespace pgn::social::faces
