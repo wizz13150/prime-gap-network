@@ -157,6 +157,11 @@ inline void widgets(QApplication& app,const QString& temp){
         require(page->last("written").value("error").toString().isEmpty(),"the network has it");
         page->ask({{"action","write"},{"write","publish"},{"content",content}});
         require(requests[2].id!=requests[0].id,"the next announcement is another one");answer({});
+        page->ask({{"action","write"},{"write","publish"},{"content",content}});
+        const auto late=requests.back().id;answer("The node has not confirmed yet.");
+        auto held=make(9,3);held.id=late;rows.append(held);window.refresh();
+        page->ask({{"action","write"},{"write","publish"},{"content",content}});
+        require(requests.back().id!=late,"an announcement confirmed late does not hold the next one");answer({});rows.removeLast();
         const auto first=rows[0];
         const std::array<std::pair<const char*,Action>,3> actions{{{"edit",Action::Edit},{"extend",Action::Extend},{"remove",Action::Remove}}};
         for(const auto& [name,action]:actions){

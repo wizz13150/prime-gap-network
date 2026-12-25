@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QStringListModel>
 #include <QTemporaryDir>
 #include <cmath>
 #include <iostream>
@@ -141,15 +142,26 @@ try {
     using namespace pgn::social::news;
     const auto row = [&](const QString& text, Link link, qint64 start) {
         Row one;
+        one.name = "Nora";
         one.content = {text, std::move(link), start * 1000, (start + 86400) * 1000};
         return one;
     };
     feed.setNews({row("Beta 149 is ready.", {"page", "Updates"}, now), row("See ticket 812.", {"ticket", "812"}, now - 60)});
     auto notice = feed.packet(at).value("notice").toObject();
-    check(notice.value("text") == "Beta 149 is ready." && notice.value("link") == "page:Updates" && notice.value("linkLabel") == "Updates"
+    check(notice.value("source") == "Nora" && notice.value("text") == "Beta 149 is ready." && notice.value("link") == "page:Updates" && notice.value("linkLabel") == "Updates"
         && notice.value("time") == now && notice.value("others").toArray().at(0).toObject().value("link") == "ticket:812", "the live announcements");
     feed.setNews({});
     check(!feed.packet(at).contains("notice"), "the banner leaves with the last announcement");
+    auto old = std::make_unique<QStringListModel>(), fresh = std::make_unique<QStringListModel>();
+    feed.followNews(old.get(), [&] { return QVector<Row>{row("Before", {}, now)}; });
+    feed.followNews(fresh.get(), [&] { return QVector<Row>{row("Now", {}, now)}; });
+    old.reset();
+    check(feed.packet(at).value("notice").toObject().value("text") == "Now", "a source that was replaced says nothing");
+    fresh.reset();
+    check(!feed.packet(at).contains("notice"), "the announcements leave with their source");
+    QString found;
+    feed.findBlock(2, [&](const QString& hash) { found = hash; });
+    check(wait([&] { return !found.isEmpty(); }) && found == QString(64, '2'), "the block of a height is read beside the interface");
 
     feed.candidates({QJsonObject{{"gap", 1200}, {"lower_prime", "148000000000000000003"}}, QJsonObject{{"gap", 1666}, {"lower_prime", "148000000000000000003"}}});
     const auto candidate = feed.packet(at).value("candidate").toObject();

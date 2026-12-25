@@ -109,6 +109,12 @@ public:
         const bool access = next.rank != view_.rank;
         const bool same = !access && next.writable == view_.writable && next.reason == view_.reason && next.rows == view_.rows;
         view_ = std::move(next);
+        // The network held an announcement whose answer had come too late: the next one is another one.
+        for (const auto& row : view_.rows) if (row.id == draftId_ && row.author == identity_.subject) {
+            draftId_.clear();
+            save();
+            break;
+        }
         if (!same || whole_) {
             changed_ = true;
             present();
