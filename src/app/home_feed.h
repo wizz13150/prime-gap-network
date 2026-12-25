@@ -6,6 +6,7 @@
 #include "social/social_news.h"
 #include "wallet/exact_rpc_money.h"
 
+#include <QAbstractItemModel>
 #include <QDynamicPropertyChangeEvent>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -89,14 +90,28 @@ public:
     }
     bool warming{}; // the page is being prepared behind the loading screen
 
-    QString blockHash(int height) const { return ask ? ui::HomeLedger::blockHash(ask().file, height) : QString{}; }
+    // The block of a height, read beside the interface; empty when the ledger does not hold it.
+    void findBlock(int height, std::function<void(QString)> found)
+    {
+        if (!ask) return found({});
+        QtConcurrent::run([file = ask().file, height] { return ui::HomeLedger::blockHash(file, height); })
+            .then(this, [found = std::move(found)](const QString& hash) { found(hash); });
+    }
 
+    // The announcements live in `source`; they leave Home with it, unless another source has spoken since.
+    void followNews(const QAbstractItemModel* source, const std::function<QVector<social::news::Row>()>& read)
+    {
+        news_ = source;
+        connect(source, &QAbstractItemModel::modelReset, this, [this, source, read] { if (news_ == source) setNews(read()); });
+        connect(source, &QObject::destroyed, this, [this, source] { if (news_ == source) news_ = nullptr, setNews({}); });
+        setNews(read());
+    }
     void setNews(const QVector<social::news::Row>& live)
     {
         QJsonArray all;
         for (const auto& row : live) {
             const auto& link = row.content.link;
-            all.append(QJsonObject{{"text", row.content.text}, {"source", QStringLiteral("PGN team")}, {"time", row.content.start / 1000},
+            all.append(QJsonObject{{"text", row.content.text}, {"source", row.name}, {"time", row.content.start / 1000},
                 {"link", link.kind.isEmpty() ? QString{} : link.kind + u':' + link.value}, {"linkLabel", link.label()}});
         }
         notice_ = all.isEmpty() ? QJsonObject{} : all.at(0).toObject();
@@ -378,6 +393,7 @@ private:
         return false;
     }
 
+    const void* news_{};
     ui::HomeState state_;
     QJsonObject chain_, mining_, notice_, candidate_;
     QJsonArray transfers_, series_;

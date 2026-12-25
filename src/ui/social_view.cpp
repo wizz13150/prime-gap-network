@@ -1,6 +1,8 @@
 #include "ui/social_view.h"
 #include "ui/social_news_widget.h"
 #include "ui/loading_outline.h"
+#include "ui/refresh_button.h"
+#include "social/social_name_availability.h"
 #include "ui/empty_hint.h"
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
@@ -183,7 +185,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==0){p.search->setFixedWidth(184);p.search->setPlaceholderText("Search messages");p.search->addAction(SocialIcon(SocialGlyph::Search,QColor("#9bb9bf")),QLineEdit::LeadingPosition);
             auto* members=new QPushButton("Members");members->setObjectName("pgn-social-toggle-members");members->setCheckable(true);members->setChecked(true);members->setIcon(SocialIcon(SocialGlyph::Members,QColor("#bdd5d8")));members->setIconSize({18,18});tools->addWidget(members);
             connect(members,&QPushButton::toggled,this,[this](bool shown){membersPane_->setVisible(shown);});}
-        p.refresh=new QPushButton("Refresh");p.refresh->setObjectName(QString("pgn-social-refresh-%1").arg(i));if(i==0){p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#bdd5d8")));p.refresh->setIconSize({17,17});}tools->addWidget(p.refresh);
+        p.refresh=new QPushButton("Refresh");p.refresh->setObjectName(QString("pgn-social-refresh-%1").arg(i));if(i<3)dressRefreshButton(p.refresh);tools->addWidget(p.refresh);
         connect(p.refresh,&QPushButton::clicked,this,[this,i]{
             auto& page=pages_[i];page.asked=true;
             // A read already in flight can predate the click, including a background fetch.
@@ -906,7 +908,14 @@ void SocialView::rebuildChainCards(){
     for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
     for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
     // Written by another thread than the interface's (Alex, 22 Dec 2026: the window never waits for the disk).
-    if(learnt||!property("pgn_miner_names").isValid()){QVariantHash shown;for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!it.value().second.isEmpty())shown.insert(it.key(),it.value().second);setProperty("pgn_miner_names",shown);}
+    if(learnt||!property("pgn_miner_names").isValid()){
+        // The name alone: Home and the Explorer show the miner behind it on a click.
+        QVariantHash shown;
+        for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!it.value().second.isEmpty()){
+            social::Miner row;row.id=it.value().first;row.name=it.value().second;const auto bare=social::leaderboardRowLabel(row);
+            shown.insert(it.key(),bare.isEmpty()?row.name:bare);}
+        setProperty("pgn_miner_names",shown);
+    }
     if((learnt||namesUnsaved_)&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){
         if(namesWriting_->exchange(true))namesUnsaved_=true;
         else{namesUnsaved_=false;

@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QStringListModel>
 #include <QTemporaryDir>
 #include <cmath>
 #include <iostream>
@@ -36,6 +37,8 @@ void run(sqlite3* base, const QString& sql)
     if (sqlite3_exec(base, sql.toUtf8().constData(), nullptr, nullptr, &problem) != SQLITE_OK) throw std::runtime_error(problem);
 }
 
+QString coins(qint64 value) { return QString::number(value * pgn::wallet::AtomicUnitsPerCoin); }
+
 // Three blocks: one of yesterday, two of today. The tables are those of reward_store.h.
 void ledger(const QString& file, qint64 midnight, int blocks)
 {
@@ -65,9 +68,9 @@ void ledger(const QString& file, qint64 midnight, int blocks)
         const auto h = QString::number(height), time = QString::number(times[height - 1]);
         const auto owner = height == 2 ? other : me;
         insert("block", {{"height", h}, {"hash", "'" + QString(64, QChar('0' + height)) + "'"}, {"time", time}, {"target", QString::number(28 * 65536)}});
-        insert("award", {{"height", h}, {"time", time}, {"kind", "0"}, {"grp", "0"}, {"coin", "1700000000000"}, {"owner", "'" + owner + "'"},
+        insert("award", {{"height", h}, {"time", time}, {"kind", "0"}, {"grp", "0"}, {"coin", coins(17)}, {"owner", "'" + owner + "'"},
             {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"ticket_number", "'" + h + "'"}, {"lower", "'101'"}});
-        insert("summary", {{"height", h}, {"owner", "'" + owner + "'"}, {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"coin", "1800000000000"}});
+        insert("summary", {{"height", h}, {"owner", "'" + owner + "'"}, {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"coin", coins(18)}});
         for (int i = 0; i < height; ++i) {
             const auto request = QString("'r%1-%2'").arg(height).arg(i);
             insert("report", {{"request", request}, {"ticket_request", "'t" + h + "-" + QString::number(i) + "'"}, {"height", h}, {"owner", "'" + owner + "'"}});
@@ -95,7 +98,7 @@ try {
     check(span(0).value("ranges") == 5 && span(1).value("ranges") == 1 && span(2).value("ranges") == 6, "tickets of each period");
     check(span(0).value("blocks") == 2 && span(2).value("blocks") == 3, "blocks of each period");
     check(span(0).value("mine") == 3 && span(2).value("mine") == 4, "the tickets of this person");
-    check(span(0).value("earned") == 1700000 && span(2).value("issued") == 5400000, "amounts in hundredths of a coin");
+    check(span(0).value("earned") == 1700 && span(2).value("issued") == 5400, "amounts in hundredths of a coin");
     check(span(0).value("miners") == 2 && span(1).value("miners") == 1, "miners of each period");
     check(reader.read(question) == chain, "an identical reading");
     check(HomeLedger::blockHash(file, 2) == QString(64, '2') && HomeLedger::blockHash(file, 9).isEmpty(), "the block of a height");
@@ -139,15 +142,26 @@ try {
     using namespace pgn::social::news;
     const auto row = [&](const QString& text, Link link, qint64 start) {
         Row one;
+        one.name = "Nora";
         one.content = {text, std::move(link), start * 1000, (start + 86400) * 1000};
         return one;
     };
     feed.setNews({row("Beta 149 is ready.", {"page", "Updates"}, now), row("See ticket 812.", {"ticket", "812"}, now - 60)});
     auto notice = feed.packet(at).value("notice").toObject();
-    check(notice.value("text") == "Beta 149 is ready." && notice.value("link") == "page:Updates" && notice.value("linkLabel") == "Updates"
+    check(notice.value("source") == "Nora" && notice.value("text") == "Beta 149 is ready." && notice.value("link") == "page:Updates" && notice.value("linkLabel") == "Updates"
         && notice.value("time") == now && notice.value("others").toArray().at(0).toObject().value("link") == "ticket:812", "the live announcements");
     feed.setNews({});
     check(!feed.packet(at).contains("notice"), "the banner leaves with the last announcement");
+    auto old = std::make_unique<QStringListModel>(), fresh = std::make_unique<QStringListModel>();
+    feed.followNews(old.get(), [&] { return QVector<Row>{row("Before", {}, now)}; });
+    feed.followNews(fresh.get(), [&] { return QVector<Row>{row("Now", {}, now)}; });
+    old.reset();
+    check(feed.packet(at).value("notice").toObject().value("text") == "Now", "a source that was replaced says nothing");
+    fresh.reset();
+    check(!feed.packet(at).contains("notice"), "the announcements leave with their source");
+    QString found;
+    feed.findBlock(2, [&](const QString& hash) { found = hash; });
+    check(wait([&] { return !found.isEmpty(); }) && found == QString(64, '2'), "the block of a height is read beside the interface");
 
     feed.candidates({QJsonObject{{"gap", 1200}, {"lower_prime", "148000000000000000003"}}, QJsonObject{{"gap", 1666}, {"lower_prime", "148000000000000000003"}}});
     const auto candidate = feed.packet(at).value("candidate").toObject();

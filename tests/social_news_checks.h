@@ -141,7 +141,7 @@ inline void widgets(QApplication& app,const QString& temp){
         page->onReady();
         auto view=page->last("view");
         require(page->packets.first().value("identity")==identity.subject&&view.value("rank")==3&&view.value("writable")==true,"the page knows who writes");
-        require(view.value("rows").toArray().size()==2&&page->packets.first().value("faces").toArray().size()==3,"every announcement and every author");
+        require(view.value("rows").toArray().size()==2&&page->packets.first().value("faces").toArray().size()==2,"every announcement and every author");
         const auto row=view.value("rows").toArray().at(1).toObject();
         require(row.value("kind")=="block"&&row.value("value")=="1140"&&row.value("rank")==1&&!row.value("author").toString().isEmpty(),"the facts of an announcement");
         const auto told=page->packets.size();window.refresh();require(page->packets.size()==told,"an identical reading tells the page nothing");
@@ -157,6 +157,11 @@ inline void widgets(QApplication& app,const QString& temp){
         require(page->last("written").value("error").toString().isEmpty(),"the network has it");
         page->ask({{"action","write"},{"write","publish"},{"content",content}});
         require(requests[2].id!=requests[0].id,"the next announcement is another one");answer({});
+        page->ask({{"action","write"},{"write","publish"},{"content",content}});
+        const auto late=requests.back().id;answer("The node has not confirmed yet.");
+        auto held=make(9,3);held.id=late;rows.append(held);window.refresh();
+        page->ask({{"action","write"},{"write","publish"},{"content",content}});
+        require(requests.back().id!=late,"an announcement confirmed late does not hold the next one");answer({});rows.removeLast();
         const auto first=rows[0];
         const std::array<std::pair<const char*,Action>,3> actions{{{"edit",Action::Edit},{"extend",Action::Extend},{"remove",Action::Remove}}};
         for(const auto& [name,action]:actions){

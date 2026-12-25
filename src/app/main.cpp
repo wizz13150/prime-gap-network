@@ -1870,8 +1870,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto outbox=pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/"+script+"/outbox.json";
    auto* service=new pgn::social::CoreSocialService(std::move(context),std::move(crypto),std::move(rpc),outbox,socialWeak.data());*socialConnection=service;*socialBinding=wanted;
    // The announcements live now, newest first: the banner of Home.
-   const auto showNews=[homeFeed,feed=service->newsFeed()]{homeFeed->setNews(feed->rows());};
-   QObject::connect(service->newsFeed(),&QAbstractItemModel::modelReset,homeFeed,showNews);showNews();
+   homeFeed->followNews(service->newsFeed(),[feed=service->newsFeed()]{return feed->rows();});
    service->leaderboard=[inspectWallet](pgn::social::ReadRequest request,pgn::social::Services::Reply done){QJsonArray args;if(!pgn::social::leaderboardArguments(request,args,true)){done({},"Choose all recorded activity and a valid leaderboard page.");return;}pgn::ui::requestWalletSocial(inspectWallet,"getpgnprofileleaderboard",args,[request,done](QJsonValue value,QString error){if(!error.isEmpty()){done({},error);return;}pgn::social::Snapshot snapshot;const auto failure=pgn::social::decodeLeaderboard(request,value.toObject(),snapshot,true);done(std::move(snapshot),failure);});};
    pgn::social::PublicDisplayRpc displayRpc=[inspectWallet](QString method,QJsonArray args,auto done){pgn::ui::requestWalletDisplayLink(inspectWallet,method,args,std::move(done));};
    pgn::social::NameLinkWalletSigner displaySigner=[inspectWallet,root,socialConnection,pairedNameWallet,portableProfile,profileSlot,owner=QPointer<pgn::social::CoreSocialService>(service)](pgn::social::Identity identity,pgn::social::NameLinkSide side,QString script,QByteArray source,auto done){
@@ -2259,7 +2258,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-network-tabs"))pages->setCurrentIndex(1);
   }else if(where=="block"){
    walletPage(1);
-   if(const auto hash=homeFeed->blockHash(id.toInt());!hash.isEmpty())pgn::ui::inspectWalletBlock(inspectWallet,hash);
+   homeFeed->findBlock(id.toInt(),[inspectWallet](const QString& hash){if(!hash.isEmpty())pgn::ui::inspectWalletBlock(inspectWallet,hash);});
   }else{
    walletPage(0);
    if(inspectWallet->property("pgn_wallet_setup_required").toBool())return;
