@@ -97,19 +97,17 @@ public:
         if(!merit.isEmpty())size.rwidth()+=QFontMetrics(option.font).horizontalAdvance(merit)+14;return size;
     }
 private:
-    // The coloured edge of the row, and the words clear of it. Windows' style leaves the six pixels of the table's
-    // padding before them; Ubuntu's does not, and the edge bit into the first letter.
+    // The coloured edge of the row, and the words clear of it, under those of the header. The words are drawn here: the
+    // styles of Windows and Ubuntu do not leave the same room before them, and on Ubuntu they touched the edge.
     static void paintEdged(QPainter* p,QStyleOptionViewItem opt,const QColor& edge){
         const auto* style=opt.widget?opt.widget->style():QApplication::style();const auto whole=opt.rect;
-        const int clear=std::max(0,6-(style->subElementRect(QStyle::SE_ItemViewItemText,&opt,opt.widget).left()-whole.left()));
-        const auto line=[&]{p->fillRect(QRect(whole.left(),whole.top()+3,3,whole.height()-6),edge);};
-        if(!clear){style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);line();return;}
         const QString words=std::exchange(opt.text,QString());
         style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);
-        opt.text=words;opt.rect.adjust(0,0,-clear,0);
-        p->save();p->setClipRect(whole.adjusted(clear,0,0,0),Qt::IntersectClip);p->translate(clear,0);
-        style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);p->restore();
-        line();
+        const auto room=whole.adjusted(9,0,opt.icon.isNull()?-9:-(opt.decorationSize.width()+12),0);
+        p->save();p->setFont(opt.font);
+        p->setPen(opt.state&QStyle::State_Selected?QColor("#ffffff"):opt.palette.color(QPalette::Text));
+        p->drawText(room,int(opt.displayAlignment)|Qt::TextSingleLine,opt.fontMetrics.elidedText(words,opt.textElideMode,room.width()));p->restore();
+        p->fillRect(QRect(whole.left(),whole.top()+3,3,whole.height()-6),edge);
     }
 protected:
     void initStyleOption(QStyleOptionViewItem* option,const QModelIndex& index)const override{
