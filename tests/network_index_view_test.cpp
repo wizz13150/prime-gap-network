@@ -273,7 +273,7 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     real.insert("nodes", places96);
     // One connection held on this node: the figure on the right may not say that nobody is there.
     auto held96 = real.value("capacity").toObject(); held96.insert("light_places", 256); held96.insert("light_used", 1); held96.insert("light_miners_estimate", 1); held96.insert("work_places", 384); real.insert("capacity", held96);
-    check(networkIndexPicture(real).miners() != "0", "a Light Miner drawn on a ring is counted on the right");
+    check(networkIndexPicture(real).miners() != "0" && networkIndexPicture(real).minersDetail() == "1 connection, 2 each · 255 open", "a Light Miner drawn on a ring is counted on the right");
     dialog.present(real, 5000);
     view->changeMotion().finish();
     for (int i = 0; i < 25; ++i) view->flow().step(100);
