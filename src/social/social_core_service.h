@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QSet>
 #include "social/social_owners.h"
+#include "social/social_news.h"
 #include <memory>
 
 namespace pgn::social {
@@ -45,6 +46,7 @@ public:
     void stop();
     const Identity& identity() const;
     Services services();
+    const news::Feed* newsFeed() const;
     std::function<void()> changed;
     std::function<void(QString)> diagnostic;
     // Optional authenticated current-branch Core snapshot provider. Roster is

@@ -1673,6 +1673,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto lightDisplay=std::make_shared<QPointer<pgn::social::NativeDisplayResolver>>();
  auto accessConnection=std::make_shared<QPointer<pgn::ui::SocialAccessSession>>();
  pgn::social::Services socialServices;
+ socialServices.readNews=[socialConnection](auto identity){return *socialConnection
+    ?(*socialConnection)->services().readNews(std::move(identity)):pgn::social::news::View{};};
+ socialServices.writeNews=[socialConnection](auto identity,auto request,auto done){
+    if(*socialConnection)(*socialConnection)->services().writeNews(std::move(identity),std::move(request),std::move(done));
+    else done("Waiting for the verified wallet connection. Your draft is kept here.");};
+ socialServices.refreshNews=[socialConnection](auto identity,auto done){
+    if(*socialConnection)(*socialConnection)->services().refreshNews(std::move(identity),std::move(done));
+    else done("Waiting for the verified Social connection.");};
  socialServices.read=[socialConnection,displayConnection,lightDisplay,accessConnection](auto request,auto done){
   if(!*socialConnection){done({},"Waiting for the verified wallet connection.");return;}
   (*socialConnection)->services().read(std::move(request),[displayConnection,lightDisplay,accessConnection,done](auto snapshot,QString error){
@@ -2542,6 +2550,34 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  new pgn::ui::ChainCatchUpLine(footer,networkSummary);
  auto* componentStatus=new pgn::ui::ComponentStatusStrip(pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),footer);connectionRow->addWidget(componentStatus);footerBox->addLayout(connectionRow);
  pgn::ui::bindWalletUpdates(inspectWallet,[guard=QPointer(componentStatus)]{if(guard)guard->openComponents();});
+ const auto openNewsLink=[major,tabs,miningPage,pgn,inspectWallet,walletButton,social,socialButton,toolsButton,componentStatus,
+                          useLocalCore,networkWork,lightStatus,owner=QPointer<QWidget>(&window)](const pgn::social::news::Link& link){
+    if(!link.valid()||link.kind.isEmpty())return;
+    if(link.kind=="page"&&link.value=="Updates"){componentStatus->openComponents();return;}
+    if(link.kind=="page"&&link.value=="Mining"){
+        major->setCurrentIndex(0);pgn->setChecked(true);tabs->setCurrentWidget(miningPage);toolsButton->show();return;
+    }
+    if(link.kind=="page"&&(link.value=="Chat"||link.value=="Leaderboard")){
+        major->setCurrentIndex(2);socialButton->setChecked(true);toolsButton->show();
+        social->selectSection(link.value=="Chat"?pgn::social::Section::Chat:pgn::social::Section::Miners);return;
+    }
+    if(!useLocalCore&&link.kind=="ticket"&&networkWork){
+        major->setCurrentIndex(0);pgn->setChecked(true);tabs->setCurrentWidget(networkWork);toolsButton->show();
+        networkWork->showTicketNumber(link.value);return;
+    }
+    if(!useLocalCore&&link.kind=="block"&&lightStatus){
+        lightStatus->readSocial("getblockhash",{link.value.toInt()},[owner,title=link.label()](QJsonValue reply,QString error){
+            if(!owner)return;
+            auto* box=new QMessageBox(QMessageBox::Information,title,error.isEmpty()?"Block hash\n"+reply.toString():error,QMessageBox::Ok,owner);
+            box->setAttribute(Qt::WA_DeleteOnClose);box->setTextFormat(Qt::PlainText);box->setTextInteractionFlags(Qt::TextSelectableByMouse);box->open();
+        });
+        return;
+    }
+    major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();
+    if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(link.kind=="page"?0:1);
+    if(link.kind!="page")pgn::ui::inspectWalletReference(inspectWallet,link.kind=="ticket"?"#"+link.value:link.value);
+ };
+ social->setNewsLinkOpener(openNewsLink);
  // Connection internals remain available to diagnostic inspection; the public
  // footer has a single stable row for network and component status.
  status->setParent(footer);status->hide();hardwareNotice->setParent(footer);hardwareNotice->hide();box->addWidget(footer);window.setCentralWidget(shell);

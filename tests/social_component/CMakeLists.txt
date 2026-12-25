@@ -9,6 +9,17 @@ target_compile_features(pgn-social-view-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-social-view-test PRIVATE Qt6::Widgets)
 add_test(NAME social-view COMMAND pgn-social-view-test)
 set_tests_properties(social-view PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_test(NAME social-news COMMAND pgn-social-view-test --news)
+set_tests_properties(social-news PROPERTIES TIMEOUT 65 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+set(PGN_NEWS_LEGACY_ROOT "" CACHE PATH "Unmodified Horizon source before the News feature")
+if(PGN_NEWS_LEGACY_ROOT)
+    add_executable(pgn-social-news-legacy-test ../social_news_legacy.cpp ${PGN_NEWS_LEGACY_ROOT}/src/social/social_core_service.cpp)
+    target_include_directories(pgn-social-news-legacy-test PRIVATE ${PGN_NEWS_LEGACY_ROOT}/src)
+    target_compile_features(pgn-social-news-legacy-test PRIVATE cxx_std_20)
+    target_link_libraries(pgn-social-news-legacy-test PRIVATE Qt6::Widgets)
+    add_test(NAME social-news-legacy COMMAND pgn-social-news-legacy-test)
+endif()
 
 # Offscreen Social tests, buildable without the application or a node.
 foreach(unit social-faces social-profile-picture social-display-stability social-merit-records social-governance)

@@ -5,6 +5,7 @@
 #include "social/social_link_preview.h"
 #include "social/social_signing_contract.h"
 #include "social/social_public_names.h"
+#include "diagnostics/clock_watch.h"
 #include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QCoreApplication>
@@ -42,7 +43,7 @@ struct CoreSocialService::Impl {
  QTimer clock;bool running{},reading{},submitting{},ready{},outboxBad{},outboxRead{};quint64 epoch{};
  QString generation,error,historyNotice; qint64 cursor{};int peers{};
   PublicNames names;QElapsedTimer nameClock;bool nameReading{};quint64 nameLookup{};qint64 nextNames{};QString nameError;
- struct Record{QByteArray message;QString signature;QJsonObject object;};
+ struct Record{QByteArray message;QString signature;QJsonObject object;qint64 observed{};};
  struct Operation{QString digest;QByteArray message;QString signature;bool local{},confirmed{};QByteArray receipt;QString receiptSignature;bool rejected{},posted{};};
  struct Waiting{SendRequest request;std::function<void(SendResult)> done;QPointer<QTimer> timer;};
  QMap<QString,Record> records;QMap<QString,Record> marks;QMap<QString,Operation> operations;   // marks: what travels beside the channels (reactions, previews), on a shelf of its own so that it never pushes a message out of memory
@@ -271,7 +272,11 @@ QMap<QString,QVector<Waiting>> waiting;
  void resolveDecisions(){
   if(resolving){resolveAgain=true;return;}
   resolving=true;judged=QSet<QString>(rulings.keyBegin(),rulings.keyEnd());
-  aside([events=knownRulings(),owners=owners,groups=ownerGroups]{return std::make_shared<const gov::State>(gov::resolve(events,owners,groups));},
+  aside([events=knownRulings(),owners=owners,groups=ownerGroups,proofs=newsRulings]{
+   auto state=gov::resolve(events,owners,groups,true);
+   QVector<gov::Event> archive;archive.reserve(proofs.size());for(const auto& proof:proofs)archive.append(proof);
+   gov::extendNewsHistory(state,archive,owners,groups);gov::extendNewsOwnerHistory(state,archive,owners,groups);
+   return std::make_shared<const gov::State>(std::move(state));},
         [](Impl& p,std::shared_ptr<const gov::State> state,bool current){if(current)p.resolved(std::move(state));});
  }
  void resolved(std::shared_ptr<const gov::State> state){
@@ -301,7 +306,7 @@ QMap<QString,QVector<Waiting>> waiting;
     if(!state->owner(it->author)&&!state->formers.contains(it->author)&&!state->levels.contains(it->author)&&(idle==rulings.end()||it->time<idle->time))idle=it;}
    const auto gone=idle!=rulings.end()?idle:oldest;if(gone==rulings.end())break;decisions.remove(gone.key());rulings.erase(gone);}
   if(newPicture)recordsSincePicture=0;
-  pictureTime=seen;governance=std::move(state);saveDecisions();
+  pictureTime=seen;governance=std::move(state);newsDirty=true;saveDecisions();
   if(facesRead&&purgeFaces())facesChanged();
   purgeArchive();
   changed();
@@ -313,6 +318,7 @@ QMap<QString,QVector<Waiting>> waiting;
   const auto id=body.value("event_id").toString();
   if(rulings.contains(id))return false;
   const auto event=gov::decode(id,body.value("sender_script").toString(),body.value("created_ms").toInteger(),QString::fromUtf8(QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1())));
+  if(event&&archiveNewsRuling(*event,message,signature,body)&&governance->snapshotAt>0)decisionsDirty=true;
   // Not a decision this version reads, a picture not signed by an owner, or something the current picture already replaced.
   // (A picture signed by a code that is not an owner today is kept: its author may be one whose code was renewed
   //  and whose heir has spoken; the rules decide.)
@@ -466,10 +472,236 @@ QMap<QString,QVector<Waiting>> waiting;
   });
  }
  Impl(CoreSocialService* o,CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString p):owner(o),context(std::move(c)),crypto(std::move(k)),rpc(std::move(r)),path(std::move(p)){
-  clock.setInterval(2000);QObject::connect(&clock,&QTimer::timeout,owner,[this]{poll();retry();pollNames();checkSavedDecision();maybePicture();maybeVotes();maybeFace();});
+  clock.setInterval(2000);QObject::connect(&clock,&QTimer::timeout,owner,[this]{
+   const auto before=newsClockGood;checkNewsClock();updateNews();if(before!=newsClockGood&&owner->changed)owner->changed();
+   poll();retry();pollNames();checkSavedDecision();maybePicture();maybeVotes();maybeFace();});
+  newsBoundary.setSingleShot(true);newsBoundary.setTimerType(Qt::PreciseTimer);
+  QObject::connect(&newsBoundary,&QTimer::timeout,owner,[this]{checkNewsClock();changed();});
   worker.setMaxThreadCount(1);owners=context.owners;governance=std::make_shared<gov::State>(gov::resolve({},owners));
   decisionsPath=context.decisionsFile;   // empty: kept in memory only
   if(!decisionsPath.isEmpty()){facesPath=QFileInfo(decisionsPath).absolutePath()+"/chat-pictures.json";archivePath=QFileInfo(decisionsPath).absolutePath()+"/chat-history.jsonl";}
+ }
+
+ static constexpr qsizetype newsDiskLimit=64*1024*1024;
+ news::Feed newsFeed;
+ news::Book newsBook;
+ QVector<news::Row> newsRows;
+ QMap<QString,Record> newsProofs;
+ QMap<QString,Record> newsRoleProofs;
+ QMap<QString,gov::Event> newsRulings;
+ QSet<QString> qualifiedNews;
+ QHash<QString,std::function<void(QString)>> newsPending;
+ std::function<void(QString)> newsRefreshing;
+ diagnostics::ClockWatch newsClock{2000};
+ QTimer newsBoundary;
+ bool newsDirty{},newsLoaded{},newsSave{},newsDiskFailed{},newsClockGood{true},newsPeers{};
+ int newsWrites{};
+
+ QString newsPath()const{return decisionsPath.isEmpty()?QString{}:QFileInfo(decisionsPath).absolutePath()+"/news-proofs.json";}
+ void checkNewsClock(){
+  for(const auto& event:newsClock.observe(diagnostics::readClocks()))if(event.first=="clock_changed")newsClockGood=false;
+ }
+ news::Authority newsRankAt(const QString& actor,qint64 at)const{
+  if(actor.isEmpty())return {};
+  const auto& rules=*governance;
+  if(const auto gaps=rules.newsOwnerGaps.constFind(actor);gaps!=rules.newsOwnerGaps.cend()){
+   qint64 since=0;for(const auto& gap:*gaps){if(gap.since<=at&&at<gap.until)return {};if(gap.until<=at)since=qMax(since,gap.until);}
+   return {3,since};
+  }
+  if(rules.owner(actor))return {3,0};
+  const auto former=rules.formers.constFind(actor);
+  if(former!=rules.formers.cend()&&at<=former->until&&rules.owner(former->heir))return {3,0};
+  const auto ousted=rules.ousted.constFind(rules.ownerOf(actor));
+  if(ousted!=rules.ousted.cend()&&at<ousted->from)return {3,0};
+  const auto it=rules.newsRanks.constFind(actor);
+  news::Authority authority;
+  if(it==rules.newsRanks.cend())return authority;
+  for(const auto& change:*it){
+   if(change.at>at)break;
+   if(!authority.rank||!change.rank)authority.since=change.at;
+   authority.rank=change.rank;
+  }
+  if(rules.muted(actor,at)||rules.silencedAt(actor,at))authority.rank=0;
+  return authority;
+ }
+ bool newsLost(const news::Row& row,qint64 until)const{
+  if(row.author.isEmpty())return false;
+  const auto at=qMin(until,row.content.end-1);
+  if(at<row.published)return false;
+  if(row.rank==3){
+   const auto gaps=governance->newsOwnerGaps.constFind(row.author);
+   if(gaps!=governance->newsOwnerGaps.cend())for(const auto& gap:*gaps)if(gap.since<=at&&gap.until>row.published)return true;
+   return newsRankAt(row.author,at).rank!=3;
+  }
+  const auto it=governance->newsRanks.constFind(row.author);
+  if(it==governance->newsRanks.cend())return true;
+  for(const auto& change:*it)if(change.at>row.published&&change.at<=at&&!change.rank)return true;
+  return false;
+ }
+ bool newsReady()const{return running&&ready&&newsPeers&&!behind&&decisionsRead&&!resolving&&!resolveAgain&&!decisionsDirty
+  &&!governance->incomplete&&!pendingSaved()&&newsLoaded&&!newsDiskFailed&&newsClockGood;}
+ news::View readNews()const{
+  const auto now=QDateTime::currentMSecsSinceEpoch();const auto actor=context.identity.subject;
+  news::View view;view.rank=governance->newsRank(actor);view.rows=newsRows;
+  for(auto& row:view.rows){row.removed=row.removed||newsLost(row,now);row.name=displayName(row.author);row.removalRank=governance->newsRank(row.author);}
+  view.writable=view.rank&&newsReady()&&!newsDiskFailed&&!governance->muted(actor,now)&&bool(crypto.sign)&&bool(rpc);
+  if(!newsClockGood)view.reason="The system clock changed. Check the time and reopen Horizon.";
+  else if(newsDiskFailed)view.reason="The signed News history could not be saved.";
+  else if(!view.rank)view.reason="Your role may no longer post news.";
+  else if(governance->muted(actor,now))view.reason="You are timed out.";
+  else if(ready&&!newsPeers)view.reason="Offline · Waiting for a Social peer. Your draft is kept here.";
+  else if(!view.writable)view.reason="Waiting for verified Social history. Your draft is kept here.";
+  return view;
+ }
+ void finishNews(const QString& id,QString failure){
+  auto done=newsPending.take(id);if(done)done(std::move(failure));
+ }
+ void finishNewsRefresh(QString failure={}){
+  if(auto done=std::exchange(newsRefreshing,{}))done(std::move(failure));
+ }
+ void updateNews(){
+  const auto now=QDateTime::currentMSecsSinceEpoch();
+  if(newsDirty&&!resolving&&!resolveAgain&&!decisionsDirty){
+   newsDirty=false;qualifiedNews.clear();
+   newsRows=newsBook.resolve([this](const QString& actor,qint64 at){return newsRankAt(actor,at);},
+      [this](const news::Row& row,qint64 at){return newsLost(row,at);},&qualifiedNews);
+  }
+  if(newsReady())saveNews();
+  auto rows=newsRows;
+  for(auto& row:rows){row.removed=row.removed||newsLost(row,now);row.name=displayName(row.author);}
+  newsBoundary.stop();
+  if(newsReady()){
+   newsFeed.update(news::active(rows,now));
+   qint64 next=std::numeric_limits<qint64>::max();
+   for(const auto& row:rows)if(row.open(now))next=qMin(next,row.content.start>now?row.content.start:row.content.end);
+   if(next-now<=std::numeric_limits<int>::max())newsBoundary.start(int(next-now));
+  }else newsFeed.update({});
+  if(newsReady()&&!newsSave&&!newsWrites&&!newsDiskFailed){
+   for(const auto& row:rows)if(newsPending.contains(row.proof))finishNews(row.proof,{});
+  }
+  if(newsRefreshing&&!reading&&!behind&&!resolving&&!resolveAgain&&!decisionsDirty&&ready)finishNewsRefresh();
+ }
+ bool admitNews(const QByteArray& message,const QString& signature,const QJsonObject& body,qint64 observed){
+  if(!body.value("parents").toArray().isEmpty())return false;
+  const auto payload=QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1());
+  const auto object=QJsonDocument::fromJson(payload).object();
+  if(canonical(object)!=payload)return false;
+  auto event=news::decode(object,body);
+  if(!event||newsProofs.contains(event->proof))return false;
+  event->observed=observed;
+  newsProofs.insert(event->proof,{message,signature,body,event->observed});newsBook.add(*event);newsDirty=true;return true;
+ }
+ bool archiveNewsRuling(const gov::Event& event,const QByteArray& message,const QString& signature,const QJsonObject& body){
+  if(newsRulings.contains(event.id))return false;
+  newsRulings.insert(event.id,event);newsRoleProofs.insert(event.id,{message,signature,body});newsSave=true;return true;
+ }
+ void saveNews(){
+  if(!newsSave||!newsLoaded||newsDiskFailed||qualifiedNews.isEmpty()||newsWrites)return;
+  const auto file=newsPath();newsSave=false;if(file.isEmpty())return;
+  QVector<Record> copies;copies.reserve(qualifiedNews.size()+newsRoleProofs.size());
+  for(auto it=newsProofs.cbegin();it!=newsProofs.cend();++it)if(qualifiedNews.contains(it.key()))copies.append(*it);
+  for(auto it=newsRoleProofs.cbegin();it!=newsRoleProofs.cend();++it){
+   const auto actor=it->object.value("sender_script").toString();
+   if(governance->owner(actor)||governance->formers.contains(actor)||governance->newsOwnerGaps.contains(actor)
+      ||governance->levels.contains(actor)||governance->newsRanks.contains(actor))copies.append(*it);
+  }
+  ++newsWrites;aside([file,copies=std::move(copies)]{
+   QJsonArray rows;
+   for(const auto& proof:copies)rows.append(QJsonArray{QString::fromUtf8(proof.message),proof.signature,proof.observed});
+   const auto bytes=QJsonDocument(rows).toJson(QJsonDocument::Compact);
+   if(bytes.size()>newsDiskLimit||!QDir().mkpath(QFileInfo(file).absolutePath()))return false;
+   QSaveFile out(file);return out.open(QIODevice::WriteOnly)&&out.write(bytes)==bytes.size()&&out.commit();
+  },[](Impl& p,bool ok,bool current){if(!current)return;--p.newsWrites;p.newsDiskFailed=!ok;p.changed();});
+ }
+ void readNewsProofs(QJsonArray rows,qsizetype index){
+  if(index>=rows.size()){newsLoaded=true;if(!newsRulings.isEmpty())resolveDecisions();changed();return;}
+  const auto proof=rows.at(index).toArray();const auto message=proof.at(0).toString().toUtf8();const auto signature=proof.at(1).toString();
+  const auto observed=proof.at(2).toInteger();
+  const auto body=fields(message);const auto actor=body.value("sender_script").toString();
+  const auto channel=body.value("channel").toString();
+  if((channel!=news::channel&&channel!=gov::channelId())||(channel==news::channel&&observed<=0)
+     ||!message.startsWith("PGN/SOCIAL/EVENT/1\n")||signature.isEmpty()||signature.size()>512
+     ||!signingRequestError({context.identity.genesis,actor,body.value("signing_address").toString()},message,QDateTime::currentMSecsSinceEpoch(),EnvelopeUse::StoredVerification).isEmpty()){
+   newsDiskFailed=true;newsLoaded=true;changed();return;
+  }
+  const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
+  crypto.verify(actor,message,signature,[weak,e,rows,index,message,body,signature,channel,observed](bool ok,QString){
+   if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;
+   if(!ok){p.newsDiskFailed=true;p.newsLoaded=true;p.changed();return;}
+   if(channel==news::channel)p.admitNews(message,signature,body,observed);
+   else {
+    const auto raw=QByteArray::fromBase64(body.value("bbcode_b64").toString().toLatin1());
+    const auto event=gov::decode(body.value("event_id").toString(),body.value("sender_script").toString(),body.value("created_ms").toInteger(),QString::fromUtf8(raw));
+    if(event)p.archiveNewsRuling(*event,message,signature,body);
+   }
+   QTimer::singleShot(0,weak,[weak,e,rows,index]{if(weak&&weak->impl_->epoch==e)weak->impl_->readNewsProofs(rows,index+1);});
+  });
+ }
+ void loadNews(){
+  const auto file=newsPath();newsLoaded=file.isEmpty();if(newsLoaded)return;
+  aside([file]()->std::optional<QJsonArray>{
+   QFile in(file);if(!in.exists())return QJsonArray{};
+   if(!in.open(QIODevice::ReadOnly)||in.size()>newsDiskLimit)return {};
+   const auto doc=QJsonDocument::fromJson(in.readAll());if(!doc.isArray())return {};
+   return doc.array();
+  },[](Impl& p,std::optional<QJsonArray> rows,bool current){
+   if(!current)return;
+   if(!rows){p.newsDiskFailed=true;p.newsLoaded=true;p.changed();return;}
+   p.readNewsProofs(std::move(*rows),0);
+  });
+ }
+ QString checkNews(const news::Event& event)const{
+  const auto view=readNews();if(!view.writable)return view.reason;
+  const auto now=QDateTime::currentMSecsSinceEpoch();
+  const auto authority=newsRankAt(event.actor,event.created);
+  const auto currentAuthority=newsRankAt(event.actor,now);
+  if(currentAuthority.since!=event.mandate||authority.since!=event.mandate||!currentAuthority.rank)
+   return "Your publishing role changed. The draft is still here.";
+  const auto found=std::find_if(newsRows.cbegin(),newsRows.cend(),[&event](const auto& row){return event.id==row.id&&event.author==row.author;});
+  const auto previous=found==newsRows.cend()?nullptr:&*found;
+  if(previous&&!previous->open(now))return "This announcement has already ended.";
+  if(event.action==news::Action::Publish&&event.content.end<=now)return "The end time has already passed.";
+  return news::refusal(event,previous,authority.rank,previous?qMax(previous->rank,governance->newsRank(previous->author)):0,
+      previous&&!newsLost(*previous,now));
+ }
+ void writeNews(Identity identity,news::Request request,std::function<void(QString)> done){
+  if(identity!=context.identity){done("Wallet connection changed. Your draft is kept here.");return;}
+  if(!newsPending.isEmpty()){done("Wait for the previous News confirmation.");return;}
+  checkNewsClock();
+  const auto found=std::find_if(newsRows.cbegin(),newsRows.cend(),[&request,this](const auto& row){
+   return request.id==row.id&&(request.action==news::Action::Publish?row.author==context.identity.subject:row.proof==request.previous);});
+  const auto previous=found==newsRows.cend()?nullptr:&*found;
+  auto body=common(news::channel,previous?previous->modified+1:0);
+  news::Event event;event.action=request.action;event.content=request.content;event.actor=context.identity.subject;
+  event.created=body.value("created_ms").toInteger();event.mandate=newsRankAt(event.actor,event.created).since;
+  event.id=request.action==news::Action::Publish&&request.id.isEmpty()?nonce():request.id;
+  if(!news::idValid(event.id)){done("Invalid announcement reference.");return;}
+  event.author=request.action==news::Action::Publish?event.actor:previous?previous->author:QString{};
+  event.previous=request.previous;event.revision=previous?previous->revision+1:1;
+  if(event.content.start==0)event.content.start=event.created;
+  if(const auto problem=checkNews(event);!problem.isEmpty()){done(problem);return;}
+  body.insert("kind","chat");body.insert("parents",QJsonArray{});
+  body.insert("bbcode_b64",QString::fromLatin1(canonical(news::encode(event)).toBase64()));
+  event.proof=hash("PGN/SOCIAL/EVENT-ID/1\n"+canonical(body));body.insert("event_id",event.proof);
+  const auto message=envelope("PGN/SOCIAL/EVENT/1",body);
+  newsPending.insert(event.proof,std::move(done));
+  const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
+  QTimer::singleShot(12000,owner,[weak,e,id=event.proof]{if(weak&&weak->impl_->epoch==e)
+    weak->impl_->finishNews(id,"The node has not confirmed the announcement. Check the history before trying again.");});
+  crypto.sign(message,[weak,e,event,message](QString signature,QString error){
+   if(!weak||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;
+   if(!p.newsPending.contains(event.proof))return;
+   p.checkNewsClock();
+   if(error.isEmpty())error=p.checkNews(event);
+   if(!error.isEmpty()||signature.isEmpty()){p.finishNews(event.proof,error.isEmpty()?QString("The wallet did not sign the announcement."):error);return;}
+   p.rpc(CoreSocialCall::SubmitEvent,{QString::fromUtf8(message),signature},[weak,e,id=event.proof](QJsonValue reply,QString failure){
+    if(!weak||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;const auto result=reply.toObject();
+    if(!failure.isEmpty()||result.value("genesis").toString()!=p.context.identity.genesis||result.value("state").toString()=="rejected"){
+     p.finishNews(id,failure.isEmpty()?result.value("reason").toString("The node refused the announcement."):failure);return;
+    }
+    p.poll();
+   });
+  });
  }
  // ---- The archive of the conversations (Alex, 23 Dec 2026: a chat that keeps its history over time). The relays keep
  // the last 2000 messages of all the channels together, and this service the last 1000: a quiet channel loses its
@@ -734,7 +966,7 @@ QMap<QString,QVector<Waiting>> waiting;
    out.more=found.more;done(std::move(out));
   });
  }
- void changed(){if(owner->changed)owner->changed();}
+ void changed(){updateNews();if(owner->changed)owner->changed();}
  bool namesFailed(QString reason,bool transient=false){const auto previous=names.revision();
   if(transient)names.abandonRefresh();else names.clear();
   nameReading=false;nextNames=nameClock.elapsed()+5000;
@@ -965,15 +1197,20 @@ QMap<QString,QVector<Waiting>> waiting;
   const bool decision=message.startsWith("PGN/SOCIAL/EVENT/1\n")&&body.value("channel").toString()==gov::channelId();
   // A profile picture: kept apart too, on its own shelf.
   const bool face=message.startsWith("PGN/SOCIAL/EVENT/1\n")&&body.value("channel").toString()==faces::channelId();
+  const bool announcement=message.startsWith("PGN/SOCIAL/EVENT/1\n")&&body.value("channel").toString()==news::channel;
   if(decision){const auto known=decisions.constFind(body.value("event_id").toString());
    if(known!=decisions.cend()&&known->verified){observePosted({message,signature,body});receive(rows,index+1,std::move(done));return;}}
   const auto key=hash(message);
+  if(announcement){const auto saved=newsProofs.constFind(body.value("event_id").toString());
+   if(saved!=newsProofs.cend()&&saved->message==message&&saved->signature==signature){receive(rows,index+1,std::move(done));return;}}
   if(face&&faceSeen.contains(key)){observePosted({message,signature,body});receive(rows,index+1,std::move(done));return;}
   if(records.contains(key)){if(records[key].signature!=signature){done("Conflicting Social proof bytes.");return;}observePosted(records[key]);receive(rows,index+1,std::move(done));return;}
   if(marks.contains(key)){observePosted(marks[key]);receive(rows,index+1,std::move(done));return;}
   const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
-  crypto.verify(script,message,signature,[weak,e,rows,index,message,signature,body,key,decision,face,done=std::move(done)](bool valid,QString reason)mutable{
-   if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;if(!valid){done(reason.isEmpty()?QString("Social signature refused."):reason);return;}
+  crypto.verify(script,message,signature,[weak,e,rows,index,message,signature,body,key,decision,face,announcement,done=std::move(done)](bool valid,QString reason)mutable{
+   if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;
+   if(announcement){if(valid&&p.admitNews(message,signature,body,QDateTime::currentMSecsSinceEpoch()))p.newsSave=true;p.receive(rows,index+1,std::move(done));return;}
+   if(!valid){done(reason.isEmpty()?QString("Social signature refused."):reason);return;}
    if(body.value("created_ms").toInteger()>p.pictureTime)++p.recordsSincePicture;
    if(p.voteTime>0&&body.value("created_ms").toInteger()>p.voteTime)++p.voteRecords;
    if(const auto mine=p.faces.constFind(p.context.identity.subject);mine!=p.faces.cend()&&body.value("created_ms").toInteger()>mine->time)++p.faceRecords;
@@ -1003,24 +1240,26 @@ QMap<QString,QVector<Waiting>> waiting;
   if(!running||reading||!rpc)return;reading=true;const QPointer<CoreSocialService> weak(owner);const auto e=epoch;
   rpc(CoreSocialCall::ReadEvents,{generation,cursor,50},[weak,e](QJsonValue value,QString failure){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;const auto v=value.toObject();
    if(failure.isEmpty()&&v.value("genesis").toString()==p.context.identity.genesis&&v.value("loading").toBool()){
-    p.reading=false;p.ready=false;p.report("Loading verified Social history…");return;
+    p.reading=false;p.ready=false;p.report("Loading verified Social history…");p.finishNewsRefresh(p.error);return;
    }
-   if(!failure.isEmpty()||v.value("genesis").toString()!=p.context.identity.genesis||!v.value("records").isArray()||v.value("records").toArray().size()>50||!hexField(v.value("generation").toString(),64)||v.value("next_cursor").toInteger(-1)<0){p.reading=false;p.ready=false;p.report(failure.isEmpty()?QString("Social history response is invalid."):failure);return;}
+   if(!failure.isEmpty()||v.value("genesis").toString()!=p.context.identity.genesis||!v.value("records").isArray()||v.value("records").toArray().size()>50||!hexField(v.value("generation").toString(),64)||v.value("next_cursor").toInteger(-1)<0){p.reading=false;p.ready=false;p.report(failure.isEmpty()?QString("Social history response is invalid."):failure);p.finishNewsRefresh(p.error);return;}
    const auto gen=v.value("generation").toString();if(!p.generation.isEmpty()&&p.generation!=gen){p.records.clear();p.marks.clear();p.receipting.clear();for(auto& op:p.operations)if(!op.confirmed){op.local=false;op.posted=false;}p.historyNotice="History source restarted with a new generation.";}
    if(v.value("reset").toBool())p.historyNotice="Earlier history is outside this relay's retained window.";
-   p.receive(v.value("records").toArray(),0,[weak,e,v,gen](QString error){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.reading=false;if(!error.isEmpty()){p.ready=false;p.report(error);return;}
-    const auto next=v.value("next_cursor").toInteger();const bool notify=!p.ready||p.generation!=gen||p.cursor!=next||!p.error.isEmpty();p.generation=gen;p.cursor=next;p.ready=true;p.error.clear();p.behind=v.value("more").toBool();p.settleFaces();if(notify)p.changed();
+   p.receive(v.value("records").toArray(),0,[weak,e,v,gen](QString error){if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.reading=false;if(!error.isEmpty()){p.ready=false;p.report(error);p.finishNewsRefresh(error);return;}
+    const auto next=v.value("next_cursor").toInteger();const bool more=v.value("more").toBool();const bool notify=!p.ready||p.generation!=gen||p.cursor!=next||!p.error.isEmpty()||p.behind!=more;p.generation=gen;p.cursor=next;p.ready=true;p.error.clear();p.behind=more;
+    p.settleFaces();if(notify)p.changed();
     if(v.value("more").toBool())QTimer::singleShot(0,weak,[weak]{if(weak)weak->impl_->poll();});
-    else{for(const auto& r:p.records){const auto count=p.receipting.size();p.receiptFor(r);if(p.receipting.size()>count)break;}}
+    else{if(p.newsRefreshing)p.updateNews();for(const auto& r:p.records){const auto count=p.receipting.size();p.receiptFor(r);if(p.receipting.size()>count)break;}}
    });
   });
   rpc(CoreSocialCall::ReadPeers,{},[weak,e](QJsonValue value,QString failure){
    if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;
    auto& p=*weak->impl_;const auto v=value.toObject();
-   if(!failure.isEmpty()||v.value("genesis").toString()!=p.context.identity.genesis||!v.value("relay_peers").isArray())return;
-   const auto links=v.value("relay_peers").toArray();if(links.size()>1024)return;
+   if(!failure.isEmpty()||v.value("genesis").toString()!=p.context.identity.genesis||!v.value("relay_peers").isArray()
+      ||v.value("relay_peers").toArray().size()>1024){if(p.newsPeers){p.newsPeers=false;p.changed();}return;}
+   const auto links=v.value("relay_peers").toArray();
    QSet<qint64> peers;for(const auto& entry:links){const auto link=entry.toObject();const auto id=link.value("node_id").toInteger(-1);if(id>=0&&link.value("matching_capability").toBool())peers.insert(id);}
-   if(p.peers!=peers.size()){p.peers=peers.size();p.changed();}
+   const bool hasPeer=!peers.isEmpty();if(p.peers!=peers.size()||p.newsPeers!=hasPeer){p.newsPeers=hasPeer;p.peers=peers.size();p.changed();}
   });
  }
  Snapshot snapshot(ReadRequest request)const{
@@ -1138,15 +1377,25 @@ QMap<QString,QVector<Waiting>> waiting;
 CoreSocialService::CoreSocialService(CoreSocialContext c,CoreSocialCrypto k,CoreSocialRpc r,QString path,QObject* parent):QObject(parent),impl_(std::make_unique<Impl>(this,std::move(c),std::move(k),std::move(r),std::move(path))){}
 CoreSocialService::~CoreSocialService(){stop();}
 const Identity& CoreSocialService::identity()const{return impl_->context.identity;}
+const news::Feed* CoreSocialService::newsFeed()const{return &impl_->newsFeed;}
 void CoreSocialService::start(){auto& p=*impl_;if(p.running)return;if(!p.validContext()){p.report("Verified Social wallet context is unavailable.");return;}p.running=true;++p.epoch;p.behind=true;p.facesWaiting.clear();p.startedMs=QDateTime::currentMSecsSinceEpoch();p.decisionsRead=p.checkingSaved=p.picturing=p.resolving=p.resolveAgain=false;p.pictureDue=p.pictureHold=0;p.readDecisions();p.voting=false;p.voteRecords=0;p.faceSending=false;p.faceParts.clear();p.faceSeen.clear();p.faceRecords=0;p.faceResend=900+int(QRandomGenerator::global()->bounded(300));p.readFaces();p.recalling=false;p.recallQueue.clear();p.recallThen=nullptr;p.recalled.clear();p.recalledDownTo.clear();p.archiveWaiting.clear();p.readArchive();p.nameClock.start();p.nextNames=0;p.nameReading=false;p.outboxRead=false;p.unsaved.clear();p.starting.clear();const QPointer<CoreSocialService> weak(this);const auto e=p.epoch;
  // The pending messages are read by the worker; the chat starts reading the node once they are known.
+ p.newsWrites=0;p.newsPeers=false;p.checkNewsClock();p.loadNews();
  p.loadThen([weak,e](Impl& p){p.checkSaved(p.operations.keys(),0,[weak,e]{if(!weak||!weak->impl_->running||weak->impl_->epoch!=e)return;auto& p=*weak->impl_;p.clock.start();p.poll();p.retry();p.pollNames();});});}
 void CoreSocialService::stop(){auto& p=*impl_;if(!p.running)return;p.running=false;++p.epoch;p.clock.stop();
+ p.newsBoundary.stop();p.newsFeed.update({});p.finishNewsRefresh("Social connection changed.");for(const auto& id:p.newsPending.keys())p.finishNews(id,"Social connection changed. Your draft is kept here.");
  // The pages that were waiting for the disk are answered: the connection is closed.
  {p.recalling=false;auto then=std::move(p.recallThen);p.recallThen=nullptr;auto queue=std::move(p.recallQueue);p.recallQueue.clear();if(then)then();for(auto& one:queue)one();}
  p.nameReading=false;++p.nameLookup;p.names.clear();const auto ids=p.waiting.keys();for(const auto& id:ids)p.finish(id,SendOutcome::Uncertain,"Social connection changed; pending message preserved.");
  auto held=std::move(p.starting);p.starting.clear();for(auto& one:held)if(one.done)one.done({one.request.identity,one.request.channel,one.request.requestId,SendOutcome::Uncertain,{},"Social connection changed; draft retained."});}
 Services CoreSocialService::services(){Services out;const QPointer<CoreSocialService> weak(this);
+ out.readNews=[weak](Identity identity){return weak&&identity==weak->impl_->context.identity?weak->impl_->readNews():news::View{};};
+ out.writeNews=[weak](Identity identity,news::Request request,std::function<void(QString)> done){
+  if(weak)weak->impl_->writeNews(std::move(identity),std::move(request),std::move(done));else done("Social connection closed. Your draft is kept here.");};
+ out.refreshNews=[weak](Identity identity,std::function<void(QString)> done){
+  if(!weak||identity!=weak->identity()||!weak->impl_->running||!weak->impl_->rpc){done("Waiting for the verified Social connection.");return;}
+  auto& p=*weak->impl_;if(p.newsRefreshing){done("News is already refreshing.");return;}
+  p.newsRefreshing=std::move(done);p.poll();};
  out.read=[weak](ReadRequest request,Services::Reply done){if(!weak){done({},"Social connection closed.");return;}auto& p=*weak->impl_;if(request.identity!=p.context.identity||request.limit<1||request.limit>100){done({},"Social identity or page mismatch.");return;}if(request.section==Section::Miners){if(weak->leaderboard)weak->leaderboard(request,std::move(done));else done({},"Authenticated per-miner counters are not available yet.");return;}if(request.section!=Section::Chat){done({},"This section is deferred.");return;}if(!p.ready){done({},p.error.isEmpty()?QString("Connecting to the native Social relay…"):p.error);return;}p.page(std::move(request),std::move(done));};
  out.setFace=[weak](FaceRequest request,std::function<void(FaceResult)> done){if(weak)weak->impl_->setFace(std::move(request),std::move(done));else done({request.identity,request.requestId,false,"The chat connection closed."});};
  out.searchChat=[weak](ChatSearchRequest request,std::function<void(ChatSearchResult)> done){if(weak)weak->impl_->search(std::move(request),std::move(done));else{ChatSearchResult closed;closed.error="The chat connection closed.";done(std::move(closed));}};

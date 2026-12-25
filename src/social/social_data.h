@@ -14,7 +14,8 @@
 #include <limits>
 namespace pgn::social {
 namespace gov { struct State; }   // roles, channels and sanctions as every Horizon computes them (social_governance.h)
-enum class Section { Chat, Publications, Forum, Miners };
+namespace news { struct View; struct Request; struct Link; }
+enum class Section { Chat, Publications, Forum, Miners, News };
 enum class Window { AllTime, Day, Week, Month, Hour };
 inline QString windowLabel(Window w) {
     switch(w) { case Window::Day:return QString::fromUtf8("Today (UTC)"); case Window::Week:return "This week (UTC)";
@@ -275,6 +276,10 @@ struct ThreadSnapshot {Identity identity;QString topic,source;bool authenticated
 struct Services {
     using Reply=std::function<void(Snapshot,QString)>;
     std::function<void(ReadRequest,Reply)> read;
+    std::function<news::View(Identity)> readNews;
+    std::function<void(Identity,news::Request,std::function<void(QString)>)> writeNews;
+    std::function<void(Identity,std::function<void(QString)>)> refreshNews;
+    std::function<void(const news::Link&)> openNewsLink;
     // Adapter owns server authorization. Availability is presentation only.
     // A forged client must not bypass the service's current policy evaluation.
     std::function<void(AccessRequest,std::function<void(AccessResult)>)> manage;

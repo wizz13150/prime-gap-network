@@ -92,6 +92,7 @@ public:
  void observeGatewaySearch(const QString& tip,const QJsonObject& sample){metrics_->observeGatewaySearch(tip,sample);}
  NetworkMetricsHub* networkMetrics()const{return metrics_;}
  void inspectBlock(const QString& hash){if(networkPages_)networkPages_->setCurrentWidget(networkExplorer_);networkExplorer_->inspectHash(hash); }
+ void inspectReference(const QString& reference){if(networkPages_)networkPages_->setCurrentWidget(networkExplorer_);networkExplorer_->inspect(reference);}
  explicit WalletCoreView(const QString& root,WalletObservationSink observe,bool testnet,
                         WalletAccountRequest protectedWallet,bool hasProtectedWallet)
   : miningRequest_(std::move(protectedWallet)) {
@@ -772,6 +773,7 @@ void requestWalletSocial(QWidget* widget,const QString& method,const QJsonArray&
 void signWalletSocial(QWidget* widget,const QString& address,const QString& genesis,const QString& script,const QByteArray& message,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->signSocialEnvelope(address,genesis,script,message,std::move(consume));else consume({},"Wallet Social signer unavailable");}
 void verifyWalletSocial(QWidget* widget,const QString& genesis,const QString& script,const QByteArray& message,const QString& signature,std::function<void(bool,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->verifySocialEnvelope(genesis,script,message,signature,std::move(consume));else consume(false,"Wallet Social verifier unavailable");}
 void inspectWalletBlock(QWidget* widget,const QString& hash){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->inspectBlock(hash);}
+void inspectWalletReference(QWidget* widget,const QString& reference){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->inspectReference(reference);}
 std::optional<pgn::wallet::GoldBlockReading> walletGoldBlockReading(const QWidget* widget,
     const pgn::wallet::ChainObservation& tip,const QDateTime& now){
  if(const auto* view=dynamic_cast<const WalletCoreView*>(widget))return view->goldBlockReading(tip,now);
