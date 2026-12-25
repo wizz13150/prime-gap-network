@@ -1,4 +1,5 @@
 #include "ui/social_view.h"
+#include "ui/social_news_widget.h"
 #include "ui/loading_outline.h"
 #include "ui/empty_hint.h"
 #include "social/social_numbers.h"
@@ -375,13 +376,21 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         QWidget* target=i==3?static_cast<QWidget*>(p.ranking):static_cast<QWidget*>(p.list);target->setContextMenuPolicy(Qt::CustomContextMenu);connect(target,&QWidget::customContextMenuRequested,this,[this,i](QPoint pos){contextMenu(i,pos);});
         if(i==3){QWidget::setTabOrder(p.refresh,p.ranking->horizontalHeader());QWidget::setTabOrder(p.ranking->horizontalHeader(),p.ranking);}
     }
-    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL"},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY"}},this);
+    news_=new SocialNewsWidget(store_,services_,tabs_);tabs_->addTab(news_,"News");
+    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL"},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY"},{"03 NEWS","ANNOUNCEMENTS"}},this);
     // Retain legacy pages/drafts, remove them from every user navigation route.
     tabs_->setTabVisible(1,false);tabs_->setTabVisible(2,false);tabs_->setTabText(3,"Leaderboard");
     for(const int legacy:{1,2}){tabs_->widget(legacy)->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);tabs_->widget(legacy)->setMinimumSize(0,0);}
+    tabs_->setTabVisible(4,false);
     if(auto* group=nav->findChild<QButtonGroup*>()){
         group->button(1)->hide();group->button(2)->hide();
         group->button(3)->setText("02 LEADERBOARD\nVERIFIED ACTIVITY");
+        auto* button=group->button(4);button->setObjectName("pgn-social-open-news");button->hide();
+        news_->accessChanged=[this,button]{
+            const bool allowed=news_->canSee();
+            if(!allowed&&tabs_->currentIndex()==4)tabs_->setCurrentIndex(0);
+            tabs_->setTabVisible(4,allowed);button->setVisible(allowed);
+        };
     }
     box->addWidget(nav);
     auto* context=new QWidget;context->setProperty("socialSurface",true);context->setProperty("socialChrome",true);context->setFixedHeight(30);auto* contextBox=new QHBoxLayout(context);contextBox->setContentsMargins(14,2,14,2);contextBox->setSpacing(12);
@@ -416,14 +425,18 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     connect(&leaderboardNamesTimer_,&QTimer::timeout,this,&SocialView::refreshLeaderboardNames);
     connect(tabs_,&QTabWidget::currentChanged,this,[this](int i){
         updateStatus();
+        for(const int other:{0,3})tabs_->widget(other)->setSizePolicy(i==4?QSizePolicy::Ignored:QSizePolicy::Preferred,QSizePolicy::Preferred);
+        if(i==4){news_->refreshFromService();news_->focusEditor();return;}
+        if(i<0||i>=int(pages_.size()))return;
         if(!pages_[i].loaded || (i==3 && pages_[i].leaderboardSaved))read(i);
     });
-    for(int i=0;i<2;++i){const int page=i==0?0:3;auto* shortcut=new QShortcut(QKeySequence(QString("Alt+%1").arg(i+1)),this);shortcut->setContext(Qt::WidgetWithChildrenShortcut);connect(shortcut,&QShortcut::activated,this,[this,page]{selectSection(static_cast<social::Section>(page));});}
+    const int sectionPages[]={0,3,4};
+    for(int i=0;i<3;++i){const int page=sectionPages[i];auto* shortcut=new QShortcut(QKeySequence(QString("Alt+%1").arg(i+1)),this);shortcut->setContext(Qt::WidgetWithChildrenShortcut);connect(shortcut,&QShortcut::activated,this,[this,page]{selectSection(static_cast<social::Section>(page));});}
     auto* save=new QShortcut(QKeySequence::Save,this);save->setContext(Qt::WidgetWithChildrenShortcut);connect(save,&QShortcut::activated,this,[this]{saveDrafts();});
     auto* toggleMembers=new QShortcut(QKeySequence("Ctrl+U"),this);toggleMembers->setContext(Qt::WidgetWithChildrenShortcut);connect(toggleMembers,&QShortcut::activated,this,[this]{if(tabs_->currentIndex()==0)findChild<QPushButton*>("pgn-social-toggle-members")->toggle();});
     for(const auto sequence:{QKeySequence("Shift+F10"),QKeySequence(Qt::Key_Menu)}){auto* menu=new QShortcut(sequence,this);menu->setObjectName("pgn-social-keyboard-context");menu->setContext(Qt::WidgetWithChildrenShortcut);connect(menu,&QShortcut::activated,this,[this]{
         const auto* focused=QApplication::focusWidget();if(tabs_->currentIndex()==0&&(focused==channels_||focused==members_)){auto* list=focused==channels_?channels_:members_;QMetaObject::invokeMethod(list,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(-1,-1)));return;}
-        const int i=tabs_->currentIndex();QString post;if(i==2&&pages_[i].journey->currentIndex()==1)for(auto* widget=QApplication::focusWidget();widget&&widget!=this;widget=widget->parentWidget())if(widget->property("forumPostId").isValid()){post=widget->property("forumPostId").toString();break;}contextMenu(i,{-1,-1},i>0&&i<3&&pages_[i].journey->currentIndex()==1,post);});}
+        const int i=tabs_->currentIndex();if(i<0||i>=int(pages_.size()))return;QString post;if(i==2&&pages_[i].journey->currentIndex()==1)for(auto* widget=QApplication::focusWidget();widget&&widget!=this;widget=widget->parentWidget())if(widget->property("forumPostId").isValid()){post=widget->property("forumPostId").toString();break;}contextMenu(i,{-1,-1},i>0&&i<3&&pages_[i].journey->currentIndex()==1,post);});}
     for(const bool backwards:{false,true}){auto* jump=new QShortcut(QKeySequence(backwards?"Shift+F6":"F6"),this);jump->setContext(Qt::WidgetWithChildrenShortcut);connect(jump,&QShortcut::activated,this,[this,backwards]{
         if(tabs_->currentIndex()!=0)return;QVector<QWidget*> zones{channels_,pages_[0].list};if(membersPane_->isVisible())zones<<members_;zones<<pages_[0].draft;
         int current=-1;for(int i=0;i<zones.size();++i)if(zones[i]->hasFocus()||zones[i]->isAncestorOf(QApplication::focusWidget()))current=i;
@@ -510,8 +523,9 @@ QWidget* SocialView::makeComposer(int i){
     return compose;
 }
 SocialView::~SocialView(){if(services_.linkPreviewStop)services_.linkPreviewStop();   // a page still being read for a preview is cut with the chat
+    news_->accessChanged={};tabs_->blockSignals(true);delete news_;
     if(dirty_&&!loadFailed_&&identity_.valid())writeDrafts();if(chatCacheTimer_.isActive())writeChatCache(true);}
-void SocialView::selectSection(social::Section section){const int i=static_cast<int>(section);if(i==0||i==3)tabs_->setCurrentIndex(i);}
+void SocialView::selectSection(social::Section section){const int i=static_cast<int>(section);if(i==0||i==3||(i==4&&news_->canSee()))tabs_->setCurrentIndex(i);}
 void SocialView::loadEditor(int i){
     QScopedValueRollback<bool> guard(loadingDraft_,true);auto& p=pages_[i];const auto& d=drafts_.sections[i];
     const bool reply=i==2&&p.replyMode;const bool room=!reply||drafts_.replies.contains(replyId_)||drafts_.replies.size()<8;
@@ -711,7 +725,7 @@ void SocialView::setIdentity(social::Identity identity){
     const QStringList periodIds{"total","today","week","month","hour"};
     if(auto* button=findChild<QPushButton*>("pgn-social-period-"+periodIds.value(ranking.filter->currentIndex())))button->setChecked(true);
     chatSaved_=false;if(identity_.valid()&&identity_.subject!=chatCache_.subject){chatCache_={};loadChatCache(identity_.subject);}
-    updateAccess();for(int i=0;i<3;++i)loadEditor(i);showSavedChat();read(tabs_->currentIndex());
+    updateAccess();for(int i=0;i<3;++i)loadEditor(i);news_->setIdentity(identity_);showSavedChat();read(tabs_->currentIndex());
     if(tabs_->currentIndex()!=3&&identity_.valid()&&identity_.genesis==leaderboardCacheGenesis_){
         const auto generation=leaderboardIdentityGeneration_;
         QTimer::singleShot(0,this,[this,generation]{
@@ -727,7 +741,9 @@ void SocialView::pageState(int i,QString state,QString message,QString detail){
     setProperty(QString("pgn_social_state_%1").arg(i).toLatin1().constData(),p.state);
 }
 void SocialView::updateStatus(){
-    const auto& p=pages_[tabs_->currentIndex()];status_->setText(p.statusText);status_->setToolTip(safeTip(p.statusText));status_->setProperty("socialState",p.state);
+    const int index=tabs_->currentIndex();
+    if(index<0||index>=int(pages_.size())){status_->clear();status_->setToolTip({});status_->setProperty("socialState",QVariant{});return;}
+    const auto& p=pages_[index];status_->setText(p.statusText);status_->setToolTip(safeTip(p.statusText));status_->setProperty("socialState",p.state);
 }
 void SocialView::updateAccess(){
     const bool connected=identity_.valid()&&bool(services_.read);
@@ -1402,7 +1418,7 @@ void SocialView::warmLeaderboard(){
 }
 
 // The Chat is read even when another page is open, so a new message lights its channel and the SOCIAL tab.
-void SocialView::refresh(){read(tabs_->currentIndex());if(tabs_->currentIndex()!=0)read(0);}
+void SocialView::refresh(){news_->refreshFromService();read(tabs_->currentIndex());if(tabs_->currentIndex()!=0)read(0);}
 void SocialView::setLeaderboardNameReader(social::LeaderboardNameReader reader){
     ++leaderboardNameGeneration_;
     ++leaderboardNameEpoch_;
@@ -1582,6 +1598,7 @@ void SocialView::refreshExpiredLeaderboardWindow(qint64 now){
     selectLeaderboardWindow(index,false);
 }
 void SocialView::read(int i,bool more){
+    if(i<0||i>=int(pages_.size()))return;
     auto& p=pages_[i];const int total=i==3?p.miners.size():p.entries.size();
     // The conversation goes back past what the screen holds (it then lets its newest rows go), and comes forward again.
     const bool forward=i==0&&more&&p.forward;

@@ -1460,6 +1460,7 @@ public:
     std::function<bool()> provisionalPage;
     void setRosetteStep(const QString& step){rosetteStep_=step;}
     void setTicketNumberReader(TicketNumberReader reader){numberReader_=std::move(reader);allowFirstMissing();}
+    void showTicketNumber(const QString& number){search_->setText(number);search_->setFocus();}
     void setBlockTimeReader(BlockTimeReader reader){++blockReaderGeneration_;blockTimeReader_=std::move(reader);blockTimes_.clear();blockTimesPending_.clear();missingBlockTimes_.clear();}
     void setTicketCacheAnchorValidator(std::function<bool(const QJsonObject&)> validator){
         ticketCacheAnchorValidator_=std::move(validator);

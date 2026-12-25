@@ -2,6 +2,7 @@
 #include <QThread>
 #include <functional>
 #include "ui/social_view.h"
+#include "social_news_checks.h"
 #include "ui/social_channel_delegate.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -190,6 +191,12 @@ int main(int argc,char** argv){
     QTemporaryDir temp;check(temp.isValid(),"No temporary draft directory");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path()+"/settings");
+    if(app.arguments().contains("--news")){
+        test::newscheck::rules();
+        test::newscheck::transport(temp.path()+"/transport");
+        test::newscheck::widgets(app,temp.path()+"/widgets",qEnvironmentVariable("PGN_SOCIAL_CAPTURE"));
+        return 0;
+    }
     checkMeritThreads(app,temp.path()+"/merit/drafts.json");
     test::v4::run(app,temp.path()+"/v4-contract");
     test::chat::run(temp.path()+"/send-contract/drafts.json");
@@ -210,9 +217,9 @@ int main(int argc,char** argv){
     escaped.replies.insert("ninth","no");check(!escapedStore.save(A(),escaped).isEmpty(),"Reply draft limit missing");
     {
         ui::SocialView local(temp.path()+"/local/drafts.json");local.resize(1280,677);local.show();app.processEvents();
-        check(local.findChildren<QScrollArea*>().isEmpty(),"A whole-page scroll area remains");
         auto* tabs=find<QTabWidget>(local,"pgn-social-sections");
-        check(tabs->count()==4&&tabs->isTabVisible(0)&&tabs->isTabVisible(3)&&!tabs->isTabVisible(1)&&!tabs->isTabVisible(2),"Only Chat/Leaderboard may be visible; preserve dormant pages");
+        check(tabs->widget(0)->findChildren<QScrollArea*>().isEmpty()&&tabs->widget(3)->findChildren<QScrollArea*>().isEmpty(),"Chat and Leaderboard have no whole-page scroll area");
+        check(tabs->count()==5&&tabs->isTabVisible(0)&&tabs->isTabVisible(3)&&!tabs->isTabVisible(1)&&!tabs->isTabVisible(2)&&!tabs->isTabVisible(4),"Chat/Leaderboard stay visible and News requires a verified role");
         check(tabs->tabText(0)=="Chat"&&tabs->tabText(3)=="Leaderboard","Incorrect active subtab names");
         for(const auto hidden:{social::Section::Publications,social::Section::Forum}){local.selectSection(hidden);check(tabs->currentIndex()==0,"selectSection reopened a retired page");}
         for(auto* label:local.findChildren<QLabel*>())check(!label->text().contains("People, ideas")&&!label->text().contains("SOCIAL / COMMUNITY"),"Hero or marketing header remains");
