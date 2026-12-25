@@ -187,6 +187,7 @@ class WorkPlaceShared(WorkServiceUnavailable):
 
 class _ReservationRefused(WorkServiceUnavailable):
     """The full node answered that it does not keep this new reservation."""
+    uncertain = False  # True: another node may have kept it, its receipt was lost
 
 
 class _PlaceHeld(WorkServiceUnavailable):
@@ -2459,10 +2460,13 @@ class LightWorkClient:
         tickets.keep(piece, anchor, pending=True)
         try:
             self._door_deposit(tickets, piece, gateway, head_hash, now, fresh=True)
-        except _ReservationRefused:
+        except _ReservationRefused as error:
             tickets.discard_pending(piece)
             if signed is not None:
-                signed.forgets(piece, now)
+                if error.uncertain:
+                    signed.finished(piece.request, now)
+                else:
+                    signed.forgets(piece, now)
             raise
         return piece, self._ticket_doors[piece.digest()]
 
@@ -2501,7 +2505,9 @@ class LightWorkClient:
                                         or now - piece.issued >= self.UNCONFIRMED_SECONDS):
                 # Nothing was computed under this piece. Past SKEW every node that never saw it answers "backdated":
                 # waiting for its hour E would stop the card for two hours.
-                raise _ReservationRefused(f"No full node kept the reservation ({refused})")
+                lost = _ReservationRefused(f"No full node kept the reservation ({refused})")
+                lost.uncertain = True
+                raise lost
             raise WorkServiceUnavailable("The original reservation deposit is still unconfirmed") from last_error
         if kept is True and result.get("range") == str(piece.range) and result.get("deadline") == piece.deadline:
             # The node that holds this ticket is the one that can say it was lost: one door per ticket, a later
@@ -2654,7 +2660,8 @@ class LightWorkClient:
                     tickets.discard_pending(saved)  # never computed: this card signs another one now
                     signed = self._card_places(owner)
                     if signed is not None:
-                        signed.forgets(saved, now)
+                        # Over, never forgotten: the first node may come back and show it on this card's place.
+                        signed.finished(saved.request, now)
                     piece = saved = None
                 if saved is None:
                     pass
