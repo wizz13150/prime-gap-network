@@ -16,6 +16,7 @@ class VanityAddressDelegate final : public QStyledItemDelegate {
 public:
     enum Role { FixedLength = Qt::UserRole + 10, StartLength, EndLength };
     static constexpr int NextMs = 150, LetterMs = 220, RestMs = 300;
+    static constexpr double RestingLight = .15;
     explicit VanityAddressDelegate(QTableWidget* table) : QStyledItemDelegate(table), table_(table), motion_(new motion::Motion(table->viewport()))
     {
         motion_->onStep = [this] { table_->viewport()->update(table_->visualRect(found_)); };
@@ -66,15 +67,21 @@ public:
                     motion::drawGlow(*painter, QPointF(x + metrics.horizontalAdvance(part.left(i)) + metrics.horizontalAdvance(part[i]) / 2., area.center().y()), 14, QColor(colour), .6 * motion::bump(ms, (lit + i) * NextMs, (lit + i) * NextMs + 500));
                 for (int i = 0; i < part.size(); ++i, ++lit) {
                     const int left = x + metrics.horizontalAdvance(part.left(i)), wide = metrics.horizontalAdvance(part[i]);
-                    const qreal u = motion::part(ms, lit * NextMs, lit * NextMs + LetterMs), fades = 1 - motion::part(ms, length() - 260, length());
+                    const qreal u = motion::part(ms, lit * NextMs, lit * NextMs + LetterMs), settles = motion::part(ms, length() - 260, length());
                     const QRectF box(left, area.center().y() - metrics.height() / 2. - 1, wide, metrics.height() + 2);
                     painter->setPen(Qt::NoPen);
-                    painter->setBrush(motion::faded(QColor(colour), .24 * u * fades));
+                    painter->setBrush(motion::faded(QColor(colour), motion::between(.24, RestingLight, settles) * u));
                     painter->drawRoundedRect(box, 2.5, 2.5);
                     painter->setPen(motion::between(QColor("#6f9296"), QColor(colour), u));
                     painter->drawText(QRect(left, area.top(), area.right() - left, area.height()), Qt::AlignVCenter | Qt::AlignLeft, QString(part[i]));
                 }
             } else {
+                if (asked && !part.isEmpty()) { // the letters that were asked for keep their light
+                    painter->setRenderHint(QPainter::Antialiasing);
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(motion::faded(QColor(colour), RestingLight));
+                    painter->drawRoundedRect(QRectF(x, area.center().y() - metrics.height() / 2. - 1, metrics.horizontalAdvance(part), metrics.height() + 2), 2.5, 2.5);
+                }
                 // The rest can be read from the start, and comes to its full light after the letters.
                 painter->setPen(now && which == 2 ? motion::between(QColor("#6f9296"), QColor(colour), motion::part(ms, letters_ * NextMs + LetterMs, letters_ * NextMs + LetterMs + RestMs)) : QColor(colour));
                 painter->drawText(QRect(x, area.top(), area.right() - x, area.height()), Qt::AlignVCenter | Qt::AlignLeft, part);

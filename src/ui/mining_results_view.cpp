@@ -307,6 +307,8 @@ class MiningResultsView final:public QWidget {
             // logarithmic, so one Gold stays visible next to hundreds of gaps.
             double largest=0;
             for(int row=0;row<table->rowCount();++row)largest=std::max({largest,double(table->item(row,1)->data(StatisticCountRole).toLongLong()),table->item(row,1)->data(StatisticAverageRole).toDouble()});
+            // 20A: only what changes moves. The scale steps when the largest count doubles, not at every count.
+            if(largest>0)largest=std::exp2(std::ceil(std::log2(largest+1)))-1;
             for(int row=0;row<table->rowCount();++row){
                 const auto n=table->item(row,1)->data(StatisticCountRole).toLongLong();
                 table->item(row,1)->setData(StatisticBarRole,n>0&&largest>0?std::log1p(double(n))/std::log1p(largest):0.);

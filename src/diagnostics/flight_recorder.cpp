@@ -341,6 +341,12 @@ void recordEvent(const QString& kind, const QJsonObject& detail)
     if (installed) installed->record(kind, detail);
 }
 
+qint64 recordedEvents()
+{
+    const std::scoped_lock lock(installedMutex);
+    return installed ? installed->status().value("recorded").toInteger(-1) : -1;
+}
+
 void recordTransition(const QString& channel, const QJsonObject& state)
 {
     const std::scoped_lock lock(installedMutex);

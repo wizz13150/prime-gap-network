@@ -4439,7 +4439,7 @@ private:
         painter.save();
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(Alpha(amber, qRound(70 + 150 * pulse)), 2.4));
-        painter.drawRoundedRect(pod.adjusted(-2, -2, 2, 2), 19, 19);
+        if (!m_startupOutline.tells()) painter.drawRoundedRect(pod.adjusted(-2, -2, 2, 2), 19, 19);
         const qreal left = pod.left() + 18, right = pod.right() - 18;
         if (right - left > 40) {
             const qreal tail = std::min<qreal>(90, (right - left) * 0.3);

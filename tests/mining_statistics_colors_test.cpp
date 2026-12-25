@@ -69,10 +69,11 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
     // Mini-bars: logarithmic share of the largest count, none for a zero.
     for(auto* table:{gaps,bands}){
         qint64 largest=0;for(int row=0;row<table->rowCount();++row)largest=std::max(largest,table->item(row,1)->text().toLongLong());
+        const double scale=std::exp2(std::ceil(std::log2(double(largest)+1)));  // steps when the largest count doubles
         for(int row=0;row<table->rowCount();++row){
             const auto n=table->item(row,1)->text().toLongLong();const double bar=table->item(row,1)->data(Qt::UserRole+3).toDouble();
             if(n==0)require(bar==0.,"a zero count drew a bar");
-            else require(std::abs(bar-std::log1p(double(n))/std::log1p(double(largest)))<1e-12&&bar>0&&bar<=1,"bar is not the logarithmic share of the largest count");
+            else require(std::abs(bar-std::log1p(double(n))/std::log(scale))<1e-12&&bar>0&&bar<=1,"bar is not the logarithmic share of the largest count");
             require(!table->item(row,0)->data(Qt::UserRole+3).isValid(),"a bar left the count column");
             require(table->columnWidth(1)>=QFontMetrics(table->item(row,1)->font()).horizontalAdvance(table->item(row,1)->text())+8,"the count column clips a count");
         }

@@ -44,7 +44,7 @@ public:
     {
         old_.clear();
         const bool same = view == view_ && news && wasNews_ && motion::Motion::possible(table_->viewport());
-        if (!same) { motion_.finish(); opening_->clock().finish(); newsMotion_.finish(); read_.clear(); }
+        if (!same) { motion_.finish(); opening_->clock().finish(); newsMotion_.finish(); read_.clear(); waited_.clear(); }
         fresh_.clear();
         qint64 latest = 0;
         for (const auto hour : std::as_const(issued_)) latest = std::max(latest, hour);
@@ -78,10 +78,10 @@ public:
             if (was == old_.cend()) return;
             const qint64 at = start + std::min(changed * 60, Most);
             bool any = false;
-            const auto begin = [&](int column) -> Cell& {
+            const auto begin = [&](int column, const Look* from = nullptr) -> Cell& {
                 any = true;
                 cells_.removeIf([&](const Cell& one) { return one.id == id && one.column == column; });
-                cells_.append(cell(row, column, at, was->value(column)));
+                cells_.append(cell(row, column, at, from ? *from : was->value(column)));
                 return cells_.last();
             };
             const auto old = was->value(Stage), now = look(row, Stage);
@@ -93,11 +93,16 @@ public:
                 if (before != look(row, column).value(Qt::UserRole + 2).toString() && (moved || (before != "unavailable" && !before.isEmpty()))) begin(column);
             }
             const auto count = [](const Look& from, int role, int k) { return from.value(role).toList().value(k).toInt(); };
-            const auto rosettes = was->value(Rosettes), paid = look(row, Rosettes);
+            auto rosettes = was->value(Rosettes);
+            const auto paid = look(row, Rosettes);
+            // The list of those that wait can empty before the payment is read: what waited is remembered until it is paid.
+            const auto some = [](const QVariant& list) { for (const auto& one : list.toList()) if (one.toInt() > 0) return true; return false; };
+            if (some(rosettes.value(gapRosetteWaitingRole))) waited_.insert(id, rosettes.value(gapRosetteWaitingRole));
+            else if (waited_.contains(id)) rosettes.insert(gapRosetteWaitingRole, waited_.value(id));
             QVector<int> places;
             for (int k = 0; k < 4; ++k)
                 if (count(rosettes, gapRosetteWaitingRole, k) > 0 && count(paid, gapRosetteCountsRole, k) > count(rosettes, gapRosetteCountsRole, k)) places.append(k);
-            if (!places.isEmpty() && read_.contains(id)) begin(Rosettes).places = places;
+            if (!places.isEmpty() && read_.contains(id)) { begin(Rosettes, &rosettes).places = places; waited_.remove(id); }
             changed += any;
         });
         old_.clear();

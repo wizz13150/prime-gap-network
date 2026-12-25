@@ -1765,9 +1765,18 @@ public:
         for(const auto& was:shown){static_cast<ExplorerLine*>(was.line)->changed(was.text,QColor("#ffd700"));
             if(was.line!=rosettePot_&&was.line!=auditPot_)continue;const double now=was.line->property("pgn_coins").toDouble();if(now!=was.coins&&was.text!=QStringLiteral("—"))static_cast<ExplorerFact*>(was.line->parentWidget())->pour(now>was.coins,was.line==rosettePot_?QColor("#ffd700"):QColor("#70badb"));}
     }
+    // A pot has no size: its level is told against the most this computer has seen in it on this chain.
+    void potLevel(QLabel* line,const char* pot,const QJsonObject& value,const QColor& color){
+        const double now=line->property("pgn_coins").toDouble();const auto genesis=value.value("genesis").toString().left(16);if(line->text()==QStringLiteral("—"))return;
+        const auto key=QString("explorer/pot-most/%1/%2").arg(genesis,pot);auto most=line->property("pgn_pot_most").toDouble();
+        if(line->property("pgn_pot_chain").toString()!=genesis){most=QSettings().value(key,0.).toDouble();line->setProperty("pgn_pot_chain",genesis);line->setProperty("pgn_pot_most",most);}
+        if(now>most){most=now;line->setProperty("pgn_pot_most",most);if(!genesis.isEmpty())QSettings().setValue(key,most);}
+        static_cast<ExplorerFact*>(line->parentWidget())->fill(now>0&&most>0?.1+.62*now/most:0.,color);
+    }
     void readChain(const QJsonObject& value){
         const auto ledger=value.value("height").toInteger(-1);const bool exactLedger=wallet::explorerCount(value,"height",2147483647);const bool exactGold=exactLedger&&wallet::explorerCount(value,"gold_blocks",ledger);const auto gold=value.value("gold_blocks").toInteger();goldHeight_->setText(exactGold?QString::number(gold):"—");chainHeight_->setText(exactGold?QString::number(ledger-gold):"—");coordinationCard_->setVisible(exactGold&&ledger-gold>0);const auto heightTip=exactLedger?QString("Total chain height: %1. Gold and coordination counts exclude genesis.").arg(ledger):QString("Total chain height unavailable");goldHeight_->setToolTip(heightTip);chainHeight_->setToolTip(heightTip);coinLabel(minted_,value.value("minted_atomic"));
         coinLabel(rosettePot_,value.value("near_miss_pool_atomic"));coinLabel(auditPot_,value.value("audit_pool_atomic"));
+        potLevel(rosettePot_,"rosettes",value,QColor("#ffd700"));potLevel(auditPot_,"audits",value,QColor("#70badb"));
         tipHeight_->setText(exactLedger?QString::number(ledger):"—");
         if(!exactLedger)return;const int tip=int(value.value("tip_height").toInteger(ledger));const auto top=value.value("blocks").toArray().first().toObject();const auto time=top.value("height").toInteger(-1)==tip?top.value("time").toInteger():0;
         if(tip!=tip_){tipNews_=time>0&&explorerNews(today()-time,waited(),tipTime_>0?time-tipTime_:0,tip_<0?0:tip-tip_);tipMs_=ms();tipSeenAt_=today();tipTime_=0;}if(time>0)tipTime_=time;const bool news=tipNews_;
