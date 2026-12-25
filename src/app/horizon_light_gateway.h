@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/gateway_close_watch.h"
 #include "app/horizon_gold_host_config.h"
 #include "app/horizon_light_configuration.h"
 #include <QDir>
@@ -49,6 +50,8 @@ public:
         connect(&again_, &QTimer::timeout, this, [this] { start(); });
         connect(&process_, &QProcess::started, this, [this] { note("running"); });
         connect(&process_, &QProcess::finished, this, [this] {
+            stopRequested_ = false;
+            if (closeWatch_.leaving()) return;
             startLater(running_.isValid() && running_.elapsed() >= GoldGatewayStableRunMs);
         });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
@@ -57,11 +60,13 @@ public:
         start();
     }
 
+    // Who still needs this gateway while the window closes: see GatewayCloseWatch.
+    void keepWhile(std::function<bool()> used) { closeWatch_.stillUsed = std::move(used); }
+
     ~HorizonLightGateway() override {
         disconnect(&process_, nullptr, this, nullptr);
         if (process_.state() == QProcess::NotRunning) return;
-        process_.write("stop\n");
-        process_.closeWriteChannel();
+        stop();
         if (!process_.waitForFinished(1500)) {
             process_.kill();
             process_.waitForFinished(500);
@@ -71,7 +76,15 @@ public:
 private:
     void note(const char* state) { window_->setProperty("pgn_light_gateway_state", state); }
 
+    void stop() {
+        if (process_.state() == QProcess::NotRunning || stopRequested_) return;
+        stopRequested_ = true;
+        process_.write("stop\n");
+        process_.closeWriteChannel();
+    }
+
     void start() {
+        if (closeWatch_.leaving()) return;
         if (!prepareGoldGatewayDirectory(directory_)) {
             startLater(false);
             return;
@@ -102,6 +115,11 @@ private:
     QTimer again_;
     QElapsedTimer running_;
     int quickExits_ = 0;
+    bool stopRequested_ = false;
+    GatewayCloseWatch closeWatch_{window_, [this] { stop(); }, [this] {
+        // The close was given up. A gateway still stopping comes back when it has ended.
+        if (process_.state() == QProcess::NotRunning && !again_.isActive()) start();
+    }};
 };
 
 } // namespace pgn::app

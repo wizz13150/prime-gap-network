@@ -360,6 +360,7 @@ public:
  ~WalletCoreView() override { delete difficultyFeed_; difficultyFeed_=nullptr; }
  void setOpenUpdates(std::function<void()> open){openUpdates_=std::move(open);}
  void setCoreClosing(bool closing){coreClosing_=closing;}
+ bool coreClosing()const{return coreClosing_;}
 private:
  void launchCore(){if(!coreClosing_)runtime_->launch();}
  bool coreClosing_{};
@@ -555,28 +556,45 @@ QJsonObject walletCoreDiagnosticWallets(QWidget* widget){
  result.insert("folder_exists",QFileInfo(manager->walletDirectory()).isDir());
  return result;
 }
-static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QString)> done,const QString& timeoutMessage,bool silent=false){
+// How long the end of the node is waited for. A stop it has not accepted may be lost, or the node may be too busy; one it
+// has accepted takes the time its disk needs to write the chain. Giving up earlier left Horizon open on a node that went
+// away all the same (24 Dec 2026).
+struct CoreStopPatience{qint64 unanswered,accepted;bool startAgain{};};
+static constexpr CoreStopPatience PatientClose{300000,900000},PatientRestart{60000,900000},UpdaterClose{60000,60000,true};
+static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QString)> done,const QString& timeoutMessage,CoreStopPatience patience,bool silent=false){
  const QPointer<pgn::wallet::CoreRuntime> core(view->networkRuntime());
+ // A later stop takes back the start promised by an earlier one: closing Horizon must not leave a new node behind.
+ const int round=core->property("pgn_stop_round").toInt()+1;core->setProperty("pgn_stop_round",round);
  core->suspendRecoveryForMaintenance();
  if(core->startPending()){done("Core startup or ownership recovery is still in progress");return;}
  if(!core->processId()){done({});return;}
  if(!core->connected()&&!silent){done("Core is not verified and connected; no shutdown was attempted");return;}
- auto settled=std::make_shared<bool>(false);auto* timer=new QTimer(core);timer->setSingleShot(true);const auto previous=core->onStopped;
+ auto settled=std::make_shared<bool>(false);auto* timer=new QTimer(core);const auto previous=core->onStopped;
  core->onStopped=[core,timer,settled,previous,done]{
   if(*settled)return;*settled=true;timer->stop();timer->deleteLater();
   // Restore after this std::function returns, so its captures stay alive.
   QTimer::singleShot(0,core.data(),[core,previous,done]{if(core)core->onStopped=previous;if(previous)previous();done({});});
  };
- QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage]{
-  if(*settled)return;*settled=true;timer->deleteLater();if(core){core->withdrawStop();core->onStopped=previous;}done(timeoutMessage);
+ QElapsedTimer waited;waited.start();
+ QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage,patience,waited,round]{
+  if(*settled||waited.elapsed()<(core->stopAccepted()?patience.accepted:patience.unanswered))return;
+  *settled=true;timer->stop();timer->deleteLater();core->withdrawStop();core->onStopped=previous;
+  if(patience.startAgain)core->onStopped=[core,previous,round]{
+   QTimer::singleShot(0,core.data(),[core,previous,round]{
+    if(previous)previous();
+    if(core->property("pgn_stop_round").toInt()!=round)return;
+    core->onStopped=previous;if(!core->startPending())core->launch();
+   });
+  };
+  done(timeoutMessage);
  });
- timer->start(60000);core->stop(); // asked again every few seconds while Core is busy
+ timer->start(250);core->stop(); // asked again every few seconds while Core is busy
 }
 void stopWalletCoreForUpdate(QWidget* widget,std::function<void(QString)> done){
  auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
- stopVerifiedWalletCore(view,std::move(done),QStringLiteral("Core did not confirm a graceful shutdown; update was held"));
+ stopVerifiedWalletCore(view,std::move(done),QStringLiteral("Core did not confirm a graceful shutdown; update was held"),UpdaterClose);
 }
-void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done){
+void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done,std::function<void(QString)> waiting,bool forUpdate){
  auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}
  view->setCoreClosing(true);
  auto* core=view->networkRuntime();
@@ -588,18 +606,32 @@ void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done){
   if(!error.isEmpty())view->setCoreClosing(false);
   done(error);
  };
+ if(waiting){
+  auto* notice=new QTimer(view);notice->setInterval(500);
+  QObject::connect(notice,&QTimer::timeout,view,[view,core,notice,wait,waiting=std::move(waiting)]{
+   if(!view->coreClosing()||!core->processId()){notice->stop();notice->deleteLater();return;}
+   if(wait.elapsed()<5000)return;
+   const auto text=core->stopAccepted()?QStringLiteral("The node is saving the chain. Horizon closes by itself when it is done.")
+     :QStringLiteral("The node is still working. Horizon asks it to stop, then closes by itself.");
+   if(text!=notice->property("told").toString()){notice->setProperty("told",text);waiting(text);}
+  });
+  notice->start();
+ }
  // Let an existing launch finish ownership verification. Cancelling it here
  // could discard the only route to a detached Core before it is identified.
- const auto check=[view,core,timer,wait,finish]{
+ const qint64 readingLimit=forUpdate?30000:600000;
+ const auto check=[view,core,timer,wait,finish,readingLimit,forUpdate]{
   if(!timer->isActive())return;
   if(core->startPending()||(core->processId()&&!core->connected())){
-   if(wait.elapsed()<30000)return;
+   // A node that runs but does not answer yet is reading its chain, or rebuilding it after a cut: it answers, or ends.
+   if(wait.elapsed()<(core->processId()&&!core->startPending()?readingLimit:30000))return;
    timer->stop();timer->deleteLater();
    finish(QStringLiteral("Core startup or ownership verification has not finished. Horizon is still open. Retry closing once Core is ready."));
    return;
   }
   timer->stop();timer->deleteLater();
-  stopVerifiedWalletCore(view,finish,QStringLiteral("Core did not confirm a graceful shutdown. Horizon is still open. Retry closing once Core is ready."));
+  stopVerifiedWalletCore(view,finish,QStringLiteral("Core did not confirm a graceful shutdown. Horizon is still open. Retry closing once Core is ready."),
+    forUpdate?UpdaterClose:PatientClose);
  };
  QObject::connect(timer,&QTimer::timeout,view,check);
  timer->start();
@@ -612,7 +644,7 @@ void restartWalletCore(QWidget* widget,std::function<void(QString)> done){
  stopVerifiedWalletCore(view,[core,done=std::move(done)](QString error){
   if(core&&!core->startPending())core->launch(); // held stop: the same node stays, its watch resumes
   done(error);
- },QStringLiteral("The node is still busy and did not stop. It was left running; try again in a minute."),true);
+ },QStringLiteral("The node is still busy and did not stop. It was left running; try again in a minute."),PatientRestart,true);
 }
 void readWalletSigningIdentity(QWidget* widget,const QString& address,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->serviceWalletRequest("getaddressinfo",{address},std::move(consume));else consume({},"Wallet signing identity unavailable");}
 void requestWalletAudit(QWidget* widget,const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->networkRuntime()->auditRequest(method,params,std::move(consume));else consume({},"Wallet audit view unavailable");}

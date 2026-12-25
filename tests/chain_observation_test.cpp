@@ -141,16 +141,21 @@ int main(int argc,char** argv){
  // A node without a tunnel: its peers say whether it is still reading the chain.
  auto reading=*quietValue.observation;reading.synchronizing=reading.coreInitialBlockDownload=false; // its last block is recent
  const auto says=[](qint64 announced,bool syncing){return QJsonObject{{"pgn_announced_height",announced},{"pgn_syncing",syncing}};};
- const auto asked=[&reading](const QJsonArray& peers){std::optional<bool> peersAhead;return projectPeerSynchronization(reading,&peers,peersAhead).synchronizing;};
+ const auto asked=[&reading](const QJsonArray& peers){PeersAhead peersAhead;return projectPeerSynchronization(reading,&peers,peersAhead).synchronizing;};
  if(asked({says(987,true)})!=true||asked({says(987,true),says(987,true),says(10,false)})!=true||asked({says(12,true)})!=true)return 40;
  if(asked({says(10,false)})!=false||asked({says(11,true)})!=false||asked({says(9,false),QJsonObject{{"addr","quiet"}}})!=false||asked({})!=false)return 41;
  if(asked({says(987,true),says(10,false)})!=false||asked({says(987,true),says(10,false),says(10,false)})!=false)return 42; // one word against the others
- std::optional<bool> peersAhead;
+ PeersAhead peersAhead;
  if(projectPeerSynchronization(reading,nullptr,peersAhead).synchronizing.has_value())return 43; // Core never answered: nothing is claimed
  const QJsonArray far{says(987,true)},level{says(10,false)};
  projectPeerSynchronization(reading,&far,peersAhead);
  if(projectPeerSynchronization(reading,nullptr,peersAhead).synchronizing!=true)return 44; // too busy reading to answer: still reading
  if(projectPeerSynchronization(reading,&level,peersAhead).synchronizing!=false||projectPeerSynchronization(reading,nullptr,peersAhead).synchronizing!=false)return 45;
+ const QJsonArray two{says(12,true)};
+ if(projectPeerSynchronization(reading,&two,peersAhead).synchronizing!=false||projectPeerSynchronization(reading,&level,peersAhead).synchronizing!=false)return 47; // two blocks told together: no blink
+ if(projectPeerSynchronization(reading,&two,peersAhead).synchronizing!=false||projectPeerSynchronization(reading,nullptr,peersAhead).synchronizing!=false||
+    projectPeerSynchronization(reading,&two,peersAhead).synchronizing!=true||projectPeerSynchronization(reading,&two,peersAhead).synchronizing!=true)return 48; // still ahead: said
+ if(projectPeerSynchronization(reading,&level,peersAhead).synchronizing!=false)return 49;
  auto stillInitial=reading;stillInitial.synchronizing=true;
  if(projectPeerSynchronization(stillInitial,&level,peersAhead).synchronizing!=true)return 46; // what Core says of itself stays
  std::cout<<"PASS verified and delayed Gold counts, advancing and replaced tips, owned chain identity, exact heights, stale rejection, quiet-native catchup preserving raw CoreIBD, pending/unknown/foreignbridge holds\n";

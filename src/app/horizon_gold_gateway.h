@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/gateway_close_watch.h"
 #include "app/horizon_gold_host_config.h"
 #include "ui/wallet_core_view.h"
 #include <QDir>
@@ -93,6 +94,9 @@ public:
         timer_.start();
         QTimer::singleShot(0, this, [this] { refresh(); });
     }
+
+    // Who still needs this gateway while the window closes: see GatewayCloseWatch.
+    void keepWhile(std::function<bool()> used) { closeWatch_.stillUsed = std::move(used); }
 
     ~HorizonGoldGateway() override {
         disconnect(&probe_, nullptr, this, nullptr);
@@ -189,14 +193,16 @@ private:
 
     void refresh() {
         if (!probeComplete_) return;
-        if (!wallet_ || window_->property("pgn_update_shutdown").toBool()
-            || window_->property("pgn_closing").toBool()) {
+        // An update closes like the user does: a ticket in hand still sends its report through this gateway.
+        const bool updating = window_->property("pgn_update_shutdown").toBool();
+        if (!wallet_ || (updating && !closeWatch_.used()) || closeWatch_.leaving()) {
             stop();
             return;
         }
+        if (updating || closeWatch_.closing()) return;  // the miner is finishing: the gateway stays as it is
         const QPointer<HorizonGoldGateway> owner(this);
         ui::readWalletLocalConnection(wallet_, [owner](QJsonObject binding, QString error) {
-            if (!owner) return;
+            if (!owner || owner->closeWatch_.closing()) return;
             const auto cookie = binding.value("cookie_file").toString();
             const auto port = binding.value("rpc_port").toInt();
             const bool answered = error.isEmpty() && binding.value("schema") == "PGN_CORE_LOCAL_CONNECTION_V1" &&
@@ -247,6 +253,7 @@ private:
     GoldGatewayCoreSilence silence_;
     QElapsedTimer clock_, running_;
     QTimer timer_;
+    GatewayCloseWatch closeWatch_{window_, [this] { refresh(); }};
 };
 
 } // namespace pgn::app

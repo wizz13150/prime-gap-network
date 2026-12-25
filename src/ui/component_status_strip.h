@@ -157,6 +157,7 @@ public:
     if(!context.genesisHash.isEmpty()&&context.genesisHash!=check.deployment.context.value("genesis_hash").toString())
      throw std::runtime_error("Update deployment differs from the active Core epoch");
     check.request=pgn::update::componentUpdateRequest(check.deployment,installed,root,context.mutableDataRoot,"check",{"ui","core","gpu","cpu"});
+    pgn::update::warmComponentUpdateHelper(check.deployment);
    }catch(const std::exception& error){check.error=QString::fromUtf8(error.what());}
    return check;
   }));

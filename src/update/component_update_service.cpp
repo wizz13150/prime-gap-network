@@ -554,6 +554,18 @@ QJsonObject readDetachedComponentInstallResult(const QString& resultPath)
     return validComponentUpdateProgress(primary)?primary:QJsonObject{};
 }
 
+void warmComponentUpdateHelper(const ComponentUpdateDeployment& deployment){
+    static QMutex known;static QSet<QString> started;
+    {QMutexLocker lock(&known);if(deployment.helper.isEmpty()||started.contains(deployment.helper))return;started.insert(deployment.helper);}
+    QProcess process;
+#ifdef Q_OS_WIN
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args){args->flags|=CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS;});
+#endif
+    process.start(deployment.helper,QStringList{});
+    if(!process.waitForStarted(20000))return;
+    process.closeWriteChannel();
+    if(!process.waitForFinished(5000)){process.kill();process.waitForFinished(1000);}
+}
 ComponentUpdateService::ComponentUpdateService(ComponentUpdateDeployment deployment,QObject* parent)
     :QObject(parent),deployment_(std::move(deployment)),process_(new QProcess(this)),timer_(new QTimer(this)){
     timer_->setSingleShot(true);
