@@ -239,6 +239,8 @@ public:
     // The full node's /v1/network-index ("index" of PGN_LIGHT_NETWORK_INDEX_V1), or {"unsupported": true} from an
     // older full node. An empty object leaves the last one in place.
     void setNetworkIndex(const QJsonObject& index) {
+        asking_ = false;
+        if (details_) details_->setUnanswered(index.isEmpty());
         if (index.isEmpty()) return;
         index_ = word_ = index;
         received_.start();
@@ -287,8 +289,13 @@ private:
         if (refreshNetworkIndex && (!received_.isValid() || received_.elapsed() >= 60000) &&
             (!requested_.isValid() || requested_.elapsed() >= 60000)) {
             requested_.start();
-            refreshNetworkIndex();
+            askNetworkIndex();
         }
+    }
+    void askNetworkIndex() {
+        if (!refreshNetworkIndex) return;
+        asking_ = true;
+        refreshNetworkIndex();
     }
 
     void presentExchanges() {
@@ -307,13 +314,15 @@ private:
             details_ = new NetworkIndexDialog(window());
             details_->setAttribute(Qt::WA_DeleteOnClose);
             details_->setNodeName(networkNodeName);
+            details_->onRefresh = [this] { askNetworkIndex(); };
+            details_->reading = [this] { return asking_; };
             details_->setLightMinerLimit(lightMinerLimitDirectory);
         }
         details_->present(index_, received_.isValid() ? received_.elapsed() : -1);
         details_->show();
         details_->raise();
         details_->activateWindow();
-        if (refreshNetworkIndex) refreshNetworkIndex();
+        askNetworkIndex();
     }
 
     void addExchangeHint(QHBoxLayout* row) {
@@ -350,6 +359,7 @@ private:
     QPointer<QMessageBox> confirmation_;
     HorizonGatewayLabel* exchanges_{};
     QPointer<NetworkIndexDialog> details_;
+    bool asking_{};
     QJsonObject index_, word_;
     QElapsedTimer received_, wordReceived_, summaryReceived_, requested_;
     GatewayExchangeWindow window_;

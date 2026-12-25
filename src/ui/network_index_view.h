@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/light_miner_limit.h"
+#include "ui/loading_outline.h"
 #include "ui/motion_paint.h"
 
 // The network index (Beta 136): the word for the whole network beside the mode switch, and the window it opens.
@@ -17,7 +18,9 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QPushButton>
 #include <QRegion>
+#include <QResizeEvent>
 #include <QStringList>
 #include <QVBoxLayout>
 #include <QtGlobal>
@@ -263,6 +266,8 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
+    static constexpr double Margin = 20;
+    static constexpr int RefreshWidth = 164;
     explicit NetworkIndexView(QWidget* parent) : QWidget(parent)
     {
         setObjectName("pgn-network-index-picture");
@@ -271,6 +276,8 @@ public:
         change_.onStep = [this] { update(changedParts()); };
         change_.onDone = [this] { left_.clear(); cameFrom_.clear(); update(); };
     }
+    // The last request came back without an index: the picture stays, and says that it is the one from before.
+    void setUnanswered(bool on) { if (std::exchange(unanswered_, on) != on) update(); }
     void present(NetworkIndexPicture picture, qint64 ageMs)
     {
         // The same reading is shown again every 15 seconds, only older; a younger one is a new reading.
@@ -333,7 +340,7 @@ protected:
     }
 
 private:
-    static constexpr double Margin = 20, Side = 300, Header = 92, Lamps = 78, Gap = 14;
+    static constexpr double Side = 300, Header = 92, Lamps = 78, Gap = 14;
     static QColor teal() { return QColor("#69efc5"); }
     static QColor amber() { return QColor("#ffc66b"); }
     static QColor ink() { return QColor("#e8fffb"); }
@@ -430,8 +437,9 @@ private:
                  ? QStringLiteral("The network is ") + picture_.word.toLower() : QStringLiteral("The network is not rated yet"), 28, color, Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
         text(p, {Margin + 48, 54, width() - 2 * Margin - 48, 22}, picture_.sentence, 14, ink());
         if (age_ >= 0 && picture_.known >= 0)
-            text(p, {width() - Margin - 260, 20, 260, 22}, QStringLiteral("Updated %1 ago").arg(networkIndexAge(age_ / 1000)), 12,
-                 age_ > 120000 ? QColor("#e8bf72") : soft(), Qt::AlignRight | Qt::AlignVCenter);
+            text(p, {width() - Margin - RefreshWidth - 12 - 300, 14, 300, 30},
+                 (unanswered_ ? QStringLiteral("No answer \u00b7 updated %1 ago") : QStringLiteral("Updated %1 ago")).arg(networkIndexAge(age_ / 1000)), 12,
+                 unanswered_ || age_ > 120000 ? QColor("#e8bf72") : soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
     Places places(const NetworkIndexPicture& picture) const
@@ -645,7 +653,7 @@ private:
     QHash<QString, QPointF> cameFrom_;
     QList<Left> left_;
     qint64 age_{-1};
-    bool seen_{};
+    bool seen_{}, unanswered_{};
     QPixmap still_; // the map without its dots, while they cross
     motion::Motion requests_{this, [this] { return map().toAlignedRect(); }};
     motion::Motion change_{this};
@@ -661,8 +669,18 @@ public:
         box->setContentsMargins(0, 0, 0, 0);
         view_ = new NetworkIndexView(this);
         box->addWidget(view_, 1);
+        refresh_ = new QPushButton(QStringLiteral("Refresh"), view_);
+        refresh_->setObjectName("pgn-network-index-refresh");
+        refresh_->setToolTip(QStringLiteral("Ask the full nodes again now."));
+        refresh_->setAutoDefault(false);
+        connect(refresh_, &QPushButton::clicked, this, [this] { if (onRefresh) onRefresh(); });
+        new LoadingOutline(refresh_, [this] { return reading && reading() ? QStringLiteral("Asking the nodes\u2026") : QString{}; });
         resize(960, 620);
     }
+    // Asks for a new index, and says whether one is on its way.
+    std::function<void()> onRefresh;
+    std::function<bool()> reading;
+    void setUnanswered(bool on) { view_->setUnanswered(on); }
     // On a full node only: the folder its engine reads the owner's choice from.
     void setLightMinerLimit(const QString& directory)
     {
@@ -679,8 +697,17 @@ public:
         view_->present(picture, receivedAgeMs);
     }
 
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QDialog::resizeEvent(event);
+        layout()->activate();
+        refresh_->setGeometry(view_->width() - int(NetworkIndexView::Margin) - NetworkIndexView::RefreshWidth, 14, NetworkIndexView::RefreshWidth, 30);
+    }
+
 private:
     NetworkIndexView* view_{};
+    QPushButton* refresh_{};
 };
 
 } // namespace pgn::ui

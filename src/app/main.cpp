@@ -339,6 +339,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
  pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
  app.installEventFilter(new pgn::ui::ClickFocus(&app));
+ new HorizonNativeFrameTheme(&app);
  QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
  // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.
@@ -711,7 +712,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto currentChoices=context.current;
    startupWindow.finish();
    firstRunWindow=std::make_unique<pgn::ui::FirstRunWindow>(std::move(context));
-   new HorizonNativeFrameTheme(firstRunWindow.get());
    scopeWindow=firstRunWindow.get();
    std::optional<std::pair<pgn::ui::FirstRunResult,pgn::app::FirstRunAnswers>> outcome;
    QEventLoop waiting;
@@ -864,7 +864,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  else window.resize(1380,970);
  window.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
  auto* shell=new QWidget;auto* box=new QVBoxLayout(shell);box->setContentsMargins(0,0,0,0);box->setSpacing(0);
-  new HorizonNativeFrameTheme(&window);
   auto* top=new QFrame;top->setObjectName("horizonCoinNavigation");top->setStyleSheet(HorizonPrimaryNavigationStyle());auto* topBox=new QHBoxLayout(top);topBox->setContentsMargins(14,5,14,5);topBox->setSpacing(8);top->setFixedHeight(43);
  auto* pgn=new MiningStatusButton("PGN\nPRIME GAP SEARCH",top);pgn->setMinimumWidth(HorizonPrimaryTabWidth);pgn->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);pgn->setCursor(Qt::PointingHandCursor);pgn->setCheckable(true);pgn->setChecked(true);
   pgn->setObjectName("pgn-primary-mining-tab");pgn->setFixedHeight(33);topBox->addWidget(pgn);

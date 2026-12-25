@@ -6560,7 +6560,7 @@ show(location.hash.slice(1));
   }).join("") + "</svg>";
   // Every line that tells a wait wears the same outline, wherever it is written and for as long as it says so (Alex,
   // 25 Dec 2026: "traquer tous les endroits qui avaient des chargements"). The words decide, no view has to ask for it.
-  const Wait = /^(?:Horizon is )?(?:[Rr]eading|[Ss]ieving|[Ww]aiting|[Cc]omparing|[Ll]oading|[Dd]rawing|[Cc]omputing)\b.*\u2026$/s, Lines = "p, div, strong, span, td, li";
+  const Wait = /^(?:Horizon is )?(?:[Rr]eading|[Ss]ieving|[Ww]aiting|[Cc]omparing|[Ll]oading|[Dd]rawing|[Cc]omputing|[Cc]orrecting)\b.*\u2026$/s, Lines = "p, div, strong, span, td, li";
   const tellsWait = line => {
     if (!line?.matches?.(Lines) || line.closest("button, svg, select, .lens-waiting .lens-waiting")) return;
     const text = line.children.length > 3 ? "" : line.textContent.trim(), waits = text.length < 220 && Wait.test(text), had = line.classList.contains("lens-waiting");
