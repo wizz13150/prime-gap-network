@@ -98,7 +98,7 @@ void windowOfTickets(const QString& pictures)
     node.tickets.append({47, Searching});
     int asked = 0, counted = 46;
     QMap<int, bool> boxes; // the tickets the node gives one by one, and those confirmed
-    bool holds = false, broken = false;
+    bool holds = false, broken = false, ahead = false;
     std::function<void()> late;
     const auto open = [&] {
         auto view = std::make_unique<NetworkWorkView>([&](int, NetworkWorkView::Result done) { done(node.page(), {}); }, [](const QString&, NetworkWorkView::Result done) { done({}, "none"); }, nullptr,
@@ -107,7 +107,8 @@ void windowOfTickets(const QString& pictures)
                 if (bins != 1) return done({}, "no map here");
                 ++asked;
                 check(start == "150000000000000000000" && end == "151000000000000000000", "the whole window is asked, from 1.50e20 to 1.51e20");
-                const auto value = broken ? QJsonObject{} : windowCount(node, start, end, counted);
+                auto value = broken ? QJsonObject{} : windowCount(node, start, end, counted);
+                if (ahead) value.insert("bestblockhash", QString(64, '9'));
                 if (holds) late = [done, value] { done(value, {}); };
                 else done(value, broken ? QString("Core did not answer") : QString());
             });
@@ -161,7 +162,7 @@ void windowOfTickets(const QString& pictures)
     node.confirmed += 0; node.tip = QString(64, 'f');
     read(*view); pass(200);
     check(!banner->telling(), "the first missing ticket still misses: no piece falls in");
-    boxes[missing] = true; for (int number = missing + 17; number < missing + 40; ++number) boxes.insert(number, false);
+    boxes[missing] = boxes[missing + 2] = true; for (int number = missing + 17; number < missing + 40; ++number) boxes.insert(number, false);
     node.confirmed += 3; node.tip = QString(64, '1'); counted = 54;
     read(*view); pass(300);
     check(banner->telling(), "the first missing ticket is confirmed: its piece falls in");
@@ -170,6 +171,29 @@ void windowOfTickets(const QString& pictures)
     pass(1000); if (!pictures.isEmpty()) drawn(*view).save(pictures + "/24A-piece-2.png");
     pass(2000);
     check(!banner->telling() && drawn(*view) == expected(*view, 54), "then the band is the plain one again");
+    // The boxes and the counters of two blocks: the bar slides, no box tells what the counters do not.
+    boxes[missing + 3] = false; for (int number = missing + 2; number < missing + 40; ++number) boxes.insert(number, false);
+    node.tip = QString(64, '2'); read(*view); pass(200);
+    node.confirmed += 2; node.tip = QString(64, '3'); counted = 56;
+    read(*view); pass(300);
+    check(!banner->telling(), "boxes of another block tell no story");
+    pass(1300);
+    check(drawn(*view) == expected(*view, 56), "and the band says its new numbers");
+    // A node that never answers holds nothing.
+    node.confirmed += 1; node.tip = QString(64, '4'); counted = 57; holds = true;
+    read(*view); pass(4600); read(*view); pass(1300);
+    check(banner->firstMissing().toInt() > missing + 5, "a count that never comes holds the band no longer than a few seconds");
+    node.confirmed += 1; node.tip = QString(64, '5');
+    read(*view); pass(4600);
+    check(drawn(*view) == expected(*view, -1), "two blocks without a count: no figure rather than one that no longer moves");
+    // A node always one block ahead of the page: its count belongs to another block, the band stays without a figure.
+    holds = false; ahead = true; node.confirmed += 1; node.tip = QString(64, '6'); counted = 59;
+    read(*view); pass(1300);
+    check(drawn(*view) == expected(*view, -1), "a count of a newer block does not come back between two empty ones");
+    ahead = false; node.confirmed += 1; node.tip = QString(64, '7'); counted = 60;
+    read(*view); pass(1300);
+    check(drawn(*view) == expected(*view, 60), "an exact count brings the figure back");
+    node.confirmed -= 6;
     boxes.clear();
     node.tip = QString(64, 'd'); node.confirmed -= 3; counted = 51;
     broken = false; view.reset(); view = open(); pass(100);

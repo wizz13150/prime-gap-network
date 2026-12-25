@@ -886,6 +886,12 @@ private:
     // the first hole: the node counts the window, once for each block. Until it answers the band keeps its last numbers, so
     // that its counters and its bar move together.
     struct WindowCount{QString block,start;qint64 tickets{-1};};
+    // Two blocks without a count of their own: no figure rather than one that no longer moves.
+    void missedCount(const QString& block){
+        if(missedAt_==block)return;
+        missedAt_=block;if(++missed_>=2)window_.tickets=-1;
+    }
+    QString missedAt_;int missed_{};quint64 windowTurn_{};static constexpr int CountMs=4000;
     void showBand(ScientificCoveragePresentation coverage){
         if(coverage.available&&coverage.rangeStart==window_.start)coverage.countRange(window_.tickets);
         coverage_->present(coverage);allowFirstMissing();
@@ -899,11 +905,14 @@ private:
         const bool known=window_.block==block&&window_.start==coverage.rangeStart,asked=windowAsked_==block+coverage.rangeStart;
         // The count of this very block is on its way: the band keeps its last numbers until it is there.
         if(asked&&coverage.available&&!coverage_->firstMissing().isEmpty())return;
+        if(!coverage.available){windowAsked_.clear();++aroundTurn_;around_={};} // no late answer brings the figures back
         if(!coverage.available||!windowReader_||known||asked){showBand(coverage);return;}
         if(coverage_->firstMissing().isEmpty())showBand(coverage);
-        const auto ask=block+coverage.rangeStart;windowAsked_=ask;const QPointer<NetworkWorkView> guard(this);
-        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,ask,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
-            if(!guard||guard->windowAsked_!=ask)return;
+        const auto ask=block+coverage.rangeStart;windowAsked_=ask;const auto turn=++windowTurn_;const QPointer<NetworkWorkView> guard(this);
+        // A count that takes too long holds nothing: the page goes on without it, and the next one asks again.
+        QTimer::singleShot(CountMs,this,[this,turn,coverage,block]{if(windowTurn_!=turn||windowAsked_.isEmpty())return;windowAsked_.clear();missedCount(block);showBand(coverage);});
+        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,turn,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
+            if(!guard||guard->windowTurn_!=turn||guard->windowAsked_.isEmpty())return;
             guard->windowAsked_.clear();
             if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,genesis,coverage.rangeStart,coverage.rangeEnd,1);
             // A count that failed: the other figures go on beside the last one. A count made at a newer block than the page
@@ -911,8 +920,9 @@ private:
             const bool exact=error.isEmpty()&&value.value("bestblockhash").toString()==block;
             const bool kept=!exact&&guard->window_.start==coverage.rangeStart&&guard->window_.tickets>=0;
             if(kept&&error.isEmpty()&&!std::exchange(guard->windowHeld_,true))return;
-            if(exact)guard->windowHeld_=false;
-            if(error.isEmpty()&&!kept){
+            if(exact){guard->windowHeld_=false;guard->missed_=0;}
+            else if(kept)guard->missedCount(block);
+            if(error.isEmpty()&&!kept&&(exact||guard->missed_<2)){
                 const auto tickets=value.value("totals").toObject().value("audits_passed").toObject().value("tickets").toInteger(-1);
                 guard->window_={exact?block:QString("-"),coverage.rangeStart,tickets};
                 if(exact)QSettings().setValue(WindowKey,QStringList{genesis,block,coverage.rangeStart,QString::number(tickets)});
@@ -945,21 +955,27 @@ private:
             give(done.size()==AroundTickets?done:QVector<bool>{});
         });
     }
+    // One reading for each block, and none while nobody looks: what is done now is what was done before at the next block.
     void tellPiece(const ScientificCoveragePresentation& coverage,const QJsonObject& where,const QString& genesis){
-        const auto turn=++aroundTurn_;const QPointer<NetworkWorkView> guard(this);
-        const auto keep=[guard,turn,where,genesis,missing=coverage.firstMissing.toLongLong()]{
-            const auto at=aroundFirst(where,genesis,missing);if(!guard||!at)return;
-            guard->readAround(*at,[guard,turn,at=*at](QVector<bool> done)mutable{
-                if(guard->aroundTurn_!=turn)return;at.done=std::move(done);guard->around_=std::move(at);});};
-        const auto old=around_;const auto missing=coverage.firstMissing.toLongLong();
-        if(old.done.isEmpty()||old.genesis!=genesis||missing<=old.missing||coverage_->firstMissing().toLongLong()!=old.missing){showBand(coverage);keep();return;}
-        readAround(old,[guard,turn,old,coverage,keep](QVector<bool> done){
+        const auto turn=++aroundTurn_;const auto missing=coverage.firstMissing.toLongLong();
+        if(!motion::Motion::possible(coverage_)){around_={};showBand(coverage);return;}
+        const bool told=!around_.done.isEmpty()&&around_.genesis==genesis&&missing>around_.missing&&coverage_->firstMissing().toLongLong()==around_.missing;
+        // The same tickets as long as the next hole is among them, with a few after it.
+        const bool stays=!around_.done.isEmpty()&&around_.genesis==genesis&&missing>=around_.missing&&missing<around_.first+AroundTickets-AroundBefore;
+        const auto at=told||stays?std::optional<Around>(around_):aroundFirst(where,genesis,missing);
+        if(!told)showBand(coverage);
+        if(!at)return;
+        const QPointer<NetworkWorkView> guard(this);const auto old=*at;
+        if(told)QTimer::singleShot(CountMs,this,[this,turn,coverage]{if(aroundTurn_!=turn||aroundRead_==turn)return;++aroundTurn_;around_={};showBand(coverage);});
+        readAround(old,[guard,turn,old,coverage,told,stays,missing](QVector<bool> done){
             if(guard->aroundTurn_!=turn)return;
-            if(!done.isEmpty())guard->coverage_->tell({old.first,old.done,done});
-            guard->showBand(coverage);keep();
+            guard->aroundRead_=turn;
+            if(told&&!done.isEmpty())guard->coverage_->tell({old.first,old.done,done});
+            guard->around_=old;guard->around_.missing=missing;guard->around_.done=!told||stays?done:QVector<bool>{};
+            if(told)guard->showBand(coverage);
         });
     }
-    Around around_;quint64 aroundTurn_{};
+    Around around_;quint64 aroundTurn_{},aroundRead_{};
     static constexpr const char* WindowKey="network/window_tickets";
     WindowCount window_;bool windowHeld_{};QString windowAsked_;TicketAtlasView::Reader windowReader_;
     ScientificCoveragePresentation presentCoverage(const QJsonObject& page){
