@@ -110,7 +110,8 @@ class TwoHours(unittest.TestCase):
         report = SimpleNamespace(request="ab" * 32, identity=b"\1" * 32)
         task = SimpleNamespace(job=SimpleNamespace(draw=SimpleNamespace(report=report)), slot=0)
         with changed_at(NOW), \
-                patch.object(ar.time, "time", lambda: clock[0]):
+                patch.object(ar.time, "time", lambda: clock[0]), \
+                patch.object(ar, "SECOND_SPAN", 1):  # the second drawn is the present one
             worker, clock = SimpleNamespace(client=SimpleNamespace(genesis=CHAIN), cycle=SimpleNamespace(
                 script=OWNER_ONE, outbox=SimpleNamespace(root=self.folder))), [NOW]
             self.assertEqual(ar._search_second(worker, task), (NOW, None))
