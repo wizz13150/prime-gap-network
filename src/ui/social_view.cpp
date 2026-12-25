@@ -83,7 +83,7 @@
 #include <QTextDocumentFragment>
 #include <QDesktopServices>
 #include <QSettings>
-#include "ui/social_merit_overview.h"
+#include "ui/social_merit_page.h"
 #include "ui/social_face_moderation.h"
 #include <QSplitter>
 #include <algorithm>
@@ -222,9 +222,10 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
             meritInterval_->setWordWrap(true);
             meritInterval_->hide();
             browseBox->addWidget(meritInterval_);
-            meritOverview_=new SocialMeritOverview([this](int thread){openMeritThread(thread);},browse);
-            meritOverview_->hide();
-            browseBox->addWidget(meritOverview_);
+            meritPage_=new SocialMeritPage([this](int thread){openMeritThread(thread);},browse);
+            meritPage_->openBlock=[this](const QString& block){if(careerBlock_)careerBlock_(block);};
+            meritPage_->hide();
+            browseBox->addWidget(meritPage_,4);
         }
         p.dataSlot=i==3?new LeaderboardStack:new QStackedWidget;p.dataSlot->setObjectName(QString("pgn-social-data-slot-%1").arg(i));
         if(i==3){
@@ -408,6 +409,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         refreshExpiredLeaderboardWindow();
         const auto now=QDateTime::currentSecsSinceEpoch();
         if(meritPeriods_[2].start!=social::leaderboardWindowStart(social::Window::Day,now))refreshMeritRecords();
+        if(meritThread_>=0&&meritInterval_->isVisible())meritInterval_->setText(meritPage_->interval(meritThread_));
     });
     periodClock->start();
     leaderboardNamesTimer_.setInterval(5000);
@@ -674,7 +676,7 @@ void SocialView::setIdentity(social::Identity identity){
     if(identity==identity_)return;flushReactions();if(dirty_)saveDrafts();autosave_.stop();++sendEpoch_;identity_=std::move(identity);   // the reactions still waiting leave under the name that made them
     SocialFaces::shared().set({},{});SocialFaces::shared().setSelf(identity_.subject);drafts_={};dirty_=false;loadError_.clear();loadFailed_=false;replyId_.clear();reactionsToSend_.clear();reactTimer_.stop();reactSince_=0;pages_[0].canReact=false;pages_[0].canSend=pages_[0].sending=false;pages_[0].sendNotice.clear();pages_[0].sendWhy.clear();
     legacyDraftChannel_.clear();legacyAutoOnly_=false;channelTitle_->setProperty("channelId",QString{});
-    meritThread_=-1;meritOverview_->hide();meritInterval_->hide();chatComposer_->show();
+    meritThread_=-1;meritPage_->hide();pages_[0].dataSlot->show();meritInterval_->hide();chatComposer_->show();
     static_cast<SocialChatList*>(pages_[0].list)->resetConversation();firstNewId_.clear();pendingMessages_.clear();selfName_.clear();replyToMessage({});link_.reset();linkDropped_.clear();linkJobs_.clear();showLink();channel_.clear();channelData_.clear();channels_->clear();members_->clear();memberRows_.clear();chatParticipants_.reset();replyPostId_.clear();memberCount_->setText("Participants unavailable");channelTitle_->setText("Conversation");channelDescription_->clear();access_.reset();rules_.reset();people_.clear();if(accessDialog_)delete accessDialog_;
     if(identity_.valid()){loadError_=store_.load(identity_,drafts_);loadFailed_=!loadError_.isEmpty();const auto key=store_.path(identity_);if(pending_.contains(key)){drafts_=pending_.value(key);dirty_=true;}else if(pending_.size()>=64){loadFailed_=true;loadError_="Recover pending drafts before editing another identity.";}}
     for(auto& p:pages_){++p.generation;++p.threadGeneration;p.threadBusy=false;if(p.thread)p.thread->clear();p.loaded=p.busy=p.replyMode=false;p.entries.clear();p.miners.clear();p.selectedId.clear();p.nextCursor.clear();p.away=p.forward=p.cameForward=p.rejoin=false;if(p.newer){static_cast<SocialChatList*>(p.list)->setAway(false);p.newer->hide();}p.chatHistoryGeneration.clear();p.observedUtc={};p.leaderboardPeriod.reset();if(p.windowInfo){p.windowInfo->clear();p.windowInfo->setToolTip({});}
@@ -902,18 +904,19 @@ void SocialView::rebuildChainCards(){
 void SocialView::refreshMeritRecords(){
     const auto now=QDateTime::currentSecsSinceEpoch();
     static const QVector<social::ChainGold> empty;
-    auto periods=social::meritPeriods(chainGolds_?*chainGolds_:empty,now,meritNames_);
+    auto periods=social::meritPeriods(chainGolds_?*chainGolds_:empty,now);
     for(size_t i=0;i<periods.size();++i){
         const auto& before=meritPeriods_[i];
         const auto& after=periods[i];
         auto& unread=meritUnread_[i];
         QSet<QString> oldIds,canonical;
-        for(const auto& card:before.cards)oldIds.insert(card.id);
-        const int tip=before.cards.isEmpty()?(before.holder?before.holder->height:0):before.cards.last().lastActivityHeight;
-        for(const auto& card:after.cards){
-            canonical.insert(card.id);
-            if(meritLoaded_&&before.start==after.start&&card.lastActivityHeight>=tip&&!oldIds.contains(card.id))
-                unread.insert(card.id);
+        for(const auto& step:before.steps)oldIds.insert(step.gold.block);
+        const int tip=before.holder?before.holder->height:0;
+        for(const auto& step:after.steps){
+            if(step.before<0)continue;   // the first Gold of a period beats nobody
+            canonical.insert(step.gold.block);
+            if(meritLoaded_&&before.start==after.start&&step.gold.height>=tip&&!oldIds.contains(step.gold.block))
+                unread.insert(step.gold.block);
         }
         unread.intersect(canonical);
         if(currentChannel()=="records-golds"&&meritThread_==int(i)&&isVisible()&&tabs_->currentIndex()==0)
@@ -928,24 +931,21 @@ void SocialView::refreshMeritRecords(){
 
 void SocialView::showMeritSurface(){
     const bool records=currentChannel()=="records-golds";
-    meritOverview_->setVisible(records&&meritThread_<0);
+    auto& p=pages_[0];
+    meritPage_->setVisible(records&&(chainGolds_||meritThread_>=0));
     meritInterval_->hide();
     chatComposer_->setVisible(!records);
-    pages_[0].more->setVisible(!records);
-    pages_[0].search->setPlaceholderText(records&&meritThread_>=0?"Search records":"Search messages");
-    if(!records)return;
-    if(meritThread_<0){
-        meritOverview_->setPeriods(meritPeriods_,chainGolds_.has_value(),meritNames_);
-        channelTitle_->setText("# merit-records");
-        channelDescription_->clear();
-    }else{
-        const auto& period=meritPeriods_[meritThread_];
-        channelTitle_->setText(social::meritPeriodLabel(social::MeritWindows[meritThread_]));
-        channelDescription_->clear();
-        const auto bounds=SocialMeritOverview::interval(period);
-        meritInterval_->setText(bounds);
-        meritInterval_->setVisible(!bounds.isEmpty());
-    }
+    p.more->setVisible(!records);
+    p.count->setVisible(!records);
+    p.search->setPlaceholderText(records?"Search records":"Search messages");
+    if(!records){p.dataSlot->show();return;}
+    meritPage_->setRecords(meritPeriods_,chainGolds_.has_value(),meritNames_,meritThread_,p.search->text());
+    channelTitle_->setText(meritThread_<0?QStringLiteral("# merit-records"):social::meritPeriodLabel(social::MeritWindows[meritThread_]));
+    channelDescription_->clear();
+    if(meritThread_<0)return;
+    const auto bounds=meritPage_->interval(meritThread_);
+    meritInterval_->setText(bounds);
+    meritInterval_->setVisible(!bounds.isEmpty());
 }
 
 void SocialView::updateMeritRail(){
@@ -962,7 +962,10 @@ void SocialView::updateMeritRail(){
             const int count=meritUnread_[thread.toInt()].size();
             item->setHidden(!meritExpanded_);
             item->setData(ChannelUnreadRole,count);
-            item->setData(Qt::AccessibleDescriptionRole,count?QString("%1 new records").arg(count):QString{});
+            const auto& holder=meritPeriods_[thread.toInt()].holder;
+            item->setData(ChannelRecordMeritRole,holder?QVariant(holder->merit):QVariant{});
+            QStringList told;if(holder)told<<"Merit "+merit::two(holder->merit);if(count)told<<QString("%1 new record%2").arg(count).arg(count==1?"":"s");
+            item->setData(Qt::AccessibleDescriptionRole,told.join(", "));
         }
     }
 }
@@ -993,13 +996,11 @@ void SocialView::renderChat(){
     auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
     social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
     input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=chatSaved_&&currentChannel().isEmpty()?savedChannel_:currentChannel();
-    if(channel=="records-golds"&&meritThread_>=0){
-        input.entries.clear();
-        input.cards=meritPeriods_[meritThread_].cards;
-        input.meritWindow=social::MeritWindows[meritThread_];
-    }else{
+    if(channel=="records-golds"&&meritThread_>=0)input.entries.clear();
+    else{
         for(const auto& waiting:pendingMessages_)if(waiting.channel==channel)input.pending.append(waiting);
-        if(channel!="records-golds"&&social::chainCardChannel(channel))
+        // Without the blocks (Light Miner), the records this Horizon saw fall are told as cards.
+        if((channel!="records-golds"||!chainGolds_)&&social::chainCardChannel(channel))
             input.cards=social::chainCardsOf(channel,chainGolds_?chainCardsFromChain_:chainCards_.cards());
     }
     auto rows=social::timeline(input);
@@ -1087,25 +1088,13 @@ void SocialView::filter(int i){
     }
     else for(int row=0;row<p.entries.size();++row){const auto& e=p.entries[row];const bool match=(i!=2||e.category==forumCategories_->currentItem()->text())&&(e.title+" "+e.author+" "+e.body+" "+e.reference).contains(query,Qt::CaseInsensitive);p.list->item(row)->setHidden(!match);if(match)++visible;}
     if(i==0&&currentChannel()=="records-golds"){
-        const auto* period=meritThread_>=0?&meritPeriods_[meritThread_]:nullptr;
+        // The page tells the records; the list keeps what members wrote here before the chain had this channel.
+        meritPage_->search(query);
+        p.dataSlot->setVisible(meritThread_<0&&(visible||!chainGolds_));
         p.dataSlot->setCurrentIndex(visible?0:1);
+        p.empty->setText(chainGolds_?QString{}:QString("The records are read from the blocks by a full node. Those that fall while this Horizon is open appear here."));
         p.more->setEnabled(false);
         p.newer->hide();
-        if(!period){
-            p.count->clear();
-            if(!visible)p.empty->clear();
-        }else{
-            p.count->setText(QString("%1 record%2").arg(visible).arg(visible==1?"":"s"));
-            if(!chainGolds_)p.empty->setText("Local chain index unavailable.");
-            else if(!query.isEmpty()&&!period->cards.isEmpty())p.empty->setText("No matching records.");
-            else if(period->holder)p.empty->setText("No record has been beaten in this period yet.");
-            else if(period->previous){
-                const auto& gold=*period->previous;
-                p.empty->setText(QString("No Gold yet. Previous holder: %1 · merit %2 · block %3")
-                    .arg(SocialDisplayName(gold.owner,meritNames_.value(gold.owner).second),
-                         QLocale().toString(gold.merit,'f',4),QLocale().toString(gold.height)));
-            }else p.empty->setText("No Gold yet.");
-        }
         return;
     }
     const int total=i==3?p.miners.size():p.entries.size();
@@ -1115,7 +1104,9 @@ void SocialView::filter(int i){
     else if(!visible&&p.loaded)p.empty->setText(i==0?QString("No messages here yet. Write the first one."):"No "+QString(nouns[i])+" in this snapshot.");
     if(i==0){ // the rows also hold cards and messages on their way: only the messages are counted
         int messages=0,matching=0;for(int row=0;row<p.list->count();++row)if(SocialMessageDelegate::row(p.list->model()->index(row,0)).kind==social::TimelineRow::Kind::Message){++messages;if(!p.list->item(row)->isHidden())++matching;}
-        p.count->setText(!p.loaded?QString{}:query.isEmpty()?QString("%1 message%2 loaded").arg(messages).arg(messages==1?"":"s")+(p.away?QString::fromUtf8(" · older part of the conversation"):QString{})+(messages>0&&p.nextCursor.isEmpty()&&!p.busy?QString::fromUtf8(" · start of the channel"):QString{}):QString("%1 of %2 messages match").arg(matching).arg(messages));}
+        const int golds=currentChannel()=="golds"?p.list->count()-messages:0;
+        if(!messages&&golds&&query.isEmpty())p.count->setText(QString("%1 Gold%2 of the chain").arg(golds).arg(golds==1?"":"s"));
+        else p.count->setText(!p.loaded?QString{}:query.isEmpty()?QString("%1 message%2 loaded").arg(messages).arg(messages==1?"":"s")+(p.away?QString::fromUtf8(" · older part of the conversation"):QString{})+(messages>0&&p.nextCursor.isEmpty()&&!p.busy?QString::fromUtf8(" · start of the channel"):QString{}):QString("%1 of %2 messages match").arg(matching).arg(messages));}
     else p.count->setText(p.loaded?QString("%1 of %2 %3 loaded").arg(visible).arg(total).arg(nouns[i]):QString{});
     if(i==3&&p.loaded)p.count->setText(p.count->text()+" · Sorted by "+p.ranking->horizontalHeaderItem(sortColumn_)->text()+(sortDescending_?" (descending)":" (ascending)"));
     p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));

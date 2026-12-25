@@ -10,5 +10,6 @@ inline constexpr double MeritRecordFloor=30.0;  // a best merit below this is a 
 // (below zero when there was none), so that a few Golds are enough. Otherwise the whole list says it.
 struct ChainGold { int height{};QString block;qint64 time{};QString owner;double merit{-1};QList<int> rosettes;qint64 gap{-1};
     bool judged{},first{};double best{-1};bool recordsOnly{};
+    QString ticket{};  // its number, once the report of the Gold has settled
     bool operator==(const ChainGold&)const=default; };
 } // namespace pgn::social
