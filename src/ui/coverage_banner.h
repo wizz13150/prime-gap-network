@@ -157,9 +157,9 @@ private:
             const double u=!piece_.now[i]?0:piece_.was[i]&&!piece?1:motion::soft(motion::part(ms,FillAt,FillAt+420));
             if(u>0){
                 // It lights up where the front goes over it.
-                const double near=ms>LeaveAt&&ms<ThereAt+400?std::max(0.,1-std::abs(front-i-.5)/2.2):0,fresh=piece_.was[i]&&!piece?0:1-motion::part(ms,ThereAt,ThereAt+700);
+                const double over=ms>LeaveAt&&ms<ThereAt+400?std::max(0.,1-std::abs(front-i-.5)/2.2):0,fresh=piece_.was[i]&&!piece?0:1-motion::part(ms,ThereAt,ThereAt+700);
                 const QRectF full(box.left(),box.bottom()-box.height()*u,box.width(),box.height()*u);
-                const auto ink=motion::between(motion::between(done,mint,fresh),pale,.7*near);
+                const auto ink=motion::between(motion::between(done,mint,fresh),pale,.7*over);
                 QLinearGradient light(full.topLeft(),full.bottomLeft());light.setColorAt(0,motion::between(ink,pale,.18));light.setColorAt(1,ink.darker(116));
                 p.save();p.setClipPath(shape,Qt::IntersectClip);p.fillRect(full,light);p.restore();
             }
