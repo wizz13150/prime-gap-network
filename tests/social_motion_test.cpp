@@ -1,6 +1,7 @@
 // The movements of Social (Alex, 24 Dec 2026: 43A messages, 44A reactions, 45A ranking) in the real page with trial
 // data. Usage: social_motion_test [folder for the pictures]
 #include "screen_bench.h"
+#include "gallery/social_fixtures.h"
 #include "ui/social_chat_list.h"
 #include "ui/social_leaderboard_table.h"
 #include "ui/social_view.h"
@@ -14,9 +15,8 @@
 
 using namespace pgn;
 using namespace bench;
+using namespace gallery;
 namespace {
-const QString Me(64, 'a'), Robert(64, 'b'), Mart(64, 'c');
-social::Provenance known() { return {QString(64, 'a'), "TRIAL DATA", QDateTime::currentDateTimeUtc(), true}; }
 double same(const QImage& a, const QImage& b)
 {
     if (a.size() != b.size()) return 0;
@@ -32,34 +32,14 @@ int main(int argc, char** argv)
     app.setFont(QFont("Segoe UI", 10));
     QTemporaryDir temp;
     QCursor::setPos(5000, 5000);
-    const auto start = QDateTime::currentDateTimeUtc().addSecs(-40000);
-    QVector<social::Entry> said;
-    const auto say = [&](const QString& who, const QString& name, const QString& text) {
-        social::Entry e; e.id = QString("%1").arg(said.size() + 1, 64, 16, QChar('0')); e.authorId = who; e.author = name; e.body = text; e.bbcode = true;
-        e.createdUtc = start.addSecs(said.size() * 400); said.append(e);
-    };
-    for (int n = 0; n < 9; ++n) say(n % 2 ? Robert : Mart, n % 2 ? "Robert" : "Mart", n % 2 ? "The new range looks good on my side." : "Two tickets passed overnight.");
-    QVector<QPair<QString, int>> ranking{{"Robert", 412}, {"Mart", 377}, {"Alex", 375}, {"Dejan", 298}};
-    std::function<void(social::SendResult)> sent;
-    social::SendRequest asked;
-    social::Services services;
-    services.read = [&](social::ReadRequest request, social::Services::Reply reply) {
-        social::Snapshot out; out.identity = request.identity; out.section = request.section; out.window = request.window; out.authenticated = true;
-        out.source = "TRIAL DATA"; out.observedUtc = QDateTime::currentDateTimeUtc();
-        if (request.section == social::Section::Chat) {
-            out.channel = request.channel.isEmpty() ? "general" : request.channel; out.channels = QVector<social::Channel>{{"general", "general", {}}, {"other", "other", {}}};
-            out.chatSend = social::SendAvailability{true, {}}; out.chatHistoryGeneration = QString(64, 'd');
-            if (out.channel == "general") out.entries = said;
-        } else for (const auto& [name, count] : ranking) {
-            social::Miner m; m.id = QString(QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex()); m.name = name; m.socialMemberId = m.id;
-            m.validatedSearchPositions = {QString::number(count * 1000), known()}; m.ticketsReported = {QString::number(count + 5), known()};
-            m.ticketsValidated = {QString::number(count), known()}; m.validatedAudits = {QString::number(count), known()}; m.lastActivityHeight = {QString("977"), known()};
-            out.miners.append(m);
-        }
-        reply(out, {});
-    };
-    services.sendChat = [&](social::SendRequest request, auto done) { asked = request; sent = done; };
-    ui::SocialView view(temp.path() + "/drafts.json", services);
+    SocialTrial trial;
+    const auto& [Me, Robert, Mart] = trial.names;
+    auto& said = trial.said;
+    auto& ranking = trial.ranking;
+    auto& sent = trial.sent;
+    auto& asked = trial.asked;
+    const auto say = [&](const QString& who, const QString& name, const QString& text) { trial.say(who, name, text); };
+    ui::SocialView view(temp.path() + "/drafts.json", trial.services());
     view.resize(1180, 620);
     view.show();
     view.setIdentity({QString(64, 'a'), Me});

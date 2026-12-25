@@ -1,5 +1,5 @@
 // The map of peers between two readings (models 5A, 6A and 7A): only what Core's counters say moves.
-#include "ui/peer_map_widget.h"
+#include "gallery/chain_peer_fixture.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -9,6 +9,7 @@
 #include <iostream>
 
 using namespace pgn::ui;
+using namespace gallery::peer_fixture;
 static int failed=0;
 static void check(bool ok,const char* what){if(!ok){++failed;std::cout<<"FAIL "<<what<<std::endl;}}
 struct Quiet:QProxyStyle{static inline bool on=false;
@@ -19,29 +20,13 @@ struct Screen:QObject{QWidget* map;QImage image;explicit Screen(QWidget* m):map(
 static int farthest(const QImage& a,const QImage& b){int most=0;for(int y=0;y<a.height();++y)for(int x=0;x<a.width();++x){const auto s=a.pixel(x,y),t=b.pixel(x,y);most=std::max({most,std::abs(qRed(s)-qRed(t)),std::abs(qGreen(s)-qGreen(t)),std::abs(qBlue(s)-qBlue(t))});}return most;}
 struct Paints:QObject{int count{};QRegion area;bool eventFilter(QObject*,QEvent* e)override{if(e->type()==QEvent::Paint){++count;area=static_cast<QPaintEvent*>(e)->region();}return false;}};
 static QImage picture(QWidget& w,int scale=1){QImage image(w.size()*scale,QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(scale);image.fill(QColor("#04161b"));w.render(&image,{},{},QWidget::DrawChildren);return image;}
-constexpr qint64 T0=1766580000;
-static QJsonObject peer(qint64 id,bool inbound,bool light,double ping,qint64 since,qint64 work,qint64 blocks,qint64 height)
-{
- return {{"id",id},{"addr","192.0.2.5:48933"},{"subver",light?"/PGN Light Miner:1/":"/PGN-Core:2026.11.23.34/"},{"inbound",inbound},{"conntime",T0-since},{"pingtime",ping},
-  {"synced_blocks",light?-1:height},{"last_block",T0-900},{"bytesrecv",work+blocks+6000},{"bytessent",work+blocks+4000},
-  {"bytesrecv_per_msg",QJsonObject{{"*other*",work},{"block",blocks},{"ping",600},{"tx",5400}}},{"bytessent_per_msg",QJsonObject{{"pgnwork",work},{"cmpctblock",blocks},{"inv",3400},{"pong",600}}}};
-}
-static void more(QJsonObject& p,bool received,const char* message,qint64 bytes)
-{
- const QString total=received?"bytesrecv":"bytessent",kinds=total+"_per_msg";auto counts=p[kinds].toObject();
- counts[message]=counts[message].toInteger()+bytes;p[kinds]=counts;p[total]=p[total].toInteger()+bytes;
-}
-
 int main(int argc,char** argv)
 {
  QApplication app(argc,argv);app.setStyle(new Quiet);
  const QString folder=argc>1?QString::fromLocal8Bit(argv[1]):QString();
  const auto pass=[&](int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms){app.processEvents();QThread::msleep(1);}};
- const QSet<qint64> work{1,2,9};
- const auto facts=[&](const QJsonArray& rows){std::vector<PeerFacts> all;for(const auto& row:rows)all.push_back(peerFacts(row.toObject(),&work));return all;};
- QJsonArray rows{peer(4,true,true,.042,30000,900000,0,976),peer(9,true,false,.12,11520,400000,380000,976),peer(12,true,true,.018,9000,70000,0,976),
-  peer(1,false,false,.023,90000,3000000,2000000,976),peer(2,false,false,.096,70000,500000,700000,976),peer(7,false,false,.24,43000,0,900000,970)};
- const auto change=[&](int at,auto&& edit){auto p=rows[at].toObject();edit(p);rows[at]=p;};
+ auto rows=startingRows();
+ const auto change=[&](int at,auto edit){editPeer(rows,at,edit);};
  qint64 now=T0;
  PeerMapWidget map;map.resize(700,400);map.setFocusPolicy(Qt::NoFocus);map.show();pass(30);
  const auto shoot=[&](const QString& name){if(!folder.isEmpty())picture(map,2).save(folder+'/'+name+".png");};
@@ -52,10 +37,7 @@ int main(int argc,char** argv)
  read();check(!map.readingMotion().moving(),"a reading with no exchange moved something");
 
  // 5A: one packet per kind and direction, and the true total.
- change(0,[](auto& p){more(p,true,"*other*",18000);});
- for(int i:{1,3,4})change(i,[](auto& p){more(p,false,"pgnwork",17000);});
- change(2,[](auto& p){more(p,true,"pong",64);more(p,false,"ping",64);});
- change(3,[](auto& p){more(p,true,"*other*",458000);});change(5,[](auto& p){more(p,false,"headers",310);});
+ packetBurst(rows);
  read();check(map.readingMotion().moving()&&map.movingPackets()==8,"eight exchanges are not eight packets");
  for(const int at:{420,900,1400}){map.readingMotion().hold(at);shoot(QString("p5-%1").arg(at));}
  map.readingMotion().finish();shoot("p5-fin");

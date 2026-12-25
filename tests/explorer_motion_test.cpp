@@ -1,52 +1,17 @@
 // The movements of the Block Explorer. Argument: a folder for the pictures.
 #include "ui/explorer_chart.h"
 #include "ui/screen_motion.h"
-#include "ui/explorer_life.h"
+#include "gallery/chain_explorer_fixture.h"
 #include "ui/explorer_widgets.h"
 #include "screen_bench.h"
 
 #include <QMouseEvent>
 
 using namespace pgn::ui;
+using namespace gallery::explorer_fixture;
 using bench::check;
 
 namespace {
-const QStringList Names{"Alex", "Robert", "Mart"};
-void dress(BlockLifeView& v)
-{
-    v.name = [](const QString& script) { return Names.value(script.toInt(), "Miner " + script); };
-    v.money = [](qint64 coins) { return QString::number(coins / 1e8, 'f', 3) + " tPGN"; };
-    v.exact = v.money;
-}
-BlockLife sealed(int tickets = 6)
-{
-    BlockLife l;
-    l.height = 977;
-    l.hash = "aa";
-    l.finder = "1";
-    l.merit = 28.541;
-    const int owners[]{0, 1, 0, 2, 1, 0};
-    for (int i = 0; i < tickets; ++i) l.tickets.append({QString::number(4121 + i), QString::number(owners[i % 6]), "audits_passed", 2, {QString::number((i + 1) % 3), QString::number((i + 2) % 3)}, {}});
-    const auto pay = [](const char* who, qint64 coins, int gold, int silver, int bronze, int rust) { BlockLife::Payee p; p.owner = who; p.coins = coins; p.golds = gold; p.rosettes[0] = silver; p.rosettes[1] = bronze; p.rosettes[2] = rust; return p; };
-    l.payees = {pay("1", 17100000000, 1, 0, 0, 0), pay("0", 4275000000, 0, 1, 1, 2), pay("2", 2124900000, 0, 0, 1, 3)};
-    l.inscribed[0] = 1; l.inscribed[1] = 1; l.inscribed[2] = 2;
-    return l;
-}
-BlockLife built(int crowd = 0)
-{
-    BlockLife l;
-    l.live = true;
-    l.height = 978;
-    const QVector<std::array<const char*, 3>> rows{{"4133", "1", "assigned"}, {"4131", "1", "assigned"}, {"4129", "0", "assigned"}, {"4127", "0", "assigned"}, {"4126", "2", "pending_audits"}, {"4125", "2", "audits_assigned"}, {"4122", "1", "audits_committed"}, {"4121", "0", "audits_passed"}, {"4120", "0", "audits_passed"}, {"4119", "1", "audits_passed"}, {"4118", "2", "audits_passed"}};
-    for (const auto& r : rows) l.tickets.append({r[0], r[1], r[2], BlockLifeView::rank(r[2]) == 5 ? 2 : BlockLifeView::rank(r[2]) == 4 ? 1 : 0, BlockLifeView::rank(r[2]) == 5 ? QStringList{"1", "2"} : BlockLifeView::rank(r[2]) == 4 ? QStringList{"2"} : QStringList{}, {}});
-    for (int i = 0; i < crowd; ++i) l.tickets.append({QString::number(5000 + i), QString::number(i % 3), i % 3 ? "assigned" : "audits_assigned", 0, {}, {}});
-    BlockLife::Payee gold;
-    gold.waiting = true;
-    gold.golds = 1;
-    gold.coins = 17100000000;
-    l.payees = {gold};
-    return l;
-}
 bool still(BlockLifeView& v, bench::Paints& paints) { bench::pass(60); paints.reset(); bench::pass(1000); return paints.count == 0 && !v.moving(); }
 
 // 3A: the block takes its tickets, their audits, its Gold, pays, and joins the chain.
@@ -124,11 +89,7 @@ void threeColumns()
     bench::shot(&v, "4A-before");
     check(v.auditsDone() == "9 of 14 audits done", "4A: 3 tickets in audit and 4 ready: " + v.auditsDone());
     check(v.observe(built()).isEmpty() && !v.moving(), "4A: the same answer moves something");
-    auto next = built();
-    next.tickets[3].stage = "pending_audits";                                                                       // 4127 handed in
-    next.tickets[5].stage = "audits_committed"; next.tickets[5].passed = 1; next.tickets[5].auditors = QStringList{"0"};  // 4125 first audit
-    next.tickets[6].stage = "audits_passed"; next.tickets[6].passed = 2; next.tickets[6].auditors = QStringList{"2", "0"};  // 4122 ready
-    next.tickets.append({"4134", "1", "assigned", 0, {}, {}});
+    const auto next = liveChanges();
     const auto facts = v.observe(next);
     check(facts.size() == 5 && v.moving(), QString("4A: %1 facts for 5").arg(facts.size()));
     for (const int ms : {200, 420}) { v.holdNews(ms); bench::shot(&v, QString("4A-moving-%1").arg(ms)); }
@@ -166,30 +127,26 @@ void arrival()
     QWidget page;
     page.setStyleSheet("background:#04161b;color:#e8fffb;font:13px 'Segoe UI';");
     page.resize(560, 330);
-    auto* column = new QVBoxLayout(&page);
-    auto* next = new ExplorerNextBlock;
-    auto* list = new ExplorerTable("list", {"Block", "Found by", "Merit"}, 34);
-    column->addWidget(next);
-    column->addWidget(list, 1);
-    const auto fill = [&](int top) { list->setRowCount(20); for (int i = 0; i < 20; ++i) { list->cell(i, 0, QString::number(top - i)); list->cell(i, 1, Names[(top - i) % 3]); list->cell(i, 2, QString::number(28 + ((top - i) * 37 % 100) / 50., 'f', 2)); } };
-    fill(976);
+    ArrivalFixture arrival(page);
+    auto* next = arrival.next;
+    auto* list = arrival.list;
+    arrival.fill(976);
     next->present("Block 977", "3 searching · 2 in audit · 6 ready");
     page.show();
     QCursor::setPos(page.mapToGlobal(QPoint(900, 900)));
     bench::pass(60);
     check(!next->moving() && !list->arriving(), "2A: the first reading moves something");
     bench::shot(&page, "2A-before");
-    const auto come = [&](int top, int rows) { list->beforeArrival(); fill(top); list->arrive(rows); next->present(QString("Block %1").arg(top + 1), "5 searching"); };
-    come(977, 1);
+    arrival.come(977, 1);
     check(list->item(0, 0)->text() == "977" && next->text().startsWith("Block 978"), "2A: the new block is not there at once");
     check(list->sliding() && next->moving(), "2A: nothing goes down");
     for (const int ms : {150, 330}) { list->hold(ms); next->hold(ms); bench::shot(&page, QString("2A-moving-%1").arg(ms)); }
     list->cell(0, 1, "Named late");
     list->beforeArrival();
     check(!list->sliding(), "2A: another arrival does not end the first");
-    fill(976);
+    arrival.fill(976);
     bench::Paints paints(list->viewport());
-    come(977, 1);
+    arrival.come(977, 1);
     bench::pass(700);
     std::cout << "2A: " << paints.count << " paintings, " << paints.mean() << " ms each, worst " << paints.worst / 1e6 << std::endl;
     check(!list->sliding() && list->arriving(), "2A: the light does not stay after the slide");
@@ -197,7 +154,7 @@ void arrival()
     paints.reset();
     bench::pass(1000);
     check(!paints.count && !list->arriving(), "2A: at rest the list is painted again");
-    come(997, 20);
+    arrival.come(997, 20);
     check(list->sliding(), "2A: twenty blocks at once do not go down together");
     list->hold(200);
     bench::shot(&page, "2A-twenty");
@@ -206,11 +163,11 @@ void arrival()
     QCoreApplication::sendEvent(list->viewport(), &enter);
     check(!list->sliding(), "2A: the rows move under the pointer");
     list->verticalScrollBar()->setValue(3);
-    list->beforeArrival(); fill(998); list->arrive(1);
+    list->beforeArrival(); arrival.fill(998); list->arrive(1);
     check(!list->sliding(), "2A: the rows move under a reader further down");
     bench::Quiet::on = true;
     list->verticalScrollBar()->setValue(0);
-    come(999, 1);
+    arrival.come(999, 1);
     check(!list->arriving() && !next->moving(), "2A without animations: something moves");
     bench::Quiet::on = false;
 }
@@ -226,7 +183,7 @@ void cards()
     tip.setGeometry(10, 10, 200, 70);
     pot.setGeometry(230, 10, 200, 70);
     ExplorerLine height("976", true, &tip), coins("212.40 tPGN", true, &pot);
-    for (auto* line : {&height, &coins}) { line->setGeometry(14, 24, 170, 30); line->setStyleSheet("font:600 20px 'Cascadia Mono','Consolas',monospace;color:#e8fffb;"); }
+    for (auto* line : {&height, &coins}) { line->setGeometry(14, 24, 170, 30); line->setStyleSheet(FactValueStyle); }
     MeritScale scale(&page);
     scale.setGeometry(10, 100, 640, 74);
     scale.present(28, 29.541, 31.02);
@@ -234,17 +191,14 @@ void cards()
     bench::pass(60);
     bench::Paints paints(&pot), climbs(&scale);
     const auto before = bench::shot(&pot);
-    height.setText("977");
-    height.changed("976", QColor("#ffd700"));
-    coins.setText("0.00 tPGN");
-    coins.changed("212.40 tPGN", QColor("#ffd700"));
+    changeFact(height, "977", QColor("#ffd700"));
+    changeFact(coins, "0.00 tPGN", QColor("#ffd700"));
     pot.pour(false, QColor("#ffd700"));
     scale.climb();
     check(height.moving() && pot.moving() && scale.moving(), "41A, 42A: nothing moves");
     height.hold(160); coins.hold(160); pot.hold(260); scale.hold(500);
     bench::shot(&page, "41A-paying");
-    coins.setText("212.40 tPGN");
-    coins.changed("0.00 tPGN", QColor("#ffd700"));
+    changeFact(coins, "212.40 tPGN", QColor("#ffd700"));
     pot.pour(true, QColor("#ffd700"));
     height.hold(900); coins.hold(250); pot.hold(330); scale.hold(1000);
     bench::shot(&page, "41A-taking-in");
